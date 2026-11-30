@@ -8,7 +8,7 @@ Research input behind grimoire 0.48.0. It records what live runs of `orchestrate
 
 ## TL;DR
 
-1. **Every tree scored 52/52, solo and loop alike.** The loop's review panel never found a gating defect: 35 review stages over five runs, all passing first round. On a small, fully specified project, quality is not where the loop earns its cost.
+1. **Every tree scored 52/52, solo and loop alike.** The review panel gated once in 35 stages over five runs. That one was real: in run #5 two valid amounts summing past `Number.MAX_SAFE_INTEGER` crashed the CLI. The hidden suite does not test it, earlier panels had rated it a nit, and it was fixed in one round. On a small, fully specified project, the loop's cost does not buy correctness the spec can state, though it can buy robustness the spec left out.
 2. **The loop as shipped could not run, and was not learning.** The engine was over the Workflow tool's script cap; the run ledger had been committed once in 13 real runs, so crystallize almost never ran. Five P0 defects followed once it did run (§2). All are fixed, with tests.
 3. **Over five iterations the loop went from 12.3 min and 4.31M effective tokens (broken) to 9.1 min and 3.81M (working).** It now builds the two parallel tasks in parallel on sonnet, writes its ledger, and learns only when the run gave it something to learn from. Solo remains 2 agents, 3.5 min and 0.38M.
 4. **The biggest cost was not the review: it was agents doing more than asked.** These included an opus implementer's twelve-minute timing, property and mutation campaigns for a CSV reader (and a mutation run left burning a CPU core for three hours), an opus crystallize on a clean run (35% of a run), and mechanical dispatches carrying the session's whole tool and skill surface.
@@ -22,17 +22,18 @@ Research input behind grimoire 0.48.0. It records what live runs of `orchestrate
 | | Solo | Loop #1 | #2 | #3b | #4 | #5 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Engine | — | 0.47.0, comments stripped | + P0 fixes | + performance pass | + scoped tests, signal-gated crystallize, run.json on change | + compact ledger with retry, gate rule |
-| Agents | 2 | 45 | 49 | 40 | 41 | RUN5_AGENTS |
-| Wall clock | 3.5 min | 12.3 min | 23.1 min | 38.5 min¹ | **9.1 min** | RUN5_WALL |
-| Effective tokens | 0.38M | 4.31M | 6.08M | 5.73M² | **3.81M** | RUN5_EFF |
-| Hidden suite | 52/52 | 52/52 | 52/52 | 52/52 | 52/52 | RUN5_HIDDEN |
-| Own tests | 38 | 51 | 57 | 62 | 40 | RUN5_TESTS |
-| Implementers | sonnet | sonnet ×3 | opus + sonnet ×2 | sonnet ×3 | sonnet ×3 | RUN5_MODELS |
-| Replans | — | 1 (id bug) | 0 | 0 | 0 | RUN5_REPLANS |
-| Ledger / crystallize | — | failed / skipped | failed / skipped | written / ran | lost (mis-copy) / — | RUN5_LEDGER |
+| Agents | 2 | 45 | 49 | 40 | 41 | 45 |
+| Wall clock | 3.5 min | 12.3 min | 23.1 min | 38.5 min¹ | **9.1 min** | 23.9 min³ |
+| Effective tokens | 0.38M | 4.31M | 6.08M | 5.73M² | **3.81M** | 6.04M³ |
+| Hidden suite | 52/52 | 52/52 | 52/52 | 52/52 | 52/52 | 52/52 |
+| Own tests | 38 | 51 | 57 | 62 | 40 | 43 |
+| Implementers | sonnet | sonnet ×3 | opus + sonnet ×2 | sonnet ×3 | sonnet ×3 | sonnet ×3 |
+| Replans | — | 1 (id bug) | 0 | 0 | 0 | 0 (1 fix round) |
+| Ledger / crystallize | — | failed / skipped | failed / skipped | written / ran | lost (mis-copy) / — | written first try / ran (a fix round) |
 
 ¹ 15 min of it was Claude Code's auto-mode classifier giving no verdict on the environment-check script, right after a network outage (§4). The build itself, from hydration to the terminal review, took 4 min.
 ² Crystallize took 2.02M of it (35%), for one memory fact on a run with nothing to learn from. It is now gated (§3).
+³ The build took 6 min and crystallize 13.8 min (2.07M). Crystallize ran because the run had something to learn from: the panel's first gating finding, a real crash, fixed in one round. Without it the run was 10.1 min and 3.98M, fix round included.
 
 Run #3 (first attempt) died in a network outage: DNS failures, so agents could not spawn. The circuit breaker drained it, and it was resumed by state as #3b.
 
@@ -91,8 +92,10 @@ Most of this is a fixed cost per dispatch. A workflow subagent caches the sessio
 ## 5. Still open
 
 - **Retyped base64.** About 1 in 10 payload-carrying dispatches mis-copies. Checksums make it safe; resends make it slow. Next steps, in order: measure the scribe (a narrower agent copies better?), then compress payloads before base64, then question whether the journal needs an agent per flush at all.
-- **The review panel on small, well-specified work.** 35 of 35 stages passed first round here, and 90–100% across the private project's runs. A spec-bound panel also rated as a "nit" an overflow a security review flagged as a crash. That argues for a security lens on CLIs that print file content, rather than more spec lenses.
+- **The review panel on small, well-specified work.** 34 of 35 stages passed first round here, and 90–100% across the private project's runs. A spec-bound panel also rated as a "nit" an overflow a security review flagged as a crash. That argues for a security lens on CLIs that print file content, rather than more spec lenses.
 - **`scribe` savings** wait on a plugin update and a new session.
+- **Crystallize synced the spec to the code.** In run #5 it rewrote the design spec's exit codes to include the 65 a fix introduced. That follows "docs follow code", but a spec is a design artifact. Whether crystallize may edit `docs/specs/` is a decision for the skill's owner.
+- **Fixes can be shallower than their finding.** Run #5's overflow fix checks only the final totals, so a running sum that overflows and comes back is still wrong (a security review said so). A guard that verifies a fix against its finding would catch that.
 
 ## Probes
 
