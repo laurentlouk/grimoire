@@ -885,8 +885,9 @@ function crystallizePrompt({ project, prs, ledger, learnings, contextQuestions, 
   const cwt = atRoot(`${WORKTREE_DIR}/crystallize-${refToken(ledger.branch)}`)
   return `${brief('crystallize')}- Tracker project: ${project}
 - Ledger branch: \`${ledger.branch}\` · ledger file: \`${ledger.path}\`
-- Your worktree — create it first, in one Bash call, and work ONLY there, by absolute path: \`git -C ${shArg(ROOT || '.')} worktree add ${shArg(cwt)} ${ledger.branch}\` (it checks out the ledger branch; remove it with \`git -C ${shArg(ROOT || '.')} worktree remove --force ${shArg(cwt)}\` once your PR is open)
-- Brief/persona prose this run used: \`${BRIEFS_DIR}/\` · \`${PERSONAS_DIR}/\` · memory: \`${MEMORY_DIR}/\`
+${CRYSTALLIZE_ISOLATION
+    ? `- Your worktree: the runtime already put you in one of the orchestrating repo. Check the ledger branch out there (\`git fetch origin && git checkout ${shArg(ledger.branch)}\`) and work only there, never in the live checkout\n`
+    : `- Your worktree — create it first, in one Bash call, and work ONLY there, by absolute path: \`git -C ${shArg(ROOT || '.')} worktree add ${shArg(cwt)} ${shArg(ledger.branch)}\` (it checks out the ledger branch; remove it with \`git -C ${shArg(ROOT || '.')} worktree remove --force ${shArg(cwt)}\` once your PR is open)\n`}- Brief/persona prose this run used: \`${BRIEFS_DIR}/\` · \`${PERSONAS_DIR}/\` · memory: \`${MEMORY_DIR}/\`
 - PRs opened by this run:
 ${prs.map((p) => `  - ${p.repo} — ${p.pr} (task ${p.id})`).join('\n')}
 - Learnings the replanner recorded:
@@ -3401,11 +3402,12 @@ function emit(type, data) {
   journal.pendingBytes += utf8Bytes(line)
   if (journal.pending.length >= JOURNAL_FLUSH_EVERY || journal.pendingBytes >= JOURNAL_FLUSH_BYTES) flushJournal()
 }
-// run.json's material content: all of it but lastSeq, and the spend in steps (see flushJournal)
+// run.json's material content: all of it but lastSeq and the spend, which count in steps (see flushJournal)
 const RUN_JSON_SPEND_STEP = 100000
+const RUN_JSON_SEQ_STEP = 50 // and every 50 events, so a resume's sequence never lags far behind the journal
 const runJsonKey = (rj) => {
   const { outputTokensSpent = 0, lastSeq, ...cp } = (rj && rj.checkpoint) || {}
-  return JSON.stringify({ ...rj, checkpoint: { ...cp, spent: Math.floor(outputTokensSpent / RUN_JSON_SPEND_STEP) } })
+  return JSON.stringify({ ...rj, checkpoint: { ...cp, spent: Math.floor(outputTokensSpent / RUN_JSON_SPEND_STEP), seqStep: Math.floor((lastSeq || 0) / RUN_JSON_SEQ_STEP) } })
 }
 let runJsonFor = null // assigned once run state exists (see below): no flush goes before it, so none writes an empty run.json
 let landedDelta = () => [] // the landed tasks whose detail landed.jsonl does not hold yet (see below)
@@ -3662,6 +3664,12 @@ const UPSTREAM_ISSUES = opts.upstreamIssues !== false
 // {crystallize:'always'} runs the learning step after every run with a PR; by default it runs when the
 // run itself produced something to learn from (learningSignals), and a clean run leaves it for later.
 const CRYSTALLIZE = opts.crystallize === 'always' ? 'always' : 'signal'
+// Crystallize writes skills, memory and docs: by default the runtime isolates it in a worktree of the
+// session's repository, which is the orchestrating one when the run is launched from its root (as
+// /grimoire:orchestrate does). {crystallizeIsolation:false} is for a root that is NOT the session's
+// repository: there the runtime would isolate it in the wrong one, so it makes its own worktree of
+// the root from the header's command instead.
+const CRYSTALLIZE_ISOLATION = opts.crystallizeIsolation !== false
 const MAX_PRECHECK_FIXES =
   Number.isInteger(opts.maxPrecheckFixes) && opts.maxPrecheckFixes >= 0 ? opts.maxPrecheckFixes : DEFAULT_MAX_PRECHECK_FIXES
 // Finding verification (each failing round's gating findings checked before a fix is bought). ON unless {verifyFindings:false}.
@@ -6296,19 +6304,26 @@ function matchId(pool, ...cands) {
   return null
 }
 // Hydration reads each issue in full (its relations, its body, the plan beside it); the index lists
-// relations only, from one pass over the whole project. When the two disagree on what blocks an
-// issue, hydration's reading schedules it and the change is journaled (a false edge from the index
-// once serialized two parallel tasks). An issue picked on the index's reading that hydration finds
-// blocked is held until its blockers land. Returns true when the blockers changed.
+// relations only, from one pass over the whole project. Hydration may ADD a blocker the index missed
+// (the issue is held until it lands), never remove one the index asserted: a blocker the hydrator
+// spelled in a way no project id matches ('1.1'), or an empty list, must never read as met, so an
+// edge it omits is kept and the disagreement journaled (fail closed; the index's labelled listing is
+// what keeps a false edge out in the first place). Returns true when blockers were added.
 function adoptHydratedDeps(issue, t) {
   if (!issue || !t || !Array.isArray(t.dependsOn)) return false
-  const next = [...new Set(t.dependsOn.map((d) => matchId(inProject, d) || String(d)))].filter((d) => d !== issue.id)
-  t.dependsOn = next
   const prev = issue.dependsOn || []
-  if (next.length === prev.length && next.every((d) => prev.includes(d))) return false
-  log(`   · ${issue.id}: hydration reads its blockers as [${next.join(', ') || 'none'}], the index had [${prev.join(', ') || 'none'}] — hydration's reading schedules it`)
-  emit('deps', { task: issue.id, index: prev, hydration: next })
-  issue.dependsOn = next
+  const read = [...new Set(t.dependsOn.map((d) => matchId(inProject, d)).filter((d) => d && d !== issue.id))]
+  const added = read.filter((d) => !prev.includes(d))
+  const omitted = prev.filter((d) => inProject.has(d) && !read.includes(d))
+  t.dependsOn = [...prev, ...added]
+  if (omitted.length) {
+    log(`   · ${issue.id}: hydration does not list ${omitted.join(', ')} as a blocker, the index does — kept (an edge is never dropped on hydration's word)`)
+    emit('deps', { task: issue.id, index: prev, hydration: read, kept: omitted })
+  }
+  if (!added.length) return false
+  log(`   · ${issue.id}: hydration adds blocker(s) ${added.join(', ')} the index did not list — held until they land`)
+  emit('deps', { task: issue.id, index: prev, hydration: read, added })
+  issue.dependsOn = [...prev, ...added]
   return true
 }
 const gateDone = new Set() // repos whose terminal slot (sweep → gate where configured → push + PR) already succeeded
@@ -7075,7 +7090,6 @@ function prefetchHydration(cands) {
     // as the just-in-time path does: under both id and ticket — never over a task already there (a
     // replan revised it while this ran: its version stands), and only for an issue still pending
     const wrote = new Set()
-    let freed = false
     for (const t of hyd.tasks || []) {
       if ((invalidatedAt[t.repo] || 0) > epoch) continue // a replan since: re-hydrated later, with its learnings
       const keys = [t.id, t.ticket && t.ticket !== 'NO_TICKET' ? t.ticket : null].filter(Boolean)
@@ -7083,11 +7097,10 @@ function prefetchHydration(cands) {
       if (!issue || hydratedById.has(issue) || keys.some((k) => hydratedById.has(k))) continue
       t.prefetchedBefore = before.get(issue) || []
       for (const k of new Set([...keys, issue])) hydratedById.set(k, t)
-      // its blockers as hydration read them: a false edge from the index lifts here, before it waits
-      if (adoptHydratedDeps(pendingById.get(issue), t) && depsMet(pendingById.get(issue))) freed = true
+      // its blockers as hydration read them: one the index missed is added here, before it is picked
+      adoptHydratedDeps(pendingById.get(issue), t)
       wrote.add(issue)
     }
-    if (freed) wake() // an issue the index held back is startable now: rescan without waiting for a settle
     for (const i of issues) if (wrote.has(i.id)) prefetched.add(i.id)
     if (claim) for (const i of issues) emit('claim', { task: i.id, action: 'claim', by: claim.identity })
   }
@@ -7731,8 +7744,8 @@ while (true) {
       // RIDE-ALONG: the issues waiting only on this cycle's picks (or on work in flight) are
       // hydrated in the same dispatch, up to hydrateAhead, instead of a prefetch of their own (one
       // sonnet dispatch fewer per cycle); one hydration finds not blocked joins this cycle.
-      const rideAlong = toHydrate.length ? rideAlongFor(picks) : []
-      const askFor = [...toHydrate, ...rideAlong.map((c) => c.i)]
+      let rideAlong = toHydrate.length ? rideAlongFor(picks) : []
+      let askFor = [...toHydrate, ...rideAlong.map((c) => c.i)]
       if (toHydrate.length) {
         const hydrateOnce = (suffix) =>
           step(`cycle ${waves} — hydrate ${toHydrate.map((i) => i.id).join(', ')}${rideAlong.length ? ` (+ ${rideAlong.map((c) => c.i.id).join(', ')} ahead)` : ''}${suffix ? ' (retry)' : ''}`, () =>
@@ -7745,6 +7758,14 @@ while (true) {
             }),
           )
         let hyd = await hydrateOnce('')
+        // A look-ahead issue never stops the cycle's own picks: a hydration that died or reported
+        // input problems with ride-alongs aboard is sent again without them before anything halts.
+        if (rideAlong.length && (!hyd || (Array.isArray(hyd.inputProblems) && hyd.inputProblems.length))) {
+          log(`⚠ hydration of cycle ${waves} ${hyd ? 'reported input problems' : 'returned nothing'} with ${rideAlong.map((c) => c.i.id).join(', ')} riding along — sending the cycle's own issues alone; those hydrate when picked`)
+          rideAlong = []
+          askFor = [...toHydrate]
+          hyd = await hydrateOnce('~own')
+        }
         if (!hyd) {
           log(`⚠ hydration of cycle ${waves} returned nothing — retrying it once before the run stops`)
           hyd = await hydrateOnce('~r1')
@@ -7772,18 +7793,13 @@ while (true) {
             claimedByRun.set(i.id, i.repo)
             emit('claim', { task: i.id, action: 'claim', by: claim.identity })
           }
-        // the ride-alongs: hydrated ahead, as a prefetch would have; one whose blockers hydration
-        // reads as already met (a false edge from the index) joins this cycle when its repo has room
+        // the ride-alongs: hydrated ahead, as a prefetch would have; a blocker hydration adds holds them
         for (const { i, unmet } of rideAlong) {
           const t = hydratedById.get(i.id)
           if (!t) continue // not returned: it hydrates when it is picked
           t.prefetchedBefore = unmet
           prefetched.add(i.id)
-          if (!adoptHydratedDeps(i, t) || !depsMet(i)) continue
-          if (fencedRepos.has(i.repo) || openSlots.has(i.repo) || repoBusy(i.repo).some((x) => x.exclusive)) continue
-          if (repoBusy(i.repo).length + (picked[i.repo] || 0) >= MAX_PER_REPO) continue
-          picked[i.repo] = (picked[i.repo] || 0) + 1
-          picks.push(i)
+          adoptHydratedDeps(i, t)
         }
       }
       // deferrals surfaced by hydration cannot run unattended — their dependents stay blocked
@@ -8309,6 +8325,8 @@ const learningSignals = () => [
   reviewStats.harnessRouted || advisoryForLedger.some((n) => n.harness) ? 'harness findings' : '',
   lateLog.some((l) => l.kind === 'writer') || wedgedLog.length ? 'late or wedged writers' : '',
   envState.failures && envState.failures.length ? 'environment failures' : '',
+  failures.length ? `${failures.length} task(s) that did not land` : '',
+  Object.keys(ungatedReasons).length ? `ungated repo(s): ${Object.keys(ungatedReasons).join(', ')}` : '',
   halt ? 'a halt' : '',
 ].filter(Boolean)
 let harnessLearning = null
@@ -8365,14 +8383,19 @@ if (execute) {
         schema: LEDGER_SCHEMA,
       }),
     )
-  const wrote = (r) => r && typeof r.path === 'string' && r.path && typeof r.branch === 'string' && r.branch
+  // The writer's answer reaches a shell line (crystallize's worktree command), quoted there too: it is
+  // accepted only as a plain ref and a plain relative file, nothing a shell could read as more.
+  const branchOk = (b) => typeof b === 'string' && /^harness\/run-[A-Za-z0-9._-]+$/.test(b) && !b.includes('..')
+  const pathOk = (f) => typeof f === 'string' && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.json$/.test(f) && !f.split('/').includes('..')
+  const wrote = (r) => !!r && pathOk(r.path) && branchOk(r.branch)
   let ledgerRaw = await writeLedger('')
   if (!wrote(ledgerRaw)) {
     log('⚠ the ledger writer returned no ledger — sending it once more (a payload copied wrong writes nothing)')
     ledgerRaw = await writeLedger('~r1')
   }
   // A dead or malformed writer (no path/branch) leaves no ledger — never fabricate one.
-  const ledger = ledgerRaw && typeof ledgerRaw.path === 'string' && ledgerRaw.path && typeof ledgerRaw.branch === 'string' && ledgerRaw.branch ? { path: ledgerRaw.path, branch: ledgerRaw.branch } : null
+  if (ledgerRaw && (ledgerRaw.path || ledgerRaw.branch) && !wrote(ledgerRaw)) log(`⚠ the ledger writer named a branch or file the script does not write (${trim(String(ledgerRaw.branch || ''), 80)} · ${trim(String(ledgerRaw.path || ''), 80)}) — not used`)
+  const ledger = wrote(ledgerRaw) ? { path: ledgerRaw.path, branch: ledgerRaw.branch } : null
   if (!ledger) log('⚠ ledger writer died or returned no path/branch — this run leaves no ledger (crystallize skipped: it needs the ledger branch)')
   else if (!prsOpened.length) {
     log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · no PR this run → crystallize skipped (review threads are its signal)`)
@@ -8390,6 +8413,7 @@ if (execute) {
         label: 'crystallize',
         phase: 'Crystallize',
         model: 'opus',
+        ...(CRYSTALLIZE_ISOLATION ? { isolation: 'worktree' } : {}), // see CRYSTALLIZE_ISOLATION
         schema: CRYSTALLIZE_SCHEMA,
         kind: 'crystallize',
       }),

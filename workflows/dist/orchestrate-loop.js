@@ -720,8 +720,9 @@ function crystallizePrompt({ project, prs, ledger, learnings, contextQuestions, 
   const cwt = atRoot(`${WORKTREE_DIR}/crystallize-${refToken(ledger.branch)}`)
   return `${brief('crystallize')}- Tracker project: ${project}
 - Ledger branch: \`${ledger.branch}\` · ledger file: \`${ledger.path}\`
-- Your worktree — create it first, in one Bash call, and work ONLY there, by absolute path: \`git -C ${shArg(ROOT || '.')} worktree add ${shArg(cwt)} ${ledger.branch}\` (it checks out the ledger branch; remove it with \`git -C ${shArg(ROOT || '.')} worktree remove --force ${shArg(cwt)}\` once your PR is open)
-- Brief/persona prose this run used: \`${BRIEFS_DIR}/\` · \`${PERSONAS_DIR}/\` · memory: \`${MEMORY_DIR}/\`
+${CRYSTALLIZE_ISOLATION
+    ? `- Your worktree: the runtime already put you in one of the orchestrating repo. Check the ledger branch out there (\`git fetch origin && git checkout ${shArg(ledger.branch)}\`) and work only there, never in the live checkout\n`
+    : `- Your worktree — create it first, in one Bash call, and work ONLY there, by absolute path: \`git -C ${shArg(ROOT || '.')} worktree add ${shArg(cwt)} ${shArg(ledger.branch)}\` (it checks out the ledger branch; remove it with \`git -C ${shArg(ROOT || '.')} worktree remove --force ${shArg(cwt)}\` once your PR is open)\n`}- Brief/persona prose this run used: \`${BRIEFS_DIR}/\` · \`${PERSONAS_DIR}/\` · memory: \`${MEMORY_DIR}/\`
 - PRs opened by this run:
 ${prs.map((p) => `  - ${p.repo} — ${p.pr} (task ${p.id})`).join('\n')}
 - Learnings the replanner recorded:
@@ -2697,9 +2698,10 @@ function emit(type, data) {
   if (journal.pending.length >= JOURNAL_FLUSH_EVERY || journal.pendingBytes >= JOURNAL_FLUSH_BYTES) flushJournal()
 }
 const RUN_JSON_SPEND_STEP = 100000
+const RUN_JSON_SEQ_STEP = 50
 const runJsonKey = (rj) => {
   const { outputTokensSpent = 0, lastSeq, ...cp } = (rj && rj.checkpoint) || {}
-  return JSON.stringify({ ...rj, checkpoint: { ...cp, spent: Math.floor(outputTokensSpent / RUN_JSON_SPEND_STEP) } })
+  return JSON.stringify({ ...rj, checkpoint: { ...cp, spent: Math.floor(outputTokensSpent / RUN_JSON_SPEND_STEP), seqStep: Math.floor((lastSeq || 0) / RUN_JSON_SEQ_STEP) } })
 }
 let runJsonFor = null
 let landedDelta = () => []
@@ -2890,6 +2892,7 @@ const TRUST_NEWER_MARKER = opts.trustNewerMarker === true
 const PRECHECK = opts.precheck !== false
 const UPSTREAM_ISSUES = opts.upstreamIssues !== false
 const CRYSTALLIZE = opts.crystallize === 'always' ? 'always' : 'signal'
+const CRYSTALLIZE_ISOLATION = opts.crystallizeIsolation !== false
 const MAX_PRECHECK_FIXES =
   Number.isInteger(opts.maxPrecheckFixes) && opts.maxPrecheckFixes >= 0 ? opts.maxPrecheckFixes : DEFAULT_MAX_PRECHECK_FIXES
 const VERIFY_FINDINGS = opts.verifyFindings !== false
@@ -4938,13 +4941,19 @@ function matchId(pool, ...cands) {
 }
 function adoptHydratedDeps(issue, t) {
   if (!issue || !t || !Array.isArray(t.dependsOn)) return false
-  const next = [...new Set(t.dependsOn.map((d) => matchId(inProject, d) || String(d)))].filter((d) => d !== issue.id)
-  t.dependsOn = next
   const prev = issue.dependsOn || []
-  if (next.length === prev.length && next.every((d) => prev.includes(d))) return false
-  log(`   · ${issue.id}: hydration reads its blockers as [${next.join(', ') || 'none'}], the index had [${prev.join(', ') || 'none'}] — hydration's reading schedules it`)
-  emit('deps', { task: issue.id, index: prev, hydration: next })
-  issue.dependsOn = next
+  const read = [...new Set(t.dependsOn.map((d) => matchId(inProject, d)).filter((d) => d && d !== issue.id))]
+  const added = read.filter((d) => !prev.includes(d))
+  const omitted = prev.filter((d) => inProject.has(d) && !read.includes(d))
+  t.dependsOn = [...prev, ...added]
+  if (omitted.length) {
+    log(`   · ${issue.id}: hydration does not list ${omitted.join(', ')} as a blocker, the index does — kept (an edge is never dropped on hydration's word)`)
+    emit('deps', { task: issue.id, index: prev, hydration: read, kept: omitted })
+  }
+  if (!added.length) return false
+  log(`   · ${issue.id}: hydration adds blocker(s) ${added.join(', ')} the index did not list — held until they land`)
+  emit('deps', { task: issue.id, index: prev, hydration: read, added })
+  issue.dependsOn = [...prev, ...added]
   return true
 }
 const gateDone = new Set()
@@ -5547,7 +5556,6 @@ function prefetchHydration(cands) {
       return
     }
     const wrote = new Set()
-    let freed = false
     for (const t of hyd.tasks || []) {
       if ((invalidatedAt[t.repo] || 0) > epoch) continue
       const keys = [t.id, t.ticket && t.ticket !== 'NO_TICKET' ? t.ticket : null].filter(Boolean)
@@ -5555,10 +5563,9 @@ function prefetchHydration(cands) {
       if (!issue || hydratedById.has(issue) || keys.some((k) => hydratedById.has(k))) continue
       t.prefetchedBefore = before.get(issue) || []
       for (const k of new Set([...keys, issue])) hydratedById.set(k, t)
-      if (adoptHydratedDeps(pendingById.get(issue), t) && depsMet(pendingById.get(issue))) freed = true
+      adoptHydratedDeps(pendingById.get(issue), t)
       wrote.add(issue)
     }
-    if (freed) wake()
     for (const i of issues) if (wrote.has(i.id)) prefetched.add(i.id)
     if (claim) for (const i of issues) emit('claim', { task: i.id, action: 'claim', by: claim.identity })
   }
@@ -6075,8 +6082,8 @@ while (true) {
       const prefetching = [...new Set(picks.filter((i) => !hydratedById.has(i.id) && hydrating.has(i.id)).map((i) => hydrating.get(i.id)))]
       if (prefetching.length) await Promise.all(prefetching)
       const toHydrate = picks.filter((i) => !hydratedById.has(i.id))
-      const rideAlong = toHydrate.length ? rideAlongFor(picks) : []
-      const askFor = [...toHydrate, ...rideAlong.map((c) => c.i)]
+      let rideAlong = toHydrate.length ? rideAlongFor(picks) : []
+      let askFor = [...toHydrate, ...rideAlong.map((c) => c.i)]
       if (toHydrate.length) {
         const hydrateOnce = (suffix) =>
           step(`cycle ${waves} — hydrate ${toHydrate.map((i) => i.id).join(', ')}${rideAlong.length ? ` (+ ${rideAlong.map((c) => c.i.id).join(', ')} ahead)` : ''}${suffix ? ' (retry)' : ''}`, () =>
@@ -6089,6 +6096,12 @@ while (true) {
             }),
           )
         let hyd = await hydrateOnce('')
+        if (rideAlong.length && (!hyd || (Array.isArray(hyd.inputProblems) && hyd.inputProblems.length))) {
+          log(`⚠ hydration of cycle ${waves} ${hyd ? 'reported input problems' : 'returned nothing'} with ${rideAlong.map((c) => c.i.id).join(', ')} riding along — sending the cycle's own issues alone; those hydrate when picked`)
+          rideAlong = []
+          askFor = [...toHydrate]
+          hyd = await hydrateOnce('~own')
+        }
         if (!hyd) {
           log(`⚠ hydration of cycle ${waves} returned nothing — retrying it once before the run stops`)
           hyd = await hydrateOnce('~r1')
@@ -6117,11 +6130,7 @@ while (true) {
           if (!t) continue
           t.prefetchedBefore = unmet
           prefetched.add(i.id)
-          if (!adoptHydratedDeps(i, t) || !depsMet(i)) continue
-          if (fencedRepos.has(i.repo) || openSlots.has(i.repo) || repoBusy(i.repo).some((x) => x.exclusive)) continue
-          if (repoBusy(i.repo).length + (picked[i.repo] || 0) >= MAX_PER_REPO) continue
-          picked[i.repo] = (picked[i.repo] || 0) + 1
-          picks.push(i)
+          adoptHydratedDeps(i, t)
         }
       }
       const runnable = []
@@ -6530,6 +6539,8 @@ const learningSignals = () => [
   reviewStats.harnessRouted || advisoryForLedger.some((n) => n.harness) ? 'harness findings' : '',
   lateLog.some((l) => l.kind === 'writer') || wedgedLog.length ? 'late or wedged writers' : '',
   envState.failures && envState.failures.length ? 'environment failures' : '',
+  failures.length ? `${failures.length} task(s) that did not land` : '',
+  Object.keys(ungatedReasons).length ? `ungated repo(s): ${Object.keys(ungatedReasons).join(', ')}` : '',
   halt ? 'a halt' : '',
 ].filter(Boolean)
 let harnessLearning = null
@@ -6583,13 +6594,16 @@ if (execute) {
         schema: LEDGER_SCHEMA,
       }),
     )
-  const wrote = (r) => r && typeof r.path === 'string' && r.path && typeof r.branch === 'string' && r.branch
+  const branchOk = (b) => typeof b === 'string' && /^harness\/run-[A-Za-z0-9._-]+$/.test(b) && !b.includes('..')
+  const pathOk = (f) => typeof f === 'string' && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.json$/.test(f) && !f.split('/').includes('..')
+  const wrote = (r) => !!r && pathOk(r.path) && branchOk(r.branch)
   let ledgerRaw = await writeLedger('')
   if (!wrote(ledgerRaw)) {
     log('⚠ the ledger writer returned no ledger — sending it once more (a payload copied wrong writes nothing)')
     ledgerRaw = await writeLedger('~r1')
   }
-  const ledger = ledgerRaw && typeof ledgerRaw.path === 'string' && ledgerRaw.path && typeof ledgerRaw.branch === 'string' && ledgerRaw.branch ? { path: ledgerRaw.path, branch: ledgerRaw.branch } : null
+  if (ledgerRaw && (ledgerRaw.path || ledgerRaw.branch) && !wrote(ledgerRaw)) log(`⚠ the ledger writer named a branch or file the script does not write (${trim(String(ledgerRaw.branch || ''), 80)} · ${trim(String(ledgerRaw.path || ''), 80)}) — not used`)
+  const ledger = wrote(ledgerRaw) ? { path: ledgerRaw.path, branch: ledgerRaw.branch } : null
   if (!ledger) log('⚠ ledger writer died or returned no path/branch — this run leaves no ledger (crystallize skipped: it needs the ledger branch)')
   else if (!prsOpened.length) {
     log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · no PR this run → crystallize skipped (review threads are its signal)`)
@@ -6603,6 +6617,7 @@ if (execute) {
         label: 'crystallize',
         phase: 'Crystallize',
         model: 'opus',
+        ...(CRYSTALLIZE_ISOLATION ? { isolation: 'worktree' } : {}),
         schema: CRYSTALLIZE_SCHEMA,
         kind: 'crystallize',
       }),
@@ -6707,4 +6722,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 1178c50a37dc63a41b0749401affe2bfe85be06983092d635d6d90bfe31d26bf · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 c55b2091574378bb330914791df091d70010ad9ff28273893b510967f6d43d6f · do not edit: scripts/build-engine.mjs

@@ -1,10 +1,11 @@
 # Brief · crystallize — the harness learns from this run's PRs
 
 Invoke the `crystallize` skill (Skill tool) and follow it for THIS build run — you are the
-harness's post-PR learning step. You work in your OWN worktree of the orchestrating repo, which
-you create first with the header's command: it checks out the ledger branch (it already holds
-the run ledger, cut from the default branch). Work only there, by absolute path — never on the
-default branch or in the session's live checkout — and remove the worktree once your PR is open. When a
+harness's post-PR learning step. You work in your OWN worktree of the orchestrating repo, with the
+ledger branch checked out (it already holds the run ledger, cut from the default branch). The
+header says how: either the runtime already put you in one (check the branch out there), or you
+create it first with the header's command and remove it once your PR is open. Work only there,
+by absolute path — never on the default branch or in the session's live checkout. When a
 PR in the header lives in this same repo and is not merged yet, merge its head into your branch
 (`git merge --no-ff origin/<its head branch>`) before you patch anything, so your changes stack
 on the code it ships; then say in your PR body that it merges AFTER that PR.
