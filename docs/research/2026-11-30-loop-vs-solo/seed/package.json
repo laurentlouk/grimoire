@@ -1,0 +1,11 @@
+{
+  "name": "tallyx",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Expense summaries from a CSV ledger. No dependencies.",
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "engines": { "node": ">=20" }
+}

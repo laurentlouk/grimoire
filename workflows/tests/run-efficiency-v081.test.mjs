@@ -217,9 +217,10 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   const lp = prompt('ledger')
   // 0.9.0: the payload travels base64 — the writer copies it into the file and never reads it
   const payload = Buffer.from(((/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/.exec(lp) || [])[1] || '').replace(/\s+/g, ''), 'base64').toString('utf8')
-  ok(payload.includes('"where": "src/a.ts:3"'), 'a checkout path becomes repo-relative')
-  ok(payload.includes('"where": "src/b.ts:4"'), 'a lane prefix under the checkout is dropped')
-  ok(payload.includes('"where": "~/notes/c.md:1"'), 'the home directory becomes ~')
+  const wheres = (JSON.parse(payload).advisoryNotes || []).map((n) => n.where) // compact JSON since 0.48.0
+  ok(wheres.includes('src/a.ts:3'), 'a checkout path becomes repo-relative')
+  ok(wheres.includes('src/b.ts:4'), 'a lane prefix under the checkout is dropped')
+  ok(wheres.includes('~/notes/c.md:1'), 'the home directory becomes ~')
   ok(!payload.includes('/home/ana') && !lp.includes('/home/ana'), 'no absolute home path is left anywhere in the payload')
   ok(!lp.includes('"where"') && !lp.includes('"advisoryNotes"'), 'the prompt itself carries no raw payload text')
   ok(/origin\/HEAD/.test(lp) && /never the run's base branch `origin\/chore\/setup`/.test(lp), 'the ledger branch is cut from the default branch')
@@ -228,7 +229,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
 // ══════════════ 8 · crystallize: its own allowance, and an honest note when it dies ══════════════
 {
   const { result } = await run('8a · crystallize outlives the global backstop', [TASK], happy, {
-    args: { ...QUIET, agentTimeoutMin: 0.001 },
+    args: { ...QUIET, agentTimeoutMin: 0.001, crystallize: 'always' }, // a clean run: the learning step on request
     crystallize: () => new Promise((r) => setTimeout(() => r(CRY_OK), 200)),
   })
   ok(!result.telemetry.timedOut.includes('crystallize') && result.harness && result.harness.crystallize, 'crystallize returned, past the 0.06 s global backstop')

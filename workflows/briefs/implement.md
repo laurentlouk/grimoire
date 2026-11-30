@@ -18,10 +18,18 @@ already settled there.
 - Completeness is not scope creep: fully land THIS task; don't bolt on adjacent features.
 - TDD: write the failing test FIRST, watch it fail, then the minimal code to pass, then
   refactor — never bolt tests on after.
-- Code that reads what someone else wrote (a repository's files, an upload, a payload) gets,
-  before DONE, the tests the `tdd` skill lists under *Input you do not control*: its hostile
-  shapes timed with wide headroom, a planted secret followed to every output. Code that models
-  what another tool writes is tested against that tool's real output, kept as a golden fixture.
+- Code that reads input from outside its users' trust boundary (a repository it is pointed at,
+  an upload, a network payload) gets, before DONE, the tests the `tdd` skill lists under *Input
+  you do not control*: its hostile shapes timed with wide headroom, a planted secret followed to
+  every output. Input people hand their own tool (a CLI reading their own file) is not that: test
+  the behaviours the task names, one case each plus the obvious edge, and run no timing campaign,
+  property run or mutant unless the task asks for one (a live run once spent twelve minutes of
+  opus on them for a CSV reader, and the result scored no better). Code that models what another
+  tool writes is tested against that tool's real output, kept as a golden fixture.
+- **Leave nothing running.** Every process you start (a test run, a mutant, a watcher, a
+  server) has ended when you return: run a long one under a time limit, never with test
+  timeouts disabled, and stop what you started before you report. The machine is shared: a
+  mutation run left behind once burned a CPU core for three hours after its task had landed.
 - Keep the red→green loop TIGHT: iterate on the FOCUSED test(s) for the behaviour you are
   building (name/path filters), not the whole suite. Run the FULL suite plus lint and type
   checks ONCE, at the end, before you return DONE — that is the gate, the inner loop is not.

@@ -188,7 +188,7 @@ function journalEvents(calls) {
     if (label === 'impl:PROJ-1') return tries++ === 0 ? later(50, { status: 'BLOCKED', summary: 'no' }) : later(800, IMPL_OK)
     if (label.startsWith('replan#')) return later(100, { decision: 'REVISE', cause: 'code', reason: 'retry; PROJ-3 changed', learnings: [], tasks: [T('PROJ-1'), IN('PROJ-3', { dependsOn: ['PROJ-1'], taskText: 'REVISED approach for PROJ-3' })] })
     return happy(label, p)
-  }, { args: { ...QUIET, repos: [API, INFRA] }, hydrate: (label, _p, def) => (label === 'hydrate:p1' ? later(500, def()) : undefined) })
+  }, { args: { ...QUIET, repos: [API, INFRA], hydrateRideAlong: false }, hydrate: (label, _p, def) => (label === 'hydrate:p1' ? later(500, def()) : undefined) })
   const at = (l) => calls.findIndex((c) => c.label === l)
   const p1 = calls.find((c) => c.label === 'hydrate:p1')
   ok(!!p1 && p1.prompt.includes('- PROJ-3 ') && at('hydrate:p1') < at('replan#1'), 'PROJ-3 was prefetched before the replan')
@@ -263,7 +263,7 @@ function journalEvents(calls) {
     if (label === 'impl:PROJ-1') return later(50, { status: 'BLOCKED', summary: 'no' })
     if (label === 'release-claims') return { released: ['PROJ-1', 'PROJ-2'] }
     return happy(label, p)
-  }, { args: { ...QUIET, maxReplans: 0, claim: { identity: 'grimoire-bot' } }, hydrate: (label) => (label === 'hydrate:p1' ? HANG() : undefined) })
+  }, { args: { ...QUIET, maxReplans: 0, claim: { identity: 'grimoire-bot' }, hydrateRideAlong: false }, hydrate: (label) => (label === 'hydrate:p1' ? HANG() : undefined) })
   ok(/- PROJ-2 /.test(prompt('hydrate:p1')) && /CLAIM these issues/.test(prompt('hydrate:p1')), 'PROJ-2 was prefetched by a claiming hydration')
   ok(/^exhausted replan budget/.test((result && result.halt && result.halt.reason) || ''), 'the run halted')
   ok(labels.includes('release-claims') && /- PROJ-2 \(api\)/.test(prompt('release-claims')), 'PROJ-2 is handed back with the release')

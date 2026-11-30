@@ -15,6 +15,9 @@ export const tick = (ms) => new Promise((r) => setTimeout(r, ms))
 export const later = (v, ms = 15) => tick(ms).then(() => v)
 export const unb64 = (s) => Buffer.from(String(s).replace(/\s+/g, ''), 'base64').toString('utf8')
 export const heredocs = (prompt) => [...prompt.matchAll(/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/g)].map((m) => unb64(m[1]))
+// a journal flush's payload by its target (chunk, runjson, landed), decoded; null when the flush does
+// not carry it (run.json rides a flush only when the run's state moved)
+export const payloadOf = (prompt, name) => { const m = new RegExp(`\\.${name}\\.\\$\\$\\.b64" <<'GRIMOIRE_EOF'\\n([\\s\\S]*?)\\nGRIMOIRE_EOF`).exec(prompt); return m ? unb64(m[1]) : null }
 export const API = { name: 'api', path: 'repositories/api', agent: 'backend-engineer', tags: ['backend'], gate: null }
 export const INPUTS = { specPath: 'docs/specs/x.md', planPath: 'docs/plans/x.md', project: 'PROJ-700', repos: [API] }
 export const QUIET = { precheck: false, verifyFindings: false, telemetry: { enabled: false } }

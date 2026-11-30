@@ -57,8 +57,8 @@ const NO_SHIP = { deliver: 'end', builtinEnvChecks: false }
     by({ 'env:start': (p) => envReport(p) }), { args: { ...QUIET, root: ROOT, runId: 'run-p3', telemetry: { flushEvery: 100 } } })
   const scripts = calls.filter((c) => /^(journal#|ship:|seal:|env:)/.test(c.label)).map((c) => [c.label, scriptOf(c.prompt)])
   ok(scripts.length >= 3, `journal, ship and env scripts were dispatched (${scripts.map((s) => s[0]).join(', ')})`)
-  const wrong = scripts.filter(([, s]) => s.split('\n')[0] !== cd).map(([l]) => l)
-  eq(wrong, [], 'each one starts with the cd to the root')
+  const wrong = scripts.filter(([, s]) => s.split('\n')[0] !== ':' || s.split('\n')[1] !== cd).map(([l]) => l)
+  eq(wrong, [], 'each one starts with a bare `:` (what a glued-on `cd … &&` skips), then the cd to the root')
   ok(calls.filter((c) => /^journal#/.test(c.label)).every((c) => c.prompt.includes(`from \`${ROOT}\``)), 'the journal prompt names where it runs')
 }
 

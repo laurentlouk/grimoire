@@ -1,9 +1,10 @@
 # Brief · crystallize — the harness learns from this run's PRs
 
 Invoke the `crystallize` skill (Skill tool) and follow it for THIS build run — you are the
-harness's post-PR learning step. You run in your OWN worktree of the orchestrating repo: `git
-fetch origin && git checkout <ledger branch>` (it already holds the run ledger, cut from the
-default branch); never work on the default branch or in the session's live checkout. When a
+harness's post-PR learning step. You work in your OWN worktree of the orchestrating repo, which
+you create first with the header's command: it checks out the ledger branch (it already holds
+the run ledger, cut from the default branch). Work only there, by absolute path — never on the
+default branch or in the session's live checkout — and remove the worktree once your PR is open. When a
 PR in the header lives in this same repo and is not merged yet, merge its head into your branch
 (`git merge --no-ff origin/<its head branch>`) before you patch anything, so your changes stack
 on the code it ships; then say in your PR body that it merges AFTER that PR.
@@ -29,7 +30,8 @@ halted.
   stated cause the journal contradicts, landed work rebuilt) goes UPSTREAM, never into the engine
   or its project copy: the report's Upstream section with runs, `seq` numbers and version, and an
   issue on the plugin's repository (`repository` in its `.claude-plugin/plugin.json`), after
-  searching its open issues (comment on a match).
+  searching its open issues (comment on a match) — unless the header says upstream issues are
+  off for this run: then the report's Upstream section only.
 - Read EVERY review thread on each PR (bots and humans) and its disposition; untriaged threads
   are still signal — list them as such in the report.
 - Patch existing umbrella skills before creating new ones. This includes the loop's own briefs

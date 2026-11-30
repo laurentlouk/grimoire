@@ -103,7 +103,7 @@ const hydrateByPrompt = (prompt) => ({
   ok(calls.some((c) => c.label === 'impl:PROJ-660') && calls.some((c) => c.label === 'impl:PROJ-661'),
     'tasks were normalized to the tracker id BEFORE dispatch (impl labels)')
   ok(!calls.some((c) => c.label.startsWith('replan')), 'no replan was burned')
-  ok(calls.filter((c) => c.label.startsWith('hydrate:')).length === 2, 'the dependent hydrated in its own cycle (dependsOn unblocked by the landed tracker id)')
+  ok(calls.filter((c) => c.label.startsWith('hydrate:')).length === 1, 'the dependent rode along in cycle 1\'s hydration, matched by its ticket, and ran once PROJ-660 landed (dependsOn unblocked by the landed tracker id, no second hydration)')
   ok(!result.halt, 'the run did not halt')
 }
 

@@ -1,0 +1,1 @@
+{ "name": "tallyx", "type": "module", "bin": { "tallyx": "bin/tallyx.js" } }

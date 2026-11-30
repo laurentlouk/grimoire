@@ -131,7 +131,7 @@ let D1 = null
 {
   console.log('\n── K · ship and env dispatches: haiku, low effort, the runtime\'s closed option set')
   const sh = D1.calls.filter((c) => /^(ship|env):/.test(c.label))
-  ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && !c.opts.agentType), 'no kind, repo or task key reaches agent(); a generic agent on haiku/low')
+  ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort', 'agentType'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && [undefined, 'grimoire:scribe'].includes(c.opts.agentType)), 'no kind, repo or task key reaches agent(); the scribe (once the preflight saw it) or a generic agent, on haiku/low')
   ok(sh.every((c) => /## Brief\nYour FIRST action: Read `workflows\/briefs\/(ship|env)\.md`/.test(c.prompt)), 'each reads its brief')
 }
 {

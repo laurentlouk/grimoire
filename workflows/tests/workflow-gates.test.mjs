@@ -65,7 +65,7 @@ let PASS = 0, FAIL = 0
 // assertions about "the gate ran last" mean last among BUILD dispatches. Nor is the seal, which
 // checks the state marker on the PR the gate marked ready (and touches nothing else).
 const LEARNING = new Set(['harness-context', 'ledger', 'crystallize', 'seal'])
-const buildOnly = (order) => order.filter((l) => !LEARNING.has(l))
+const buildOnly = (order) => order.filter((l) => !LEARNING.has(l.replace(/~.*$/, ""))) // a retried ledger (ledger~r1) is learning too
 const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
 const unb64 = (s) => Buffer.from(String(s).replace(/\s+/g, ''), 'base64').toString('utf8') // journal and ledger payloads travel base64
 
@@ -810,7 +810,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
     return V('PASS')
   }
   {
-    const { result, calls } = await run('L1 · execute run loads harness context once, right after the index, and pastes agent memory into briefs', [APP_TASK], learner)
+    const { result, calls } = await run('L1 · execute run loads harness context once, right after the index, and pastes agent memory into briefs', [APP_TASK], learner, { extraArgs: { crystallize: 'always' } }) // a clean run: the learning step on request
     const labels = calls.map((c) => c.label)
     ok(labels.filter((l) => l === 'harness-context').length === 1, 'exactly one harness-context loader dispatch')
     ok(labels.indexOf('harness-context') === 1 && labels[0] === 'parse-index', 'the loader runs right after the slice index, before any hydration/implementer')
@@ -831,12 +831,12 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
     ok(result.harness && result.harness.ledger.path === LEDGER.path && result.harness.crystallize.prUrl === CRY.prUrl, 'the summary reports the ledger and the crystallize PR')
   }
   {
-    const { calls } = await run('L2 · after the PR, the ledger is written and crystallize runs — the last two dispatches', [APP_TASK], learner)
+    const { calls } = await run('L2 · after the PR, the ledger is written and crystallize runs — the last two dispatches', [APP_TASK], learner, { extraArgs: { crystallize: 'always' } }) // a clean run: the learning step on request
     const labels = calls.map((c) => c.label)
     ok(labels[labels.length - 2] === 'ledger' && labels[labels.length - 1] === 'crystallize', 'ledger then crystallize, after the gate/PR')
     const ledger = calls.find((c) => c.label === 'ledger')
     const payload = unb64((/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/.exec(ledger.prompt) || ['', ''])[1]) // base64 since 0.9.0: copied, never read
-    ok(ledger.opts.model === 'haiku' && /"project": "PROJ-600"/.test(payload) && /"prs"/.test(payload) && /harness\/run-/.test(ledger.prompt), 'the ledger writer gets the full JSON payload and the harness branch name')
+    ok(ledger.opts.model === 'haiku' && /"project":\s*"PROJ-600"/.test(payload) && /"prs"/.test(payload) && /harness\/run-/.test(ledger.prompt), 'the ledger writer gets the full JSON payload and the harness branch name')
     ok(!/"harnessMemory"/.test(payload), 'the ledger does not re-embed the memory stores')
     const cry = calls.find((c) => c.label === 'crystallize')
     ok(cry.opts.model === 'opus' && cry.prompt.includes(GATE_OK.prUrl) && cry.prompt.includes(LEDGER.path) && cry.prompt.includes(LEDGER.branch), 'crystallize is briefed with the PR, the ledger path and its branch')
@@ -849,7 +849,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
     const { calls } = await run('L2b · crystallize in its own worktree gets the journal by its absolute path in the main checkout', [APP_TASK], (label, prompt) => {
       if (label.startsWith('journal#')) return { runDir: ABS, lines: unb64((prompt.match(/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/) || ['', ''])[1]).replace(/\n$/, '').split('\n').length, bytes: 0 }
       return learner(label)
-    }, { extraArgs: { runId: 'run-wt', telemetry: { flushEvery: 50 } } })
+    }, { extraArgs: { runId: 'run-wt', telemetry: { flushEvery: 50 }, crystallize: 'always' } })
     const cry = calls.find((c) => c.label === 'crystallize')
     ok(cry && cry.prompt.includes(`\`${ABS}\` (this run) under \`/Users/me/project/.grimoire/runs/\``), 'crystallize is handed the absolute run dir and its parent, not a path relative to its own worktree')
     const j = calls.find((c) => c.label.startsWith('journal#'))

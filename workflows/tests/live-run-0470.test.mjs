@@ -1,0 +1,391 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  Regression tests — defects a live run of 0.47.0 found (2026-11-30)
+//  (orchestrate-loop.js)
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Run:  node workflows/tests/live-run-0470.test.mjs
+//
+//  A throwaway project on GitHub Issues (ids '#2', '#3', '#4') was built by the loop and by one
+//  agent, then scored on a hidden suite (docs/research/2026-11-30-loop-vs-solo.md). The loop:
+//    • dropped a valid hydration as HYDRATION_MISSING because the hydrator wrote '2' for '#2',
+//      and spent an opus replan on it before any code was written;
+//    • kept a false edge the index invented (#3 blocked on #2) although hydration, which read
+//      the issue in full, found none: two parallel tasks ran one after the other.
+//
+//  What this locks down:
+//    • a task hydrated (just in time or prefetched) or replanned under another spelling of its
+//      tracker id lands under the index's id; a replanned task's blockers are matched the same way
+//    • hydration's reading of an issue's blockers schedules it, both ways: a false edge lifts, a
+//      missing one holds the issue until its blocker lands; each change is journaled as `deps`
+//
+//  Same harness contract as the other loop tests: scripted agent stubs keyed by dispatch label.
+import { body, lockArgs, lockShim, happy, tick, T, impl, sandbox, scriptOf, RUN_BRANCH } from './support/script-harness.mjs'
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+let PASS = 0, FAIL = 0
+const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
+
+const INPUTS = { specPath: 'docs/specs/x.md', planPath: 'docs/plans/x.md', project: 'acme/tallyx#1',
+  repos: [{ name: 'api', path: 'repositories/api', agent: 'backend-engineer', tags: ['cli'], gate: null }],
+  precheck: false, verifyFindings: false, telemetry: { enabled: false }, execute: true }
+const issue = (id, dependsOn = []) => ({ id, title: `Title of ${id}`, repo: 'api', state: 'todo', assignee: '', dependsOn })
+const indexOf = (issues) => ({ slices: [{ slice: 1, sliceLabel: 'v', issues }], hookProblems: [] })
+// the GitHub hydrator observed live: the number without its '#'
+const bare = (id) => id.replace(/^#/, '')
+
+async function run(scenario, responder, args = {}) {
+  const calls = []
+  const agent = lockShim(async (prompt, opts = {}) => {
+    const label = opts.label || '?'
+    calls.push({ label, prompt, opts })
+    if (label === 'harness-context') return { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [] }
+    if (label === 'ledger') return { path: 'runs/x.json', branch: 'harness/run-x' }
+    if (label === 'crystallize') return { reports: [], skillsCreated: [], skillsPatched: [], memoryEntriesAdded: 0, docsSynced: [], prUrl: '', summary: '' }
+    const r = await responder(label, prompt, opts, calls)
+    return r === undefined ? happy(label, prompt) : r
+  })
+  const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
+  const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
+  const logs = []
+  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...lockArgs, ...args },
+    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  console.log(`\n── ${scenario}`); if (process.env.DBG && scenario.startsWith(process.env.DBG)) console.log(logs.join("\n"), "\nLABELS", calls.map((c) => c.label).join(" "), "\nDONE", JSON.stringify((result.done||[]).map((d) => d.id)), "\nNEEDS", JSON.stringify(result.needsAttention))
+  return { result, calls, logs, labels: calls.map((c) => c.label) }
+}
+// hydrate the issues a prompt asks for, from a table of tasks keyed by index id
+const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
+  tasks: Object.keys(table).filter((id) => prompt.includes(`- ${id} `)).map((id) => ({ ...table[id], id: spell(id), ticket: spell(id) })),
+})
+
+// ══════ 1 · just-in-time hydration answers '2' for '#2' → matched, no replan ══════
+{
+  const tasks = { '#2': T('#2'), '#3': T('#3') }
+  const { result, labels, logs } = await run('1 · hydrator drops the "#" → the task still runs under "#2"', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2'), issue('#3')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks, bare)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+  })
+  ok(!logs.some((l) => /hydration returned no task/.test(l)), 'no HYDRATION_MISSING')
+  ok(!labels.some((l) => l.startsWith('replan')), 'no replan was spent')
+  ok(labels.includes('impl:#2') && labels.includes('impl:#3'), 'both tasks dispatched under the index ids')
+  ok(result.done.map((d) => d.id).sort().join(',') === '#2,#3', 'both landed under "#2" and "#3"')
+}
+
+// ══════ 2 · ride-along and prefetch, both answered without the '#' → used, never hydrated twice ══════
+{
+  const tasks = { '#2': T('#2'), '#3': T('#3', { dependsOn: ['#2'] }), '#4': T('#4', { dependsOn: ['#3'] }) }
+  const { result, labels, calls } = await run('2 · #3 rides along with #2, #4 is prefetched while #3 runs — all spelled bare', async (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2'), issue('#3', ['#2']), issue('#4', ['#3'])])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks, bare)(p)
+    if (label === 'impl:#2') { await tick(20); return impl('aaaaaaa') }
+    if (label === 'impl:#3') { await tick(40); return impl('bbbbbbb', 'aaaaaaa') }
+    if (label.startsWith('impl:')) return impl('ccccccc', 'bbbbbbb')
+  })
+  const hydrations = labels.filter((l) => l.startsWith('hydrate:'))
+  const w1 = (calls.find((c) => c.label === 'hydrate:w1') || {}).prompt || ''
+  ok(w1.includes('- #2 ') && w1.includes('- #3 ') && !w1.includes('- #4 '), 'cycle 1 hydrates #2 with #3 riding along (it waits on #2 only), not #4')
+  ok(hydrations.join(',') === 'hydrate:w1,hydrate:p1', `then one prefetch for #4, and nothing hydrated twice (${hydrations.join(', ')})`)
+  ok(result.done.map((d) => d.id).sort().join(',') === '#2,#3,#4', 'all three landed under their index ids')
+}
+
+// ══════ 3 · a replanned task spelled '2', blocked on '1' → requeued as '#2' behind '#1' ══════
+{
+  let first = true
+  const tasks = { '#1': T('#1'), '#2': T('#2', { dependsOn: ['#1'] }) }
+  const { result, calls } = await run('3 · replan drops the "#" in its id and its blockers', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#1'), issue('#2', ['#1'])])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label === 'impl:#1') { if (first) { first = false; return { status: 'BLOCKED', summary: 'stuck', concerns: 'x' } } return impl('aaaaaaa') }
+    if (label === 'impl:#2') return impl('bbbbbbb')
+    if (label.startsWith('replan')) return { decision: 'REVISE', cause: 'code', reason: 'retry #1 first, then #2 on top', learnings: [],
+      tasks: [{ ...T('1'), id: '1', ticket: '1' }, { ...T('2'), id: '2', ticket: '2', dependsOn: ['1'] }] }
+  })
+  const order = calls.map((c) => c.label)
+  ok(result.done.map((d) => d.id).sort().join(',') === '#1,#2', 'the requeued tasks landed under "#1" and "#2"')
+  ok(!result.done.some((d) => d.id === '1' || d.id === '2'), 'no task landed under the bare spelling')
+  ok(order.lastIndexOf('impl:#2') > order.lastIndexOf('impl:#1'), '"#2" waited for "#1": its blocker "1" was matched, not read as outside the project')
+}
+
+// ══════ 4 · the index invents #3 → #2; prefetched hydration finds none → #3 runs beside #2 ══════
+{
+  let reviewed2 = false, sawReviewed2 = null
+  const tasks = { '#2': T('#2'), '#3': T('#3', { dependsOn: [] }) }
+  const { logs, result } = await run('4 · a false index edge lifts once hydration reads the issue', async (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2'), issue('#3', ['#2'])])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label === 'impl:#2') { await tick(30); return impl('aaaaaaa') }
+    if (/^(spec-hawk|break-it):#2/.test(label)) { await tick(60); reviewed2 = true; return { verdict: 'PASS', findings: [], summary: 'ok' } }
+    if (label === 'impl:#3') { sawReviewed2 = reviewed2; return impl('bbbbbbb') }
+  })
+  ok(logs.some((l) => /#3: hydration reads its blockers as \[none\], the index had \[#2\]/.test(l)), 'the disagreement is logged')
+  ok(sawReviewed2 === false, '#3 was dispatched before #2 finished review (it no longer waits on a false edge)')
+  ok(result.done.map((d) => d.id).sort().join(',') === '#2,#3', 'both landed')
+}
+
+// ══════ 5 · the index misses #3 → #2; hydration finds it → #3 held until #2 lands ══════
+{
+  let landed2 = false, sawLanded2 = null
+  const tasks = { '#2': T('#2'), '#3': T('#3', { dependsOn: ['#2'] }) }
+  const { logs, result } = await run('5 · a missing index edge holds the issue once hydration reads it', async (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2'), issue('#3')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label === 'impl:#2') { await tick(20); return impl('aaaaaaa') }
+    if (/^(spec-hawk|break-it):#2/.test(label)) { await tick(20); landed2 = true; return { verdict: 'PASS', findings: [], summary: 'ok' } }
+    if (label === 'impl:#3') { sawLanded2 = landed2; return impl('bbbbbbb', 'aaaaaaa') }
+  })
+  ok(logs.some((l) => /#3: held — hydration found it blocked on #2/.test(l)), 'the hold is logged')
+  ok(sawLanded2 === true, '#3 was dispatched only after #2 passed review')
+  ok(result.done.map((d) => d.id).sort().join(',') === '#2,#3', 'both landed')
+}
+
+// ══════ 6 · with a root, the precheck's command lines name the repo by its absolute path ══════
+{
+  const tasks = { '#2': T('#2') }
+  const { calls } = await run('6 · precheck fact sheet: absolute repo path under a root', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return { ...impl('aaaaaaa', '0000000'), firstSha: 'aaaaaaa' }
+    if (label.startsWith('precheck:')) return { verdict: 'PASS', problems: [], summary: 'ok' }
+  }, { precheck: true, root: '/work/space' })
+  const pc = (calls.find((c) => c.label === 'precheck:#2') || {}).prompt || ''
+  const gits = [...pc.matchAll(/git -C (\S+)/g)].map((m) => m[1])
+  ok(gits.length > 0, `the precheck prompt carries git command lines (${gits.length})`)
+  ok(gits.every((g) => g === '/work/space/repositories/api'), `every one names the repo absolutely (${[...new Set(gits)].join(' ')})`)
+}
+
+// ══════ 7 · a precheck that could not run is a logged skip, never a pass; the panel still runs ══════
+{
+  const tasks = { '#2': T('#2') }
+  const { result, logs, labels } = await run('7 · precheck UNRUNNABLE → skipped, not passed, panel runs', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+    if (label.startsWith('precheck:')) return { verdict: 'UNRUNNABLE', problems: [], summary: 'fatal: Invalid revision range' }
+  }, { precheck: true })
+  ok(result.precheckStats.unrunnable === 1, 'counted as unrunnable')
+  ok(result.precheckStats.failed === 0 && result.precheckStats.fixDispatches === 0, 'no fix bought for it')
+  ok(logs.some((l) => /#2: precheck could not run — skipped, not passed \(fatal: Invalid revision range\)/.test(l)), 'the skip is logged with its reason')
+  ok(labels.filter((l) => l.startsWith('precheck:')).length === 1, 'not retried into the same failure')
+  ok(labels.includes('spec-hawk:#2'), 'the panel still reviews the change')
+  ok(result.done.map((d) => d.id).join(',') === '#2', 'the task landed')
+}
+
+// ══════ 8 · the ledger: one verbatim script with its own worktree, run for real; crystallize likewise ══════
+{
+  const S = sandbox()
+  try {
+    const tasks = { '#2': T('#2') }
+    let ledgerPrompt = '', ledgerOut = ''
+    const { calls } = await run('8 · ledger script writes, commits and pushes from its own worktree', (label, p) => {
+      if (label === 'parse-index') return indexOf([issue('#2')])
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:')) return impl('aaaaaaa')
+    }, { root: S.W, crystallize: 'always' })
+    ledgerPrompt = (calls.find((c) => c.label === 'ledger') || {}).prompt || ''
+    const ledgerOpts = (calls.find((c) => c.label === 'ledger') || {}).opts || {}
+    const cryOpts = (calls.find((c) => c.label === 'crystallize') || {}).opts || {}
+    ok(ledgerOpts.isolation === undefined && cryOpts.isolation === undefined, 'neither ledger nor crystallize asks the runtime for worktree isolation')
+    const r = S.exec('bash', scriptOf(ledgerPrompt))
+    const rms = [...scriptOf(ledgerPrompt).matchAll(/rm -f ([^;\n|&]+)/g)].map((m) => m[1].trim())
+    ok(rms.length > 0 && rms.every((t) => !/\$(F|O|N)\b|\$\(/.test(t)), `every rm targets a path Claude Code's safety check can resolve: literals, $L and $$ only (${rms.join(' · ')})`)
+    ledgerOut = r.out
+    const m = /^LEDGER (\S+) (\S+)$/m.exec(ledgerOut)
+    ok(!!m, `the script prints LEDGER <path> <branch> (${ledgerOut.trim().split('\n').pop()})`)
+    if (m) {
+      const [, path, branch] = m
+      ok(/^runs\/\d{4}-\d\d-\d\d-.+\.json$/.test(path) && /^harness\/run-\d{4}-\d\d-\d\d-/.test(branch), 'path and branch carry the date and the project slug')
+      const pushed = S.sh(`git --git-dir=origin.git show ${branch}:${path}`)
+      ok(pushed.includes('acme/tallyx#1'), 'the ledger file reached origin on its branch')
+      ok(S.sh(`git --git-dir=origin.git rev-parse ${branch}~1`) === S.sh('git --git-dir=origin.git rev-parse main'), 'the branch is one commit on top of the default branch')
+    }
+    ok(S.sh('git branch --show-current', S.W) === RUN_BRANCH && S.sh('git status --porcelain', S.W) === '', 'the live checkout kept its branch and stayed clean')
+    ok(S.sh('git worktree list', S.W).split('\n').length === 1, 'the script removed its worktree')
+    const again = S.exec('bash', scriptOf(ledgerPrompt)).out
+    ok(/^LEDGER runs\/\S+-2\.json /m.test(again), 'a second ledger the same day gets the -2 suffix, on top of the first')
+    const cry = (calls.find((c) => c.label === 'crystallize') || {}).prompt || ''
+    ok(cry.includes(`worktree add ${S.W}/.worktrees/crystallize-`) && /worktree add \S+ harness\/run-x/.test(cry), 'crystallize is told to create its own worktree of the ledger branch, by absolute path')
+  } finally { S.done() }
+}
+
+// ══════ 9 · upstreamIssues: false — crystallize reports grimoire defects and files nothing ══════
+{
+  const tasks = { '#2': T('#2') }
+  const cry = async (args) => {
+    const { calls } = await run(`9 · crystallize, upstreamIssues ${JSON.stringify(args.upstreamIssues)}`, (label, p) => {
+      if (label === 'parse-index') return indexOf([issue('#2')])
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:')) return impl('aaaaaaa')
+    }, args)
+    return (calls.find((c) => c.label === 'crystallize') || {}).prompt || ''
+  }
+  const off = await cry({ upstreamIssues: false, crystallize: 'always' })
+  const on = await cry({ crystallize: 'always' })
+  ok(/Upstream issues are OFF for this run/.test(off) && /file or comment on NO issue/.test(off), 'off: the header says to report upstream defects and file nothing')
+  ok(on.length > 0 && !/Upstream issues are OFF/.test(on), 'by default: no such line (the brief files upstream issues as before)')
+}
+
+// ══════ 10 · the mechanical steps run on the scribe once the preflight saw it, else as before ══════
+{
+  const tasks = { '#2': T('#2') }
+  const MECH = /^(ship:|seal:|ledger$|journal#|env:|sync:)/
+  const go = async (name, args, silentScribe) => run(name, (label, p, o) => {
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+    if (label.startsWith('preflight:')) return silentScribe && o.agentType === 'grimoire:scribe' ? null : { ok: true }
+  }, args)
+  const a = await go('10a · the scribe answers the preflight → every mechanical step runs on it', {}, false)
+  const mechA = a.calls.filter((c) => MECH.test(c.label))
+  ok(a.labels.includes('preflight:grimoire:scribe'), 'the scribe is probed with the others')
+  ok(mechA.length >= 3 && mechA.every((c) => c.opts.agentType === 'grimoire:scribe'), `ship, seal and ledger dispatch as grimoire:scribe (${mechA.map((c) => c.label).join(', ')})`)
+  ok(a.calls.filter((c) => /^(impl:|spec-hawk:|break-it:|hydrate:)/.test(c.label)).every((c) => c.opts.agentType !== 'grimoire:scribe'), 'nothing that needs judgment does')
+  const b = await go('10b · the scribe is silent twice → the run goes on, on the default subagent', {}, true)
+  ok(!b.result.error && b.result.done.length === 1, 'not refused: built')
+  ok(b.labels.includes('preflight:grimoire:scribe~r1'), 'probed once more first')
+  ok(b.calls.filter((c) => MECH.test(c.label)).every((c) => c.opts.agentType === undefined), 'every mechanical step on the default subagent')
+  ok(b.logs.some((l) => /grimoire:scribe did not answer — the mechanical steps run on the default subagent/.test(l)), 'the fallback is logged')
+  const c = await go('10c · preflight off → the default subagent, never an unproven type', { preflight: false }, false)
+  ok(c.calls.filter((x) => MECH.test(x.label)).every((x) => x.opts.agentType === undefined) && c.result.done.length === 1, 'no scribe without a preflight')
+}
+
+// ══════ 11 · a state kind the tracker cannot show is asked for once, then never again ══════
+{
+  const tasks = { '#2': T('#2'), '#3': T('#3', { dependsOn: ['#2'] }) }
+  const { result, calls } = await run('11 · GitHub Issues has no "in progress": dropped after the first answer', async (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2'), issue('#3', ['#2'])])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label === 'impl:#2') { await tick(20); return impl('aaaaaaa') }
+    if (label.startsWith('impl:')) return impl('bbbbbbb', 'aaaaaaa')
+    if (label === 'status#1') return { moved: [], failed: ['#2: no in-progress state'], unsupported: ['in progress'] }
+    if (label.startsWith('status#')) return { moved: [...p.matchAll(/^- (#\d+) →/gm)].map((m) => m[1]) }
+  }, { trackerStatus: true })
+  const statuses = calls.filter((c) => c.label.startsWith('status#'))
+  ok(/#2 → in progress/.test(statuses[0] ? statuses[0].prompt : ''), 'the first batch asked for "in progress"')
+  ok(statuses.slice(1).every((c) => !/→ in progress/.test(c.prompt)), `no later batch asks for it (${statuses.length} batch(es))`)
+  ok(statuses.slice(1).some((c) => /→ in review/.test(c.prompt)), '"in review" moves go on')
+  ok(JSON.stringify(result.trackerStatus.unsupported) === '["in progress"]', 'the summary names the unsupported kind')
+}
+
+// ══════ 12 · a script still reaches the root when an agent glues its own failing `cd … &&` onto it ══════
+{
+  const S = sandbox()
+  try {
+    const tasks = { '#2': T('#2') }
+    const { calls } = await run('12 · `cd` aliased away + a glued-on `cd X &&`: the script still runs at the root', (label, p) => {
+      if (label === 'parse-index') return indexOf([issue('#2')])
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:')) return impl('aaaaaaa')
+    }, { root: S.W })
+    const ship = (calls.find((c) => /^ship:/.test(c.label)) || {}).prompt || ''
+    const head = scriptOf(ship).split('\n').slice(0, 2).join('\n') // the bare `:` and the cd to the root
+    ok(head.startsWith(':\nR='), 'the script opens with a bare `:` line, then the root')
+    // the shell of the live run: `cd` is a function calling a missing `z`; the agent prefixed its own cd
+    const glued = `cd() { z "$@"; }\ncd '${S.W}' && ${head}\npwd`
+    const r = S.exec('bash', glued)
+    ok(r.out.trim().split('\n').pop() === S.W || r.out.trim().split('\n').pop() === S.sh('pwd -P', S.W), `it ends at the root (${r.out.trim().split('\n').pop()})`)
+  } finally { S.done() }
+}
+
+// ══════ 13 · shell:cd — a `cd` aliased away refuses the run at start, with the fix ══════
+{
+  const S = sandbox()
+  try {
+    const tasks = { '#2': T('#2') }
+    let envPrompt = ''
+    const { result, labels } = await run('13 · the built-in shell:cd check', (label, p) => {
+      if (label === 'parse-index') {
+        envPrompt = p
+        // the index transcribes the start checks: shell:cd failed (127: `z` not found), the others passed
+        return { ...indexOf([issue('#2')]), envResults: [...p.matchAll(/\bsay (?:'([^']+)'|(power)) /g)].map((m) => m[1] || m[2]).map((name) => ({ name, exit: name === 'shell:cd' ? 127 : 0, output: name === 'shell:cd' ? '(eval):1: command not found: z' : '' })) }
+      }
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:')) return impl('aaaaaaa')
+    }, { root: S.W })
+    ok(/# shell:cd: a plain cd works in this shell/.test(envPrompt), 'the start checks carry shell:cd')
+    ok(result.error === 'environment_unavailable' && !labels.some((l) => l.startsWith('impl:')), `a failing shell:cd refuses the run before anything is built (${result.error})`)
+    ok(/Guard the alias the same way/.test(JSON.stringify(result)), 'the refusal carries the fix: guard the alias like the tool\'s own init')
+    // the script itself, in a shell whose cd calls a missing `z` (the live machine), and in a sane one
+    const line = (envPrompt.match(/^\( \( cd \/ && \[ "\$\(pwd\)" = \/ \] \).*$/m) || [''])[0]
+    ok(!!line, 'its probe is a plain `cd /` in a subshell')
+    const j = (/& J(\d+)=\$!/.exec(line) || [])[1]
+    const probe = (prelude) => S.exec('bash', `${prelude}\nE=$(mktemp -d)\n${line}\nwait "$J${j}"; cat "$E/${j}.rc"`).out.trim().split('\n').pop()
+    ok(probe('cd() { z "$@"; }') !== '0', 'it fails when cd calls a command that does not exist')
+    ok(probe(':') === '0', 'it passes in a shell whose cd works')
+  } finally { S.done() }
+}
+
+// ══════ 14 · crystallize runs when the run gave it something to learn from ══════
+{
+  const tasks = { '#2': T('#2') }
+  const clean = await run('14a · a clean run: ledger written, crystallize left for the review threads', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+  })
+  ok(clean.labels.includes('ledger') && !clean.labels.includes('crystallize'), 'the ledger is written, crystallize is not dispatched')
+  ok(clean.logs.some((l) => /a clean run .* crystallize skipped; run \/grimoire:crystallize once the PR's review threads settle/.test(l)), 'the skip says why and what to run later')
+  ok(clean.result.harness && clean.result.harness.skipped === 'clean run', 'result.harness says it was skipped')
+  let n = 0
+  const fixed = await run('14b · a run with a fix round: crystallize runs', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+    if (label.startsWith('fix:')) return impl('bbbbbbb', 'aaaaaaa')
+    if (label === 'spec-hawk:#2' && n++ === 0) return { verdict: 'FAIL', findings: [{ severity: 'major', file: 'src/a.js', line: 3, issue: 'the spec asks for X' }], summary: 'fail' }
+  })
+  ok(fixed.labels.some((l) => l.startsWith('fix:')) && fixed.labels.includes('crystallize'), `a fix round was bought, and crystallize ran (${fixed.labels.filter((l) => /^(fix:|crystallize)/.test(l)).join(', ')})`)
+  const always = await run('14c · crystallize: always', (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+  }, { crystallize: 'always' })
+  ok(always.labels.includes('crystallize'), "{crystallize:'always'} runs it after a clean run too")
+}
+
+// ══════ 15 · the ledger: compact, and sent once more when the writer returns nothing ══════
+{
+  const tasks = { '#2': T('#2') }
+  const calls = []
+  const AsyncFunction2 = Object.getPrototypeOf(async function () {}).constructor
+  let n = 0
+  const agent = lockShim(async (prompt, opts = {}) => {
+    const label = opts.label || '?'
+    calls.push({ label, prompt, opts })
+    if (label === 'parse-index') return indexOf([issue('#2')])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(prompt)
+    if (label === 'harness-context') return { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [] }
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+    if (label.startsWith('ledger')) return n++ === 0 ? { path: '', branch: '' } : { path: 'runs/x.json', branch: 'harness/run-x' }
+    if (label === 'crystallize') return { reports: [], skillsCreated: [], skillsPatched: [], memoryEntriesAdded: 0, docsSynced: [], prUrl: '', summary: '' }
+    return happy(label, prompt)
+  })
+  const fn = new AsyncFunction2('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
+  const logs = []
+  const result = await fn(agent, (th) => Promise.all(th.map((t) => Promise.resolve().then(t).catch(() => null))), async () => {}, (m) => logs.push(m), () => {},
+    { ...INPUTS, ...lockArgs }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  console.log('\n── 15b · the retry')
+  const ledgers = calls.filter((c) => c.label.startsWith('ledger')).map((c) => c.label)
+  ok(ledgers.join(',') === 'ledger,ledger~r1', `one retry after an empty answer (${ledgers.join(', ')})`)
+  ok(result.harness && result.harness.ledger && result.harness.ledger.path === 'runs/x.json', 'the retried ledger is the run\'s')
+  ok(logs.some((l) => /the ledger writer returned no ledger — sending it once more/.test(l)), 'the retry is logged')
+  const payload = (/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/.exec(calls.find((c) => c.label === 'ledger').prompt) || [])[1] || ''
+  const text = Buffer.from(payload.replace(/\s+/g, ''), 'base64').toString('utf8')
+  ok(text.trim().split('\n').length === 1 && JSON.parse(text).project === 'acme/tallyx#1', 'the payload is one line of compact JSON')
+}
+
+// ══════ 16 · a first run's missing run branch is no fetch warning ══════
+{
+  const tasks = { '#2': T('#2') }
+  const go = (b) => run(`16 · BRANCH ${b.sync} fetch=${b.fetch}`, (label, p) => {
+    if (label === 'parse-index') return { ...indexOf([issue('#2')]), runBranches: [{ repo: 'api', local: '', remote: '', ahead: '', ...b }] }
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+  })
+  const first = await go({ sync: 'missing', fetch: 'failed' })
+  ok(!first.logs.some((l) => /could not fetch origin\//.test(l)) && first.logs.some((l) => /no run branch \S+ yet, here or on origin — a first run/.test(l)), 'a first run says so, without the offline warning')
+  const behind = await go({ sync: 'behind', fetch: 'failed', local: 'aaaaaaa', remote: 'bbbbbbb' })
+  ok(behind.logs.some((l) => /could not fetch origin\//.test(l)), 'a branch that exists and could not be fetched still warns')
+}
+
+console.log(`\n${'═'.repeat(60)}\n${PASS} passed · ${FAIL} failed`)
+process.exit(FAIL ? 1 : 0)
