@@ -24,6 +24,9 @@
 //    • the reconcile script comes from a stage of its own (workflows/stages/reconcile.js, run through
 //      workflow()) before anything is dispatched; a stage that does not run, or answers another api,
 //      refuses the run with nothing dispatched
+//    • a checkout outside the one the session runs in gets a write probe in the preflight: each agent
+//      that edits files writes one file there with its Write tool; a refusal stops the run before any
+//      implementer (run #13: Claude Code refused an opus fix's Edit in another worktree)
 import { childWorkflow, stageRunner } from './support/child-workflow.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -204,6 +207,36 @@ try {
       const r = await runAll(() => undefined, {}, wf)
       ok(r.result.error === 'engine_incomplete' && r.calls.length === 0 && re.test(r.result.problems[0]) && /Copy the plugin's whole workflows\/ directory/.test(r.result.note), `${why}: engine_incomplete, no dispatch (${r.result.problems && r.result.problems[0]})`)
     }
+  }
+  {
+    console.log('\n── WP-1 · a checkout outside the session\'s: the agents that edit files probe their Write tool there')
+    const probeIndex = (sessionTop) => (label, p) => (label === 'parse-index' ? indexOf([T('PROJ-1')], { repoRoots: [{ name: 'api', root: '/wt/other/sandbox', branch: 'main' }], sessionTop, toolLatencySec: 1, home: '/home/me' }) : label.startsWith('hydrate:') ? { tasks: p.includes('- PROJ-1 ') ? [T('PROJ-1')] : [] } : undefined)
+    const refuse = 'This session is running in an isolated git worktree at /wt/me, but /wt/other/sandbox/.grimoire/x belongs to a different worktree.'
+    const r = await runAll((label, p, o) => {
+      if (label.startsWith('preflight:') && /Write tool/.test(p)) return { ok: true, wrote: false, writeError: refuse }
+      return probeIndex('/wt/me')(label, p)
+    }, { root: '/wt/other/sandbox' })
+    const pre = r.calls.filter((c) => c.label.startsWith('preflight:'))
+    const writeProbes = pre.filter((c) => /With your Write tool \(not Bash\), create `\/wt\/other\/sandbox\/\.grimoire\/preflight-write-[0-9a-f]+\.txt`/.test(c.prompt))
+    ok(writeProbes.map((c) => c.opts.agentType).join() === 'backend-engineer' && pre.filter((c) => !writeProbes.includes(c)).every((c) => /first and only action is the structured reply/.test(c.prompt)), `only the owner that edits files writes; the reviewer and the scribe answer as before (${pre.map((c) => c.label).join(', ')})`)
+    ok(/rm -f '\/wt\/other\/sandbox\/\.grimoire\/preflight-write-/.test(writeProbes[0].prompt), 'and deletes the file it wrote')
+    ok(r.result.error === 'write_refused' && /backend-engineer: This session is running in an isolated git worktree/.test(r.result.problems[0]) && /outside the checkout this session runs in \(\/wt\/me\)/.test(r.result.note), `refused, naming the agent, its refusal and the fix (${r.result.error})`)
+    ok(!r.labels.some((l) => /^(impl|fix|hydrate:w|journal)/.test(l)), 'no implementer, no cycle hydration')
+    const built = await runAll((label, p) => {
+      if (label.startsWith('preflight:') && /Write tool/.test(p)) return { ok: true, wrote: true }
+      return probeIndex('/wt/me')(label, p)
+    }, { root: '/wt/other/sandbox', repos: [{ name: 'api', path: '.', agent: 'general-purpose', gate: null }] })
+    ok(built.calls.some((c) => c.label === 'preflight:general-purpose' && /Write tool/.test(c.prompt)), 'a built-in owner is probed too: it always resolves, but it edits under the same guard')
+    ok(built.logs.some((l) => /^✓ write probe: general-purpose can write under \/wt\/other\/sandbox$/.test(l)) && built.result.done.length === 1, 'a file written: the run goes on, and says so')
+  }
+  {
+    console.log('\n── WP-2 · every checkout inside the session\'s, or no SESSION line: no write probe')
+    for (const [why, top] of [['inside', '/wt/other'], ['no SESSION line', '']]) {
+      const r = await runAll((label, p) => (label === 'parse-index' ? indexOf([T('PROJ-1')], { repoRoots: [{ name: 'api', root: '/wt/other/sandbox', branch: 'main' }], sessionTop: top, toolLatencySec: 1 }) : label.startsWith('hydrate:') ? { tasks: p.includes('- PROJ-1 ') ? [T('PROJ-1')] : [] } : undefined), { root: '/wt/other/sandbox' })
+      ok(r.calls.filter((c) => c.label.startsWith('preflight:')).every((c) => !/Write tool/.test(c.prompt)) && r.result.done.length === 1, `${why}: every preflight is the one-line reply`)
+    }
+    const r = await runAll(() => undefined)
+    ok(/echo "SESSION \$\(git rev-parse --show-toplevel 2>\/dev\/null\)"/.test(r.prompt('parse-index')) && /no `cd` before it/.test(r.prompt('parse-index')), "the probe's first call prints the session's own checkout, run from where the shell starts")
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true })

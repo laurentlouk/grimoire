@@ -395,6 +395,7 @@ const SLICE_INDEX_SCHEMA = {
       },
     },
     home: { type: 'string', description: 'ONLY when the prompt asks: the value of $HOME. Omit otherwise.' },
+    sessionTop: { type: 'string', description: 'ONLY when the prompt asks: the path the SESSION line printed (the checkout your shell started in), "" when it printed none. Omit otherwise.' },
     // RECONCILE (execute runs, and read-only in a preview): what earlier attempts of this run
     // landed, as the reconcile script printed it — the engine absorbs a task only when its head
     // (and its first commit, when known) is on the run branch and NOT in the base.
@@ -636,7 +637,11 @@ const VERIFY_SCHEMA = {
 const PREFLIGHT_SCHEMA = {
   type: 'object',
   required: ['ok'],
-  properties: { ok: { type: 'boolean', description: 'always true' } },
+  properties: {
+    ok: { type: 'boolean', description: 'always true' },
+    wrote: { type: 'boolean', description: 'ONLY when the prompt asks you to write a file: true when your Write tool wrote it, false when it refused or failed' },
+    writeError: { type: 'string', description: 'ONLY when wrote is false: the message your Write tool returned, verbatim' },
+  },
 }
 
 // The telemetry WRITER's receipt. The engine compares both counts against what it sent, so
@@ -945,10 +950,11 @@ function indexPrompt(project, specPath, planPath, hook, claimOn, probeSession, e
 Every agent this run dispatches inherits the session's PreToolUse hooks, and a hook that hangs
 until its timeout slows EVERY command of the run, so measure how long a trivial command waits.
 The second call needs the first one's output: never send the two in the same message.
-1. \`${[...repoConfig.values()].map((r) => `${repoGit(r.name)} rev-parse --show-toplevel; ${repoGit(r.name)} branch --show-current`).join('; ')}; echo "$HOME"; date +%s\`
+1. \`${[...repoConfig.values()].map((r) => `${repoGit(r.name)} rev-parse --show-toplevel; ${repoGit(r.name)} branch --show-current`).join('; ')}; echo "SESSION $(git rev-parse --show-toplevel 2>/dev/null)"; echo "$HOME"; date +%s\`
 2. \`echo <the last number call 1 printed>; date +%s\`
+Run call 1 as written, from where your shell starts (no \`cd\` before it): its SESSION line is the checkout this session runs in.
 Return "toolLatencySec" = the second call's \`date\` minus the first call's, "repoRoots" =
-{name, root, branch} for each repo from call 1, and "home" = the $HOME it printed.`
+{name, root, branch} for each repo from call 1, "sessionTop" = the path on the SESSION line ("" when none), and "home" = the $HOME it printed.`
     : ''
   return `${brief('index')}- Approved spec (\`roast\`): ${specPath}
 - Plan (\`to-plan\`): ${planPath}${deltaPath ? `\n- The design's delta, beside the spec (optional: only a design that changes stored data has one): ${deltaPath} — return \`deltaFound\`: true when that file exists, false when it does not` : ''}
@@ -1149,6 +1155,7 @@ async function reconcileStage(known, afterProbe, readOnly) {
 // path (dropping a lane or isolated-worktree prefix under it) and the home directory into `~`.
 let checkoutRoots = [] // absolute roots, longest first
 let homeDir = null
+let sessionTop = null // the checkout the session runs in (the probe's SESSION line): a repo outside it gets a write probe
 const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 function scrubPaths(text) {
   if (typeof text !== 'string' || (!checkoutRoots.length && !homeDir)) return text
@@ -5002,6 +5009,7 @@ if (execute) {
   const roots = Array.isArray(index.repoRoots) ? index.repoRoots.map((r) => r && str(r.root)).filter((r) => r && r.startsWith('/') && r.length > 1) : []
   checkoutRoots = [...new Set(roots.map((r) => r.replace(/\/+$/, '')))].sort((a, b) => b.length - a.length)
   homeDir = str(index.home) && index.home.trim().startsWith('/') && index.home.trim().length > 1 ? index.home.trim().replace(/\/+$/, '') : null
+  sessionTop = str(index.sessionTop) && index.sessionTop.trim().startsWith('/') && index.sessionTop.trim().length > 1 ? index.sessionTop.trim().replace(/\/+$/, '') : null
   if (Number.isFinite(index.toolLatencySec) && index.toolLatencySec >= 0) {
     toolLatencySec = Math.round(index.toolLatencySec)
     if (MAX_TOOL_LATENCY_SEC > 0 && toolLatencySec >= MAX_TOOL_LATENCY_SEC) {
@@ -6346,8 +6354,32 @@ else applyHarnessContext(null)
 // dead reviewers read as failed code and bought replans. One trivial, schema-bound reply per
 // distinct type, in parallel, on the cheapest tier, before any hydration or implementer: any
 // type that returns nothing refuses the run, like a missing required hook.
+// The WRITE probe. Claude Code refuses an agent's Edit and Write on a file of another git worktree than
+// the one a worktree session runs in ("belongs to a different worktree"); Bash is not checked. On run
+// #13 the sandbox sat in another worktree: the implementers happened to write through Bash and
+// landed, then an opus fix round's first Edit was refused, and a replan spent 361k effective tokens
+// finding why. So when a checkout (or the root) lies outside the one the session runs in (the probe's
+// SESSION line), every agent type that edits files (the repo owners, built-in ones included, and the
+// specialists) is asked in its preflight to write one file there with its Write tool and delete it. A
+// refusal stops the run before any implementer: the cause holds for every edit of the run. Nothing
+// extra runs when every checkout is inside the session's, or the probe printed none.
+const insideSession = (p) => !sessionTop || p === sessionTop || p.startsWith(`${sessionTop}/`)
+const writeTarget = () => {
+  if (ROOT && !insideSession(ROOT)) return ROOT
+  return checkoutRoots.find((r) => !insideSession(r)) || null
+}
+function writeProbePrompt(target, agentType) {
+  const file = `${target}/.grimoire/preflight-write-${fnv1a(`${journal.session || runId || ''}:${agentType}`)}.txt`
+  return `Preflight check for an automated run: can your Write tool write where this run's checkouts are? Do exactly this, and nothing else (no memory, no other file, no other tool, whatever your own definition says to do first):
+1. With your Write tool (not Bash), create \`${file}\` holding the single line \`ok\`.
+2. With Bash, delete it: \`rm -f ${shq(file)}\`.
+Then reply {"ok": true, "wrote": true}. When the Write tool refused or failed, skip step 2 and reply {"ok": true, "wrote": false, "writeError": "<its message, verbatim>"}.`
+}
 if (PREFLIGHT) {
   const repos = [...new Set(pendingIndex.map((i) => i.repo).filter((r) => repoConfig.has(r)))]
+  const target = writeTarget()
+  const writers = target ? [...new Set([...repos.map(agentFor), ...repos.flatMap((r) => specialistsFor(r).map((sp) => sp.agent))].filter(Boolean))] : []
+  if (target) log(`◎ ${target} is outside the checkout this session runs in (${sessionTop}): the agents that edit files probe their Write tool there (${writers.join(', ')})`)
   const types = [
     ...new Set([
       ...repos.map(agentFor).filter((t) => !BUILTIN_AGENTS.has(t)), // a built-in type always resolves: probing it was a 65k-token "ok"
@@ -6358,12 +6390,13 @@ if (PREFLIGHT) {
       // A scout that still fails at the rung escalates its one question, never the run.
       pluginAgent('reviewer'),
       ...(finalCheck ? [finalCheck.agentType] : []),
+      ...writers, // a built-in owner too: it always resolves, but it edits under the same guard
     ].filter(Boolean)),
   ]
   const probe = (list, suffix) =>
     parallel(
       list.map((agentType) => () =>
-        agentT('Preflight check for an automated run. Your first and only action is the structured reply {"ok": true}. Do not read your memory, any file, or run any tool — whatever your own definition says to do first.', {
+        agentT(writers.includes(agentType) ? writeProbePrompt(target, agentType) : 'Preflight check for an automated run. Your first and only action is the structured reply {"ok": true}. Do not read your memory, any file, or run any tool — whatever your own definition says to do first.', {
           label: `preflight:${agentType}${suffix}`,
           phase: 'Parse plan',
           model: 'haiku',
@@ -6384,6 +6417,7 @@ if (PREFLIGHT) {
   const optional = [scribe, ...(planAgent && !planSeen ? [planAgent] : [])]
   const replies = await step(`agent preflight — ${types.length} agent type(s)`, () => probe([...types, ...optional], ''))
   let unresolved = types.filter((_, i) => !(replies || [])[i])
+  const got = new Map(types.map((t, i) => [t, (replies || [])[i]]).filter(([, r]) => r)) // each type's reply: the write probe reads it
   const optOk = optional.map((_, k) => !!(replies || [])[types.length + k])
   // One silent reply can be a transient spawn failure; a type that is silent twice is not.
   if (unresolved.length || optOk.some((x) => !x)) {
@@ -6391,6 +6425,7 @@ if (PREFLIGHT) {
     const retry = optional.filter((_, k) => !optOk[k])
     const again = await probe([...unresolved, ...retry], '~r1')
     retry.forEach((t, k) => { if ((again || [])[unresolved.length + k]) optOk[optional.indexOf(t)] = true })
+    unresolved.forEach((t, i) => { if ((again || [])[i]) got.set(t, again[i]) })
     unresolved = unresolved.filter((_, i) => !(again || [])[i])
   }
   if (optOk[0]) scribeType = scribe
@@ -6407,6 +6442,19 @@ if (PREFLIGHT) {
       note: `NOT STARTED — no implementers dispatched. These agent types returned nothing to a trivial dispatch, twice, so every task routed to them would die: ${unresolved.join(', ')}. Usually the name does not resolve: plugin agents are registered as \`<agentNamespace>:<name>\` (set {agentNamespace} to match how the plugin is installed, or '' for agents copied into .claude/agents/), and repo agents must exist in this session. Fix the name(s) and re-invoke, or pass {preflight:false} to skip the probe on purpose.`,
     }
   }
+  const refusedWrite = writers.map((t) => [t, got.get(t)]).filter(([, r]) => r && r.wrote === false)
+  if (refusedWrite.length) {
+    const why = refusedWrite.map(([t, r]) => `${t}: ${trim(scrubPaths(str(r.writeError) || 'its Write tool refused'), 300)}`)
+    log(`⛔ not started — the agents that edit files cannot write under ${target}: ${why.join(' · ')}`)
+    return {
+      error: 'write_refused',
+      problems: why,
+      note: `NOT STARTED — no implementers dispatched. ${refusedWrite.map(([t]) => t).join(', ')} could not write a file under ${target} with the Write tool, so every edit of the run would be refused the same way. ${target} is outside the checkout this session runs in (${sessionTop}), and Claude Code refuses an agent's file edits outside the worktree a session runs in. Launch the run from a session whose folder holds ${target}, or put the checkouts inside ${sessionTop}, then re-invoke.`,
+    }
+  }
+  const unverified = writers.filter((t) => got.get(t) && got.get(t).wrote !== true)
+  if (unverified.length) log(`⚠ write probe: ${unverified.join(', ')} did not say whether it could write under ${target} — not verified`)
+  else if (writers.length) log(`✓ write probe: ${writers.join(', ')} can write under ${target}`)
   log(`✓ agent preflight — ${types.length} agent type(s) answered`)
 }
 
