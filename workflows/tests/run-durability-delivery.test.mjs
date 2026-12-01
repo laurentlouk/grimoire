@@ -181,6 +181,24 @@ let D1 = null
   ok(result.done.length === 1 && !result.halt, 'never more than that')
 }
 {
+  // A PR URL the scribe copied back feeds the next scripts' `gh pr view` / `gh pr edit`: a mistyped number
+  // would send them to someone else's PR. Only a plain pull-request URL is kept, and never over the known one.
+  const other = 'https://github.com/x/y/pull/8'
+  const r1 = await run('D3e · a later receipt naming another PR, or something that is not a PR URL, is not kept', [A, B, C],
+    by({ 'impl:PROJ-1': impl('aaaaaaa'), 'impl:PROJ-2': impl('bbbbbbb'), 'impl:PROJ-3': impl('ccccccc'), 'ship:api#2': (p) => ({ ...shipOk(p), prUrl: other }), 'ship:api#3': (p) => ({ ...shipOk(p), prUrl: 'pull/7; rm -rf ~' }) }),
+    { args: QUIET })
+  const ships = r1.calls.filter((c) => /^ship:api#\d+$/.test(c.label))
+  ok(ships.length >= 3 && ships.slice(1).every((c) => c.prompt.includes(PR_URL) && !c.prompt.includes(other)), `every later ship acts on ${PR_URL}, never on ${other}`)
+  ok(r1.logs.some((l) => l.includes(`ship:api#2: reported ${other}, but this run's PR for api is ${PR_URL} — kept ${PR_URL}`)), 'the other PR is logged and not kept')
+  ok(r1.logs.some((l) => /ship:api#3: "pull\/7; rm -rf ~" is not a pull request URL — not kept/.test(l)), 'the non-URL is logged and not kept')
+  ok(r1.result.shipped.api.prUrl === PR_URL && r1.result.done.length === 3, `shipped.api.prUrl stays ${PR_URL}`)
+  // the first copy is checked for shape too: a mangled one is never kept, and the next ship finds the PR from its branch
+  const r2 = await run('D3f · a first receipt whose URL is not a PR URL: nothing kept, the next ship looks the PR up', [A, B],
+    by({ 'impl:PROJ-1': impl('aaaaaaa'), 'impl:PROJ-2': impl('bbbbbbb'), 'ship:api#1': (p) => ({ ...shipOk(p), prUrl: 'https://github.com/x/y/pulls' }) }), { args: QUIET })
+  const s2 = r2.calls.find((c) => c.label === 'ship:api#2')
+  ok(!!s2 && /gh pr list --head/.test(s2.prompt) && !s2.prompt.includes('/pulls'), 'ship #2 holds no URL: it finds the PR with gh pr list --head')
+}
+{
   const chain = [T('#4'), T('#5', { dependsOn: ['#4'] }), T('#6', { dependsOn: ['#5'] })]
   const halting = by({ 'impl:#4': impl('aaaaaaa'), 'impl:#5': BLOCKED, 'replan#1': { decision: 'HALT', reason: 'stuck', learnings: [] } })
   const endRepo = [{ ...REPOS[0], deliver: 'end' }]

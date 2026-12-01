@@ -2568,6 +2568,25 @@ const asSha = (v) => {
   const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
   return SHA_RE.test(s) ? s : null
 }
+const PR_URL_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d{0,9}$/
+const asPrUrl = (v) => {
+  const s = typeof v === 'string' ? v.trim() : ''
+  return PR_URL_RE.test(s) ? s : null
+}
+function takePrUrl(st, repo, v, label) {
+  if (!str(v)) return false
+  const u = asPrUrl(v)
+  if (!u) {
+    log(`⚠ ${label}: "${trim(scrubPaths(String(v)), 120)}" is not a pull request URL — not kept`)
+    return false
+  }
+  if (st.prUrl && st.prUrl !== u) {
+    log(`⚠ ${label}: reported ${u}, but this run's PR for ${repo} is ${st.prUrl} — kept ${st.prUrl} (a copied URL never replaces the known one)`)
+    return false
+  }
+  st.prUrl = u
+  return true
+}
 const shaEq = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
 
 function reviewRange(impl, prev) {
@@ -5518,7 +5537,7 @@ function bookShip(repo, plan, r, label) {
   const halting = plan.mode === 'halt'
   const ev = { repo, mode: plan.mode, head: plan.head, pushed: plan.push ? false : null, failedStep: null }
   let detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
-  if (r && str(r.prUrl)) st.prUrl = r.prUrl.trim()
+  if (r) takePrUrl(st, repo, r.prUrl, label)
   const foundReady = !!r && (r.ready === true || (str(r.prUrl) && r.draft === false && r.pushed !== true && !r.failedStep))
   if (foundReady || (r && str(r.prUrl) && r.draft === false)) st.draft = false
   else if (r && str(r.prUrl) && st.draft !== false) st.draft = true
@@ -6080,7 +6099,7 @@ async function terminalSlot(repo) {
   if (!failed) {
     const st = shipStateOf(repo)
     st.draft = false
-    if (str(gate.prUrl)) st.prUrl = gate.prUrl.trim()
+    takePrUrl(st, repo, gate.prUrl, `gate:${repo}`)
     st.pushedHead = asSha(gate.headSha) || st.landedHead || st.pushedHead
     for (const d of doneTasks) if (d.repo === repo) st.pushedIds.add(d.id)
     sealsInFlight.push(sealMarker(repo, marker))
@@ -6169,7 +6188,7 @@ function stillRunningReason() {
   for (const p of prStates) {
     if (!/^open$/i.test(str(p.state) || '') || !str(p.url) || shipStateOf(p.repo).prUrl) continue
     const st = shipStateOf(p.repo)
-    st.prUrl = p.url.trim()
+    if (!takePrUrl(st, p.repo, p.url, 'parse-index')) continue
     st.draft = p.isDraft !== false
   }
   const rbOf = new Map((execute && Array.isArray(index.runBranches) ? index.runBranches : []).filter((b) => b && repoConfig.has(b.repo)).map((b) => [b.repo, b]))
@@ -6888,4 +6907,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 a99dc92ed254e3054127a0b2cdaa27eea073b45ff0a326ef95abb3b5ac841e40 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 7a9bb39c106a21e59b9a9c7fd530158ef0b133dcad6e162e78a4f626dc589e84 · do not edit: scripts/build-engine.mjs

@@ -219,14 +219,14 @@ async function eachShellAtOnce(header, block) {
     by({
       'impl:PROJ-1': impl('aaaaaaa'), 'impl:PROJ-2': () => (++infra === 1 ? BLOCKED : impl('bbbbbbb')), 'impl:PROJ-9': impl('ccccccc', 'aaaaaaa'),
       'replan#1': { decision: 'REVISE', cause: 'code', reason: 'retry infra, plus an api contract fix', learnings: [], tasks: [IN('PROJ-2'), T('PROJ-9', { files: ['src/proj9.ts — x'] })] },
-      'gate:api': { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x/y/pull/9' },
+      'gate:api': { status: 'DONE', summary: 'green', prUrl: PR_URL }, // the draft PR the ships opened: a gate reports the PR it marked ready
     }), { args: { ...QUIET, repos: [API, INFRA] } })
   const gates = labels.map((l, i) => [l, i]).filter(([l]) => l === 'gate:api').map(([, i]) => i)
   eq(gates.length, 2, 'api gates twice (once before the replan, once after the new work landed)')
   ok(!labels.slice(gates[0] + 1).some((l) => /^ship:api#\d/.test(l)), 'no land ship for api after its PR was marked ready')
-  ok(logs.some((l) => /api: no ship — its PR https:\/\/github\.com\/x\/y\/pull\/9 is out of draft, and only the gate pushes to a ready PR; PROJ-9 waits for api's next terminal slot/.test(l)), 'logged: PROJ-9 waits for the next terminal slot')
+  ok(logs.some((l) => /api: no ship — its PR https:\/\/github\.com\/x\/y\/pull\/7 is out of draft, and only the gate pushes to a ready PR; PROJ-9 waits for api's next terminal slot/.test(l)), 'logged: PROJ-9 waits for the next terminal slot')
   const g2 = calls.filter((c) => c.label === 'gate:api')[1].prompt
-  ok(g2.includes('https://github.com/x/y/pull/9 is already READY') && g2.includes('over EVERY task listed below') && !g2.includes('gh pr ready https://') && g2.includes('PROJ-9'), 'the second gate: the PR is already ready — push, rewrite the body over every task (PROJ-9 listed), no `gh pr ready`')
+  ok(g2.includes(`${PR_URL} is already READY`) && g2.includes('over EVERY task listed below') && !g2.includes('gh pr ready https://') && g2.includes('PROJ-9'), 'the second gate: the PR is already ready — push, rewrite the body over every task (PROJ-9 listed), no `gh pr ready`')
   eq(result.prs.map((p) => [p.repo, p.id]), [['api', 'api:gate'], ['infra', 'infra:gate']], 'result.prs lists api once (the latest gate)')
   eq([result.shipped.api.draft, result.draftPrs], [false, {}], 'api: out of draft, no draft PR left')
   void prompt

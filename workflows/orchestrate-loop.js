@@ -3237,6 +3237,30 @@ const asSha = (v) => {
   const s = typeof v === 'string' ? v.trim().toLowerCase() : ''
   return SHA_RE.test(s) ? s : null
 }
+// A PR URL an agent copied back (a ship's or a seal's receipt, the gate, the index's reconcile) feeds
+// the next scripts' `gh pr view` / `gh pr edit`, so one mistyped number would send them to another PR.
+// Only a plain pull-request URL is taken, and once a repo's run PR is known a reply naming another is
+// not: the PR of a run branch does not change mid-run, and the scripts find it again from the branch
+// when they hold none (`gh pr list --head`).
+const PR_URL_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d{0,9}$/
+const asPrUrl = (v) => {
+  const s = typeof v === 'string' ? v.trim() : ''
+  return PR_URL_RE.test(s) ? s : null
+}
+function takePrUrl(st, repo, v, label) {
+  if (!str(v)) return false
+  const u = asPrUrl(v)
+  if (!u) {
+    log(`⚠ ${label}: "${trim(scrubPaths(String(v)), 120)}" is not a pull request URL — not kept`)
+    return false
+  }
+  if (st.prUrl && st.prUrl !== u) {
+    log(`⚠ ${label}: reported ${u}, but this run's PR for ${repo} is ${st.prUrl} — kept ${st.prUrl} (a copied URL never replaces the known one)`)
+    return false
+  }
+  st.prUrl = u
+  return true
+}
 // Two SHAs name the same commit when one is a prefix of the other (a short SHA meets its full form).
 const shaEq = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
 
@@ -7106,7 +7130,7 @@ function bookShip(repo, plan, r, label) {
   const halting = plan.mode === 'halt'
   const ev = { repo, mode: plan.mode, head: plan.head, pushed: plan.push ? false : null, failedStep: null } // pushed null: nothing to push
   let detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
-  if (r && str(r.prUrl)) st.prUrl = r.prUrl.trim()
+  if (r) takePrUrl(st, repo, r.prUrl, label)
   // out of draft is sticky: a receipt of a ship that started before the gate never turns it back
   const foundReady = !!r && (r.ready === true || (str(r.prUrl) && r.draft === false && r.pushed !== true && !r.failedStep))
   if (foundReady || (r && str(r.prUrl) && r.draft === false)) st.draft = false
@@ -7789,7 +7813,7 @@ async function terminalSlot(repo) {
   if (!failed) {
     const st = shipStateOf(repo)
     st.draft = false
-    if (str(gate.prUrl)) st.prUrl = gate.prUrl.trim()
+    takePrUrl(st, repo, gate.prUrl, `gate:${repo}`)
     st.pushedHead = asSha(gate.headSha) || st.landedHead || st.pushedHead // the gate pushed the run branch: at least the last landed head
     for (const d of doneTasks) if (d.repo === repo) st.pushedIds.add(d.id) // the gate pushed the final head: everything landed here is on the PR
     // Not awaited here: the seal only guards a resume on ANOTHER machine, and nothing the run does next
@@ -7901,7 +7925,7 @@ function stillRunningReason() {
   for (const p of prStates) {
     if (!/^open$/i.test(str(p.state) || '') || !str(p.url) || shipStateOf(p.repo).prUrl) continue
     const st = shipStateOf(p.repo)
-    st.prUrl = p.url.trim()
+    if (!takePrUrl(st, p.repo, p.url, 'parse-index')) continue
     st.draft = p.isDraft !== false
   }
   const rbOf = new Map((execute && Array.isArray(index.runBranches) ? index.runBranches : []).filter((b) => b && repoConfig.has(b.repo)).map((b) => [b.repo, b]))
