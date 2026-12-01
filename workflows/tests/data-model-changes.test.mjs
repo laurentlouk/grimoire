@@ -76,7 +76,7 @@ const shipFor = (X, seen) => (p) => { seen.push(p); const r = X.exec('bash', scr
 const deltaPayload = (p) => { const m = /cat > "\$E\.b64" <<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/.exec(scriptOf(p)); return m ? JSON.parse(unb64(m[1])) : null }
 // the PR description a ship script carries (decoded to $F)
 const bodyOf = (p) => { const m = /cat > "\$F\.b64" <<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/.exec(scriptOf(p)); return m ? unb64(m[1]) : '' }
-const hydrateOf = (calls) => (calls.find((c) => c.label.startsWith('hydrate:')) || {}).prompt || ''
+const hydrateOf = (calls) => (calls.find((c) => /^hydrate:[wp]/.test(c.label)) || {}).prompt || '' // a cycle's: the early one cannot know yet whether the delta exists
 const section = (body) => { const i = body.indexOf('### Data model and architecture changes'); return i < 0 ? null : body.slice(i).split('\n<!-- grimoire:state')[0].trimEnd().split('\n') }
 
 // ══════════════ M1 · keep one, revert another ══════════════

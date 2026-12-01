@@ -304,7 +304,8 @@ const PR = (marker, extra = {}) => ({ repo: 'api', url: 'https://github.com/x/y/
   ok(logs.some((l) => /run state taken from the PR marker of api \(https:\/\/github\.com\/x\/y\/pull\/7\)/.test(l)), 'logged')
 
   const all = await run('M1b · every task absorbed, the PR still a draft → only the terminal slot runs', [TASK], happy, { args: QUIET, index: ON('PROJ-1', { prState: [PR(markerOf(stateOf()))] }) })
-  ok(!all.labels.some((l) => l.startsWith('impl:') || l.startsWith('hydrate:')) && all.labels.includes('gate:api') && all.result.prs.length === 1, 'no implementer; the sweep and the gate ship the PR')
+  // (the early hydration, sent beside the index before the marker is read, finds nothing pending to give)
+  ok(!all.labels.some((l) => l.startsWith('impl:') || /^hydrate:[wp]/.test(l)) && all.labels.includes('gate:api') && all.result.prs.length === 1, 'no implementer, no cycle hydration; the sweep and the gate ship the PR')
   const shipped = await run('M1c · every task absorbed, the PR already out of draft → nothing to run', [TASK], happy, { args: QUIET, index: ON('PROJ-1', { prState: [PR(markerOf(stateOf()), { isDraft: false })] }) })
   ok(/Nothing to run/.test(shipped.result.note) && shipped.result.resumedLanded.length === 1 && !shipped.labels.some((l) => l.startsWith('gate:')), 'returns early, reporting what it absorbed')
 }

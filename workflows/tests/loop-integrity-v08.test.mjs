@@ -270,7 +270,7 @@ for (const maxPrecheckFixes of [1, 3]) {
   ok(pre.length > 0 && pre.every((c) => c.opts.model === 'haiku' && c.opts.effort === 'low' && c.opts.schema && /reply/i.test(c.prompt)), 'each probe is a trivial schema-bound reply on haiku')
   eq({ error: result.error, problems: result.problems }, { error: 'agents_unavailable', problems: ['grimoire:reviewer'] }, 'refused with the unresolvable type named')
   ok(/agentNamespace/.test(result.note) && /preflight:false/.test(result.note), 'the note names the likely cause and the escape hatch')
-  ok(!labels.some((l) => l.startsWith('hydrate:') || l.startsWith('impl:')), 'no hydration, no implementer')
+  ok(!labels.some((l) => /^hydrate:[wp]/.test(l) || l.startsWith('impl:')), 'no cycle hydration, no implementer (the early one, read-only, went out beside the index)')
 }
 {
   const { result, labels } = await run('4b · every type answers → the run proceeds; {preflight:false} skips the probe', [T('PROJ-1')], (label) => {

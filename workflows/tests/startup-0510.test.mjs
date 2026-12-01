@@ -15,11 +15,46 @@
 //      project, repos and agents; its JSON is what the loader returns; the four steps stay as the
 //      fallback, anchored at the root
 //    • a memory string the loader returned as a pair of quotes is empty, never pasted into a brief
+//    • the first cycle is hydrated BESIDE the index, once the harness context is in: it lists its own
+//      issues, carries the memory and learnings, and the loop adopts its tasks before the first cycle,
+//      checked against the index (a task it does not list is dropped, a blocked one waits as a prefetch,
+//      an issue left out is hydrated by the cycle); nothing taken on input problems or no reply; off
+//      with claims, a resumeState, a preview or {hydrateEarly: false}
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { run, T, impl, V } from './support/script-harness.mjs'
+import { run, T, impl, V, body, INPUTS, QUIET, lockArgs, indexOf, tick } from './support/script-harness.mjs'
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+// Like the shared run(), but the responder answers first, hydrations included, and the dispatch
+// times are recorded (the early hydration must go out before the index returns).
+async function runAll(responder, args = {}) {
+  const calls = []
+  const agent = async (prompt, opts = {}) => {
+    const label = opts.label || '?'
+    const call = { label, prompt, opts, at: calls.length }
+    calls.push(call)
+    const r = await responder(label, prompt, opts, calls)
+    call.done = true
+    if (r !== undefined) return r
+    if (label === 'harness-context') return { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [] }
+    if (label === 'ledger') return { path: 'runs/x.json', branch: 'harness/run-x' }
+    if (label === 'crystallize') return { reports: [], skillsCreated: [], skillsPatched: [], memoryEntriesAdded: 0, docsSynced: [], prUrl: '', summary: '' }
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+    if (label.startsWith('gate:')) return { status: 'DONE', summary: 'green' }
+    if (label.startsWith('integrate:')) return { status: 'MERGED', headSha: 'eeeeeee' }
+    return V('PASS')
+  }
+  const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
+  const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
+  const logs = []
+  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...QUIET, ...lockArgs, ...args },
+    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  const labels = calls.map((c) => c.label)
+  return { result, calls, logs, labels, prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
+}
+const listed = (prompt, ids) => ids.filter((id) => prompt.includes(`- ${id} `))
 
 let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
@@ -53,6 +88,78 @@ try {
     ok(!r.prompt('hydrate:w1').includes('## Harness memory'), 'no harness-memory block in the hydration')
     ok(/## Your memory [^\n]*\n\(no entries yet\)\n/.test(r.prompt('impl:PROJ-1')) && !r.prompt('impl:PROJ-1').includes("\n''\n"), "the implementer's memory reads as empty, not as a pair of quotes")
     ok(r.calls.filter((c) => /^(spec-hawk|break-it|precheck)/.test(c.label)).some((c) => c.prompt.includes('Reviewers cite path:line (2026-11-01).')), 'a real entry still reaches its agent')
+  }
+  {
+    console.log('\n── EH-1 · the first cycle is hydrated beside the index, and the loop takes its tasks')
+    // PROJ-1 and PROJ-2 are ready, PROJ-3 waits on both (it rides along), PROJ-4 waits on PROJ-3
+    const tasks = [T('PROJ-1'), T('PROJ-2'), T('PROJ-3', { dependsOn: ['PROJ-1', 'PROJ-2'] }), T('PROJ-4', { dependsOn: ['PROJ-3'] })]
+    let earlyBeforeIndex = false
+    const r = await runAll(async (label, p, o, calls) => {
+      if (label === 'parse-index') {
+        for (let i = 0; i < 40 && !calls.some((c) => c.label === 'hydrate:early'); i++) await tick(5)
+        earlyBeforeIndex = calls.some((c) => c.label === 'hydrate:early')
+        return indexOf(tasks)
+      }
+      if (label === 'harness-context') return { harnessMemory: 'Ledgers live in runs/ (2026-12-01).', agentMemory: {}, priorLearnings: [{ text: 'api: pin the serializer', repos: ['api'] }], priorLedgers: ['runs/a.json'] }
+      if (label === 'hydrate:early') return { tasks: [{ ...T('PROJ-1') }, { ...T('2'), ticket: 'PROJ-2' }, { ...T('PROJ-3'), dependsOn: ['PROJ-1', 'PROJ-2'] }, { ...T('PROJ-9') }] }
+      if (label.startsWith('hydrate:')) return { tasks: tasks.filter((t) => p.includes(`- ${t.id} `)).map((t) => ({ ...t })) }
+    }, { toolHints: { tracker: 'GitHub Issues through the gh CLI' } })
+    const early = r.calls.find((c) => c.label === 'hydrate:early')
+    ok(earlyBeforeIndex, 'it goes out while the index is still running')
+    ok(r.labels.indexOf('hydrate:early') > r.labels.indexOf('harness-context') && early.prompt.includes('Ledgers live in runs/ (2026-12-01).') && early.prompt.includes('api: pin the serializer'), 'after the harness context: it carries the memory and the learnings')
+    ok(/list them yourself/.test(early.prompt) && listed(early.prompt, tasks.map((t) => t.id)).length === 0 && /at most 3 per repo/.test(early.prompt) && /at most 2 in all/.test(early.prompt), 'it lists its own issues: the unblocked ones (at most maxPerRepo a repo) and their ride-alongs (at most hydrateAhead)')
+    ok(early.opts.agentType === 'grimoire:planner' && early.opts.schema && early.opts.model === 'sonnet', 'on the planner, the tracker being a CLI')
+    const cycle = r.calls.filter((c) => /^hydrate:[wp]/.test(c.label))
+    ok(cycle.length === 1 && listed(cycle[0].prompt, ['PROJ-1', 'PROJ-2', 'PROJ-3', 'PROJ-4']).join() === 'PROJ-4', `the cycles hydrate only what it left out (${cycle.map((c) => `${c.label}: ${listed(c.prompt, ['PROJ-1', 'PROJ-2', 'PROJ-3', 'PROJ-4']).join(' ')}`).join('; ')})`)
+    ok(r.labels.indexOf('impl:PROJ-1') >= 0 && r.labels.indexOf('impl:PROJ-2') >= 0 && r.labels.indexOf('impl:PROJ-1') < r.labels.findIndex((l) => /^hydrate:[wp]/.test(l)), 'the first implementers start on its tasks, before any cycle hydration')
+    ok(r.prompt('impl:PROJ-3').includes('This task was hydrated before PROJ-1, PROJ-2 landed') && !r.prompt('impl:PROJ-1').includes('was hydrated before'), 'a ride-along waits as a prefetch does, and its brief says what it was hydrated before')
+    ok(r.result.done.map((d) => d.id).sort().join() === 'PROJ-1,PROJ-2,PROJ-3,PROJ-4', 'all four land, under the index ids (PROJ-2 matched by its ticket)')
+    ok(r.logs.some((l) => /^◌ early hydration: 2 task\(s\) ready \(PROJ-1, PROJ-2\), 1 ahead \(PROJ-3\) · 1 not taken/.test(l)), 'logged: ready, ahead, and the task the index does not list (PROJ-9) not taken')
+  }
+  {
+    console.log('\n── EH-2 · input problems, no reply, or a silent planner: nothing taken, the first cycle hydrates as before')
+    const tasks = [T('PROJ-1')]
+    for (const [why, reply] of [['input problems', { tasks: [{ ...T('PROJ-1'), taskText: 'from the early one' }], inputProblems: ['the plan and the issue disagree'] }], ['no reply', null]]) {
+      const r = await runAll((label, p) => {
+        if (label === 'parse-index') return indexOf(tasks)
+        if (label === 'hydrate:early') return reply
+        if (label.startsWith('hydrate:')) return { tasks: [{ ...T('PROJ-1'), taskText: 'from the cycle' }] }
+      })
+      ok(r.labels.includes('hydrate:w1') && r.prompt('impl:PROJ-1').includes('from the cycle') && r.result.done.length === 1, `${why}: hydrate:w1 builds the task`)
+      ok(r.logs.some((l) => new RegExp(`early hydration ${reply ? 'reported input problems' : 'returned nothing'} — the first cycle hydrates as usual`).test(l)), `${why}: logged`)
+    }
+    const GH = { toolHints: { tracker: 'GitHub Issues through the gh CLI' } }
+    const silent = await runAll((label, p, o) => {
+      if (o && o.agentType === 'grimoire:planner') return null
+      if (label.startsWith('parse-index')) return indexOf(tasks)
+      if (label.startsWith('hydrate:')) return { tasks: tasks.filter((t) => p.includes(`- ${t.id} `)).map((t) => ({ ...t })) }
+    }, GH)
+    const e = silent.calls.find((c) => c.label === 'hydrate:early')
+    ok(e && !e.opts.agentType && silent.labels.includes('harness-context~d'), 'a planner that left a start-up read unanswered: the early hydration goes to the default subagent')
+  }
+  {
+    console.log('\n── EH-3 · no delta found: an early task builds none of one')
+    const ch = { id: 'D1', op: 'add', target: 'api:db/books.subtitle', why: 'shown on the page' }
+    const r = await runAll((label) => {
+      if (label === 'parse-index') return indexOf([T('PROJ-1')], { deltaFound: false })
+      if (label === 'hydrate:early') return { tasks: [{ ...T('PROJ-1'), deltaChanges: [ch] }] }
+    })
+    ok(/The design's delta: `docs\/specs\/x\.delta\.json` \(brief: "The design's delta"\) — only if that file exists/.test(r.prompt('hydrate:early')), 'the early prompt names the delta conditionally (the index has not said yet whether it exists)')
+    ok(!r.labels.some((l) => /^hydrate:[wp]/.test(l)) && !r.prompt('impl:PROJ-1').includes('api:db/books.subtitle'), 'its task is taken, and the change it copied is not built')
+  }
+  {
+    console.log('\n── EH-4 · off: claims, a resumed run, a preview, or {hydrateEarly: false}')
+    const plain = (label, p) => {
+      if (label.startsWith('parse-index')) return indexOf([T('PROJ-1')])
+      if (label.startsWith('hydrate:')) return { tasks: [{ ...T('PROJ-1') }] }
+      if (label.startsWith('claim') || label.startsWith('release') || label.startsWith('status')) return { ok: true, results: [] }
+    }
+    for (const [why, args] of [['claims on', { claim: { identity: 'grimoire-bot' } }], ['a resumeState', { resumeState: { landedTasks: [] }, runId: 'r-1' }], ['hydrateEarly: false', { hydrateEarly: false }]]) {
+      const r = await runAll(plain, args)
+      ok(!r.labels.includes('hydrate:early') && r.labels.includes('hydrate:w1'), `${why}: no early hydration, the cycle hydrates`)
+    }
+    const preview = await runAll(plain, { execute: false })
+    ok(!preview.labels.some((l) => l.startsWith('hydrate:')), 'a preview hydrates nothing')
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true })

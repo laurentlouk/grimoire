@@ -1072,16 +1072,23 @@ function routingTable() {
 }
 
 function hydratePrompt(project, issues, learnings, claim) {
+  const early = issues == null
+  const which = early
+    ? `## Which issues: this run's first cycle — list them yourself
+The run's index is being built beside you, so this dispatch carries no list. List the open work items of tracker project ${project} (not done, not canceled) and, for each, the open items that block it: the header's tool hint says how. Then fetch the FULL bodies of exactly these, no others:
+- the items no open item of the project blocks: at most ${MAX_PER_REPO} per repo, smallest slice first;${HYDRATE_AHEAD > 0 ? `\n- and, at most ${HYDRATE_AHEAD} in all, the items whose every open blocker is one of those.` : ''}
+Set each task's \`slice\` and \`sliceLabel\` from its slice tag, and \`dependsOn\` from its blockers. A project with no open item: return \`tasks: []\`. The run checks your choice against its index: a task it does not need yet waits, one it needs and you left out is hydrated later.`
+    : `## Fetch the FULL bodies of exactly these issues — no others
+${issues.map((i) => `- ${i.id} (${i.repo}, slice ${i.slice ?? 0})${i.title ? ` — ${i.title}` : ''}`).join('\n')}`
   return `${harnessBlock()}${brief('hydrate')}${artifacts()} Tracker project ${project}.
 
-## Fetch the FULL bodies of exactly these issues — no others
-${issues.map((i) => `- ${i.id} (${i.repo}, slice ${i.slice ?? 0})${i.title ? ` — ${i.title}` : ''}`).join('\n')}
+${which}
 
 ## The repos and who may build their tasks — set \`repo\`, then route \`agent\` × \`model\` (brief: "Route each task")
 ${routingTable()}
 ${
-    hasDelta
-      ? `\n## The design's delta: \`${deltaPath}\` (brief: "The design's delta")
+    hasDelta || (early && deltaPath)
+      ? `\n## The design's delta: \`${deltaPath}\` (brief: "The design's delta")${early ? ' — only if that file exists: when it does not, every task\'s `deltaChanges` is []' : ''}
 For each task, set \`deltaChanges\` to the delta's \`data\` changes it builds, and its \`architecture\` changes: those whose \`slice\` is the task's slice, or that its issue names. Copy each \`{id, op, target, why}\` verbatim; [] when none.\n`
       : ''
   }${
@@ -3850,6 +3857,7 @@ const startEnvChecks = execute ? [...builtinChecksFor(repoList.map((r) => r.name
 const trackerByCli = /\bgh\b|\bcli\b/i.test(String(toolHints.tracker || '')) && !/mcp__/i.test(String(toolHints.tracker || ''))
 const startPlanner = PREFLIGHT ? pluginAgent('planner') : null
 let startPlannerAnswered = false
+let startPlannerSilent = false
 async function onStartPlanner(type, label, send) {
   if (!type) return send(null, label)
   const r = await send(type, label)
@@ -3857,6 +3865,7 @@ async function onStartPlanner(type, label, send) {
     startPlannerAnswered = true
     return r
   }
+  startPlannerSilent = true
   log(`◎ ${label}: ${type} returned nothing — sent again on the default subagent`)
   return send(null, `${label}~d`)
 }
@@ -3889,6 +3898,40 @@ const harnessContextLoad = execute
       ),
     )
   : null
+
+function applyHarnessContext(ctx) {
+  if (ctx) {
+    const memText = (v) => (typeof v === 'string' && !/^\s*(""|'')?\s*$/.test(v) ? v : '')
+    harnessMemory = memText(ctx.harnessMemory)
+    agentMemory = Object.fromEntries(Object.entries(ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}).map(([k, v]) => [k, memText(v)]))
+    for (const [repo, block] of Object.entries(ctx.factBlocks && typeof ctx.factBlocks === 'object' ? ctx.factBlocks : {})) if (factsOn() && factsValid(block)) factBlocks[repo] = block
+    for (const [repo, ids] of Object.entries(ctx.factIds && typeof ctx.factIds === 'object' ? ctx.factIds : {})) if (Array.isArray(ids)) factIds[repo] = ids.filter((x) => typeof x === 'string')
+    priorLearnings = Array.isArray(ctx.priorLearnings) ? ctx.priorLearnings.map((l) => toLearning(l, [])).filter(Boolean) : []
+    for (const h of Array.isArray(ctx.policyHistory) ? ctx.policyHistory : [])
+      if (h && typeof h.repo === 'string' && Number.isInteger(h.fast) && Number.isInteger(h.escalated) && h.fast > 0 && h.escalated >= 0 && h.escalated <= h.fast) policyHistory.set(h.repo, { fast: h.fast, escalated: h.escalated })
+    const withMem = Object.entries(agentMemory).filter(([, v]) => v && v.trim()).map(([k]) => k)
+    const withFacts = Object.keys(factBlocks)
+    log(`◎ harness context: ${priorLearnings.length} prior learning(s) from ${(ctx.priorLedgers || []).length} ledger(s) · memory for ${withMem.length ? withMem.join(', ') : 'no agent yet'}${withFacts.length ? ` · learned facts for ${withFacts.length} repo(s): ${withFacts.join(', ')}` : ''}`)
+  } else log('⚠ harness-context loader died — running with empty memory (agents still read their own memory files)')
+}
+const harnessContextReady = harnessContextLoad ? harnessContextLoad.then(applyHarnessContext) : null
+
+const HYDRATE_EARLY = execute && opts.hydrateEarly !== false && !claim && !resumeOpt
+const earlyHydration =
+  HYDRATE_EARLY && harnessContextReady
+    ? harnessContextReady.then(() =>
+        step('hydrate the first cycle beside the index', () =>
+          agentT(hydratePrompt(project, null, relevantLearnings(priorLearnings, repoList.map((r) => r.name)), null), {
+            label: 'hydrate:early',
+            phase: 'Parse plan',
+            model: 'sonnet',
+            ...(trackerByCli && startPlanner && !startPlannerSilent ? { agentType: startPlanner } : {}),
+            schema: TASK_LIST_SCHEMA,
+            kind: 'hydrate',
+          }),
+        ),
+      )
+    : null
 
 const index = await indexLoad
 if (!index) return { error: 'parse_failed', note: `Could not index ${project} (spec ${specPath} · plan ${planPath})` }
@@ -4972,22 +5015,8 @@ async function runTask(task) {
   return { id: task.id, repo: task.repo, status: impl.status, impl, prUrl: impl.prUrl, review: quality, advisory, runBranch: task.runBranch || task.branch, headSha: landedHead, range: { ...range }, ...(verifiedPrior ? { verifiedPrior } : {}) }
 }
 
-{
-  const ctx = await harnessContextLoad
-  if (ctx) {
-    const memText = (v) => (typeof v === 'string' && !/^\s*(""|'')?\s*$/.test(v) ? v : '')
-    harnessMemory = memText(ctx.harnessMemory)
-    agentMemory = Object.fromEntries(Object.entries(ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}).map(([k, v]) => [k, memText(v)]))
-    for (const [repo, block] of Object.entries(ctx.factBlocks && typeof ctx.factBlocks === 'object' ? ctx.factBlocks : {})) if (factsOn() && factsValid(block)) factBlocks[repo] = block
-    for (const [repo, ids] of Object.entries(ctx.factIds && typeof ctx.factIds === 'object' ? ctx.factIds : {})) if (Array.isArray(ids)) factIds[repo] = ids.filter((x) => typeof x === 'string')
-    priorLearnings = Array.isArray(ctx.priorLearnings) ? ctx.priorLearnings.map((l) => toLearning(l, [])).filter(Boolean) : []
-    for (const h of Array.isArray(ctx.policyHistory) ? ctx.policyHistory : [])
-      if (h && typeof h.repo === 'string' && Number.isInteger(h.fast) && Number.isInteger(h.escalated) && h.fast > 0 && h.escalated >= 0 && h.escalated <= h.fast) policyHistory.set(h.repo, { fast: h.fast, escalated: h.escalated })
-    const withMem = Object.entries(agentMemory).filter(([, v]) => v && v.trim()).map(([k]) => k)
-    const withFacts = Object.keys(factBlocks)
-    log(`◎ harness context: ${priorLearnings.length} prior learning(s) from ${(ctx.priorLedgers || []).length} ledger(s) · memory for ${withMem.length ? withMem.join(', ') : 'no agent yet'}${withFacts.length ? ` · learned facts for ${withFacts.length} repo(s): ${withFacts.join(', ')}` : ''}`)
-  } else log('⚠ harness-context loader died — running with empty memory (agents still read their own memory files)')
-}
+if (harnessContextReady) await harnessContextReady
+else applyHarnessContext(null)
 
 if (PREFLIGHT) {
   const repos = [...new Set(pendingIndex.map((i) => i.repo).filter((r) => repoConfig.has(r)))]
@@ -6352,6 +6381,36 @@ function stillRunningReason() {
 const startFlush = flushJournal()
 if (MAX_COST && runId && journal.enabled && (resumeBase || resumedLanded.length)) await startFlush
 
+if (earlyHydration) {
+  const hyd = await earlyHydration
+  if (!hyd || (Array.isArray(hyd.inputProblems) && hyd.inputProblems.length)) log(`◎ early hydration ${hyd ? 'reported input problems' : 'returned nothing'} — the first cycle hydrates as usual`)
+  else {
+    const ready = []
+    const ahead = []
+    let unused = 0
+    for (const t of Array.isArray(hyd.tasks) ? hyd.tasks : []) {
+      const keys = [t && t.id, t && t.ticket && t.ticket !== 'NO_TICKET' ? t.ticket : null].filter(Boolean)
+      const id = keys.length ? matchId(pendingById, ...keys) : null
+      if (!id || hydratedById.has(id) || keys.some((k) => hydratedById.has(k))) {
+        unused++
+        continue
+      }
+      const issue = pendingById.get(id)
+      if (!hasDelta) t.deltaChanges = []
+      const unmet = (issue.dependsOn || []).filter((d) => !landedIds.has(d) && inProject.has(d))
+      t.prefetchedBefore = unmet
+      for (const k of new Set([...keys, id])) hydratedById.set(k, t)
+      adoptHydratedDeps(issue, t)
+      if (unmet.length) {
+        prefetched.add(id)
+        ahead.push(id)
+      } else ready.push(id)
+    }
+    log(`◌ early hydration: ${ready.length} task(s) ready (${ready.join(', ') || 'none'})${ahead.length ? `, ${ahead.length} ahead (${ahead.join(', ')})` : ''}${unused ? ` · ${unused} not taken (not pending in the index, or already hydrated)` : ''}`)
+    emit('hydrate', { early: true, ready, ahead, unused })
+  }
+}
+
 while (true) {
   if (envState.halt && !halt) {
     halt = envState.halt
@@ -7041,4 +7100,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 9cb885928587641c6fdd38e4232067744b9bd4737c16b2c8983a204d130128ce · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 d2dfd7f108db2513373407e4b40a3126e6bf6b08bdb634fc3f69bd97e620914e · do not edit: scripts/build-engine.mjs

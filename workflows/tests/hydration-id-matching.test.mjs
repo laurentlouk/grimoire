@@ -89,7 +89,7 @@ const hydrateByPrompt = (prompt) => ({
 // ══════ 1 · a hydrator returning plan-style ids must NOT read as HYDRATION_MISSING ══════
 {
   const { result, calls } = await run('1 · id in ticket, not id → still matched, lands under the tracker id',
-    { ...INPUTS, execute: true },
+    { ...INPUTS, execute: true, hydrateEarly: false }, // the cycle's ride-along (startup-0510 covers the early hydration)
     (label, prompt) => {
       if (label === 'parse-index') return INDEX
       if (label.startsWith('hydrate:')) return hydrateByPrompt(prompt)
