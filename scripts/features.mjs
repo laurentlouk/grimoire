@@ -90,6 +90,7 @@ function main() {
   const opt = (k, d = null) => { const i = a.indexOf(`--${k}`); return i >= 0 && a[i + 1] !== undefined ? a[i + 1] : d }
   const repo = resolve(opt('repo', '.'))
   const ref = opt('ref'), file = opt('map', MAP)
+  if (ref && ref.startsWith('-')) { console.error(`features ${cmd}: a ref never starts with -`); process.exit(2) }
   const m = readMap(repo, ref, file)
   if (cmd === 'check') {
     if (m.missing) { console.log(`${file}: none yet (${m.missing}); a runtime verifier then finds how to run the app from the README`); process.exit(0) }
@@ -105,6 +106,7 @@ function main() {
   if (cmd === 'touched') {
     const base = opt('base')
     if (!base) { console.error('features touched: --base <ref> is required'); process.exit(2) }
+    if (base.startsWith('-') || (ref && ref.startsWith('-'))) { console.error('features touched: a ref never starts with -'); process.exit(2) }
     const changed = (git(repo, ['diff', '--name-only', `${base}...${ref || 'HEAD'}`]) || '').split('\n').filter(Boolean)
     if (m.missing || m.error) {
       const why = m.missing || m.error

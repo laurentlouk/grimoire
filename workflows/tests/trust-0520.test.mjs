@@ -169,6 +169,7 @@ try {
       eq(r.stdout.trim().split('\n'), want, `${sh}: the five added lines, with their file and line; the old comment, the string, the plain comment and process.exit( (not xit) are not listed`)
     }
     const clean = spawnSync('sh', ['-c', cmd.replace(`${base}..${head}`, `${base}..${base}`)], { encoding: 'utf8', env: GITENV })
+
     eq(clean.stdout.trim(), '(none)', 'an empty range prints (none)')
   }
 
@@ -192,6 +193,7 @@ try {
   {
     ok(/class: \{ type: 'string', description: 'the KIND of defect/.test(body) && /check: \{ type: 'string', enum: \['lint', 'type', 'test', 'api', 'none'\]/.test(body), 'VERDICT_SCHEMA: class, and check from a closed list')
     ok(/## Name the defect's class, and the check that would have caught it/.test(readFileSync(`${DIR}/briefs/review.md`, 'utf8')), 'the review brief says how to name them')
+    ok(/-U0 \$\{shArg\(span\)\}/.test(body) && /if \(!span \|\| span\.startsWith\('-'\)\) return ''/.test(body), 'the silenced-checks range is shell-quoted, and one git would read as an option is never used')
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true })

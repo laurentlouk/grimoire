@@ -74,6 +74,8 @@ try {
   put('docs/features.json', JSON.stringify({ ...MAP, features: [...MAP.features, { id: 'gone', name: 'Gone', how: 'x', paths: ['src/gone.js'], try: ['a'] }] }))
   const bad = cli('check')
   eq([bad.status, bad.stdout.trim().split('\n').slice(1)], [1, ['  error: gone: paths "src/gone.js" matches no tracked file']], 'check on the working tree: a feature whose code is gone fails, exit 1')
+  const opt = cli('touched', '--base', '--output=/tmp/x', '--ref', 'feat')
+  eq([opt.status, opt.stderr.trim()], [2, 'features touched: a ref never starts with -'], 'a ref that git would read as an option is refused')
   eq(readMap(R, 'main').missing, 'docs/features.json is not in main', 'readMap names what is missing')
 } finally {
   rmSync(R, { recursive: true, force: true })

@@ -1252,13 +1252,13 @@ function silencedBlock(task, mode, persona, range) {
   if (!persona || persona.id !== (mode === 'terminal' ? 'reliability-sre' : mode === 'quality' ? 'break-it' : '')) return ''
   const r = range || {}
   const span = mode === 'terminal' ? `${BASE_BRANCH}...${task.branch || 'HEAD'}` : rangeFrom(r) && r.headSha ? `${rangeFrom(r)}..${r.headSha}` : ''
-  if (!span) return ''
+  if (!span || span.startsWith('-')) return ''
   return `
 
 ## Silenced checks and workaround comments — run this once, in one Bash call
 The lines ${mode === 'terminal' ? 'the integrated branch' : 'this change'} ADDED that disable a lint or type rule, skip a test or a coverage count, or comment on a workaround:
 \`\`\`bash
-{ git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -U0 ${span} || echo '!! the diff failed: read it yourself'; } | awk -v sr='${SILENCE_RE}' -v wr='${WORKAROUND_RE}' -v cm='${COMMENT_RE}' '${SILENCED_AWK}'
+{ git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -U0 ${shArg(span)} || echo '!! the diff failed: read it yourself'; } | awk -v sr='${SILENCE_RE}' -v wr='${WORKAROUND_RE}' -v cm='${COMMENT_RE}' '${SILENCED_AWK}'
 \`\`\`
 Each line is a candidate matched on a keyword, not a verdict: judge it as your brief's "Silenced checks" section says.`
 }
@@ -7107,4 +7107,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 d359e589969ba9058d984caa33f7438d8037a8850938204821d09aa36033b2b6 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 47599901ecb1e831050aec31ede6d18f559a3b22f95a58b1d3f1e82132d6a1dc · do not edit: scripts/build-engine.mjs

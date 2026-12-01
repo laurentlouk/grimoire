@@ -1569,13 +1569,13 @@ function silencedBlock(task, mode, persona, range) {
   if (!persona || persona.id !== (mode === 'terminal' ? 'reliability-sre' : mode === 'quality' ? 'break-it' : '')) return ''
   const r = range || {}
   const span = mode === 'terminal' ? `${BASE_BRANCH}...${task.branch || 'HEAD'}` : rangeFrom(r) && r.headSha ? `${rangeFrom(r)}..${r.headSha}` : ''
-  if (!span) return ''
+  if (!span || span.startsWith('-')) return '' // never a range git would read as an option
   return `
 
 ## Silenced checks and workaround comments — run this once, in one Bash call
 The lines ${mode === 'terminal' ? 'the integrated branch' : 'this change'} ADDED that disable a lint or type rule, skip a test or a coverage count, or comment on a workaround:
 \`\`\`bash
-{ git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -U0 ${span} || echo '!! the diff failed: read it yourself'; } | awk -v sr='${SILENCE_RE}' -v wr='${WORKAROUND_RE}' -v cm='${COMMENT_RE}' '${SILENCED_AWK}'
+{ git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -U0 ${shArg(span)} || echo '!! the diff failed: read it yourself'; } | awk -v sr='${SILENCE_RE}' -v wr='${WORKAROUND_RE}' -v cm='${COMMENT_RE}' '${SILENCED_AWK}'
 \`\`\`
 Each line is a candidate matched on a keyword, not a verdict: judge it as your brief's "Silenced checks" section says.`
 }
