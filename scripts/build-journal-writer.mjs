@@ -7,7 +7,7 @@
 //  node scripts/build-journal-writer.mjs --check   → exit 1 when the file is not the engine's text
 //
 //  Source of truth: JOURNAL_WRITER in workflows/orchestrate-loop.js, between its "journal WRITER:
-//  begin" and "end" markers. Every flush checks the file's cksum against that text and sources it;
+//  begin" and "end" markers. Every flush checks the file's SHA-256 against that text and sources it;
 //  a file that differs makes the run carry the writer inline (it still works, at a cost). Edit the
 //  engine, then rerun this script. Plain Node ≥ 20, no dependencies.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'

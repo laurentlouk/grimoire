@@ -1550,6 +1550,7 @@ function sha256(str) {
   }
   return H.map((x) => x.toString(16).padStart(8, '0')).join('')
 }
+const fileSha = (f) => `$( (sha256sum ${f} || shasum -a 256 ${f}) 2>/dev/null | awk '{ print $1 }')`
 function utf8Encode(s) {
   const out = []
   for (let i = 0; i < s.length; i++) {
@@ -1776,7 +1777,7 @@ const LOCK_UNLOCK_FN = `shipunlock() { # at the script's end, or from its trap: 
   esac; return 0
 }`
 const SHIP_LOCK = `# grimoire · the repo's ship lock: one ship, or the gate, moves the run branch and the PR at a time.
-# Sourced by the loop's ship, seal and gate scripts once its cksum is the engine's. Generated from
+# Sourced by the loop's ship, seal and gate scripts once its SHA-256 is the engine's. Generated from
 # SHIP_LOCK in workflows/orchestrate-loop.js by scripts/build-ship-lock.mjs: edit the engine, not this.
 ${[LOCK_NOW_FN, LOCK_MUTEX_FN, LOCK_TAKE_FN, LOCK_RELEASE_FN, LOCK_BEAT_FN, LOCK_UNLOCK_FN].join('\n')}
 `
@@ -1785,9 +1786,9 @@ let shipLockCheck = null
 const shipLock = { inline: false }
 function withShipLock(parts, body) {
   if (shipLock.inline) return [...parts, body].join('\n')
-  const [crc, n] = (shipLockCheck ||= checkOf(SHIP_LOCK))
-  return `LKF=${shq(`${SCRIPTS_DIR}/ship-lock.sh`)}; LKCK=$(cksum 2>/dev/null < "$LKF" | awk '{ print $1 "/" $2 }'); [ -n "$LKCK" ] || LKCK="-/$(wc -c 2>/dev/null < "$LKF" | tr -d ' ')"
-if [ "$LKCK" = ${crc}/${n} ] || [ "$LKCK" = -/${n} ]; then . "$LKF"
+  const sum = (shipLockCheck ||= sha256(SHIP_LOCK))
+  return `LKF=${shq(`${SCRIPTS_DIR}/ship-lock.sh`)}; LKCK=${fileSha('"$LKF"')}
+if [ "$LKCK" = ${sum} ]; then . "$LKF"
 ${body}
 else echo "LOCK missing: $LKF"; fi`
 }
@@ -2280,11 +2281,11 @@ function journalPrompt({ lines, runJson, landed = [], firstSeq, tag = '', runDir
   ]
   const checks = parts.map(([k, , text]) => { const [crc, n] = text ? checkOf(text) : ['', '']; return `CK_${k}=${crc}; N_${k}=${n}` }).join('; ')
   const payloads = parts.filter(([, , text]) => text).map(([, name, text]) => heredocTo(`$DIR/.${name}.$$`, text)).join('\n')
-  const [wcrc, wn] = (journalWriterCheck ||= checkOf(JOURNAL_WRITER))
+  const wsum = (journalWriterCheck ||= sha256(JOURNAL_WRITER))
   const writer = inline
     ? `${payloads}\n${JOURNAL_WRITER}`
-    : `W=${shq(`${SCRIPTS_DIR}/journal-writer.sh`)}; WCK=$(cksum 2>/dev/null < "$W" | awk '{ print $1 "/" $2 }'); [ -n "$WCK" ] || WCK="-/$(wc -c 2>/dev/null < "$W" | tr -d ' ')"
-if [ "$WCK" = ${wcrc}/${wn} ] || [ "$WCK" = -/${wn} ]; then
+    : `W=${shq(`${SCRIPTS_DIR}/journal-writer.sh`)}; WCK=${fileSha('"$W"')}
+if [ "$WCK" = ${wsum} ]; then
 ${payloads}
 . "$W"
 else echo "WRITER missing: $W"; echo "RUNDIR $DIR"; fi
@@ -6864,4 +6865,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 c2f64b961e6d96ebdba43235f2c263a1ec9ae1a12df954b4dc317226ce6a9316 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 a3a165e2b80205e262734ecb3f8664227ebeed26dbfeff898449f421e2ac930b · do not edit: scripts/build-engine.mjs

@@ -1913,6 +1913,11 @@ function sha256(str) {
   }
   return H.map((x) => x.toString(16).padStart(8, '0')).join('')
 }
+// The SHA-256 of a file a script is about to source (the journal writer, the ship lock), as hex: "" when
+// the file is missing or neither `sha256sum` nor `shasum` is there, which the caller reads as "not the
+// engine's" and falls back to the inline copy. A `cksum` (a CRC) catches a mis-copy, but a file can be
+// made to match it; the same rule as the PULL fast path.
+const fileSha = (f) => `$( (sha256sum ${f} || shasum -a 256 ${f}) 2>/dev/null | awk '{ print $1 }')`
 function utf8Encode(s) {
   const out = []
   for (let i = 0; i < s.length; i++) {
@@ -2217,22 +2222,23 @@ const LOCK_UNLOCK_FN = `shipunlock() { # at the script's end, or from its trap: 
   esac; return 0
 }`
 const SHIP_LOCK = `# grimoire · the repo's ship lock: one ship, or the gate, moves the run branch and the PR at a time.
-# Sourced by the loop's ship, seal and gate scripts once its cksum is the engine's. Generated from
+# Sourced by the loop's ship, seal and gate scripts once its SHA-256 is the engine's. Generated from
 # SHIP_LOCK in workflows/orchestrate-loop.js by scripts/build-ship-lock.mjs: edit the engine, not this.
 ${[LOCK_NOW_FN, LOCK_MUTEX_FN, LOCK_TAKE_FN, LOCK_RELEASE_FN, LOCK_BEAT_FN, LOCK_UNLOCK_FN].join('\n')}
 `
 // ── the ship LOCK: end ──
 const SHIP_LOCK_PARTS = [LOCK_NOW_FN, LOCK_MUTEX_FN, LOCK_TAKE_FN, LOCK_RELEASE_FN, LOCK_UNLOCK_FN] // a ship's or the seal's, inline
-let shipLockCheck = null // [cksum, bytes] of SHIP_LOCK, once
+let shipLockCheck = null // SHA-256 of SHIP_LOCK, once
 const shipLock = { inline: false } // a lock script found <scriptsDir>/ship-lock.sh missing or different: every later one carries the lock inline
 // A lock script: `body` (which calls the lock's functions) runs once the file is sourced, after its
-// cksum check; a missing or altered file prints LOCK missing and runs nothing. Once one did, the
-// functions `parts` are carried inline instead (the text the file holds, the parts this body calls).
+// SHA-256 check; a missing or altered file (or no hashing tool) prints LOCK missing and runs nothing.
+// Once one did, the functions `parts` are carried inline instead (the text the file holds, the parts
+// this body calls).
 function withShipLock(parts, body) {
   if (shipLock.inline) return [...parts, body].join('\n')
-  const [crc, n] = (shipLockCheck ||= checkOf(SHIP_LOCK))
-  return `LKF=${shq(`${SCRIPTS_DIR}/ship-lock.sh`)}; LKCK=$(cksum 2>/dev/null < "$LKF" | awk '{ print $1 "/" $2 }'); [ -n "$LKCK" ] || LKCK="-/$(wc -c 2>/dev/null < "$LKF" | tr -d ' ')"
-if [ "$LKCK" = ${crc}/${n} ] || [ "$LKCK" = -/${n} ]; then . "$LKF"
+  const sum = (shipLockCheck ||= sha256(SHIP_LOCK))
+  return `LKF=${shq(`${SCRIPTS_DIR}/ship-lock.sh`)}; LKCK=${fileSha('"$LKF"')}
+if [ "$LKCK" = ${sum} ]; then . "$LKF"
 ${body}
 else echo "LOCK missing: $LKF"; fi`
 }
@@ -2861,9 +2867,9 @@ if [ -n "\${COSTJS:-}" ]; then CO=$(node "$COSTJS" cost --run "$RUNID" --root "$
 echo "RUNDIR $DIR"
 `
 // ── the journal WRITER: end ──
-let journalWriterCheck = null // [cksum, bytes] of JOURNAL_WRITER, once
+let journalWriterCheck = null // SHA-256 of JOURNAL_WRITER, once
 // One flush's script: what is specific to it (the run dir, the session, the chunk's name, each
-// payload's cksum, the payloads), then the writer — sourced from its file after a cksum check, or
+// payload's cksum, the payloads), then the writer — sourced from its file after a SHA-256 check, or
 // inline once a flush found the file missing (`inline`). A RESEND carries one part only: a chunk's
 // events, or run.json alone; `tag` names a resent chunk's file (`<firstSeq>.r1.jsonl`), never the one
 // the first try may have written.
@@ -2879,11 +2885,11 @@ function journalPrompt({ lines, runJson, landed = [], firstSeq, tag = '', runDir
   ]
   const checks = parts.map(([k, , text]) => { const [crc, n] = text ? checkOf(text) : ['', '']; return `CK_${k}=${crc}; N_${k}=${n}` }).join('; ')
   const payloads = parts.filter(([, , text]) => text).map(([, name, text]) => heredocTo(`$DIR/.${name}.$$`, text)).join('\n')
-  const [wcrc, wn] = (journalWriterCheck ||= checkOf(JOURNAL_WRITER))
+  const wsum = (journalWriterCheck ||= sha256(JOURNAL_WRITER))
   const writer = inline
     ? `${payloads}\n${JOURNAL_WRITER}`
-    : `W=${shq(`${SCRIPTS_DIR}/journal-writer.sh`)}; WCK=$(cksum 2>/dev/null < "$W" | awk '{ print $1 "/" $2 }'); [ -n "$WCK" ] || WCK="-/$(wc -c 2>/dev/null < "$W" | tr -d ' ')"
-if [ "$WCK" = ${wcrc}/${wn} ] || [ "$WCK" = -/${wn} ]; then
+    : `W=${shq(`${SCRIPTS_DIR}/journal-writer.sh`)}; WCK=${fileSha('"$W"')}
+if [ "$WCK" = ${wsum} ]; then
 ${payloads}
 . "$W"
 else echo "WRITER missing: $W"; echo "RUNDIR $DIR"; fi

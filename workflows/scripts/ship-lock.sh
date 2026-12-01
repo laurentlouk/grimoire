@@ -1,5 +1,5 @@
 # grimoire · the repo's ship lock: one ship, or the gate, moves the run branch and the PR at a time.
-# Sourced by the loop's ship, seal and gate scripts once its cksum is the engine's. Generated from
+# Sourced by the loop's ship, seal and gate scripts once its SHA-256 is the engine's. Generated from
 # SHIP_LOCK in workflows/orchestrate-loop.js by scripts/build-ship-lock.mjs: edit the engine, not this.
 now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; echo "$_n"; }
 lkold() { [ -n "$(find "$1" -prune ! -newer "$2" 2>/dev/null)" ]; } # <dir> <stamp>: the dir has not changed since the stamp was made
