@@ -14,5 +14,6 @@ exactly as given, from the orchestrating workspace root, then report what it pri
 - A check prints `CHECK <name> EXIT <code>`, then up to five lines of its output, each starting
   with `  | `.
 
-Return one `results` entry per `CHECK` line, in order: `name` exactly as printed, `exit` (the
-number), and `output` (the `  | ` lines under it, verbatim, without the `  | ` prefix).
+Return EVERY line the script printed, verbatim and in order, as `output` (one string with its
+newlines). The loop reads the result from those lines itself: copy them, interpret nothing, and
+leave none out.

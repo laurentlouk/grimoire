@@ -629,7 +629,7 @@ for (const SHELL of SHELLS) {
   console.log('\n── B · the briefs')
   const sb = readFileSync(`${DIR}/briefs/ship.md`, 'utf8')
   const gb = readFileSync(`${DIR}/briefs/gate.md`, 'utf8')
-  ok(/`ready`: a `READY` line → true/.test(sb) && /`lockBusy`: a `LOCK busy` line → true/.test(sb) && /Mode seal/.test(sb) && /600000 ms/.test(sb), 'ship.md maps READY, LOCK busy and the seal, and asks for the maximum Bash timeout')
+  ok(/`READY` or\s+`UNKNOWN` line/.test(sb) && /a `LOCK` line/.test(sb) && /Return EVERY line the script printed/.test(sb) && /Mode seal/.test(sb) && /600000 ms/.test(sb), 'ship.md: READY, LOCK and the seal are copied as printed (the engine reads them), and the maximum Bash timeout')
   ok(/ship lock/.test(gb) && /already READY/.test(gb) && /puts it back if your\s+copy differs/.test(gb), 'gate.md: the ship lock, the PR already ready, the marker check')
 }
 

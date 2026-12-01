@@ -118,7 +118,7 @@ const LAST = SHELLS[SHELLS.length - 1] || 'sh' // dash where it is installed (CI
   ok(shell(f.seal) < 4400, `the seal script is under 4,400 bytes besides its paths (${shell(f.seal)})`)
   ok(/`LOCK missing`[^\n]*failedStep `lock`/.test(file.gate) && !/`LOCK missing`/.test(inline.gate), 'the gate is told what LOCK missing means (only while its scripts use the file)')
   const ship = read(join(ROOT, 'workflows', 'briefs', 'ship.md')) || '', gate = read(join(ROOT, 'workflows', 'briefs', 'gate.md')) || ''
-  ok(/`lockMissing`: a `LOCK missing` line/.test(ship) && /never write, copy\s+or look for/i.test(ship), 'ship.md maps LOCK missing to lockMissing, and forbids fixing the file by hand')
+  ok(/A lone `LOCK missing` line means the file is missing or altered/.test(ship) && /never write, copy\s+or look for/i.test(ship), 'ship.md says what LOCK missing means, and forbids fixing the file by hand')
   ok(/`LOCK missing`/.test(gate) && /`failedStep: lock`/.test(gate), 'gate.md: LOCK missing → BLOCKED with failedStep lock')
   X.done()
 }

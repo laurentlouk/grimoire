@@ -45,7 +45,7 @@ appended `cat > /tmp/x` to the lock script and waited two minutes on its empty s
    one Bash call — it keeps the lock yours while a long pre-push hook runs — and read its
    `PUSH exit=<code>` line (0: pushed; a `LOCK kept` line before it: the lock was taken over
    meanwhile, leave it). Each of these lock scripts sources the engine's `ship-lock.sh` once its
-   cksum checks out: one that prints `LOCK missing` (the file is missing or altered) did nothing.
+   SHA-256 checks out: one that prints `LOCK missing` (the file is missing or altered) did nothing.
    Push nothing, never write or fix that file, and return BLOCKED with `failedStep: lock` at
    once; the loop sends the gate again with the lock written out. With incremental delivery the
    loop already pushed each landed head as tasks landed, so this push adds only what the

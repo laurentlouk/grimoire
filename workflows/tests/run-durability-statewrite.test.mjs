@@ -504,7 +504,7 @@ const TEL4 = fresh('tel')
     ok(r.status !== 0 && /^LEDGER bad/m.test(r.stdout) && Y.ledgerBranches() === '' && Y.clean(), `${shell.name} · no decoder: LEDGER bad, nothing written`)
   }
   const lb = readFileSync(`${DIR}/briefs/ledger.md`, 'utf8')
-  ok(/If it prints `LEDGER bad: <why>` instead, nothing was committed or pushed/.test(lb), 'the ledger brief: on LEDGER bad, nothing was committed or pushed')
+  ok(/`LEDGER bad: <why>` when nothing was committed or pushed/.test(lb), 'the ledger brief: on LEDGER bad, nothing was committed or pushed')
 }
 
 rmSync(TMP, { recursive: true, force: true })
