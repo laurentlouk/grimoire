@@ -19,6 +19,7 @@ The harness learns after the PR, not after the implementation. The review thread
 
 | Signal | Destination |
 | --- | --- |
+| A correction a machine could make: a finding class the panel keeps raising (the summary's `checkCandidates`, `render-logs.mjs summary --json`: a class in at least 2 runs or 3 findings, with the check its reviewers named), or a review-thread correction that a rule, a type or a test could enforce | A **check in the project**, never one more line of prose. Ask this first, before the rows below: prose is read and then argued with, a check runs every time. Write it in the report's Checks section as an issue ready to file. Give the class, the check (a lint rule or banned import whose message says how to fix the root cause, a type that makes the mistake unrepresentable, a test the suite runs, or an API that makes it impossible to write), and where it runs (the repo's lint, its suite, its gate or CI). Add the occurrences already in the code, each `path:line` (grep, or the code graph), and the evidence (runs, findings, lenses). Add the pattern to `docs/phasing-out.md` (below) so implementers and reviewers stop new uses while the old ones are cleaned up. A boundary between parts of the code (this module never uses that one) is a `rules` entry on the architecture diagram (the `architecture` skill): the graph checks it with no model call. Once the check is active, remove the memory entry or skill line that only restated it |
 | A recurring procedure: how to do X in this codebase, a gotcha with its fix, a checklist | A **skill**. Patch the closest existing umbrella skill first; create a new directory-based skill only when nothing fits. The briefs and personas of an unattended loop count as skills here. |
 | A fact that applies to every future task of a role ("the API's end-to-end gate is run once by the orchestrator, never by an implementer") | **Memory**: the role's store, or the shared harness store for orchestrator-level facts |
 | A team convention or domain truth that needs prose | **Docs**. And if the code contradicted an existing document, fix the document. Code is the source of truth. |
@@ -53,6 +54,7 @@ The harness learns after the PR, not after the implementation. The review thread
    ## Skills: created […] · patched […]   (one line each: why, from which signal)
    ## Memory: harness +n/−n · <role> +n/−n   (the exact entries, removals verbatim)
    ## Docs synced: <doc>: <what it said> → <what the code does>
+   ## Checks: <class> → <lint|type|test|api> in <repo> (<n> runs, <m> findings) · <occurrences left>   (then the issue text, ready to file)
    ## Config: <repo>.<key>: <before> → <after>   (the counts it rests on)
    ## Upstream: <finding> → <issue url>   (the evidence: runs, seq, version)
    ## Roast misses
@@ -61,7 +63,17 @@ The harness learns after the PR, not after the implementation. The review thread
    ## Evals: <skill>: pass/fail
    ```
 
-2. One branch and one PR on the repository that holds the skills and memory, titled `crystallize: <repo> PR #<n>` (or `crystallize: <project>, <n> PRs` for a whole run), containing the report and every change. Tell the user in one screen what was created or patched; the report is the review surface.
+2. `docs/phasing-out.md`, when a check is proposed or its occurrences change: one entry per pattern the project is retiring, newest first. Implementers read it before they copy a pattern, and reviewers gate a new use of one. Keep `Left` current; remove the entry once the check is active and nothing is left.
+
+   ```
+   ### <class>: <the pattern, in a few words>
+   - Instead: <what replaces it>
+   - Check: <lint|type|test|api>: <the rule or test>; proposed | active in <where it runs>
+   - Left: <n> on <date>: <path:line>, …
+   - Why: <runs, findings, lenses, PRs>
+   ```
+
+3. One branch and one PR on the repository that holds the skills and memory, titled `crystallize: <repo> PR #<n>` (or `crystallize: <project>, <n> PRs` for a whole run), containing the report and every change. Tell the user in one screen what was created or patched; the report is the review surface.
 
 ## Merging it
 

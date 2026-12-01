@@ -562,11 +562,24 @@ const VERDICT_SCHEMA = {
           file: { type: 'string' },
           line: { type: 'integer' },
           issue: { type: 'string' },
+          class: { type: 'string', description: 'the KIND of defect in kebab-case, the same name whenever the same mistake recurs (unescaped-terminal-output), never tied to this file' },
+          check: { type: 'string', enum: ['lint', 'type', 'test', 'api', 'none'], description: 'the cheapest deterministic check that would have stopped it before review; none when only judgement can' },
         },
       },
     },
     summary: { type: 'string' },
   },
+}
+// The classes of a verdict's findings, for the journal: the harness counts them across runs, and a
+// class that keeps coming back becomes a check in the project (crystallize's checkCandidates).
+const CHECK_KINDS = ['lint', 'type', 'test', 'api', 'none']
+function findingClasses(v) {
+  const out = []
+  for (const f of (v && v.findings) || []) {
+    const c = String((f && f.class) || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+    if (c) out.push({ class: c, severity: f.severity || '?', check: CHECK_KINDS.includes(f.check) ? f.check : 'none' })
+  }
+  return out.slice(0, 12)
 }
 
 // The guard's verdict on a quality fix. Binary ON PURPOSE: either the fix is verified
@@ -871,7 +884,7 @@ const toolHintsBlock = () => {
   const e = Object.entries(toolHints)
   return e.length ? `## Tool hints (configured for this run — try these first for each capability)\n${e.map(([k, v]) => `- ${k}: ${v}`).join('\n')}\n\n` : ''
 }
-const artifacts = () => `Design artifacts (in the orchestrating workspace, NOT inside a cloned repo): spec \`${specPath}\` · plan \`${planPath}\`.`
+const artifacts = () => `Design artifacts (in the orchestrating workspace, NOT inside a cloned repo): spec \`${specPath}\` · plan \`${planPath}\` · patterns being retired \`${atRoot('docs/phasing-out.md')}\` (when it exists).`
 const ticketTag = (task) => `[${task.ticket || 'NO_TICKET'}]`
 
 // The run LEDGER writer — deterministic content, one cheap agent to put it on disk + push. The
@@ -1509,7 +1522,38 @@ ${task.taskText}
 Spec excerpt:
 ${task.specExcerpt || '(see the spec/plan)'}
 
-${persona.id === 'contract' ? contractBlock(task) : ''}${fixedBlock(fixed)}${mode === 'terminal' ? sweepBlock(task) : rangeBlock(task, range)}${integrity}${runBlock(task, who, reviewedHead(task, range))}`
+${persona.id === 'contract' ? contractBlock(task) : ''}${fixedBlock(fixed)}${mode === 'terminal' ? sweepBlock(task) : rangeBlock(task, range)}${silencedBlock(task, mode, persona, range)}${integrity}${runBlock(task, who, reviewedHead(task, range))}`
+}
+// ── silenced checks and workaround comments ──
+// The ADDED lines of the reviewed range that disable a lint or type rule, skip a test or a coverage
+// count, or comment that a shortcut is fine. Agents write their justification for a workaround in a
+// comment, and the next agent copies the workaround as the established pattern. A fixed command, one
+// reviewer per stage (quality: break-it; terminal: reliability-sre), judged by briefs/review.md;
+// every line is a candidate, never a verdict. Bracket expressions, no backslashes (awk -v).
+const SILENCE_RE = 'eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|noqa|type: *ignore|pyright: *ignore|nolint|#!?[[]allow[(]|@suppresswarnings|swiftlint:disable|rubocop:disable|istanbul ignore|c8 ignore|v8 ignore|pragma: *no cover|nosonar|biome-ignore|deno-lint-ignore|[.]skip[(]|xit[(]|xdescribe[(]|@disabled|@ignore'
+const WORKAROUND_RE = 'workaround|work around|hack|kludge|quick.?fix|band.?aid|for now|temporar|monkey.?patch|good enough|silence'
+const COMMENT_RE = '//|#|/[*]|^[+][[:space:]]*[*]|--|<!--|;;'
+const SILENCED_AWK = [
+  'function o(s){c++;if(c<=40)print substr(s,1,240)}',
+  '/^!! /{o($0);next}',
+  '/^[+][+][+] /{f=substr($0,7);next}',
+  '/^@@/{split($3,a,",");l=substr(a[1],2)+0;next}',
+  '/^[+]/{s=tolower($0);if(s~sr)o(f ":" l ": silences a check: " substr($0,2));else if(match(s,cm)&&substr(s,RSTART)~wr)o(f ":" l ": comment on a workaround: " substr($0,2));l++;next}',
+  'END{if(!c)print "(none)";else if(c>40)print "... and " c-40 " more"}',
+].join(' ')
+function silencedBlock(task, mode, persona, range) {
+  if (!persona || persona.id !== (mode === 'terminal' ? 'reliability-sre' : mode === 'quality' ? 'break-it' : '')) return ''
+  const r = range || {}
+  const span = mode === 'terminal' ? `${BASE_BRANCH}...${task.branch || 'HEAD'}` : rangeFrom(r) && r.headSha ? `${rangeFrom(r)}..${r.headSha}` : ''
+  if (!span) return ''
+  return `
+
+## Silenced checks and workaround comments — run this once, in one Bash call
+The lines ${mode === 'terminal' ? 'the integrated branch' : 'this change'} ADDED that disable a lint or type rule, skip a test or a coverage count, or comment on a workaround:
+\`\`\`bash
+{ git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -U0 ${span} || echo '!! the diff failed: read it yourself'; } | awk -v sr='${SILENCE_RE}' -v wr='${WORKAROUND_RE}' -v cm='${COMMENT_RE}' '${SILENCED_AWK}'
+\`\`\`
+Each line is a candidate matched on a keyword, not a verdict: judge it as your brief's "Silenced checks" section says.`
 }
 // A re-review after a fix: every reviewer sees what the fix answered, and judges the defect's CLASS.
 // On a live run a fix for "two amounts overflow the total" checked only the final totals: a running
@@ -5681,7 +5725,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     }
 
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, round: attempt })
+      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
     // Terminal sweep: a blocker/major on a HARNESS file (isHarnessPath) goes to crystallize, not
     // to a fix round on the product branch — it stays visible as an advisory note tagged
     // `harness`, and crystallize's header lists it for the harness PR.
@@ -5977,7 +6021,7 @@ async function runFast(task, resolved, range, early) {
       return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${unavailable.map((p) => p.name).join(', ')} returned nothing, ${REVIEWER_RETRIES + 1} time(s)` }
     }
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, round: 0 })
+      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: 0 })
     stages[mode] = { reviews, findings: reviews.flatMap((r) => (r.v.findings || []).map((f) => ({ ...f, persona: r.persona }))) }
   }
   const checked = await parallel(['spec', 'quality'].map((mode) => () => verifyFindings(task, mode, stages[mode].findings.filter(isGating), range, 0, mode === 'spec' ? 'Spec review' : 'Quality review')))

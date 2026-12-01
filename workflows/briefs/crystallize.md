@@ -32,6 +32,10 @@ tool calls. What you could not settle goes in the report as open.
   the decision journal (timestamps, the session probe's tool latency, `timedOut`). Drop or
   correct one that does not — a learning once blamed slow tests for a timeout that a hanging
   hook had caused, and proposed a config value that had no effect.
+- Read the journal summary's `checkCandidates` (`render-logs.mjs summary --json`) first: finding
+  classes the panel keeps raising, each with the check its reviewers named. Each one becomes a
+  proposed check (the report's Checks section, an issue ready to file) and an entry in
+  `docs/phasing-out.md`, never a memory line or a skill sentence: the skill's first row says how.
 - Read the journal summary's `repos with writers past the soft limit` line. A repo whose writers
   keep running late or wedging needs its config fixed here: move the long check its tasks each run
   into that repo's `gate` (once, on the final tree, with `when.pathsMatching`), or raise its

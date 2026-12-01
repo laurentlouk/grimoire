@@ -37,6 +37,18 @@ Code that reads input from outside its users' trust boundary (a repository it is
 
 **Follow a planted secret.** Build a fake secret at runtime, put it wherever a literal can sit (a value, a default, a quoted string in an unknown dialect, a malformed file), and assert it reaches no output: the store and its write-ahead log, tool answers, the rendered page, error notes. Keep names and structure, never a literal's value. An error gives a position, never the text: a JSON parser's own message quotes the input around the error.
 
+## Invariants and state machines: one property test
+
+Examples check the cases you thought of. When the code holds an invariant (a total that must balance, an order that must be kept, a parse that must round-trip, an operation that must be safe to repeat) or a state machine (transitions only along allowed edges, no state unreachable), add one property test beside the examples:
+- a generator seeded from a fixed number, printed when the test fails so the case replays: random inputs shaped like real ones, plus the edges (empty, one, the largest value the type holds, duplicates, a value at each boundary);
+- a few hundred cases, well under a second, run by the normal suite;
+- the property itself, asserted on every case: `parse(format(x))` equals `x`, the sum of the parts equals the total, applying the operation twice equals applying it once, every step of a random walk through the machine lands on an allowed state;
+- on a failure, shrink by hand once (drop elements, halve numbers) and keep the small case as an example test.
+
+Write the generator with what the project already has. Use a property library only if the project already depends on one; never add one for this. This is one test, not a campaign: timing runs and mutants stay for input you do not control.
+
+Model checking (TLA+, Alloy) or proofs (Lean, Coq) belong only where the project already uses them, or where the task asks for one.
+
 ## Refactor only on green
 
 Once the tests pass, tidy up: remove duplication, hide complexity behind a small interface, move logic next to the data it uses, and run the tests after each step. Never refactor while a test is red. Get to green first.

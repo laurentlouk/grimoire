@@ -21,7 +21,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | --- | --- | --- | --- | --- |
 | adaptive-replanning | 4 | 1 | 1 | 2 |
 | architecture | 7 | 1 | 2 | 4 |
-| crystallize | 10 | 1 | 1 | 8 |
+| crystallize | 11 | 1 | 1 | 9 |
 | data-model | 7 | 1 | 2 | 4 |
 | graph | 7 | 1 | 3 | 3 |
 | implement | 8 | 1 | 1 | 6 |
@@ -32,6 +32,6 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | review | 9 | 1 | 1 | 7 |
 | roast | 7 | 1 | 1 | 5 |
 | setup | 16 | 1 | 2 | 13 |
-| tdd | 6 | 1 | 1 | 4 |
+| tdd | 7 | 1 | 1 | 5 |
 | to-issues | 5 | 1 | 1 | 3 |
 | to-plan | 4 | 1 | 1 | 2 |
