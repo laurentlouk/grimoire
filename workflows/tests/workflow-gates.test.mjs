@@ -50,6 +50,7 @@
 //  Adding a case: call run(name, tasks, responder, {src, execute}) — tasks feed
 //  the parse/hydrate stubs; the responder receives every OTHER dispatch's label
 //  and returns whatever that agent should have returned.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, existsSync } from 'node:fs'
 import { lockArgs, lockShim } from './support/script-harness.mjs'
 
@@ -127,7 +128,7 @@ async function run(scenario, tasks, responder, { src = body, execute = true, ind
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', src)
   const logs = []
   const result = await fn(agent, parallel, pipeline, (m) => logs.push(m), () => {}, { ...INPUTS, execute, ...lockArgs, ...extraArgs },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, logs }
 }

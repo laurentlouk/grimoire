@@ -11,8 +11,9 @@
 //    • the build RUNS: a preview and a whole execute run, on stubbed agents, as the source does
 //    • with the parser present (CI installs it), a fresh build equals the committed one, byte for byte
 //    • the stripper removes comments and nothing else, in the places a naive one breaks
+import { childWorkflow, stageRunner } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
-import { SRC, DIST, CAP, checkDist, compiles, loadParser, strip, buildText } from '../../scripts/build-engine.mjs'
+import { SRC, DIST, CAP, DIST_DIR, checkDist, checkBuild, stages, compiles, loadParser, strip, buildText } from '../../scripts/build-engine.mjs'
 import { lockArgs, lockShim, happy, T, impl } from './support/script-harness.mjs'
 
 let PASS = 0, FAIL = 0
@@ -30,7 +31,7 @@ console.log('\n── 1 · the committed build')
   ok(checkDist({ src, dist: dist.replace('export const meta', 'const meta') }).some((p) => /begin with/.test(p)), 'a build that does not begin with `export const meta` is refused')
 }
 
-async function drive(body, args, responder) {
+async function drive(body, args, responder, workflow = childWorkflow) {
   const calls = []
   const agent = lockShim(async (prompt, opts = {}) => {
     const label = opts.label || '?'
@@ -45,7 +46,7 @@ async function drive(body, args, responder) {
   const result = await fn(agent, (th) => Promise.all(th.map((t) => Promise.resolve().then(t).catch(() => null))), async () => {}, () => {}, () => {},
     { specPath: 'docs/specs/x.md', planPath: 'docs/plans/x.md', project: 'PROJ-1', repos: [{ name: 'api', path: 'repositories/api', agent: 'backend-engineer', tags: ['backend'], gate: null }],
       precheck: false, verifyFindings: false, telemetry: { enabled: false }, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, workflow)
   return { result, calls }
 }
 const INDEX = { slices: [{ slice: 1, sliceLabel: 'v', issues: [{ id: 'PROJ-2', title: 'a', repo: 'api', state: 'todo', assignee: '', dependsOn: [] }, { id: 'PROJ-3', title: 'b', repo: 'api', state: 'todo', assignee: '', dependsOn: ['PROJ-2'] }] }], hookProblems: [] }
@@ -57,10 +58,12 @@ const respond = (label, p) => {
 
 console.log('\n── 2 · the build runs as the source does')
 {
-  const a = await drive(dist, {}, respond)
+  const built = [] // the built engine runs the built stages, from workflows/dist/
+  const a = await drive(dist, {}, respond, stageRunner({ dir: DIST_DIR, calls: built }))
   ok(a.result.preview === true && a.calls.length === 1 && a.calls[0] === 'parse-index', 'preview: the index only')
   const b = await drive(src, { execute: true }, respond)
-  const c = await drive(dist, { execute: true }, respond)
+  const c = await drive(dist, { execute: true }, respond, stageRunner({ dir: DIST_DIR, calls: built }))
+  ok(built.length === 2 && built.every((x) => x.scriptPath === 'workflows/dist/reconcile.js'), `the build ran its reconcile stage from workflows/dist/ (${built.map((x) => x.scriptPath).join(', ')})`)
   ok(c.result.done.map((d) => d.id).join(',') === 'PROJ-2,PROJ-3', 'execute: both tasks landed on the build')
   ok(JSON.stringify(c.calls) === JSON.stringify(b.calls), `the same dispatches, in the same order, as the source (${c.calls.length})`)
 }
@@ -70,6 +73,18 @@ console.log(`\n── 3 · a fresh build equals the committed one${parser ? '' :
 if (parser) {
   const fresh = await buildText(src)
   ok(fresh.text === dist, `byte for byte (${fresh.comments} comments removed, ${fresh.tokens} tokens identical)`)
+  for (const st of stages()) {
+    const b = await buildText(readFileSync(st.src, 'utf8'))
+    ok(b.text === readFileSync(st.dist, 'utf8'), `the stage ${st.name}: byte for byte (${b.comments} comments removed, ${b.tokens} tokens identical)`)
+  }
+}
+
+console.log('\n── 3b · the stages: each built, checked, and none without its source')
+{
+  ok(stages().map((st) => st.name).includes('reconcile.js') && checkBuild().length === 0, `the reconcile stage is built and checked with the engine (${stages().map((st) => st.name).join(', ')})`)
+  const st = stages().find((x) => x.name === 'reconcile.js')
+  const stDist = readFileSync(st.dist, 'utf8')
+  ok(checkDist({ src: readFileSync(st.src, 'utf8') + '\n// edited', dist: stDist, name: 'workflows/dist/reconcile.js' }).some((p) => /reconcile\.js is stale/.test(p)), 'a stage edited after the build reads as stale, by its name')
 }
 
 console.log(`\n── 4 · the stripper removes comments, and nothing else${parser ? '' : ' — SKIPPED: no parser'}`)

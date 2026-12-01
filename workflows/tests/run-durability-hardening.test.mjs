@@ -32,6 +32,7 @@
 //  a fake `gh` that applies its --jq program with the real jq. H-2 runs beside H-3 … H-9: its 260-task
 //  reconcile is ~1,500 git calls (~20 s on macOS), while the lock trials and the hung fetch mostly
 //  wait. Every guard's lines still print in file order.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, existsSync, symlinkSync, readdirSync } from 'node:fs'
 import { spawnSync, spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -119,7 +120,7 @@ async function run(scenario, tasks, responder, { args = {}, index = {}, quiet = 
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   if (scenario && !quiet) section(scenario)
   return { result, calls, logs, labels: calls.map((c) => c.label), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
 }

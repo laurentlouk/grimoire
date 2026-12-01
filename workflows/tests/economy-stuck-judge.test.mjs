@@ -17,6 +17,7 @@
 //    • economy.sidecallBudgetUsd: past it (in effective tokens without economy.prices, in USD with
 //      them), no more judges, and one budget event says so
 //    • economy.loopGuard "off": no judge at all
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -73,7 +74,7 @@ async function run(scenario, tasks, responder, args = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...QUIET, runId: 'run-j', pluginRoot: '/plugin', root: '/ws', telemetry: { dir: fresh(), flushEvery: 1 }, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   section(scenario)
   const judges = calls.filter((c) => c.label.startsWith('stuck-judge'))
   return { result, calls, logs, judges, maxJudge, events: eventsOf(calls) }

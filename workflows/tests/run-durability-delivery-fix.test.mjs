@@ -29,6 +29,7 @@
 //  Same stubbed runtime as the other loop tests. The ship, seal, gate-lock and environment scripts
 //  are RUN in bash, zsh and dash against temporary git repositories, with a fake `gh` that keeps the
 //  PR's draft state, body and comments (its `--jq` goes through the real jq when there is one).
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, existsSync, readdirSync, cpSync, realpathSync } from 'node:fs'
 import { spawnSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -97,7 +98,7 @@ async function run(scenario, tasks, responder, { args = {}, index = {}, linger =
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   const returnedAt = calls.length // what was dispatched by the time the body returned
   if (linger) await tick(linger)
   if (header) console.log(`\n── ${scenario}`) // header: false — eachShellAtOnce prints it, with its checks

@@ -17,6 +17,7 @@
 //    • no transcript, no node, or a block that differs by one character → PULL missing, nothing written,
 //      and the full script (still in the prompt, unchanged) writes it
 //    • {pullPayloads: false}, or a payload too small to be worth it: no fast path at all
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, readdirSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -71,7 +72,7 @@ async function run(tasks, journalAgent, args = {}) {
   const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
-  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...args }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...args }, { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   return { result, calls, logs, journals: calls.filter((c) => c.label.startsWith('journal#')) }
 }
 const events = (dir) => (existsSync(join(dir, 'events')) ? readdirSync(join(dir, 'events')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => readFileSync(join(dir, 'events', f), 'utf8').trim().split('\n')) : [])

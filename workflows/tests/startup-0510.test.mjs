@@ -21,6 +21,10 @@
 //      checked against the index (a task it does not list is dropped, a blocked one waits as a prefetch,
 //      an issue left out is hydrated by the cycle); nothing taken on input problems or no reply; off
 //      with claims, a resumeState, a preview or {hydrateEarly: false}
+//    • the reconcile script comes from a stage of its own (workflows/stages/reconcile.js, run through
+//      workflow()) before anything is dispatched; a stage that does not run, or answers another api,
+//      refuses the run with nothing dispatched
+import { childWorkflow, stageRunner } from './support/child-workflow.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -30,7 +34,7 @@ import { run, T, impl, V, body, INPUTS, QUIET, lockArgs, indexOf, tick } from '.
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 // Like the shared run(), but the responder answers first, hydrations included, and the dispatch
 // times are recorded (the early hydration must go out before the index returns).
-async function runAll(responder, args = {}) {
+async function runAll(responder, args = {}, workflow = childWorkflow) {
   const calls = []
   const agent = async (prompt, opts = {}) => {
     const label = opts.label || '?'
@@ -51,7 +55,7 @@ async function runAll(responder, args = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...QUIET, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, workflow)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
 }
@@ -169,6 +173,37 @@ try {
     }
     const preview = await runAll(plain, { execute: false })
     ok(!preview.labels.some((l) => l.startsWith('hydrate:')), 'a preview hydrates nothing')
+  }
+  {
+    console.log('\n── ST-1 · the reconcile script comes from its stage, before anything is dispatched')
+    const seen = []
+    const order = []
+    const runner = stageRunner({ calls: seen })
+    const wf = async (ref, a) => { order.push('stage'); return runner(ref, a) }
+    const landed = [{ id: 'PROJ-1', repo: 'api', headSha: 'a'.repeat(40), firstSha: 'b'.repeat(40), status: 'DONE' }]
+    const r = await runAll((label) => { order.push(label); if (label === 'parse-index') return indexOf([T('PROJ-2')]) },
+      { root: '/ws', briefsDir: '.grimoire/engine-x/briefs', resumeState: { landedTasks: landed }, runId: 'r-st' }, wf)
+    ok(order[0] === 'stage' && seen.length === 1, `the stage ran once, first (${order.slice(0, 3).join(' → ')})`)
+    ok(seen[0].scriptPath === '/ws/.grimoire/engine-x/dist/reconcile.js', `beside the engine's copy, under the root (${seen[0].scriptPath})`)
+    const a = seen[0].args
+    ok(a.api === 1 && a.repos[0].name === 'api' && a.repos[0].runBranch === 'feat/proj-700-api' && a.known[0].id === 'PROJ-1' && a.known[0].firstSha === 'b'.repeat(40) && a.readOnly === false && a.afterProbe === true && a.c.MARKER_MAX_CHARS === 8000 && /R='\/ws'; builtin cd/.test(a.rootCd), 'its args: the repos with their run branches, the checkpoint\'s tasks, the engine\'s constants, the root')
+    const block = (await childWorkflow({ scriptPath: 'x/reconcile.js' }, a)).block
+    const [prose, script] = block.split('```bash\n') // the index wraps the script in its fast path: the prose, then the script, each verbatim
+    ok(r.prompt('parse-index').includes(prose) && r.prompt('parse-index').includes(script.replace(/\n```$/, '')) && /## Also RECONCILE the run branches/.test(prose) && /c 'PROJ-1' aaaaaaaaaaaa bbbbbbbbbbbb/.test(script), 'the index prompt carries its block verbatim, the checkpoint task in it')
+    const other = await runAll((label) => (label === 'parse-index' ? indexOf([T('PROJ-2')]) : undefined), { stagesDir: '/opt/stages' }, async (ref) => ({ api: 1, block: `\n\n## Also RECONCILE (from ${ref.scriptPath})` }))
+    ok(other.prompt('parse-index').includes('## Also RECONCILE (from /opt/stages/reconcile.js)'), '{stagesDir} names another directory')
+  }
+  {
+    console.log('\n── ST-2 · a stage that does not run, or answers another api: refused, nothing dispatched')
+    for (const [why, wf, re] of [
+      ['missing', async () => { throw new Error('cannot read workflows/dist/reconcile.js') }, /did not run: cannot read/],
+      ['a stale copy', async () => ({ api: 2, block: '## Also RECONCILE' }), /speaks api 2, this engine 1 \(a stale copy\)/],
+      ['it refused the arguments', async () => ({ api: 1, error: 'this stage speaks api 1; the engine asked for api 0' }), /refused: this stage speaks api 1/],
+      ['no runtime support', null, /did not run: workflow is not a function/],
+    ]) {
+      const r = await runAll(() => undefined, {}, wf)
+      ok(r.result.error === 'engine_incomplete' && r.calls.length === 0 && re.test(r.result.problems[0]) && /Copy the plugin's whole workflows\/ directory/.test(r.result.note), `${why}: engine_incomplete, no dispatch (${r.result.problems && r.result.problems[0]})`)
+    }
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true })

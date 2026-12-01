@@ -26,6 +26,7 @@
 //      otherwise, and the legacy `tracker.tools` maps to the tracker hint
 //
 //  Same stubbed runtime as harness-v06.test.mjs.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, readdirSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -67,7 +68,7 @@ async function run(scenario, tasks, responder, extraArgs = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...extraArgs },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, logs }
 }

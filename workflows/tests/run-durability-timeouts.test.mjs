@@ -26,6 +26,7 @@
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget).
 //  Timers are real: limits are fractional minutes (0.001 min = 60 ms).
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -99,7 +100,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, hydra
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, ms: Date.now() - t0, at: (l) => labels.indexOf(l), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }

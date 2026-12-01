@@ -48,7 +48,7 @@ import path from 'node:path'
 import { SURFACE, sha256 } from './harness-manifest.mjs'
 import { writerText, WRITER_FILE } from './build-journal-writer.mjs'
 import { lockText, LOCK_FILE } from './build-ship-lock.mjs'
-import { checkDist } from './build-engine.mjs'
+import { checkBuild } from './build-engine.mjs'
 import { versionVerdict, againstBase } from './version-check.mjs'
 import { loadRouter } from './policy-counterfactual.mjs'
 import { scanTree, report as namesReport } from './private-names.mjs'
@@ -274,7 +274,7 @@ group('scripts · workflows/scripts/ and workflows/dist/ generated from the engi
     if (current !== text()) bad(`${path.relative(ROOT, file)} differs from the engine's text: node scripts/${cmd}.mjs`)
   }
   // the engine the Workflow tool runs: its source is over the tool's limit, the build is not
-  for (const p of checkDist()) bad(p)
+  for (const p of checkBuild()) bad(p)
 })
 
 // ─────────────────────────── 10 · policies ───────────────────────────

@@ -24,6 +24,7 @@
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget);
 //  the journal and the reconcile scripts are also RUN in bash against temp directories.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -83,7 +84,7 @@ async function run(scenario, tasks, responder, { args = {}, index = {} } = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }

@@ -14,6 +14,7 @@
 //    • without maxCost, the script carries no cost command
 //    • the generated script, run for real against a fixture Claude dir, prints COST <n> for every
 //      session of the runId (a resumed run carries its earlier sessions' cost)
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -76,7 +77,7 @@ async function run(scenario, tasks, responder, { args = {} } = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   section(scenario)
   return { result, calls, logs, labels: calls.map((c) => c.label), events: eventsOf(calls) }
 }

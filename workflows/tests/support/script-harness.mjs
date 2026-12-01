@@ -3,6 +3,7 @@
 // temp git sandbox with a fake gh that tracks isDraft, body, comments and its op log. Its lock helpers
 // (SCRIPTS, lockArgs, lockShim, lockPrefix) serve the other loop tests too: they point the scripts at
 // this checkout's ship-lock.sh or, under GRIMOIRE_TEST_SHIP_LOCK=inline, at the lock's fallback.
+import { childWorkflow } from './child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs'
 import { spawnSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -92,7 +93,7 @@ export async function run(scenario, tasks, responder, { args = {}, index = {}, c
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }

@@ -17,6 +17,10 @@ into the script. The prose every dispatched agent reads lives next to it in `bri
 Drop `workflows/dist/orchestrate-loop.js` into `.claude/workflows/` (project) or
 `~/.claude/workflows/` (personal), and put `briefs/` and `personas/` where you like — then
 tell the script where they are with `{briefsDir, personasDir}`. Run it as `/orchestrate-loop`.
+The engine runs its **stages** (scripts it calls through the runtime's `workflow()`: the
+reconcile) from `dist/` beside the briefs (`<briefsDir>/../dist/`), so copy `dist/` whole, or
+name its directory with `{stagesDir}`. A stage it cannot run refuses the run before anything is
+dispatched (`engine_incomplete`).
 
 **Run the build, never the source.** `workflows/orchestrate-loop.js` is the commented source the
 tests drive; it is over the Workflow tool's 524,288-byte script limit, which refuses it by path and
@@ -26,6 +30,14 @@ proves the token stream unchanged before it writes. The build's last line stamps
 hash: the drift check (`npm run check`) fails a stale or oversized build without needing the
 parser, and `workflows/tests/engine-build.test.mjs` runs the build itself through a whole run.
 Edit the source, then rebuild; never edit the build.
+
+**Stages.** A stage is a script of its own in `workflows/stages/`, built into `workflows/dist/`
+beside the engine by the same command and checked the same way. The engine runs it with
+`workflow({scriptPath}, args)`: it shares nothing with the engine but its arguments and its return
+value, and dispatches no agent. The reconcile script (what earlier attempts of a run landed) moved
+there in 0.51.0, about 11 KB the engine's build no longer carries. Both sides check one `api`
+number, so a stale copy of either refuses the run instead of building a script from mismatched
+arguments.
 
 ## Invoke
 
@@ -158,6 +170,7 @@ ignored, with a warning.)
 | `reviewParallel` | `'stages'` | `'stages' \| 'all' \| 'off'`. `'stages'`: the precheck first, then spec and quality round 0 together on the same head; when a spec fix moves the head, the stale quality verdict is discarded and quality re-runs as `<persona>:<id>~h1`. `'all'`: the precheck runs alongside the reviewers too; a precheck FAIL discards both rounds and the stages then run in order. `'off'`: one after the other, as in 0.8.x. An unknown value warns and falls back to `'stages'`. Discarded rounds are journaled with `discarded: true` and a `reason`, and never count as a verdict |
 | `hydrateAhead` | `2` | how many ready-next tasks are hydrated while their blockers are still in flight (`0`: just in time only) |
 | `hydrateRideAlong` | `true` | the issues waiting only on a cycle's picks (up to `hydrateAhead`) are hydrated in that cycle's own dispatch; a hydration that fails with them aboard is sent again without them before anything halts. `false` hydrates them in prefetches of their own, one dispatch each |
+| `stagesDir` | `<briefsDir>/../dist` | where the engine's built stages are (`reconcile.js`): the build directory beside the briefs, `workflows/dist` by default. A stage that cannot run refuses the run before any dispatch (`engine_incomplete`) |
 | `hydrateEarly` | `true` | execute runs: the first cycle is hydrated beside the index, once the harness context is in: one hydration lists the project's open items itself and hydrates the unblocked ones (at most `maxPerRepo` a repo) and up to `hydrateAhead` blocked only by them. The loop takes its tasks before its first cycle, checked against the index; an issue it left out is hydrated by the cycle. Not with claims or a `resumeState`. See "Hydration ahead" |
 | `estimatePerTaskMin` | `{low: 40, high: 110}` | preview only: the minutes per task the wall-clock `estimate` assumes; a number sets both bounds |
 | `maxToolLatencySec` | `15` | execute runs: the session probe refuses to start when a trivial Bash call waits this long before it runs (a PreToolUse hook hanging until its timeout, paid on every command of the run); from 8 s it warns. `0` never refuses |

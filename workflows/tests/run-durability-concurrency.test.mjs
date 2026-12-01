@@ -24,6 +24,7 @@
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget).
 //  Timers are real: limits are fractional minutes (0.001 min = 60 ms). A run that does not return
 //  within its guard is reported as HUNG instead of holding the suite.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -102,7 +103,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, hydra
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const p = fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   const result = await Promise.race([p, tick(guardMs).then(() => 'HUNG')])
   console.log(`\n── ${scenario}`)
   const labels = calls.map((c) => c.label)

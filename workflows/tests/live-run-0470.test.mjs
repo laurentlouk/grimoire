@@ -19,6 +19,7 @@
 //      omits, spells differently ('1.1') or answers with [] is kept, and the disagreement journaled
 //
 //  Same harness contract as the other loop tests: scripted agent stubs keyed by dispatch label.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { body, lockArgs, lockShim, happy, tick, T, impl, sandbox, scriptOf, RUN_BRANCH, payloadOf } from './support/script-harness.mjs'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
@@ -49,7 +50,7 @@ async function run(scenario, responder, args = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`); if (process.env.DBG && scenario.startsWith(process.env.DBG)) console.log(logs.join("\n"), "\nLABELS", calls.map((c) => c.label).join(" "), "\nDONE", JSON.stringify((result.done||[]).map((d) => d.id)), "\nNEEDS", JSON.stringify(result.needsAttention))
   return { result, calls, logs, labels: calls.map((c) => c.label) }
 }
@@ -373,7 +374,7 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
   const fn = new AsyncFunction2('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, (th) => Promise.all(th.map((t) => Promise.resolve().then(t).catch(() => null))), async () => {}, (m) => logs.push(m), () => {},
-    { ...INPUTS, ...lockArgs }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { ...INPUTS, ...lockArgs }, { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log('\n── 15b · the retry')
   const ledgers = calls.filter((c) => c.label.startsWith('ledger')).map((c) => c.label)
   ok(ledgers.join(',') === 'ledger,ledger~r1', `one retry after an empty answer (${ledgers.join(', ')})`)
