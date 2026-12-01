@@ -29,7 +29,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | logs | 7 | 1 | 1 | 5 |
 | manager | 11 | 1 | 1 | 9 |
 | orchestrate | 14 | 1 | 1 | 12 |
-| review | 9 | 1 | 1 | 7 |
+| review | 10 | 1 | 1 | 8 |
 | roast | 7 | 1 | 1 | 5 |
 | setup | 16 | 1 | 2 | 13 |
 | tdd | 7 | 1 | 1 | 5 |

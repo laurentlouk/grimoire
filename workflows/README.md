@@ -111,7 +111,7 @@ task list would bypass `roast`, which is the point of requiring the artifacts.
 | `name` | — | the repo name the tracker issues use |
 | `agent` | — | the subagent type that owns this repo's implementation |
 | `path` | `repositories/<name>` | the checkout every command runs against |
-| `tags` | `[]` | drives **persona selection**: `backend`, `mobile`, `web`, `infra`, or your own |
+| `tags` | `[]` | drives **persona selection**: `backend`, `mobile`, `web`, `infra`, `cli`, `runnable` (the runtime verifier runs the features the branch touched, from the repo's `docs/features.json`, at the terminal sweep, and its evidence goes into the PR's "How it was verified"), or your own |
 | `gate` | `null` | the command that certifies the final tree; see below |
 | `timeoutMin` | the global `agentTimeoutMin` | a longer limit for this repo's writers (a gate that queues for a shared lock): it raises their soft limit and lifts their hard limit to at least twice its value. It only RAISES the global value: one at or under it has no effect, and the run logs so |
 | `deliver` | the run's `deliver` | `'end'` keeps this repo's pushes for the terminal slot: a pre-push hook that demands the gate, or CI and previews too costly to run on every landing |
@@ -311,7 +311,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     drained["PROJECT DRAINED\n(nothing pending anywhere, nothing in flight —\nevery task landed &amp; integrated on its repo's ONE run branch)"]
-    drained --> sweep["TERMINAL QUALITY SWEEP — per repo, all repos in PARALLEL\nSRE · human interface · a11y · privacy · security · store review (by TAG)\nsubject: the ENTIRE integrated run branch — cross-task consistency,\nthe assembled user flow, release-readiness\nfix ⇄ guard ⇄ re-review loop as above (fixes commit to the run branch)"]
+    drained --> sweep["TERMINAL QUALITY SWEEP — per repo, all repos in PARALLEL\nSRE · human interface · a11y · privacy · security · store review · runtime (by TAG)\nsubject: the ENTIRE integrated run branch — cross-task consistency,\nthe assembled user flow, release-readiness\nfix ⇄ guard ⇄ re-review loop as above (fixes commit to the run branch)"]
     sweep -- "FAIL → TERMINAL_REVIEW_FAILED\nheld · replanner · gate NOT paid" --> replan["scheduler blocks → replanner\n(slot retries at the next full drain)"]
     sweep -- "PASS" --> sync["SYNC — only in the repo that holds the design's delta\nafter the repo's pending pushes · haiku, one fixed script, no lock\nbrings the remote's delta commits into the run branch\n(a fast-forward, or a merge that changes only the delta)\nevery git step capped at 60 s · its receipt journaled"]
     sync -- "SYNC ok · SYNC none · or no delta here" --> gate

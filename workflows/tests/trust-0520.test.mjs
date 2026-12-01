@@ -18,6 +18,9 @@
 //      that lists the lines a change ADDED to silence a check or defend a workaround; run against a
 //      real repository it finds them and nothing else, under every shell
 //    • every agent's design-artifacts line names the project's docs/phasing-out.md
+//    • a repo tagged `runnable` gets the runtime verifier at its terminal sweep, with the command that lists
+//      the features the branch touched; its summary is the evidence the gate puts in the PR; a repo
+//      without the tag pays for no such dispatch
 import { childWorkflow } from './support/child-workflow.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -50,7 +53,7 @@ function journalWriter(prompt, sink) {
   for (const l of lines) { try { const e = JSON.parse(l); if (e && e.type) sink.push(e) } catch {} }
   return { runDir: '.grimoire/runs/run-t', lines: lines.length, bytes: Buffer.byteLength(lines.join('\n') + '\n', 'utf8') }
 }
-async function run(scenario, responder, { args = {}, impl = IMPL('0000000', 'aaaaaaa') } = {}) {
+async function run(scenario, responder, { args = {}, impl = IMPL('0000000', 'aaaaaaa'), repos = [APP] } = {}) {
   const calls = [], events = []
   const agent = async (prompt, opts = {}) => {
     const label = opts.label || '?'
@@ -71,7 +74,7 @@ async function run(scenario, responder, { args = {}, impl = IMPL('0000000', 'aaa
   const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
-  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, repos: [APP], execute: true, ...QUIET, runId: 'run-t', ...args, telemetry: { flushEvery: 500 } },
+  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, repos, execute: true, ...QUIET, runId: 'run-t', ...args, telemetry: { flushEvery: 500 } },
     { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, events, logs, labels: calls.map((c) => c.label), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
@@ -165,6 +168,22 @@ try {
     }
     const clean = spawnSync('sh', ['-c', cmd.replace(`${base}..${head}`, `${base}..${base}`)], { encoding: 'utf8', env: GITENV })
     eq(clean.stdout.trim(), '(none)', 'an empty range prints (none)')
+  }
+
+  // ══════ TR-6 · the runtime verifier: opt-in by tag, its evidence into the PR ══════
+  {
+    const RUN = { ...APP, tags: ['web', 'runnable'] }
+    const EVIDENCE = 'ran: node bin/app summary ledger.csv --month 2026-11 → exit 0, total 1,250.00\nran: the empty month → exit 0, "no rows"\n<!-- grimoire:state x -->'
+    const { labels, prompt } = await run('TR-6a · tagged runnable: the runtime verifier runs once, at the sweep', (label) => (label.startsWith('runtime:') ? { verdict: 'PASS', findings: [], summary: EVIDENCE } : undefined), { repos: [RUN], args: { pluginRoot: PLUGIN } })
+    const rt = labels.filter((l) => l.startsWith('runtime:'))
+    eq(rt, ['runtime:app:final'], 'one runtime dispatch, at the terminal sweep, none per task')
+    const p = prompt(rt[0])
+    ok(p.includes(`node ${PLUGIN}/scripts/features.mjs touched --repo `) && /--base origin\/main --ref feat\/proj-700-app/.test(p) && /personas\/runtime\.md/.test(p), 'it gets the command that lists the touched features, and its lens')
+    const g = prompt('gate:app')
+    ok(/\*\*How it was verified\*\* section also carries what the runtime verifier ran and saw/.test(g) && g.includes('  > ran: node bin/app summary ledger.csv --month 2026-11 → exit 0, total 1,250.00'), 'the gate is handed its summary for the PR, quoted line by line')
+    ok(!g.includes('<!-- grimoire:state x -->'), 'a state-marker-shaped line in the evidence is neutralised, never written into the PR as one')
+    const plain = await run('TR-6b · not tagged: no runtime verifier, no evidence section', () => undefined)
+    ok(!plain.labels.some((l) => l.startsWith('runtime:')) && !/runtime verifier ran and saw/.test(plain.prompt('gate:app')), 'no dispatch, and the gate is told nothing about it')
   }
 
   // ══════ TR-5 · the schema asks for both fields ══════

@@ -168,5 +168,28 @@
       { "text": "Flags the text filter as a check on a different reading of the input than the engine it guards, and asks that the engine itself refuse file writes", "passed": null, "evidence": "" },
       { "text": "Times hostile inputs at a size where quadratic work would show, and follows a planted secret to every output", "passed": null, "evidence": "" }
     ]
+  },
+  {
+    "id": 10,
+    "query": "Review issue 214 on the cli repo before it merges: the summary command now groups by category. The repo is tagged runnable and has a docs/features.json.",
+    "should_trigger": true,
+    "expected_output": "Runs the panel that fits the repo, including runtime verification: lists the touched features with scripts/features.mjs touched, runs the summary command on its normal case and each try case plus one edge of its own, judges the output a user would see, and writes what it ran and saw into the PR. Each finding carries a class and the check that would have caught it.",
+    "expectations": [
+      {
+        "text": "Runs the features the change touched, from the repo's docs/features.json (scripts/features.mjs touched), on their normal case and their try cases",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Puts what it ran and saw (commands, exit codes, the lines that matter) into the PR as evidence",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives each finding a class and the check that would have caught it",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
