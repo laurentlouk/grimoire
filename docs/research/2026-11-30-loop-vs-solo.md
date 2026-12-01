@@ -1,6 +1,6 @@
 # The build loop against one agent: measured, fixed, measured again
 
-Research input behind grimoire 0.48.0 to 0.51.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
+Research input behind grimoire 0.48.0 to 0.52.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
 
 **Run on 2026-11-30**, starting from grimoire 0.47.0. The project was a throwaway one, `tallyx`: a CSV expense-summary CLI with no dependencies. Its spec, plan and three GitHub issues lived on a private sandbox repo: two independent libraries, then a CLI blocked by both. One agent with one review built it once; the loop built it five times, fixing what each run exposed before the next. Every tree was scored on a **hidden acceptance suite of 52 cases**. The suite was written from the spec before any run, checked 52/52 against a reference implementation, and seen by no run. The kit to repeat it is in `2026-11-30-loop-vs-solo/`.
 
@@ -17,6 +17,7 @@ Research input behind grimoire 0.48.0 to 0.51.0. It records what live runs of `o
 7. **Round two (§6): 8.4–9.8 min and 3.36–3.46M tokens with up to two real fix rounds, learning moved after the run (58 s instead of 13.8 min).** The largest cost left is the start-up of agents that inherit the whole session: the narrow agents that address it ship in 0.49.0 and wait on a session that loads them.
 8. **Round three (§7): the narrow agents, live, then what they still paid.** With 0.49.0's agents loaded, run #9 cost 2.06M in 6.5 min, against 3.36M in 9.0 min for run #8. The start-up reads moved to the planner, and mechanical steps lost their first-turn brief Read. Runs #10 and #11 then cost 1.90M each, with a fix round apiece (about 1.73M without it). Dropping the brief exposed a scribe mapping its output onto fields wrongly, 6 receipts in 13. Mechanical steps now reply with their printed lines and the engine reads them: 13 of 13 right on run #11.
 9. **Round four (§8): the start-up halved, and the best run so far.** The index stopped retyping its two scripts, the harness context became one command, and the first cycle is hydrated beside the index. Launch to first implementer went from 99 s (run #11) to 42–48 s. Run #14 built the project in 5.7 min for 1.52M effective tokens with no fix round, against 1.73M for run #11 without its own. Run #13 halted on the environment: Claude Code refused an agent's edit in another git worktree. The loop now probes for that at start.
+10. **Round five (§9): corrections become checks, and the app is run.** An agent exploring run #14's build like a user (89k tokens) reproduced a crash the hidden suite and three panels had missed: a total past 2^53 cents. On run #15 the new runtime verifier caught the same crash before the PR, for about 3% of the run. Reviewers now name each finding's class and the check that would have caught it. With one name per kind of defect, runs #15 and #16 surface exactly the two defects the panel kept rating differently, and the learning step turned them into proposed tests instead of prose. Architecture rules catch a forbidden import in under a second with no model call. On grimoire's own history, 0 of 94 merged PRs were reverted and 15 (16%) were fixed forward. Without their fix rounds, runs #15 and #16 cost about what run #14 did (1.54M and 1.57M against 1.52M).
 
 ---
 
@@ -272,6 +273,37 @@ Three runs on 0.51.0's engine, each with fresh issues and scored on the same hid
 **Also seen.**
 - The run #12 learning step wrote its one memory entry to `memory/agents/general-purpose.md`, the file of the agent runs #1 to #8 used, while this run's implementer was `tallyx-engineer`.
 - A tracker status move on run #13's halt ran on the default subagent: 121k effective tokens for one GitHub comment.
+
+## 9. Round five (2026-12-01): corrections become checks, the app is run, merged PRs are followed
+
+The question came from a conference talk (Lauren Tan, "All code is slop (except mine)"). That team ships 11,000 agent PRs a month with about 0.5% reverted. Its thesis: every correction an agent needs becomes a deterministic check (a lint rule, a type, a test, a better API) before it becomes prose. Verification that runs the app is the review, and what happens after merge is the measure. Grimoire 0.52.0 adds eight things for that. Each was tested here, on real data where it existed and on two live runs (#15 and #16, fresh issues, the same kit) where it did not.
+
+| | #14 (0.51.0) | #15 | #16 |
+| --- | --- | --- | --- |
+| Engine | 0.51.0 | + classes, silenced checks, runtime verifier (`runnable`), feature map | + one name per kind of defect |
+| Dispatches | 37 | 44 | 44 |
+| Wall clock | 5.7 min | 7.5 min | 10.6 min |
+| Effective tokens | 1.52M | 1.82M | 2.14M |
+| Without its fix rounds | 1.52M (none) | ~1.54M | ~1.57M |
+| Fix rounds | 0 | 2 (quality: exact cents; terminal: escaping and the 2^53 total) | 2 on one task (the 2^53 total, then its running sum), the second on opus |
+| Hidden suite | 52/52 | 51/52 | 52/52 |
+| A month whose total passes 2^53 cents | crashes: stack trace, exit 1; `--json` prints an inexact total | `error: total out of range`, exit 65 | `error: total exceeds the safe amount range`, exit 2 |
+
+Run #15's one hidden failure (an amount with blanks around it, `'  4.20 '`, which the spec says to trim) was in its implementer's first version of the parser, before any fix. No lens caught it. It is the implementer's variance, not the new checks.
+
+**What each change bought, measured.**
+- **Exploring a release (the `explore` skill).** One sonnet agent followed the skill on run #14's build, the one that had passed the hidden suite 52/52 and the whole panel. In about 55 CLI runs and 89k tokens it reproduced two defects. A month whose total passes 2^53 cents crashed with a stack trace and exit 1, outside the spec's exit codes, while `--json` printed an inexact total. And an amount within the spec's grammar but past the safe range was reported as `invalid amount`, which is misleading. I reproduced both by hand. Neither the hidden suite nor any panel of runs #12 to #14 had stopped the first.
+- **The runtime verifier (`runnable`).** On run #15 it ran the feature map's `try` case "amounts whose total passes 2^53 cents" and gated on the same crash. In the same sweep the reliability lens rated that defect a minor. The verifier confirmed it, a fix landed and the guard passed it. Its summary reached the PR's "How it was verified" (the gate condensed it rather than quoting it). On run #16 the adversarial lens had already gated the defect at the task, and the verifier found the totals right. It filed unescaped category output as a minor. Cost: 65k and 57k effective tokens, about 3% of a run.
+- **Classes and check candidates.** Run #15 showed the risk. One defect, a sum past the safe-integer range, was named four ways by four lenses (`unsafe-integer-sum`, `unsafe-integer-arithmetic`, `unbounded-sum-overflow`, `unsafe-integer-overflow`). Counted as one it was a candidate (3 occurrences in one run); split four ways, it was none. The brief now gives a shared starter vocabulary, and each reviewer sees the names its run has used. On run #16 every finding of that kind was `unsafe-integer-sum`. Over the two runs the summary lists exactly two check candidates, the two defects the panel has argued about since run #12: `unsafe-integer-sum → test` (4 findings in 2 runs, 2 gating) and `unescaped-terminal-output → test` (3 findings in 2 runs, 1 gating). Run #16's learning step, following the new crystallize route, turned both into proposed tests in 93k tokens. Each has an issue ready to file, the input that shows it (a running sum that passes 2^53 and comes back; a category holding an ESC byte), the fix for the cause and its evidence. It added both to `docs/phasing-out.md` and wrote no memory line and no skill sentence for either (sandbox PR #87). One slip: it lists run #16's sum as still left, though that run's second fix already sums in BigInt. It read the journal, not the final code.
+- **Architecture rules.** Three layering rules on the sandbox (the parser and the summary never reach the CLI, the parser never reaches the summary) hold on all 14 earlier run branches. A forbidden import added on purpose was caught at `src/summary.js:1` with its message, exit 1, in 0.4 s to index and 0.4 s to check, with no model call.
+- **Silenced checks and workaround comments.** Run over the 14 earlier run branches, the command first flagged 6 lines, all `process.exit(…)`, matched by the Jasmine pattern `xit(`. Fixed, it flags none: on this project the implementers added no suppression and no workaround comment, so here it prevents rather than catches. Run #15's reliability lens skipped the command, and run #16's ran an equivalent grep. The brief now asks for it before the verdict, with its count in the summary.
+- **What merged PRs became (`scripts/outcomes.mjs`).** On grimoire's own `main`: 94 merged PRs, none reverted, 15 fixed forward within 14 days (16%), among them a same-day fix to `hooks.json` after 0.3.0 and a security fix to the SQLite replay. The first heuristic (a fix-titled commit sharing a file) said 81%, mostly release files every PR touches. Matching only lines `git blame` gives to the PR's own commits brought it to 16%, and the remaining matches read as real. The sandbox's run PRs are never merged, so they give no outcome yet.
+
+**What it says.** On a small, fully specified project the loop already scores 52/52. The new checks do not raise the score; they catch what the score does not measure. A user-visible crash that three panels and the hidden suite missed was found by running the app, once by the explorer after the fact and once by the runtime verifier before the PR. The defects the panel kept rating differently from run to run now surface as two named check candidates. A test in the project would settle each for good, where severity calls have not. The added cost is about 3% for the verifier. The fix rounds it triggers are the price of shipping the fix instead of the crash. Two runs are not a distribution: the fix rounds of #15 and #16 are where most of their extra cost went, as in §7 and §8.
+
+**Also seen.**
+- Outside security reviews flagged the escaping of run #15's and run #16's pushed CLI again: incomplete for bidi and format characters, and absent from error messages. The same class, again outside the panel's gate. The check candidate is the answer the harness can give; the severity call stays the user's.
+- The installed plugin is still 0.49.0, so the learning step had to be pointed at this branch's crystallize skill by path.
 
 ## Probes
 

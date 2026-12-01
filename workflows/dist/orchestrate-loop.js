@@ -1238,7 +1238,7 @@ node ${shArg(featuresCli())} touched --repo ${shArg(repoAt(task.repo))} --base $
 \`\`\`
 It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.`
 }
-const SHOWN_CLASS = (c) => c.length <= 32 && c.split('-').length <= 4
+const SHOWN_CLASS = (c) => c.length <= 32 && /^[a-z0-9]{1,12}(-[a-z0-9]{1,12}){0,3}$/.test(c)
 function classesBlock() {
   const top = [...runClasses].filter(([c]) => SHOWN_CLASS(c)).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 16).map(([c]) => `\`${c}\``)
   if (!top.length) return ''
@@ -7118,4 +7118,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 82b6ae5dc1fa289b960305fcf12b22b417010f8333b21b5c23289751f06fe03d · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 6ed2cf6aa17ba3551a73a3f3353226b8629d128b9ff25b5a5f3b73bfe00372d3 · do not edit: scripts/build-engine.mjs
