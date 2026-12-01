@@ -778,6 +778,7 @@ function builtinChecksFor(repos) {
     ...repos.flatMap((r) => [
       { type: 'commit', name: `commit:${r}`, repo: r, timeoutSec: DEFAULT_ENV_CHECK_SEC, when: ENV_WHEN, fix: "unlock or approve the commit-signing agent (or fix this repo's git signing or identity config), then resume" },
       { type: 'remote', name: `remote:${r}`, repo: r, timeoutSec: DEFAULT_ENV_CHECK_SEC, when: ENV_WHEN, fix: "restore access to the repo's origin (the network, the credential helper or the SSH agent — a locked agent hangs here), then resume" },
+      { type: 'push', name: `push:${r}`, repo: r, timeoutSec: DEFAULT_ENV_CHECK_SEC, when: ENV_WHEN, fix: "give this machine push access to the repo's origin (a read-only deploy key or token, a remote.origin.pushurl that differs from the fetch URL, or a locked SSH agent fails here), then resume" },
     ]),
     { type: 'shell', name: 'shell:cd', when: ENV_WHEN, fix: "a plain `cd` fails in this machine's non-interactive shell, so every `cd` an agent improvises runs its work in the wrong directory. Usually an alias whose target only exists in interactive shells: `alias cd=z` beside a zoxide init guarded by `[[ -o interactive ]]`. Guard the alias the same way in your shell profile (or use `zoxide init zsh --cmd cd` inside that guard), then resume" },
 
@@ -809,6 +810,8 @@ function envScript(checks) {
       )
     else if (c.type === 'remote')
       L.push(`# ${c.name}: the remote answers (the network, the credential helper or the SSH agent)`, `( GIT_TERMINAL_PROMPT=0 to ${lim} ${g} ls-remote origin HEAD >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
+    else if (c.type === 'push')
+      L.push(`# ${c.name}: origin takes a push (a dry run: it authenticates for one and sends nothing; no hook runs)`, `( GIT_TERMINAL_PROMPT=0 to ${lim} ${g} -c core.hooksPath=/dev/null push --dry-run --no-verify --porcelain origin HEAD:refs/heads/grimoire-env-probe >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
     else if (c.type === 'shell') L.push(`# ${c.name}: a plain cd works in this shell (one aliased to a missing command sends agents' work elsewhere)`, `( ( cd / && [ "$(pwd)" = / ] ) >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
     else if (c.type === 'power') L.push('# power: on battery a laptop may sleep mid-run (macOS; reported, never a failure)', `( if command -v pmset >/dev/null 2>&1; then pmset -g batt >"$E/${j}" 2>&1; echo 0 >"$E/${j}.rc"; fi ) >/dev/null 2>&1 & J${j}=$!`)
     else L.push(`# ${c.name} (environmentChecks)`, `( to ${lim} sh -c ${shq(c.run)} >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
@@ -3121,8 +3124,8 @@ for (const [n, c] of (Array.isArray(opts.environmentChecks) ? opts.environmentCh
     log(`⚠ environmentChecks[${n}] ignored — a second check named ${name}`)
     continue
   }
-  if (/^(commit|remote|shell):/.test(name) || name === 'power') {
-    log(`⚠ environmentChecks[${n}] ignored — ${name} is a built-in check's name (commit:<repo>, remote:<repo>, shell:cd, power); rename it`)
+  if (/^(commit|remote|push|shell):/.test(name) || name === 'power') {
+    log(`⚠ environmentChecks[${n}] ignored — ${name} is a built-in check's name (commit:<repo>, remote:<repo>, push:<repo>, shell:cd, power); rename it`)
     continue
   }
   const when = (typeof c.when === 'string' ? [c.when] : Array.isArray(c.when) ? c.when : ENV_WHEN).filter((w) => ENV_WHEN.includes(w))
@@ -3358,7 +3361,7 @@ function judgeEnv(checks, results, when) {
     const sig = c.type === 'commit' ? /signing: commit\.gpgsign=(\S*) gpg\.format=(\S*) gpg\.ssh\.program=(\S*)/.exec(out) : null
     const signing = sig ? [sig[1] && `commit.gpgsign=${sig[1]}`, sig[2] && `gpg.format=${sig[2]}`, sig[3] && `gpg.ssh.program=${sig[3]}`].filter(Boolean).join(', ') : ''
     const first = trim(out.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('signing:')) || '', 200)
-    const pathMissing = (c.type === 'commit' || c.type === 'remote') && /cannot change to|not a git repository|No such file or directory/i.test(first)
+    const pathMissing = (c.type === 'commit' || c.type === 'remote' || c.type === 'push') && /cannot change to|not a git repository|No such file or directory/i.test(first)
     failed.push({ name: c.name, type: c.type, repo: c.repo || null, exit: x.exit, output: trim(out, 400), fix: c.fix || '', timeoutSec: c.timeoutSec || DEFAULT_ENV_CHECK_SEC, signing, first, pathMissing })
   }
   return { failed, missing }
@@ -3373,7 +3376,7 @@ function powerNote(out, when) {
   envState.warnings.push({ name: 'power', when, pct })
 }
 function envReason(failed) {
-  const about = { commit: 'signed commit in a scratch worktree', remote: 'git ls-remote origin', user: 'environmentChecks' }
+  const about = { commit: 'signed commit in a scratch worktree', remote: 'git ls-remote origin', push: 'git push --dry-run origin', user: 'environmentChecks' }
   return `environment: ${failed
     .map((f) => {
       const what = f.exit === 142 ? `timed out after ${f.timeoutSec} s` : `exited ${f.exit}`
@@ -6865,4 +6868,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 a3a165e2b80205e262734ecb3f8664227ebeed26dbfeff898449f421e2ac930b · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 d215e18a7ac2f71312e4692a04ea4522acaa610cb962056d2b4c47818d040ef6 · do not edit: scripts/build-engine.mjs

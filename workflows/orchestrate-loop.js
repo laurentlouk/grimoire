@@ -954,6 +954,10 @@ function builtinChecksFor(repos) {
     ...repos.flatMap((r) => [
       { type: 'commit', name: `commit:${r}`, repo: r, timeoutSec: DEFAULT_ENV_CHECK_SEC, when: ENV_WHEN, fix: "unlock or approve the commit-signing agent (or fix this repo's git signing or identity config), then resume" },
       { type: 'remote', name: `remote:${r}`, repo: r, timeoutSec: DEFAULT_ENV_CHECK_SEC, when: ENV_WHEN, fix: "restore access to the repo's origin (the network, the credential helper or the SSH agent — a locked agent hangs here), then resume" },
+      // Reading the remote is not pushing to it: a read-only deploy key or token, or a pushurl that is not
+      // the fetch URL, passes ls-remote and fails every ship mid-run. A dry run authenticates for a push
+      // and sends nothing; no hook runs.
+      { type: 'push', name: `push:${r}`, repo: r, timeoutSec: DEFAULT_ENV_CHECK_SEC, when: ENV_WHEN, fix: "give this machine push access to the repo's origin (a read-only deploy key or token, a remote.origin.pushurl that differs from the fetch URL, or a locked SSH agent fails here), then resume" },
     ]),
     // A plain `cd` that fails in the agents' shell (an alias or a function calling a command they do
     // not have: zoxide's `--cmd cd` in a profile) sends every `cd` an agent improvises elsewhere. Live
@@ -998,6 +1002,8 @@ function envScript(checks) {
       )
     else if (c.type === 'remote')
       L.push(`# ${c.name}: the remote answers (the network, the credential helper or the SSH agent)`, `( GIT_TERMINAL_PROMPT=0 to ${lim} ${g} ls-remote origin HEAD >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
+    else if (c.type === 'push')
+      L.push(`# ${c.name}: origin takes a push (a dry run: it authenticates for one and sends nothing; no hook runs)`, `( GIT_TERMINAL_PROMPT=0 to ${lim} ${g} -c core.hooksPath=/dev/null push --dry-run --no-verify --porcelain origin HEAD:refs/heads/grimoire-env-probe >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
     else if (c.type === 'shell') L.push(`# ${c.name}: a plain cd works in this shell (one aliased to a missing command sends agents' work elsewhere)`, `( ( cd / && [ "$(pwd)" = / ] ) >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
     else if (c.type === 'power') L.push('# power: on battery a laptop may sleep mid-run (macOS; reported, never a failure)', `( if command -v pmset >/dev/null 2>&1; then pmset -g batt >"$E/${j}" 2>&1; echo 0 >"$E/${j}.rc"; fi ) >/dev/null 2>&1 & J${j}=$!`)
     else L.push(`# ${c.name} (environmentChecks)`, `( to ${lim} sh -c ${shq(c.run)} >"$E/${j}" 2>&1; echo $? >"$E/${j}.rc" ) >/dev/null 2>&1 & J${j}=$!`)
@@ -4000,7 +4006,8 @@ const deliverOf = (repo) => (repoCfg(repo) || {}).deliver || DELIVER
 
 // ── environment checks: is the machine still able to do the work? ──
 // Built in, per repo: `commit:<repo>` (a signed empty commit in a scratch worktree, hooks skipped,
-// thrown away) and `remote:<repo>` (the remote answers); on macOS, `power` (warn-only). Plus the
+// thrown away), `remote:<repo>` (the remote answers) and `push:<repo>` (it takes a push: a dry run);
+// on macOS, `power` (warn-only). Plus the
 // project's own {environmentChecks:[{name, run, timeoutSec = 30, when = ['start','stall'], fix}]}.
 // `run` is shell from config, trusted like gate.run. Each check runs under a portable time limit
 // (`perl -e 'alarm …'`, exit 142: stock macOS has no `timeout`). In a real run the commit signer
@@ -4021,8 +4028,8 @@ for (const [n, c] of (Array.isArray(opts.environmentChecks) ? opts.environmentCh
   }
   // the built-in checks' names: a user check called `commit:api` would be judged as the built-in
   // one (the signing fix, the signing config) and printed twice under one name
-  if (/^(commit|remote|shell):/.test(name) || name === 'power') {
-    log(`⚠ environmentChecks[${n}] ignored — ${name} is a built-in check's name (commit:<repo>, remote:<repo>, shell:cd, power); rename it`)
+  if (/^(commit|remote|push|shell):/.test(name) || name === 'power') {
+    log(`⚠ environmentChecks[${n}] ignored — ${name} is a built-in check's name (commit:<repo>, remote:<repo>, push:<repo>, shell:cd, power); rename it`)
     continue
   }
   const when = (typeof c.when === 'string' ? [c.when] : Array.isArray(c.when) ? c.when : ENV_WHEN).filter((w) => ENV_WHEN.includes(w))
@@ -4319,7 +4326,7 @@ function judgeEnv(checks, results, when) {
     const signing = sig ? [sig[1] && `commit.gpgsign=${sig[1]}`, sig[2] && `gpg.format=${sig[2]}`, sig[3] && `gpg.ssh.program=${sig[3]}`].filter(Boolean).join(', ') : ''
     // the error itself, quoted in the halt: a bare exit code once sent a path failure to the signer
     const first = trim(out.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('signing:')) || '', 200)
-    const pathMissing = (c.type === 'commit' || c.type === 'remote') && /cannot change to|not a git repository|No such file or directory/i.test(first)
+    const pathMissing = (c.type === 'commit' || c.type === 'remote' || c.type === 'push') && /cannot change to|not a git repository|No such file or directory/i.test(first)
     failed.push({ name: c.name, type: c.type, repo: c.repo || null, exit: x.exit, output: trim(out, 400), fix: c.fix || '', timeoutSec: c.timeoutSec || DEFAULT_ENV_CHECK_SEC, signing, first, pathMissing })
   }
   return { failed, missing }
@@ -4340,7 +4347,7 @@ function powerNote(out, when) {
 // enter is named as that: the check ran outside the workspace (exit 128, "cannot change to
 // 'repositories/web'", once halted a run as a signing failure).
 function envReason(failed) {
-  const about = { commit: 'signed commit in a scratch worktree', remote: 'git ls-remote origin', user: 'environmentChecks' }
+  const about = { commit: 'signed commit in a scratch worktree', remote: 'git ls-remote origin', push: 'git push --dry-run origin', user: 'environmentChecks' }
   return `environment: ${failed
     .map((f) => {
       const what = f.exit === 142 ? `timed out after ${f.timeoutSec} s` : `exited ${f.exit}`

@@ -484,7 +484,17 @@ esac
   const s = await scriptFor()
   const out = spawnSync('bash', ['-c', s], { cwd: T0, encoding: 'utf8', env }).stdout
   const exits = Object.fromEntries([...out.matchAll(/^CHECK (\S+) EXIT (\d+)$/gm)].map((m) => [m[1], Number(m[2])]))
-  eq([exits['commit:api'], exits['remote:api'], exits.slow, exits.fine], [0, 0, 142, 0], 'commit (unsigned repo) 0, remote 0, a hanging check killed at its limit (142), a fine one 0')
+  eq([exits['commit:api'], exits['remote:api'], exits['push:api'], exits.slow, exits.fine], [0, 0, 0, 142, 0], 'commit (unsigned repo) 0, remote 0, push 0, a hanging check killed at its limit (142), a fine one 0')
+  eq(sh("git --git-dir=origin.git for-each-ref --format='%(refname)'"), 'refs/heads/main', 'the push check is a dry run: origin gains no branch')
+  // reading is not pushing: a pushurl that is not the fetch URL passes ls-remote and fails the push
+  sh(`git config remote.origin.pushurl ${JSON.stringify(join(T0, 'gone.git'))}`, W)
+  const outP = spawnSync('bash', ['-c', s], { cwd: T0, encoding: 'utf8', env }).stdout
+  ok(/^CHECK remote:api EXIT 0$/m.test(outP) && /^CHECK push:api EXIT [1-9]\d*$/m.test(outP), `a remote that answers but takes no push: remote:api 0, push:api fails (${(/^CHECK push:api EXIT \d+$/m.exec(outP) || [''])[0]})`)
+  const resultsP = [...outP.matchAll(/^CHECK (\S+) EXIT (\d+)\n((?: {2}\| .*\n?)*)/gm)].map((m) => ({ name: m[1], exit: Number(m[2]), output: m[3].replace(/^ {2}\| /gm, '') })).filter((x) => x.name !== 'slow')
+  const { result: rP } = await run('EB · a push that fails refuses the run, with the push fix', [A], happy,
+    { args: { ...QUIET, repos: [{ name: 'api', path: W, agent: 'backend-engineer', tags: [], gate: null }] }, index: { envResults: resultsP } })
+  ok(rP.error === 'environment_unavailable' && /push:api exited \d+ \(git push --dry-run origin; "[^"]*"\) — give this machine push access/.test(rP.note), `environment_unavailable: push:api, the dry run and its fix (${String(rP.note).slice(0, 160)})`)
+  sh('git config --unset remote.origin.pushurl', W)
   ok(('power' in exits) === (spawnSync('bash', ['-c', 'command -v pmset']).status === 0), 'power is reported exactly where pmset exists')
   eq([sh('git rev-parse HEAD', W), sh(`git worktree list --porcelain | grep -c '^worktree '`, W)], [head, '1'], 'the probe commit never reaches the checkout, and its scratch worktree is gone')
   sh('git config commit.gpgsign true && git config gpg.program false', W)
