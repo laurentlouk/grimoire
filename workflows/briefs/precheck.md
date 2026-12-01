@@ -48,9 +48,14 @@ the loop to review it as strict, with the privacy lens.
 
 ## Return
 - **PASS** with `problems: []` when every check holds.
+- **UNRUNNABLE** with `problems: []` when the fact sheet could not run at all (the repo, the commits
+  or the range do not resolve), with the error in `summary`. Never PASS a change you could not look
+  at: the loop records the precheck as skipped and the panel judges the change.
 - **FAIL** with one `problems` entry per failed check: `check` (the name in brackets above),
   `file`, `line` where it applies, and an `issue` the implementer can act on without re-running you ("tests: behaviour change in
   src/x with no test added or changed").
 
-Read-only — you check, you do not fix. When a check cannot run (the command errors), say so in
-`summary` and do not FAIL on it: an unrunnable check is not the implementer's defect.
+Read-only — you check, you do not fix. When one check cannot run while the others did, judge the
+others, say which one could not run in `summary`, and do not FAIL on it: an unrunnable check is not
+the implementer's defect. When none could run, return UNRUNNABLE. Run the fact sheet as given: its
+paths are absolute, so it needs no `cd` (and a plain `cd` may be aliased in this shell).

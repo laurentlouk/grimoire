@@ -313,7 +313,7 @@ function journalEvents(calls) {
     if (label === 'impl:PROJ-1') return Promise.race([d.promise.then(() => IMPL_OK), tick(1000).then(() => IMPL_OK)])
     return happy(label)
   }, {
-    args: QUIET,
+    args: { ...QUIET, hydrateRideAlong: false }, // the prefetch path itself (default: ride-along, see H-4c)
     hydrate: (label) => {
       if (label === 'hydrate:p1') {
         prefetchedWhilePending = true
@@ -330,7 +330,7 @@ function journalEvents(calls) {
 }
 {
   const { calls, result } = await run('H-2 · a null prefetch falls back to just-in-time hydration', [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })], happy, {
-    args: QUIET,
+    args: { ...QUIET, hydrateRideAlong: false }, // the prefetch path itself (default: ride-along, see H-4c)
     hydrate: (label) => (label === 'hydrate:p1' ? null : undefined),
   })
   eq(calls.filter((c) => c.label.startsWith('hydrate:') && c.prompt.includes('- PROJ-2 ')).map((c) => c.label), ['hydrate:p1', 'hydrate:w2'], 'PROJ-2 hydrated at dispatch (hydrate:w2) after the null prefetch')
@@ -344,7 +344,7 @@ function journalEvents(calls) {
     if (label.startsWith('replan')) return { decision: 'REVISE', cause: 'code', reason: 'retry with the helper', learnings: [LEARNING], tasks: [T('PROJ-1', { taskText: 'Build PROJ-1 with src/retry.ts' })] }
     return happy(label)
   }, {
-    args: QUIET,
+    args: { ...QUIET, hydrateRideAlong: false }, // the prefetch path itself (default: ride-along, see H-4c)
     hydrate: (label, _p, def) => ({ tasks: def().tasks.map((t) => ({ ...t, taskText: `${t.taskText} [hydrated by ${label}]` })) }),
   })
   const r = labels.indexOf('replan#1')
@@ -358,10 +358,13 @@ function journalEvents(calls) {
 {
   const chain = [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })]
   const off = await run('H-4 · hydrateAhead:0 is the 0.8.1 label sequence', chain, happy, { args: { ...QUIET, hydrateAhead: 0 } })
-  const on = await run('H-4b · (the same chain with the default prefetch)', chain, happy, { args: QUIET })
+  const on = await run('H-4b · (the same chain with prefetches of their own)', chain, happy, { args: { ...QUIET, hydrateRideAlong: false } })
+  const ride = await run('H-4c · (the same chain with the default: ride-along)', chain, happy, { args: QUIET })
   eq(off.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1', 'hydrate:w2'], 'hydrateAhead:0 — one just-in-time hydration per cycle, no prefetch')
-  eq(on.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1', 'hydrate:p1'], 'default — PROJ-2 prefetched, no just-in-time hydration for it')
-  eq(off.labels.filter((l) => !/^(hydrate:|status#)/.test(l)), on.labels.filter((l) => !/^(hydrate:|status#)/.test(l)), 'every other dispatch is the same, in the same order (tracker status moves are asynchronous)')
+  eq(on.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1', 'hydrate:p1'], 'hydrateRideAlong:false — PROJ-2 prefetched, no just-in-time hydration for it')
+  eq(ride.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1'], 'default — PROJ-2 rides along in cycle 1\'s hydration: one dispatch for the chain')
+  ok(/- PROJ-1 /.test(ride.calls.find((x) => x.label === 'hydrate:w1').prompt) && /- PROJ-2 /.test(ride.calls.find((x) => x.label === 'hydrate:w1').prompt), '… which lists both issues')
+  for (const r of [on, ride]) eq(off.labels.filter((l) => !/^(hydrate:|status#)/.test(l)), r.labels.filter((l) => !/^(hydrate:|status#)/.test(l)), 'every other dispatch is the same, in the same order (tracker status moves are asynchronous)')
 }
 
 // ══════════════ C · the replan names its cause; only code spends the budget ══════════════

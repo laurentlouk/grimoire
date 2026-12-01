@@ -378,7 +378,7 @@ const decodeMarker = (line) => JSON.parse(unb64((/grimoire:state v1 ([A-Za-z0-9+
   const old = BRANCH({ local: '', remote: 'bbbbbbb', sync: 'remote-only', ahead: '2' })
   const r = await run('F-4 · freshStart while origin holds the run branch with commits not in the base → run_branch_exists, nothing dispatched', [A, B], happy,
     { args: { ...QUIET, freshStart: true }, index: { prState: [PR(stateOf())], runBranches: [old] } })
-  ok(r.result.error === 'run_branch_exists' && JSON.stringify(r.labels) === '["parse-index"]', 'refused right after the index: no preflight, no hydration')
+  ok(r.result.error === 'run_branch_exists' && JSON.stringify(r.labels.filter((l) => l !== 'harness-context')) === '["parse-index"]', 'refused right after the index: no preflight, no hydration (the memory read starts beside the index)')
   ok(r.result.problems.length === 1 && /^api: origin already has feat\/proj-700-api at bbbbbbb, 2 commit\(s\) not in origin\/main — .*Pass \{runBranch: '<a new name>'\} \(or repos\[\]\.runBranch for this repo\), or close the earlier run's PR and delete origin\/feat\/proj-700-api first/.test(r.result.problems[0]), 'the problem names the branch, its head, the commits and both ways out')
   ok(/NOT STARTED/.test(r.result.note) && r.result.branches.api.ahead === 2, 'a NOT STARTED note and the branch view with ahead')
   for (const [name, b] of [['same as local', BRANCH({ ahead: '3' })], ['not comparable with the base', BRANCH({ local: '', sync: 'remote-only', ahead: 'unknown' })], ['ahead not reported', BRANCH({ local: '', sync: 'remote-only' })]]) {

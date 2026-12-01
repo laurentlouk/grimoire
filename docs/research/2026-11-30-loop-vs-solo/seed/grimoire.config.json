@@ -1,0 +1,25 @@
+{
+  "baseBranch": "origin/main",
+  "memoryDir": "memory",
+  "runsDir": "runs",
+  "requireHook": {
+    "name": "rtk hook claude",
+    "check": "command -v rtk && rtk hook check \"git status\" | grep -q '^rtk '",
+    "fix": "brew install rtk-ai/tap/rtk && rtk init -g, then restart the session",
+    "raw": "rtk proxy"
+  },
+  "maxOutputTokens": 2000000,
+  "telemetry": { "enabled": true, "dir": ".grimoire/runs" },
+  "toolHints": {
+    "tracker": "GitHub Issues of OWNER/tallyx-sandbox through the gh CLI, already authenticated (run it as `rtk proxy gh ...`). The project is issue #1; its sub-issues (`gh api repos/OWNER/tallyx-sandbox/issues/1/sub_issues`) are the work items, labelled slice:1 or slice:2. Dependencies are GitHub's native blocked-by relations (`gh api repos/OWNER/tallyx-sandbox/issues/<n>/dependencies/blocked_by`), also written as a 'Blocked by' line in each issue body."
+  },
+  "repos": [
+    {
+      "name": "tallyx",
+      "path": ".",
+      "agent": "general-purpose",
+      "tags": ["cli"],
+      "gate": { "kind": "command", "run": "npm test" }
+    }
+  ]
+}

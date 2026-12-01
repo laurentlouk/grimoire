@@ -82,7 +82,7 @@ const SECTION = `## Learned environment facts (machine-observed; you never write
   const bad = await run([T(1)], null, { ...CTX, factBlocks: { api: 42 }, factIds: { api: 'x' } })
   ok(!bad.calls.find((c) => c.label === 'impl:PROJ-1').prompt.includes('Learned environment facts'), 'a malformed block is ignored')
   const noRoot = await run([T(1)], null, CTX, { pluginRoot: undefined, root: undefined })
-  ok(noRoot.calls.find((c) => c.label === 'harness-context').prompt.includes("node 'workflows/scripts/../../scripts/economy/facts/cli.mjs' render --root . --repos 'api'"), 'without pluginRoot or root: the plugin\'s own tree, from the cwd')
+  ok(noRoot.calls.find((c) => c.label === 'harness-context').prompt.includes("node 'workflows/scripts/../../scripts/economy/facts/cli.mjs' render --root . --repos 'api,web'"), 'without pluginRoot or root: the plugin\'s own tree, from the cwd (every configured repo: the loader starts beside the index)')
 }
 
 {

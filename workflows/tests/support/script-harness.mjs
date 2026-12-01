@@ -15,6 +15,9 @@ export const tick = (ms) => new Promise((r) => setTimeout(r, ms))
 export const later = (v, ms = 15) => tick(ms).then(() => v)
 export const unb64 = (s) => Buffer.from(String(s).replace(/\s+/g, ''), 'base64').toString('utf8')
 export const heredocs = (prompt) => [...prompt.matchAll(/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/g)].map((m) => unb64(m[1]))
+// a journal flush's payload by its target (chunk, runjson, landed), decoded; null when the flush does
+// not carry it (run.json rides a flush only when the run's state moved)
+export const payloadOf = (prompt, name) => { const m = new RegExp(`\\.${name}\\.\\$\\$\\.b64" <<'GRIMOIRE_EOF'\\n([\\s\\S]*?)\\nGRIMOIRE_EOF`).exec(prompt); return m ? unb64(m[1]) : null }
 export const API = { name: 'api', path: 'repositories/api', agent: 'backend-engineer', tags: ['backend'], gate: null }
 export const INPUTS = { specPath: 'docs/specs/x.md', planPath: 'docs/plans/x.md', project: 'PROJ-700', repos: [API] }
 export const QUIET = { precheck: false, verifyFindings: false, telemetry: { enabled: false } }
@@ -146,7 +149,11 @@ export function sandbox() {
     done: () => rmSync(T0, { recursive: true, force: true }),
   }
 }
+// The script an agent runs as given: the prompt's `bash` block. A mechanical step's prompt can lead
+// with the PULL fast path, in a `sh` block (it takes the data blocks from the agent's own transcript);
+// the full script then ends with a `# grimoire-script <nonce>` comment. `fastOf` is the fast path.
 export const scriptOf = (p) => (/```bash\n([\s\S]*?)\n```/.exec(p) || [])[1] || ''
+export const fastOf = (p) => (/\*\*Fast path first\.\*\*[\s\S]*?```sh\n([\s\S]*?)```/.exec(p) || [])[1] || ''
 export const realRepo = (W, extra = {}) => [{ name: 'api', path: W, agent: 'backend-engineer', tags: ['backend'], gate: null, ...extra }]
 export const receipt = (out) => {
   const push = /^PUSH ok=(\d)(?: hook=(\d))?/m.exec(out) || []

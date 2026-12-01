@@ -25,6 +25,11 @@ value statement), and per issue ONLY:
 - `dependsOn` — the tracker ids of the issues that BLOCK it (its "blocked by" relations).
   This schedules the whole run: an issue executes as soon as everything it depends on has
   landed, so get these links right and complete.
+  When one command reads the relations of several issues, make it print ONE LABELLED LINE PER
+  ISSUE, the ones with no blocker included (`#3 blocked_by: (none)` · `#4 blocked_by: #2 #3`),
+  and take each issue's blockers from its own line only. A loop that echoed `#2 #3 #4 2 3`
+  (two empty answers, then #4's) was once read as #3 blocked by #2, and two parallel tasks ran
+  one after the other. Run it from the workspace root by absolute path, never after a plain `cd`.
 - `state`, bucketed: done (Done / Completed / Merged / Released / Closed-as-done) · canceled
   (Canceled / Won't do / Duplicate) · started (In Progress / In Review) · todo (anything
   else). done/canceled issues are absorbed — counted as landed dependencies, never

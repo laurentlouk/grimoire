@@ -18,7 +18,7 @@
 // The scripts run for real in bash, zsh and dash (those installed), side by side, each against a temp git
 // sandbox of its own with a fake gh. Integrate's re-ask and the dispatches after the run returns are in run-durability-delivery-fix.
 
-import { run, by, happy, T, impl, BLOCKED, QUIET, PR_URL, RUN_BRANCH, GITENV, body, heredocs, unb64, sandbox, getScripts, scriptOf, lockPrefix, realRepo, SHELLS, spawn, spawnSync, mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync, rmSync, join, tick } from './support/script-harness.mjs'
+import { run, by, happy, T, impl, BLOCKED, QUIET, PR_URL, RUN_BRANCH, GITENV, body, heredocs, payloadOf, unb64, sandbox, getScripts, scriptOf, lockPrefix, realRepo, SHELLS, spawn, spawnSync, mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync, rmSync, join, tick } from './support/script-harness.mjs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
@@ -246,8 +246,8 @@ const journals = []
 const landedWriter = (label, p) => {
   if (label.startsWith('journal#')) {
     journals.push(p)
-    const [l, rj, ld] = heredocs(p)
-    return { runDir: `${tel}/run-u`, lines: l.trim().split('\n').length, bytes: Buffer.byteLength(l), runJson: 'ok', runJsonBytes: Buffer.byteLength(rj), landed: ld ? ld.trim().split('\n').length : 0 }
+    const [l, rj, ld] = ['chunk', 'runjson', 'landed'].map((n) => payloadOf(p, n))
+    return { runDir: `${tel}/run-u`, lines: l.trim().split('\n').length, bytes: Buffer.byteLength(l), ...(rj === null ? { runJson: 'kept', runJsonBytes: 0, runJsonKept: 'not sent with this script' } : { runJson: 'ok', runJsonBytes: Buffer.byteLength(rj) }), landed: ld ? ld.trim().split('\n').length : 0 }
   }
   return happy(label)
 }
@@ -290,7 +290,7 @@ const PAST_GIVE_UP = 300000
     holder.kill(); await gone
     return { held, out: (await w).out }
   })()
-  const withLanded = journals.filter((p) => heredocs(p).length > 2)
+  const withLanded = journals.filter((p) => payloadOf(p, 'landed') !== null)
   const u6e = Promise.all(SHELLS.map(async (shell) => {
     const D = fresh('back\\slash')
     for (const p of [...withLanded, ...withLanded]) await runAsync(SH[shell], retarget(p, D)) // in order: the second pass is the one deduped
@@ -385,7 +385,7 @@ const PAST_GIVE_UP = 300000
       if (!label.startsWith('journal#')) return happy(label)
       const res = landedWriter(label, p)
       const ended = heredocs(p)[0].includes('"type":"run.end"') || heredocs(p)[0].includes('"type":"landed.flush"')
-      if (ended) for (const l of (heredocs(p)[2] || '').trim().split('\n').filter(Boolean)) confirmed.add(JSON.parse(l).id)
+      if (ended) for (const l of (payloadOf(p, 'landed') || '').trim().split('\n').filter(Boolean)) confirmed.add(JSON.parse(l).id)
       return ended ? res : { ...res, landed: 0 }
     }, { args: { ...QUIET, runId: 'run-9', telemetry: { dir: D, flushEvery: 1000 } } })
   ok(confirmed.size === 12, `${confirmed.size} of 12 details confirmed by the end (the final chunk alone carried 8)`)

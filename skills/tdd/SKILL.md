@@ -25,7 +25,7 @@ Mock only at the edges: outside APIs, the clock, randomness, and, sparingly, hea
 
 ## Input you do not control
 
-Code that reads what someone else wrote (a repository's files, an upload, a network payload) gets two more kinds of test, written as you build it, not left to the review.
+Code that reads input from outside its users' trust boundary (a repository it is pointed at, an upload, a network payload) gets two more kinds of test, written as you build it, not left to the review. Input people hand their own tool (a CLI reading their own file) is not that: test the behaviours the spec names, one case each plus the obvious edge, and run no timing campaign, property run or mutant unless the task asks for one.
 
 **Time the hostile shapes.** Build each shape the code can meet at a size where quadratic work takes seconds, and assert a bound with wide headroom (100× what the linear code takes, measured once, and far under what quadratic work takes), so a loaded machine never fails it. Better still, assert no wall-clock bound at all: count the work (steps, comparisons, nodes visited), or run n and 2n and assert the ratio stays near 2, never near 4. The shapes:
 - two quantifiers that can match the same text (`\s*` runs side by side over a long run of blanks): one pattern per span, or a hand scan;

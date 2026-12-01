@@ -26,3 +26,8 @@ For each line of the header, `- <id> → <state>`:
 
 Return the ids you moved under `moved`, and each id you could not update under `failed`, with
 the reason (not found, no permission, the tracker refused the transition).
+
+When the tracker has no way at all to show one of the three kinds (no such state, and none of the
+fallbacks above applies: GitHub Issues without a project board has no "in progress"), also list
+that kind under `unsupported` (`in progress`, `in review` or `blocked`): the run stops asking for
+it. A missing permission or a transient error is a `failed` id, never `unsupported`.

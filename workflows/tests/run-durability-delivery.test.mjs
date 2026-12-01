@@ -131,7 +131,7 @@ let D1 = null
 {
   console.log('\n── K · ship and env dispatches: haiku, low effort, the runtime\'s closed option set')
   const sh = D1.calls.filter((c) => /^(ship|env):/.test(c.label))
-  ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && !c.opts.agentType), 'no kind, repo or task key reaches agent(); a generic agent on haiku/low')
+  ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort', 'agentType'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && [undefined, 'grimoire:scribe'].includes(c.opts.agentType)), 'no kind, repo or task key reaches agent(); the scribe (once the preflight saw it) or a generic agent, on haiku/low')
   ok(sh.every((c) => /## Brief\nYour FIRST action: Read `workflows\/briefs\/(ship|env)\.md`/.test(c.prompt)), 'each reads its brief')
 }
 {
@@ -226,7 +226,7 @@ let D1 = null
   const { result, labels } = await run('E1 · a start check that times out refuses the run: environment_unavailable', [A], happy,
     { args: QUIET, index: { envResults: [{ name: 'commit:api', exit: 142, output: SIGNING }, { name: 'remote:api', exit: 0, output: '' }] } })
   eq([result.error, result.problems.map((p) => [p.name, p.exit])], ['environment_unavailable', [['commit:api', 142]]], 'refused, naming the check')
-  ok(!labels.some((l) => /^(hydrate|preflight|impl|harness-context)/.test(l)), 'before any hydration, preflight or implementer')
+  ok(!labels.some((l) => /^(hydrate|preflight|impl)/.test(l)), 'before any hydration, preflight or implementer (the memory read starts beside the index)')
   ok(/commit:api timed out after 30 s \(signed commit in a scratch worktree; commit\.gpgsign=true, gpg\.format=ssh, gpg\.ssh\.program=\/opt\/signer\/op-ssh-sign\) — unlock or approve the commit-signing agent/.test(result.note), 'the note: what timed out, the signer it used, and the fix')
 }
 {

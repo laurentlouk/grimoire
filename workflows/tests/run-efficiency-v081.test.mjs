@@ -175,7 +175,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   ok(labels.includes('gate:api') && result.prs.length === 1, 'the gate ran and the PR opened')
   const note = result.advisoryNotes.find((n) => n.harness)
   ok(note && note.severity === 'blocker' && note.where === `${ROOT}/grimoire.config.json:30`, 'kept as an advisory note tagged harness')
-  ok(/grimoire\.config\.json:30 — laneSetup symlinks node_modules/.test(prompt('crystallize')), "crystallize's header lists it, repo-relative")
+  ok(/grimoire\.config\.json:30 — laneSetup symlinks node_modules/.test((result.harness && result.harness.next && result.harness.next.prompt) || ''), "the learning step's header lists it, repo-relative")
   ok(logs.some((l) => /routed to crystallize/.test(l)), 'the routing is logged')
 }
 {
@@ -217,9 +217,10 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   const lp = prompt('ledger')
   // 0.9.0: the payload travels base64 — the writer copies it into the file and never reads it
   const payload = Buffer.from(((/<<'GRIMOIRE_EOF'\n([\s\S]*?)\nGRIMOIRE_EOF/.exec(lp) || [])[1] || '').replace(/\s+/g, ''), 'base64').toString('utf8')
-  ok(payload.includes('"where": "src/a.ts:3"'), 'a checkout path becomes repo-relative')
-  ok(payload.includes('"where": "src/b.ts:4"'), 'a lane prefix under the checkout is dropped')
-  ok(payload.includes('"where": "~/notes/c.md:1"'), 'the home directory becomes ~')
+  const wheres = (JSON.parse(payload).advisoryNotes || []).map((n) => n.where) // compact JSON since 0.48.0
+  ok(wheres.includes('src/a.ts:3'), 'a checkout path becomes repo-relative')
+  ok(wheres.includes('src/b.ts:4'), 'a lane prefix under the checkout is dropped')
+  ok(wheres.includes('~/notes/c.md:1'), 'the home directory becomes ~')
   ok(!payload.includes('/home/ana') && !lp.includes('/home/ana'), 'no absolute home path is left anywhere in the payload')
   ok(!lp.includes('"where"') && !lp.includes('"advisoryNotes"'), 'the prompt itself carries no raw payload text')
   ok(/origin\/HEAD/.test(lp) && /never the run's base branch `origin\/chore\/setup`/.test(lp), 'the ledger branch is cut from the default branch')
@@ -228,14 +229,14 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
 // ══════════════ 8 · crystallize: its own allowance, and an honest note when it dies ══════════════
 {
   const { result } = await run('8a · crystallize outlives the global backstop', [TASK], happy, {
-    args: { ...QUIET, agentTimeoutMin: 0.001 },
+    args: { ...QUIET, agentTimeoutMin: 0.001, crystallize: 'always' }, // a clean run: the learning step on request
     crystallize: () => new Promise((r) => setTimeout(() => r(CRY_OK), 200)),
   })
   ok(!result.telemetry.timedOut.includes('crystallize') && result.harness && result.harness.crystallize, 'crystallize returned, past the 0.06 s global backstop')
   ok(/HARNESS LEARNED/.test(result.note), 'and the note reports what it learned')
 }
 {
-  const { result } = await run('8b · a PR shipped but crystallize died → the note says so and how to finish', [TASK], happy, { args: QUIET, crystallize: null })
+  const { result } = await run('8b · a PR shipped but crystallize died → the note says so and how to finish', [TASK], happy, { args: { ...QUIET, crystallize: 'always' }, crystallize: null })
   ok(/crystallize did NOT finish/.test(result.note) && result.note.includes('https://github.com/x/y/pull/9'), 'the note names the PR to crystallize by hand')
   ok(!/no PR this run/.test(result.note), 'never "no PR this run" when a PR exists')
 }

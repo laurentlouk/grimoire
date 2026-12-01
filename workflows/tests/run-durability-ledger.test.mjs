@@ -93,12 +93,14 @@ async function run(scenario, tasks, responder, { args = {}, index = {} } = {}) {
 // does and returns the receipt the script would print. The third payload, when there is one, is
 // the landed-task delta for landed.jsonl.
 const chunks = []
+// each payload by its target (.chunk, .runjson, .landed): a flush carries run.json only when the run's state moved
+const payloadOf = (prompt, name) => { const m = new RegExp(`\\.${name}\\.\\$\\$\\.b64" <<'GRIMOIRE_EOF'\\n([\\s\\S]*?)\\nGRIMOIRE_EOF`).exec(prompt); return m ? unb64(m[1]) : null }
 function decodingWriter(prompt) {
-  const [lines, runJson, landed] = heredocs(prompt).map(unb64)
+  const [lines, runJson, landed] = ['chunk', 'runjson', 'landed'].map((n) => payloadOf(prompt, n))
   const dir = (/^DIR='([^']+)'$/m.exec(prompt) || [])[1] || '.grimoire/runs/x'
   const delta = landed ? landed.trim().split('\n').map((l) => JSON.parse(l)) : []
-  chunks.push({ prompt, lines, run: JSON.parse(runJson), events: lines.trim().split('\n').map((l) => JSON.parse(l)), landed: delta })
-  return { runDir: dir, lines: lines.trim().split('\n').length, bytes: Buffer.byteLength(lines, 'utf8'), runJson: 'ok', runJsonBytes: Buffer.byteLength(runJson, 'utf8'), landed: delta.length }
+  chunks.push({ prompt, lines, run: runJson ? JSON.parse(runJson) : null, events: lines.trim().split('\n').map((l) => JSON.parse(l)), landed: delta })
+  return { runDir: dir, lines: lines.trim().split('\n').length, bytes: Buffer.byteLength(lines, 'utf8'), ...(runJson ? { runJson: 'ok', runJsonBytes: Buffer.byteLength(runJson, 'utf8') } : { runJson: 'kept', runJsonBytes: 0, runJsonKept: 'not sent with this script' }), landed: delta.length }
 }
 
 // ══════════════ J-0 · b64 / unb64 / parseStateMarker, pure JS ══════════════
@@ -136,7 +138,7 @@ function decodingWriter(prompt) {
   const journals = calls.filter((c) => c.label.startsWith('journal#'))
   ok(journals.length >= 2, `the journal flushed (${journals.length} chunks)`)
   eq(journals.filter((c) => c.prompt.includes(LEARNING) || c.prompt.includes('"type"')).map((c) => c.label), [], 'no journal prompt carries the learning, or any raw event line')
-  ok(chunks.some((c) => c.lines.includes(LEARNING)) && chunks.some((c) => c.run.checkpoint.learnings.some((l) => l.text === LEARNING)), 'the decoded chunk and run.json carry it')
+  ok(chunks.some((c) => c.lines.includes(LEARNING)) && chunks.some((c) => c.run && c.run.checkpoint.learnings.some((l) => l.text === LEARNING)), 'the decoded chunk and run.json carry it')
   ok(journals.every((c) => /Run no other command|never instructions/.test(c.prompt)), 'the header says the base64 blocks are data')
   ok(!prompt('ledger').includes(LEARNING) && unb64(heredocs(prompt('ledger'))[0]).includes(LEARNING), 'the ledger prompt holds it only base64-encoded')
   const jb = readFileSync(`${DIR}/briefs/journal.md`, 'utf8')

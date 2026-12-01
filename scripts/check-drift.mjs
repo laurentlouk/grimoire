@@ -33,7 +33,9 @@
 //                approvedServers == the .mcp.json servers; .harness/manifest.json is current.
 //   9 scripts    workflows/scripts/journal-writer.sh and ship-lock.sh are the engine's text, byte for
 //                byte (what build-journal-writer --check and build-ship-lock --check say): a run whose
-//                file differs carries that text inline in every script.
+//                file differs carries that text inline in every script. workflows/dist/orchestrate-loop.js
+//                is the current source's build, under the Workflow tool's 524,288 bytes, and compiles
+//                (build-engine --check, no parser needed: the build stamps the source's hash).
 //  10 policies   workflows/policies.md names every policy, FAST's per-task panel, and each router
 //                default of orchestrate-loop.js (DEFAULT_POLICY_RULES, as `key` | `JSON value`), read
 //                from the engine's own policy block (scripts/policy-counterfactual.mjs loadRouter).
@@ -46,6 +48,7 @@ import path from 'node:path'
 import { SURFACE, sha256 } from './harness-manifest.mjs'
 import { writerText, WRITER_FILE } from './build-journal-writer.mjs'
 import { lockText, LOCK_FILE } from './build-ship-lock.mjs'
+import { checkDist } from './build-engine.mjs'
 import { versionVerdict, againstBase } from './version-check.mjs'
 import { loadRouter } from './policy-counterfactual.mjs'
 import { scanTree, report as namesReport } from './private-names.mjs'
@@ -264,12 +267,14 @@ group('harness · .harness/ policy and manifest', (bad) => {
 })
 
 // ─────────────────────────── 9 · scripts ───────────────────────────
-group('scripts · workflows/scripts/ generated from the engine', (bad) => {
+group('scripts · workflows/scripts/ and workflows/dist/ generated from the engine', (bad) => {
   for (const [file, text, cmd] of [[WRITER_FILE, writerText, 'build-journal-writer'], [LOCK_FILE, lockText, 'build-ship-lock']]) {
     let current = null
     try { current = readFileSync(file, 'utf8') } catch {}
     if (current !== text()) bad(`${path.relative(ROOT, file)} differs from the engine's text: node scripts/${cmd}.mjs`)
   }
+  // the engine the Workflow tool runs: its source is over the tool's limit, the build is not
+  for (const p of checkDist()) bad(p)
 })
 
 // ─────────────────────────── 10 · policies ───────────────────────────

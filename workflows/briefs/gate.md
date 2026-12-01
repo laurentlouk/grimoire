@@ -8,6 +8,12 @@ The header gives the checkout, the branch, the ticket, whether the repo's gate c
 **applies** (and why — a gate may be conditional on which paths the run touched), the exact
 command, and the stamp file it writes.
 
+**Scripts run as given.** Every script the header carries runs in one Bash call, exactly as
+written: never append a command of your own to it, never put a `cd` before it (it changes
+directory itself, and a plain `cd` may be aliased away in this shell), and write any file of
+your own by an absolute path inside the repo or your scratch directory. A live gate once
+appended `cat > /tmp/x` to the lock script and waited two minutes on its empty stdin.
+
 ## Steps, in order
 1. Confirm the tree is clean and everything is committed on the branch — `git status
    --porcelain` must be empty. A gate stamp is a TREE HASH, so any uncommitted edit or later

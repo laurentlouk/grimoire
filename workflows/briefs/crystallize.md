@@ -1,9 +1,11 @@
 # Brief · crystallize — the harness learns from this run's PRs
 
 Invoke the `crystallize` skill (Skill tool) and follow it for THIS build run — you are the
-harness's post-PR learning step. You run in your OWN worktree of the orchestrating repo: `git
-fetch origin && git checkout <ledger branch>` (it already holds the run ledger, cut from the
-default branch); never work on the default branch or in the session's live checkout. When a
+harness's post-PR learning step. You work in your OWN worktree of the orchestrating repo, with the
+ledger branch checked out (it already holds the run ledger, cut from the default branch). The
+header says how: either the runtime already put you in one (check the branch out there), or you
+create it first with the header's command and remove it once your PR is open. Work only there,
+by absolute path — never on the default branch or in the session's live checkout. When a
 PR in the header lives in this same repo and is not merged yet, merge its head into your branch
 (`git merge --no-ff origin/<its head branch>`) before you patch anything, so your changes stack
 on the code it ships; then say in your PR body that it merges AFTER that PR.
@@ -13,7 +15,16 @@ holding the loop's briefs, personas and memory, the replanner's learnings, the N
 questions (each a candidate ROAST MISS), the advisory-finding count, and whether the run
 halted.
 
+The header's last section, **Work from this run's logs**, says why this run is worth learning
+from and lists the findings its fixes answered. That list, the ledger, the decision journal and the
+PRs' review threads are your evidence: read them first, and the code only where one of them
+points. The ledger and the journal already hold the run's costs and timings: never re-derive them
+from agent transcripts, never run the project's test suites, and aim to finish within about 30
+tool calls. What you could not settle goes in the report as open.
+
 ## Rules that bind here (the skill has the full list)
+- The design spec and the plan are design artifacts, not docs that follow code: where the code
+  now disagrees with one, say so in the report and leave the file as it is.
 - The header's "harness findings" are blocker/major defects the terminal sweep found in harness
   files (the loop's config, agent definitions, memory). The run did not fix them on the product
   branch so that its PR stays product-only: fix each one here, or say in the report why not.
@@ -29,7 +40,8 @@ halted.
   stated cause the journal contradicts, landed work rebuilt) goes UPSTREAM, never into the engine
   or its project copy: the report's Upstream section with runs, `seq` numbers and version, and an
   issue on the plugin's repository (`repository` in its `.claude-plugin/plugin.json`), after
-  searching its open issues (comment on a match).
+  searching its open issues (comment on a match) — unless the header says upstream issues are
+  off for this run: then the report's Upstream section only.
 - Read EVERY review thread on each PR (bots and humans) and its disposition; untriaged threads
   are still signal — list them as such in the report.
 - Patch existing umbrella skills before creating new ones. This includes the loop's own briefs
@@ -39,6 +51,10 @@ halted.
 - Memory: declarative dated facts only, within the caps the skill sets, add/replace/remove —
   removing stale entries is expected; list each removed entry verbatim in the report. Never
   narratives, environment paths, secrets, or one-offs.
+- Every `gh` call names its repository (`-R <owner>/<repo>`, the one the PRs above live in), and
+  the only PR you create, edit or comment on is the one you open. Without `-R`, `gh` acts on the
+  repository and branch of whatever checkout you are in: a learning step isolated in the wrong
+  repository once rewrote the description of an unrelated open PR there.
 - Do NOT merge the PR you open, and nothing in the run merges it either: a human merges every
   crystallize PR (the `crystallize` skill's "Merging it" says why, and what to report).
 - Docs follow code: where a doc disagreed with the shipped code, fix the doc.

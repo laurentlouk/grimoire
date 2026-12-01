@@ -123,5 +123,23 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 6,
+    "query": "Test-first, add the CSV parser to our expense CLI: it reads the ledger file the user passes on the command line, and the spec lists the grammar and every error case.",
+    "should_trigger": true,
+    "expected_output": "Works one behaviour at a time through parseLedger's public interface, one test per behaviour the spec names plus the obvious edge, asserting full values. The file is the user's own input to their own tool, not input from outside their trust boundary, so it writes no hostile-shape timing tests, property runs or mutation campaigns: they cost minutes and the spec does not ask for them.",
+    "expectations": [
+      {
+        "text": "Covers each behaviour the spec names with its own test, asserting full values",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes no hostile-shape timing tests, property runs or mutants for a file the user hands their own tool",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

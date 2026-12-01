@@ -122,7 +122,12 @@ const RACING = { ...process.env, GRIMOIRE_LOCK_STALE: '120' }
 const sh = (shell, script, env) => spawnSync(shell.path, ['-c', script], { encoding: 'utf8', env: env || process.env })
 const shAsync = (shell, script, env) => new Promise((res) => { const c = spawn(shell.path, ['-c', script], { env: env || process.env }); let out = ''; c.stdout.on('data', (d) => (out += d)); c.on('close', (code) => res({ code, out })) })
 const retarget = (p, from, to) => bashOf(p).replaceAll(`DIR='${from}'`, `DIR='${to}'`)
-const seqOf = (p) => JSON.parse(unb64(heredocs(p)[1])).checkpoint.lastSeq
+// run.json's payload by its target: a flush carries it only when the run's state moved
+const b64Of = (p, name) => { const m = new RegExp(`\\.${name}\\.\\$\\$\\.b64" <<'GRIMOIRE_EOF'\\n([\\s\\S]*?)\\nGRIMOIRE_EOF`).exec(p); return m ? m[1] : null }
+const runJsonOf = (p) => { const x = b64Of(p, 'runjson'); return x === null ? null : unb64(x) }
+const landedOf = (p) => { const x = b64Of(p, 'landed'); return x === null ? null : unb64(x) }
+const carriesRunJson = (p) => runJsonOf(p) !== null
+const seqOf = (p) => JSON.parse(runJsonOf(p)).checkpoint.lastSeq
 const readRun = (d) => { try { return JSON.parse(readFileSync(join(d, 'run.json'), 'utf8')) } catch { return null } }
 const readOr = (f, dflt = '') => { try { return readFileSync(f, 'utf8') } catch { return dflt } }
 const leftovers = (d) => [...readdirSync(d), ...(existsSync(join(d, 'events')) ? readdirSync(join(d, 'events')) : [])].filter((f) => /\.\d+$|\.b64$|\.s$|^\.lock$/.test(f))
@@ -166,9 +171,9 @@ const FIRST = Object.fromEntries(await Promise.all(SHELLS.map(async (shell) => {
 })))
 const afterFirst = (shell) => { const D = join(fresh(shell.name), 'run-w1'); cpSync(FIRST[shell.name], D, { recursive: true }); return D }
 {
-  const ps = S1.prompts.map((x) => x.p)
+  const ps = S1.prompts.map((x) => x.p).filter(carriesRunJson)
   const first = ps[0], last = ps[ps.length - 1]
-  const rjBlock = heredocs(last)[1]
+  const rjBlock = b64Of(last, 'runjson')
   const expected = Buffer.byteLength(unb64(rjBlock))
   const variants = {
     'one base64 character mistyped': rjBlock.replace(/^(.{40})./m, (m, a) => a + (m[40] === 'A' ? 'B' : 'A')),
@@ -209,8 +214,9 @@ const afterFirst = (shell) => { const D = join(fresh(shell.name), 'run-w1'); cpS
   // the engine counts a refused or unconfirmed run.json write as lost, like a chunk
   const writer = (map) => (label, p) => (label.startsWith('journal#') ? { ...confirming(p), ...(map[label] || {}) } : happy(label))
   const tel = { telemetry: { dir: fresh('tel'), flushEvery: 4 }, runId: 'run-lost' }
-  const bad = await run('W-1b · a RUNJSON bad receipt is a lost write', [T(1)], writer({ 'journal#2': { runJson: 'bad', runJsonBytes: 3 } }), { args: { ...QUIET, ...tel } })
-  ok(bad.result.telemetry.journal.runJsonLost === 1 && bad.logs.some((l) => /run\.json write #2 lost: writer reported bad \(3 byte\(s\), expected \d+\)/.test(l)), 'counted (telemetry.journal.runJsonLost) and logged')
+  // the first flush always carries run.json (later ones only when the run's state moved)
+  const bad = await run('W-1b · a RUNJSON bad receipt is a lost write', [T(1)], writer({ 'journal#1': { runJson: 'bad', runJsonBytes: 3 } }), { args: { ...QUIET, ...tel } })
+  ok(bad.result.telemetry.journal.runJsonLost === 1 && bad.logs.some((l) => /run\.json write #1 lost: writer reported bad \(3 byte\(s\), expected \d+\)/.test(l)), 'counted (telemetry.journal.runJsonLost) and logged')
   const off = await run('W-1c · RUNJSON ok with the wrong byte count, or no RUNJSON at all, is lost too', [T(1)], writer({ 'journal#1': { runJsonBytes: 1 }, 'journal#2': { runJson: undefined } }), { args: { ...QUIET, ...tel } })
   eq(off.result.telemetry.journal.runJsonLost, 2, 'two lost writes')
   const kept = await run('W-1d · RUNJSON kept is not a loss: a newer checkpoint is on disk', [T(1)], writer({ 'journal#1': { runJson: 'kept', runJsonBytes: 0 } }), { args: { ...QUIET, ...tel } })
@@ -219,7 +225,7 @@ const afterFirst = (shell) => { const D = join(fresh(shell.name), 'run-w1'); cpS
 
 // ══════════════ W-2 · overlapping flushes never corrupt run.json, never roll it back ══════════════
 {
-  const ps = S1.prompts.map((x) => x.p)
+  const ps = S1.prompts.map((x) => x.p).filter(carriesRunJson)
   const older = ps[1], newer = ps[ps.length - 1]
   // each shell's 20 races run one after the other, beside the other shells' races: a writer with no
   // lock and one shared temp name still loses as many (47 of 60 one shell at a time, 51 this way)
@@ -345,7 +351,7 @@ const TEL4 = fresh('tel')
   const lines = readOr(join(D, 'landed.jsonl')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
   eq(lines.map((l) => [l.id, l.headSha, l.commits, l.files, l.attempt]), [1, 2, 3].map((n) => [`PROJ-${n}`, `a${n}aaaaa`, [`a${n}aaaaa`], [`src/f${n}.ts`], 1]), 'landed.jsonl: one line per landing, with its commits, files and attempt')
   ok(lines.every((l) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(l.at) && l.summary === IMPL(l.id.split('-')[1]).summary), 'each line stamped with its flush time; the summary byte for byte, `__AT__` in it untouched')
-  const deltas = calls.filter((c) => c.label.startsWith('journal#')).map((c) => (heredocs(c.prompt)[2] ? unb64(heredocs(c.prompt)[2]).trim().split('\n').map((l) => JSON.parse(l).id) : []))
+  const deltas = calls.filter((c) => c.label.startsWith('journal#')).map((c) => (landedOf(c.prompt) ? landedOf(c.prompt).trim().split('\n').map((l) => JSON.parse(l).id) : []))
   eq(deltas.flat(), ['PROJ-1', 'PROJ-2', 'PROJ-3'], 'across all flushes each task travels once: the delta, never the whole list')
   const rj = readRun(D)
   eq(rj.checkpoint.landedTasks, [1, 2, 3].map((n) => ({ id: `PROJ-${n}`, repo: 'api', runBranch: RUN_BRANCH, headSha: `a${n}aaaaa`, firstSha: `a${n}aaaaa`, title: `Title of PROJ-${n}` })), 'run.json keeps what a resume needs: id, repo, run branch, head, first commit, title')
@@ -353,10 +359,10 @@ const TEL4 = fresh('tel')
 
   // a writer that dies on the flush carrying a delta: the next flush sends it again
   const dead = await capture('W-4b · the flush carrying PROJ-1\'s detail dies; the next one carries it', [T(1), T(2)], { runId: 'run-l2', tel: TEL4, dead: [] , args: { telemetry: { dir: TEL4, flushEvery: 100 } }, respond: happy })
-  const firstDelta = dead.prompts.findIndex((x) => heredocs(x.p)[2])
+  const firstDelta = dead.prompts.findIndex((x) => landedOf(x.p))
   const again = await run('W-4b · (rerun) with that writer dead', [T(1), T(2)], (label, p) => (label === dead.prompts[firstDelta].label ? null : label.startsWith('journal#') ? confirming(p) : happy(label)),
     { args: { ...QUIET, runId: 'run-l2', telemetry: { dir: TEL4, flushEvery: 100 } } })
-  const ids = again.calls.filter((c) => c.label.startsWith('journal#') && c.label !== dead.prompts[firstDelta].label).flatMap((c) => (heredocs(c.prompt)[2] ? unb64(heredocs(c.prompt)[2]).trim().split('\n').map((l) => JSON.parse(l).id) : []))
+  const ids = again.calls.filter((c) => c.label.startsWith('journal#') && c.label !== dead.prompts[firstDelta].label).flatMap((c) => (landedOf(c.prompt) ? landedOf(c.prompt).trim().split('\n').map((l) => JSON.parse(l).id) : []))
   eq(ids, ['PROJ-1', 'PROJ-2'], 'PROJ-1\'s detail rides the next flush, then PROJ-2\'s: nothing lost, nothing twice')
 
   // a resume from run.json ALONE absorbs the landed tasks, and never re-sends their detail
@@ -367,7 +373,7 @@ const TEL4 = fresh('tel')
   eq(res.labels.filter((l) => l.startsWith('impl:')), ['impl:PROJ-3'], 'only PROJ-3 is implemented')
   eq(res.result.resumedLanded.map((r) => r.id), ['PROJ-1', 'PROJ-2'], 'absorbed from run.json alone (summaries and files are enrichment)')
   ok(/PROJ-1 — Title of PROJ-1: \(no report\)/.test(res.prompt('gate:api')), 'the PR body lists an absorbed task without a summary as "(no report)"')
-  eq(res.calls.filter((c) => c.label.startsWith('journal#')).flatMap((c) => (heredocs(c.prompt)[2] ? unb64(heredocs(c.prompt)[2]).trim().split('\n').map((l) => JSON.parse(l).id) : [])), ['PROJ-3'], 'its deltas carry PROJ-3 only')
+  eq(res.calls.filter((c) => c.label.startsWith('journal#')).flatMap((c) => (landedOf(c.prompt) ? landedOf(c.prompt).trim().split('\n').map((l) => JSON.parse(l).id) : [])), ['PROJ-3'], 'its deltas carry PROJ-3 only')
 }
 
 // ══════════════ W-5 · the payload per flush, at 80 tasks ══════════════
@@ -383,8 +389,8 @@ const TEL4 = fresh('tel')
       if (label.startsWith('impl:')) return IMPLB(+label.split('-')[1])
       return happy(label)
     }, { args: { ...QUIET, runId: `run-big-${N}`, telemetry: { dir: fresh('tel'), flushEvery: 40 }, resumeState: { version: 2, attempt: 1, lastSeq: 0, landedTasks: [], learnings: LEARN } } })
-    const runJson = caps.map((p) => unb64(heredocs(p)[1]))
-    const rest = caps.map((p) => p.length - heredocs(p)[1].length) // everything but the run.json payload
+    const runJson = caps.filter(carriesRunJson).map(runJsonOf) // the flushes that carry it (the state moved)
+    const rest = caps.map((p) => p.length - (b64Of(p, 'runjson') || '').length) // everything but the run.json payload
     return { caps, runJson, rest, last: JSON.parse(runJson[runJson.length - 1]) }
   }
   const small = await measure(10)
@@ -398,7 +404,7 @@ const TEL4 = fresh('tel')
   ok(Math.max(...at80.rest) <= Math.max(...small.rest) * 1.1, `everything else in a flush does not grow with the run: ${Math.max(...at80.rest)} characters at 80 tasks, ${Math.max(...small.rest)} at 10`)
   const maxPrompt = (m) => Math.max(...m.caps.map((p) => p.length))
   ok(maxPrompt(at80) - maxPrompt(small) <= 70 * 440, `the largest journal prompt grows only by run.json's base64: ${maxPrompt(small)} characters at 10 tasks, ${maxPrompt(at80)} at 80`)
-  eq(at80.caps.reduce((a, p) => a + (heredocs(p)[2] ? unb64(heredocs(p)[2]).trim().split('\n').length : 0), 0), 80, 'landed.jsonl receives 80 detail lines over the run: one per task')
+  eq(at80.caps.reduce((a, p) => a + (landedOf(p) ? landedOf(p).trim().split('\n').length : 0), 0), 80, 'landed.jsonl receives 80 detail lines over the run: one per task')
 }
 
 // ══════════════ W-6 · the halt kind, in the halt event and in run.json's summary ══════════════
@@ -454,6 +460,8 @@ const TEL4 = fresh('tel')
 }
 
 // ══════════════ W-7 · a truncated ledger payload never becomes a committed ledger ══════════════
+// The ledger is one script with its own worktree: it fetches, checks the default branch out beside the
+// live checkout, writes, commits and pushes, then removes the worktree. Run for real in a sandbox repo.
 {
   const { prompt } = await run('W-7 · (capture) the ledger writer', [T(1)], happy, { args: QUIET })
   const p = prompt('ledger')
@@ -463,22 +471,32 @@ const TEL4 = fresh('tel')
     'truncated at 40 %': script.replace(block, block.slice(0, Math.floor(block.length * 0.4))),
     'one character mistyped': script.replace(block, block.replace(/^(.{30})./m, (m, a) => a + (m[30] === 'A' ? 'B' : 'A'))),
   }
+  const GENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+  const repo = (tag) => {
+    const T0 = fresh(tag)
+    const g = (cmd, cwd = T0) => spawnSync('bash', ['-c', cmd], { cwd, encoding: 'utf8', env: GENV }).stdout.trim()
+    g('git init -q --bare -b main origin.git && git clone -q origin.git work 2>/dev/null')
+    const work = join(T0, 'work')
+    g('git commit -q --allow-empty -m base && git push -q origin main', work)
+    return { work, g, ledgerBranches: () => g('git --git-dir=origin.git branch --list "harness/*"'), clean: () => g('git status --porcelain', work) === '' && !existsSync(join(work, 'runs')) && g('git worktree list', work).split('\n').length === 1 && (!existsSync(join(work, '.worktrees')) || readdirSync(join(work, '.worktrees')).length === 0) }
+  }
   for (const shell of SHELLS) {
-    const W = fresh(shell.name)
-    const good = spawnSync(shell.path, ['-c', script], { cwd: W, encoding: 'utf8' })
-    const path = (/^LEDGER (\S+)$/m.exec(good.stdout) || [])[1]
-    ok(good.status === 0 && path && JSON.parse(readFileSync(join(W, path), 'utf8')).project === 'PROJ-700' && readdirSync(join(W, 'runs')).length === 1, `${shell.name} · intact: LEDGER <path>, the file is the ledger, nothing else in runs/`)
+    const A = repo(shell.name)
+    const good = spawnSync(shell.path, ['-c', script], { cwd: A.work, encoding: 'utf8', env: GENV })
+    const [, path, branch] = /^LEDGER (\S+) (\S+)$/m.exec(good.stdout) || []
+    const pushed = path ? A.g(`git --git-dir=origin.git show ${branch}:${path}`) : ''
+    ok(good.status === 0 && path && JSON.parse(pushed || '{}').project === 'PROJ-700' && A.clean(), `${shell.name} · intact: LEDGER <path> <branch>, the ledger on its pushed branch, the live checkout untouched, no worktree or temp left`)
     for (const [name, s] of Object.entries(cases)) {
-      const X = fresh(shell.name)
-      const r = spawnSync(shell.path, ['-c', s], { cwd: X, encoding: 'utf8' })
-      ok(r.status !== 0 && /^LEDGER bad: .*commit nothing/m.test(r.stdout) && !/^LEDGER runs/m.test(r.stdout) && readdirSync(join(X, 'runs')).length === 0, `${shell.name} · ${name}: LEDGER bad, a failing exit, runs/ empty (no file, no temp)`)
+      const X = repo(shell.name)
+      const r = spawnSync(shell.path, ['-c', s], { cwd: X.work, encoding: 'utf8', env: GENV })
+      ok(r.status !== 0 && /^LEDGER bad: the payload did not decode/m.test(r.stdout) && !/^LEDGER runs/m.test(r.stdout) && X.ledgerBranches() === '' && X.clean(), `${shell.name} · ${name}: LEDGER bad, a failing exit, nothing committed or pushed, nothing left behind`)
     }
-    const Y = fresh(shell.name)
-    const r = spawnSync(shell.path, ['-c', script], { cwd: Y, encoding: 'utf8', env: { ...process.env, PATH: binWith([...BASE_TOOLS, 'cksum']) } })
-    ok(r.status !== 0 && /^LEDGER bad/m.test(r.stdout) && readdirSync(join(Y, 'runs')).length === 0, `${shell.name} · no decoder: LEDGER bad, nothing written`)
+    const Y = repo(shell.name)
+    const r = spawnSync(shell.path, ['-c', script], { cwd: Y.work, encoding: 'utf8', env: { ...GENV, PATH: binWith([...BASE_TOOLS, 'cksum', 'git', 'tail', 'dirname', 'basename', 'expr', 'ssh', 'env']) } })
+    ok(r.status !== 0 && /^LEDGER bad/m.test(r.stdout) && Y.ledgerBranches() === '' && Y.clean(), `${shell.name} · no decoder: LEDGER bad, nothing written`)
   }
   const lb = readFileSync(`${DIR}/briefs/ledger.md`, 'utf8')
-  ok(/If it prints `LEDGER bad` instead/.test(lb) && /add, commit and push nothing/.test(lb), 'the ledger brief: on LEDGER bad, commit and push nothing')
+  ok(/If it prints `LEDGER bad: <why>` instead, nothing was committed or pushed/.test(lb), 'the ledger brief: on LEDGER bad, nothing was committed or pushed')
 }
 
 rmSync(TMP, { recursive: true, force: true })

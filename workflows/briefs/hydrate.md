@@ -48,10 +48,12 @@ Set `agent`, `model` and a one-sentence `routeReason` naming the deciding signal
   - `haiku`: mechanical and fully specified — a rename, a config value, a copy change, one
     more case in an existing, well-tested pattern. One or two files, no design decision.
   - `sonnet`: a normal feature or fix inside established patterns, a handful of files, with
-    tests to write, where the issue and the code settle every decision.
+    tests to write, where the issue and the code settle every decision. A new module the spec
+    fully specifies is sonnet, however many edge cases the spec lists: they are its tests.
   - `opus`: cross-module or cross-repo design, concurrency, data migrations, security- or
-    privacy-sensitive paths, public contracts, code with no tests around it, or anything a
-    learning in the header says failed before.
+    privacy-sensitive paths, public contracts, EXISTING code with no tests around it (new code
+    is not that: the task writes its own tests), or anything a learning in the header says
+    failed before.
   - Unsure between two tiers: take the higher one.
 
 The engine escalates a task to opus by itself after repeated fix rounds, and routes a task
