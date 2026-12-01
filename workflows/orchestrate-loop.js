@@ -795,11 +795,21 @@ const REPLAN_SCHEMA = {
 // The design artifacts are verified once, in phase A.
 // The harness-context LOADER — scripts cannot read files, so one cheap agent returns the
 // memory stores verbatim plus the learnings of earlier ledgers. Read-only.
+// The harness context is one command (scripts/harness-context.mjs): on run #11 a haiku followed the four
+// steps by hand for 31 s and 81k effective tokens, and read `memory/` and `runs/` relative to the
+// session's folder rather than the run's root, so a project launched from another folder had its memory
+// read from the wrong place. The steps stay below as the fallback when the command cannot run.
+const harnessCli = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/scripts/harness-context.mjs` : atRoot(`${SCRIPTS_DIR}/../../scripts/harness-context.mjs`))
 function harnessContextPrompt(project, repos, agents) {
+  const facts = repos.length && factsOn()
+  const cmd = `node ${shq(harnessCli())} --root ${ROOT ? shq(ROOT) : '.'} --memory-dir ${shq(MEMORY_DIR)} --runs-dir ${shq(RUNS_DIR)} --project ${shq(project)} --repos ${shq(repos.join(','))} --agents ${shq(agents.join(','))}${facts ? '' : ' --no-facts'}`
   return `Load the harness context for an automated build run of tracker project ${project} touching repos: ${repos.join(', ') || '(unknown yet)'}. Read-only; return the structured object.
-1. Read \`${MEMORY_DIR}/harness.md\` and, for each of ${agents.join(', ')}, \`${MEMORY_DIR}/agents/<agent>.md\`. Return each file's ENTRIES verbatim (drop the leading HTML comment header and a literal "(no entries yet)" placeholder — return "" for those). Do not summarize or reword entries.
-2. List \`${RUNS_DIR}/*.json\` (if the directory exists). Read, newest first, the ledgers whose \`project\` equals ${project} OR whose \`repos\` intersect the list above — at most 8 files. Collect their \`learnings\` arrays. An entry is either an object \`{text, repos}\` (return it as is) or a bare string (older ledgers: return \`{text: <the string>, repos: <that ledger's repos array>}\`). Deduplicate on text (case-insensitive, trimmed), keep newest first, cap at 30, return as priorLearnings and the paths read as priorLedgers.
-3. From the same ledgers, where one has a \`policies.tasks\` object (id → {repo, policy, escalated?}), count per repo the entries whose \`policy\` is "fast" and, of those, the ones with \`escalated: true\`. Return the sums over all ledgers read as \`policyHistory: [{repo, fast, escalated}]\` (copy the numbers; do not estimate).${repos.length && factsOn() ? `
+Run this ONE command, in one Bash call: \`${cmd}\`
+It prints one JSON object holding every field of the structured object (harnessMemory, agentMemory, priorLearnings, priorLedgers, policyHistory, factBlocks, factIds). Return it as that object: every value exactly as printed, each string character for character, nothing summarized, reworded, added or dropped. An empty string stays an empty string.
+Only when it prints no JSON object (node missing, the file missing, an error), do the same by hand${ROOT ? `, every path under \`${ROOT}\`` : ''}:
+1. Read \`${atRoot(MEMORY_DIR)}/harness.md\` and, for each of ${agents.join(', ')}, \`${atRoot(MEMORY_DIR)}/agents/<agent>.md\`. Return each file's ENTRIES verbatim (drop the leading HTML comment header and a literal "(no entries yet)" placeholder — return "" for those). Do not summarize or reword entries.
+2. List \`${atRoot(RUNS_DIR)}/*.json\` (if the directory exists). Read, newest first, the ledgers whose \`project\` equals ${project} OR whose \`repos\` intersect the list above — at most 8 files. Collect their \`learnings\` arrays. An entry is either an object \`{text, repos}\` (return it as is) or a bare string (older ledgers: return \`{text: <the string>, repos: <that ledger's repos array>}\`). Deduplicate on text (case-insensitive, trimmed), keep newest first, cap at 30, return as priorLearnings and the paths read as priorLedgers.
+3. From the same ledgers, where one has a \`policies.tasks\` object (id → {repo, policy, escalated?}), count per repo the entries whose \`policy\` is "fast" and, of those, the ones with \`escalated: true\`. Return the sums over all ledgers read as \`policyHistory: [{repo, fast, escalated}]\` (copy the numbers; do not estimate).${facts ? `
 4. Run \`node ${shq(factsCli())} render --root ${ROOT ? shq(ROOT) : '.'} --repos ${shq(repos.join(','))}\` once. It prints JSON \`{"repos": {<repo>: {"block": "...", "ids": [...]}}}\`: the environment facts learned in each repo (machine-observed, read-only). Return \`factBlocks\` (repo → its block, verbatim) and \`factIds\` (repo → its ids). It prints \`{"repos":{}}\` when nothing is learned; when it fails, return both empty.` : ''}
 Missing files/dirs are normal on a fresh harness — return empty values, never an error.`
 }
@@ -3901,11 +3911,31 @@ const PULL_MIN_BYTES = 1500 // the fast path is ~1 kB of its own: a shorter scri
 // its line is taken off every line first, or the script would not check out.
 const PULL_JS = 'const fs=require("fs");const[f,n,o]=process.argv.slice(1);const m="# grimoire-script "+n;const q="\\x60\\x60\\x60bash\\n";for(const l of fs.readFileSync(f,"utf8").split("\\n")){if(!l.includes(n))continue;let j;try{j=JSON.parse(l)}catch(e){continue}const x=j&&j.message&&j.message.content;const t=typeof x==="string"?x:Array.isArray(x)?x.map((p)=>(p&&p.text)||"").join("\\n"):"";const i=t.indexOf(m);if(i<0)continue;const b=t.lastIndexOf("\\n",i)+1;const w=t.slice(b,i);const st=t.lastIndexOf(q,i);if(st<0)break;let s=t.slice(st+q.length,b);if(w)s=s.split("\\n").map((y)=>(y.startsWith(w)?y.slice(w.length):y)).join("\\n");fs.writeFileSync(o,s);process.exit(0)}process.exit(1)'
 const FIRST_READ_RE = /Your FIRST action: Read `([^`]+)` — it is the binding rest of this brief \(rules, definition of done, how to decide\)\. The header below holds only what is specific to THIS dispatch\./
-function pullWrap(prompt, label) {
-  const m = /```bash\n([\s\S]*?)```/.exec(prompt)
-  if (!m) return prompt
-  const full = m[1].endsWith('\n') ? m[1] : `${m[1]}\n`
-  if (full.length < PULL_MIN_BYTES) return prompt
+// `every`: wrap each long `bash` block of the prompt, each with its own fast path and nonce (the index
+// carries two scripts, the environment check and the reconcile: on run #11 its planner retyped both,
+// 7k output tokens and about 30 s of a 62-s dispatch). `keepBrief`: the brief is still read first (the
+// index's reply is judgement over what the scripts printed, not the printed lines themselves).
+function pullWrap(prompt, label, { every = false, keepBrief = false } = {}) {
+  const blocks = [...prompt.matchAll(/```bash\n([\s\S]*?)```/g)]
+  let out = ''
+  let at = 0
+  for (const m of every ? blocks : blocks.slice(0, 1)) {
+    const full = m[1].endsWith('\n') ? m[1] : `${m[1]}\n`
+    if (full.length < PULL_MIN_BYTES) continue
+    out += prompt.slice(at, m.index) + pullSection(full, label)
+    at = m.index + m[0].length
+  }
+  if (!out) return prompt
+  const wrapped = out + prompt.slice(at)
+  // The brief is read only when the fast path does not run the step: on run #9 that first Read was a
+  // whole turn of every mechanical dispatch (about 3 s, and what it pulled in: the brief, plus a
+  // directory's AGENTS.md and the session's MCP instructions after a first tool call). With PULL ok
+  // the reply is the printed lines, which the engine reads itself (printedReceipt).
+  if (keepBrief) return wrapped
+  return wrapped.replace(FIRST_READ_RE, (_, file) => `Your FIRST action is the fast path below, before you read anything: when it prints \`PULL ok\`, the step ran and you reply with what it printed. Read \`${file}\` (the binding rest of this brief: rules, definition of done) only when it prints \`PULL missing\`, before you run the full script. The header below holds only what is specific to THIS dispatch.`)
+}
+// One script's fast path, then the script itself, ending with the marker the extractor finds.
+function pullSection(full, label) {
   const nonce = `${fnv1a(`${journal.session}:${label}:${++pullSeq}`)}${fnv1a(`${runId || ''}:${pullSeq}:${label}`)}`
   // Integrity: the script found on disk runs only when its SHA-256 is the engine's own (a cksum, which
   // catches a mis-copy, can be matched on purpose by a planted file). So whichever transcript the search
@@ -3917,8 +3947,9 @@ if [ -n "$TF" ] && command -v node >/dev/null 2>&1 && node -e '${PULL_JS}' "$TF"
 rm -f "$F"; echo "PULL missing"
 `
   // The fast path goes in a `sh` block, before the full script (read first, run first); the full
-  // script stays the prompt's `bash` block and ends with its marker comment, which the extractor finds.
-  const section = `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks its SHA-256, and runs it, so you never retype it:
+  // script stays the prompt's `bash` block and ends with its marker comment, which the extractor finds
+  // (the last `bash` fence before the marker: several scripts in one prompt each find their own).
+  return `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks its SHA-256, and runs it, so you never retype it:
 
 \`\`\`sh
 ${fast}\`\`\`
@@ -3927,13 +3958,9 @@ ${fast}\`\`\`
 - It prints \`PULL missing\`: nothing was done. Run the full script below as the instructions say.
 
 The full script:
-`
-  // The brief is read only when the fast path does not run the step: on run #9 that first Read was a
-  // whole turn of every mechanical dispatch (about 3 s, and what it pulled in: the brief, plus a
-  // directory's AGENTS.md and the session's MCP instructions after a first tool call). With PULL ok
-  // the reply is the printed lines, which the engine reads itself (printedReceipt).
-  const wrapped = prompt.slice(0, m.index) + section + '```bash\n' + full + '# grimoire-script ' + nonce + '\n```' + prompt.slice(m.index + m[0].length)
-  return wrapped.replace(FIRST_READ_RE, (_, file) => `Your FIRST action is the fast path below, before you read anything: when it prints \`PULL ok\`, the step ran and you reply with what it printed. Read \`${file}\` (the binding rest of this brief: rules, definition of done) only when it prints \`PULL missing\`, before you run the full script. The header below holds only what is specific to THIS dispatch.`)
+\`\`\`bash
+${full}# grimoire-script ${nonce}
+\`\`\``
 }
 // A verified PR marker NEWER than the resumeState passed in (the run went on on another machine, and
 // this machine's run.json is behind it) gives its counters only when asked: {trustNewerMarker: true}
@@ -4720,7 +4747,7 @@ function metaFor(label, o) {
 const agentT = (prompt, o) => {
   const { kind, task, repo, lane, last, pull, ...rest } = o || {}
   const label = rest.label || 'agent'
-  if (pull && PULL) prompt = pullWrap(prompt, label)
+  if (pull && PULL) prompt = pullWrap(prompt, label, pull === true ? {} : pull) // `pull`: true, or pullWrap's options
   const meta = metaFor(label, { task, repo, lane })
   if (last) meta.last = true
   if (dispatchClosed && meta.task) return Promise.resolve(null)
@@ -4938,6 +4965,7 @@ const indexLoad = step('verify design artifacts + slice index (whole project)', 
       model: 'sonnet', // verification + listing: extraction, not judgement
       effort: 'low',
       schema: SLICE_INDEX_SCHEMA,
+      pull: { every: true, keepBrief: true }, // the environment check and the reconcile run from disk, never retyped
       ...(agentType ? { agentType } : {}),
     }),
   ),
@@ -6341,8 +6369,10 @@ async function runTask(task) {
 {
   const ctx = await harnessContextLoad // started beside the index (see harnessContextLoad)
   if (ctx) {
-    harnessMemory = typeof ctx.harnessMemory === 'string' ? ctx.harnessMemory : ''
-    agentMemory = ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}
+    // a memory string that is only a pair of quotes is empty: run #11's loader returned `""` as the text
+    const memText = (v) => (typeof v === 'string' && !/^\s*(""|'')?\s*$/.test(v) ? v : '')
+    harnessMemory = memText(ctx.harnessMemory)
+    agentMemory = Object.fromEntries(Object.entries(ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}).map(([k, v]) => [k, memText(v)]))
     for (const [repo, block] of Object.entries(ctx.factBlocks && typeof ctx.factBlocks === 'object' ? ctx.factBlocks : {})) if (factsOn() && factsValid(block)) factBlocks[repo] = block
     for (const [repo, ids] of Object.entries(ctx.factIds && typeof ctx.factIds === 'object' ? ctx.factIds : {})) if (Array.isArray(ids)) factIds[repo] = ids.filter((x) => typeof x === 'string')
     priorLearnings = Array.isArray(ctx.priorLearnings) ? ctx.priorLearnings.map((l) => toLearning(l, [])).filter(Boolean) : []
