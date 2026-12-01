@@ -8,6 +8,7 @@ A live view of grimoire in Claude Code's interface. It is optional: grimoire wor
 | **The band above the prompt** | The manager briefing's line while it asks for attention (urgent or ready-for-AI items, a stale or partial briefing). It has a button to open the run, and a button to hide the band; `/grimoire-band` shows or hides it. |
 | **The status line** | The running run: `grimoire <run> · 5/12 tasks · 2 active · cost 84%`. |
 | **graph_diff's row** | Its risk (high, medium, low) and what it reaches: files changed, files reaching them, test files to run. It is a card on the desktop and mobile apps, and a line under the row in a terminal. |
+| **A pane, "grimoire changes"** | A change review, written by orchestrate and implement before and after each run (`scripts/change-review.mjs`): what the plan changes in the data model, the architecture and the user flows before it runs, each with what is there now; or what drifted once it ran (a planned change not built or built another way, a change nobody planned, a broken user flows rule, a task that did not land). Each planned change has an **Acknowledge** button, the review an **Acknowledge all** and a button that opens its page (`before.html` or `recap.html`, with the system's opener): they run `change-review.mjs ack`, which writes the acknowledgement into the design's delta (who, when, the change's hash, as the graph page does) and the review's `ack.json`. It is the one pane the mod opens unasked: once per new review (on a session's start, only one written in the last 2 hours). `/grimoire-changes` opens it any time. |
 | **Toasts** | A run starts, halts or ends, is replaced by another, reaches 80% of its cost cap, or goes 15 minutes without an event; the stuck watch flags an agent. A session's first snapshot is a baseline, so nothing old is toasted when a session opens. |
 
 ## How it works
@@ -15,7 +16,8 @@ A live view of grimoire in Claude Code's interface. It is optional: grimoire wor
 The mod decides nothing. Every 5 seconds it runs grimoire's `scripts/live.mjs --root <project>`, which prints one JSON snapshot. The snapshot is built from the files grimoire already writes:
 - the decision journal, `.grimoire/runs/`;
 - the manager briefing, `.grimoire/manager/`;
-- the stuck watch, `.grimoire/economy/`.
+- the stuck watch, `.grimoire/economy/`;
+- the change reviews, `.grimoire/changes/`.
 
 The mod draws that snapshot. Like the briefing headline, it holds ids, counts, verdicts and models, and never a ticket's text.
 

@@ -1,0 +1,141 @@
+// grimoire · tests for scripts/change-review.mjs: what a plan changes before it runs, what drifted
+// once it ran, and their acknowledgement.
+//   Run:  node scripts/change-review.test.mjs
+//
+//  What this locks down:
+//    • the graph's answer is read per change (data, architecture, user flows) and per unplanned line
+//    • drift: planned and not built, built differently, kept outside the plan, unplanned, a broken
+//      user flows rule, tasks not landed, blocked, replanned, halted; nothing when all went to plan
+//    • on a real repository: `before` lists each batch's tasks and planned changes, all pending;
+//      `recap` against the base names what drifted; `ack` writes the acknowledgement into the delta
+//      (who, when, the change's hash) and the report's ack.json; `list` shows what is left
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readAnswer, driftOf, listReports } from './change-review.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+let PASS = 0, FAIL = 0
+const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
+const eq = (got, want, m) => ok(JSON.stringify(got) === JSON.stringify(want), `${m}${JSON.stringify(got) === JSON.stringify(want) ? '' : ` (got ${JSON.stringify(got)})`}`)
+
+console.log('\n1 · the graph\'s answer, per change')
+{
+  const text = [
+    'Delta docs/specs/x.delta.json (the design: docs/specs/x-design.md), against the model and the branch against main: 2 data changes',
+    '  planned and built  d-total  add app:db/orders.total integer not null  — db/0002.sql:1',
+    '    why: orders need a total · slice 1 · not acknowledged',
+    '  built differently  d-email  change app:db/users.email',
+    '    planned → built: type text → varchar(80)',
+    '    why: longer emails · slice 2 · not acknowledged',
+    'Unplanned (1): in the branch, in no change of the delta',
+    '  + app:db/orders.note  text, nullable  — db/0002.sql:2',
+    'Summary: 1 planned and built · 0 pending · 1 built differently · 1 unplanned',
+    '',
+    'Architecture: 1 change in the delta, against the saved diagrams and the branch against main',
+    '  pending  a-queue  add component:queue',
+    '    proposed: label Queue',
+    'Unplanned: none, every architectural change of the branch is in the delta',
+    '',
+    'User flows: 1 change(s) in the delta',
+    '  pending  f-paid  add state:paid {"label":"Paid"}',
+    'Unplanned (1): in the maps of the branch, in no change of the delta',
+    '  + app/state:help  state added: "Help"',
+  ].join('\n')
+  const r = readAnswer(text)
+  eq([...r.blocks].map(([id, b]) => [id, b.part, b.state, b.lines]), [
+    ['d-total', 'data', 'planned-built', ['why: orders need a total · slice 1 · not acknowledged']],
+    ['d-email', 'data', 'built-differently', ['planned → built: type text → varchar(80)', 'why: longer emails · slice 2 · not acknowledged']],
+    ['a-queue', 'architecture', 'pending', ['proposed: label Queue']],
+    ['f-paid', 'flows', 'pending', []],
+  ], 'each change: its part, its state and its lines')
+  eq(r.unplanned, [{ part: 'data', line: '+ app:db/orders.note  text, nullable  — db/0002.sql:2' }, { part: 'flows', line: '+ app/state:help  state added: "Help"' }], 'each unplanned line, with its part')
+}
+
+console.log('\n2 · drift')
+{
+  const items = [
+    { id: 'a', part: 'data', op: 'add', target: 't1', state: 'planned-built', detail: [], origin: 'planned', ack: null },
+    { id: 'b', part: 'data', op: 'change', target: 't2', state: 'built-differently', detail: ['planned → built: type text → varchar(80)'], origin: 'planned', ack: null },
+    { id: 'c', part: 'flows', op: 'add', target: 'state:paid', state: 'pending', detail: [], origin: 'planned', ack: null },
+    { id: 'd', part: 'data', op: 'add', target: 't4', state: 'planned-built', detail: [], origin: 'unplanned', why: 'a cache column', ack: null },
+  ]
+  const result = { done: [{ id: 't1' }], needsAttention: [{ id: 't2' }], blocked: ['t3'], replans: 1, learnings: ['split the export'], dataModel: { changes: [{ task: 't1', op: 'add', target: 'app:db/x.y', kept: true, reason: 'needed' }], unrecorded: [{ target: 'app:db/x.y' }] }, halt: null }
+  const d = driftOf({ items, unplanned: [{ part: 'flows', line: '+ app/state:help  state added' }], tasks: [{ id: 't1' }, { id: 't2', title: 'export' }, { id: 't3' }], result, rules: [{ id: 'r', holds: false, says: 'never x', text: 'the user reaches x: A → go → X' }] })
+  eq(d.map((x) => x.kind), ['built-differently', 'not-built', 'kept-unplanned', 'unplanned', 'rule-broken', 'needs-attention', 'blocked', 'replanned', 'kept-unplanned', 'unrecorded'], 'every kind of drift, in reading order; a task that failed or waited is said once, under its own kind')
+  // the loop's result also lands tasks outside `done`: from an earlier attempt of the run, or settled before it
+  const resumed = driftOf({ tasks: [{ id: '12' }, { id: '13' }, { id: '14' }, { id: '15' }], result: { done: [{ id: '15' }], resumedLanded: [{ id: '12', repo: 'app', headSha: 'abc', source: 'checkpoint' }], alreadyDone: [{ id: '13', repo: 'app', slice: 1, state: 'closed' }] } })
+  eq(resumed.map((x) => x.text), ['task 14: planned, not landed'], 'a task resumed from an earlier attempt or already settled has landed; only the one nobody landed is drift')
+  eq(d.find((x) => x.kind === 'built-differently').text, 'data b: built differently: planned → built: type text → varchar(80)', 'built differently says how')
+  eq(driftOf({ items: items.slice(0, 1), result: { done: [{ id: 't1' }] }, tasks: [{ id: 't1' }] }), [], 'all as planned: no drift')
+}
+
+console.log('\n3 · on a real repository: before, recap, ack, list')
+{
+  const { findDeps } = await import('../tools/graph/lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-review-')))
+    const SCRIPT = path.join(HERE, 'change-review.mjs')
+    const GRAPH = path.join(HERE, '..', 'tools', 'graph', 'graph.mjs')
+    const env = { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+    const git = (...a) => { const r = spawnSync('git', ['-C', P, ...a], { encoding: 'utf8', env }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim() }
+    const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: true }); writeFileSync(path.join(P, p), typeof s === 'string' ? s : JSON.stringify(s, null, 2) + '\n') }
+    const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a, '--root', P], { encoding: 'utf8', env })
+    try {
+      put('src/app.js', 'export function app() { return 1 }\n')
+      const map = { schema: 1, title: 'shop', states: [{ id: 'home', label: 'Home', start: true }, { id: 'cart', label: 'Cart', end: true }], steps: [{ from: 'home', to: 'cart', label: 'you open the cart' }], rules: [] }
+      put('docs/architecture/shop.flows.json', map)
+      put('docs/specs/2026-12-01-pay-design.md', '# Pay\n')
+      const DELTA = 'docs/specs/2026-12-01-pay.delta.json'
+      put(DELTA, { schema: 1, spec: 'docs/specs/2026-12-01-pay-design.md', data: [], architecture: [], flows: [
+        { id: 'f-paid', op: 'add', target: 'state:paid', after: { label: 'Order paid' }, why: 'the user sees the order went through', slice: 1, origin: 'planned' },
+        { id: 'f-pay', op: 'add', target: 'step:cart->paid', after: { label: 'you pay' }, why: 'paying from the cart', slice: 1, origin: 'planned' },
+        { id: 'f-cart', op: 'change', target: 'state:cart', after: { label: 'Your cart' }, why: 'the cart is the user\'s', slice: 2, origin: 'planned' },
+      ] })
+      git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'base')
+      const ix = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'index', '--root', P], { encoding: 'utf8', env })
+      ok(ix.status === 0, `the project indexes (${ix.stderr.trim().slice(-160)})`)
+      put('tasks.json', [{ id: 't1', title: 'pay from the cart', slice: 1 }, { id: 't2', title: 'rename the cart', slice: 2 }])
+      const b = run('before', '--delta', DELTA, '--tasks', path.join(P, 'tasks.json'), '--id', 'pay-1')
+      ok(b.status === 0 && /before pay-1: 3 planned change\(s\) · 3 to acknowledge/.test(b.stdout), `before: three planned changes to acknowledge (${(b.stdout + b.stderr).trim().slice(0, 300)})`)
+      const before = JSON.parse(readFileSync(path.join(P, '.grimoire/changes/pay-1/before.json'), 'utf8'))
+      eq(before.items.map((i) => [i.id, i.part, i.state, i.slice]), [['f-paid', 'flows', 'pending', 1], ['f-pay', 'flows', 'pending', 1], ['f-cart', 'flows', 'pending', 2]], 'before: each change pending, in its slice')
+      const md = readFileSync(path.join(P, '.grimoire/changes/pay-1/before.md'), 'utf8')
+      ok(/### slice 1\n\n- task t1: pay from the cart\n\n\*\*User flows\*\*\n\n- `f-paid` add `state:paid` · \*\*pending\*\*/.test(md) && /now → planned: label "Cart" → "Your cart"/.test(md), `before.md: each batch with its tasks and changes, a change with now → planned (${md.slice(0, 500)})`)
+
+      // the branch: two changes built (one another way), one not, one state nobody planned
+      git('switch', '-q', '-c', 'feat')
+      put('docs/architecture/shop.flows.json', { ...map, states: [...map.states, { id: 'paid', label: 'Order paid', end: true }, { id: 'help', label: 'Help', end: true }], steps: [...map.steps, { from: 'cart', to: 'paid', label: 'you pay now' }, { from: 'home', to: 'help', label: 'you ask for help' }] })
+      git('commit', '-qam', 'pay')
+      put('result.json', { done: [{ id: 't1' }], needsAttention: [{ id: 't2' }], blocked: [], replans: 0 })
+      const rc = run('recap', '--delta', DELTA, '--base', 'main', '--tasks', path.join(P, 'tasks.json'), '--result', path.join(P, 'result.json'), '--id', 'pay-1')
+      ok(rc.status === 0, `recap runs (${(rc.stdout + rc.stderr).trim().slice(0, 400)})`)
+      const recap = JSON.parse(readFileSync(path.join(P, '.grimoire/changes/pay-1/recap.json'), 'utf8'))
+      eq(recap.items.map((i) => [i.id, i.state]), [['f-paid', 'planned-built'], ['f-pay', 'built-differently'], ['f-cart', 'pending']], 'recap: built as planned, built another way, not built')
+      eq(recap.drift.map((d) => d.kind), ['built-differently', 'not-built', 'unplanned', 'unplanned', 'needs-attention'], 'recap: the drift, in reading order: what was built differently, not built, done outside the plan, and the task that needs attention')
+      ok(recap.drift.some((d) => d.text.includes('state:help')) && recap.drift.some((d) => /planned → built: label "you pay" → "you pay now"/.test(d.text)), `recap: the unplanned state and how the step differs are named (${recap.drift.map((d) => d.text).join(' | ').slice(0, 400)})`)
+
+      // acknowledging: one change, then the rest and the report
+      const one = run('ack', '--id', 'pay-1', '--change=f-paid', '--by', 'Ada') // the pane's form
+      ok(one.status === 0 && /acknowledged by Ada at .*: change\(s\) f-paid/.test(one.stdout), `ack one change (${(one.stdout + one.stderr).trim()})`)
+      const d1 = JSON.parse(readFileSync(path.join(P, DELTA), 'utf8'))
+      const { changeHash } = await import('../tools/graph/lib/data/delta.mjs')
+      eq([d1.flows[0].ack.by, d1.flows[0].ack.hash === changeHash(d1.flows[0]), d1.flows[1].ack], ['Ada', true, undefined], 'the delta holds the acknowledgement: who, and the change\'s hash; the others untouched')
+      eq(listReports(P).map((r) => [r.kind, r.toAck.map((x) => x.id), !!r.acked]), [['recap', ['f-pay', 'f-cart'], false], ['before', ['f-pay', 'f-cart'], false]], 'list: newest first, what is left to acknowledge')
+      ok(run('ack', '--id', 'pay-1', '--change', 'nope').status === 1, 'a change the delta does not have is refused')
+      const all = run('ack', '--id', 'pay-1', '--all', '--by', 'Ada')
+      ok(all.status === 0, `ack all (${all.stdout.trim()})`)
+      eq(listReports(P).map((r) => [r.toAck.length, r.acked && r.acked.by]), [[0, 'Ada'], [0, 'Ada']], 'after ack --all: nothing left, both reports acknowledged')
+      ok(run('ack', '--id', '../x').status === 1 && run('recap', '--base', '-x').status === 2, 'a report id outside the folder, and a ref git would read as an option, are refused')
+      ok(run('ack', '--id', 'pay-1', '--all', '--change', 'f-pay').status === 2, '--all with --change is refused: one acknowledgement says what it covers')
+      const { validateDelta } = await import('../tools/graph/lib/data/delta.mjs')
+      ok(validateDelta({ schema: 1, spec: 's', data: [], architecture: [], flows: [{ id: '--all', op: 'add', target: 'state:x', after: { label: 'X' }, why: 'w', origin: 'planned' }] }).some((e) => /never starts with -/.test(e)), 'a change id that reads as an option (--all) never validates')
+    } finally { rmSync(P, { recursive: true, force: true }) }
+  }
+}
+
+console.log(`\n${PASS} passed, ${FAIL} failed`)
+process.exit(FAIL ? 1 : 0)

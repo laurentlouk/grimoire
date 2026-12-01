@@ -1,6 +1,6 @@
 // grimoire-live · what the drawings say, as plain functions of the snapshot (no `$`), so the
 // tests read them without a surface.
-import type { LiveRun, LiveSnapshot } from '../types'
+import type { LiveReview, LiveRun, LiveSnapshot } from '../types'
 
 export const RUNNING = new Set(['running', 'resuming', 'started'])
 
@@ -123,3 +123,30 @@ export function diffSummary(output: unknown): DiffSummary | null {
 }
 
 export const isDiffTool = (tool: string) => tool === 'graph_diff' || /__graph_diff$/.test(tool)
+
+// ── the change reviews ──
+export const reviewKey = (r: LiveReview | null | undefined) => (r ? `${r.id}/${r.kind}` : null)
+const isOpenReview = (r: LiveReview | null | undefined): r is LiveReview => !!r && (!r.acked || r.toAck.length > 0)
+
+// The review the pane should open itself for, or null: the newest open one, once. On a session's first
+// snapshot (no `before`) only a review written in the last `freshMs` opens: one finished while the
+// session was closed, never an old one.
+export function reviewToOpen(before: LiveSnapshot | null, after: LiveSnapshot | null, shown: string | null, now: number, freshMs = 2 * 3600e3): LiveReview | null {
+  const r = after?.changes?.latest ?? null
+  if (!isOpenReview(r) || reviewKey(r) === shown) return null
+  if (!before) { const t = Date.parse(r.at); return Number.isFinite(t) && now - t <= freshMs ? r : null }
+  return reviewKey(before.changes?.latest ?? null) === reviewKey(r) && isOpenReview(before.changes?.latest) ? null : r
+}
+
+export function reviewTitle(r: LiveReview): string {
+  return `${r.kind === 'before' ? 'Before it runs' : 'What drifted'}: ${r.title}`
+}
+
+// one line: what the review counts
+export function reviewLine(r: LiveReview): string {
+  const k = r.counts
+  if (r.kind === 'before') return `${k.changes} planned change(s) to the data model, the architecture and the user flows · ${r.toAck.length} to acknowledge`
+  return `${k['planned-built'] ?? 0} built as planned · ${k.pending ?? 0} not built · ${k['built-differently'] ?? 0} built differently · ${r.drift.length} drift item(s) · ${r.toAck.length} to acknowledge`
+}
+
+export const STATE_WORD: Record<string, string> = { 'planned-built': 'built as planned', pending: 'not built yet', 'built-differently': 'built differently', unknown: 'state unknown' }

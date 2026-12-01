@@ -41,6 +41,28 @@ export type LiveWatch = {
   flags: { agent: string; reason: string; at: string | null }[]
 }
 
+// A change review (change-review.mjs): what a plan changes before it runs ('before'), or what drifted
+// from it once it ran ('recap'), and the planned changes still to acknowledge.
+export type LiveReview = {
+  id: string
+  // the project root the review lives in (the session's, or its main checkout's): what an acknowledgement runs against
+  root?: string
+  kind: 'before' | 'recap'
+  title: string
+  at: string
+  delta: string | null
+  counts: { changes: number; 'planned-built'?: number; pending?: number; 'built-differently'?: number; unacked?: number; drift?: number }
+  drift: { kind: string; text: string }[]
+  toAck: { id: string; part: string; op: string; target: string; state: string; why: string }[]
+  rules: { id: string; holds: boolean; says: string }[]
+  acked: { by: string; at: string } | null
+  md: string
+  // the review's own page (before.html or recap.html), when it was written
+  page?: string | null
+}
+
+export type LiveChanges = { open: number; latest: LiveReview | null }
+
 export type LiveSnapshot = {
   version: number
   at: string
@@ -48,6 +70,8 @@ export type LiveSnapshot = {
   run: LiveRun | null
   briefing: LiveBriefing | null
   watch: LiveWatch | null
+  // absent from a grimoire older than the change reviews
+  changes?: LiveChanges | null
   errors: number
 }
 
@@ -58,6 +82,10 @@ declare module 'claude-code' {
       // why there is no snapshot (no grimoire in this project, no node, a script error), or null
       problem: string | null
       isBandHidden: boolean
+      // the change review the pane last opened itself for (`<id>/<kind>`), so it opens once per review
+      reviewShown: string | null
+      // what the last acknowledgement said, shown in the pane until the next one
+      reviewNote: string | null
     }
   }
 }
