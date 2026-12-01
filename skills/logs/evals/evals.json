@@ -69,5 +69,16 @@
       { "text": "Mentions the cost coverage, or that runs without transcripts on this machine have no cost", "passed": null, "evidence": "" },
       { "text": "Does not publish, upload or share the page", "passed": null, "evidence": "" }
     ]
+  },
+  {
+    "id": 7,
+    "query": "Did the loop's merged PRs on the api repo actually hold up after merge? Our runs ledgers are in runs/.",
+    "should_trigger": true,
+    "expected_output": "Runs scripts/outcomes.mjs on the api checkout with --ledgers runs --name api, and reports how many loop PRs were merged, reverted and fixed forward within 14 days, with counts beside the rates, grouped by run and grimoire version. Names each revert and fix-forward with its commit, and says a fix-forward is a lead to read, not a verdict.",
+    "expectations": [
+      { "text": "Uses scripts/outcomes.mjs with the run ledgers to judge only the loop's PRs in that repo", "passed": null, "evidence": "" },
+      { "text": "Quotes the revert and fix-forward rates with their counts, by run or version", "passed": null, "evidence": "" },
+      { "text": "Treats a fix-forward as a lead to check, not proof the PR was wrong", "passed": null, "evidence": "" }
+    ]
   }
 ]

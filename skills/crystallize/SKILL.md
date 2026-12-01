@@ -25,6 +25,7 @@ The harness learns after the PR, not after the implementation. The review thread
 | A team convention or domain truth that needs prose | **Docs**. And if the code contradicted an existing document, fix the document. Code is the source of truth. |
 | A question the implementer had to stop and ask, or a reason the work had to be replanned | A **roast miss**: list it in the report; recurring ones become a patch to the `roast` skill |
 | Something an outside reviewer caught that the review panel did not | A **review lens patch** |
+| A merged loop PR that was reverted or fixed forward (`scripts/outcomes.mjs --ledgers`: a fix within days that rewrote lines the PR wrote) | What the panel passed and the code did not survive: read the fix, then patch the lens that should have caught it, or, when a machine could have, propose the check (first row). Cite the PR, the fix's SHA and the lines |
 | A reviewer lens whose blocking findings the verifier keeps overturning | A **review lens patch** that recalibrates that persona's severity |
 | Guard passes that a later terminal sweep re-flagged | A patch to the loop's **guard brief** |
 | Tasks on a cheap tier that repeatedly needed extra fix rounds or escalation, or opus spent on work that passed first time | A patch to the **routing rubric** in the loop's hydrate brief, citing the counts and the summary's cost by model tier (effective tokens, not output tokens) |
