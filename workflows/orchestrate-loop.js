@@ -1554,7 +1554,7 @@ It lists the features this branch changed from the repo's \`docs/features.json\`
 // comment, and the next agent copies the workaround as the established pattern. A fixed command, one
 // reviewer per stage (quality: break-it; terminal: reliability-sre), judged by briefs/review.md;
 // every line is a candidate, never a verdict. Bracket expressions, no backslashes (awk -v).
-const SILENCE_RE = 'eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|noqa|type: *ignore|pyright: *ignore|nolint|#!?[[]allow[(]|@suppresswarnings|swiftlint:disable|rubocop:disable|istanbul ignore|c8 ignore|v8 ignore|pragma: *no cover|nosonar|biome-ignore|deno-lint-ignore|[.]skip[(]|xit[(]|xdescribe[(]|@disabled|@ignore'
+const SILENCE_RE = 'eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|noqa|type: *ignore|pyright: *ignore|nolint|#!?[[]allow[(]|@suppresswarnings|swiftlint:disable|rubocop:disable|istanbul ignore|c8 ignore|v8 ignore|pragma: *no cover|nosonar|biome-ignore|deno-lint-ignore|[.]skip[(]|(^|[^a-z0-9_.$])(xit|xdescribe|xtest)[(]|@disabled|@ignore'
 const WORKAROUND_RE = 'workaround|work around|hack|kludge|quick.?fix|band.?aid|for now|temporar|monkey.?patch|good enough|silence'
 const COMMENT_RE = '//|#|/[*]|^[+][[:space:]]*[*]|--|<!--|;;'
 const SILENCED_AWK = [

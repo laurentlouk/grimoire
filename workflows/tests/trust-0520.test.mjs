@@ -144,13 +144,14 @@ try {
       'export const a = 1',
       '// eslint-disable-next-line no-console',
       'console.log(a)',
+      'if (!a) process.exit(64)',
       'setTimeout(flush, 0) // workaround: the store is not ready yet',
       '# a hack for now',
       'const note = "for now this string is not a comment"',
       '// Computes the total in cents.',
       'export const total = (xs) => xs.reduce((s, x) => s + x, 0)',
     ].join('\n') + '\n')
-    writeFileSync(join(repo, 'src', 'a.test.ts'), "test.skip('the empty case', () => {})\nit('sums', () => expect(total([1])).toBe(1))\n")
+    writeFileSync(join(repo, 'src', 'a.test.ts'), "test.skip('the empty case', () => {})\nit('sums', () => expect(total([1])).toBe(1))\nxit('the overflow', () => {})\n")
     git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'change')
     const head = git(repo, 'rev-parse', 'HEAD')
     const { prompt } = await run('TR-4 · the silenced-checks command on a real diff', () => undefined, { args: { root: R }, impl: IMPL(base, head) })
@@ -158,13 +159,14 @@ try {
     ok(!!cmd && cmd.includes(repo), 'the command names the repository by its absolute path')
     const want = [
       'src/a.test.ts:1: silences a check: test.skip(\'the empty case\', () => {})',
+      'src/a.test.ts:3: silences a check: xit(\'the overflow\', () => {})',
       'src/a.ts:3: silences a check: // eslint-disable-next-line no-console',
-      'src/a.ts:5: comment on a workaround: setTimeout(flush, 0) // workaround: the store is not ready yet',
-      'src/a.ts:6: comment on a workaround: # a hack for now',
+      'src/a.ts:6: comment on a workaround: setTimeout(flush, 0) // workaround: the store is not ready yet',
+      'src/a.ts:7: comment on a workaround: # a hack for now',
     ]
     for (const sh of SHELLS) {
       const r = spawnSync(sh, ['-c', cmd], { encoding: 'utf8', env: GITENV })
-      eq(r.stdout.trim().split('\n'), want, `${sh}: the four added lines, with their file and line; the old comment, the string and the plain comment are not listed`)
+      eq(r.stdout.trim().split('\n'), want, `${sh}: the five added lines, with their file and line; the old comment, the string, the plain comment and process.exit( (not xit) are not listed`)
     }
     const clean = spawnSync('sh', ['-c', cmd.replace(`${base}..${head}`, `${base}..${base}`)], { encoding: 'utf8', env: GITENV })
     eq(clean.stdout.trim(), '(none)', 'an empty range prints (none)')

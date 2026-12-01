@@ -1237,7 +1237,7 @@ node ${shArg(featuresCli())} touched --repo ${shArg(repoAt(task.repo))} --base $
 \`\`\`
 It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.`
 }
-const SILENCE_RE = 'eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|noqa|type: *ignore|pyright: *ignore|nolint|#!?[[]allow[(]|@suppresswarnings|swiftlint:disable|rubocop:disable|istanbul ignore|c8 ignore|v8 ignore|pragma: *no cover|nosonar|biome-ignore|deno-lint-ignore|[.]skip[(]|xit[(]|xdescribe[(]|@disabled|@ignore'
+const SILENCE_RE = 'eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|noqa|type: *ignore|pyright: *ignore|nolint|#!?[[]allow[(]|@suppresswarnings|swiftlint:disable|rubocop:disable|istanbul ignore|c8 ignore|v8 ignore|pragma: *no cover|nosonar|biome-ignore|deno-lint-ignore|[.]skip[(]|(^|[^a-z0-9_.$])(xit|xdescribe|xtest)[(]|@disabled|@ignore'
 const WORKAROUND_RE = 'workaround|work around|hack|kludge|quick.?fix|band.?aid|for now|temporar|monkey.?patch|good enough|silence'
 const COMMENT_RE = '//|#|/[*]|^[+][[:space:]]*[*]|--|<!--|;;'
 const SILENCED_AWK = [
@@ -7107,4 +7107,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 4405a5ef1347f54f106b1c9e396fb1cb63cdaae1597ac23f91972b01be4d5b09 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 d359e589969ba9058d984caa33f7438d8037a8850938204821d09aa36033b2b6 · do not edit: scripts/build-engine.mjs
