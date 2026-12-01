@@ -191,5 +191,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 11,
+    "query": "Both PRs passed review with every thread resolved: #91 fixes issue #88 (labelled explore, filed by the explore skill) and #92 is a feature. The api repo has autoMerge: \"explore\" and branch protection requiring CI.",
+    "should_trigger": true,
+    "expected_output": "Queues #91 with gh pr merge --auto --squash, so GitHub merges it once the required checks pass, and says so in the PR; leaves #92 for a person to merge, since autoMerge is limited to explore fixes.",
+    "expectations": [
+      {
+        "text": "Queues the merge with gh pr merge --auto --squash for the explore-labelled fix PR only, since autoMerge is \"explore\" and it passed with every thread resolved",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not merge the feature PR #92 (no explore label); leaves it for a person",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never merges without --auto",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
