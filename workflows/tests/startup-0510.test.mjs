@@ -235,6 +235,8 @@ try {
       const r = await runAll((label, p) => (label === 'parse-index' ? indexOf([T('PROJ-1')], { repoRoots: [{ name: 'api', root: '/wt/other/sandbox', branch: 'main' }], sessionTop: top, toolLatencySec: 1 }) : label.startsWith('hydrate:') ? { tasks: p.includes('- PROJ-1 ') ? [T('PROJ-1')] : [] } : undefined), { root: '/wt/other/sandbox' })
       ok(r.calls.filter((c) => c.label.startsWith('preflight:')).every((c) => !/Write tool/.test(c.prompt)) && r.result.done.length === 1, `${why}: every preflight is the one-line reply`)
     }
+    const odd = await runAll((label, p) => (label === 'parse-index' ? indexOf([T('PROJ-1')], { repoRoots: [{ name: 'api', root: '/wt/other/a`x`/../b', branch: 'main' }], sessionTop: '/wt/me', toolLatencySec: 1 }) : label.startsWith('hydrate:') ? { tasks: p.includes('- PROJ-1 ') ? [T('PROJ-1')] : [] } : undefined))
+    ok(odd.calls.filter((c) => c.label.startsWith('preflight:')).every((c) => !/Write tool/.test(c.prompt)) && odd.logs.some((l) => /^⚠ write probe skipped: .* is not a plain absolute path/.test(l)), 'a reported root that is not a plain path (a backtick, a `..` segment) is never put in a prompt: the probe is skipped, and says so')
     const r = await runAll(() => undefined)
     ok(/echo "SESSION \$\(git rev-parse --show-toplevel 2>\/dev\/null\)"/.test(r.prompt('parse-index')) && /no `cd` before it/.test(r.prompt('parse-index')), "the probe's first call prints the session's own checkout, run from where the shell starts")
   }

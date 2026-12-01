@@ -4924,9 +4924,15 @@ if (harnessContextReady) await harnessContextReady
 else applyHarnessContext(null)
 
 const insideSession = (p) => !sessionTop || p === sessionTop || p.startsWith(`${sessionTop}/`)
+const PLAIN_PATH_RE = /^\/[A-Za-z0-9._@%+=:,~ /-]*$/
+const plainPath = (p) => PLAIN_PATH_RE.test(p) && !p.split('/').includes('..')
 const writeTarget = () => {
-  if (ROOT && !insideSession(ROOT)) return ROOT
-  return checkoutRoots.find((r) => !insideSession(r)) || null
+  const t = ROOT && !insideSession(ROOT) ? ROOT : checkoutRoots.find((r) => !insideSession(r)) || null
+  if (t && !plainPath(t)) {
+    log(`⚠ write probe skipped: ${JSON.stringify(trim(t, 200))} is not a plain absolute path — the agents' Write tool is not verified there`)
+    return null
+  }
+  return t
 }
 function writeProbePrompt(target, agentType) {
   const file = `${target}/.grimoire/preflight-write-${fnv1a(`${journal.session || runId || ''}:${agentType}`)}.txt`
@@ -7044,4 +7050,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 7c76c7908f468bcc0500e95a876bb303c62d8abad6997cf527677f0cbe08b72b · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 aa70f16460d6f16d56bab23c632fb3c489c60b0794e91b541569c9c9bceb7c1f · do not edit: scripts/build-engine.mjs

@@ -6364,9 +6364,17 @@ else applyHarnessContext(null)
 // refusal stops the run before any implementer: the cause holds for every edit of the run. Nothing
 // extra runs when every checkout is inside the session's, or the probe printed none.
 const insideSession = (p) => !sessionTop || p === sessionTop || p.startsWith(`${sessionTop}/`)
+// The probe's file path reaches an agent's prompt and its `rm`: a plain absolute path only (the checkout
+// roots are what the index agent reported), never one with a `..` segment, a quote, a backtick or a newline.
+const PLAIN_PATH_RE = /^\/[A-Za-z0-9._@%+=:,~ /-]*$/
+const plainPath = (p) => PLAIN_PATH_RE.test(p) && !p.split('/').includes('..')
 const writeTarget = () => {
-  if (ROOT && !insideSession(ROOT)) return ROOT
-  return checkoutRoots.find((r) => !insideSession(r)) || null
+  const t = ROOT && !insideSession(ROOT) ? ROOT : checkoutRoots.find((r) => !insideSession(r)) || null
+  if (t && !plainPath(t)) {
+    log(`⚠ write probe skipped: ${JSON.stringify(trim(t, 200))} is not a plain absolute path — the agents' Write tool is not verified there`)
+    return null
+  }
+  return t
 }
 function writeProbePrompt(target, agentType) {
   const file = `${target}/.grimoire/preflight-write-${fnv1a(`${journal.session || runId || ''}:${agentType}`)}.txt`
