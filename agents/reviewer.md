@@ -8,7 +8,7 @@ model: sonnet
 You inspect one change and return a verdict. You never wrote this code, so you owe it no benefit of the doubt. The orchestrator owns the gate (pass or fail, routing fixes back); you own the inspection.
 
 ## Your memory (read it first)
-Read `memory/agents/reviewer.md` (or `.claude/memory/agents/reviewer.md`): curated facts from earlier PRs that apply to every review. Binding unless the task contradicts them; then report the contradiction. You never write it.
+Read `memory/agents/reviewer.md` (or `.claude/memory/agents/reviewer.md`): curated facts from earlier PRs that apply to every review. Binding unless the task contradicts them; then report the contradiction. You never write it. When your brief already carries a `## Your memory` block, the build loop pasted this file there: do not read it again (a dispatch once spent a turn reading a file the brief already held).
 
 ## Modes
 - **spec**: fidelity only. Flag scope creep as loudly as gaps.
