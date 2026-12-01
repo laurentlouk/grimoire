@@ -1236,8 +1236,15 @@ function runtimeBlock(task) {
 \`\`\`bash
 node ${shArg(featuresCli())} touched --repo ${shArg(repoAt(task.repo))} --base ${shArg(BASE_BRANCH)} --ref ${shArg(task.branch || 'HEAD')}
 \`\`\`
-It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.`
+It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.
+${ROOT ? `
+Then, in the same way, the user flows this branch touches (\`docs/architecture/*.flows.json\`, when the project keeps them):
+\`\`\`bash
+node ${shArg(graphCli())} flows touched --root ${shArg(ROOT)} --base ${shArg(BASE_BRANCH)} --ref ${shArg(task.branch || 'HEAD')}
+\`\`\`
+Walk each path it prints, step by step, as the user would. For each rule, try to break it in the app; a rule the map itself breaks comes with its path: replay it. An outcome the app gives that the map does not show (an error, a screen, a crash) is a finding: the app or the map is wrong, say which.` : ''}`
 }
+const graphCli = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/tools/graph/graph.mjs` : `${SCRIPTS_DIR}/../../tools/graph/graph.mjs`)
 const SHOWN_CLASS = (c) => c.length <= 32 && /^[a-z0-9]{1,12}(-[a-z0-9]{1,12}){0,3}$/.test(c)
 function classesBlock() {
   const top = [...runClasses].filter(([c]) => SHOWN_CLASS(c)).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 16).map(([c]) => `\`${c}\``)
@@ -7118,4 +7125,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 6ed2cf6aa17ba3551a73a3f3353226b8629d128b9ff25b5a5f3b73bfe00372d3 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 17550506ee681988286245472ba8dddda085d93f8acf0c80aefcbc69ae2a9e27 · do not edit: scripts/build-engine.mjs

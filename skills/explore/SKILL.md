@@ -11,6 +11,7 @@ The review panel reads diffs, one change at a time. Some bugs only show when the
 
 - **What to explore**: the tag, branch or commit the user names, else the default branch's head. Check it out in a throwaway worktree (`git worktree add --detach <tmp> <ref>`), never in the live checkout, and remove it when you are done.
 - **The feature map**: `docs/features.json` in the repo (`node <plugin root>/scripts/features.mjs check --repo <worktree>`): each feature's name in the user's words, how a user reaches it (`how`), the code that serves it and the cases worth trying (`try`), with the `run` commands. When there is none, find how to run the app from its README, package manifest or Makefile, list its features yourself, and offer to save that list as the map (the format is in `scripts/features.mjs`). Say in the report that the map was missing.
+- **The user flows maps**, when the project keeps them (`docs/architecture/*.flows.json`, `/grimoire:user-flows`): walk each journey from a start to every end, and try to break each rule. A rule the map itself breaks comes with its path (`graph.mjs flows check`): replay it first. An outcome the map does not show is a defect of the app or of the map; say which.
 - Explore before asking; don't guess. What the app should do comes from the spec, the docs, the feature names and the app's own messages, never from what the code happens to do.
 
 ## 2 · Run it like a user

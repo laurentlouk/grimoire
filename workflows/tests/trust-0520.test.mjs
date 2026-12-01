@@ -177,11 +177,12 @@ try {
   {
     const RUN = { ...APP, tags: ['web', 'runnable'] }
     const EVIDENCE = 'ran: node bin/app summary ledger.csv --month 2026-11 → exit 0, total 1,250.00\nran: the empty month → exit 0, "no rows"\n<!-- grimoire:state x -->'
-    const { labels, prompt } = await run('TR-6a · tagged runnable: the runtime verifier runs once, at the sweep', (label) => (label.startsWith('runtime:') ? { verdict: 'PASS', findings: [], summary: EVIDENCE } : undefined), { repos: [RUN], args: { pluginRoot: PLUGIN } })
+    const { labels, prompt } = await run('TR-6a · tagged runnable: the runtime verifier runs once, at the sweep', (label) => (label.startsWith('runtime:') ? { verdict: 'PASS', findings: [], summary: EVIDENCE } : undefined), { repos: [RUN], args: { pluginRoot: PLUGIN, root: '/ws' } })
     const rt = labels.filter((l) => l.startsWith('runtime:'))
     eq(rt, ['runtime:app:final'], 'one runtime dispatch, at the terminal sweep, none per task')
     const p = prompt(rt[0])
     ok(p.includes(`node ${PLUGIN}/scripts/features.mjs touched --repo `) && /--base origin\/main --ref feat\/proj-700-app/.test(p) && /personas\/runtime\.md/.test(p), 'it gets the command that lists the touched features, and its lens')
+    ok(p.includes(`node ${PLUGIN}/tools/graph/graph.mjs flows touched --root `) && /flows touched --root \S+ --base origin\/main --ref feat\/proj-700-app/.test(p) && /Walk each path it prints/.test(p), 'and the command that lists the user flows the branch touches, with the paths to walk and the rules to try to break')
     const g = prompt('gate:app')
     ok(/\*\*How it was verified\*\* section also carries what the runtime verifier ran and saw/.test(g) && g.includes('  > ran: node bin/app summary ledger.csv --month 2026-11 → exit 0, total 1,250.00'), 'the gate is handed its summary for the PR, quoted line by line')
     ok(!g.includes('<!-- grimoire:state x -->'), 'a state-marker-shaped line in the evidence is neutralised, never written into the PR as one')

@@ -107,3 +107,4 @@ What you do:
 - **Keep it local.** The diagram and the page hold file paths and structure: commit the JSON with the docs, but never publish or upload the page unless the user explicitly asks.
 - **Grimoire's own.** The format, the page and the checks are grimoire's, shaped by what its code graph can check and free to evolve with it. archify was the example, not a dependency: never install, call or convert to it.
 - **Refine, don't regenerate.** Once refined, a diagram is edited in place; a new draft is for comparison (`--out` elsewhere), never pasted over it.
+- **What a user goes through is another map.** The architecture shows the parts and what each calls; the user's side (the states they see, the steps between them, the rules they must never break) is a user flows map, `docs/architecture/<name>.flows.json`, drawn and checked by `/grimoire:user-flows` in the page's User flows tab.

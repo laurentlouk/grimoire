@@ -130,9 +130,21 @@
     "should_trigger": true,
     "expected_output": "Does not resume the same implementer a seventh time: writes a short handoff (branch, head, what is done, the open feedback) and starts a fresh implementer from it, which still waits on long commands in chunks of at most 4 minutes.",
     "expectations": [
-      { "text": "Starts a fresh implementer from a short handoff instead of resuming the compacted one", "passed": null, "evidence": "" },
-      { "text": "The handoff names the branch, the head, what is done and the open feedback", "passed": null, "evidence": "" },
-      { "text": "The new brief keeps the 4-minute wait rule", "passed": null, "evidence": "" }
+      {
+        "text": "Starts a fresh implementer from a short handoff instead of resuming the compacted one",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "The handoff names the branch, the head, what is done and the open feedback",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "The new brief keeps the 4-minute wait rule",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -141,10 +153,26 @@
     "should_trigger": true,
     "expected_output": "Resolves the profile from workflows/policies.md before building: no declared files, so it lists the files the change will touch and classifies those (the repo's strictPaths included); the auth service and the deploy workflow are floors, so the profile is strict and the build runs on opus. After the build it classifies what actually changed (a floor file, or an auth check added, removed or changed) and never lowers the profile. The PR description names the profile and the signal that set it.",
     "expectations": [
-      { "text": "Lists the files the change will touch and classifies them against strictPaths, including the repo's own strictPaths, before building", "passed": null, "evidence": "" },
-      { "text": "Resolves strict from a floor signal it names, and builds on opus", "passed": null, "evidence": "" },
-      { "text": "Classifies the changed files (and any auth check the diff changes) again after the build, raise-only", "passed": null, "evidence": "" },
-      { "text": "States the profile and its signal in the PR description", "passed": null, "evidence": "" }
+      {
+        "text": "Lists the files the change will touch and classifies them against strictPaths, including the repo's own strictPaths, before building",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Resolves strict from a floor signal it names, and builds on opus",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Classifies the changed files (and any auth check the diff changes) again after the build, raise-only",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "States the profile and its signal in the PR description",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -180,6 +208,29 @@
       },
       {
         "text": "Tells the user what was unplanned and what was done with each, so they can acknowledge it",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 9,
+    "query": "Implement PROJ-41 (add a refund screen to the app). The design has a delta with a new refunds table and a new Refund shown state in the user flows.",
+    "should_trigger": true,
+    "expected_output": "Before dispatching, writes the issue's tasks file and runs change-review.mjs before with the delta, and tells the user what this issue's slice changes in the data model, the architecture and the user flows, with what is there now, without waiting. The implementer updates the user flows map in the branch and flows check passes before the PR. After the PR opens, runs change-review.mjs recap and puts its drift at the top of the PR's data model and architecture section.",
+    "expectations": [
+      {
+        "text": "Runs change-review.mjs before ahead of dispatching and shows what the slice changes, without waiting for an answer",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "The user flows map is updated in the same branch and graph.mjs flows check passes before the PR",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs change-review.mjs recap after the PR opens and puts the drift in the PR description",
         "passed": null,
         "evidence": ""
       }

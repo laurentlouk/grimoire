@@ -1547,8 +1547,15 @@ function runtimeBlock(task) {
 \`\`\`bash
 node ${shArg(featuresCli())} touched --repo ${shArg(repoAt(task.repo))} --base ${shArg(BASE_BRANCH)} --ref ${shArg(task.branch || 'HEAD')}
 \`\`\`
-It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.`
+It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.
+${ROOT ? `
+Then, in the same way, the user flows this branch touches (\`docs/architecture/*.flows.json\`, when the project keeps them):
+\`\`\`bash
+node ${shArg(graphCli())} flows touched --root ${shArg(ROOT)} --base ${shArg(BASE_BRANCH)} --ref ${shArg(task.branch || 'HEAD')}
+\`\`\`
+Walk each path it prints, step by step, as the user would. For each rule, try to break it in the app; a rule the map itself breaks comes with its path: replay it. An outcome the app gives that the map does not show (an error, a screen, a crash) is a finding: the app or the map is wrong, say which.` : ''}`
 }
+const graphCli = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/tools/graph/graph.mjs` : `${SCRIPTS_DIR}/../../tools/graph/graph.mjs`)
 // The finding classes this run's reviewers have named so far, most used first: one kind of defect
 // keeps one name across lenses and tasks, or the cross-run count never adds up (run #15 named one
 // sum past the safe-integer range four ways). Class names are journal data, kebab-cased by

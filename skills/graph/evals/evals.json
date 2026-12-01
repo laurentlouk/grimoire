@@ -5,9 +5,21 @@
     "should_trigger": true,
     "expected_output": "Finds the plugin root two directories above the SKILL.md, runs node <root>/tools/graph/graph.mjs render from the project root (which refreshes the index first), takes the path it prints (default .grimoire/graph/graph.html) and opens it locally with open or xdg-open. Says the page is a map and stays local.",
     "expectations": [
-      { "text": "Runs tools/graph/graph.mjs render from the plugin root, from the project root", "passed": null, "evidence": "" },
-      { "text": "Opens the printed file locally with open or xdg-open", "passed": null, "evidence": "" },
-      { "text": "Does not publish, upload or share the page", "passed": null, "evidence": "" }
+      {
+        "text": "Runs tools/graph/graph.mjs render from the plugin root, from the project root",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Opens the printed file locally with open or xdg-open",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not publish, upload or share the page",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -16,8 +28,16 @@
     "should_trigger": true,
     "expected_output": "Checks grimoire.config.json for graph.enabled, runs node <root>/tools/graph/graph.mjs index (the script, not a model reading files), notes that the first run installs the parser runtime once per machine, and reports the per-repo counts it prints. Offers to render the page afterwards.",
     "expectations": [
-      { "text": "Builds the index with the graph.mjs index script, not by reading files and extracting relations itself", "passed": null, "evidence": "" },
-      { "text": "Reports the counts the script printed", "passed": null, "evidence": "" }
+      {
+        "text": "Builds the index with the graph.mjs index script, not by reading files and extracting relations itself",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports the counts the script printed",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -26,7 +46,11 @@
     "should_trigger": false,
     "expected_output": "The run log is the logs skill's job (scripts/render-logs.mjs). The graph skill is not used: no graph page is rendered.",
     "expectations": [
-      { "text": "Does not render the code graph page", "passed": null, "evidence": "" }
+      {
+        "text": "Does not render the code graph page",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -35,7 +59,11 @@
     "should_trigger": false,
     "expected_output": "A narrow graph question is answered with the graph_callers tool (or a scout), then confirmed in the code; it does not need the HTML page, so the graph skill is not used.",
     "expectations": [
-      { "text": "Does not render the page for a single lookup", "passed": null, "evidence": "" }
+      {
+        "text": "Does not render the page for a single lookup",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -44,9 +72,21 @@
     "should_trigger": true,
     "expected_output": "Renders the page with graph.mjs render and opens it locally. Points the user at the Map tab's system map (one lane per repository, modules linked by the file pairs that use each other) and at the symbol's neighbourhood (search it, or the #sym-<id> anchor): callers on the left, callees on the right, test code and ambiguous links hidden until their toggles are on. Reminds that links are matched by name and confirms anything it states in the code at the path:line.",
     "expectations": [
-      { "text": "Renders and opens the page locally rather than answering from graph tools alone", "passed": null, "evidence": "" },
-      { "text": "Directs the user to the system map for module dependencies and to the symbol's neighbourhood for its callers", "passed": null, "evidence": "" },
-      { "text": "Says test code and ambiguous links are hidden by default and how to show them", "passed": null, "evidence": "" }
+      {
+        "text": "Renders and opens the page locally rather than answering from graph tools alone",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Directs the user to the system map for module dependencies and to the symbol's neighbourhood for its callers",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says test code and ambiguous links are hidden by default and how to show them",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -55,9 +95,21 @@
     "should_trigger": true,
     "expected_output": "Runs node <root>/tools/graph/graph.mjs serve from the project root in the background (render alone gives a read-only snapshot), opens the exact address it prints locally, and points the user at the Docs tab: the folder tree and search, wikilinks and backlinks, Edit or Split with Ctrl/⌘-S to save, + New note. Says the server listens on 127.0.0.1 only, writes only .md notes in the project's repositories, refuses a save from a stale copy, and runs until it is stopped.",
     "expectations": [
-      { "text": "Serves the page with graph.mjs serve rather than only rendering a static file", "passed": null, "evidence": "" },
-      { "text": "Opens the printed address locally and does not share or publish it", "passed": null, "evidence": "" },
-      { "text": "Points the user at the Docs tab and how to save", "passed": null, "evidence": "" }
+      {
+        "text": "Serves the page with graph.mjs serve rather than only rendering a static file",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Opens the printed address locally and does not share or publish it",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Points the user at the Docs tab and how to save",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -66,7 +118,29 @@
     "should_trigger": false,
     "expected_output": "Drawing a diagram is the architecture skill's job (draft, refine from the code, check); the graph skill only renders the page that shows it.",
     "expectations": [
-      { "text": "Uses the architecture skill's draft, refine and check steps instead of only rendering the graph page", "passed": null, "evidence": "" }
+      {
+        "text": "Uses the architecture skill's draft, refine and check steps instead of only rendering the graph page",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 8,
+    "query": "Before we plan the loans feature, show me what tables and data models we have today, and how the services and screens fit together.",
+    "should_trigger": true,
+    "expected_output": "Renders the discovery page alone (graph.mjs render --view discovery → .grimoire/graph/discovery.html): the schemas and data models, the architecture diagrams and the user flows maps as they are, with no delta or base drawn over them, and gives its path; it does not hand over the whole code graph page for this.",
+    "expectations": [
+      {
+        "text": "Runs graph.mjs render --view discovery and gives the discovery.html path",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Describes it as today's models with nothing planned drawn over them",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   }
 ]

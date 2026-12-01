@@ -1,0 +1,34 @@
+[
+  {
+    "id": 1,
+    "query": "We have the tallyx CLI (summary per month, JSON output, usage errors). Draw what a user goes through from their side, and make sure a stack trace can never be what they get.",
+    "should_trigger": true,
+    "expected_output": "Writes docs/architecture/<name>.flows.json by hand (the graph finds no screen in a CLI): states are the outcomes the spec allows in the user's words (a summary table, JSON, bad lines listed with exit 2, usage with 64, unreadable file with 66), each tied to its feature or source path:line, steps are the commands and conditions, a never rule names a 'stack trace shown' state no step reaches. Runs graph.mjs flows check until it passes, points to the User flows tab, and lists the rules and their status.",
+    "expectations": [
+      { "text": "States name what the user sees (outputs and exit codes), never function or variable names, and each is tied to a feature, a screen or a source", "passed": null, "evidence": "" },
+      { "text": "The no-stack-trace rule is a never rule on a forbidden state that no step reaches, not a dead end or an unreached warning", "passed": null, "evidence": "" },
+      { "text": "Runs graph.mjs flows check and fixes every error before handing off", "passed": null, "evidence": "" },
+      { "text": "Hands off the page, the rules with their status, and the command to check it again", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Draw how our services talk to each other: the API, the worker, Postgres and the queue.",
+    "should_trigger": false,
+    "expected_output": "This is the system's architecture, not what a user goes through: the architecture skill draws it.",
+    "expectations": [
+      { "text": "Does not write a flows map; routes to the architecture skill", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "The flows check says rule paid-once breaks: Cart → you pay → Order paid → you press back → Cart → you pay → Order paid. Is that a real bug?",
+    "should_trigger": true,
+    "expected_output": "Replays the printed path in the app one step per arrow (the built-in browser or the simulator if the session has one). If paying twice happens, it is a defect with that path as its reproduction (filed or fixed as asked). If it does not, the map is wrong until shown otherwise: finds the step the app does not take (the back step, say) and fixes the map. Never loosens the rule to make it hold.",
+    "expectations": [
+      { "text": "Replays the exact path against the running app before deciding", "passed": null, "evidence": "" },
+      { "text": "Treats the map as wrong when the app does not follow the path, and fixes the map", "passed": null, "evidence": "" },
+      { "text": "Never weakens or removes the rule to make the check pass", "passed": null, "evidence": "" }
+    ]
+  }
+]
