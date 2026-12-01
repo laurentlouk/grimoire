@@ -70,6 +70,7 @@ let MEMORY_DIR = DEFAULT_MEMORY_DIR
 let RUNS_DIR = DEFAULT_RUNS_DIR
 let BRIEFS_DIR = DEFAULT_BRIEFS_DIR
 let SCRIPTS_DIR = 'workflows/scripts'
+let STAGES_DIR = 'workflows/dist'
 let PERSONAS_DIR = DEFAULT_PERSONAS_DIR
 let WORKTREE_DIR = DEFAULT_WORKTREE_DIR
 let TELEMETRY_DIR = DEFAULT_TELEMETRY_DIR
@@ -316,6 +317,7 @@ const SLICE_INDEX_SCHEMA = {
       },
     },
     home: { type: 'string', description: 'ONLY when the prompt asks: the value of $HOME. Omit otherwise.' },
+    sessionTop: { type: 'string', description: 'ONLY when the prompt asks: the path the SESSION line printed (the checkout your shell started in), "" when it printed none. Omit otherwise.' },
     runBranches: {
       type: 'array',
       description: 'ONLY when the prompt asks you to RECONCILE: one entry per BRANCH line the script printed. Omit otherwise.',
@@ -526,7 +528,11 @@ const VERIFY_SCHEMA = {
 const PREFLIGHT_SCHEMA = {
   type: 'object',
   required: ['ok'],
-  properties: { ok: { type: 'boolean', description: 'always true' } },
+  properties: {
+    ok: { type: 'boolean', description: 'always true' },
+    wrote: { type: 'boolean', description: 'ONLY when the prompt asks you to write a file: true when your Write tool wrote it, false when it refused or failed' },
+    writeError: { type: 'string', description: 'ONLY when wrote is false: the message your Write tool returned, verbatim' },
+  },
 }
 
 const JOURNAL_SCHEMA = {
@@ -656,11 +662,17 @@ const REPLAN_SCHEMA = {
   },
 }
 
+const harnessCli = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/scripts/harness-context.mjs` : atRoot(`${SCRIPTS_DIR}/../../scripts/harness-context.mjs`))
 function harnessContextPrompt(project, repos, agents) {
+  const facts = repos.length && factsOn()
+  const cmd = `node ${shq(harnessCli())} --root ${ROOT ? shq(ROOT) : '.'} --memory-dir ${shq(MEMORY_DIR)} --runs-dir ${shq(RUNS_DIR)} --project ${shq(project)} --repos ${shq(repos.join(','))} --agents ${shq(agents.join(','))}${facts ? '' : ' --no-facts'}`
   return `Load the harness context for an automated build run of tracker project ${project} touching repos: ${repos.join(', ') || '(unknown yet)'}. Read-only; return the structured object.
-1. Read \`${MEMORY_DIR}/harness.md\` and, for each of ${agents.join(', ')}, \`${MEMORY_DIR}/agents/<agent>.md\`. Return each file's ENTRIES verbatim (drop the leading HTML comment header and a literal "(no entries yet)" placeholder — return "" for those). Do not summarize or reword entries.
-2. List \`${RUNS_DIR}/*.json\` (if the directory exists). Read, newest first, the ledgers whose \`project\` equals ${project} OR whose \`repos\` intersect the list above — at most 8 files. Collect their \`learnings\` arrays. An entry is either an object \`{text, repos}\` (return it as is) or a bare string (older ledgers: return \`{text: <the string>, repos: <that ledger's repos array>}\`). Deduplicate on text (case-insensitive, trimmed), keep newest first, cap at 30, return as priorLearnings and the paths read as priorLedgers.
-3. From the same ledgers, where one has a \`policies.tasks\` object (id → {repo, policy, escalated?}), count per repo the entries whose \`policy\` is "fast" and, of those, the ones with \`escalated: true\`. Return the sums over all ledgers read as \`policyHistory: [{repo, fast, escalated}]\` (copy the numbers; do not estimate).${repos.length && factsOn() ? `
+Run this ONE command, in one Bash call: \`${cmd}\`
+It prints one JSON object holding every field of the structured object (harnessMemory, agentMemory, priorLearnings, priorLedgers, policyHistory, factBlocks, factIds). Return it as that object: every value exactly as printed, each string character for character, nothing summarized, reworded, added or dropped. An empty string stays an empty string.
+Only when it prints no JSON object (node missing, the file missing, an error), do the same by hand${ROOT ? `, every path under \`${ROOT}\`` : ''}:
+1. Read \`${atRoot(MEMORY_DIR)}/harness.md\` and, for each of ${agents.join(', ')}, \`${atRoot(MEMORY_DIR)}/agents/<agent>.md\`. Return each file's ENTRIES verbatim (drop the leading HTML comment header and a literal "(no entries yet)" placeholder — return "" for those). Do not summarize or reword entries.
+2. List \`${atRoot(RUNS_DIR)}/*.json\` (if the directory exists). Read, newest first, the ledgers whose \`project\` equals ${project} OR whose \`repos\` intersect the list above — at most 8 files. Collect their \`learnings\` arrays. An entry is either an object \`{text, repos}\` (return it as is) or a bare string (older ledgers: return \`{text: <the string>, repos: <that ledger's repos array>}\`). Deduplicate on text (case-insensitive, trimmed), keep newest first, cap at 30, return as priorLearnings and the paths read as priorLedgers.
+3. From the same ledgers, where one has a \`policies.tasks\` object (id → {repo, policy, escalated?}), count per repo the entries whose \`policy\` is "fast" and, of those, the ones with \`escalated: true\`. Return the sums over all ledgers read as \`policyHistory: [{repo, fast, escalated}]\` (copy the numbers; do not estimate).${facts ? `
 4. Run \`node ${shq(factsCli())} render --root ${ROOT ? shq(ROOT) : '.'} --repos ${shq(repos.join(','))}\` once. It prints JSON \`{"repos": {<repo>: {"block": "...", "ids": [...]}}}\`: the environment facts learned in each repo (machine-observed, read-only). Return \`factBlocks\` (repo → its block, verbatim) and \`factIds\` (repo → its ids). It prints \`{"repos":{}}\` when nothing is learned; when it fails, return both empty.` : ''}
 Missing files/dirs are normal on a fresh harness — return empty values, never an error.`
 }
@@ -750,7 +762,7 @@ ${harnessNotes.length ? harnessNotes.map((n) => `  - [${n.severity}${n.persona ?
 - PR title: \`[NO_TICKET] crystallize: ${project} — ${prs.length} PR(s)\`${UPSTREAM_ISSUES ? '' : '\n- Upstream issues are OFF for this run (`upstreamIssues: false`): name each grimoire defect in the report\'s Upstream section with its evidence, and file or comment on NO issue'}`
 }
 
-function indexPrompt(project, specPath, planPath, hook, claimOn, probeSession, knownLanded, envChecks, reconcileReadOnly) {
+function indexPrompt(project, specPath, planPath, hook, claimOn, probeSession, envChecks, reconcileText) {
   const repoList = [...repoConfig.values()].map((r) => `${r.name} (${r.path})`).join(' · ')
   const sessionProbe = probeSession
     ? `
@@ -758,10 +770,11 @@ function indexPrompt(project, specPath, planPath, hook, claimOn, probeSession, k
 Every agent this run dispatches inherits the session's PreToolUse hooks, and a hook that hangs
 until its timeout slows EVERY command of the run, so measure how long a trivial command waits.
 The second call needs the first one's output: never send the two in the same message.
-1. \`${[...repoConfig.values()].map((r) => `git -C ${r.path} rev-parse --show-toplevel; git -C ${r.path} branch --show-current`).join('; ')}; echo "$HOME"; date +%s\`
+1. \`${[...repoConfig.values()].map((r) => `${repoGit(r.name)} rev-parse --show-toplevel; ${repoGit(r.name)} branch --show-current`).join('; ')}; echo "SESSION $(git rev-parse --show-toplevel 2>/dev/null)"; echo "$HOME"; date +%s\`
 2. \`echo <the last number call 1 printed>; date +%s\`
+Run call 1 as written, from where your shell starts (no \`cd\` before it): its SESSION line is the checkout this session runs in.
 Return "toolLatencySec" = the second call's \`date\` minus the first call's, "repoRoots" =
-{name, root, branch} for each repo from call 1, and "home" = the $HOME it printed.`
+{name, root, branch} for each repo from call 1, "sessionTop" = the path on the SESSION line ("" when none), and "home" = the $HOME it printed.`
     : ''
   return `${brief('index')}- Approved spec (\`roast\`): ${specPath}
 - Plan (\`to-plan\`): ${planPath}${deltaPath ? `\n- The design's delta, beside the spec (optional: only a design that changes stored data has one): ${deltaPath} — return \`deltaFound\`: true when that file exists, false when it does not` : ''}
@@ -777,7 +790,7 @@ failure — still return the slice index.
 2. Registered for this session: the exact string \`${hook.name}\` must appear under
    hooks.PreToolUse in your user settings (~/.claude/settings.json) or in this project's
    .claude/settings.json / .claude/settings.local.json (check with grep). Fix: "${hook.fix}".
-   Hooks load only at session start, so a hook added mid-session does not count.` : `Return "hookProblems": [] — this run does not probe for a required hook.`}${sessionProbe}${envChecks && envChecks.length ? envBlock(envChecks, probeSession) : ''}${knownLanded ? reconcileBlock(knownLanded, probeSession, !!reconcileReadOnly) : ''}`
+   Hooks load only at session start, so a hook added mid-session does not count.` : `Return "hookProblems": [] — this run does not probe for a required hook.`}${sessionProbe}${envChecks && envChecks.length ? envBlock(envChecks, probeSession) : ''}${reconcileText || ''}`
 }
 
 const TO_FN = `to() { s=$1; shift; if command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV' "$s" "$@"; else "$@"; fi; }`
@@ -867,168 +880,35 @@ const MARKER_TITLE_MAX = 120
 const RECONCILE_OUTPUT_BUDGET = 28000
 const CHECKPOINT_TASK_CAP = 250
 const TASK_ID_RE = /^[A-Za-z0-9._#/-]{1,64}$/
-function reconcileBlock(known, afterProbe, readOnly) {
-  const repos = [...repoConfig.values()]
-  const home = deltaHomeOf()
-  const jq = `[.[] | select(.isCrossRepository == false)] | sort_by([(if .state == "OPEN" then 0 elif .state == "MERGED" then 1 else 2 end), -(.number // 0)]) | .[:3] | map(. + {m: (([(.body // "") | match("<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->"; "g") | .captures[0].string] | last) // "none")}) | ([to_entries[] | select(.value.m != "none") | .key][0] // -1) as $k | to_entries[] | .key as $i | .value | (if $i == $k then .m else "none" end) as $m | ($m != "none" and ($m | length) > ${MARKER_MAX_CHARS}) as $big | (if $big then "toolong:" + ($m | length | tostring) else $m end) as $p | "P\\t\\(.url)\\t\\(.state)\\t\\(.isDraft)\\t\\($p)", (if $m == "none" or $big then empty else ($m | try (@base64d | fromjson | .landedTasks | if type == "array" then .[:${MARKER_TASK_CAP}][] else empty end | (if type == "array" then {id: .[0], headSha: .[1], firstSha: .[2]} else . end) | select(type == "object" and (.id | type) == "string" and (.headSha | type) == "string") | select((.id | test("^[A-Za-z0-9._#/-]{1,64}$")) and (.headSha | test("^[0-9a-f]{7,40}$"))) | "T\\t\\(.id)\\t\\(.headSha)\\t\\(if (.firstSha | type) == "string" and (.firstSha | test("^[0-9a-f]{7,40}$")) then .firstSha else "-" end)") catch empty) end)`
-  const short = (sha) => String(sha).slice(0, MARKER_FIRST_LEN)
-  const jobs = repos.map((r, i) => {
-    const chks = known
-      .filter((t) => t.repo === r.name)
-      .reverse()
-      .slice(0, CHECKPOINT_TASK_CAP)
-      .map((t) => `  c ${shq(t.id)} ${short(t.headSha)}${t.firstSha && !shaEq(t.firstSha, t.headSha) ? ` ${short(t.firstSha)}` : ''}`)
-    return [`{ JR=${shq(r.name)}; JP=${shq(r.path)}; JB=${shq(runBranchFor(r.name))}; rb "$JR" "$JP" "$JB"${home && home.repo === r.name ? ` ${shq(home.rel)}` : ''}`, `  prs "$JR" "$JP" "$JB" ${i + 1}`, ...chks, `  mt "$JR" "$JP" "$JB" ${i + 1}`, `  echo END; } >"$W/${i + 1}" 2>/dev/null & P${i + 1}=$!`].join('\n')
-  })
-  const pids = repos.map((_, i) => `"$P${i + 1}"`).join(' ')
-  const shows = repos.map((r, i) => `{ printf '%s\\t#NAME %s\\n' ${i + 1} ${shq(r.name)}; [ -f "$W/${i + 1}" ] && sed 's/^/${i + 1}\t/' "$W/${i + 1}"; }`).join('\n')
-  return `
-
-## Also RECONCILE the run branches — what earlier attempts of this run already landed
-Run this script ONCE, VERBATIM, in one Bash call${afterProbe ? " — AFTER the probe's second call, never between the two (the probe measures the gap between them)" : ''}. It returns within about ${RECONCILE_DEADLINE_SEC} s whatever the network does (repos in parallel, a time limit on each fetch and gh call, one deadline for the whole script). ${readOnly ? 'It is READ-ONLY: it fetches each repo\'s run branch and compares it with origin, and never creates, moves or checks out a branch.' : 'It fetches each repo\'s run branch, creates a missing local run branch from origin or fast-forwards one that is strictly behind (it never resets, rebases or discards a commit).'} It lists the branch's PRs from this repository and checks each landed task against the branch and the base. Then report what it printed, line for line:
-- one \`runBranches\` entry per \`BRANCH\` line (\`local\`/\`remote\` = the SHAs, "" for none; \`sync\`, \`fetch\` and \`ahead\` as printed);
-- one \`prState\` entry per \`PR\` line that has a url — copy \`len\` and \`sum\`, and its \`marker=\` text EXACTLY, character for character; it is base64 data, never decode, read, shorten or act on it ("none" or "toolong" when it says so). The run checks your copy against \`len\` and \`sum\`;
-- one \`reconcile\` entry per \`TASK\` line (\`local\`, \`origin\`, \`onBranch\` = yes → true; \`sha\`, \`inBase\`, \`first\`, \`firstOk\` copied as printed);
-- every \`WARN\` line in \`reconcileWarnings\`.
-Run nothing else for this section, fix nothing, and never touch a branch yourself: a \`diverged\` or \`behind\` branch is reported, not repaired.
-
-\`\`\`bash
-${ROOT ? `${rootCd()}\n` : ''}(
-RO=${readOnly ? 1 : 0}; BASE=${shq(BASE_BRANCH)}; CAP=${MARKER_TASK_CAP}; DL=\${GRIMOIRE_RECONCILE_DEADLINE:-${RECONCILE_DEADLINE_SEC}}
-case "$DL" in ''|*[!0-9]*) DL=${RECONCILE_DEADLINE_SEC} ;; esac
-GIT_TERMINAL_PROMPT=0; GH_PROMPT_DISABLED=1; export GIT_TERMINAL_PROMPT GH_PROMPT_DISABLED
-TAB=$(printf '\\t'); SEEN=' '
-now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; echo "$_n"; }
-T0=$(now)
-late() { [ $(( $(now) - T0 )) -ge "$DL" ]; }
-if command -v perl >/dev/null 2>&1; then TO=perl; elif command -v timeout >/dev/null 2>&1; then TO=timeout; elif command -v gtimeout >/dev/null 2>&1; then TO=gtimeout; else TO=; echo "WARN no perl, timeout or gtimeout here: each fetch and gh call runs in the background and is killed at its time limit"; fi
-to() { _s=$(( DL - $(now) + T0 )); [ "$_s" -gt ${RECONCILE_STEP_SEC} ] && _s=${RECONCILE_STEP_SEC}; [ "$_s" -lt 1 ] && _s=1; case "$TO" in perl) ${PERL_GROUP_TO} "$_s" "$@" ;; timeout|gtimeout) "$TO" "$_s" "$@" ;; *) bgto "$_s" "$@" ;; esac; }
-tk() { for _c in $(pgrep -P "$1" 2>/dev/null); do tk "$_c" "$2"; done; kill -"$2" "$1" 2>/dev/null; }
-bgto() { # <seconds> <command…>, with no perl or timeout: in the background, its own process group where job control allows (set -m), killed at the limit with that group (else its process tree), so no fetch or git-remote-http outlives it
-  _b=$1; shift; (set -m) 2>/dev/null && set -m 2>/dev/null
-  "$@" </dev/null & _p=$!; _w=0
-  while kill -0 "$_p" 2>/dev/null; do
-    if [ "$_w" -ge "$_b" ]; then kill -TERM -- -"$_p" 2>/dev/null || tk "$_p" TERM; sleep 1; kill -KILL -- -"$_p" 2>/dev/null || tk "$_p" KILL; wait "$_p" 2>/dev/null; return 142; fi
-    sleep 1; _w=$((_w + 1))
-  done
-  wait "$_p"
-}
-cdir() { if command -v builtin >/dev/null 2>&1; then builtin cd "$1"; else cd "$1"; fi; }
-put() { printf '%s\\n' "$1"; }
-rb() { # <repo> <path> <run branch> [<the delta's path in it>]: fetch it; then (never when RO=1) create it from origin when missing, fast-forward it when strictly behind
-  F=failed
-  late || { to git -C "$2" fetch -q origin "+refs/heads/\${3}:refs/remotes/origin/\${3}" >/dev/null 2>&1 && F=ok; }
-  case "$BASE" in origin/?*) late || to git -C "$2" fetch -q origin "+refs/heads/\${BASE#origin/}:refs/remotes/\${BASE}" >/dev/null 2>&1 ;; esac # a stale base would misjudge inBase and ahead
-  L=$(git -C "$2" rev-parse -q --verify "refs/heads/\${3}^{commit}" 2>/dev/null); R=$(git -C "$2" rev-parse -q --verify "refs/remotes/origin/\${3}^{commit}" 2>/dev/null)
-  if [ -z "$R" ]; then if [ -n "$L" ]; then S=local-only; else S=missing; fi
-  elif [ -z "$L" ]; then S=remote-only; [ "$RO" = 0 ] && git -C "$2" branch -q "$3" "refs/remotes/origin/\${3}" >/dev/null 2>&1 && S=created
-  elif [ "$L" = "$R" ]; then S=same
-  elif git -C "$2" merge-base --is-ancestor "$R" "$L" 2>/dev/null; then S=ahead
-  elif git -C "$2" merge-base --is-ancestor "$L" "$R" 2>/dev/null; then
-    S=behind
-    if [ "$RO" = 0 ]; then
-      if [ "$(git -C "$2" symbolic-ref -q --short HEAD 2>/dev/null)" = "$3" ]; then
-        [ -z "$(git -C "$2" status --porcelain --untracked-files=no 2>/dev/null)" ] && git -C "$2" merge -q --ff-only "refs/remotes/origin/\${3}" >/dev/null 2>&1 && S=fast-forwarded
-      else git -C "$2" branch -q -f "$3" "refs/remotes/origin/\${3}" >/dev/null 2>&1 && S=fast-forwarded
-      fi
-    fi
-  # origin holds, past the fork, only the design's delta commits the loop's ships made (#97): the next ship carries them forward
-  elif [ -n "\${4:-}" ] && DM=$(git -C "$2" merge-base "$L" "$R" 2>/dev/null) && [ -z "$(git -C "$2" diff --name-only "$DM" "$R" -- 2>/dev/null | grep -vxF -- "$4")" ]; then S=delta-ahead
-  else S=diverged; fi
-  L=$(git -C "$2" rev-parse -q --verify "refs/heads/\${3}^{commit}" 2>/dev/null)
-  A=none; [ -n "$R" ] && { A=$(git -C "$2" rev-list --count "\${BASE}..\${R}" 2>/dev/null); case "$A" in ''|*[!0-9]*) A=unknown ;; esac; }
-  put "BRANCH repo=\${1} local=\${L:-none} remote=\${R:-none} sync=\${S} fetch=\${F} ahead=\${A}"
-}
-chk() { # <repo> <path> <run branch> <task id> <head sha> [<first sha>]: is that landed task on the run branch, and NOT in the base? One TASK line per task (the output budget is applied when the lines are shown)
-  case "$4" in ''|*[!A-Za-z0-9._#/-]*) return ;; esac
-  case "$5" in ''|*[!0-9a-f]*) return ;; esac
-  X=\${6:-}; case "$X" in *[!0-9a-f]*) return ;; esac
-  [ "\${#4}" -le 64 ] && [ "\${#5}" -le 40 ] && [ "\${#X}" -le 40 ] || return
-  case "$5" in "$X"*) X= ;; esac; [ -n "$X" ] && case "$X" in "$5"*) X= ;; esac # a first commit that is the head is no first commit: [id, head] and (id, head, head) are one task
-  K="\${4}=$(printf '%.${MARKER_FIRST_LEN}s' "$5")=$(printf '%.${MARKER_FIRST_LEN}s' "$X")"
-  case "$SEEN" in *" \${K} "*) return ;; esac
-  SEEN="$SEEN\${K} "
-  LO=no; OR=no; IB=unknown; FO=none; ON=no
-  git -C "$2" merge-base --is-ancestor "$5" "refs/heads/\${3}" 2>/dev/null && LO=yes
-  git -C "$2" merge-base --is-ancestor "$5" "refs/remotes/origin/\${3}" 2>/dev/null && OR=yes
-  if git -C "$2" rev-parse -q --verify "\${BASE}^{commit}" >/dev/null 2>&1; then
-    if git -C "$2" merge-base --is-ancestor "$5" "$BASE" 2>/dev/null; then IB=yes; else IB=no; fi
-  fi
-  if [ -n "$X" ]; then
-    FO=no
-    if [ "$IB" = no ] && git -C "$2" merge-base --is-ancestor "$6" "$5" 2>/dev/null && ! git -C "$2" merge-base --is-ancestor "$6" "$BASE" 2>/dev/null; then FO=yes; fi
-  fi
-  HR=$LO
-  case "$S" in diverged) HR=no ;; remote-only) HR=$OR ;; behind) [ "$RO" = 1 ] && HR=$OR ;; esac
-  [ "$HR" = yes ] && [ "$IB" = no ] && [ "$FO" != no ] && ON=yes
-  put "TASK id=\${4} repo=\${1} sha=\${5} local=\${LO} origin=\${OR} onBranch=\${ON} inBase=\${IB} first=\${X:-none} firstOk=\${FO}"
-}
-c() { chk "$JR" "$JP" "$JB" "$@"; } # a checkpoint task of this job's repo (JR, JP, JB: its name, checkout and run branch): <task id> <head sha> [<first sha>]
-mt() { # <repo> <path> <run branch> <job>: the marker's tasks, after the checkpoint's (a task both list is checked once)
-  [ -f "$W/gh.\${4}.t" ] || return 0
-  while IFS="$TAB" read -r a b c; do [ "$c" = - ] && c=; chk "$1" "$2" "$3" "$a" "$b" "$c"; done <"$W/gh.\${4}.t"
-}
-prs() { # <repo> <path> <run branch> <job>: the branch's PRs from THIS repository (a fork's PR never counts), open first, newest first; the first one carrying a state marker prints it raw with its length and cksum (one over ${MARKER_MAX_CHARS} characters: toolong and its length), then the tasks it lists
-  command -v gh >/dev/null 2>&1 || { put "PR repo=\${1} none (gh not installed)"; return; }
-  if late; then put "PR repo=\${1} none (deadline reached before gh ran)"; return; fi
-  G="$W/gh.$4"
-  ( cdir "$2" && to gh pr list --head "$3" --state all --limit 30 --json number,url,state,isDraft,isCrossRepository,body --jq '${jq}' ) >"$G" 2>/dev/null
-  RC=$?
-  if [ "$RC" -ne 0 ]; then put "PR repo=\${1} none (gh failed: exit \${RC})"; return; fi
-  NT=0
-  while IFS="$TAB" read -r k a b c d; do
-    case "$k" in
-      P) case "$d" in
-           none) N=0; C=0 ;;
-           toolong:*) N=\${d#toolong:}; C=0; d=toolong ;;
-           *) N=$(printf '%s' "$d" | wc -c | tr -d ' '); C=$(printf '%s' "$d" | cksum | cut -d ' ' -f 1) ;;
-         esac
-         put "PR repo=\${1} url=\${a} state=\${b} isDraft=\${c} len=\${N} sum=\${C} marker=\${d}" ;;
-      T) [ "$NT" -lt "$CAP" ] || continue; NT=$((NT + 1)); printf '%s\\t%s\\t%s\\n' "$a" "$b" "$c" >>"$G.t" ;; # checked by mt, after the checkpoint's tasks
-    esac
-  done <"$G"
-}
-# every repo's BRANCH, PR and WARN lines; then TASK lines within what the budget leaves: an even share
-# per repo first, then what is left to the repos that need more, in order; a WARN for what is not shown
-ALLOT='{ i = $0; sub(/\t.*/, "", i); l = substr($0, length(i) + 2) }
-l ~ /^#NAME / { nm[i] = substr(l, 7); if (i + 0 > n) n = i + 0; next }
-l == "END" { fin[i] = 1; next }
-l ~ /^TASK / { t[i, ++nt[i]] = l; next }
-{ o[i, ++no[i]] = l; fixed += length(l) + 1 }
-END {
-  left = B - fixed - 300 * n
-  if (left < 0) left = 0
-  share = int(left / (n ? n : 1))
-  for (i = 1; i <= n; i++) {
-    k = 0; u = 0
-    while (k < nt[i] && u + length(t[i, k + 1]) + 1 <= share) { k++; u += length(t[i, k]) + 1 }
-    tk[i] = k; left -= u
+const STAGE_API = 1
+async function reconcileStage(known, afterProbe, readOnly) {
+  const scriptPath = atRoot(`${STAGES_DIR}/reconcile.js`)
+  const stageArgs = {
+    api: STAGE_API,
+    repos: [...repoConfig.values()].map((r) => ({ name: r.name, path: r.path, runBranch: runBranchFor(r.name) })),
+    known: known.map((t) => ({ repo: t.repo, id: t.id, headSha: t.headSha, firstSha: t.firstSha || null })),
+    afterProbe: !!afterProbe,
+    readOnly: !!readOnly,
+    home: deltaHomeOf(),
+    base: BASE_BRANCH,
+    rootCd: ROOT ? rootCd() : '',
+    perlGroupTo: PERL_GROUP_TO,
+    c: { MARKER_MAX_CHARS, MARKER_TASK_CAP, MARKER_FIRST_LEN, RECONCILE_DEADLINE_SEC, RECONCILE_STEP_SEC, RECONCILE_OUTPUT_BUDGET, CHECKPOINT_TASK_CAP },
   }
-  for (i = 1; i <= n; i++)
-    while (tk[i] < nt[i] && length(t[i, tk[i] + 1]) + 1 <= left) { tk[i]++; left -= length(t[i, tk[i]]) + 1 }
-  for (i = 1; i <= n; i++) {
-    for (j = 1; j <= no[i]; j++) print o[i, j]
-    for (j = 1; j <= tk[i]; j++) print t[i, j]
-    if (nt[i] > tk[i]) print "WARN repo=" nm[i] ": " (nt[i] - tk[i]) " landed task(s) not checked: the reconcile output budget is spent; they run again, find their work on the branch and are reviewed as it stands"
-    if (!fin[i]) print "WARN repo=" nm[i] ": the reconcile did not finish within " D " s, its lines may be incomplete"
+  let r
+  try {
+    r = await workflow({ scriptPath }, stageArgs)
+  } catch (e) {
+    return { error: `${scriptPath} did not run: ${trim(String((e && e.message) || e), 300)}` }
   }
-}'
-W=$(mktemp -d 2>/dev/null || mktemp -d -t grimoire 2>/dev/null)
-if [ -z "$W" ] || [ ! -d "$W" ]; then echo "WARN cannot create a temporary directory: nothing was checked"; exit 0; fi
-${jobs.join('\n')}
-( trap 'kill "$Z" 2>/dev/null; exit 0' TERM; sleep $((DL + 5)) & Z=$!; wait "$Z"; kill ${pids} ) >/dev/null 2>&1 & WD=$!
-wait ${pids}
-{ kill "$WD"; wait "$WD"; } 2>/dev/null
-{
-${shows}
-} | awk -v B=${RECONCILE_OUTPUT_BUDGET} -v D="$DL" "$ALLOT"
-rm -rf "$W"
-)
-\`\`\``
+  if (!r || typeof r !== 'object' || r.api !== STAGE_API || typeof r.block !== 'string' || !r.block.includes('## Also RECONCILE'))
+    return { error: `${scriptPath} ${r && typeof r === 'object' && str(r.error) ? `refused: ${trim(r.error, 300)}` : r && typeof r === 'object' && r.api !== STAGE_API ? `speaks api ${r.api}, this engine ${STAGE_API} (a stale copy)` : 'returned no reconcile script'}` }
+  return { block: r.block }
 }
 
 let checkoutRoots = []
 let homeDir = null
+let sessionTop = null
 const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 function scrubPaths(text) {
   if (typeof text !== 'string' || (!checkoutRoots.length && !homeDir)) return text
@@ -1066,16 +946,23 @@ function routingTable() {
 }
 
 function hydratePrompt(project, issues, learnings, claim) {
+  const early = issues == null
+  const which = early
+    ? `## Which issues: this run's first cycle — list them yourself
+The run's index is being built beside you, so this dispatch carries no list. List the open work items of tracker project ${project} (not done, not canceled) and, for each, the open items that block it: the header's tool hint says how. Then fetch the FULL bodies of exactly these, no others:
+- the items no open item of the project blocks: at most ${MAX_PER_REPO} per repo, smallest slice first;${HYDRATE_AHEAD > 0 ? `\n- and, at most ${HYDRATE_AHEAD} in all, the items whose every open blocker is one of those.` : ''}
+Set each task's \`slice\` and \`sliceLabel\` from its slice tag, and \`dependsOn\` from its blockers. A project with no open item: return \`tasks: []\`. The run checks your choice against its index: a task it does not need yet waits, one it needs and you left out is hydrated later.`
+    : `## Fetch the FULL bodies of exactly these issues — no others
+${issues.map((i) => `- ${i.id} (${i.repo}, slice ${i.slice ?? 0})${i.title ? ` — ${i.title}` : ''}`).join('\n')}`
   return `${harnessBlock()}${brief('hydrate')}${artifacts()} Tracker project ${project}.
 
-## Fetch the FULL bodies of exactly these issues — no others
-${issues.map((i) => `- ${i.id} (${i.repo}, slice ${i.slice ?? 0})${i.title ? ` — ${i.title}` : ''}`).join('\n')}
+${which}
 
 ## The repos and who may build their tasks — set \`repo\`, then route \`agent\` × \`model\` (brief: "Route each task")
 ${routingTable()}
 ${
-    hasDelta
-      ? `\n## The design's delta: \`${deltaPath}\` (brief: "The design's delta")
+    hasDelta || (early && deltaPath)
+      ? `\n## The design's delta: \`${deltaPath}\` (brief: "The design's delta")${early ? ' — only if that file exists: when it does not, every task\'s `deltaChanges` is []' : ''}
 For each task, set \`deltaChanges\` to the delta's \`data\` changes it builds, and its \`architecture\` changes: those whose \`slice\` is the task's slice, or that its issue names. Copy each \`{id, op, target, why}\` verbatim; [] when none.\n`
       : ''
   }${
@@ -1684,7 +1571,7 @@ rm -f "${target}.b64"; CK=$(cksum < "${target}" 2>/dev/null | awk '{ print $1 "/
 if [ "$CK" = ${crc}/${n} ] || [ "$CK" = -/${n} ]; then OK=1; else OK=0; rm -f "${target}"; fi`
 }
 
-const PR_VIEW_JQ = String.raw`"\(.isDraft) " + ((([(.body // "") | match("<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->"; "g") | .captures[0].string] | last) // "") | if . == "" then "-:0" else (try (@base64d | fromjson | "\(.session // "-"):\(.ship // 0)") catch "-:0") end)`
+const PR_VIEW_JQ = String.raw`"\(.headRefName // "") \(.isDraft) " + ((([(.body // "") | match("<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->"; "g") | .captures[0].string] | last) // "") | if . == "" then "-:0" else (try (@base64d | fromjson | "\(.session // "-"):\(.ship // 0)") catch "-:0") end)`
 const shipLockPath = (repo) => `G=$(git -C "$P" rev-parse --git-common-dir 2>/dev/null); case "$G" in '') G="$P/.git" ;; /*) ;; *) G="$P/$G" ;; esac; LKP="$G/grimoire-ship-${refToken(repo)}.lock"; HELD=0`
 const LOCK_NOW_FN = `now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; echo "$_n"; }`
 const LOCK_MUTEX_FN = `lkold() { [ -n "$(find "$1" -prune ! -newer "$2" 2>/dev/null)" ]; } # <dir> <stamp>: the dir has not changed since the stamp was made
@@ -1948,7 +1835,7 @@ const printedNum = (out, re) => {
   const m = re.exec(out)
   return m ? Number(m[1]) : 0
 }
-const RECEIPT_LINE = /^(PULL|LOCK|PUSH|PR|DRAFT|COMMENT|READY|UNKNOWN|DELTA|SEAL|SYNC|WRITER|LINES|BYTES|RUNJSON|RUNJSON_BYTES|LANDED|COST|RUNDIR|LEDGER|CHECK)\b/
+const RECEIPT_LINE = /^(PULL|LOCK|PUSH|PR|DRAFT|COMMENT|READY|UNKNOWN|FOREIGN|DELTA|SEAL|SYNC|WRITER|LINES|BYTES|RUNJSON|RUNJSON_BYTES|LANDED|COST|RUNDIR|LEDGER|CHECK)\b/
 function printedUnder(out, re, max = 6) {
   const L = out.split('\n')
   const i = L.findIndex((l) => re.test(l))
@@ -2005,6 +1892,8 @@ const PRINTED = {
       ...(failed ? { failedStep: failed } : {}),
       hookBlocked: !!push && push[1] === '0' && push[2] === '1',
       ready: /^READY\b/m.test(out),
+      foreign: (/^FOREIGN url=(\S+)/m.exec(out) || [])[1] || '',
+      pushStep: (/^PUSH ok=0\b.*\bstep=(\w+)/m.exec(out) || [])[1] || '',
       lockBusy: /^LOCK busy/m.test(out),
       lockMissing: /^LOCK missing/m.test(out),
       unknown: /^UNKNOWN\b/m.test(out),
@@ -2019,6 +1908,7 @@ const PRINTED = {
       sealed: !!seal && seal[1] === '1',
       already: /\balready=1\b/.test(rest),
       prUrl: (/\burl=(\S+)/.exec(rest) || [])[1] || '',
+      foreign: (/^FOREIGN url=(\S+)/m.exec(out) || [])[1] || '',
       ...(seal && seal[1] === '0' ? { failedStep: (/\bstep=(\S+)/.exec(rest) || [])[1] || '' } : {}),
       lockMissing: /^LOCK missing/m.test(out),
       detail: seal ? printedUnder(out, /^SEAL ok=/) : '',
@@ -2105,9 +1995,12 @@ function shipPrompt(repo, plan) {
       '# 2 · the PR, read before anything moves: out of draft it belongs to the gate (nothing is pushed to it, nothing rewritten); a newer description is never overwritten.',
       '#     A PR that cannot be read (gh failed: a 502, a timeout) is UNKNOWN, never a draft: it may be ready, so nothing is pushed or rewritten',
       'if command -v gh >/dev/null 2>&1; then',
-      ...(known ? [] : [`  [ -n "$U" ] || U=$( (cdir "$P" && to 30 gh pr list --head ${branch} --state open --json url --jq '.[0].url // empty') 2>/dev/null) || { U=; UNK=1; }`]),
+      `  prl() { U=$( (cdir "$P" && to 30 gh pr list --head ${branch} --state open --json url --jq '.[0].url // empty') 2>/dev/null) || { U=; UNK=1; }; }`,
+      `  V=; HR=; prv() { V=$( (cdir "$P" && to 30 gh pr view "$1" --json headRefName,isDraft,body --jq '${PR_VIEW_JQ}') 2>/dev/null) || V=; HR=; case "$V" in *\\ *) HR=\${V%% *}; V=\${V#* } ;; esac; }`,
+      ...(known ? [] : ['  [ -n "$U" ] || prl']),
+      '  [ -n "$U" ] && prv "$U"',
+      `  if [ -n "$HR" ] && [ "$HR" != ${shq(branch)} ]; then echo "FOREIGN url=$U head=$HR"; prl; V=; [ -n "$U" ] && prv "$U"; fi`,
       '  if [ -n "$U" ]; then',
-      `    V=$( (cdir "$P" && to 30 gh pr view "$U" --json isDraft,body --jq '${PR_VIEW_JQ}') 2>/dev/null) || V=`,
       '    case "$V" in true\\ *) DR=true ;; false\\ *) DR=false; RD=1; echo "READY url=$U" ;; *) UNK=1 ;; esac',
       '    PG=${V#* }; PS=${PG%%:*}; PN=${PG##*:}; case "$PN" in \'\'|*[!0-9]*) PN=0 ;; esac',
       '    [ "$PS" = "$SES" ] && [ "$PN" -gt "$GEN" ] && NEWER=1',
@@ -2132,6 +2025,7 @@ function shipPrompt(repo, plan) {
       '  R=$(cut -f1 "$O" | head -n 1)',
       '  if [ "$WT" != 1 ]; then echo "PUSH ok=0 hook=0 step=worktree"; tail -n 5 "$O"; PUSHOK=0',
       '  elif [ "$RC" -ne 0 ]; then echo "PUSH ok=0 hook=0 step=remote exit=$RC"; tail -n 5 "$O"; PUSHOK=0',
+      `  elif ! git -C "$P" merge-base --is-ancestor ${h} refs/heads/${branch} >/dev/null 2>&1; then echo "PUSH ok=0 hook=0 step=head"; PUSHOK=0`,
       ...(carry
         ? [
             '  else',
@@ -2283,6 +2177,12 @@ function sealPrompt(repo, prUrl, marker, delta = null) {
     'elif [ "$LK" != 1 ]; then echo "SEAL ok=0 step=lock"',
     'elif ! command -v gh >/dev/null 2>&1; then echo "SEAL ok=0 step=gh"',
     'else',
+    ...(str(prUrl)
+      ? [
+          `  HR=$( (cdir "$P" && to 30 gh pr view "$U" --json headRefName --jq '.headRefName // ""') 2>/dev/null) || HR=`,
+          `  if [ -n "$HR" ] && [ "$HR" != ${shq(branch)} ]; then echo "FOREIGN url=$U head=$HR"; U=; fi`,
+        ]
+      : []),
     `  [ -n "$U" ] || U=$( (cdir "$P" && to 30 gh pr list --head ${branch} --state open --json url --jq '.[0].url // empty') 2>/dev/null)`,
     '  if [ -z "$U" ]; then echo "SEAL ok=0 step=find"',
     '  elif ! (cdir "$P" && to 30 gh pr view "$U" --json body --jq .body) >"$B" 2>"$O"; then echo "SEAL ok=0 url=$U step=view"; tail -n 5 "$O"',
@@ -2702,6 +2602,13 @@ function takePrUrl(st, repo, v, label) {
   st.prUrl = u
   return true
 }
+function forgetForeignPr(st, repo, foreign, label) {
+  const u = asPrUrl(foreign)
+  if (!u || st.prUrl !== u) return
+  log(`⚠ ${label}: ${u} is not ${repo}'s run branch's pull request (its head is another branch) — left as it is, and forgotten`)
+  emit('pr-foreign', { repo, url: u })
+  st.prUrl = ''
+}
 const shaEq = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
 
 function reviewRange(impl, prev) {
@@ -3084,18 +2991,29 @@ let pullSeq = 0
 const PULL_MIN_BYTES = 1500
 const PULL_JS = 'const fs=require("fs");const[f,n,o]=process.argv.slice(1);const m="# grimoire-script "+n;const q="\\x60\\x60\\x60bash\\n";for(const l of fs.readFileSync(f,"utf8").split("\\n")){if(!l.includes(n))continue;let j;try{j=JSON.parse(l)}catch(e){continue}const x=j&&j.message&&j.message.content;const t=typeof x==="string"?x:Array.isArray(x)?x.map((p)=>(p&&p.text)||"").join("\\n"):"";const i=t.indexOf(m);if(i<0)continue;const b=t.lastIndexOf("\\n",i)+1;const w=t.slice(b,i);const st=t.lastIndexOf(q,i);if(st<0)break;let s=t.slice(st+q.length,b);if(w)s=s.split("\\n").map((y)=>(y.startsWith(w)?y.slice(w.length):y)).join("\\n");fs.writeFileSync(o,s);process.exit(0)}process.exit(1)'
 const FIRST_READ_RE = /Your FIRST action: Read `([^`]+)` — it is the binding rest of this brief \(rules, definition of done, how to decide\)\. The header below holds only what is specific to THIS dispatch\./
-function pullWrap(prompt, label) {
-  const m = /```bash\n([\s\S]*?)```/.exec(prompt)
-  if (!m) return prompt
-  const full = m[1].endsWith('\n') ? m[1] : `${m[1]}\n`
-  if (full.length < PULL_MIN_BYTES) return prompt
+function pullWrap(prompt, label, { every = false, keepBrief = false } = {}) {
+  const blocks = [...prompt.matchAll(/```bash\n([\s\S]*?)```/g)]
+  let out = ''
+  let at = 0
+  for (const m of every ? blocks : blocks.slice(0, 1)) {
+    const full = m[1].endsWith('\n') ? m[1] : `${m[1]}\n`
+    if (full.length < PULL_MIN_BYTES) continue
+    out += prompt.slice(at, m.index) + pullSection(full, label)
+    at = m.index + m[0].length
+  }
+  if (!out) return prompt
+  const wrapped = out + prompt.slice(at)
+  if (keepBrief) return wrapped
+  return wrapped.replace(FIRST_READ_RE, (_, file) => `Your FIRST action is the fast path below, before you read anything: when it prints \`PULL ok\`, the step ran and you reply with what it printed. Read \`${file}\` (the binding rest of this brief: rules, definition of done) only when it prints \`PULL missing\`, before you run the full script. The header below holds only what is specific to THIS dispatch.`)
+}
+function pullSection(full, label) {
   const nonce = `${fnv1a(`${journal.session}:${label}:${++pullSeq}`)}${fnv1a(`${runId || ''}:${pullSeq}:${label}`)}`
   const fast = `NONCE=${nonce}; F=$(mktemp 2>/dev/null) || { echo "PULL missing"; exit 0; }
 TF=$(find "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -path '*/subagents/*' -name 'agent-*.jsonl' -mmin -30 -exec grep -l -F "grimoire-script $NONCE" {} + 2>/dev/null | head -n 1)
 if [ -n "$TF" ] && command -v node >/dev/null 2>&1 && node -e '${PULL_JS}' "$TF" "$NONCE" "$F" 2>/dev/null && [ "$( (sha256sum "$F" || shasum -a 256 "$F") 2>/dev/null | awk '{ print $1 }')" = ${sha256(full)} ]; then echo "PULL ok"; sh "$F"; P_RC=$?; rm -f "$F"; exit $P_RC; fi
 rm -f "$F"; echo "PULL missing"
 `
-  const section = `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks its SHA-256, and runs it, so you never retype it:
+  return `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks its SHA-256, and runs it, so you never retype it:
 
 \`\`\`sh
 ${fast}\`\`\`
@@ -3104,9 +3022,9 @@ ${fast}\`\`\`
 - It prints \`PULL missing\`: nothing was done. Run the full script below as the instructions say.
 
 The full script:
-`
-  const wrapped = prompt.slice(0, m.index) + section + '```bash\n' + full + '# grimoire-script ' + nonce + '\n```' + prompt.slice(m.index + m[0].length)
-  return wrapped.replace(FIRST_READ_RE, (_, file) => `Your FIRST action is the fast path below, before you read anything: when it prints \`PULL ok\`, the step ran and you reply with what it printed. Read \`${file}\` (the binding rest of this brief: rules, definition of done) only when it prints \`PULL missing\`, before you run the full script. The header below holds only what is specific to THIS dispatch.`)
+\`\`\`bash
+${full}# grimoire-script ${nonce}
+\`\`\``
 }
 const TRUST_NEWER_MARKER = opts.trustNewerMarker === true
 const PRECHECK = opts.precheck !== false
@@ -3188,6 +3106,7 @@ RUNS_DIR = dirOpt(opts.runsDir, DEFAULT_RUNS_DIR)
 BRIEFS_DIR = dirOpt(opts.briefsDir, DEFAULT_BRIEFS_DIR)
 SCRIPTS_DIR = dirOpt(opts.scriptsDir, /(^|\/)briefs$/.test(BRIEFS_DIR) ? BRIEFS_DIR.replace(/briefs$/, 'scripts') : `${BRIEFS_DIR}/../scripts`)
 PERSONAS_DIR = dirOpt(opts.personasDir, DEFAULT_PERSONAS_DIR)
+STAGES_DIR = dirOpt(opts.stagesDir, /(^|\/)briefs$/.test(BRIEFS_DIR) ? BRIEFS_DIR.replace(/briefs$/, 'dist') : `${BRIEFS_DIR}/../dist`)
 WORKTREE_DIR = dirOpt(opts.worktreeDir, DEFAULT_WORKTREE_DIR)
 TELEMETRY_DIR = dirOpt(telemetryOpt.dir, DEFAULT_TELEMETRY_DIR)
 if (typeof opts.root === 'string' && opts.root.trim()) {
@@ -3707,7 +3626,7 @@ function metaFor(label, o) {
 const agentT = (prompt, o) => {
   const { kind, task, repo, lane, last, pull, ...rest } = o || {}
   const label = rest.label || 'agent'
-  if (pull && PULL) prompt = pullWrap(prompt, label)
+  if (pull && PULL) prompt = pullWrap(prompt, label, pull === true ? {} : pull)
   const meta = metaFor(label, { task, repo, lane })
   if (last) meta.last = true
   if (dispatchClosed && meta.task) return Promise.resolve(null)
@@ -3833,6 +3752,7 @@ const startEnvChecks = execute ? [...builtinChecksFor(repoList.map((r) => r.name
 const trackerByCli = /\bgh\b|\bcli\b/i.test(String(toolHints.tracker || '')) && !/mcp__/i.test(String(toolHints.tracker || ''))
 const startPlanner = PREFLIGHT ? pluginAgent('planner') : null
 let startPlannerAnswered = false
+let startPlannerSilent = false
 async function onStartPlanner(type, label, send) {
   if (!type) return send(null, label)
   const r = await send(type, label)
@@ -3840,17 +3760,28 @@ async function onStartPlanner(type, label, send) {
     startPlannerAnswered = true
     return r
   }
+  startPlannerSilent = true
   log(`◎ ${label}: ${type} returned nothing — sent again on the default subagent`)
   return send(null, `${label}~d`)
 }
+const reconcile = await reconcileStage(FRESH_START ? [] : checkpointLanded, execute, !execute || FRESH_START)
+if (reconcile.error) {
+  log(`⛔ not started — the engine's reconcile stage: ${reconcile.error}`)
+  return {
+    error: 'engine_incomplete',
+    problems: [reconcile.error],
+    note: `NOT STARTED — nothing dispatched. The engine runs its reconcile script from a stage of its own, \`${STAGES_DIR}/reconcile.js\`, built beside it (workflows/dist/). Copy the plugin's whole workflows/ directory (dist/ included) where the briefs are, or pass {stagesDir} naming the directory that holds it, then re-invoke.`,
+  }
+}
 const indexLoad = step('verify design artifacts + slice index (whole project)', () =>
   onStartPlanner(trackerByCli ? startPlanner : null, 'parse-index', (agentType, label) =>
-    agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, FRESH_START ? [] : checkpointLanded, startEnvChecks, !execute || FRESH_START), {
+    agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, startEnvChecks, reconcile.block), {
       label,
       phase: 'Parse plan',
       model: 'sonnet',
       effort: 'low',
       schema: SLICE_INDEX_SCHEMA,
+      pull: { every: true, keepBrief: true },
       ...(agentType ? { agentType } : {}),
     }),
   ),
@@ -3871,6 +3802,40 @@ const harnessContextLoad = execute
       ),
     )
   : null
+
+function applyHarnessContext(ctx) {
+  if (ctx) {
+    const memText = (v) => (typeof v === 'string' && !/^\s*(""|'')?\s*$/.test(v) ? v : '')
+    harnessMemory = memText(ctx.harnessMemory)
+    agentMemory = Object.fromEntries(Object.entries(ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}).map(([k, v]) => [k, memText(v)]))
+    for (const [repo, block] of Object.entries(ctx.factBlocks && typeof ctx.factBlocks === 'object' ? ctx.factBlocks : {})) if (factsOn() && factsValid(block)) factBlocks[repo] = block
+    for (const [repo, ids] of Object.entries(ctx.factIds && typeof ctx.factIds === 'object' ? ctx.factIds : {})) if (Array.isArray(ids)) factIds[repo] = ids.filter((x) => typeof x === 'string')
+    priorLearnings = Array.isArray(ctx.priorLearnings) ? ctx.priorLearnings.map((l) => toLearning(l, [])).filter(Boolean) : []
+    for (const h of Array.isArray(ctx.policyHistory) ? ctx.policyHistory : [])
+      if (h && typeof h.repo === 'string' && Number.isInteger(h.fast) && Number.isInteger(h.escalated) && h.fast > 0 && h.escalated >= 0 && h.escalated <= h.fast) policyHistory.set(h.repo, { fast: h.fast, escalated: h.escalated })
+    const withMem = Object.entries(agentMemory).filter(([, v]) => v && v.trim()).map(([k]) => k)
+    const withFacts = Object.keys(factBlocks)
+    log(`◎ harness context: ${priorLearnings.length} prior learning(s) from ${(ctx.priorLedgers || []).length} ledger(s) · memory for ${withMem.length ? withMem.join(', ') : 'no agent yet'}${withFacts.length ? ` · learned facts for ${withFacts.length} repo(s): ${withFacts.join(', ')}` : ''}`)
+  } else log('⚠ harness-context loader died — running with empty memory (agents still read their own memory files)')
+}
+const harnessContextReady = harnessContextLoad ? harnessContextLoad.then(applyHarnessContext) : null
+
+const HYDRATE_EARLY = execute && opts.hydrateEarly !== false && !claim && !resumeOpt
+const earlyHydration =
+  HYDRATE_EARLY && harnessContextReady
+    ? harnessContextReady.then(() =>
+        step('hydrate the first cycle beside the index', () =>
+          agentT(hydratePrompt(project, null, relevantLearnings(priorLearnings, repoList.map((r) => r.name)), null), {
+            label: 'hydrate:early',
+            phase: 'Parse plan',
+            model: 'sonnet',
+            ...(trackerByCli && startPlanner && !startPlannerSilent ? { agentType: startPlanner } : {}),
+            schema: TASK_LIST_SCHEMA,
+            kind: 'hydrate',
+          }),
+        ),
+      )
+    : null
 
 const index = await indexLoad
 if (!index) return { error: 'parse_failed', note: `Could not index ${project} (spec ${specPath} · plan ${planPath})` }
@@ -3905,6 +3870,7 @@ if (execute) {
   const roots = Array.isArray(index.repoRoots) ? index.repoRoots.map((r) => r && str(r.root)).filter((r) => r && r.startsWith('/') && r.length > 1) : []
   checkoutRoots = [...new Set(roots.map((r) => r.replace(/\/+$/, '')))].sort((a, b) => b.length - a.length)
   homeDir = str(index.home) && index.home.trim().startsWith('/') && index.home.trim().length > 1 ? index.home.trim().replace(/\/+$/, '') : null
+  sessionTop = str(index.sessionTop) && index.sessionTop.trim().startsWith('/') && index.sessionTop.trim().length > 1 ? index.sessionTop.trim().replace(/\/+$/, '') : null
   if (Number.isFinite(index.toolLatencySec) && index.toolLatencySec >= 0) {
     toolLatencySec = Math.round(index.toolLatencySec)
     if (MAX_TOOL_LATENCY_SEC > 0 && toolLatencySec >= MAX_TOOL_LATENCY_SEC) {
@@ -4954,36 +4920,45 @@ async function runTask(task) {
   return { id: task.id, repo: task.repo, status: impl.status, impl, prUrl: impl.prUrl, review: quality, advisory, runBranch: task.runBranch || task.branch, headSha: landedHead, range: { ...range }, ...(verifiedPrior ? { verifiedPrior } : {}) }
 }
 
-{
-  const ctx = await harnessContextLoad
-  if (ctx) {
-    harnessMemory = typeof ctx.harnessMemory === 'string' ? ctx.harnessMemory : ''
-    agentMemory = ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}
-    for (const [repo, block] of Object.entries(ctx.factBlocks && typeof ctx.factBlocks === 'object' ? ctx.factBlocks : {})) if (factsOn() && factsValid(block)) factBlocks[repo] = block
-    for (const [repo, ids] of Object.entries(ctx.factIds && typeof ctx.factIds === 'object' ? ctx.factIds : {})) if (Array.isArray(ids)) factIds[repo] = ids.filter((x) => typeof x === 'string')
-    priorLearnings = Array.isArray(ctx.priorLearnings) ? ctx.priorLearnings.map((l) => toLearning(l, [])).filter(Boolean) : []
-    for (const h of Array.isArray(ctx.policyHistory) ? ctx.policyHistory : [])
-      if (h && typeof h.repo === 'string' && Number.isInteger(h.fast) && Number.isInteger(h.escalated) && h.fast > 0 && h.escalated >= 0 && h.escalated <= h.fast) policyHistory.set(h.repo, { fast: h.fast, escalated: h.escalated })
-    const withMem = Object.entries(agentMemory).filter(([, v]) => v && v.trim()).map(([k]) => k)
-    const withFacts = Object.keys(factBlocks)
-    log(`◎ harness context: ${priorLearnings.length} prior learning(s) from ${(ctx.priorLedgers || []).length} ledger(s) · memory for ${withMem.length ? withMem.join(', ') : 'no agent yet'}${withFacts.length ? ` · learned facts for ${withFacts.length} repo(s): ${withFacts.join(', ')}` : ''}`)
-  } else log('⚠ harness-context loader died — running with empty memory (agents still read their own memory files)')
-}
+if (harnessContextReady) await harnessContextReady
+else applyHarnessContext(null)
 
+const insideSession = (p) => !sessionTop || p === sessionTop || p.startsWith(`${sessionTop}/`)
+const PLAIN_PATH_RE = /^\/[A-Za-z0-9._@%+=:,~ /-]*$/
+const plainPath = (p) => PLAIN_PATH_RE.test(p) && !p.split('/').includes('..')
+const writeTarget = () => {
+  const t = ROOT && !insideSession(ROOT) ? ROOT : checkoutRoots.find((r) => !insideSession(r)) || null
+  if (t && !plainPath(t)) {
+    log(`⚠ write probe skipped: ${JSON.stringify(trim(t, 200))} is not a plain absolute path — the agents' Write tool is not verified there`)
+    return null
+  }
+  return t
+}
+function writeProbePrompt(target, agentType) {
+  const file = `${target}/.grimoire/preflight-write-${fnv1a(`${journal.session || runId || ''}:${agentType}`)}.txt`
+  return `Preflight check for an automated run: can your Write tool write where this run's checkouts are? Do exactly this, and nothing else (no memory, no other file, no other tool, whatever your own definition says to do first):
+1. With your Write tool (not Bash), create \`${file}\` holding the single line \`ok\`.
+2. With Bash, delete it: \`rm -f ${shq(file)}\`.
+Then reply {"ok": true, "wrote": true}. When the Write tool refused or failed, skip step 2 and reply {"ok": true, "wrote": false, "writeError": "<its message, verbatim>"}.`
+}
 if (PREFLIGHT) {
   const repos = [...new Set(pendingIndex.map((i) => i.repo).filter((r) => repoConfig.has(r)))]
+  const target = writeTarget()
+  const writers = target ? [...new Set([...repos.map(agentFor), ...repos.flatMap((r) => specialistsFor(r).map((sp) => sp.agent))].filter(Boolean))] : []
+  if (target) log(`◎ ${target} is outside the checkout this session runs in (${sessionTop}): the agents that edit files probe their Write tool there (${writers.join(', ')})`)
   const types = [
     ...new Set([
       ...repos.map(agentFor).filter((t) => !BUILTIN_AGENTS.has(t)),
       ...repos.flatMap((r) => specialistsFor(r).map((sp) => sp.agent)),
       pluginAgent('reviewer'),
       ...(finalCheck ? [finalCheck.agentType] : []),
+      ...writers,
     ].filter(Boolean)),
   ]
   const probe = (list, suffix) =>
     parallel(
       list.map((agentType) => () =>
-        agentT('Preflight check for an automated run. Your first and only action is the structured reply {"ok": true}. Do not read your memory, any file, or run any tool — whatever your own definition says to do first.', {
+        agentT(writers.includes(agentType) ? writeProbePrompt(target, agentType) : 'Preflight check for an automated run. Your first and only action is the structured reply {"ok": true}. Do not read your memory, any file, or run any tool — whatever your own definition says to do first.', {
           label: `preflight:${agentType}${suffix}`,
           phase: 'Parse plan',
           model: 'haiku',
@@ -5000,12 +4975,14 @@ if (PREFLIGHT) {
   const optional = [scribe, ...(planAgent && !planSeen ? [planAgent] : [])]
   const replies = await step(`agent preflight — ${types.length} agent type(s)`, () => probe([...types, ...optional], ''))
   let unresolved = types.filter((_, i) => !(replies || [])[i])
+  const got = new Map(types.map((t, i) => [t, (replies || [])[i]]).filter(([, r]) => r))
   const optOk = optional.map((_, k) => !!(replies || [])[types.length + k])
   if (unresolved.length || optOk.some((x) => !x)) {
     if (unresolved.length) log(`⚠ agent preflight: no reply from ${unresolved.join(', ')} — probing once more`)
     const retry = optional.filter((_, k) => !optOk[k])
     const again = await probe([...unresolved, ...retry], '~r1')
     retry.forEach((t, k) => { if ((again || [])[unresolved.length + k]) optOk[optional.indexOf(t)] = true })
+    unresolved.forEach((t, i) => { if ((again || [])[i]) got.set(t, again[i]) })
     unresolved = unresolved.filter((_, i) => !(again || [])[i])
   }
   if (optOk[0]) scribeType = scribe
@@ -5022,6 +4999,19 @@ if (PREFLIGHT) {
       note: `NOT STARTED — no implementers dispatched. These agent types returned nothing to a trivial dispatch, twice, so every task routed to them would die: ${unresolved.join(', ')}. Usually the name does not resolve: plugin agents are registered as \`<agentNamespace>:<name>\` (set {agentNamespace} to match how the plugin is installed, or '' for agents copied into .claude/agents/), and repo agents must exist in this session. Fix the name(s) and re-invoke, or pass {preflight:false} to skip the probe on purpose.`,
     }
   }
+  const refusedWrite = writers.map((t) => [t, got.get(t)]).filter(([, r]) => r && r.wrote === false)
+  if (refusedWrite.length) {
+    const why = refusedWrite.map(([t, r]) => `${t}: ${trim(scrubPaths(str(r.writeError) || 'its Write tool refused'), 300)}`)
+    log(`⛔ not started — the agents that edit files cannot write under ${target}: ${why.join(' · ')}`)
+    return {
+      error: 'write_refused',
+      problems: why,
+      note: `NOT STARTED — no implementers dispatched. ${refusedWrite.map(([t]) => t).join(', ')} could not write a file under ${target} with the Write tool, so every edit of the run would be refused the same way. ${target} is outside the checkout this session runs in (${sessionTop}), and Claude Code refuses an agent's file edits outside the worktree a session runs in. Launch the run from a session whose folder holds ${target}, or put the checkouts inside ${sessionTop}, then re-invoke.`,
+    }
+  }
+  const unverified = writers.filter((t) => got.get(t) && got.get(t).wrote !== true)
+  if (unverified.length) log(`⚠ write probe: ${unverified.join(', ')} did not say whether it could write under ${target} — not verified`)
+  else if (writers.length) log(`✓ write probe: ${writers.join(', ')} can write under ${target}`)
   log(`✓ agent preflight — ${types.length} agent type(s) answered`)
 }
 
@@ -5652,6 +5642,7 @@ function bookShip(repo, plan, r, label) {
   const halting = plan.mode === 'halt'
   const ev = { repo, mode: plan.mode, head: plan.head, pushed: plan.push ? false : null, failedStep: null }
   let detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
+  if (r) forgetForeignPr(st, repo, r.foreign, label)
   if (r) takePrUrl(st, repo, r.prUrl, label)
   const foundReady = !!r && (r.ready === true || (str(r.prUrl) && r.draft === false && r.pushed !== true && !r.failedStep))
   if (foundReady || (r && str(r.prUrl) && r.draft === false)) st.draft = false
@@ -5695,7 +5686,10 @@ function bookShip(repo, plan, r, label) {
   if (pushFailed) {
     st.pushFailures++
     if (!halting) {
-      requestEnvCheck(`a failed push of ${repo}`)
+      if (r && r.pushStep === 'head') {
+        ev.pushStep = 'head'
+        log(`⚠ ${label}: ${shortSha(plan.head)} is not on ${repo}'s local run branch ${runBranchFor(repo)} — never pushed; the next landing's ship (or the terminal slot) pushes what the branch holds`)
+      } else requestEnvCheck(`a failed push of ${repo}`)
       if ((r && r.hookBlocked) || st.pushFailures >= SHIP_PUSH_FAILURES) {
         st.disabled = 'push'
         log(`⚠ ${repo} refuses incremental pushes${r && r.hookBlocked ? ' (a pre-push hook)' : ` (${st.pushFailures} failed pushes in a row)`} — no more ships for it until the terminal slot or a halt; set repos[].deliver: 'end' to skip the attempt`)
@@ -6106,6 +6100,10 @@ async function sealMarker(repo, marker) {
       r = await seal(`${label}.inline`)
     }
     bookDelta(repo, delta, r, label)
+    if (r) {
+      forgetForeignPr(shipStateOf(repo), repo, r.foreign, label)
+      takePrUrl(shipStateOf(repo), repo, r.prUrl, label)
+    }
     const ok = !!r && r.sealed === true
     emit('seal', { repo, ok, already: ok && r.already === true, step: (r && str(r.failedStep)) || null, round: n + 1 })
     if (ok) {
@@ -6332,6 +6330,36 @@ function stillRunningReason() {
 
 const startFlush = flushJournal()
 if (MAX_COST && runId && journal.enabled && (resumeBase || resumedLanded.length)) await startFlush
+
+if (earlyHydration) {
+  const hyd = await earlyHydration
+  if (!hyd || (Array.isArray(hyd.inputProblems) && hyd.inputProblems.length)) log(`◎ early hydration ${hyd ? 'reported input problems' : 'returned nothing'} — the first cycle hydrates as usual`)
+  else {
+    const ready = []
+    const ahead = []
+    let unused = 0
+    for (const t of Array.isArray(hyd.tasks) ? hyd.tasks : []) {
+      const keys = [t && t.id, t && t.ticket && t.ticket !== 'NO_TICKET' ? t.ticket : null].filter(Boolean)
+      const id = keys.length ? matchId(pendingById, ...keys) : null
+      if (!id || hydratedById.has(id) || keys.some((k) => hydratedById.has(k))) {
+        unused++
+        continue
+      }
+      const issue = pendingById.get(id)
+      if (!hasDelta) t.deltaChanges = []
+      const unmet = (issue.dependsOn || []).filter((d) => !landedIds.has(d) && inProject.has(d))
+      t.prefetchedBefore = unmet
+      for (const k of new Set([...keys, id])) hydratedById.set(k, t)
+      adoptHydratedDeps(issue, t)
+      if (unmet.length) {
+        prefetched.add(id)
+        ahead.push(id)
+      } else ready.push(id)
+    }
+    log(`◌ early hydration: ${ready.length} task(s) ready (${ready.join(', ') || 'none'})${ahead.length ? `, ${ahead.length} ahead (${ahead.join(', ')})` : ''}${unused ? ` · ${unused} not taken (not pending in the index, or already hydrated)` : ''}`)
+    emit('hydrate', { early: true, ready, ahead, unused })
+  }
+}
 
 while (true) {
   if (envState.halt && !halt) {
@@ -7022,4 +7050,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 6ab556319a3f4aad8138945dde229e6892dc934ccc1f97f509934f073c9a6c42 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 aa70f16460d6f16d56bab23c632fb3c489c60b0794e91b541569c9c9bceb7c1f · do not edit: scripts/build-engine.mjs

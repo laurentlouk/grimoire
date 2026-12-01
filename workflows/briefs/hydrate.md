@@ -1,7 +1,9 @@
 # Brief · hydrate — turn this cycle's ready issues into executable tasks
 
 Fetch the FULL bodies of exactly the issues listed in the header — no others — from your
-issue tracker (use its tool or MCP).
+issue tracker (use its tool or MCP). When the header says to list them yourself (the run's
+first cycle, hydrated while its index is still being built), list the project's open items and
+their blockers first, then take exactly the ones it describes.
 
 For each issue return one task. Set `id` to the tracker identifier EXACTLY as listed (e.g.
 PROJ-123) — NEVER a plan-style slice.task number like 1.1; the scheduler matches on it — and

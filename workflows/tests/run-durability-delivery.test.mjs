@@ -21,6 +21,7 @@
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget);
 //  the ship and environment scripts are also RUN in bash against real git repositories.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -99,7 +100,7 @@ async function run(scenario, tasks, responder, { args = {}, index = {} } = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
@@ -436,7 +437,7 @@ case "$op" in
   "pr list") [ -f "$S/url" ] && cat "$S/url"; exit 0 ;;
   "pr create") K=body keep "$@"; echo "https://github.com/x/y/pull/9" > "$S/url"; cat "$S/url" ;;
   "pr edit") shift; K=body keep "$@" ;;
-  "pr view") v=false; [ -f "$S/draft" ] && v=true; case "$*" in *isDraft,body*) echo "$v -:0" ;; *) echo "$v" ;; esac ;; # what --jq prints: the state, then the marker's session:ship
+  "pr view") v=false; [ -f "$S/draft" ] && v=true; h=; [ -f "$S/head" ] && h=$(cat "$S/head"); case "$*" in *isDraft,body*) echo "$h $v -:0" ;; *"--json headRefName "*) echo "$h" ;; *) echo "$v" ;; esac ;; # what --jq prints: the head branch ("" when unknown), the state, then the marker's session:ship
   "pr comment") shift; K=comment keep "$@" ;;
 esac
 `)

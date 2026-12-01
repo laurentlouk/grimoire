@@ -16,6 +16,7 @@
 //  For that project's shape (10 tasks, one chain, one repo) that is ≈ 7–20 h.
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget).
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -49,7 +50,7 @@ async function preview(scenario, issues, args = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, logs, labels: calls.map((c) => c.label), est: result.estimate || {} }
 }

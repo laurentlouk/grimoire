@@ -50,6 +50,7 @@
 //  Adding a case: call run(name, tasks, responder, {src, execute}) — tasks feed
 //  the parse/hydrate stubs; the responder receives every OTHER dispatch's label
 //  and returns whatever that agent should have returned.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, existsSync } from 'node:fs'
 import { lockArgs, lockShim } from './support/script-harness.mjs'
 
@@ -127,7 +128,7 @@ async function run(scenario, tasks, responder, { src = body, execute = true, ind
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', src)
   const logs = []
   const result = await fn(agent, parallel, pipeline, (m) => logs.push(m), () => {}, { ...INPUTS, execute, ...lockArgs, ...extraArgs },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, logs }
 }
@@ -659,7 +660,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
   const labels = calls.map((c) => c.label)
   ok(labels.indexOf('impl:PROJ-921') >= 0 && labels.indexOf('impl:PROJ-921') < labels.findIndex((l) => l.startsWith('spec-hawk')),
     'both implementers dispatched in the SAME cycle (the second before any reviewer of the first)')
-  ok(calls.filter((c) => c.label.startsWith('hydrate:')).length === 1, 'one hydration covered the whole lane cycle')
+  ok(calls.filter((c) => /^hydrate:[wp]/.test(c.label)).length === 1, 'one hydration covered the whole lane cycle')
   ok(calls.filter((c) => c.label.startsWith('integrate:')).length === 2, 'each lane got its own integrate dispatch')
   const impl = calls.find((c) => c.label === 'impl:PROJ-920')
   ok(/PARALLEL LANE/.test(impl.prompt), 'lane implementers are briefed for worktree isolation')
@@ -749,7 +750,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
       implOrReview, { indexExtra: { hookProblems: PROBLEMS }, extraArgs: { requireHook: HOOK } })
     ok(result.error === 'required_hook_missing', 'refused with required_hook_missing')
     ok(JSON.stringify(result.problems) === JSON.stringify(PROBLEMS), 'the problems list is returned verbatim, in order')
-    ok(calls.filter((c) => c.label !== 'harness-context').length === 1 && calls[0].label === 'parse-index', 'exactly one agent ran besides the memory read (the index) — no implementer, reviewer, or gate')
+    ok(calls.filter((c) => c.label !== 'harness-context' && c.label !== 'hydrate:early').length === 1 && calls[0].label === 'parse-index', 'exactly one agent ran besides the start-up reads beside it (the memory, the early hydration) — no implementer, reviewer, or gate')
     ok(PROBE_RE.test(calls[0].prompt) && /rtk hook check/.test(calls[0].prompt) && /rtk hook claude/.test(calls[0].prompt),
       'the execute-mode index prompt asked for both probes (installed · hook registered), using the configured strings')
     ok(/restart the session/.test(result.note) && /skipHookCheck/.test(result.note), 'the note tells the operator how to fix and names the escape hatch')

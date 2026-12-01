@@ -24,6 +24,7 @@
 //
 //  Same harness contract as workflow-gates.test.mjs: scripted agent stubs keyed
 //  by dispatch label.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -46,7 +47,7 @@ async function run(scenario, args, responder, src = body) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', src)
   const logs = []
   const result = await fn(agent, parallel, pipeline, (m) => logs.push(m), () => {}, args,
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, logs }
 }
@@ -89,7 +90,7 @@ const hydrateByPrompt = (prompt) => ({
 // ══════ 1 · a hydrator returning plan-style ids must NOT read as HYDRATION_MISSING ══════
 {
   const { result, calls } = await run('1 · id in ticket, not id → still matched, lands under the tracker id',
-    { ...INPUTS, execute: true },
+    { ...INPUTS, execute: true, hydrateEarly: false }, // the cycle's ride-along (startup-0510 covers the early hydration)
     (label, prompt) => {
       if (label === 'parse-index') return INDEX
       if (label.startsWith('hydrate:')) return hydrateByPrompt(prompt)

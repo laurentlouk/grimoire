@@ -20,6 +20,7 @@
 //  Same stubbed runtime as the other loop tests. The writer scripts of JR-1 are RUN, in bash,
 //  zsh and dash (whichever exist), with a payload mistyped the way a writer copies one wrong;
 //  the journal they leave is read back with scripts/render-logs.mjs.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, readdirSync, mkdtempSync, rmSync, mkdirSync, existsSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -74,7 +75,7 @@ async function run(scenario, tasks, responder, { args = {} } = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   section(scenario)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, journals: calls.filter((c) => c.label.startsWith('journal#')) }

@@ -11,6 +11,7 @@
 //      facts (machine-observed; you never write them)", with the marker the hook reads its ids from,
 //      the SAME block on every dispatch of the run (read once: the cached brief prefix never changes)
 //    • a repo with no block gets no section; a dead loader means no facts, never an error
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -49,7 +50,7 @@ async function run(tasks, responder, ctx, args = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, precheck: false, verifyFindings: false, telemetry: { enabled: false }, pluginRoot: '/plugin', root: '/ws', ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   return { result, calls, logs }
 }
 const CTX = { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [], factBlocks: { api: BLOCK }, factIds: { api: IDS } }

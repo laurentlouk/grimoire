@@ -26,6 +26,7 @@
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget);
 //  every scenario asserts the dispatches the engine actually made.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -82,7 +83,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, logs, labels: calls.map((c) => c.label), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
 }

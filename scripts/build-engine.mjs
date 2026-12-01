@@ -3,9 +3,11 @@
 //  build-engine — the engine as the Workflow tool runs it, from its commented source
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  node scripts/build-engine.mjs           → (re)writes workflows/dist/orchestrate-loop.js
-//  node scripts/build-engine.mjs --check   → exit 1 when that file is stale, too large, or does not
-//                                            compile (no dependency: what the drift check runs)
+//  node scripts/build-engine.mjs           → (re)writes workflows/dist/orchestrate-loop.js, and each of
+//                                            the engine's stages (workflows/stages/*.js) beside it
+//  node scripts/build-engine.mjs --check   → exit 1 when one of them is stale, too large, or does not
+//                                            compile, or a built stage has no source (no dependency:
+//                                            what the drift check runs)
 //
 //  The Workflow tool refuses a script over 524,288 bytes, by path or inline. The source,
 //  workflows/orchestrate-loop.js, crossed that at 0.23.0 (its comments are a third of it), so every
@@ -13,7 +15,11 @@
 //  code graph's parser runtime, `npm ci --prefix tools/graph`) finds them, and the build proves the
 //  token stream unchanged before it writes. Its last line stamps the source's hash, so a stale build
 //  is caught without a parser. Edit the source, then rerun this script; never edit the build.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs'
+//
+//  A STAGE is a script the engine runs through the runtime's workflow({scriptPath}) (0.51.0: the
+//  reconcile script, ~11 KB the engine no longer carries). Each one is built the same way, with its
+//  own stamp, into workflows/dist/ beside the engine, where the engine looks for it.
+import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -22,7 +28,12 @@ import { spawnSync } from 'node:child_process'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const SRC = join(ROOT, 'workflows', 'orchestrate-loop.js')
 export const DIST = join(ROOT, 'workflows', 'dist', 'orchestrate-loop.js')
-export const CAP = 524288 // the Workflow tool's script limit, in bytes
+export const CAP = 524288 // the Workflow tool's script limit, in bytes (each stage has its own)
+export const STAGES_SRC = join(ROOT, 'workflows', 'stages')
+export const DIST_DIR = dirname(DIST)
+/** The engine's stages: each source in workflows/stages/ and its build in workflows/dist/. */
+export const stages = () =>
+  (existsSync(STAGES_SRC) ? readdirSync(STAGES_SRC) : []).filter((f) => f.endsWith('.js') && f !== 'orchestrate-loop.js').sort().map((f) => ({ name: f, src: join(STAGES_SRC, f), dist: join(DIST_DIR, f) }))
 const STAMP = /\n\/\/ grimoire engine build · source sha256 ([0-9a-f]{64}) · do not edit: scripts\/build-engine\.mjs\n$/
 
 export const sourceHash = (src) => createHash('sha256').update(src).digest('hex')
@@ -102,17 +113,25 @@ export function compiles(text) {
 }
 
 /** Dependency-free: is the build on disk the current source's, under the cap, compiling? */
-export function checkDist({ src = readFileSync(SRC, 'utf8'), dist = existsSync(DIST) ? readFileSync(DIST, 'utf8') : null } = {}) {
-  if (dist == null) return ['workflows/dist/orchestrate-loop.js is missing: run node scripts/build-engine.mjs']
+export function checkDist({ src = readFileSync(SRC, 'utf8'), dist = existsSync(DIST) ? readFileSync(DIST, 'utf8') : null, name = 'workflows/dist/orchestrate-loop.js' } = {}) {
+  if (dist == null) return [`${name} is missing: run node scripts/build-engine.mjs`]
   const problems = []
   const m = STAMP.exec(dist)
-  if (!m) problems.push('workflows/dist/orchestrate-loop.js has no build stamp: run node scripts/build-engine.mjs')
-  else if (m[1] !== sourceHash(src)) problems.push('workflows/dist/orchestrate-loop.js is stale (built from another source): run node scripts/build-engine.mjs')
+  if (!m) problems.push(`${name} has no build stamp: run node scripts/build-engine.mjs`)
+  else if (m[1] !== sourceHash(src)) problems.push(`${name} is stale (built from another source): run node scripts/build-engine.mjs`)
   const bytes = Buffer.byteLength(dist)
-  if (bytes >= CAP) problems.push(`workflows/dist/orchestrate-loop.js is ${bytes} bytes, over the Workflow tool's ${CAP}`)
-  if (!dist.startsWith('export const meta')) problems.push('workflows/dist/orchestrate-loop.js does not begin with `export const meta`, as the Workflow tool requires')
+  if (bytes >= CAP) problems.push(`${name} is ${bytes} bytes, over the Workflow tool's ${CAP}`)
+  if (!dist.startsWith('export const meta')) problems.push(`${name} does not begin with \`export const meta\`, as the Workflow tool requires`)
   const err = compiles(dist)
-  if (err) problems.push(`workflows/dist/orchestrate-loop.js does not compile: ${err}`)
+  if (err) problems.push(`${name} does not compile: ${err}`)
+  return problems
+}
+/** The engine and every stage: each build current, under the cap, compiling; no built stage without its source. */
+export function checkBuild() {
+  const problems = checkDist()
+  const own = new Set(stages().map((st) => st.name))
+  for (const st of stages()) problems.push(...checkDist({ src: readFileSync(st.src, 'utf8'), dist: existsSync(st.dist) ? readFileSync(st.dist, 'utf8') : null, name: `workflows/dist/${st.name}` }))
+  for (const f of existsSync(DIST_DIR) ? readdirSync(DIST_DIR) : []) if (f.endsWith('.js') && f !== 'orchestrate-loop.js' && !own.has(f)) problems.push(`workflows/dist/${f} has no source in workflows/stages/: remove it, or restore its source`)
   return problems
 }
 
@@ -132,15 +151,17 @@ export async function buildText(src = readFileSync(SRC, 'utf8')) {
 const self = (() => { try { return realpathSync(fileURLToPath(import.meta.url)) } catch { return '' } })()
 if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === self } catch { return false } })()) {
   if (process.argv.includes('--check')) {
-    const problems = checkDist()
+    const problems = checkBuild()
     if (problems.length) { for (const p of problems) console.error(`✗ ${p}`); process.exit(1) }
-    console.log('✓ workflows/dist/orchestrate-loop.js is the current source\'s build, under the cap, and compiles')
+    console.log(`✓ workflows/dist/orchestrate-loop.js${stages().length ? ` and its ${stages().length} stage(s)` : ''}: the current sources' builds, under the cap, compiling`)
   } else {
     try {
-      const b = await buildText()
       mkdirSync(dirname(DIST), { recursive: true })
-      writeFileSync(DIST, b.text)
-      console.log(`✓ workflows/dist/orchestrate-loop.js: ${b.srcBytes} → ${b.bytes} bytes (cap ${CAP}), ${b.comments} comments removed, ${b.tokens} tokens identical`)
+      for (const [name, srcPath, distPath] of [['orchestrate-loop.js', SRC, DIST], ...stages().map((st) => [st.name, st.src, st.dist])]) {
+        const b = await buildText(readFileSync(srcPath, 'utf8'))
+        writeFileSync(distPath, b.text)
+        console.log(`✓ workflows/dist/${name}: ${b.srcBytes} → ${b.bytes} bytes (cap ${CAP}), ${b.comments} comments removed, ${b.tokens} tokens identical`)
+      }
     } catch (e) { console.error(`✗ ${e.message}`); process.exit(1) }
   }
 }

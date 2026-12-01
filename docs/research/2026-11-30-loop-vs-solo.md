@@ -1,6 +1,6 @@
 # The build loop against one agent: measured, fixed, measured again
 
-Research input behind grimoire 0.48.0, 0.49.0 and 0.50.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
+Research input behind grimoire 0.48.0 to 0.51.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
 
 **Run on 2026-11-30**, starting from grimoire 0.47.0. The project was a throwaway one, `tallyx`: a CSV expense-summary CLI with no dependencies. Its spec, plan and three GitHub issues lived on a private sandbox repo: two independent libraries, then a CLI blocked by both. One agent with one review built it once; the loop built it five times, fixing what each run exposed before the next. Every tree was scored on a **hidden acceptance suite of 52 cases**. The suite was written from the spec before any run, checked 52/52 against a reference implementation, and seen by no run. The kit to repeat it is in `2026-11-30-loop-vs-solo/`.
 
@@ -16,6 +16,7 @@ Research input behind grimoire 0.48.0, 0.49.0 and 0.50.0. It records what live r
 6. **Agents no longer retype their scripts** (round two, §6). Mis-copied base64 had lost a write in about 1 dispatch in 10. Each mechanical step now takes its whole script from the agent's saved transcript and checks it, so journal output fell from 246k to 59k tokens and no write was lost in runs #7 and #8.
 7. **Round two (§6): 8.4–9.8 min and 3.36–3.46M tokens with up to two real fix rounds, learning moved after the run (58 s instead of 13.8 min).** The largest cost left is the start-up of agents that inherit the whole session: the narrow agents that address it ship in 0.49.0 and wait on a session that loads them.
 8. **Round three (§7): the narrow agents, live, then what they still paid.** With 0.49.0's agents loaded, run #9 cost 2.06M in 6.5 min, against 3.36M in 9.0 min for run #8. The start-up reads moved to the planner, and mechanical steps lost their first-turn brief Read. Runs #10 and #11 then cost 1.90M each, with a fix round apiece (about 1.73M without it). Dropping the brief exposed a scribe mapping its output onto fields wrongly, 6 receipts in 13. Mechanical steps now reply with their printed lines and the engine reads them: 13 of 13 right on run #11.
+9. **Round four (§8): the start-up halved, and the best run so far.** The index stopped retyping its two scripts, the harness context became one command, and the first cycle is hydrated beside the index. Launch to first implementer went from 99 s (run #11) to 42–48 s. Run #14 built the project in 5.7 min for 1.52M effective tokens with no fix round, against 1.73M for run #11 without its own. Run #13 halted on the environment: Claude Code refused an agent's edit in another git worktree. The loop now probes for that at start.
 
 ---
 
@@ -222,6 +223,55 @@ The findings are stable, and their severity is not.
 - Plugin agents load from the installed plugin when a session starts, so this change shows only after the next plugin update.
 - No narrow agent lacked a tool it needed.
 - Three dispatches retried a Bash call because auto mode's classifier gave no verdict on a command the rtk hook had rewritten. That comes from the machine, not the loop.
+
+## 8. Round four (2026-12-01): the start-up, what ships are handed, the engine's size
+
+Three runs on 0.51.0's engine, each with fresh issues and scored on the same hidden suite. Runs #12 and #13 used the sandbox inside another git worktree, as runs #9 to #11 had. Run #14 used a clone inside the launching session's own worktree (below).
+
+| | #11 | #12 | #13 | #14 |
+| --- | --- | --- | --- | --- |
+| Engine | 0.50.0 | + index fast paths, harness-context command, early hydration | + ship and seal checks, the reconcile stage | the same as #13 |
+| Dispatches | 40 | 40 | 38 (halted) | 37 |
+| Launch to first implementer | 99 s | **48 s** | 47 s | **42 s** |
+| Wall clock | 7.6 min | 6.8 min | 10.8 min (halted) | **5.7 min** |
+| Effective tokens | 1.90M | 1.74M | 2.15M | **1.52M** |
+| Without its fix round | 1.73M | 1.58M | — | 1.52M (none) |
+| Hidden suite | 52/52 | 52/52 | — | 52/52 |
+| Own tests | 44 | 40 | — | 46 |
+| Fix rounds | 1 | 1 (terminal, security) | 2, then halted | 0 |
+
+**Where the start-up went.** On run #11 the first implementer waited 99 s: the index 62 s, the agent preflight 3 s, then the first hydration 27 s.
+- The index's planner retyped its two scripts, the environment check (1.5k output tokens) and the reconcile (5.5k): about 30 s of its 62. The fast path now wraps every long script of a prompt, each with its own nonce, and the index still reads its brief first. On run #12 both printed `PULL ok`. The index took 40 s and 3.8k output tokens, and 35–39 s on runs #13 and #14.
+- The harness context followed four steps by hand: 31 s, 81k effective tokens. It read `memory/` relative to the session's folder (the grimoire worktree), not the run's root, so the sandbox's memory was never read on runs #9 to #11. `scripts/harness-context.mjs` does the same from the root in one command: 5–8 s, 37–38k.
+- The first hydration needs nothing from the index but its list of issues. It now starts as soon as the harness context is in, lists the project's open items itself, and hydrates the first cycle and its ride-alongs. It took 26–37 s, beside the index, and finished before it on runs #13 and #14. The loop takes its tasks before its first cycle, checked against the index.
+- What is left on the critical path is the index (35–40 s, several sequential turns: the probe's two calls, the two fast paths, the blocker listing) and the preflight (2–4 s). The index and the early hydration now finish within a few seconds of each other, so shaving either one alone buys little.
+
+**What run #12 also showed: the probe looked in the wrong folder.** Its `git -C .` ran where the agent started, the session's own checkout, so the run's checkout roots (and every path it scrubs from what it publishes) were the grimoire worktree's. The probe now names each repo under the root.
+
+**Run #13: an edit refused in another worktree.** Claude Code refuses an agent's Edit and Write on a file of another git worktree than the one a worktree session runs in ("belongs to a different worktree"). Bash is not checked. The sandbox sat inside the worktree of the session that set it up, and this session ran in another one.
+- In runs #12 and #13 every implementer happened to write through Bash (heredocs, `sed`), and landed.
+- Run #13's second fix round ran on opus, as escalation makes it. Its first Edit was refused, and it stopped rather than work around the guard.
+- The replan spent 197 s and 361k effective tokens on the diagnosis, then halted the run as an environment failure, with the fix: launch from the session whose worktree holds the root, or put the root inside the launching session's worktree.
+- The run cost 2.15M, and its #70 was left with one open finding.
+- The session probe now also prints the checkout the session runs in. When the root or a checkout lies outside it, every agent type that edits files writes one file there with its Write tool in its preflight. A refusal stops the run before any implementer (`write_refused`). Run #14 cloned the sandbox inside this session's worktree and ran clean.
+
+**Run #14, clean.** All 7 review stages passed first round, with 8 advisory findings and no fix round, so the run gave its learning step nothing to learn from and none ran. Like for like, without their fix rounds, run #14 cost 12% less than run #11 and 4% less than run #12.
+
+**What ships and seals are handed.**
+- A landed head that is not on the local run branch is never pushed (`PUSH ok=0 step=head`). A head from another branch that descends from the run branch is a fast-forward, and went through before.
+- The ship's PR read now carries the PR's head branch. A known URL that names another branch's PR (a number retyped one digit off when the fast path is missing) is left untouched (`FOREIGN`), and the run branch's own PR is looked up instead. The seal checks the same before it puts the state marker back. No live run met either case: the tests run the real scripts against a fake `gh`.
+
+**The engine's size.** The build was 446,860 bytes of the Workflow tool's 524,288, growing about 8 KB a round.
+- A nested `workflow()` shares nothing with its parent but its arguments and its return value. The engine's stages share its closures (the dispatch limits, the journal, the ship state), so moving one would mean rebuilding those in the child.
+- The reconcile script generator is a pure function of the configuration, called once before any dispatch. It moved to `workflows/stages/reconcile.js` (built as `dist/reconcile.js`). The engine runs it through `workflow({scriptPath}, args)` and refuses to start when it cannot (`engine_incomplete`).
+- The build is now 439,678 bytes. Runs #13 and #14 ran the stage in the real runtime.
+- Leading whitespace is 22 KB of the build, much of it inside prompts and scripts, so minifying would buy little.
+
+**The panel's severity, again.** Run #12's terminal security lens gated on unescaped terminal output, and its fix escaped control characters without escaping the backslash. Run #13's adversarial lens gated twice on sums past the safe-integer range: first a total that crashed the CLI, then, after the fix, running sums that leave the range and come back. Run #14 passed both classes as advisory. After runs #12 and #14 an outside security review flagged both on the pushed tree. The findings are stable and their severity is not, as in §7.
+
+**Also seen.**
+- The run #12 learning step wrote its one memory entry to `memory/agents/general-purpose.md`, the file of the agent runs #1 to #8 used, while this run's implementer was `tallyx-engineer`.
+- A tracker status move on run #13's halt ran on the default subagent: 121k effective tokens for one GitHub comment.
 
 ## Probes
 

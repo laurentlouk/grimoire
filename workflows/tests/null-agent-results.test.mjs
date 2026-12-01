@@ -21,6 +21,7 @@
 //  Same harness contract as workflow-gates.test.mjs: scripted agent stubs keyed
 //  by dispatch label. Agent death is modeled by the responder returning null for
 //  a dispatch, exactly what agent() yields.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -50,7 +51,7 @@ async function run(scenario, args, responder, { src = body } = {}) {
   let result
   try {
     result = await fn(agent, parallel, pipeline, (m) => logs.push(m), () => {}, args,
-      { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+      { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   } catch (e) {
     result = { __crashed: String(e && e.message) }
   }

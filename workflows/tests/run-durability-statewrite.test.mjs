@@ -26,6 +26,7 @@
 //  Same stubbed runtime as the other loop tests. Every writer script here is RUN, in bash, zsh and
 //  dash (whichever exist), against temp directories. The shells' cases run side by side (`together`),
 //  each shell's in order, and print in shell order.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, symlinkSync, cpSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -96,7 +97,7 @@ async function run(scenario, tasks, responder, { args = {}, index = {} } = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   section(scenario)
   return { result, calls, logs, labels: calls.map((c) => c.label), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
 }

@@ -17,6 +17,7 @@
 //    • no transcript, no node, or a block that differs by one character → PULL missing, nothing written,
 //      and the full script (still in the prompt, unchanged) writes it
 //    • {pullPayloads: false}, or a payload too small to be worth it: no fast path at all
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, readdirSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -71,7 +72,7 @@ async function run(tasks, journalAgent, args = {}) {
   const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
-  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...args }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...args }, { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   return { result, calls, logs, journals: calls.filter((c) => c.label.startsWith('journal#')) }
 }
 const events = (dir) => (existsSync(join(dir, 'events')) ? readdirSync(join(dir, 'events')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => readFileSync(join(dir, 'events', f), 'utf8').trim().split('\n')) : [])
@@ -174,7 +175,7 @@ try {
     // what that Read pulled in after it); with PULL ok the reply comes from the printed lines
     console.log('\n── PL-3b · with a fast path, it is the first action; the brief is read only on PULL missing')
     const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-b', telemetry: { dir: fresh('tel') } })
-    const fastOnes = r.calls.filter((c) => fastOf(c.prompt))
+    const fastOnes = r.calls.filter((c) => fastOf(c.prompt) && c.label !== 'parse-index') // the index keeps its brief first (PL-5)
     ok(fastOnes.length > 0 && fastOnes.every((c) => !/Your FIRST action: Read/.test(c.prompt) && /Your FIRST action is the fast path below, before you read anything/.test(c.prompt)), `no Read before the fast path (${fastOnes.map((c) => c.label).join(', ')})`)
     ok(fastOnes.every((c) => new RegExp('Read `[^`]*/' + c.label.replace(/[#:].*/, '').replace(/^seal$/, 'ship') + '\\.md` \\(the binding rest of this brief: rules, definition of done\\) only when it prints `PULL missing`').test(c.prompt)), 'each still names its brief, for PULL missing')
     ok(fastOnes.every((c) => c.prompt.indexOf('Your FIRST action is the fast path') < c.prompt.indexOf('**Fast path first.**')), 'the instruction comes before the fast path itself')
@@ -183,7 +184,27 @@ try {
     console.log('\n── PL-4 · the fast path only rides mechanical dispatches')
     const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-q', telemetry: { dir: fresh('tel') } })
     const withFast = r.calls.filter((c) => fastOf(c.prompt)).map((c) => c.label.replace(/[#:].*/, ''))
-    ok(withFast.length > 0 && withFast.every((k) => ['journal', 'ship', 'seal', 'ledger', 'sync', 'env'].includes(k)), `only journal, ship, seal, ledger, SYNC or env dispatches (${[...new Set(withFast)].join(', ')})`)
+    ok(withFast.length > 0 && withFast.every((k) => ['journal', 'ship', 'seal', 'ledger', 'sync', 'env', 'parse-index'].includes(k)), `only journal, ship, seal, ledger, SYNC or env dispatches, and the index's scripts (${[...new Set(withFast)].join(', ')})`)
+  }
+  {
+    // run #11: the index's planner retyped the environment check and the reconcile, 7k output tokens
+    // and about 30 s of a 62-s dispatch, before the first implementer could start
+    console.log("\n── PL-5 · the index's two scripts each run from disk: two fast paths, the brief still first")
+    const CFG = fresh('cfg'), CWD = fresh('cwd')
+    const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-i', telemetry: { dir: fresh('tel') } })
+    const idx = r.calls.find((c) => c.label === 'parse-index').prompt
+    const fasts = [...idx.matchAll(/\*\*Fast path first\.\*\*[\s\S]*?```sh\n([\s\S]*?)```/g)].map((m) => m[1])
+    const fulls = [...idx.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((m) => m[1])
+    const nonces = fasts.map((f) => /NONCE=([0-9a-f]+)/.exec(f)[1])
+    ok(fasts.length === 2 && fulls.length === 2 && new Set(nonces).size === 2, `two fast paths, two full scripts, two nonces (${fasts.length}/${fulls.length})`)
+    ok(fulls.every((f, i) => f.trimEnd().endsWith(`# grimoire-script ${nonces[i]}`)) && /CHECK|say /.test(fulls[0]) && /BRANCH/.test(fulls[1]), 'each full script ends with its own marker: the environment check, then the reconcile')
+    ok(/Your FIRST action: Read `[^`]*\/index\.md`/.test(idx) && !/Your FIRST action is the fast path/.test(idx), 'the brief is still read first: the index judges what the scripts print')
+    transcript(CFG, 'parse-index', idx)
+    const outs = fasts.map((f) => spawnSync('bash', ['-c', f], { encoding: 'utf8', cwd: CWD, env: { ...process.env, CLAUDE_CONFIG_DIR: CFG, GRIMOIRE_ENV_DEADLINE: '20', GRIMOIRE_RECONCILE_DEADLINE: '20' } }).stdout)
+    ok(/^PULL ok$/m.test(outs[0]) && /^CHECK \S+ EXIT \d+$/m.test(outs[0]), `the environment check ran from disk (${JSON.stringify(outs[0].split('\n').slice(0, 2))})`)
+    ok(/^PULL ok$/m.test(outs[1]) && /BRANCH repo=api /.test(outs[1]), `the reconcile ran from disk (${JSON.stringify(outs[1].split('\n').slice(0, 2))})`)
+    const off = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-j', telemetry: { dir: fresh('tel') }, pullPayloads: false })
+    ok(!fastOf(off.calls.find((c) => c.label === 'parse-index').prompt), '{pullPayloads: false}: the index carries no fast path either')
   }
 } finally {
   rmSync(TMP, { recursive: true, force: true })

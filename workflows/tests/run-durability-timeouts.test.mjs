@@ -26,6 +26,7 @@
 //
 //  Same stubbed runtime as the other loop tests (agent / parallel / log / phase / args / budget).
 //  Timers are real: limits are fractional minutes (0.001 min = 60 ms).
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -99,7 +100,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, hydra
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   const labels = calls.map((c) => c.label)
   return { result, calls, logs, labels, ms: Date.now() - t0, at: (l) => labels.indexOf(l), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
@@ -357,9 +358,10 @@ function journalEvents(calls) {
 }
 {
   const chain = [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })]
-  const off = await run('H-4 · hydrateAhead:0 is the 0.8.1 label sequence', chain, happy, { args: { ...QUIET, hydrateAhead: 0 } })
-  const on = await run('H-4b · (the same chain with prefetches of their own)', chain, happy, { args: { ...QUIET, hydrateRideAlong: false } })
-  const ride = await run('H-4c · (the same chain with the default: ride-along)', chain, happy, { args: QUIET })
+  // the cycle's own hydrations: the early one, beside the index, is off here (startup-0510 covers it)
+  const off = await run('H-4 · hydrateAhead:0 is the 0.8.1 label sequence', chain, happy, { args: { ...QUIET, hydrateAhead: 0, hydrateEarly: false } })
+  const on = await run('H-4b · (the same chain with prefetches of their own)', chain, happy, { args: { ...QUIET, hydrateRideAlong: false, hydrateEarly: false } })
+  const ride = await run('H-4c · (the same chain with the default: ride-along)', chain, happy, { args: { ...QUIET, hydrateEarly: false } })
   eq(off.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1', 'hydrate:w2'], 'hydrateAhead:0 — one just-in-time hydration per cycle, no prefetch')
   eq(on.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1', 'hydrate:p1'], 'hydrateRideAlong:false — PROJ-2 prefetched, no just-in-time hydration for it')
   eq(ride.labels.filter((l) => l.startsWith('hydrate:')), ['hydrate:w1'], 'default — PROJ-2 rides along in cycle 1\'s hydration: one dispatch for the chain')

@@ -32,6 +32,7 @@
 //  a fake `gh` that applies its --jq program with the real jq. H-2 runs beside H-3 … H-9: its 260-task
 //  reconcile is ~1,500 git calls (~20 s on macOS), while the lock trials and the hung fetch mostly
 //  wait. Every guard's lines still print in file order.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, existsSync, symlinkSync, readdirSync } from 'node:fs'
 import { spawnSync, spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -119,7 +120,7 @@ async function run(scenario, tasks, responder, { args = {}, index = {}, quiet = 
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   if (scenario && !quiet) section(scenario)
   return { result, calls, logs, labels: calls.map((c) => c.label), prompt: (l) => (calls.find((c) => c.label === l) || {}).prompt || '' }
 }
@@ -551,10 +552,10 @@ if (spawnSync('jq', ['--version']).status === 0) {
   const jq = (/const PR_VIEW_JQ = String\.raw`([^`]*)`/.exec(src) || [])[1]
   ok(!!jq && !/capture\("<!-- grimoire:state/.test(jq), 'PR_VIEW_JQ uses no first-match capture')
   const b64o = (o) => Buffer.from(JSON.stringify(o)).toString('base64')
-  const view = (body, isDraft = true) => spawnSync('jq', ['-r', jq], { input: JSON.stringify({ isDraft, body }), encoding: 'utf8' }).stdout.trim()
+  const view = (body, isDraft = true) => spawnSync('jq', ['-r', jq], { input: JSON.stringify({ headRefName: 'feat/x', isDraft, body }), encoding: 'utf8' }).stdout.trim()
   const body = `Title with <!-- grimoire:state v1 ${b64o({ session: 'SHADOW', ship: 98 })} --> in it\n\n<!-- grimoire:state v1 ${b64o({ session: 'REAL', ship: 3 })} -->`
-  eq(view(body), 'true REAL:3', 'the last marker (the real one) gives session and body generation')
-  eq(view('no marker', false), 'false -:0', 'no marker: -:0')
+  eq(view(body), 'feat/x true REAL:3', 'the head branch, then the last marker (the real one) gives session and body generation')
+  eq(view('no marker', false), 'feat/x false -:0', 'no marker: -:0')
 }
 
 rmSync(TMP, { recursive: true, force: true })

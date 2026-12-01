@@ -19,6 +19,7 @@
 //      omits, spells differently ('1.1') or answers with [] is kept, and the disagreement journaled
 //
 //  Same harness contract as the other loop tests: scripted agent stubs keyed by dispatch label.
+import { childWorkflow } from './support/child-workflow.mjs'
 import { body, lockArgs, lockShim, happy, tick, T, impl, sandbox, scriptOf, RUN_BRANCH, payloadOf } from './support/script-harness.mjs'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
@@ -49,7 +50,7 @@ async function run(scenario, responder, args = {}) {
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...lockArgs, ...args },
-    { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`); if (process.env.DBG && scenario.startsWith(process.env.DBG)) console.log(logs.join("\n"), "\nLABELS", calls.map((c) => c.label).join(" "), "\nDONE", JSON.stringify((result.done||[]).map((d) => d.id)), "\nNEEDS", JSON.stringify(result.needsAttention))
   return { result, calls, logs, labels: calls.map((c) => c.label) }
 }
@@ -81,7 +82,7 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
     if (label === 'impl:#2') { await tick(20); return impl('aaaaaaa') }
     if (label === 'impl:#3') { await tick(40); return impl('bbbbbbb', 'aaaaaaa') }
     if (label.startsWith('impl:')) return impl('ccccccc', 'bbbbbbb')
-  })
+  }, { hydrateEarly: false }) // the cycle's ride-along and prefetch (startup-0510 covers the early hydration)
   const hydrations = labels.filter((l) => l.startsWith('hydrate:'))
   const w1 = (calls.find((c) => c.label === 'hydrate:w1') || {}).prompt || ''
   ok(w1.includes('- #2 ') && w1.includes('- #3 ') && !w1.includes('- #4 '), 'cycle 1 hydrates #2 with #3 riding along (it waits on #2 only), not #4')
@@ -373,7 +374,7 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
   const fn = new AsyncFunction2('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, (th) => Promise.all(th.map((t) => Promise.resolve().then(t).catch(() => null))), async () => {}, (m) => logs.push(m), () => {},
-    { ...INPUTS, ...lockArgs }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+    { ...INPUTS, ...lockArgs }, { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   console.log('\n── 15b · the retry')
   const ledgers = calls.filter((c) => c.label.startsWith('ledger')).map((c) => c.label)
   ok(ledgers.join(',') === 'ledger,ledger~r1', `one retry after an empty answer (${ledgers.join(', ')})`)
@@ -472,7 +473,7 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
   ok(['parse-index', 'harness-context'].every((l) => c.labels.includes(l) && c.labels.includes(`${l}~d`) && !(c.calls.find((x) => x.label === `${l}~d`) || { opts: { agentType: 1 } }).opts.agentType), `the index and the harness context are sent again on the default subagent (${c.labels.filter((l) => /^(parse-index|harness-context)/.test(l)).join(', ')})`)
   ok(c.logs.filter((l) => /^◎ (parse-index|harness-context): grimoire:planner returned nothing — sent again on the default subagent$/.test(l)).length === 2, 'each said once')
   ok(c.labels.includes('preflight:grimoire:planner'), 'not proved by a reply: the planner is probed')
-  ok(c.calls.filter((x) => x.label.startsWith('hydrate:')).every((x) => !x.opts.agentType) && c.logs.some((l) => /planner did not answer — hydrations and replans run on the default subagent/.test(l)) && !c.result.error && c.result.done.length === 2, 'the run goes on without it, and says so')
+  ok(c.calls.filter((x) => x.label.startsWith('hydrate:')).every((x) => !x.opts.agentType) && c.labels.includes('hydrate:early') && c.logs.some((l) => /planner did not answer — hydrations and replans run on the default subagent/.test(l)) && !c.result.error && c.result.done.length === 2, 'the run goes on without it, and says so')
   const e = await run('18e · {preflight: false}: every start-up read on the default subagent, as before', responder, { ...GH, preflight: false })
   ok(e.calls.filter((x) => x.label === 'parse-index' || x.label === 'harness-context').every((x) => !x.opts.agentType) && !e.labels.some((l) => l.startsWith('preflight:')), 'no planner, no probe')
   const d = await run('18d · a built-in repo agent is never probed', responder, { repos: [{ ...INPUTS.repos[0], agent: 'general-purpose' }] })

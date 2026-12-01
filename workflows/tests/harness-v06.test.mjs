@@ -20,6 +20,7 @@
 //    • THE DECISION JOURNAL — chunked, idempotent writes with a line/byte receipt, run.json
 //      checkpoint, and cross-session resume from it
 //    • LEARNINGS BY RELEVANCE — hydration carries learnings for its own repos only
+import { childWorkflow } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 
 const DIR = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
@@ -61,7 +62,7 @@ async function run(scenario, tasks, responder, { extraArgs = {}, spent = () => 0
   const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...extraArgs },
-    { total: null, spent, remaining: () => Infinity }, async () => {})
+    { total: null, spent, remaining: () => Infinity }, childWorkflow)
   console.log(`\n── ${scenario}`)
   return { result, calls, logs, labels: calls.map((c) => c.label) }
 }
@@ -391,7 +392,7 @@ function journalWriter(prompt, { lie = false } = {}) {
     if (label.startsWith('impl:')) return IMPL_OK
     return PASSV
   }, { extraArgs: QUIET })
-  const hyd = calls.find((c) => c.label.startsWith('hydrate:')).prompt
+  const hyd = calls.find((c) => /^hydrate:w/.test(c.label)).prompt // the cycle's (the early one, beside the index, cannot know the cycle's repos yet)
   ok(/pin the serializer/.test(hyd) && /name the ticket/.test(hyd), 'its repo and the global learning are carried')
   ok(!/plan before apply/.test(hyd), "another repo's learning is not")
 }

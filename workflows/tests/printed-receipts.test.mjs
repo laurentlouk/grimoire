@@ -15,6 +15,7 @@
 //    • the receipts the engine reads from printed lines, for the outputs run #10 got wrong and the rest
 //    • a run whose writers return their real scripts' output verbatim writes its whole journal
 //    • a reply in the older per-step shape is still read as before
+import { childWorkflow } from './support/child-workflow.mjs'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -96,7 +97,7 @@ console.log('\n── R-3 · a run whose writers return their real scripts\' out
     specPath: 'docs/specs/x.md', planPath: 'docs/plans/x.md', project: 'PROJ-700', execute: true, precheck: false, verifyFindings: false,
     repos: [{ name: 'api', path: 'repositories/api', agent: 'backend-engineer', tags: ['backend'], gate: null }],
     runId: 'run-p', telemetry: { dir: tel, flushEvery: 4 }, pullPayloads: false,
-  }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  }, { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)
   const mech = calls.filter((c) => /^(journal#|ship:|ledger)/.test(c.label))
   ok(mech.length > 3 && mech.every((c) => c.opts.schema && c.opts.schema.required.join() === 'output'), `every mechanical dispatch asks for the printed lines (${[...new Set(mech.map((c) => c.label.replace(/[#:].*/, '')))].join(', ')})`)
   ok(mech.every((c) => /Then return EVERY line it printed, verbatim and in order, as `output`/.test(c.prompt)), 'and says so in its header')
