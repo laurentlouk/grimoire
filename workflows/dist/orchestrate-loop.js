@@ -148,6 +148,7 @@ const REVIEW_PANEL = [
 
 const RUNTIME_NAME = REVIEW_PANEL.find((p) => p.id === 'runtime').name
 const runtimeEvidence = new Map()
+const runClasses = new Map()
 
 const HARNESS_CONTEXT_SCHEMA = {
   type: 'object',
@@ -1225,7 +1226,7 @@ ${task.taskText}
 Spec excerpt:
 ${task.specExcerpt || '(see the spec/plan)'}
 
-${persona.id === 'contract' ? contractBlock(task) : ''}${fixedBlock(fixed)}${mode === 'terminal' ? sweepBlock(task) : rangeBlock(task, range)}${silencedBlock(task, mode, persona, range)}${persona.id === 'runtime' ? runtimeBlock(task) : ''}${integrity}${runBlock(task, who, reviewedHead(task, range))}`
+${persona.id === 'contract' ? contractBlock(task) : ''}${classesBlock()}${fixedBlock(fixed)}${mode === 'terminal' ? sweepBlock(task) : rangeBlock(task, range)}${silencedBlock(task, mode, persona, range)}${persona.id === 'runtime' ? runtimeBlock(task) : ''}${integrity}${runBlock(task, who, reviewedHead(task, range))}`
 }
 const featuresCli = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/scripts/features.mjs` : `${SCRIPTS_DIR}/../../scripts/features.mjs`)
 function runtimeBlock(task) {
@@ -1236,6 +1237,14 @@ function runtimeBlock(task) {
 node ${shArg(featuresCli())} touched --repo ${shArg(repoAt(task.repo))} --base ${shArg(BASE_BRANCH)} --ref ${shArg(task.branch || 'HEAD')}
 \`\`\`
 It lists the features this branch changed from the repo's \`docs/features.json\` at the branch: how a user reaches each, the cases to try, the setup and start commands. Run them in your own worktree (the "Running commands" block below), never in the shared checkout.`
+}
+function classesBlock() {
+  if (!runClasses.size) return ''
+  const top = [...runClasses].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 16).map(([c]) => `\`${c}\``)
+  return `## Classes already named in this run
+${top.join(' · ')}: reuse one when your finding is the same kind of defect (the brief's "Name the defect's class").
+
+`
 }
 const SILENCE_RE = 'eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|noqa|type: *ignore|pyright: *ignore|nolint|#!?[[]allow[(]|@suppresswarnings|swiftlint:disable|rubocop:disable|istanbul ignore|c8 ignore|v8 ignore|pragma: *no cover|nosonar|biome-ignore|deno-lint-ignore|[.]skip[(]|(^|[^a-z0-9_.$])(xit|xdescribe|xtest)[(]|@disabled|@ignore'
 const WORKAROUND_RE = 'workaround|work around|hack|kludge|quick.?fix|band.?aid|for now|temporar|monkey.?patch|good enough|silence'
@@ -1260,7 +1269,7 @@ The lines ${mode === 'terminal' ? 'the integrated branch' : 'this change'} ADDED
 \`\`\`bash
 { git -C ${shArg(repoAt(task.repo))} -c core.quotePath=false diff --no-color --no-ext-diff -U0 ${shArg(span)} || echo '!! the diff failed: read it yourself'; } | awk -v sr='${SILENCE_RE}' -v wr='${WORKAROUND_RE}' -v cm='${COMMENT_RE}' '${SILENCED_AWK}'
 \`\`\`
-Each line is a candidate matched on a keyword, not a verdict: judge it as your brief's "Silenced checks" section says.`
+Run it before your verdict, even when nothing else in your lens needs a command, and say in your summary how many lines it printed. Each line is a candidate matched on a keyword, not a verdict: judge it as your brief's "Silenced checks" section says.`
 }
 function fixedBlock(fixed) {
   const list = (fixed && Array.isArray(fixed.findings) ? fixed.findings : []).slice(0, 8)
@@ -4458,6 +4467,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     for (const r of reviews)
       emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
     for (const r of reviews) if (mode === 'terminal' && r.persona === RUNTIME_NAME && str(r.v.summary)) runtimeEvidence.set(task.repo, trim(r.v.summary.trim(), 2500))
+    for (const r of reviews) for (const c of findingClasses(r.v)) runClasses.set(c.class, (runClasses.get(c.class) || 0) + 1)
     const toHarness = (f) => mode === 'terminal' && GATING_SEVERITY.has(String(f.severity || '').toLowerCase()) && isHarnessPath(f.file)
     const findings = reviews.flatMap((r) => (r.v.findings || []).map((f) => ({ ...f, persona: r.persona, ...(toHarness(f) ? { harness: true } : {}) })))
     const routedToHarness = findings.filter((f) => f.harness)
@@ -7107,4 +7117,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 47599901ecb1e831050aec31ede6d18f559a3b22f95a58b1d3f1e82132d6a1dc · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 5fc9e7e49f9bccd1924e06944bb23346e3345e7bfaab3b536ca10d016140b83c · do not edit: scripts/build-engine.mjs

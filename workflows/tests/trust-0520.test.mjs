@@ -189,6 +189,19 @@ try {
     ok(!plain.labels.some((l) => l.startsWith('runtime:')) && !/runtime verifier ran and saw/.test(plain.prompt('gate:app')), 'no dispatch, and the gate is told nothing about it')
   }
 
+  // ══════ TR-7 · later reviewers see the classes this run has named, so one kind keeps one name ══════
+  {
+    let n = 0
+    const CLASSED = V('FAIL', [{ severity: 'major', file: 'src/a.ts', line: 3, issue: 'sum leaves the safe range', class: 'unsafe-integer-sum', check: 'test' }])
+    const { calls } = await run('TR-7 · break-it names a class; every later reviewer is shown it', (label) => (label.startsWith('break-it:') && n++ === 0 ? CLASSED : undefined))
+    const reviewers = calls.filter((c) => c.opts.agentType === 'grimoire:reviewer' && /You are reviewing as/.test(c.prompt))
+    const first = reviewers.filter((c) => /^(spec-hawk|break-it):PROJ-1$/.test(c.label))
+    const later = reviewers.filter((c) => /:final$/.test(c.label))
+    ok(first.length === 2 && first.every((c) => !/## Classes already named in this run/.test(c.prompt)), 'the first round names none: nothing was named yet')
+    ok(later.length > 0 && later.every((c) => /## Classes already named in this run\n`unsafe-integer-sum`: reuse one/.test(c.prompt)), 'every terminal reviewer is shown `unsafe-integer-sum`, to reuse')
+    ok(/One kind of defect gets one name/.test(readFileSync(`${DIR}/briefs/review.md`, 'utf8')) && /`unsafe-integer-sum` \(arithmetic/.test(readFileSync(`${DIR}/briefs/review.md`, 'utf8')), 'the brief gives the shared starter names')
+  }
+
   // ══════ TR-5 · the schema asks for both fields ══════
   {
     ok(/class: \{ type: 'string', description: 'the KIND of defect/.test(body) && /check: \{ type: 'string', enum: \['lint', 'type', 'test', 'api', 'none'\]/.test(body), 'VERDICT_SCHEMA: class, and check from a closed list')

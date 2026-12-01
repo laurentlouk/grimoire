@@ -63,6 +63,18 @@ it. The harness counts classes across runs: one that keeps coming back becomes t
 the project, so the next run never pays a reviewer to find it again. Severity is unchanged by
 either field.
 
+One kind of defect gets one name, whoever finds it: four reviewers once named the same sum
+past the safe-integer range four ways, and the count never added up. Reuse a name your header
+lists under "Classes already named in this run" when it is the same kind of defect. Otherwise
+use the closest of these, and coin a new name only for a kind none of them covers:
+`unsafe-integer-sum` (arithmetic that can leave the type's exact range) · `unescaped-terminal-output`
+(input reaching a terminal or log with its control characters) · `unvalidated-input` (input
+reaching a sink unchecked) · `swallowed-error` · `wrong-exit-code` · `misleading-error-message` ·
+`missing-edge-case` (an input the spec names, unhandled) · `spec-deviation` (behaviour the spec
+states otherwise) · `race-condition` · `resource-leak` · `injection` · `secret-exposure` ·
+`dead-code` · `missing-test` · `weakened-test` · `silenced-check` · `workaround-comment` ·
+`phased-out-pattern` · `missing-property-test`.
+
 ## Silenced checks, workaround comments, retired patterns
 When your header has a "Silenced checks and workaround comments" section, run it once and judge
 each line. An added suppression (a lint or type rule disabled, a test skipped, a coverage
