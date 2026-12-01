@@ -51,6 +51,10 @@ tool calls. What you could not settle goes in the report as open.
 - Memory: declarative dated facts only, within the caps the skill sets, add/replace/remove —
   removing stale entries is expected; list each removed entry verbatim in the report. Never
   narratives, environment paths, secrets, or one-offs.
+- Every `gh` call names its repository (`-R <owner>/<repo>`, the one the PRs above live in), and
+  the only PR you create, edit or comment on is the one you open. Without `-R`, `gh` acts on the
+  repository and branch of whatever checkout you are in: a learning step isolated in the wrong
+  repository once rewrote the description of an unrelated open PR there.
 - Do NOT merge the PR you open, and nothing in the run merges it either: a human merges every
   crystallize PR (the `crystallize` skill's "Merging it" says why, and what to report).
 - Docs follow code: where a doc disagreed with the shipped code, fix the doc.
