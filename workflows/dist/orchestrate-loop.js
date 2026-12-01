@@ -764,7 +764,7 @@ function indexPrompt(project, specPath, planPath, hook, claimOn, probeSession, k
 Every agent this run dispatches inherits the session's PreToolUse hooks, and a hook that hangs
 until its timeout slows EVERY command of the run, so measure how long a trivial command waits.
 The second call needs the first one's output: never send the two in the same message.
-1. \`${[...repoConfig.values()].map((r) => `git -C ${r.path} rev-parse --show-toplevel; git -C ${r.path} branch --show-current`).join('; ')}; echo "$HOME"; date +%s\`
+1. \`${[...repoConfig.values()].map((r) => `${repoGit(r.name)} rev-parse --show-toplevel; ${repoGit(r.name)} branch --show-current`).join('; ')}; echo "$HOME"; date +%s\`
 2. \`echo <the last number call 1 printed>; date +%s\`
 Return "toolLatencySec" = the second call's \`date\` minus the first call's, "repoRoots" =
 {name, root, branch} for each repo from call 1, and "home" = the $HOME it printed.`
@@ -1697,7 +1697,7 @@ rm -f "${target}.b64"; CK=$(cksum < "${target}" 2>/dev/null | awk '{ print $1 "/
 if [ "$CK" = ${crc}/${n} ] || [ "$CK" = -/${n} ]; then OK=1; else OK=0; rm -f "${target}"; fi`
 }
 
-const PR_VIEW_JQ = String.raw`"\(.isDraft) " + ((([(.body // "") | match("<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->"; "g") | .captures[0].string] | last) // "") | if . == "" then "-:0" else (try (@base64d | fromjson | "\(.session // "-"):\(.ship // 0)") catch "-:0") end)`
+const PR_VIEW_JQ = String.raw`"\(.headRefName // "") \(.isDraft) " + ((([(.body // "") | match("<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->"; "g") | .captures[0].string] | last) // "") | if . == "" then "-:0" else (try (@base64d | fromjson | "\(.session // "-"):\(.ship // 0)") catch "-:0") end)`
 const shipLockPath = (repo) => `G=$(git -C "$P" rev-parse --git-common-dir 2>/dev/null); case "$G" in '') G="$P/.git" ;; /*) ;; *) G="$P/$G" ;; esac; LKP="$G/grimoire-ship-${refToken(repo)}.lock"; HELD=0`
 const LOCK_NOW_FN = `now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; echo "$_n"; }`
 const LOCK_MUTEX_FN = `lkold() { [ -n "$(find "$1" -prune ! -newer "$2" 2>/dev/null)" ]; } # <dir> <stamp>: the dir has not changed since the stamp was made
@@ -1961,7 +1961,7 @@ const printedNum = (out, re) => {
   const m = re.exec(out)
   return m ? Number(m[1]) : 0
 }
-const RECEIPT_LINE = /^(PULL|LOCK|PUSH|PR|DRAFT|COMMENT|READY|UNKNOWN|DELTA|SEAL|SYNC|WRITER|LINES|BYTES|RUNJSON|RUNJSON_BYTES|LANDED|COST|RUNDIR|LEDGER|CHECK)\b/
+const RECEIPT_LINE = /^(PULL|LOCK|PUSH|PR|DRAFT|COMMENT|READY|UNKNOWN|FOREIGN|DELTA|SEAL|SYNC|WRITER|LINES|BYTES|RUNJSON|RUNJSON_BYTES|LANDED|COST|RUNDIR|LEDGER|CHECK)\b/
 function printedUnder(out, re, max = 6) {
   const L = out.split('\n')
   const i = L.findIndex((l) => re.test(l))
@@ -2018,6 +2018,8 @@ const PRINTED = {
       ...(failed ? { failedStep: failed } : {}),
       hookBlocked: !!push && push[1] === '0' && push[2] === '1',
       ready: /^READY\b/m.test(out),
+      foreign: (/^FOREIGN url=(\S+)/m.exec(out) || [])[1] || '',
+      pushStep: (/^PUSH ok=0\b.*\bstep=(\w+)/m.exec(out) || [])[1] || '',
       lockBusy: /^LOCK busy/m.test(out),
       lockMissing: /^LOCK missing/m.test(out),
       unknown: /^UNKNOWN\b/m.test(out),
@@ -2032,6 +2034,7 @@ const PRINTED = {
       sealed: !!seal && seal[1] === '1',
       already: /\balready=1\b/.test(rest),
       prUrl: (/\burl=(\S+)/.exec(rest) || [])[1] || '',
+      foreign: (/^FOREIGN url=(\S+)/m.exec(out) || [])[1] || '',
       ...(seal && seal[1] === '0' ? { failedStep: (/\bstep=(\S+)/.exec(rest) || [])[1] || '' } : {}),
       lockMissing: /^LOCK missing/m.test(out),
       detail: seal ? printedUnder(out, /^SEAL ok=/) : '',
@@ -2118,9 +2121,12 @@ function shipPrompt(repo, plan) {
       '# 2 · the PR, read before anything moves: out of draft it belongs to the gate (nothing is pushed to it, nothing rewritten); a newer description is never overwritten.',
       '#     A PR that cannot be read (gh failed: a 502, a timeout) is UNKNOWN, never a draft: it may be ready, so nothing is pushed or rewritten',
       'if command -v gh >/dev/null 2>&1; then',
-      ...(known ? [] : [`  [ -n "$U" ] || U=$( (cdir "$P" && to 30 gh pr list --head ${branch} --state open --json url --jq '.[0].url // empty') 2>/dev/null) || { U=; UNK=1; }`]),
+      `  prl() { U=$( (cdir "$P" && to 30 gh pr list --head ${branch} --state open --json url --jq '.[0].url // empty') 2>/dev/null) || { U=; UNK=1; }; }`,
+      `  V=; HR=; prv() { V=$( (cdir "$P" && to 30 gh pr view "$1" --json headRefName,isDraft,body --jq '${PR_VIEW_JQ}') 2>/dev/null) || V=; HR=; case "$V" in *\\ *) HR=\${V%% *}; V=\${V#* } ;; esac; }`,
+      ...(known ? [] : ['  [ -n "$U" ] || prl']),
+      '  [ -n "$U" ] && prv "$U"',
+      `  if [ -n "$HR" ] && [ "$HR" != ${shq(branch)} ]; then echo "FOREIGN url=$U head=$HR"; prl; V=; [ -n "$U" ] && prv "$U"; fi`,
       '  if [ -n "$U" ]; then',
-      `    V=$( (cdir "$P" && to 30 gh pr view "$U" --json isDraft,body --jq '${PR_VIEW_JQ}') 2>/dev/null) || V=`,
       '    case "$V" in true\\ *) DR=true ;; false\\ *) DR=false; RD=1; echo "READY url=$U" ;; *) UNK=1 ;; esac',
       '    PG=${V#* }; PS=${PG%%:*}; PN=${PG##*:}; case "$PN" in \'\'|*[!0-9]*) PN=0 ;; esac',
       '    [ "$PS" = "$SES" ] && [ "$PN" -gt "$GEN" ] && NEWER=1',
@@ -2145,6 +2151,7 @@ function shipPrompt(repo, plan) {
       '  R=$(cut -f1 "$O" | head -n 1)',
       '  if [ "$WT" != 1 ]; then echo "PUSH ok=0 hook=0 step=worktree"; tail -n 5 "$O"; PUSHOK=0',
       '  elif [ "$RC" -ne 0 ]; then echo "PUSH ok=0 hook=0 step=remote exit=$RC"; tail -n 5 "$O"; PUSHOK=0',
+      `  elif ! git -C "$P" merge-base --is-ancestor ${h} refs/heads/${branch} >/dev/null 2>&1; then echo "PUSH ok=0 hook=0 step=head"; PUSHOK=0`,
       ...(carry
         ? [
             '  else',
@@ -2296,6 +2303,12 @@ function sealPrompt(repo, prUrl, marker, delta = null) {
     'elif [ "$LK" != 1 ]; then echo "SEAL ok=0 step=lock"',
     'elif ! command -v gh >/dev/null 2>&1; then echo "SEAL ok=0 step=gh"',
     'else',
+    ...(str(prUrl)
+      ? [
+          `  HR=$( (cdir "$P" && to 30 gh pr view "$U" --json headRefName --jq '.headRefName // ""') 2>/dev/null) || HR=`,
+          `  if [ -n "$HR" ] && [ "$HR" != ${shq(branch)} ]; then echo "FOREIGN url=$U head=$HR"; U=; fi`,
+        ]
+      : []),
     `  [ -n "$U" ] || U=$( (cdir "$P" && to 30 gh pr list --head ${branch} --state open --json url --jq '.[0].url // empty') 2>/dev/null)`,
     '  if [ -z "$U" ]; then echo "SEAL ok=0 step=find"',
     '  elif ! (cdir "$P" && to 30 gh pr view "$U" --json body --jq .body) >"$B" 2>"$O"; then echo "SEAL ok=0 url=$U step=view"; tail -n 5 "$O"',
@@ -2714,6 +2727,13 @@ function takePrUrl(st, repo, v, label) {
   }
   st.prUrl = u
   return true
+}
+function forgetForeignPr(st, repo, foreign, label) {
+  const u = asPrUrl(foreign)
+  if (!u || st.prUrl !== u) return
+  log(`⚠ ${label}: ${u} is not ${repo}'s run branch's pull request (its head is another branch) — left as it is, and forgotten`)
+  emit('pr-foreign', { repo, url: u })
+  st.prUrl = ''
 }
 const shaEq = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
 
@@ -5700,6 +5720,7 @@ function bookShip(repo, plan, r, label) {
   const halting = plan.mode === 'halt'
   const ev = { repo, mode: plan.mode, head: plan.head, pushed: plan.push ? false : null, failedStep: null }
   let detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
+  if (r) forgetForeignPr(st, repo, r.foreign, label)
   if (r) takePrUrl(st, repo, r.prUrl, label)
   const foundReady = !!r && (r.ready === true || (str(r.prUrl) && r.draft === false && r.pushed !== true && !r.failedStep))
   if (foundReady || (r && str(r.prUrl) && r.draft === false)) st.draft = false
@@ -5743,7 +5764,10 @@ function bookShip(repo, plan, r, label) {
   if (pushFailed) {
     st.pushFailures++
     if (!halting) {
-      requestEnvCheck(`a failed push of ${repo}`)
+      if (r && r.pushStep === 'head') {
+        ev.pushStep = 'head'
+        log(`⚠ ${label}: ${shortSha(plan.head)} is not on ${repo}'s local run branch ${runBranchFor(repo)} — never pushed; the next landing's ship (or the terminal slot) pushes what the branch holds`)
+      } else requestEnvCheck(`a failed push of ${repo}`)
       if ((r && r.hookBlocked) || st.pushFailures >= SHIP_PUSH_FAILURES) {
         st.disabled = 'push'
         log(`⚠ ${repo} refuses incremental pushes${r && r.hookBlocked ? ' (a pre-push hook)' : ` (${st.pushFailures} failed pushes in a row)`} — no more ships for it until the terminal slot or a halt; set repos[].deliver: 'end' to skip the attempt`)
@@ -6154,6 +6178,10 @@ async function sealMarker(repo, marker) {
       r = await seal(`${label}.inline`)
     }
     bookDelta(repo, delta, r, label)
+    if (r) {
+      forgetForeignPr(shipStateOf(repo), repo, r.foreign, label)
+      takePrUrl(shipStateOf(repo), repo, r.prUrl, label)
+    }
     const ok = !!r && r.sealed === true
     emit('seal', { repo, ok, already: ok && r.already === true, step: (r && str(r.failedStep)) || null, round: n + 1 })
     if (ok) {
@@ -7100,4 +7128,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 d2dfd7f108db2513373407e4b40a3126e6bf6b08bdb634fc3f69bd97e620914e · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 d05c4f5498aba0fae6739e8264344fda98cc64bcb93f7f0baabddaa16a9061fe · do not edit: scripts/build-engine.mjs

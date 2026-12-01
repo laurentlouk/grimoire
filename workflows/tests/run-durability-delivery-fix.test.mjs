@@ -122,20 +122,21 @@ const a = process.argv.slice(2), op = a[0] + ' ' + a[1]
 const opt = (k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined }
 const url = rd('url').trim()
 if (op === 'pr list') { if (url && rd('state', 'OPEN').trim() === 'OPEN') process.stdout.write(url + '\\n'); process.exit(0) }
-if (op === 'pr create') { wr('url', 'https://github.com/x/y/pull/9'); wr('draft', a.includes('--draft') ? 'true' : 'false'); wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('create'); process.stdout.write('https://github.com/x/y/pull/9\\n'); process.exit(0) }
+if (op === 'pr create') { wr('url', 'https://github.com/x/y/pull/9'); wr('head', opt('--head') || ''); wr('draft', a.includes('--draft') ? 'true' : 'false'); wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('create'); process.stdout.write('https://github.com/x/y/pull/9\\n'); process.exit(0) }
 if (op === 'pr edit') { wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('edit'); process.exit(0) }
 if (op === 'pr comment') { fs.appendFileSync(path.join(S, 'comments'), fs.readFileSync(opt('--body-file'), 'utf8') + '\\n<<<END>>>\\n'); log('comment'); process.exit(0) }
 if (op === 'pr ready') { wr('draft', 'false'); log('ready'); process.exit(0) }
 if (op === 'pr view') {
-  const all = { isDraft: rd('draft', 'true').trim() === 'true', body: rd('body') }
+  const all = { headRefName: rd('head').trim() || null, isDraft: rd('draft', 'true').trim() === 'true', body: rd('body') }
   const json = {}; for (const f of (opt('--json') || '').split(',')) json[f] = all[f]
   const jq = opt('--jq')
   if (${HAS_JQ}) { const r = spawnSync('jq', ['-r', jq], { input: JSON.stringify(json), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0) }
   if (jq === '.isDraft') { process.stdout.write(String(all.isDraft) + '\\n'); process.exit(0) }
+  if (jq.startsWith('.headRefName')) { process.stdout.write((all.headRefName || '') + '\\n'); process.exit(0) }
   if (jq === '.body') { process.stdout.write(all.body + '\\n'); process.exit(0) }
   const m = /<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->/.exec(all.body || '')
   let g = '-:0'; try { if (m) { const o = JSON.parse(Buffer.from(m[1], 'base64').toString('utf8')); g = (o.session || '-') + ':' + (o.ship || 0) } } catch (e) {}
-  process.stdout.write(all.isDraft + ' ' + g + '\\n'); process.exit(0)
+  process.stdout.write((all.headRefName || '') + ' ' + all.isDraft + ' ' + g + '\\n'); process.exit(0)
 }
 process.exit(0)
 `

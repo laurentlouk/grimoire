@@ -113,13 +113,13 @@ if (rd('faillist') && op === 'pr list') { log('list-failed'); process.stderr.wri
 const url = rd('url').trim()
 const delay = Number(rd('delay', '0'))
 if (delay && (op === 'pr edit' || op === 'pr ready')) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay) }
-if (op === 'pr list') { if (url && rd('state', 'OPEN').trim() === 'OPEN') process.stdout.write(url + '\\n'); process.exit(0) }
-if (op === 'pr create') { wr('url', 'https://github.com/x/y/pull/9'); wr('draft', a.includes('--draft') ? 'true' : 'false'); wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('create'); process.stdout.write('https://github.com/x/y/pull/9\\n'); process.exit(0) }
+if (op === 'pr list') { const h = opt('--head'), head = rd('head').trim(); if (url && rd('state', 'OPEN').trim() === 'OPEN' && !(h && head && h !== head)) process.stdout.write(url + '\\n'); process.exit(0) }
+if (op === 'pr create') { wr('url', 'https://github.com/x/y/pull/9'); wr('head', opt('--head') || ''); wr('draft', a.includes('--draft') ? 'true' : 'false'); wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('create'); process.stdout.write('https://github.com/x/y/pull/9\\n'); process.exit(0) }
 if (op === 'pr edit') { wr('body', fs.readFileSync(opt('--body-file'), 'utf8')); log('edit'); process.exit(0) }
 if (op === 'pr comment') { fs.appendFileSync(path.join(S, 'comments'), fs.readFileSync(opt('--body-file'), 'utf8') + '\\n<<<END>>>\\n'); log('comment'); process.exit(0) }
 if (op === 'pr ready') { wr('draft', 'false'); log('ready'); process.exit(0) }
 if (op === 'pr view') {
-  const all = { isDraft: rd('draft', 'true').trim() === 'true', body: rd('body') }
+  const all = { headRefName: rd('head').trim() || null, isDraft: rd('draft', 'true').trim() === 'true', body: rd('body') }
   const json = {}; for (const f of (opt('--json') || '').split(',')) json[f] = all[f]
   const jq = opt('--jq')
   const r = spawnSync('jq', ['-r', jq], { input: JSON.stringify(json), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)

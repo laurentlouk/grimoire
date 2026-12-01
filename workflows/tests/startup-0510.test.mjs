@@ -15,6 +15,7 @@
 //      project, repos and agents; its JSON is what the loader returns; the four steps stay as the
 //      fallback, anchored at the root
 //    • a memory string the loader returned as a pair of quotes is empty, never pasted into a brief
+//    • the session probe names each repo under the root (run #12 probed the session's own folder)
 //    • the first cycle is hydrated BESIDE the index, once the harness context is in: it lists its own
 //      issues, carries the memory and learnings, and the loop adopts its tasks before the first cycle,
 //      checked against the index (a task it does not list is dropped, a blocked one waits as a prefetch,
@@ -88,6 +89,14 @@ try {
     ok(!r.prompt('hydrate:w1').includes('## Harness memory'), 'no harness-memory block in the hydration')
     ok(/## Your memory [^\n]*\n\(no entries yet\)\n/.test(r.prompt('impl:PROJ-1')) && !r.prompt('impl:PROJ-1').includes("\n''\n"), "the implementer's memory reads as empty, not as a pair of quotes")
     ok(r.calls.filter((c) => /^(spec-hawk|break-it|precheck)/.test(c.label)).some((c) => c.prompt.includes('Reviewers cite path:line (2026-11-01).')), 'a real entry still reaches its agent')
+  }
+  {
+    // run #12: the probe's `git -C .` ran in the session's folder (another checkout), so the run's
+    // checkout roots, and every path it scrubs, were that folder's
+    const r = await run('PR-1 · the session probe names each repo under the root', [T('PROJ-1')], happy,
+      { args: { root: '/ws', repos: [{ name: 'api', path: '.', agent: 'backend-engineer', gate: null }, { name: 'web', path: 'web', agent: 'web-engineer', gate: null }] } })
+    const probe = (/1\. `([^`]+)`/.exec(r.prompt('parse-index').split('## Also PROBE this session')[1] || '') || [])[1] || ''
+    ok(probe.startsWith('git -C /ws rev-parse --show-toplevel; git -C /ws branch --show-current; git -C /ws/web rev-parse --show-toplevel; git -C /ws/web branch --show-current;'), `absolute under the root, never relative to wherever the agent starts (${probe.slice(0, 90)}…)`)
   }
   {
     console.log('\n── EH-1 · the first cycle is hydrated beside the index, and the loop takes its tasks')

@@ -114,7 +114,9 @@ const LAST = SHELLS[SHELLS.length - 1] || 'sh' // dash where it is installed (CI
   console.log(`   besides their paths · gate prompt: ${shell(file.gate)} bytes (${shell(inline.gate)} with the lock inline) · its three lock scripts: ${locks} bytes (${was} inline) · ship script: ${shell(f.land)} (${shell(i.land)}) · seal script: ${shell(f.seal)} (${shell(i.seal)})`)
   ok(shell(file.gate) < 7700, `the gate's prompt is under 7,700 bytes besides its paths (${shell(file.gate)})`)
   ok(locks < 2300, `the gate's three lock scripts together are under 2,300 bytes besides their paths (${locks}, against ${was} inline)`)
-  ok(shell(f.land) < 9350 && shell(i.land) - shell(f.land) > 6100, `the ship script retypes ${shell(i.land) - shell(f.land)} bytes fewer (${shell(f.land)} against ${shell(i.land)}, besides their paths)`)
+  // 9,500 since 0.51.0: the check that the landed head is on the run branch and that a known PR is the
+  // run branch's added about 500 bytes (the bound was 9,350)
+  ok(shell(f.land) < 9500 && shell(i.land) - shell(f.land) > 6100, `the ship script retypes ${shell(i.land) - shell(f.land)} bytes fewer (${shell(f.land)} against ${shell(i.land)}, besides their paths)`)
   ok(shell(f.seal) < 4400, `the seal script is under 4,400 bytes besides its paths (${shell(f.seal)})`)
   ok(/`LOCK missing`[^\n]*failedStep `lock`/.test(file.gate) && !/`LOCK missing`/.test(inline.gate), 'the gate is told what LOCK missing means (only while its scripts use the file)')
   const ship = read(join(ROOT, 'workflows', 'briefs', 'ship.md')) || '', gate = read(join(ROOT, 'workflows', 'briefs', 'gate.md')) || ''
