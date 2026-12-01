@@ -95,9 +95,9 @@ try {
 
   section('the team-agent template')
   const fm = (/^---\n([\s\S]*?)\n---/.exec(readFileSync(new URL('../../templates/team-agent.md', import.meta.url), 'utf8')) || [])[1] || ''
-  const denied = ((/^disallowedTools: (.+)$/m.exec(fm) || [])[1] || '').split(', ')
-  eq(denied, ['connectors', 'directory', 'host', 'pr', 'session', 'session_mgmt', 'settings', 'sidebar', 'turn', 'view', 'window'].map((s) => `mcp__ccd_${s}__*`),
-    "the template withholds the desktop app's servers, one documented mcp__<server>__* entry each (no prefix wildcard)")
+  const tools = ((/^tools: (.+)$/m.exec(fm) || [])[1] || '').split(', ')
+  eq(tools, ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'mcp__plugin_grimoire_graph__*'],
+    'the template is an allowlist: the file and shell tools and the code graph; no Skill tool, no other MCP server (setup adds the repo\'s own)')
 } finally {
   rmSync(ROOT, { recursive: true, force: true })
 }

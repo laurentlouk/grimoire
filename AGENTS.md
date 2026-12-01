@@ -30,6 +30,7 @@ Agents never write memory mid-task. The lesson is extracted afterwards by `cryst
                                      • security-scout    (authn/authz, secrets, input, advisories)
                                      • perf-scout        (where time/memory goes)
                                      • scribe            (runs the loop's scripts)
+                                     • planner           (the loop's hydrations, replans)
 ```
 
 **Explore before asking; don't guess — every agent, every tier.** If a fact is discoverable in the docs, the code, schemas, contracts, config or git history, the agent finds it before asking, and never states a discoverable fact as a guess. Only decisions the owner holds (product/UX calls, cost or vendor trade-offs, priorities, context outside the codebase) travel back as a question, and an inconclusive search says what was checked and what is still unknown. The rule lives in the definitions themselves (`templates/team-agent.md`, every `agents/*.md`, the loop's briefs and dispatch header, and the skills that ask), so a project does not have to add it to its own instructions.
@@ -61,6 +62,7 @@ Create one from `templates/team-agent.md` per repository. Interactive dispatches
 | `security-scout` | one security question: authn/authz path, secret handling, input validation, dependency advisories | sonnet |
 | `perf-scout` | where time or memory goes on a path; measured apart from inferred | sonnet |
 | `scribe` | the loop's mechanical hand: runs the one verbatim script a journal flush, ship, seal, SYNC, environment check or ledger dispatch carries, and returns what it printed. `tools: Read, Bash`, so each of those dispatches costs a fraction of a general agent's | haiku |
+| `planner` | the loop's planning hand: hydrates an issue into a fully specified task and replans from the current state, reading the tracker through its CLI, the spec, the plan and the code. `tools: Read, Grep, Glob, Bash` and the code graph: used for those dispatches only when the tracker hint names a CLI (`gh`), since an MCP tracker needs the session's tools | sonnet |
 
 ## Specialists
 

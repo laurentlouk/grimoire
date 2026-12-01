@@ -1,0 +1,158 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  PULL: a mechanical script takes its data blocks from the agent's own transcript
+//  (orchestrate-loop.js)
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Run:  node workflows/tests/pull-payloads.test.mjs
+//
+//  Journal chunks, run.json, PR bodies and the ledger travel as base64 heredocs the agent used to
+//  retype: about 1 dispatch in 10 mis-copied one on live runs, and the typing was most of each
+//  dispatch's output. Claude Code saves a subagent's prompt in its transcript, so the prompt now
+//  leads with a short `sh` script that takes the whole script from there, checks it and runs it.
+//
+//  What this locks down, by running the real scripts under bash against a fake config dir:
+//    • with the transcript, the fast path prints PULL ok and the journal is written exactly as the
+//      full script writes it: every receipt confirms its chunk, nothing mismatched, every event on disk
+//    • it is ~1.2 kB whatever the full script holds, and carries none of it: the agent types only that
+//    • no transcript, no node, or a block that differs by one character → PULL missing, nothing written,
+//      and the full script (still in the prompt, unchanged) writes it
+//    • {pullPayloads: false}, or a payload too small to be worth it: no fast path at all
+import { readFileSync, readdirSync, mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { body, fastOf, scriptOf } from './support/script-harness.mjs'
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+let PASS = 0, FAIL = 0
+const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
+const TMP = mkdtempSync(join(tmpdir(), 'grimoire-pull-'))
+let n = 0
+const fresh = (tag) => { const d = join(TMP, `${tag}-${++n}`); mkdirSync(d, { recursive: true }); return d }
+
+const REPOS = [{ name: 'api', path: 'repositories/api', agent: 'backend-engineer', tags: ['backend'], gate: null }]
+const INPUTS = { specPath: 'docs/specs/x.md', planPath: 'docs/plans/x.md', project: 'PROJ-700', repos: REPOS, precheck: false, verifyFindings: false, execute: true }
+const T = (i) => ({ id: `PROJ-${i}`, ticket: `PROJ-${i}`, repo: 'api', agent: 'backend-engineer', slice: 1, sliceLabel: 'v', order: i, taskText: `Build ${i}`, deferred: false, files: [`src/f${i}.ts — add ${i}`], dependsOn: i > 1 ? [`PROJ-${i - 1}`] : [] })
+const IMPL = (i) => ({ status: 'DONE', summary: `built ${i}`, commits: [`a${i}aaaaa`], baseSha: '0000000', startSha: '0000000', headSha: `a${i}aaaaa`, filesChanged: [`src/f${i}.ts`] })
+const indexOf = (tasks) => ({ slices: [{ slice: 1, sliceLabel: 'v', issues: tasks.map((t) => ({ id: t.id, title: `Title of ${t.id}`, repo: 'api', state: 'todo', assignee: '', dependsOn: t.dependsOn })) }], hookProblems: [] })
+const receiptOf = (out) => {
+  const num = (re) => Number((re.exec(out) || [])[1] || 0)
+  return { writer: /^WRITER missing/m.test(out) ? 'missing' : 'ok', runDir: (/^RUNDIR (.+)$/m.exec(out) || [])[1] || '', lines: num(/^LINES (\d+)$/m), bytes: num(/^BYTES (\d+)$/m), runJson: (/^RUNJSON (ok|kept|bad)\b/m.exec(out) || [])[1], runJsonBytes: num(/^RUNJSON_BYTES (\d+)$/m), landed: num(/^LANDED ok (\d+)$/m) }
+}
+const bash = (script, env = {}) => spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, ...env } })
+// Where Claude Code keeps a workflow subagent's transcript. Its first message relays the user's request;
+// the next holds the computed task, every line INDENTED by two spaces (as a live run saved it), unless
+// `indent` says otherwise.
+function transcript(cfg, label, prompt, indent = '  ') {
+  const d = join(cfg, 'projects', '-x-proj', 'sess-1', 'subagents', 'workflows', 'wf_abc')
+  mkdirSync(d, { recursive: true })
+  const f = join(d, `agent-${label.replace(/[^a-z0-9]/gi, '')}${++n}.jsonl`)
+  const relay = { type: 'user', message: { role: 'user', content: '[Workflow harness — user request] The harness relays, verbatim and indented below, the user request.\n  build it' } }
+  const task = { type: 'user', message: { role: 'user', content: `[Workflow harness — computed task] The task text below was computed at runtime.\n\n${prompt.split('\n').map((l) => indent + l).join('\n')}` } }
+  writeFileSync(f, [relay, task, { type: 'attachment', attachment: { type: 'date' } }].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  return f
+}
+
+async function run(tasks, journalAgent, args = {}) {
+  const calls = []
+  const agent = async (prompt, opts = {}) => {
+    const label = opts.label || '?'
+    calls.push({ label, prompt, opts })
+    if (label === 'parse-index') return indexOf(tasks)
+    if (label.startsWith('hydrate:')) return { tasks: tasks.filter((t) => prompt.includes(`- ${t.id} `)) }
+    if (label === 'harness-context') return { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [] }
+    if (label.startsWith('journal#')) return journalAgent(label, prompt)
+    if (label.startsWith('ledger')) return { path: 'runs/x.json', branch: 'harness/run-x' }
+    if (label.startsWith('impl:')) return IMPL(+label.split('-')[1])
+    if (label.startsWith('gate:')) return { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x/y/pull/9' }
+    if (label.startsWith('ship:')) return { pushed: true, remoteHead: 'x', prUrl: 'https://github.com/x/y/pull/9', draft: true }
+    return { verdict: 'PASS', findings: [], summary: 'PASS' }
+  }
+  const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
+  const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
+  const logs = []
+  const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, ...args }, { total: null, spent: () => 0, remaining: () => Infinity }, async () => {})
+  return { result, calls, logs, journals: calls.filter((c) => c.label.startsWith('journal#')) }
+}
+const events = (dir) => (existsSync(join(dir, 'events')) ? readdirSync(join(dir, 'events')).filter((f) => f.endsWith('.jsonl')).flatMap((f) => readFileSync(join(dir, 'events', f), 'utf8').trim().split('\n')) : [])
+
+try {
+  {
+    console.log('\n── PL-1 · with the transcript: PULL ok, and the journal is written as the full script writes it')
+    const TEL = fresh('tel'), CFG = fresh('cfg')
+    const outs = []
+    const r = await run([T(1), T(2)], (label, p) => {
+      const fast = fastOf(p)
+      if (!fast) return receiptOf(bash(scriptOf(p)).stdout)
+      transcript(CFG, label, p)
+      const out = bash(fast, { CLAUDE_CONFIG_DIR: CFG }).stdout
+      outs.push({ label, out, fast, full: scriptOf(p) })
+      return receiptOf(out)
+    }, { runId: 'run-p', telemetry: { dir: TEL } })
+    const j = r.result.telemetry && r.result.telemetry.journal
+    ok(outs.length >= 2, `the flushes led with a fast path (${outs.length} of ${r.journals.length})`)
+    ok(outs.every((o) => /^PULL ok$/m.test(o.out)), 'every fast path printed PULL ok')
+    ok(!!j && j.mismatches === 0 && !j.lost, `no chunk mismatched or was lost (${JSON.stringify(j && { written: j.written, mismatches: j.mismatches, lost: j.lost })})`)
+    const D = join(TEL, 'run-p')
+    ok(existsSync(join(D, 'run.json')) && events(D).length === j.written, `every confirmed event is on disk (${events(D).length}/${j && j.written}) and run.json too`)
+    ok(outs.every((o) => !o.fast.includes("<<'GRIMOIRE_EOF'") && o.fast.length < 1400 && o.fast.length < o.full.length), `the fast path is the same ~1.2 kB whatever the script, with none of its base64 (${outs.map((o) => `${o.fast.length}/${o.full.length}`).join(' ')})`)
+    ok(outs.every((o) => o.full.trimEnd().endsWith(`# grimoire-script ${/NONCE=([0-9a-f]+)/.exec(o.fast)[1]}`)), "the full script ends with the fast path's marker")
+    ok(readdirSync(D).every((f) => !/\.b64$|\.\d+$/.test(f)), 'no payload or temporary file left in the run dir')
+  }
+  {
+    console.log('\n── PL-1b · a transcript that saved the prompt unindented works too')
+    const TEL = fresh('tel'), CFG = fresh('cfg')
+    let pulled = 0
+    const r = await run([T(1), T(2)], (label, p) => {
+      const fast = fastOf(p)
+      if (!fast) return receiptOf(bash(scriptOf(p)).stdout)
+      transcript(CFG, label, p, '')
+      const out = bash(fast, { CLAUDE_CONFIG_DIR: CFG }).stdout
+      if (/^PULL ok$/m.test(out)) pulled++
+      return receiptOf(out)
+    }, { runId: 'run-u', telemetry: { dir: TEL } })
+    ok(pulled > 0 && r.result.telemetry.journal.mismatches === 0, `PULL ok on every fast path (${pulled}), nothing mismatched`)
+  }
+  {
+    console.log('\n── PL-2 · no transcript, no node, or a block one character off → PULL missing, nothing written; the full script writes it')
+    for (const [why, setup] of [
+      ['no transcript', () => ({})],
+      ['no node on PATH', (CFG, label, p) => { transcript(CFG, label, p); return { PATH: '/usr/bin:/bin' } }],
+      ['a block one character off', (CFG, label, p) => { const m = /<<'GRIMOIRE_EOF'\n(\S{20})/.exec(p); transcript(CFG, label, p.replace(m[1], m[1].slice(0, 10) + (m[1][10] === 'A' ? 'B' : 'A') + m[1].slice(11))); return {} }],
+    ]) {
+      if (why === 'no node on PATH' && spawnSync('/bin/sh', ['-c', 'PATH=/usr/bin:/bin command -v node']).status === 0) { console.log('   · (skipped: node is in /usr/bin or /bin here)'); continue }
+      const TEL = fresh('tel'), CFG = fresh('cfg')
+      let missing = 0, wrote = 0
+      const r = await run([T(1)], (label, p) => {
+        const fast = fastOf(p)
+        if (!fast) return receiptOf(bash(scriptOf(p)).stdout)
+        const env = setup(CFG, label, p)
+        const before = events(join(TEL, 'run-m')).length
+        const out = bash(fast, { CLAUDE_CONFIG_DIR: CFG, ...env }).stdout
+        if (/^PULL missing$/m.test(out)) missing++
+        wrote += events(join(TEL, 'run-m')).length - before
+        return receiptOf(bash(scriptOf(p)).stdout) // the agent then runs the full script, as told
+      }, { runId: 'run-m', telemetry: { dir: TEL } })
+      const j = r.result.telemetry.journal
+      ok(missing > 0 && wrote === 0, `${why}: PULL missing, and the fast path wrote nothing (${missing} flush(es))`)
+      ok(j.mismatches === 0 && events(join(TEL, 'run-m')).length === j.written, `${why}: the full script wrote the journal whole (${j.written} event(s))`)
+    }
+  }
+  {
+    console.log("\n── PL-3 · {pullPayloads: false}: no fast path; the prompt is the full script alone, as before")
+    const TEL = fresh('tel')
+    const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-o', telemetry: { dir: TEL }, pullPayloads: false })
+    ok(r.journals.length > 0 && r.journals.every((c) => !fastOf(c.prompt) && !c.prompt.includes('# grimoire-script')), 'no flush carries a fast path or a marker')
+    ok(r.result.telemetry.journal.mismatches === 0, 'and the journal is written')
+  }
+  {
+    console.log('\n── PL-4 · the fast path only rides mechanical dispatches')
+    const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-q', telemetry: { dir: fresh('tel') } })
+    const withFast = r.calls.filter((c) => fastOf(c.prompt)).map((c) => c.label.replace(/[#:].*/, ''))
+    ok(withFast.length > 0 && withFast.every((k) => ['journal', 'ship', 'seal', 'ledger', 'sync', 'env'].includes(k)), `only journal, ship, seal, ledger, SYNC or env dispatches (${[...new Set(withFast)].join(', ')})`)
+  }
+} finally {
+  rmSync(TMP, { recursive: true, force: true })
+}
+console.log(`\n${PASS} passed · ${FAIL} failed`)
+process.exit(FAIL ? 1 : 0)

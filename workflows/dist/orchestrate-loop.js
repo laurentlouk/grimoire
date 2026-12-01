@@ -1,7 +1,7 @@
 export const meta = {
   name: 'orchestrate-loop',
   description:
-    'OPTIONAL adaptive build LOOP: run the `implement` ⇄ `review` half of the design pipeline unattended over a FULL tracker project from `to-issues` — dispatching one owning agent per repo (implement) and a diverse-lens review panel SPLIT BY SCOPE: per task, spec review + a build-safety core (adversarial QA, + data-integrity on backend/infra repos) gates whether dependents may build on the change; once per repo, AT PROJECT END (one final wave, all repos in parallel), a TERMINAL quality sweep (SRE · human-interface · a11y · privacy · store review) reviews the whole integrated run branch, then the repo\'s own gate command + PR — the expensive gates are paid exactly ONCE, on the final tree, never while implementation runs. Scheduling is CONTINUOUS and dependsOn-driven, straight from the tickets: an issue dispatches the MOMENT everything blocking it has landed — no wave barrier, so a slow task in one repo never idles ready dependents elsewhere — parallel across repos AND within a repo when declared files are disjoint (worktree lanes merged by a serialized integrate step, up to maxPerRepo in flight); ready order is slice, then transitive downstream unlocked (critical path), never a barrier. Parsing is two-phase so any project size fits — a lightweight slice INDEX up front, then per-cycle just-in-time hydration; issues already done/canceled in the tracker are absorbed, so re-invoking resumes. The first review of a stage is always its full panel; after a fix, a cheap GUARD verifies the fix diff against the blocking findings and either passes the stage (no panel re-run) or triggers a full re-review. When failures leave work blocked it RE-PLANS from the current state (A* from where we are, not a restart) — failures become learning. Hydration doubles as the SELECTOR (agent × model per task, validated against the roster, escalated to opus on repeated fixes or a replan after a code failure); a cheap PRECHECK stops an unreviewable diff before the panel, and a VERIFIER checks each blocking finding against the code before it buys a fix. Every decision is written to a local DECISION JOURNAL (chunked, receipt-checked, with a resume checkpoint) that /grimoire:logs renders; a run-level output-token cap and optional tracker claims make unattended runs safer. LEARNS across runs: loads harness + per-agent memory and prior run ledgers at start, pastes each agent\'s memory into its brief, writes a run ledger at the end, and — after the PRs — runs the `crystallize` skill once to patch/create skills, add memory facts and sync docs in ONE reviewable PR. REQUIRES the design half\'s three artifacts — {specPath} (roast), {planPath} (to-plan), {project} (to-issues) — plus {repos} (the repo/agent/gate config), and refuses to start when any is missing. Stops at PRs — merge and deploy stay manual.',
+    'OPTIONAL adaptive build LOOP: run the `implement` ⇄ `review` half of the design pipeline unattended over a FULL tracker project from `to-issues` — dispatching one owning agent per repo (implement) and a diverse-lens review panel SPLIT BY SCOPE: per task, spec review + a build-safety core (adversarial QA, + data-integrity on backend/infra repos) gates whether dependents may build on the change; once per repo, AT PROJECT END (one final wave, all repos in parallel), a TERMINAL quality sweep (SRE · human-interface · a11y · privacy · store review) reviews the whole integrated run branch, then the repo\'s own gate command + PR — the expensive gates are paid exactly ONCE, on the final tree, never while implementation runs. Scheduling is CONTINUOUS and dependsOn-driven, straight from the tickets: an issue dispatches the MOMENT everything blocking it has landed — no wave barrier, so a slow task in one repo never idles ready dependents elsewhere — parallel across repos AND within a repo when declared files are disjoint (worktree lanes merged by a serialized integrate step, up to maxPerRepo in flight); ready order is slice, then transitive downstream unlocked (critical path), never a barrier. Parsing is two-phase so any project size fits — a lightweight slice INDEX up front, then per-cycle just-in-time hydration; issues already done/canceled in the tracker are absorbed, so re-invoking resumes. The first review of a stage is always its full panel; after a fix, a cheap GUARD verifies the fix diff against the blocking findings and either passes the stage (no panel re-run) or triggers a full re-review. When failures leave work blocked it RE-PLANS from the current state (A* from where we are, not a restart) — failures become learning. Hydration doubles as the SELECTOR (agent × model per task, validated against the roster, escalated to opus on repeated fixes or a replan after a code failure); a cheap PRECHECK stops an unreviewable diff before the panel, and a VERIFIER checks each blocking finding against the code before it buys a fix. Every decision is written to a local DECISION JOURNAL (chunked, receipt-checked, with a resume checkpoint) that /grimoire:logs renders; a run-level output-token cap and optional tracker claims make unattended runs safer. LEARNS across runs: loads harness + per-agent memory and prior run ledgers at start, pastes each agent\'s memory into its brief, writes a run ledger at the end, and hands back the learning step (the `crystallize` skill, built from the run\'s own logs) for the orchestrate skill to launch once the run has returned: it patches/creates skills, adds memory facts and syncs docs in ONE reviewable PR. REQUIRES the design half\'s three artifacts — {specPath} (roast), {planPath} (to-plan), {project} (to-issues) — plus {repos} (the repo/agent/gate config), and refuses to start when any is missing. Stops at PRs — merge and deploy stay manual.',
   whenToUse:
     'After the FULL design half has run (`roast` → spec, `to-plan` → plan, `to-issues` → slice-tagged issues): execute the WHOLE project start to finish with your repo agents (implement + scoped review panel: per-task build-safety core, per-repo terminal sweep), scheduled by the tickets\' own dependsOn links — parallel where the tickets allow, waiting where they block — instead of running `implement`/`review` by hand. When failures leave work blocked it adaptively re-plans from the current state rather than looping the original plan. The design half stays interactive, and its three artifacts are REQUIRED inputs ({specPath, planPath, project}), alongside {repos}. PREVIEWS BY DEFAULT — pass {execute:true} to dispatch implementers. Heavy mode; stops at PRs.',
   phases: [
@@ -93,11 +93,12 @@ const repoTimeout = (repo) => {
 
 let specialists = []
 
-const PLUGIN_AGENTS = ['codebase-scout', 'contract-checker', 'design-scout', 'migration-engineer', 'perf-scout', 'reference-scout', 'reviewer', 'scribe', 'security-scout', 'test-engineer', 'tracker-scout']
+const PLUGIN_AGENTS = ['codebase-scout', 'contract-checker', 'design-scout', 'migration-engineer', 'perf-scout', 'planner', 'reference-scout', 'reviewer', 'scribe', 'security-scout', 'test-engineer', 'tracker-scout']
 let AGENT_NS = 'grimoire'
 let toolHints = {}
 const pluginAgent = (name) => (!name || name.includes(':') || !AGENT_NS ? name : `${AGENT_NS}:${name}`)
 const resolveAgent = (name) => (PLUGIN_AGENTS.includes(name) ? pluginAgent(name) : name)
+const BUILTIN_AGENTS = new Set(['general-purpose', 'Explore', 'Plan', 'claude', 'workflow-subagent'])
 const memName = (name) => (name ? name.slice(name.lastIndexOf(':') + 1) : name)
 const specialistsFor = (repo) => specialists.filter((s) => s.repos.includes('*') || s.repos.includes(repo))
 const MODELS = ['haiku', 'sonnet', 'opus']
@@ -138,6 +139,7 @@ const REVIEW_PANEL = [
   { id: 'hig', name: 'Human Interface Reviewer', stage: 'terminal', appliesTo: ['mobile', 'web'] },
   { id: 'accessibility', name: 'Accessibility Lead', stage: 'terminal', appliesTo: ['mobile', 'web'] },
   { id: 'privacy', name: 'Privacy Engineer', stage: 'terminal', appliesTo: '*' },
+  { id: 'security', name: 'Security Engineer', stage: 'terminal', appliesTo: ['cli', 'backend', 'infra'] },
   { id: 'app-store', name: 'App Store Reviewer', stage: 'terminal', appliesTo: ['mobile'] },
   { id: 'contract', name: 'Cross-Repo Contract Checker', stage: 'quality', appliesTo: [] },
 ]
@@ -540,6 +542,7 @@ const JOURNAL_SCHEMA = {
     runJsonKept: { type: 'string', description: 'only when it printed RUNJSON kept: the words after "kept:", verbatim; omit otherwise' },
     landed: { type: 'integer', description: 'the number after LANDED ok; 0 when it printed LANDED bad or no LANDED line' },
     costSoFar: { type: 'integer', description: 'the number after COST; omit it when the script printed COST none or no COST line' },
+    pull: { type: 'string', enum: ['ok', 'missing', 'none'], description: 'ok when the fast path printed PULL ok; missing when it printed PULL missing (you then ran the full script); none when the prompt had no fast path' },
   },
 }
 
@@ -1164,7 +1167,8 @@ function implPrompt(task, fixFindings, resolved) {
     owner && agent !== owner && (agentMemory[memName(owner)] || '').trim()
       ? `## Repo facts (\`${MEMORY_DIR}/agents/${memName(owner)}.md\` — the owning agent's memory; binding in this repo)\n${agentMemory[memName(owner)].trim()}\n\n`
       : ''
-  let out = `${memoryBlock(agent)}${ownerFacts}${factsBlock(task.repo)}${brief('implement')}## Task (${task.id} · ${task.ticket || 'NO_TICKET'}) — from the plan, verbatim
+  const skillFile = PLUGIN_ROOT ? `The \`tdd\` skill the brief cites is a file too: \`${PLUGIN_ROOT}/skills/tdd/SKILL.md\` (read it there when your tool list has no Skill tool).\n\n` : ''
+  let out = `${memoryBlock(agent)}${ownerFacts}${factsBlock(task.repo)}${brief('implement')}${skillFile}## Task (${task.id} · ${task.ticket || 'NO_TICKET'}) — from the plan, verbatim
 ${task.taskText}
 
 ## Where it fits
@@ -1290,7 +1294,7 @@ ${defang(scrubPaths(ship.model.map((l) => `  ${l}`).join('\n')))}`
   }`}`
 }
 
-function reviewPrompt(task, mode, persona, range, who, integrity = '') {
+function reviewPrompt(task, mode, persona, range, who, integrity = '', fixed = null) {
   return `${memoryBlock('reviewer')}${brief('review')}You are reviewing as: **${persona.name}** — your lens is \`${PERSONAS_DIR}/${persona.id}.md\` (read it, including its Scope section). Mode: **${mode}**.
 
 Repo: ${repoPath(task.repo)} (branch ${task.branch || '(feature branch)'}). ${artifacts()}
@@ -1300,7 +1304,17 @@ ${task.taskText}
 Spec excerpt:
 ${task.specExcerpt || '(see the spec/plan)'}
 
-${persona.id === 'contract' ? contractBlock(task) : ''}${mode === 'terminal' ? sweepBlock(task) : rangeBlock(task, range)}${integrity}${runBlock(task, who, reviewedHead(task, range))}`
+${persona.id === 'contract' ? contractBlock(task) : ''}${fixedBlock(fixed)}${mode === 'terminal' ? sweepBlock(task) : rangeBlock(task, range)}${integrity}${runBlock(task, who, reviewedHead(task, range))}`
+}
+function fixedBlock(fixed) {
+  const list = (fixed && Array.isArray(fixed.findings) ? fixed.findings : []).slice(0, 8)
+  if (!list.length) return ''
+  return `## This round re-reviews a fix
+The previous round gated on:
+${list.map((f) => `- [${f.severity || '?'}${f.persona ? ` · ${f.persona}` : ''}] ${scrubPaths(`${f.file || '?'}:${f.line || '?'}`)} — ${trim(String(f.issue || ''), 400)}`).join('\n')}
+For each one inside your lens, check the fix against the defect's class, not only the example the finding gave: try at least one other input or path the same defect would reach (another field, an intermediate value, the other side of the boundary). A fix that answers only the example is a gating finding of its own.
+
+`
 }
 function contractBlock(task) {
   const others = [...repoConfig.values()].filter((r) => r.name !== task.repo)
@@ -2695,7 +2709,7 @@ function emit(type, data) {
   const line = JSON.stringify(ev)
   journal.pending.push({ seq: ev.seq, line })
   journal.pendingBytes += utf8Bytes(line)
-  if (journal.pending.length >= JOURNAL_FLUSH_EVERY || journal.pendingBytes >= JOURNAL_FLUSH_BYTES) flushJournal()
+  if (journal.pending.length >= JOURNAL_FLUSH_EVERY || journal.pendingBytes >= flushBytesNow()) flushJournal()
 }
 const RUN_JSON_SPEND_STEP = 100000
 const RUN_JSON_SEQ_STEP = 50
@@ -2730,6 +2744,8 @@ async function writeJournal(label, { lines = [], firstSeq = 0, tag = '', runJson
     return null
   }
   journal.lostInARow = 0
+  if (r.pull === 'ok') journal.pullOk = true
+  else if (r.pull === 'missing') journal.pullMissing = (journal.pullMissing || 0) + 1
   if (typeof r.runDir === 'string' && r.runDir.trim()) {
     journal.runDir = journal.runDir || r.runDir.trim()
     if (r.runDir.trim().startsWith('/')) journal.absRunDir = r.runDir.trim()
@@ -2887,11 +2903,41 @@ const MAX_TOOL_LATENCY_SEC = Number.isFinite(opts.maxToolLatencySec) && opts.max
 const MAX_PER_REPO = Number.isInteger(opts.maxPerRepo) && opts.maxPerRepo >= 1 ? opts.maxPerRepo : DEFAULT_MAX_PER_REPO
 const PREFLIGHT = opts.preflight !== false
 let scribeType = null
-const mech = () => (scribeType ? { agentType: scribeType } : {})
+const mech = () => ({ ...(scribeType ? { agentType: scribeType } : {}), pull: true })
+let planType = null
+const planner = () => (planType ? { agentType: planType } : {})
+const PULL = opts.pullPayloads !== false
+let pullSeq = 0
+const PULL_MIN_BYTES = 1500
+const PULL_JS = 'const fs=require("fs");const[f,n,o]=process.argv.slice(1);const m="# grimoire-script "+n;const q="\\x60\\x60\\x60bash\\n";for(const l of fs.readFileSync(f,"utf8").split("\\n")){if(!l.includes(n))continue;let j;try{j=JSON.parse(l)}catch(e){continue}const x=j&&j.message&&j.message.content;const t=typeof x==="string"?x:Array.isArray(x)?x.map((p)=>(p&&p.text)||"").join("\\n"):"";const i=t.indexOf(m);if(i<0)continue;const b=t.lastIndexOf("\\n",i)+1;const w=t.slice(b,i);const st=t.lastIndexOf(q,i);if(st<0)break;let s=t.slice(st+q.length,b);if(w)s=s.split("\\n").map((y)=>(y.startsWith(w)?y.slice(w.length):y)).join("\\n");fs.writeFileSync(o,s);process.exit(0)}process.exit(1)'
+function pullWrap(prompt, label) {
+  const m = /```bash\n([\s\S]*?)```/.exec(prompt)
+  if (!m) return prompt
+  const full = m[1].endsWith('\n') ? m[1] : `${m[1]}\n`
+  if (full.length < PULL_MIN_BYTES) return prompt
+  const nonce = `${fnv1a(`${journal.session}:${label}:${++pullSeq}`)}${fnv1a(`${runId || ''}:${pullSeq}:${label}`)}`
+  const fast = `NONCE=${nonce}; F=$(mktemp 2>/dev/null) || F=/tmp/grimoire-pull.$$
+TF=$(find "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name 'agent-*.jsonl' -mmin -30 -exec grep -l -F "grimoire-script $NONCE" {} + 2>/dev/null | head -n 1)
+if [ -n "$TF" ] && command -v node >/dev/null 2>&1 && node -e '${PULL_JS}' "$TF" "$NONCE" "$F" 2>/dev/null && [ "$(cksum < "$F" 2>/dev/null | awk '{ print $1 "/" $2 }')" = ${checkOf(full).join('/')} ]; then echo "PULL ok"; sh "$F"; P_RC=$?; rm -f "$F"; exit $P_RC; fi
+rm -f "$F"; echo "PULL missing"
+`
+  const section = `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks it, and runs it, so you never retype it:
+
+\`\`\`sh
+${fast}\`\`\`
+
+- It prints \`PULL ok\`: the full script ran, and every line printed after \`PULL ok\` is its output. Report from those lines and do NOT run the full script.
+- It prints \`PULL missing\`: nothing was done. Run the full script below as the instructions say.
+
+The full script:
+`
+  return prompt.slice(0, m.index) + section + '```bash\n' + full + '# grimoire-script ' + nonce + '\n```' + prompt.slice(m.index + m[0].length)
+}
 const TRUST_NEWER_MARKER = opts.trustNewerMarker === true
 const PRECHECK = opts.precheck !== false
 const UPSTREAM_ISSUES = opts.upstreamIssues !== false
-const CRYSTALLIZE = opts.crystallize === 'always' ? 'always' : 'signal'
+const CRYSTALLIZE = ['always', 'signal', 'off'].includes(opts.crystallize) ? opts.crystallize : 'after'
+const CRYSTALLIZE_MODEL = ['haiku', 'sonnet', 'opus'].includes(opts.crystallizeModel) ? opts.crystallizeModel : 'sonnet'
 const CRYSTALLIZE_ISOLATION = opts.crystallizeIsolation !== false
 const MAX_PRECHECK_FIXES =
   Number.isInteger(opts.maxPrecheckFixes) && opts.maxPrecheckFixes >= 0 ? opts.maxPrecheckFixes : DEFAULT_MAX_PRECHECK_FIXES
@@ -2912,6 +2958,8 @@ const JOURNAL_FLUSH_EVERY =
   Number.isInteger(telemetryOpt.flushEvery) && telemetryOpt.flushEvery >= 1 ? telemetryOpt.flushEvery : DEFAULT_JOURNAL_FLUSH_EVERY
 const JOURNAL_FLUSH_BYTES =
   Number.isInteger(telemetryOpt.flushBytes) && telemetryOpt.flushBytes >= 1 ? telemetryOpt.flushBytes : DEFAULT_JOURNAL_FLUSH_BYTES
+const PULL_FLUSH_BYTES = 12000
+const flushBytesNow = () => (Number.isInteger(telemetryOpt.flushBytes) || !journal.pullOk || journal.pullMissing ? JOURNAL_FLUSH_BYTES : Math.max(JOURNAL_FLUSH_BYTES, PULL_FLUSH_BYTES))
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const PLUGIN_ROOT = str(opts.pluginRoot) ? opts.pluginRoot.trim().replace(/\/+$/, '') : null
 const costScript = () => (PLUGIN_ROOT ? `${PLUGIN_ROOT}/scripts/economy/runs.mjs` : `${SCRIPTS_DIR}/../../scripts/economy/runs.mjs`)
@@ -3482,8 +3530,9 @@ function metaFor(label, o) {
   return { task, repo: o.repo || (task && taskRepo.get(task)) || null, lane: !!o.lane }
 }
 const agentT = (prompt, o) => {
-  const { kind, task, repo, lane, last, ...rest } = o || {}
+  const { kind, task, repo, lane, last, pull, ...rest } = o || {}
   const label = rest.label || 'agent'
+  if (pull && PULL) prompt = pullWrap(prompt, label)
   const meta = metaFor(label, { task, repo, lane })
   if (last) meta.last = true
   if (dispatchClosed && meta.task) return Promise.resolve(null)
@@ -3606,7 +3655,7 @@ const checkpointLanded = resumeOpt && Array.isArray(resumeOpt.landedTasks) ? res
 
 const startEnvChecks = execute ? [...builtinChecksFor(repoList.map((r) => r.name)), ...userEnvChecks].filter((c) => c.when.includes('start')) : []
 
-const index = await step('verify design artifacts + slice index (whole project)', () =>
+const indexLoad = step('verify design artifacts + slice index (whole project)', () =>
   agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, FRESH_START ? [] : checkpointLanded, startEnvChecks, !execute || FRESH_START), {
     label: 'parse-index',
     phase: 'Parse plan',
@@ -3615,6 +3664,21 @@ const index = await step('verify design artifacts + slice index (whole project)'
     schema: SLICE_INDEX_SCHEMA,
   }),
 )
+const harnessContextRepos = repoList.map((r) => r.name)
+const harnessContextAgents = [...new Set([...repoList.map((r) => r.agent), ...specialists.map((sp) => sp.agent), 'reviewer'].map(memName))]
+const harnessContextLoad = execute
+  ? step('harness context — memory stores + prior run ledgers', () =>
+      agentT(harnessContextPrompt(project, harnessContextRepos, harnessContextAgents), {
+        label: 'harness-context',
+        phase: 'Parse plan',
+        model: 'haiku',
+        effort: 'low',
+        schema: HARNESS_CONTEXT_SCHEMA,
+      }),
+    )
+  : null
+
+const index = await indexLoad
 if (!index) return { error: 'parse_failed', note: `Could not index ${project} (spec ${specPath} · plan ${planPath})` }
 if (Array.isArray(index.inputProblems) && index.inputProblems.length) {
   log(`⛔ not started — design artifact(s) failed verification: ${index.inputProblems.join(' · ')}`)
@@ -4074,6 +4138,10 @@ if (!execute) {
 
 const guardChecks = { checked: 0, passed: 0, reReviewed: 0 }
 const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFindings: 0, advisoryFindings: 0, verifyChecks: 0, overturnedFindings: 0, harnessRouted: 0 }
+const gatingLog = []
+const noteGating = (task, stage, round, gate) => {
+  for (const f of gate.slice(0, 8)) gatingLog.push({ task: task.id, stage, round, severity: f.severity || null, persona: f.persona || null, where: `${f.file || '?'}:${f.line || '?'}`, issue: trim(String(f.issue || ''), 300) })
+}
 const precheckStats = { checked: 0, failed: 0, fixDispatches: 0, exhausted: 0, advisory: 0, unrunnable: 0 }
 const routingStats = { byAgent: {}, byModel: {}, fallbacks: 0, escalations: 0 }
 const overturned = []
@@ -4109,7 +4177,7 @@ async function reviewRound(task, mode, personas, phaseName, range, attempt, tag 
     (
       await parallel(
         who.map((p) => () =>
-          agentT(reviewPrompt(task, mode, p, range, `${p.id}-r${attempt}${tag ? `-${tag.replace(/^~/, '')}` : ''}${retry ? `-retry${retry}` : ''}`, p === judge ? integrity : ''), {
+          agentT(reviewPrompt(task, mode, p, range, `${p.id}-r${attempt}${tag ? `-${tag.replace(/^~/, '')}` : ''}${retry ? `-retry${retry}` : ''}`, p === judge ? integrity : '', fixed), {
             label: `${p.id}:${task.id}${attempt ? `#${attempt}` : ''}${tag}${retry ? `~r${retry}` : ''}`,
             phase: phaseName,
             model: 'sonnet',
@@ -4220,6 +4288,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     log(`   · ${task.id}: ${mode} FAIL — ${aggregate.summary}; fix attempt ${attempt + 1}/${maxFix}…`)
     const fixFrom = range && range.headSha
     reviewStats.fixDispatches++
+    noteGating(task, mode, attempt + 1, gate)
     task.fixRounds = (task.fixRounds || 0) + 1
     const fix = await dispatchImpl(task, gate, resolved || [], `fix:${task.id}:${mode}#${attempt + 1}`, mode)
     if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
@@ -4424,6 +4493,7 @@ async function runFast(task, resolved, range, early) {
   log(`   · ${task.id}: FAST FAIL — ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}; one consolidated fix…`)
   const fixFrom = range.headSha
   reviewStats.fixDispatches++
+  noteGating(task, 'fast', 1, gate)
   task.fixRounds = (task.fixRounds || 0) + 1
   const fix = await dispatchImpl(task, gate, resolved || [], `fix:${task.id}:fast#1`, 'fast')
   if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT')
@@ -4691,17 +4761,7 @@ async function runTask(task) {
 }
 
 {
-  const repos = [...new Set(pendingIndex.map((i) => i.repo).filter(Boolean))]
-  const agents = [...new Set([...repoList.map((r) => r.agent), ...specialists.map((sp) => sp.agent), 'reviewer'].map(memName))]
-  const ctx = await step('harness context — memory stores + prior run ledgers', () =>
-    agentT(harnessContextPrompt(project, repos, agents), {
-      label: 'harness-context',
-      phase: 'Parse plan',
-      model: 'haiku',
-      effort: 'low',
-      schema: HARNESS_CONTEXT_SCHEMA,
-    }),
-  )
+  const ctx = await harnessContextLoad
   if (ctx) {
     harnessMemory = typeof ctx.harnessMemory === 'string' ? ctx.harnessMemory : ''
     agentMemory = ctx.agentMemory && typeof ctx.agentMemory === 'object' ? ctx.agentMemory : {}
@@ -4720,7 +4780,7 @@ if (PREFLIGHT) {
   const repos = [...new Set(pendingIndex.map((i) => i.repo).filter((r) => repoConfig.has(r)))]
   const types = [
     ...new Set([
-      ...repos.map(agentFor),
+      ...repos.map(agentFor).filter((t) => !BUILTIN_AGENTS.has(t)),
       ...repos.flatMap((r) => specialistsFor(r).map((sp) => sp.agent)),
       pluginAgent('reviewer'),
       ...(finalCheck ? [finalCheck.agentType] : []),
@@ -4740,18 +4800,27 @@ if (PREFLIGHT) {
         }),
       ),
     )
+  const trackerHint = String(toolHints.tracker || '')
+  const trackerByCli = /\bgh\b|\bcli\b/i.test(trackerHint) && !/mcp__/i.test(trackerHint)
   const scribe = pluginAgent('scribe')
-  const replies = await step(`agent preflight — ${types.length} agent type(s)`, () => probe([...types, scribe], ''))
+  const planAgent = trackerByCli ? pluginAgent('planner') : null
+  const optional = [scribe, ...(planAgent ? [planAgent] : [])]
+  const replies = await step(`agent preflight — ${types.length} agent type(s)`, () => probe([...types, ...optional], ''))
   let unresolved = types.filter((_, i) => !(replies || [])[i])
-  let scribeOk = !!(replies || [])[types.length]
-  if (unresolved.length || !scribeOk) {
+  const optOk = optional.map((_, k) => !!(replies || [])[types.length + k])
+  if (unresolved.length || optOk.some((x) => !x)) {
     if (unresolved.length) log(`⚠ agent preflight: no reply from ${unresolved.join(', ')} — probing once more`)
-    const again = await probe(scribeOk ? unresolved : [...unresolved, scribe], '~r1')
-    if (!scribeOk) scribeOk = !!(again || [])[unresolved.length]
+    const retry = optional.filter((_, k) => !optOk[k])
+    const again = await probe([...unresolved, ...retry], '~r1')
+    retry.forEach((t, k) => { if ((again || [])[unresolved.length + k]) optOk[optional.indexOf(t)] = true })
     unresolved = unresolved.filter((_, i) => !(again || [])[i])
   }
-  if (scribeOk) scribeType = scribe
+  if (optOk[0]) scribeType = scribe
   else log(`◎ agent preflight: ${scribe} did not answer — the mechanical steps run on the default subagent (an install without the scribe agent)`)
+  if (planAgent) {
+    if (optOk[1]) planType = planAgent
+    else log(`◎ agent preflight: ${planAgent} did not answer — hydrations and replans run on the default subagent`)
+  }
   if (unresolved.length) {
     log(`⛔ not started — agent type(s) did not answer the preflight: ${unresolved.join(', ')}`)
     return {
@@ -4990,6 +5059,7 @@ function terminalTask(repo) {
     ticket: ref.ticket,
     repo,
     agent: agentFor(repo),
+    model: landed.some((d) => (hydratedById.get(d.id) || {}).model === 'opus') ? 'opus' : 'sonnet',
     branch: ref.branch,
     files: [],
     taskText: `Repo-level TERMINAL quality sweep for \`${path}\`. Every per-task review of this run has passed and the WHOLE project's task queue is drained — the subject is the ENTIRE integrated run branch \`${ref.branch}\`:
@@ -5016,6 +5086,15 @@ const trackerState = new Map()
 const statusQueue = new Map()
 const statusCounts = { moved: 0, failed: 0, dispatches: 0 }
 const statusUnsupported = new Set()
+{
+  const hint = String(toolHints.tracker || '')
+  if (/github issues|\bgh\b/i.test(hint) && !/github projects?\b|project board|projects? v2|\bgh project\b/i.test(hint)) ['inProgress', 'inReview'].forEach((k) => statusUnsupported.add(k))
+  const listed = trackerStatusOpt && typeof trackerStatusOpt === 'object' && Array.isArray(trackerStatusOpt.unsupported) ? trackerStatusOpt.unsupported : []
+  for (const k of listed) {
+    const kind = STATUS_LABEL[k] ? k : Object.keys(STATUS_LABEL).find((x) => STATUS_LABEL[x] === k)
+    if (kind) statusUnsupported.add(kind)
+  }
+}
 let statusFlush = null
 const trackerIdOf = (t) => {
   const id = t && (t.ticket || t.id)
@@ -5574,6 +5653,7 @@ function prefetchHydration(cands) {
     label: `hydrate:p${n}`,
     phase: 'Parse plan',
     model: 'sonnet',
+    ...planner(),
     schema: TASK_LIST_SCHEMA,
     kind: 'hydrate',
   }).then(done, () => done(null))
@@ -5806,6 +5886,7 @@ function settle(r) {
   }
 }
 
+const sealsInFlight = []
 async function sealMarker(repo, marker) {
   if (bodyReturned) {
     log(`⚠ ${repo}: its gate returned after the run did — the PR's state marker is left unchecked (this machine's run.json holds the state)`)
@@ -5943,7 +6024,7 @@ async function terminalSlot(repo) {
     if (str(gate.prUrl)) st.prUrl = gate.prUrl.trim()
     st.pushedHead = asSha(gate.headSha) || st.landedHead || st.pushedHead
     for (const d of doneTasks) if (d.repo === repo) st.pushedIds.add(d.id)
-    await sealMarker(repo, marker)
+    sealsInFlight.push(sealMarker(repo, marker))
   }
   return { id: pseudo.id, repo, gateStep: true, status: failed ? 'GATE_FAILED' : gate.status, gate, gateApplies: applies, prUrl: gate && gate.prUrl, advisory: terminal.advisory }
 }
@@ -6091,6 +6172,7 @@ while (true) {
               label: `hydrate:w${waves}${suffix}`,
               phase: 'Parse plan',
               model: 'sonnet',
+              ...planner(),
               schema: TASK_LIST_SCHEMA,
               kind: 'hydrate',
             }),
@@ -6274,6 +6356,7 @@ while (true) {
           label: `replan#${replanNo}`,
           phase: 'Replan',
           model: 'opus',
+          ...planner(),
           schema: REPLAN_SCHEMA,
         }),
       )
@@ -6287,6 +6370,7 @@ while (true) {
               label: `replan#${replanNo}-retry`,
               phase: 'Replan',
               model: 'opus',
+              ...planner(),
               schema: REPLAN_SCHEMA,
             },
           ),
@@ -6499,7 +6583,8 @@ const noteOf = (r, f) => ({ task: r.id, repo: r.repo, severity: f.severity, pers
 const draftPrsOf = () => Object.fromEntries(Object.entries(shipState).filter(([repo, s]) => s.prUrl && s.draft !== false && !gateDone.has(repo)).map(([repo, s]) => [repo, s.prUrl]))
 const environmentOf = () => ({ checks: [...envState.ran], failures: envState.failures.map(({ name, exit, output, fix }) => ({ name, exit, output, fix })), warnings: envState.warnings, transient: envState.transient })
 
-{
+const finalJournalDone = (async () => {
+  await Promise.all(sealsInFlight)
   const endSummary = {
     done: allResults.filter((r) => !r.gateStep && landed(r)).length,
     failed: openResults.length,
@@ -6526,7 +6611,7 @@ const environmentOf = () => ({ checks: [...envState.ran], failures: envState.fai
   }
   if (journal.enabled)
     log(`◎ decision journal: ${journal.written} event(s) written in ${journal.flushes} chunk(s) → ${journal.runDir || TELEMETRY_DIR}${journal.mismatches ? ` · ${journal.mismatches} chunk(s) failed the line/byte check` : ''}${journal.resent ? ` · ${journal.resent} chunk(s) resent in pieces` : ''}${journal.dead ? ` · ${journal.dead} chunk(s) with events lost, ${journal.lostEvents} event(s)${journal.writerDead ? '; the writer was marked dead' : ''}` : ''}${journal.runJsonLost ? ` · ${journal.runJsonLost} run.json write(s) lost` : ''}${journal.runJsonResent ? ` · the final run.json resent ${journal.runJsonResent} time(s)` : ''}${journal.inline ? ' · the writer ran inline (its file was missing or differed)' : ''}`)
-}
+})()
 const contextQuestionsForLedger = (contextResolves.questions || []).map((q) => ({ task: q.task, question: q.question, resolvedBy: q.resolvedBy }))
 const advisoryForLedger = allResults.flatMap((r) => (r.advisory || []).map((f) => noteOf(r, f)))
 const learningSignals = () => [
@@ -6543,6 +6628,12 @@ const learningSignals = () => [
   Object.keys(ungatedReasons).length ? `ungated repo(s): ${Object.keys(ungatedReasons).join(', ')}` : '',
   halt ? 'a halt' : '',
 ].filter(Boolean)
+const learningDigest = (signals) => `
+## Work from this run's logs
+- Why this run is worth learning from: ${signals.length ? signals.join('; ') : '(no signal: a full pass was asked for)'}
+${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
+- The design spec and the plan are design artifacts, not docs that follow code: where the code now disagrees with one, say so in the report and leave the file as it is.
+`
 let harnessLearning = null
 if (execute) {
   const ledgerPayload = {
@@ -6604,19 +6695,31 @@ if (execute) {
   }
   if (ledgerRaw && (ledgerRaw.path || ledgerRaw.branch) && !wrote(ledgerRaw)) log(`⚠ the ledger writer named a branch or file the script does not write (${trim(String(ledgerRaw.branch || ''), 80)} · ${trim(String(ledgerRaw.path || ''), 80)}) — not used`)
   const ledger = wrote(ledgerRaw) ? { path: ledgerRaw.path, branch: ledgerRaw.branch } : null
+  await finalJournalDone
   if (!ledger) log('⚠ ledger writer died or returned no path/branch — this run leaves no ledger (crystallize skipped: it needs the ledger branch)')
   else if (!prsOpened.length) {
     log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · no PR this run → crystallize skipped (review threads are its signal)`)
     harnessLearning = { ledger, crystallize: null }
+  } else if (CRYSTALLIZE === 'off') {
+    log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · crystallize: 'off' → no learning step`)
+    harnessLearning = { ledger, crystallize: null, skipped: 'off' }
   } else if (CRYSTALLIZE !== 'always' && !learningSignals().length) {
     log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · a clean run (no replan, fix, escalation, question, finding, late writer or halt) → crystallize skipped; run /grimoire:crystallize once the PR's review threads settle`)
     harnessLearning = { ledger, crystallize: null, skipped: 'clean run' }
+  } else if (CRYSTALLIZE === 'after') {
+    const signals = learningSignals()
+    harnessLearning = {
+      ledger,
+      crystallize: null,
+      next: { skill: 'crystallize', model: CRYSTALLIZE_MODEL, isolation: CRYSTALLIZE_ISOLATION ? 'worktree' : null, signals, prompt: crystallizePrompt({ project, prs: prsOpened, ledger, learnings: learnings.map(learningText), contextQuestions: contextQuestionsForLedger, advisoryNotes: advisoryForLedger, halt, telemetryDir: journal.enabled ? journal.absRunDir || journal.runDir || TELEMETRY_DIR : null }) + learningDigest(signals) },
+    }
+    log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · the learning step runs after this run, from its logs (${signals.join("; ")}): launch harness.next`)
   } else {
     const cryRaw = await step(`crystallize — ${prsOpened.length} PR(s) → skills · memory · docs`, () =>
-      agentT(crystallizePrompt({ project, prs: prsOpened, ledger, learnings: learnings.map(learningText), contextQuestions: contextQuestionsForLedger, advisoryNotes: advisoryForLedger, halt, telemetryDir: journal.enabled ? journal.absRunDir || journal.runDir || TELEMETRY_DIR : null }), {
+      agentT(crystallizePrompt({ project, prs: prsOpened, ledger, learnings: learnings.map(learningText), contextQuestions: contextQuestionsForLedger, advisoryNotes: advisoryForLedger, halt, telemetryDir: journal.enabled ? journal.absRunDir || journal.runDir || TELEMETRY_DIR : null }) + learningDigest(learningSignals()), {
         label: 'crystallize',
         phase: 'Crystallize',
-        model: 'opus',
+        model: CRYSTALLIZE_MODEL,
         ...(CRYSTALLIZE_ISOLATION ? { isolation: 'worktree' } : {}),
         schema: CRYSTALLIZE_SCHEMA,
         kind: 'crystallize',
@@ -6716,10 +6819,14 @@ return {
     'Merge and deploy left to you. ' +
     (harnessLearning && harnessLearning.crystallize
       ? `HARNESS LEARNED: ${harnessLearning.crystallize.summary} — review its PR ${harnessLearning.crystallize.prUrl || '(none)'} before the next run.`
+      : harnessLearning && harnessLearning.next
+        ? `Run ledger written at ${harnessLearning.ledger.path} on ${harnessLearning.ledger.branch}. The learning step was NOT run inside the run: launch harness.next now (its prompt, on ${harnessLearning.next.model}${harnessLearning.next.isolation ? ', in a worktree' : ''}), from this run's logs: ${harnessLearning.next.signals.join('; ')}.`
+        : harnessLearning && harnessLearning.skipped
+          ? `Run ledger written at ${harnessLearning.ledger.path} on ${harnessLearning.ledger.branch}. ${harnessLearning.skipped === 'off' ? 'No learning step (crystallize: off).' : 'A clean run: no learning step now; run the crystallize skill once the PR review threads settle.'}`
       : harnessLearning && prsOpened.length
         ? `Run ledger written at ${harnessLearning.ledger.path} on ${harnessLearning.ledger.branch}, but crystallize did NOT finish — nothing this run taught is applied yet: run the crystallize skill by hand over ${prsOpened.map((p) => p.pr).join(', ')}.`
         : harnessLearning
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 c55b2091574378bb330914791df091d70010ad9ff28273893b510967f6d43d6f · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 a69cb47b8abc4e38ab27e109524e901f86d9aa51f53067da9b6bc62acab60eba · do not edit: scripts/build-engine.mjs

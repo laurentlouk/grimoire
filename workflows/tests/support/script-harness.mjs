@@ -149,7 +149,11 @@ export function sandbox() {
     done: () => rmSync(T0, { recursive: true, force: true }),
   }
 }
+// The script an agent runs as given: the prompt's `bash` block. A mechanical step's prompt can lead
+// with the PULL fast path, in a `sh` block (it takes the data blocks from the agent's own transcript);
+// the full script then ends with a `# grimoire-script <nonce>` comment. `fastOf` is the fast path.
 export const scriptOf = (p) => (/```bash\n([\s\S]*?)\n```/.exec(p) || [])[1] || ''
+export const fastOf = (p) => (/\*\*Fast path first\.\*\*[\s\S]*?```sh\n([\s\S]*?)```/.exec(p) || [])[1] || ''
 export const realRepo = (W, extra = {}) => [{ name: 'api', path: W, agent: 'backend-engineer', tags: ['backend'], gate: null, ...extra }]
 export const receipt = (out) => {
   const push = /^PUSH ok=(\d)(?: hook=(\d))?/m.exec(out) || []

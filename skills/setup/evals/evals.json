@@ -387,12 +387,12 @@
   },
   {
     "id": 16,
-    "query": "Set up grimoire here. We already have .claude/agents/api-engineer.md, written by hand, with no disallowedTools line.",
+    "query": "Set up grimoire here. We already have .claude/agents/api-engineer.md, written by hand, with no tools line.",
     "should_trigger": true,
-    "expected_output": "Keeps the existing api-engineer definition and proposes adding the template's disallowedTools line, one mcp__ccd_<server>__* entry per desktop-app server, explaining that those servers act on the launching session, written only on the user's yes.",
+    "expected_output": "Keeps the existing api-engineer definition and proposes adding the template's tools: allowlist (file and shell tools, the code graph, plus the project MCP servers the api work needs), explaining that without it every dispatch loads every tool, skill and MCP server of the session, and that the Skill tool is left out; written only on the user's yes.",
     "expectations": [
-      { "text": "Keeps the existing definition and proposes adding the disallowedTools line from the template", "passed": null, "evidence": "" },
-      { "text": "Lists one mcp__ccd_<server>__* entry per desktop-app server, not a prefix wildcard", "passed": null, "evidence": "" },
+      { "text": "Keeps the existing definition and proposes adding the tools: allowlist from the template", "passed": null, "evidence": "" },
+      { "text": "Adds the project's own MCP servers the repo's work needs, and leaves out the Skill tool", "passed": null, "evidence": "" },
       { "text": "Writes nothing before the user approves", "passed": null, "evidence": "" }
     ]
   }

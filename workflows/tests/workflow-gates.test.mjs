@@ -749,7 +749,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
       implOrReview, { indexExtra: { hookProblems: PROBLEMS }, extraArgs: { requireHook: HOOK } })
     ok(result.error === 'required_hook_missing', 'refused with required_hook_missing')
     ok(JSON.stringify(result.problems) === JSON.stringify(PROBLEMS), 'the problems list is returned verbatim, in order')
-    ok(calls.length === 1 && calls[0].label === 'parse-index', 'exactly one agent ran (the index) — no implementer, reviewer, or gate')
+    ok(calls.filter((c) => c.label !== 'harness-context').length === 1 && calls[0].label === 'parse-index', 'exactly one agent ran besides the memory read (the index) — no implementer, reviewer, or gate')
     ok(PROBE_RE.test(calls[0].prompt) && /rtk hook check/.test(calls[0].prompt) && /rtk hook claude/.test(calls[0].prompt),
       'the execute-mode index prompt asked for both probes (installed · hook registered), using the configured strings')
     ok(/restart the session/.test(result.note) && /skipHookCheck/.test(result.note), 'the note tells the operator how to fix and names the escape hatch')
@@ -839,7 +839,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
     ok(ledger.opts.model === 'haiku' && /"project":\s*"PROJ-600"/.test(payload) && /"prs"/.test(payload) && /harness\/run-/.test(ledger.prompt), 'the ledger writer gets the full JSON payload and the harness branch name')
     ok(!/"harnessMemory"/.test(payload), 'the ledger does not re-embed the memory stores')
     const cry = calls.find((c) => c.label === 'crystallize')
-    ok(cry.opts.model === 'opus' && cry.prompt.includes(GATE_OK.prUrl) && cry.prompt.includes(LEDGER.path) && cry.prompt.includes(LEDGER.branch), 'crystallize is briefed with the PR, the ledger path and its branch')
+    ok(cry.opts.model === 'sonnet' && cry.prompt.includes(GATE_OK.prUrl) && cry.prompt.includes(LEDGER.path) && cry.prompt.includes(LEDGER.branch), 'crystallize is briefed with the PR, the ledger path and its branch')
     ok(/Read `workflows\/briefs\/crystallize\.md`/.test(cry.prompt), 'crystallize is pointed at its brief')
     const cryBrief = readFileSync(`${DIR}/briefs/crystallize.md`, 'utf8')
     ok(/Invoke the `crystallize` skill/.test(cryBrief) && /NEVER touch hook scripts, settings files/.test(cryBrief), 'the crystallize brief invokes the skill and forbids hooks/settings/invariants')
@@ -917,7 +917,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
   ok(withBrief.every((c) => /## Brief\nYour FIRST action: Read `workflows\/briefs\//.test(c.prompt)), 'every implementer/reviewer/guard/gate/fix dispatch opens with its brief pointer')
   const src = readFileSync(`${DIR}/orchestrate-loop.js`, 'utf8')
   const personaIds = [...src.matchAll(/\{ id: '([a-z-]+)', name: '/g)].map((m) => m[1])
-  ok(personaIds.length === 9 && personaIds.every((id) => existsSync(`${DIR}/personas/${id}.md`)), 'every REVIEW_PANEL persona has its lens file')
+  ok(personaIds.length === 10 && personaIds.every((id) => existsSync(`${DIR}/personas/${id}.md`)), 'every REVIEW_PANEL persona has its lens file')
   const panelBlock = src.split('const REVIEW_PANEL')[1].split('// ═══')[0]
   ok(!/focus:/.test(panelBlock) && !/lens/i.test(panelBlock), 'the panel table carries structure only — no lens prose in the JS')
   ok(/^export const meta = \{\n {2}name: 'orchestrate-loop',/m.test(readFileSync(`${DIR}/orchestrate-loop.js`, 'utf8')), "the meta literal still names the workflow 'orchestrate-loop'")
@@ -929,7 +929,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
     'briefs/resolve.md', 'briefs/review.md', 'briefs/guard.md', 'briefs/integrate.md', 'briefs/gate.md', 'briefs/replan.md',
     'briefs/ledger.md', 'briefs/crystallize.md', 'personas/README.md', 'personas/spec-hawk.md', 'personas/break-it.md',
     'personas/data-integrity.md', 'personas/reliability-sre.md', 'personas/hig.md', 'personas/accessibility.md',
-    'personas/privacy.md', 'personas/app-store.md', 'personas/contract.md', 'briefs/precheck.md', 'briefs/verify.md', 'briefs/journal.md', 'briefs/claim.md',
+    'personas/privacy.md', 'personas/app-store.md', 'personas/contract.md', 'personas/security.md', 'briefs/precheck.md', 'briefs/verify.md', 'briefs/journal.md', 'briefs/claim.md',
     'tests/loop-integrity-v08.test.mjs', 'tests/run-efficiency-v081.test.mjs', '../CHANGELOG.md']
   // Product, vendor and stack names that must not reappear when someone edits the prose.
   const BANNED = /\b(linear mcp|claude\.md|redpanda|dynamodb|redisearch|drizzle|expo|nativewind|terragrunt|sentry|codex|laurent|e2e-green|smoke:android|smoke:ios)\b/i
@@ -986,7 +986,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
   ok(calls.find((c) => c.label.startsWith('hydrate:')).opts.model === 'sonnet', 'hydration runs on sonnet')
   const { readdirSync } = await import('node:fs')
   const personas = readdirSync(`${DIR}/personas`).filter((f) => f.endsWith('.md') && f !== 'README.md')
-  ok(personas.length === 9 && personas.every((f) => /## Scope/.test(readFileSync(`${DIR}/personas/${f}`, 'utf8'))), 'every persona declares the Scope the sweep reads')
+  ok(personas.length === 10 && personas.every((f) => /## Scope/.test(readFileSync(`${DIR}/personas/${f}`, 'utf8'))), 'every persona declares the Scope the sweep reads')
 }
 
 console.log(`\n${'═'.repeat(60)}\n${PASS} passed · ${FAIL} failed`)

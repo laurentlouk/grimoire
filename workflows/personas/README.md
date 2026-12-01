@@ -10,6 +10,7 @@ A persona whose `appliesTo` is empty (`contract`) is never drawn by tag: the STR
 it into a task's quality stage (`policies.promote`, see `workflows/policies.md`).
 
 `appliesTo` matches on a repo's **tags**, never its name — set `args.repos[].tags` to
-`backend`, `mobile`, `web`, `infra` (or your own; a persona simply never fires for a tag no
+`backend`, `mobile`, `web`, `infra`, `cli` (or your own; a persona simply never fires for a tag no
 repo carries). That is what makes the panel portable: a repo tagged `mobile` draws the
-human-interface, accessibility and store-review lenses wherever it lives.
+human-interface, accessibility and store-review lenses wherever it lives, and one tagged `cli`,
+`backend` or `infra` the security lens (input from outside the trust boundary reaching a sink).

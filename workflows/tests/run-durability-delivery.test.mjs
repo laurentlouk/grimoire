@@ -226,7 +226,7 @@ let D1 = null
   const { result, labels } = await run('E1 · a start check that times out refuses the run: environment_unavailable', [A], happy,
     { args: QUIET, index: { envResults: [{ name: 'commit:api', exit: 142, output: SIGNING }, { name: 'remote:api', exit: 0, output: '' }] } })
   eq([result.error, result.problems.map((p) => [p.name, p.exit])], ['environment_unavailable', [['commit:api', 142]]], 'refused, naming the check')
-  ok(!labels.some((l) => /^(hydrate|preflight|impl|harness-context)/.test(l)), 'before any hydration, preflight or implementer')
+  ok(!labels.some((l) => /^(hydrate|preflight|impl)/.test(l)), 'before any hydration, preflight or implementer (the memory read starts beside the index)')
   ok(/commit:api timed out after 30 s \(signed commit in a scratch worktree; commit\.gpgsign=true, gpg\.format=ssh, gpg\.ssh\.program=\/opt\/signer\/op-ssh-sign\) — unlock or approve the commit-signing agent/.test(result.note), 'the note: what timed out, the signer it used, and the fix')
 }
 {

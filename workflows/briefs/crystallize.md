@@ -15,7 +15,16 @@ holding the loop's briefs, personas and memory, the replanner's learnings, the N
 questions (each a candidate ROAST MISS), the advisory-finding count, and whether the run
 halted.
 
+The header's last section, **Work from this run's logs**, says why this run is worth learning
+from and lists the findings its fixes answered. That list, the ledger, the decision journal and the
+PRs' review threads are your evidence: read them first, and the code only where one of them
+points. The ledger and the journal already hold the run's costs and timings: never re-derive them
+from agent transcripts, never run the project's test suites, and aim to finish within about 30
+tool calls. What you could not settle goes in the report as open.
+
 ## Rules that bind here (the skill has the full list)
+- The design spec and the plan are design artifacts, not docs that follow code: where the code
+  now disagrees with one, say so in the report and leave the file as it is.
 - The header's "harness findings" are blocker/major defects the terminal sweep found in harness
   files (the loop's config, agent definitions, memory). The run did not fix them on the product
   branch so that its PR stays product-only: fix each one here, or say in the report why not.

@@ -175,7 +175,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   ok(labels.includes('gate:api') && result.prs.length === 1, 'the gate ran and the PR opened')
   const note = result.advisoryNotes.find((n) => n.harness)
   ok(note && note.severity === 'blocker' && note.where === `${ROOT}/grimoire.config.json:30`, 'kept as an advisory note tagged harness')
-  ok(/grimoire\.config\.json:30 — laneSetup symlinks node_modules/.test(prompt('crystallize')), "crystallize's header lists it, repo-relative")
+  ok(/grimoire\.config\.json:30 — laneSetup symlinks node_modules/.test((result.harness && result.harness.next && result.harness.next.prompt) || ''), "the learning step's header lists it, repo-relative")
   ok(logs.some((l) => /routed to crystallize/.test(l)), 'the routing is logged')
 }
 {
@@ -236,7 +236,7 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   ok(/HARNESS LEARNED/.test(result.note), 'and the note reports what it learned')
 }
 {
-  const { result } = await run('8b · a PR shipped but crystallize died → the note says so and how to finish', [TASK], happy, { args: QUIET, crystallize: null })
+  const { result } = await run('8b · a PR shipped but crystallize died → the note says so and how to finish', [TASK], happy, { args: { ...QUIET, crystallize: 'always' }, crystallize: null })
   ok(/crystallize did NOT finish/.test(result.note) && result.note.includes('https://github.com/x/y/pull/9'), 'the note names the PR to crystallize by hand')
   ok(!/no PR this run/.test(result.note), 'never "no PR this run" when a PR exists')
 }

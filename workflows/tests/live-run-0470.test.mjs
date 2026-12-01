@@ -326,15 +326,25 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
   ok(clean.labels.includes('ledger') && !clean.labels.includes('crystallize'), 'the ledger is written, crystallize is not dispatched')
   ok(clean.logs.some((l) => /a clean run .* crystallize skipped; run \/grimoire:crystallize once the PR's review threads settle/.test(l)), 'the skip says why and what to run later')
   ok(clean.result.harness && clean.result.harness.skipped === 'clean run', 'result.harness says it was skipped')
-  let n = 0
-  const fixed = await run('14b · a run with a fix round: crystallize runs', (label, p) => {
-    if (label === 'parse-index') return indexOf([issue('#2')])
-    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
-    if (label.startsWith('impl:')) return impl('aaaaaaa')
-    if (label.startsWith('fix:')) return impl('bbbbbbb', 'aaaaaaa')
-    if (label === 'spec-hawk:#2' && n++ === 0) return { verdict: 'FAIL', findings: [{ severity: 'major', file: 'src/a.js', line: 3, issue: 'the spec asks for X' }], summary: 'fail' }
-  })
-  ok(fixed.labels.some((l) => l.startsWith('fix:')) && fixed.labels.includes('crystallize'), `a fix round was bought, and crystallize ran (${fixed.labels.filter((l) => /^(fix:|crystallize)/.test(l)).join(', ')})`)
+  const withFix = () => {
+    let n = 0
+    return (label, p) => {
+      if (label === 'parse-index') return indexOf([issue('#2')])
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:')) return impl('aaaaaaa')
+      if (label.startsWith('fix:')) return impl('bbbbbbb', 'aaaaaaa')
+      if (label === 'spec-hawk:#2' && n++ === 0) return { verdict: 'FAIL', findings: [{ severity: 'major', file: 'src/a.js', line: 3, issue: 'the spec asks for X' }], summary: 'fail' }
+    }
+  }
+  const fixed = await run("14b · a run with a fix round, crystallize 'after' (the default): handed back, never run inside", withFix())
+  ok(fixed.labels.some((l) => l.startsWith('fix:')) && !fixed.labels.includes('crystallize'), `a fix round was bought, and no crystallize ran inside the run (${fixed.labels.filter((l) => /^(fix:|crystallize)/.test(l)).join(', ')})`)
+  const nx = fixed.result.harness && fixed.result.harness.next
+  ok(!!nx && nx.skill === 'crystallize' && nx.model === 'sonnet' && nx.isolation === 'worktree', `result.harness.next: the learning step to launch, on sonnet, in a worktree (${JSON.stringify(nx && { model: nx.model, isolation: nx.isolation })})`)
+  ok(!!nx && nx.signals.some((x) => /1 fix round/.test(x)) && nx.prompt.includes('## Work from this run') && nx.prompt.includes('the spec asks for X') && nx.prompt.includes('harness/run-x'), 'its brief is built from the run: the signals, the finding the fix answered, the ledger branch')
+  ok(/launch harness\.next now/.test(fixed.result.note) && fixed.logs.some((l) => /the learning step runs after this run, from its logs/.test(l)), 'the note and the log say to launch it')
+  const inside = await run("14b' · crystallize: 'signal' runs it inside the run, on sonnet", withFix(), { crystallize: 'signal' })
+  const cry = inside.calls.find((c) => c.label === 'crystallize')
+  ok(!!cry && cry.opts.model === 'sonnet' && cry.prompt.includes('the spec asks for X'), 'dispatched once, on sonnet, with the digest')
   const always = await run('14c · crystallize: always', (label, p) => {
     if (label === 'parse-index') return indexOf([issue('#2')])
     if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
@@ -430,6 +440,50 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
   }, { crystallize: 'always' })
   const cry = d.calls.find((x) => x.label === 'crystallize') || { opts: {}, prompt: '' }
   ok(cry.opts.isolation === 'worktree' && /the runtime already put you in one of the orchestrating repo/.test(cry.prompt) && !/worktree add/.test(cry.prompt), 'isolated, and told to check the ledger branch out where it is')
+}
+
+// ══════ 18 · narrow agents for planning, known tracker kinds, no probe of a built-in type (run 6) ══════
+{
+  const tasks = { '#2': T('#2'), '#3': T('#3') }
+  const responder = (label, p) => {
+    if (label === 'parse-index') return indexOf([issue('#2'), issue('#3', ['#2'])])
+    if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+    if (label.startsWith('impl:')) return impl(label.includes('#3') ? 'bbbbbbb' : 'aaaaaaa')
+  }
+  const GH = { toolHints: { tracker: 'GitHub Issues of acme/tallyx through the gh CLI, already authenticated' }, trackerStatus: true }
+  const a = await run('18a · a tracker reached through gh: the planner is probed and hydrates', responder, GH)
+  const probes = a.labels.filter((l) => l.startsWith('preflight:'))
+  ok(probes.includes('preflight:grimoire:planner') && probes.includes('preflight:grimoire:scribe'), `the planner and the scribe are probed (${probes.join(', ')})`)
+  const hyd = a.calls.filter((c) => c.label.startsWith('hydrate:'))
+  ok(hyd.length > 0 && hyd.every((c) => c.opts.agentType === 'grimoire:planner'), 'every hydration runs on the planner')
+  ok(!a.labels.some((l) => l.startsWith('status#')), `in progress and in review are known to be missing on GitHub Issues: no status dispatch (${a.labels.filter((l) => l.startsWith('status')).join(', ') || 'none'})`)
+  const MCP = { toolHints: { tracker: 'mcp__linear__* (Linear)' } }
+  const b = await run('18b · a tracker reached through MCP: no planner, hydrations on the default subagent', responder, MCP)
+  ok(!b.labels.includes('preflight:grimoire:planner') && b.calls.filter((c) => c.label.startsWith('hydrate:')).every((c) => !c.opts.agentType), 'not probed, not used')
+  const c = await run('18c · a planner that does not answer: the default subagent, said once', (label, p) => (label.startsWith('preflight:grimoire:planner') ? null : responder(label, p)), GH)
+  ok(c.calls.filter((x) => x.label.startsWith('hydrate:')).every((x) => !x.opts.agentType) && c.logs.some((l) => /planner did not answer — hydrations and replans run on the default subagent/.test(l)) && !c.result.error, 'the run goes on without it, and says so')
+  const d = await run('18d · a built-in repo agent is never probed', responder, { repos: [{ ...INPUTS.repos[0], agent: 'general-purpose' }] })
+  ok(!d.labels.includes('preflight:general-purpose') && d.labels.includes('preflight:grimoire:reviewer'), `general-purpose always resolves: not probed (${d.labels.filter((l) => l.startsWith('preflight:')).join(', ')})`)
+  ok(a.calls.filter((x) => /^(journal#|ship:|ledger)/.test(x.label)).every((x) => x.opts.pull === undefined), 'the pull flag never reaches the runtime (agentT takes it off)')
+}
+
+// ══════ 19 · a terminal-sweep fix runs on the tier its tasks needed (run 7: it defaulted to opus) ══════
+{
+  const sweepFail = (tasks) => {
+    let n = 0
+    return (label, p) => {
+      if (label === 'parse-index') return indexOf([issue('#2')])
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:') || label.startsWith('fix:')) return impl(label.startsWith('fix:') ? 'bbbbbbb' : 'aaaaaaa')
+      if (label.startsWith('reliability-sre:') && label.includes(':final') && n++ === 0) return { verdict: 'FAIL', findings: [{ severity: 'major', file: 'bin/x.js', line: 3, issue: 'unescaped output' }], summary: 'fail' }
+    }
+  }
+  const a = await run('19a · sonnet tasks: the sweep fix runs on sonnet', sweepFail({ '#2': T('#2', { model: 'sonnet' }) }))
+  const fa = a.calls.find((c) => /^fix:api:final/.test(c.label))
+  ok(!!fa && fa.opts.model === 'sonnet', `on sonnet (${fa && fa.opts.model})`)
+  const b = await run('19b · a task that needed opus: the sweep fix runs on opus', sweepFail({ '#2': T('#2', { model: 'opus' }) }))
+  const fb = b.calls.find((c) => /^fix:api:final/.test(c.label))
+  ok(!!fb && fb.opts.model === 'opus', `on opus (${fb && fb.opts.model})`)
 }
 
 console.log(`\n${'═'.repeat(60)}\n${PASS} passed · ${FAIL} failed`)
