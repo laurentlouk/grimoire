@@ -14,6 +14,11 @@
 // files, every source must exist with its lines, and each connection between two code components
 // is counted against the index, so a drawn line the code does not show, and a code link no line
 // shows, are both reported. The page draws the result (render.mjs, Architecture tab).
+// A diagram's `rules` are what it forbids: `{ from, to, message, allow? }` says the code of `from`
+// never uses the code of `to`. Every use the index shows (a call, an import, an extension, a
+// function passed as a value, or an import of `to`'s packages) is an error at its path:line
+// carrying the message, which says how to fix the cause; `allow` globs name the files still being
+// moved off it, counted, never errors. A team's correction becomes a check that costs no model call.
 // Pure apart from checkSources (reads the files a source names) and the loaders at the bottom.
 import { readFileSync, readdirSync, existsSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -141,7 +146,22 @@ export function validate(doc) {
     if (seen.has(key)) warnings.push(`${at}: drawn twice; one line per direction reads better (put both labels in one)`)
     seen.add(key)
   }
-  for (const f of ['connections', 'boundaries', 'cards']) if (doc[f] !== undefined && !Array.isArray(doc[f])) errors.push(`${f}: must be a list`)
+  for (const f of ['connections', 'boundaries', 'cards', 'rules']) if (doc[f] !== undefined && !Array.isArray(doc[f])) errors.push(`${f}: must be a list`)
+  const ruled = new Set()
+  for (const [k, r] of (Array.isArray(doc.rules) ? doc.rules : []).entries()) {
+    const at = `rules[${k}]${r && r.from ? ` (${r.from} ↛ ${r.to})` : ''}`
+    if (!r || typeof r !== 'object') { errors.push(`${at}: not an object`); continue }
+    if (!ids.has(r.from)) errors.push(`${at}: from names no component`)
+    if (!ids.has(r.to)) errors.push(`${at}: to names no component`)
+    if (r.from === r.to) errors.push(`${at}: a rule is between two components`)
+    if (typeof r.message !== 'string' || !r.message.trim()) errors.push(`${at}: message required: what to do instead, so the one who breaks it can fix the cause`)
+    if (r.allow !== undefined && (!Array.isArray(r.allow) || r.allow.some((x) => typeof x !== 'string' || !x))) errors.push(`${at}: allow must be a list of path globs`)
+    const key = `${r.from}>${r.to}`
+    if (ruled.has(key)) errors.push(`${at}: stated twice`)
+    ruled.add(key)
+  }
+  for (const [k, e] of (Array.isArray(doc.connections) ? doc.connections : []).entries())
+    if (e && ruled.has(`${e.from}>${e.to}`)) errors.push(`connections[${k}] (${e.from} → ${e.to}): drawn, and a rule forbids it`)
   for (const f of ['summary']) if (doc[f] !== undefined && typeof doc[f] !== 'string') errors.push(`${f}: must be a string`)
   for (const [k, b] of (Array.isArray(doc.boundaries) ? doc.boundaries : []).entries()) {
     const at = `boundaries[${k}]${b && b.label ? ` (${b.label})` : ''}`
@@ -472,6 +492,61 @@ export function draftArch(idx, { title = 'System architecture', now = new Date()
   }
 }
 
+// The uses a diagram's rules forbid, one per (rule, using file, used file or package), at the first
+// line the index records for it, in file order. Test files are never held to a rule. `allowed`: the
+// using file matches one of the rule's `allow` globs (still being moved off it).
+// → [{ rule, from, to, src, line, dst, allowed, message, key, text }]
+export function ruleViolations(doc, idx, code = bindCode(doc, idx)) {
+  const rules = Array.isArray(doc.rules) ? doc.rules : []
+  if (!rules.length) return []
+  const comps = doc.components || []
+  const at = new Map(comps.map((c, i) => [c.id, i]))
+  const multi = idx.repos.length > 1
+  const fileById = new Map(idx.files.map((f) => [f.id, f]))
+  const shown = (f) => (multi ? `${f.repo}:${f.path}` : f.path)
+  const fileOfNode = new Map()
+  for (const f of idx.files) fileOfNode.set(f.node_id, f.id)
+  for (const n of idx.nodes) fileOfNode.set(n.id, n.file_id)
+  const memberSets = code.members.map((m) => new Set(m))
+  const out = []
+  rules.forEach((r, k) => {
+    const a = at.get(r.from), b = at.get(r.to)
+    if (a === undefined || b === undefined) return
+    const allow = (r.allow || []).map((g) => globRe(g))
+    const hits = new Map() // `${using file id}>${used}` → { srcFile, dst, line }
+    const put = (srcFile, dst, line) => {
+      const key = `${srcFile.id}>${dst}`
+      const h = hits.get(key)
+      if (!h) hits.set(key, { srcFile, dst, line: line || null })
+      else if (line && (!h.line || line < h.line)) h.line = line
+    }
+    for (const e of idx.edges) {
+      if (GUESSES.has(e.confidence)) continue
+      const fa = fileOfNode.get(e.src), fb = fileOfNode.get(e.dst)
+      if (fa === undefined || fb === undefined || fa === fb || !memberSets[a].has(fa) || !memberSets[b].has(fb)) continue
+      const sf = fileById.get(fa), df = fileById.get(fb)
+      if (sf && df && !sf.is_test) put(sf, shown(df), e.line)
+    }
+    const pkgs = comps[b].imports || []
+    if (pkgs.length) for (const im of idx.imports) {
+      if (!memberSets[a].has(im.file_id) || !pkgs.some((p) => importMatches(im.source, p))) continue
+      const sf = fileById.get(im.file_id)
+      if (sf && !sf.is_test) put(sf, `package ${im.source}`, im.line)
+    }
+    const order = (x, y) => { const p = shown(x.srcFile), q = shown(y.srcFile); return p < q ? -1 : p > q ? 1 : (x.line || 0) - (y.line || 0) || (x.dst < y.dst ? -1 : 1) }
+    for (const h of [...hits.values()].sort(order)) {
+      const src = shown(h.srcFile)
+      out.push({ rule: k, from: r.from, to: r.to, src, line: h.line, dst: h.dst, allowed: allow.some((re) => re.test(h.srcFile.path)), message: r.message,
+        key: `forbidden:${r.from}>${r.to}:${src}>${h.dst}`,
+        text: `${src}${h.line ? `:${h.line}` : ''} uses ${h.dst}, and the rule ${r.from} ↛ ${r.to} forbids it: ${r.message}` })
+    }
+  })
+  return out
+}
+
+// The code links no line draws, less those a rule forbids (each of those is the rule's error).
+const unruled = (doc, ghosts) => { const r = new Set((Array.isArray(doc.rules) ? doc.rules : []).map((x) => x && `${x.from}>${x.to}`)); return r.size ? ghosts.filter(([a, b]) => !r.has(`${a}>${b}`)) : ghosts }
+
 // ── everything the page and the check need about one diagram ───────────────────────────────
 export function analyze(doc, idx, roots) {
   const { errors, warnings } = validate(doc)
@@ -481,6 +556,13 @@ export function analyze(doc, idx, roots) {
   const info = []
   doc.components.forEach((c, i) => { for (const p of code.unmatched[i]) errors.push(`${c.id}: paths ${JSON.stringify(p)} matches no indexed production file`) })
   if (roots) errors.push(...checkSources(doc, roots))
+  const broken = ruleViolations(doc, idx, code)
+  for (const v of broken) if (!v.allowed) errors.push(`rule ${v.from} ↛ ${v.to}: ${v.text}`)
+  ;(doc.rules || []).forEach((r, k) => {
+    const left = broken.filter((v) => v.rule === k && v.allowed)
+    const n = broken.filter((v) => v.rule === k).length
+    info.push(`rule ${r.from} ↛ ${r.to}: ${n - left.length ? `${n - left.length} use(s) break it` : 'holds'}${left.length ? `; ${left.length} allowed use(s) left to move off it (${[...new Set(left.map((v) => v.src))].slice(0, 4).join(', ')}${new Set(left.map((v) => v.src)).size > 4 ? ', …' : ''})` : ''}`)
+  })
   warnings.push(...lay.problems)
   const isCode = doc.components.map((c, i) => code.members[i].length > 0 || !!(c.imports && c.imports.length))
   const at = new Map(doc.components.map((c, i) => [c.id, i]))
@@ -491,8 +573,10 @@ export function analyze(doc, idx, roots) {
       ? `${e.from} → ${e.to}: the code links the other way (${e.to} uses ${e.from} in ${code.reverse[k]} file pair${code.reverse[k] === 1 ? '' : 's'}); flip it, or say in "via" why it runs this way`
       : `${e.from} → ${e.to}: no link in the graph; if it goes over HTTP, a queue or config, say so in "via"`)
   })
-  for (const [a, b, n] of code.ghosts.slice(0, 15)) warnings.push(`${a} uses ${b} (${n} file pair${n === 1 ? '' : 's'} in the graph), but no line is drawn between them`)
-  if (code.ghosts.length > 15) warnings.push(`…and ${code.ghosts.length - 15} more undrawn links`)
+  // a link a rule forbids is the rule's error, never also an undrawn line
+  const ghosts = unruled(doc, code.ghosts)
+  for (const [a, b, n] of ghosts.slice(0, 15)) warnings.push(`${a} uses ${b} (${n} file pair${n === 1 ? '' : 's'} in the graph), but no line is drawn between them`)
+  if (ghosts.length > 15) warnings.push(`…and ${ghosts.length - 15} more undrawn links`)
   for (const [f, cs] of code.overlap) warnings.push(`${f} is in several components (${cs.join(', ')}): narrow their paths`)
   doc.components.forEach((c, i) => { if (!code.members[i].length && !(c.imports && c.imports.length) && !(c.sources && c.sources.length) && c.type !== 'external') warnings.push(`${c.id}: no paths, imports or sources: nothing ties it to the code`) })
   for (const f of services(doc, idx, code)) warnings.push(`${f.text}: draw it with "imports", or name the package in the "imports" of the component that stands for it`)
@@ -523,7 +607,7 @@ export function findings(doc, idx, code = bindCode(doc, idx)) {
   const pairs = new Map()
   for (const e of conns) pairs.set(`${e.from}>${e.to}`, (pairs.get(`${e.from}>${e.to}`) || 0) + 1)
   const out = []
-  for (const [a, b, n] of code.ghosts) out.push({ kind: 'undrawn', key: `undrawn:${a}>${b}`, target: `connection:${a}->${b}`, n, text: `${a} uses ${b} (${n} file pair${n === 1 ? '' : 's'} in the graph), but no line is drawn between them` })
+  for (const [a, b, n] of unruled(doc, code.ghosts)) out.push({ kind: 'undrawn', key: `undrawn:${a}>${b}`, target: `connection:${a}->${b}`, n, text: `${a} uses ${b} (${n} file pair${n === 1 ? '' : 's'} in the graph), but no line is drawn between them` })
   conns.forEach((e, k) => {
     const a = at.get(e.from), b = at.get(e.to)
     if (a === undefined || b === undefined || !isCode[a] || !code.members[a].length || !isCode[b] || code.evidence[k] || e.via) return
@@ -533,6 +617,9 @@ export function findings(doc, idx, code = bindCode(doc, idx)) {
   })
   for (const [module, n] of code.coverage.uncovered) out.push({ kind: 'uncovered', key: `uncovered:${module}`, target: null, module, n, text: `${module} (${n} production file${n === 1 ? '' : 's'}) is in no component` })
   out.push(...services(doc, idx, code))
+  // a use a rule forbids, unless its file is allowed (being moved off it): keyed by the file pair, so
+  // a branch's new use is told from the base's (newFindings)
+  for (const v of ruleViolations(doc, idx, code)) if (!v.allowed) out.push({ kind: 'forbidden', key: v.key, target: `connection:${v.from}->${v.to}`, text: v.text, src: v.src, line: v.line, dst: v.dst })
   return out
 }
 // The external services the code of a diagram's components imports and no component reaches.
@@ -560,8 +647,8 @@ export function loadIndex(db) {
     repos: db.prepare('SELECT name FROM repos ORDER BY name').all().map((r) => r.name),
     files: db.prepare('SELECT id, repo, path, lang, is_test, node_id FROM files ORDER BY repo, path').all(),
     nodes: db.prepare("SELECT id, file_id FROM nodes WHERE kind != 'file'").all(),
-    edges: db.prepare("SELECT src, dst, kind, confidence FROM edges WHERE kind != 'ROUTES_TO'").all(),
-    imports: db.prepare('SELECT file_id, source FROM imports').all(),
+    edges: db.prepare("SELECT src, dst, kind, confidence, line FROM edges WHERE kind != 'ROUTES_TO'").all(),
+    imports: db.prepare('SELECT file_id, source, line FROM imports').all(),
   }
 }
 

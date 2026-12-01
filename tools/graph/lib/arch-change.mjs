@@ -354,7 +354,7 @@ export function archDeltaStates(list, current, { base = null, impact = null } = 
 }
 
 // ── graph_changes' architecture part ──
-export const KIND_WORD = { undrawn: 'in the code, not drawn', unseen: 'drawn, the code no longer shows it', uncovered: 'in no component', service: 'a service no component reaches' }
+export const KIND_WORD = { undrawn: 'in the code, not drawn', unseen: 'drawn, the code no longer shows it', uncovered: 'in no component', service: 'a service no component reaches', forbidden: 'a use a rule forbids' }
 const elLine = (c) => `  ${c.change === 'added' ? '+' : c.change === 'removed' ? '-' : '~'} ${describeEl(c.kind, c.after || c.before)}${c.attrs.length ? `  ${c.attrs.map((a) => `${a.attr}: ${shown(a.before)} → ${shown(a.after)}`).join('; ')}` : ''}`
 // what the code part says: its findings, or "diagram files only" with the short reason and the why
 // (the implementer reports the short reason as architectureWhy, and the PR says it)
