@@ -87,6 +87,7 @@ import { normType, normDefault, normColumn, kvIndex, projectionText, declPath } 
 import { KEY, NAME, foldOf } from './diff.mjs'
 import { parseJson } from './readers/json-lines.mjs'
 import { TYPES, VARIANTS, BOUNDARY_KINDS, ID } from '../arch.mjs'
+import { flowChangeErrors } from '../flows-change.mjs'
 
 export const OPS = ['add', 'change', 'remove', 'rename']
 export const ORIGINS = ['planned', 'unplanned']
@@ -95,7 +96,7 @@ export const KIND_WORD = { entity: 'table', field: 'column', key: 'key', index: 
 const LIST = { field: 'fields', key: 'keys', index: 'indexes', relation: 'relations' }
 const ROLES = ['primary', 'unique', 'partition', 'sort', 'ttl']
 const KEYS = ['id', 'op', 'target', 'before', 'after', 'why', 'slice', 'origin', 'ack']
-const TOP = ['schema', 'spec', 'data', 'architecture']
+const TOP = ['schema', 'spec', 'data', 'architecture', 'flows'] // flows: optional, the user flows maps' changes (flows-change.mjs)
 
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const str = (x) => typeof x === 'string' && x.trim() !== ''
@@ -209,11 +210,12 @@ export function validateDelta(doc) {
   if (!str(doc.spec)) errors.push('spec: the design this delta belongs to (docs/specs/<date>-<topic>-design.md)')
   if (!Array.isArray(doc.data)) errors.push('data: an array of changes to the data model ([] when none)')
   if (!Array.isArray(doc.architecture)) errors.push('architecture: an array of changes to the architecture ([] when none)')
+  if (doc.flows !== undefined && !Array.isArray(doc.flows)) errors.push('flows: an array of changes to the user flows maps (or leave it out)')
   const seen = new Map()
-  for (const list of ['data', 'architecture']) {
+  for (const list of ['data', 'architecture', 'flows']) {
     ;(Array.isArray(doc[list]) ? doc[list] : []).forEach((c, i) => {
       const at = `${list}[${i}]${isObj(c) && str(c.id) ? ` (${c.id})` : ''}`
-      for (const e of (list === 'data' ? changeErrors : archChangeErrors)(c)) errors.push(`${at}: ${e}`)
+      for (const e of (list === 'data' ? changeErrors : list === 'architecture' ? archChangeErrors : flowsChangeErrors)(c)) errors.push(`${at}: ${e}`)
       if (isObj(c) && str(c.id)) { if (seen.has(c.id)) errors.push(`${at}: the id ${q(c.id)} is ${seen.get(c.id)}'s too: ids are unique`); else seen.set(c.id, `${list}[${i}]`) }
     })
   }
@@ -224,6 +226,7 @@ function commonErrors(c) {
   const out = []
   for (const k of Object.keys(c)) if (!KEYS.includes(k)) out.push(`unknown key ${q(k)} (a change has ${KEYS.join(', ')})`)
   if (!str(c.id)) out.push('id: a non-empty string, unique in the file')
+  else if (c.id.startsWith('-')) out.push('id: never starts with - (a command would read it as an option)')
   if (!OPS.includes(c.op)) out.push(`op ${q(c.op)} is not one of ${OPS.join(', ')}`)
   return out
 }
@@ -244,6 +247,10 @@ function changeErrors(c) {
   out.push(...tailErrors(c))
   if (!t.error && OPS.includes(c.op)) out.push(...afterErrors(t, c.op, c.after))
   return out
+}
+function flowsChangeErrors(c) {
+  if (!isObj(c)) return ['a change is an object { id, op, target, why, origin, … }']
+  return [...commonErrors(c), ...tailErrors(c), ...(OPS.includes(c.op) ? flowChangeErrors(c) : [])]
 }
 export function archChangeErrors(c) {
   if (!isObj(c)) return ['a change is an object { id, op, target, why, origin, … }']

@@ -28,6 +28,7 @@ import { overview } from './overview.mjs'
 import { routesTool } from './route-graph.mjs'
 import { configAnswer, configDeclPaths } from './config.mjs'
 import { Graph, sql, baseText, FOOTER, DATA_FOOTER, CHANGES_FOOTER, DELTA_FOOTER, ARCH_CHANGES_FOOTER, ARCH_DELTA_FOOTER } from './query.mjs'
+import { currentFlows, flowsAt, diffFlows, flowsDeltaStates, flowsDeltaLines } from './flows-change.mjs'
 
 const FRESH_MS = Number(process.env.GRIMOIRE_GRAPH_FRESH_MS ?? 15_000)
 let lastFresh = 0
@@ -175,14 +176,24 @@ export const TOOLS = [
         const s = archDeltaStates(delta.architecture, impact.current, { base: impact.before, impact: base.error ? null : impact })
         return `\n\n${archDeltaLines(s, { against: !base.error, impact, baseText: base.error ? '' : baseText(base), why: base.error }).join('\n')}`
       }
+      // the user flows maps' part (flows-change.mjs), last, when a map changed or the delta proposes a change
+      const flows = (delta) => {
+        if (a.repo) return ''
+        const current = currentFlows(ctx.project)
+        const at = base.error ? null : flowsAt(ctx.project, base)
+        const before = at && at.list ? at.list : null
+        if (!delta) { const d = before ? diffFlows(before, current) : []; return d.length ? `\n\nUser flows against ${baseText(base)}: ${d.length} change(s)\n${d.map((x) => `  ${x.op === 'added' ? '+' : x.op === 'removed' ? '-' : '~'} ${x.target}  ${x.text}`).join('\n')}` : '' }
+        const s = flowsDeltaStates(delta.flows || [], current, { before })
+        return (delta.flows || []).length || s.unplanned.length ? `\n\n${flowsDeltaLines(s, { against: !!before }).join('\n')}` : ''
+      }
       if (!a.delta) {
         if (base.error) throw new Error(base.error)
-        return g.changes(base, await modelAt(ctx.project, base, eq), eq) + refined() + await arch(null)
+        return g.changes(base, await modelAt(ctx.project, base, eq), eq) + refined() + await arch(null) + flows(null)
       }
       const file = confinedDelta(ctx.project, String(a.delta))
       if (base.error && a.base) throw new Error(base.error)
       const { delta } = parseDelta(file.text)
-      return g.delta(file, base.error ? { why: base.error } : { base, at: await modelAt(ctx.project, base, eq) }, a.repo || null, eq) + refined() + (delta ? await arch(delta) : '')
+      return g.delta(file, base.error ? { why: base.error } : { base, at: await modelAt(ctx.project, base, eq) }, a.repo || null, eq) + refined() + (delta ? await arch(delta) + flows(delta) : '')
     },
     footer: CHANGES_FOOTER,
   },
