@@ -3694,26 +3694,45 @@ const checkpointLanded = resumeOpt && Array.isArray(resumeOpt.landedTasks) ? res
 
 const startEnvChecks = execute ? [...builtinChecksFor(repoList.map((r) => r.name)), ...userEnvChecks].filter((c) => c.when.includes('start')) : []
 
+const trackerByCli = /\bgh\b|\bcli\b/i.test(String(toolHints.tracker || '')) && !/mcp__/i.test(String(toolHints.tracker || ''))
+const startPlanner = PREFLIGHT ? pluginAgent('planner') : null
+let startPlannerAnswered = false
+async function onStartPlanner(type, label, send) {
+  if (!type) return send(null, label)
+  const r = await send(type, label)
+  if (r) {
+    startPlannerAnswered = true
+    return r
+  }
+  log(`◎ ${label}: ${type} returned nothing — sent again on the default subagent`)
+  return send(null, `${label}~d`)
+}
 const indexLoad = step('verify design artifacts + slice index (whole project)', () =>
-  agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, FRESH_START ? [] : checkpointLanded, startEnvChecks, !execute || FRESH_START), {
-    label: 'parse-index',
-    phase: 'Parse plan',
-    model: 'sonnet',
-    effort: 'low',
-    schema: SLICE_INDEX_SCHEMA,
-  }),
+  onStartPlanner(trackerByCli ? startPlanner : null, 'parse-index', (agentType, label) =>
+    agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, FRESH_START ? [] : checkpointLanded, startEnvChecks, !execute || FRESH_START), {
+      label,
+      phase: 'Parse plan',
+      model: 'sonnet',
+      effort: 'low',
+      schema: SLICE_INDEX_SCHEMA,
+      ...(agentType ? { agentType } : {}),
+    }),
+  ),
 )
 const harnessContextRepos = repoList.map((r) => r.name)
 const harnessContextAgents = [...new Set([...repoList.map((r) => r.agent), ...specialists.map((sp) => sp.agent), 'reviewer'].map(memName))]
 const harnessContextLoad = execute
   ? step('harness context — memory stores + prior run ledgers', () =>
-      agentT(harnessContextPrompt(project, harnessContextRepos, harnessContextAgents), {
-        label: 'harness-context',
-        phase: 'Parse plan',
-        model: 'haiku',
-        effort: 'low',
-        schema: HARNESS_CONTEXT_SCHEMA,
-      }),
+      onStartPlanner(startPlanner, 'harness-context', (agentType, label) =>
+        agentT(harnessContextPrompt(project, harnessContextRepos, harnessContextAgents), {
+          label,
+          phase: 'Parse plan',
+          model: 'haiku',
+          effort: 'low',
+          schema: HARNESS_CONTEXT_SCHEMA,
+          ...(agentType ? { agentType } : {}),
+        }),
+      ),
     )
   : null
 
@@ -4839,11 +4858,10 @@ if (PREFLIGHT) {
         }),
       ),
     )
-  const trackerHint = String(toolHints.tracker || '')
-  const trackerByCli = /\bgh\b|\bcli\b/i.test(trackerHint) && !/mcp__/i.test(trackerHint)
   const scribe = pluginAgent('scribe')
   const planAgent = trackerByCli ? pluginAgent('planner') : null
-  const optional = [scribe, ...(planAgent ? [planAgent] : [])]
+  const planSeen = !!planAgent && startPlannerAnswered && planAgent === startPlanner
+  const optional = [scribe, ...(planAgent && !planSeen ? [planAgent] : [])]
   const replies = await step(`agent preflight — ${types.length} agent type(s)`, () => probe([...types, ...optional], ''))
   let unresolved = types.filter((_, i) => !(replies || [])[i])
   const optOk = optional.map((_, k) => !!(replies || [])[types.length + k])
@@ -4857,7 +4875,7 @@ if (PREFLIGHT) {
   if (optOk[0]) scribeType = scribe
   else log(`◎ agent preflight: ${scribe} did not answer — the mechanical steps run on the default subagent (an install without the scribe agent)`)
   if (planAgent) {
-    if (optOk[1]) planType = planAgent
+    if (planSeen || optOk[1]) planType = planAgent
     else log(`◎ agent preflight: ${planAgent} did not answer — hydrations and replans run on the default subagent`)
   }
   if (unresolved.length) {
@@ -6868,4 +6886,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 d215e18a7ac2f71312e4692a04ea4522acaa610cb962056d2b4c47818d040ef6 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 271b5a7f79ba296e6b89719da2e80a8ba871c5bc2d01396cb0f60bdf677763cb · do not edit: scripts/build-engine.mjs

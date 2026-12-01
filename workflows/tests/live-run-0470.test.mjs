@@ -38,9 +38,9 @@ async function run(scenario, responder, args = {}) {
   const agent = lockShim(async (prompt, opts = {}) => {
     const label = opts.label || '?'
     calls.push({ label, prompt, opts })
-    if (label === 'harness-context') return { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [] }
     const r = await responder(label, prompt, opts, calls)
     if (r !== undefined) return r
+    if (label.startsWith('harness-context')) return { harnessMemory: '', agentMemory: {}, priorLearnings: [], priorLedgers: [] }
     if (label.startsWith('ledger')) return { path: 'runs/x.json', branch: 'harness/run-x' }
     if (label === 'crystallize') return { reports: [], skillsCreated: [], skillsPatched: [], memoryEntriesAdded: 0, docsSynced: [], prUrl: '', summary: '' }
     return happy(label, prompt)
@@ -451,17 +451,30 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
     if (label.startsWith('impl:')) return impl(label.includes('#3') ? 'bbbbbbb' : 'aaaaaaa')
   }
   const GH = { toolHints: { tracker: 'GitHub Issues of acme/tallyx through the gh CLI, already authenticated' }, trackerStatus: true }
-  const a = await run('18a · a tracker reached through gh: the planner is probed and hydrates', responder, GH)
+  const a = await run('18a · a tracker reached through gh: the start-up reads run on the planner, which then hydrates', responder, GH)
   const probes = a.labels.filter((l) => l.startsWith('preflight:'))
-  ok(probes.includes('preflight:grimoire:planner') && probes.includes('preflight:grimoire:scribe'), `the planner and the scribe are probed (${probes.join(', ')})`)
+  const startUp = a.calls.filter((c) => c.label === 'parse-index' || c.label === 'harness-context')
+  ok(startUp.length === 2 && startUp.every((c) => c.opts.agentType === 'grimoire:planner'), `the index and the harness context run on the planner, at once (${startUp.map((c) => `${c.label}=${c.opts.agentType}`).join(', ')})`)
+  ok(!probes.includes('preflight:grimoire:planner') && probes.includes('preflight:grimoire:scribe'), `its replies proved it: the planner is not probed again, the scribe is (${probes.join(', ')})`)
+  ok(!a.labels.some((l) => /~d$/.test(l)), 'nothing sent again on the default subagent')
   const hyd = a.calls.filter((c) => c.label.startsWith('hydrate:'))
   ok(hyd.length > 0 && hyd.every((c) => c.opts.agentType === 'grimoire:planner'), 'every hydration runs on the planner')
   ok(!a.labels.some((l) => l.startsWith('status#')), `in progress and in review are known to be missing on GitHub Issues: no status dispatch (${a.labels.filter((l) => l.startsWith('status')).join(', ') || 'none'})`)
   const MCP = { toolHints: { tracker: 'mcp__linear__* (Linear)' } }
   const b = await run('18b · a tracker reached through MCP: no planner, hydrations on the default subagent', responder, MCP)
   ok(!b.labels.includes('preflight:grimoire:planner') && b.calls.filter((c) => c.label.startsWith('hydrate:')).every((c) => !c.opts.agentType), 'not probed, not used')
-  const c = await run('18c · a planner that does not answer: the default subagent, said once', (label, p) => (label.startsWith('preflight:grimoire:planner') ? null : responder(label, p)), GH)
-  ok(c.calls.filter((x) => x.label.startsWith('hydrate:')).every((x) => !x.opts.agentType) && c.logs.some((l) => /planner did not answer — hydrations and replans run on the default subagent/.test(l)) && !c.result.error, 'the run goes on without it, and says so')
+  const idxB = b.calls.find((c) => c.label === 'parse-index') || { opts: {} }
+  const ctxB = b.calls.find((c) => c.label === 'harness-context') || { opts: {} }
+  ok(!idxB.opts.agentType && ctxB.opts.agentType === 'grimoire:planner', 'the index reads the tracker: default subagent; the harness context reads files only: the planner')
+  // the planner silent wherever it is sent: each start-up read again on the default subagent, then the probe, then said once
+  const silent = (label, p, o) => (o && o.agentType === 'grimoire:planner' ? null : responder(label.replace(/~d$/, ''), p))
+  const c = await run('18c · a planner that does not answer: the default subagent, said once', silent, GH)
+  ok(['parse-index', 'harness-context'].every((l) => c.labels.includes(l) && c.labels.includes(`${l}~d`) && !(c.calls.find((x) => x.label === `${l}~d`) || { opts: { agentType: 1 } }).opts.agentType), `the index and the harness context are sent again on the default subagent (${c.labels.filter((l) => /^(parse-index|harness-context)/.test(l)).join(', ')})`)
+  ok(c.logs.filter((l) => /^◎ (parse-index|harness-context): grimoire:planner returned nothing — sent again on the default subagent$/.test(l)).length === 2, 'each said once')
+  ok(c.labels.includes('preflight:grimoire:planner'), 'not proved by a reply: the planner is probed')
+  ok(c.calls.filter((x) => x.label.startsWith('hydrate:')).every((x) => !x.opts.agentType) && c.logs.some((l) => /planner did not answer — hydrations and replans run on the default subagent/.test(l)) && !c.result.error && c.result.done.length === 2, 'the run goes on without it, and says so')
+  const e = await run('18e · {preflight: false}: every start-up read on the default subagent, as before', responder, { ...GH, preflight: false })
+  ok(e.calls.filter((x) => x.label === 'parse-index' || x.label === 'harness-context').every((x) => !x.opts.agentType) && !e.labels.some((l) => l.startsWith('preflight:')), 'no planner, no probe')
   const d = await run('18d · a built-in repo agent is never probed', responder, { repos: [{ ...INPUTS.repos[0], agent: 'general-purpose' }] })
   ok(!d.labels.includes('preflight:general-purpose') && d.labels.includes('preflight:grimoire:reviewer'), `general-purpose always resolves: not probed (${d.labels.filter((l) => l.startsWith('preflight:')).join(', ')})`)
   ok(a.calls.filter((x) => /^(journal#|ship:|ledger)/.test(x.label)).every((x) => x.opts.pull === undefined), 'the pull flag never reaches the runtime (agentT takes it off)')

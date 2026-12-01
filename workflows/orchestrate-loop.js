@@ -4756,14 +4756,37 @@ const startEnvChecks = execute ? [...builtinChecksFor(repoList.map((r) => r.name
 // One agent cannot absorb a full project in a single structured return (taskText is the
 // full issue body verbatim), so the indexer only verifies the artifacts and lists every
 // issue's id/repo/state/dependsOn — the scheduler hydrates each cycle just-in-time.
+// The two start-up reads run on the plugin's narrow `planner` (a ~20k start, not the default
+// subagent's ~70k: on run #9 they were 357k effective tokens, 17% of the run, the last dispatches
+// still on the default). The preflight needs the index (the repos in play), so they cannot wait for
+// it: the planner is tried at once, its first reply is its probe, and no reply sends the same step
+// again on the default subagent. The index reads the tracker, so it uses the planner only when the
+// tracker hint names a CLI (an MCP tracker needs the session's tools); the harness context reads
+// files only. Off with {preflight:false}, which keeps every step on the default subagent.
+const trackerByCli = /\bgh\b|\bcli\b/i.test(String(toolHints.tracker || '')) && !/mcp__/i.test(String(toolHints.tracker || ''))
+const startPlanner = PREFLIGHT ? pluginAgent('planner') : null
+let startPlannerAnswered = false
+async function onStartPlanner(type, label, send) {
+  if (!type) return send(null, label)
+  const r = await send(type, label)
+  if (r) {
+    startPlannerAnswered = true
+    return r
+  }
+  log(`◎ ${label}: ${type} returned nothing — sent again on the default subagent`)
+  return send(null, `${label}~d`)
+}
 const indexLoad = step('verify design artifacts + slice index (whole project)', () =>
-  agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, FRESH_START ? [] : checkpointLanded, startEnvChecks, !execute || FRESH_START), {
-    label: 'parse-index',
-    phase: 'Parse plan',
-    model: 'sonnet', // verification + listing: extraction, not judgement
-    effort: 'low',
-    schema: SLICE_INDEX_SCHEMA,
-  }),
+  onStartPlanner(trackerByCli ? startPlanner : null, 'parse-index', (agentType, label) =>
+    agentT(indexPrompt(project, specPath, planPath, execute && !skipHookCheck ? requireHook : null, !!claim, execute, FRESH_START ? [] : checkpointLanded, startEnvChecks, !execute || FRESH_START), {
+      label,
+      phase: 'Parse plan',
+      model: 'sonnet', // verification + listing: extraction, not judgement
+      effort: 'low',
+      schema: SLICE_INDEX_SCHEMA,
+      ...(agentType ? { agentType } : {}),
+    }),
+  ),
 )
 // The harness-context loader (memory stores, prior ledgers, learned facts) reads files only and needs
 // nothing the index returns, so on an execute run it starts beside it, on every configured repo, and
@@ -4772,13 +4795,16 @@ const harnessContextRepos = repoList.map((r) => r.name)
 const harnessContextAgents = [...new Set([...repoList.map((r) => r.agent), ...specialists.map((sp) => sp.agent), 'reviewer'].map(memName))]
 const harnessContextLoad = execute
   ? step('harness context — memory stores + prior run ledgers', () =>
-      agentT(harnessContextPrompt(project, harnessContextRepos, harnessContextAgents), {
-        label: 'harness-context',
-        phase: 'Parse plan',
-        model: 'haiku',
-        effort: 'low', // reads files verbatim
-        schema: HARNESS_CONTEXT_SCHEMA,
-      }),
+      onStartPlanner(startPlanner, 'harness-context', (agentType, label) =>
+        agentT(harnessContextPrompt(project, harnessContextRepos, harnessContextAgents), {
+          label,
+          phase: 'Parse plan',
+          model: 'haiku',
+          effort: 'low', // reads files verbatim
+          schema: HARNESS_CONTEXT_SCHEMA,
+          ...(agentType ? { agentType } : {}),
+        }),
+      ),
     )
   : null
 
@@ -6211,11 +6237,11 @@ if (PREFLIGHT) {
   // The narrow agents are probed beside them, but never a reason to refuse: an install without one
   // keeps the default subagent for its steps (see `mech`, `planner`). The planner only when the
   // tracker is reached through a CLI: an MCP tracker needs the session's tools.
-  const trackerHint = String(toolHints.tracker || '')
-  const trackerByCli = /\bgh\b|\bcli\b/i.test(trackerHint) && !/mcp__/i.test(trackerHint)
+  // A planner that answered a start-up read (the index, the harness context) is not probed again.
   const scribe = pluginAgent('scribe')
   const planAgent = trackerByCli ? pluginAgent('planner') : null
-  const optional = [scribe, ...(planAgent ? [planAgent] : [])]
+  const planSeen = !!planAgent && startPlannerAnswered && planAgent === startPlanner
+  const optional = [scribe, ...(planAgent && !planSeen ? [planAgent] : [])]
   const replies = await step(`agent preflight — ${types.length} agent type(s)`, () => probe([...types, ...optional], ''))
   let unresolved = types.filter((_, i) => !(replies || [])[i])
   const optOk = optional.map((_, k) => !!(replies || [])[types.length + k])
@@ -6230,7 +6256,7 @@ if (PREFLIGHT) {
   if (optOk[0]) scribeType = scribe
   else log(`◎ agent preflight: ${scribe} did not answer — the mechanical steps run on the default subagent (an install without the scribe agent)`)
   if (planAgent) {
-    if (optOk[1]) planType = planAgent
+    if (planSeen || optOk[1]) planType = planAgent
     else log(`◎ agent preflight: ${planAgent} did not answer — hydrations and replans run on the default subagent`)
   }
   if (unresolved.length) {
