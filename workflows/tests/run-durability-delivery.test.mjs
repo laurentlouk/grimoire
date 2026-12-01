@@ -132,7 +132,8 @@ let D1 = null
   console.log('\n── K · ship and env dispatches: haiku, low effort, the runtime\'s closed option set')
   const sh = D1.calls.filter((c) => /^(ship|env):/.test(c.label))
   ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort', 'agentType'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && [undefined, 'grimoire:scribe'].includes(c.opts.agentType)), 'no kind, repo or task key reaches agent(); the scribe (once the preflight saw it) or a generic agent, on haiku/low')
-  ok(sh.every((c) => /## Brief\nYour FIRST action: Read `workflows\/briefs\/(ship|env)\.md`/.test(c.prompt)), 'each reads its brief')
+  // first, or, behind a fast path, only when it prints PULL missing
+  ok(sh.every((c) => /## Brief\n(Your FIRST action: Read `workflows\/briefs\/(ship|env)\.md`|Your FIRST action is the fast path below[^\n]* Read `workflows\/briefs\/(ship|env)\.md` \(the binding rest of this brief: rules, definition of done\) only when it prints `PULL missing`)/.test(c.prompt)), 'each reads its brief (first, or on PULL missing behind a fast path)')
 }
 {
   const R = (repo) => ({ ...A, repo })
@@ -178,6 +179,24 @@ let D1 = null
     by({ 'ship:api#1': { pushed: true, remoteHead: 'fffffff', prUrl: PR_URL, draft: true } }), { args: QUIET })
   ok(logs.some((l) => /push of aaaaaaa failed — its receipt names fffffff on the remote, not aaaaaaa/.test(l)), 'logged as a mismatch')
   ok(result.done.length === 1 && !result.halt, 'never more than that')
+}
+{
+  // A PR URL the scribe copied back feeds the next scripts' `gh pr view` / `gh pr edit`: a mistyped number
+  // would send them to someone else's PR. Only a plain pull-request URL is kept, and never over the known one.
+  const other = 'https://github.com/x/y/pull/8'
+  const r1 = await run('D3e · a later receipt naming another PR, or something that is not a PR URL, is not kept', [A, B, C],
+    by({ 'impl:PROJ-1': impl('aaaaaaa'), 'impl:PROJ-2': impl('bbbbbbb'), 'impl:PROJ-3': impl('ccccccc'), 'ship:api#2': (p) => ({ ...shipOk(p), prUrl: other }), 'ship:api#3': (p) => ({ ...shipOk(p), prUrl: 'pull/7; rm -rf ~' }) }),
+    { args: QUIET })
+  const ships = r1.calls.filter((c) => /^ship:api#\d+$/.test(c.label))
+  ok(ships.length >= 3 && ships.slice(1).every((c) => c.prompt.includes(PR_URL) && !c.prompt.includes(other)), `every later ship acts on ${PR_URL}, never on ${other}`)
+  ok(r1.logs.some((l) => l.includes(`ship:api#2: reported ${other}, but this run's PR for api is ${PR_URL} — kept ${PR_URL}`)), 'the other PR is logged and not kept')
+  ok(r1.logs.some((l) => /ship:api#3: "pull\/7; rm -rf ~" is not a pull request URL — not kept/.test(l)), 'the non-URL is logged and not kept')
+  ok(r1.result.shipped.api.prUrl === PR_URL && r1.result.done.length === 3, `shipped.api.prUrl stays ${PR_URL}`)
+  // the first copy is checked for shape too: a mangled one is never kept, and the next ship finds the PR from its branch
+  const r2 = await run('D3f · a first receipt whose URL is not a PR URL: nothing kept, the next ship looks the PR up', [A, B],
+    by({ 'impl:PROJ-1': impl('aaaaaaa'), 'impl:PROJ-2': impl('bbbbbbb'), 'ship:api#1': (p) => ({ ...shipOk(p), prUrl: 'https://github.com/x/y/pulls' }) }), { args: QUIET })
+  const s2 = r2.calls.find((c) => c.label === 'ship:api#2')
+  ok(!!s2 && /gh pr list --head/.test(s2.prompt) && !s2.prompt.includes('/pulls'), 'ship #2 holds no URL: it finds the PR with gh pr list --head')
 }
 {
   const chain = [T('#4'), T('#5', { dependsOn: ['#4'] }), T('#6', { dependsOn: ['#5'] })]
@@ -484,7 +503,17 @@ esac
   const s = await scriptFor()
   const out = spawnSync('bash', ['-c', s], { cwd: T0, encoding: 'utf8', env }).stdout
   const exits = Object.fromEntries([...out.matchAll(/^CHECK (\S+) EXIT (\d+)$/gm)].map((m) => [m[1], Number(m[2])]))
-  eq([exits['commit:api'], exits['remote:api'], exits.slow, exits.fine], [0, 0, 142, 0], 'commit (unsigned repo) 0, remote 0, a hanging check killed at its limit (142), a fine one 0')
+  eq([exits['commit:api'], exits['remote:api'], exits['push:api'], exits.slow, exits.fine], [0, 0, 0, 142, 0], 'commit (unsigned repo) 0, remote 0, push 0, a hanging check killed at its limit (142), a fine one 0')
+  eq(sh("git --git-dir=origin.git for-each-ref --format='%(refname)'"), 'refs/heads/main', 'the push check is a dry run: origin gains no branch')
+  // reading is not pushing: a pushurl that is not the fetch URL passes ls-remote and fails the push
+  sh(`git config remote.origin.pushurl ${JSON.stringify(join(T0, 'gone.git'))}`, W)
+  const outP = spawnSync('bash', ['-c', s], { cwd: T0, encoding: 'utf8', env }).stdout
+  ok(/^CHECK remote:api EXIT 0$/m.test(outP) && /^CHECK push:api EXIT [1-9]\d*$/m.test(outP), `a remote that answers but takes no push: remote:api 0, push:api fails (${(/^CHECK push:api EXIT \d+$/m.exec(outP) || [''])[0]})`)
+  const resultsP = [...outP.matchAll(/^CHECK (\S+) EXIT (\d+)\n((?: {2}\| .*\n?)*)/gm)].map((m) => ({ name: m[1], exit: Number(m[2]), output: m[3].replace(/^ {2}\| /gm, '') })).filter((x) => x.name !== 'slow')
+  const { result: rP } = await run('EB · a push that fails refuses the run, with the push fix', [A], happy,
+    { args: { ...QUIET, repos: [{ name: 'api', path: W, agent: 'backend-engineer', tags: [], gate: null }] }, index: { envResults: resultsP } })
+  ok(rP.error === 'environment_unavailable' && /push:api exited \d+ \(git push --dry-run origin; "[^"]*"\) — give this machine push access/.test(rP.note), `environment_unavailable: push:api, the dry run and its fix (${String(rP.note).slice(0, 160)})`)
+  sh('git config --unset remote.origin.pushurl', W)
   ok(('power' in exits) === (spawnSync('bash', ['-c', 'command -v pmset']).status === 0), 'power is reported exactly where pmset exists')
   eq([sh('git rev-parse HEAD', W), sh(`git worktree list --porcelain | grep -c '^worktree '`, W)], [head, '1'], 'the probe commit never reaches the checkout, and its scratch worktree is gone')
   sh('git config commit.gpgsign true && git config gpg.program false', W)

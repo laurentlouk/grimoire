@@ -137,7 +137,9 @@ const binWith = (tools) => {
   for (const t of tools) { const w = which(t); if (w) symlinkSync(w, join(b, t)) }
   return b
 }
-const BASE_TOOLS = ['sed', 'date', 'wc', 'tr', 'head', 'mkdir', 'cat', 'rm', 'mv', 'awk', 'sleep']
+// sha256sum or shasum: the writer's file is sourced only once its SHA-256 is the engine's (either one
+// is enough; a machine with neither gets the writer inline, which run-durability-journal covers)
+const BASE_TOOLS = ['sed', 'date', 'wc', 'tr', 'head', 'mkdir', 'cat', 'rm', 'mv', 'awk', 'sleep', 'sha256sum', 'shasum']
 
 // Capture the journal prompts of one session (`dead`: labels whose writer returns null, unexecuted).
 async function capture(name, tasks, { runId = 'run-w', tel, args = {}, index = {}, dead = [], respond } = {}) {
@@ -208,6 +210,12 @@ const afterFirst = (shell) => { const D = join(fresh(shell.name), 'run-w1'); cpS
     ok(receiptOf((await shAsync(shell, retarget(last, S1.dir, N), { ...process.env, PATH: noCk })).out).runJson === 'ok' && readRun(N).checkpoint.lastSeq === seqOf(last), `${shell.name} · no cksum: written on the byte count`)
     const cut = receiptOf((await shAsync(shell, retarget(last, S1.dir, N).replace(rjBlock, variants['the payload cut off at 60 %']), { ...process.env, PATH: noCk })).out)
     ok(cut.runJson === 'bad' && readRun(N).checkpoint.lastSeq === seqOf(last), `${shell.name} · no cksum: a truncated payload is still refused`)
+    // no SHA-256 tool: the writer's file cannot be checked, so it is not sourced (the engine sends the
+    // writer inline next, as for a missing file)
+    const H = afterFirst(shell)
+    const beforeH = readFileSync(join(H, 'run.json'), 'utf8')
+    const noSha = await shAsync(shell, retarget(last, S1.dir, H), { ...process.env, PATH: binWith([...BASE_TOOLS.filter((t) => !/^sha/.test(t)), 'cksum', 'base64']) })
+    ok(/^WRITER missing/m.test(noSha.out) && readFileSync(join(H, 'run.json'), 'utf8') === beforeH, `${shell.name} · no sha256sum, no shasum: WRITER missing, run.json untouched`)
   })
 }
 {
@@ -496,7 +504,7 @@ const TEL4 = fresh('tel')
     ok(r.status !== 0 && /^LEDGER bad/m.test(r.stdout) && Y.ledgerBranches() === '' && Y.clean(), `${shell.name} · no decoder: LEDGER bad, nothing written`)
   }
   const lb = readFileSync(`${DIR}/briefs/ledger.md`, 'utf8')
-  ok(/If it prints `LEDGER bad: <why>` instead, nothing was committed or pushed/.test(lb), 'the ledger brief: on LEDGER bad, nothing was committed or pushed')
+  ok(/`LEDGER bad: <why>` when nothing was committed or pushed/.test(lb), 'the ledger brief: on LEDGER bad, nothing was committed or pushed')
 }
 
 rmSync(TMP, { recursive: true, force: true })

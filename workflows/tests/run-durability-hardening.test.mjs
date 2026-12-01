@@ -462,7 +462,7 @@ await guard('H-7', async () => {
     const m = /^impl:PROJ-(\d+)$/.exec(label)
     return m ? impl((0xb00000 + Number(m[1])).toString(16) + 'c'.repeat(34)) : happy(label)
   }, { args: { ...QUIET, maxPerRepo: 1, runId: 'run-d', telemetry: { dir: tel, flushEvery: 4 } } })
-  ok(deltas.length > 0 && deltas.every((d) => d.schema && d.schema.required.includes('landed')), 'JOURNAL_SCHEMA requires `landed`')
+  ok(deltas.length > 0 && deltas.every((d) => d.schema && d.schema.required.includes('output') && !('landed' in d.schema.properties)), 'the reply is the printed lines (`output` required): the engine reads LANDED itself, so no writer can leave it out')
   ok(Math.max(...deltas.map((d) => d.n)) <= 8 && deltas.some((d) => d.n === 8), `the biggest delta is ${Math.max(...deltas.map((d) => d.n))} task detail(s) (it grew to all 30 before)`)
   ok(sloppy.result.done.length === 30, 'the run itself is unaffected')
 

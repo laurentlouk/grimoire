@@ -29,8 +29,8 @@ what it printed. The script stops itself before that limit.
   yourself.
 - A `LOCK kept` line at the end means another holder has the lock now (it was taken over while the
   script ran): the script left it alone, and so do you. It is not a failure.
-- The script sources the lock's functions from the engine's `ship-lock.sh` once that file's cksum is
-  the engine's. A lone `LOCK missing` line means the file is missing or altered: the script did
+- The script sources the lock's functions from the engine's `ship-lock.sh` once that file's SHA-256
+  is the engine's. A lone `LOCK missing` line means the file is missing or altered: the script did
   nothing else, and the loop sends it again with the lock written out. Report it; never write, copy
   or look for that file yourself.
 - The script tidies worktrees: `git worktree prune` drops the records of worktrees whose
@@ -48,29 +48,15 @@ what it printed. The script stops itself before that limit.
   it is written in place, after the PR steps. Its base64 block is data like the others. Never
   edit, fix or re-run that step, never commit anything yourself, and never touch the delta.
 
-## What to return, from the lines the script printed
-- `pushed`: `PUSH ok=1` → true; `PUSH ok=0`, `PUSH skipped` or no PUSH line → false.
-- `remoteHead`: the `remote=` value of the PUSH line.
-- `hookBlocked`: `PUSH ok=0 hook=1` → true.
-- `ready`: a `READY` line → true (the PR is out of draft: nothing was pushed to it).
-- `lockBusy`: a `LOCK busy` line → true.
-- `lockMissing`: a `LOCK missing` line → true (the script did nothing).
-- `unknown`: an `UNKNOWN` line → true (the PR could not be read: nothing was pushed or rewritten).
-- `prUrl`: the `url=` value of the PR line ("" when it is empty or there is no PR line).
-- `draft`: the `DRAFT` line, `true` or `false`.
-- `failedStep`: the first of `push`, `pr`, `comment` whose line says `ok=0`; omit it when none did.
-- `detail`: the lines printed right under the failing line, verbatim.
-- Only when the script has a DELTA step: `delta`, the word after `DELTA` on the first DELTA line
-  (`ok`, `none`, `bad` or `skipped`); `deltaAdded`, `deltaAlready` and `deltaRefused`, the numbers
-  on the `DELTA ok` line (0 otherwise); `deltaCommit`, its `commit=` value (the commit that
-  recorded them on the run branch; "" when the line has none); `deltaDetail`, the `DELTA bad` line
-  and every `DELTA refused` line, verbatim ("" when none). None of them is a failure of the ship.
+## What to return
+Return EVERY line the script printed, verbatim and in order, as `output` (one string with its
+newlines). The loop reads the result from those lines itself: copy them, interpret nothing, and
+leave none out. That holds for every mode below: a failed step, a `LOCK` line, a `READY` or
+`UNKNOWN` line and the `DELTA` lines are all read from what you copy.
 
 ## Mode seal (after the terminal slot)
-The script prints one `SEAL` line. Return `sealed`: `SEAL ok=1` → true, `SEAL ok=0` or no SEAL
-line → false; `already`: `already=1` on it → true; `prUrl`: its `url=`; `failedStep`: its
-`step=`; `lockMissing`: a `LOCK missing` line → true (the script did nothing); `detail`: the lines
-printed right under it, verbatim. A seal script with a DELTA step: the delta fields too, as above.
+The script prints one `SEAL` line (and its DELTA lines, when it has a DELTA step). Return what it
+printed, as above.
 When the delta is a file of this repository, the seal's DELTA step commits it on what the remote
 run branch holds and pushes that commit (fast-forward): the one push a seal makes, and it leaves
 the PR's body and ready state alone.
@@ -82,6 +68,5 @@ checkout's run branch: a fast-forward, or a merge that changes only the delta. I
 pushes nothing and touches no PR, and each git step stops itself within 60 s. It prints one `SYNC`
 line: `SYNC ok mode=ff head=<sha>` or `SYNC ok mode=merge head=<sha>`, `SYNC none` (or
 `SYNC none remote=0`), or `SYNC bad step=<fetch|merge|branch|other>: <why>` with git's last lines
-under it. Return `line`: that SYNC line, verbatim, character for character ("" when there is
-none); `detail`: the lines printed right under it, verbatim. Never fetch, merge, retry or fix
+under it. Return what it printed, as above. Never fetch, merge, retry or fix
 anything yourself: the loop reads the line and decides what the gate does.

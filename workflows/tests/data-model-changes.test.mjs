@@ -212,7 +212,7 @@ const section = (body) => { const i = body.indexOf('### Data model and architect
     'impl:PROJ-1': { ...impl('aaaaaaa'), modelChanges: [{ target: 'api:db/books.note', op: 'add', kept: true, reason: 'notes are shown', after: { type: 'TEXT', nullable: true } }] },
     'seal:api': (p) => { seal = p; return { sealed: true, already: true, prUrl: PR_URL, delta: 'ok', deltaAdded: 1, deltaAlready: 0, deltaRefused: 0 } },
   }), { args: { ...ARGS, deliver: 'end' }, index: { deltaFound: true } })
-  ok(!labels.some((l) => l.startsWith('ship:')) && deltaPayload(seal).map((e) => e.target).join() === 'api:db/books.note' && seal.includes('Then return what its SEAL and DELTA lines say'), 'no land ship ran; the seal carries the kept change')
+  ok(!labels.some((l) => l.startsWith('ship:')) && deltaPayload(seal).map((e) => e.target).join() === 'api:db/books.note' && /Then return EVERY line it printed, verbatim/.test(seal), 'no land ship ran; the seal carries the kept change')
   eq(result.dataModel.changes.map((m) => m.delta), ['added'], '… and the result says it reached the delta')
 }
 
@@ -533,7 +533,7 @@ const CLOSING_COMMIT = "Each kept unplanned change is added to the delta (`origi
     'seal:api': (p) => { sealPrompt = p; sealOut = X.exec('bash', scriptOf(p)).out; return { sealed: /^SEAL ok=1/m.test(sealOut), prUrl: PR_URL, ...deltaOf(sealOut) } },
   }), { args: inRepo(X, { deliver: 'end' }), index: { deltaFound: true } })
   const tip = X.origin()
-  ok(!labels.some((l) => l.startsWith('ship:')) && sealPrompt.includes('Then return what its SEAL and DELTA lines say'), 'no land ship ran; the seal carries the change')
+  ok(!labels.some((l) => l.startsWith('ship:')) && /Then return EVERY line it printed, verbatim/.test(sealPrompt), 'no land ship ran; the seal carries the change')
   eq([parentsOf(X, tip), og(X, `diff --name-only ${c1} ${tip}`), unplannedAt(X, tip).map((c) => c.target), new RegExp(`^DELTA ok added=1 already=0 refused=0 commit=${tip.slice(0, 7)}$`, 'm').test(sealOut)], [[c1], REL, ['api:db/books.k1'], true],
     'one commit on the head the gate pushed, touching only the delta, pushed by the seal')
   ok(readFileSync(join(X.W, REL), 'utf8') === before && result.dataModel.changes[0].delta === 'added', "the checkout's delta untouched; the result says it reached the delta")
@@ -638,7 +638,7 @@ const CLOSING_COMMIT = "Each kept unplanned change is added to the delta (`origi
   ok(/## Data model changes/.test(read('workflows/briefs/implement.md')) && /never a reason to stop/i.test(read('workflows/briefs/implement.md')) && /Never edit the delta/.test(read('workflows/briefs/implement.md')), 'implement.md: run graph_changes, keep or revert each unplanned change with a reason, never stop for one, never edit the delta')
   ok(/## The design's delta/.test(read('workflows/briefs/hydrate.md')), 'hydrate.md: copy each task\'s planned changes')
   ok(/never a finding by itself/.test(read('workflows/briefs/review.md')) && /on its merits/.test(read('workflows/briefs/review.md')), 'review.md: an unplanned change is never a finding by itself; a wrong one is, on its merits')
-  ok(/DELTA/.test(read('workflows/briefs/ship.md')) && /deltaAdded/.test(read('workflows/briefs/ship.md')) && /deltaCommit/.test(read('workflows/briefs/ship.md')), 'ship.md maps the DELTA lines, the commit included')
+  ok(/DELTA/.test(read('workflows/briefs/ship.md')) && /`DELTA` lines are all read from what you copy/.test(read('workflows/briefs/ship.md')), 'ship.md: the DELTA lines are copied with the rest (the engine reads them, the commit included: printed-receipts R-2)')
   ok(/## Mode sync/.test(read('workflows/briefs/ship.md')) && /there is no SYNC for you to run/.test(read('workflows/briefs/gate.md')), 'ship.md maps the SYNC line (its own step before the gate); gate.md: the gate runs none itself')
   ok(['templates/team-agent.md', 'agents/migration-engineer.md', 'agents/test-engineer.md', 'AGENTS.md'].every((f) => /modelChanges/.test(read(f))), 'the team-agent template, both specialists and the roster\'s return contract name modelChanges')
 }

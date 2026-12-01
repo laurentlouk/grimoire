@@ -16,9 +16,9 @@ engine's own.
   yourself, do not read the files back, do not commit anything (the directory is local and
   gitignored).
 - If the script fails, do not retry with a modified version — return what it printed.
-- `WRITER missing` means that file is absent or differs: the script wrote nothing. Report it
-  (`writer: missing`); never look for the file, copy it or write a writer yourself. The engine
-  sends the next script with the writer inline.
+- `WRITER missing` means that file is absent or differs: the script wrote nothing. Copy it as
+  printed; never look for the file, copy it or write a writer yourself. The engine sends the next
+  script with the writer inline.
 - A script may carry one payload only, when the engine sends a chunk or the final `run.json`
   again: it then prints `LINES 0` / `BYTES 0`, or `RUNJSON kept: not sent with this script`, for
   the part it does not carry. That is normal: report it as printed.
@@ -29,10 +29,6 @@ engine's own.
   minute (a lock left by a dead or stuck writer is broken after 30 s; after 60 s the script goes
   on without it). Let it run; do not interrupt or rerun it.
 
-Return `writer` = `missing` when it printed `WRITER missing`, else `ok`; `runDir`, `lines` and
-`bytes` from the script's `RUNDIR`, `LINES` and `BYTES` output (0 when there is none),
-`runJson` = the word after `RUNJSON` (`ok`, `kept` or `bad`), `runJsonBytes` = the number after
-`RUNJSON_BYTES` (0 when there is none), `runJsonKept` = the words after `RUNJSON kept:` (only when
-it printed that line), ALWAYS `landed` = the number after `LANDED ok` (0 when there is none), and
-`costSoFar` = the number after `COST` only when it printed `COST <number>` (leave it out when it
-printed `COST none` or no `COST` line).
+Return EVERY line the script printed, verbatim and in order, as `output` (one string with its
+newlines). The loop reads the receipt from those lines itself (`WRITER`, `RUNDIR`, `LINES`,
+`BYTES`, `RUNJSON`, `LANDED`, `COST`): copy them, interpret nothing, and leave none out.

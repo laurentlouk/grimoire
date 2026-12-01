@@ -1,6 +1,6 @@
 # The build loop against one agent: measured, fixed, measured again
 
-Research input behind grimoire 0.48.0 and 0.49.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
+Research input behind grimoire 0.48.0, 0.49.0 and 0.50.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
 
 **Run on 2026-11-30**, starting from grimoire 0.47.0. The project was a throwaway one, `tallyx`: a CSV expense-summary CLI with no dependencies. Its spec, plan and three GitHub issues lived on a private sandbox repo: two independent libraries, then a CLI blocked by both. One agent with one review built it once; the loop built it five times, fixing what each run exposed before the next. Every tree was scored on a **hidden acceptance suite of 52 cases**. The suite was written from the spec before any run, checked 52/52 against a reference implementation, and seen by no run. The kit to repeat it is in `2026-11-30-loop-vs-solo/`.
 
@@ -15,6 +15,7 @@ Research input behind grimoire 0.48.0 and 0.49.0. It records what live runs of `
 5. **One machine problem caused six kinds of damage.** `~/.zshrc` aliases `cd` to zoxide's `z` unconditionally, while zoxide's init is interactive-only, so every agent's `cd` fails. That led to a wrong DAG, a precheck that judged nothing, a journal writer read as missing, a PR body written into another checkout, a solo agent's branch in the wrong repository, and an index reading another repository's plan. A new built-in check, `shell:cd`, refuses the run until the alias is guarded.
 6. **Agents no longer retype their scripts** (round two, §6). Mis-copied base64 had lost a write in about 1 dispatch in 10. Each mechanical step now takes its whole script from the agent's saved transcript and checks it, so journal output fell from 246k to 59k tokens and no write was lost in runs #7 and #8.
 7. **Round two (§6): 8.4–9.8 min and 3.36–3.46M tokens with up to two real fix rounds, learning moved after the run (58 s instead of 13.8 min).** The largest cost left is the start-up of agents that inherit the whole session: the narrow agents that address it ship in 0.49.0 and wait on a session that loads them.
+8. **Round three (§7): the narrow agents, live, then what they still paid.** With 0.49.0's agents loaded, run #9 cost 2.06M in 6.5 min, against 3.36M in 9.0 min for run #8. The start-up reads moved to the planner, and mechanical steps lost their first-turn brief Read. Runs #10 and #11 then cost 1.90M each, with a fix round apiece (about 1.73M without it). Dropping the brief exposed a scribe mapping its output onto fields wrongly, 6 receipts in 13. Mechanical steps now reply with their printed lines and the engine reads them: 13 of 13 right on run #11.
 
 ---
 
@@ -94,7 +95,8 @@ Most of this is a fixed cost per dispatch. A workflow subagent caches the sessio
 
 Updated after round two (§6); struck items are done.
 
-- **The narrow agents, measured live.** `scribe`, `planner` and an allowlisted team agent should take some 25 dispatches a run from a ~70k start to a ~14k one. That is an estimate from the reviewer's measured start-up; it needs a session that loads 0.49.0's agent definitions.
+- ~~**The narrow agents, measured live.**~~ Runs #9 to #11 (§7): the kinds that moved went from 2.14M to 1.08M, a third of run #8, as estimated.
+- **The panel's severity varies on the same defect class** (§7): unescaped terminal output gated in runs #7, #8 and #10, and passed as minor in runs #9 and #11; a guard passed an escaping fix that is not injective.
 - ~~**Retyped base64.**~~ The fast path (§6): no write lost in runs #7 and #8.
 - **The review panel on small, well-specified work.** Over eight runs, 52 of 56 review stages passed first round. All four that gated found something real: the adversarial lens twice (amounts past the safe-integer range), the new security lens twice (unescaped terminal output). The spec stage never gated; whether it earns its dispatch on fully specified tasks is still open.
 - ~~**`scribe` savings** wait on a plugin update.~~ Folded into the first item.
@@ -139,6 +141,87 @@ Its first live try printed `PULL missing` every time: the Workflow harness saves
 **What the new lens caught.** The security lens gated in runs #7 and #8: ledger text reached the terminal unescaped, a crafted category could write escape sequences, and an error message echoed raw field content. An outside security review had flagged the same thing on run #6's tree. Run #8's quality panel also gated an amount parsed past 2^53 that came out silently wrong. The hidden suite tests neither.
 
 **A defect the runs exposed.** In run #8 the first journal writer printed the right run directory, then copied it into its reply with a path segment missing. The engine trusted the reply, and every later flush wrote beside the real directory. With a root, flushes now keep the relative directory; a reported absolute one is used only once two writers agree.
+
+## 7. Round three (2026-12-01): the narrow agents, live
+
+Run #9 was the first in a session that loads 0.49.0's agent definitions. It used `scribe` for the mechanical steps, `planner` for the hydration, the allowlisted team agent `tallyx-engineer` to implement, integrate and gate, and the plugin's reviewer. The preflight saw all four answer, and all 13 fast paths printed `PULL ok`: 8 journal flushes, 3 ships, the seal and the ledger. Runs #10 and #11 added this round's engine changes (below). The issues were fresh each time, and each tree was scored on the same hidden suite.
+
+| | #8 | #9 | #10 | #11 |
+| --- | --- | --- | --- | --- |
+| Engine | 0.49.0, agents on the default subagent (fallback) | 0.49.0, its narrow agents | + start-up reads on the planner, fast path before the brief, `push:<repo>` | + the printed lines as the reply, PR URLs checked |
+| Dispatches | 41 | 38 | 40 | 40 |
+| Wall clock | 9.0 min | **6.5 min** | 7.1 min | 7.6 min |
+| Effective tokens | 3.36M | 2.06M | **1.90M** | **1.90M** |
+| Without its fix round | 2.95M | 2.06M | 1.74M | 1.73M |
+| Hidden suite | 52/52 | 52/52 | 52/52 | 52/52 |
+| Own tests | 66 | 49 | 45 | 44 |
+| Fix rounds | 2 | 0 | 1 (terminal, security) | 1 (mid-run, amount precision) |
+| Mechanical receipts right | — | 13/13 | **7/13** | 13/13 |
+
+Run #8 spent 0.41M on its two fix rounds (the fixes, the verifiers, the guard, a second adversarial review), runs #10 and #11 about 0.16M each. Like for like, without them, run #9 cost 30% less than run #8, and runs #10 and #11 cost 16% less than run #9. Against run #6, the last clean run before this round (3.46M), that is half. Wall clock moved less than tokens: runs #10 and #11 each had a fix round on the critical path (about 60 s), and their start-up (launch to first implementer) was 93 s and 106 s against 111 s for run #9.
+
+**What each agent type starts with** (its first request: cache write plus read):
+
+| Agent | Tools | First request |
+| --- | --- | ---: |
+| Default subagent (the index and the harness context in run #9) | the session's | 65–76k |
+| `tallyx-engineer` (team-agent template) | allowlist + code graph | 21–26k |
+| `planner` | Read, Grep, Glob, Bash + code graph | 20–22k |
+| `reviewer` | Read, Grep, Glob, Bash | 11–14k |
+| `scribe` | Read, Bash | 6–15k, of which 4k is shared by the dispatches of one kind |
+
+**By kind, run #8 → run #9** (effective tokens):
+
+| Kind | #8 | #9 | |
+| --- | ---: | ---: | ---: |
+| Implementers (3) | 496k | 316k | −36% |
+| Journal (8 flushes) | 571k | 285k | −50% |
+| Ships (3) | 345k | 136k | −61% |
+| Integrate (2) | 181k | 91k | −50% |
+| Gate | 157k | 96k | −39% |
+| Hydrate | 156k | 71k | −55% |
+| Ledger | 126k | 46k | −64% |
+| Seal | 111k | 41k | −63% |
+| Index (default in both) | 197k | 225k | |
+| Harness context (default in both) | 113k | 132k | |
+| Preflight | 14k (1 probe) | 76k (4 probes) | |
+
+The kinds that moved to a narrow agent went from 2.14M to 1.08M. That saving is a third of run #8, as estimated.
+
+**What every agent still pays after its first tool call.** The transcripts show two attachments arriving after the first tool result, in every dispatch:
+- The session's MCP server instructions, about 12.6k characters, for servers the agent has no tool for.
+- When that first tool was a Read under a folder with an `AGENTS.md`, that file. Here it was grimoire's own 10.9k-character roster, because the sandbox sits inside a grimoire worktree; in a project laid out normally, the briefs sit under its `.grimoire/`.
+
+Claude Code ignores `mcpServers` in a plugin agent's definition, and no field turns either attachment off per agent. So the loop's lever is the first Read:
+- A mechanical step behind a fast path now runs the fast path first, and reads its brief only on `PULL missing`. With `PULL ok`, the reply comes from the printed lines, which the reply's fields describe.
+- On run #9 that Read was a whole turn of each of the 13 scribe dispatches: about 3 s, the brief, and the injections above. The cost came to 7–11k effective tokens per dispatch.
+
+**What the brief was doing: the receipts.** Run #10 dropped that Read, and the scribe got 6 of 13 receipts wrong. Every copied value (SHAs, URLs, run directories) was right; what went wrong was the mapping of printed lines onto per-step fields, which only the briefs spelled out:
+- `failedStep: "pr"` for a ship that printed `PR ok=1`. The engine then stopped updating the run's PR until the gate.
+- A DELTA receipt for each of the three ships, none of which had a DELTA step.
+- `landed: 1` for three journal flushes that printed no `LANDED` line.
+
+So every mechanical step now replies with one shape, `output`: the lines its script printed, verbatim. The engine reads the receipt from them itself, into the same objects as before. Run #11 got 13 of 13 right. The only line a scribe ever left out was `PULL ok`, which the instruction allows. The 13 mechanical dispatches cost 509k on run #9 and 343k on run #11. The shared reply shape also gives them one cached start-up instead of one per step.
+
+**The start-up reads left on the default subagent.** The index and the harness context cost 357k in run #9, 17% of the run, and each started at 65–76k. The preflight needs the index (it probes the agents of the repos in play), so the two reads could not wait for it. They now go to the planner at once. Its first reply is its probe, and a planner that returns nothing has the same step sent again on the default subagent. The index uses the planner only when the tracker hint names a CLI; the harness context reads files only. A planner that answered is not probed again. Measured: the index went from 225k to 128–142k, the harness context from 132k to 67–81k, and the preflight from 76k to 51k (three probes).
+
+**Shared scribe start-up (item 2 of the handoff).**
+- One reply shape for every mechanical step shares the scribe's 4.1–4.4k-token prefix across kinds. On its own that was worth about 1% of a run (3–4 writes of ~4k). It shipped for the receipts above, not for the cache.
+- A 1-hour cache TTL (`experimental.cacheTtl: 1h`, which plugin agents honour) writes at 2× instead of 1.25×. Scribe dispatches come every 30–60 s, so the 5-minute cache never goes cold, and a 1-hour TTL would cost more than it saves.
+
+**The review panel.** The same two defect classes came back in every run, and the panel's severity for them did not hold:
+- In run #9 the security lens found the unescaped terminal output that gated runs #7 and #8, and the adversarial lens found the safe-integer sum. Both were rated minor, so neither gated.
+- In run #10 the security lens gated on the output. The fix escaped control characters but not the backslash, so the escaping is not injective. The guard passed that fix without a panel re-run.
+- In run #11 it gated on amount precision instead, and passed the output again.
+- After each run, an outside security review flagged the unescaped output on the pushed tree.
+
+The findings are stable, and their severity is not.
+
+**Friction a narrow agent met.**
+- The team agent's template says to read its memory file first, and the loop already pastes that file into the brief. In run #9 every implementer, integrate and gate spent a turn reading a file that did not exist yet. The template and the plugin's specialists and reviewer now say that a pasted block is the file.
+- Plugin agents load from the installed plugin when a session starts, so this change shows only after the next plugin update.
+- No narrow agent lacked a tool it needed.
+- Three dispatches retried a Bash call because auto mode's classifier gave no verdict on a command the rtk hook had rewritten. That comes from the machine, not the loop.
 
 ## Probes
 

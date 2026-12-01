@@ -7,7 +7,7 @@
 //  node scripts/build-ship-lock.mjs --check   → exit 1 when the file is not the engine's text
 //
 //  Source of truth: SHIP_LOCK in workflows/orchestrate-loop.js, between its "the ship LOCK: begin" and
-//  "end" markers. Every ship, seal and gate lock script checks the file's cksum against that text and
+//  "end" markers. Every ship, seal and gate lock script checks the file's SHA-256 against that text and
 //  sources it; a file that differs makes the run carry the lock inline (it still works, at a cost).
 //  Edit the engine, then rerun this script. Plain Node ≥ 20, no dependencies.
 import { readFileSync, writeFileSync, mkdirSync, realpathSync } from 'node:fs'

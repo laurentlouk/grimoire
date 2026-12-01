@@ -4,12 +4,13 @@
 // into every ship, seal and gate prompt: the gate retyped about 13 kB of them per repo (its prompt grew
 // from about 10 kB to 18 kB), the ship about 7 kB of its 16-kB script, and a mistyped line is a broken
 // lock. Like the journal writer, they now ship with the engine as a file that every lock script
-// sources after a cksum check; a file missing or altered prints LOCK missing and moves nothing, and the
+// sources after a SHA-256 check; a file missing or altered prints LOCK missing and moves nothing, and the
 // engine sends that dispatch again, and every later lock script, with the lock inline.
 //   SL-1  the file is the engine's SHIP_LOCK byte for byte; --check fails on a drifted file
 //   SL-2  no lock script carries the functions; the gate's prompt and its lock scripts are bounded
 //   SL-3  a missing file: the first ship prints LOCK missing and moves nothing; it is sent again inline
 //   SL-4  an altered file of the same size (only its cksum differs): the same
+//   SL-4b an altered file FORGED to keep the engine's cksum and size: the same (the check is SHA-256)
 //   SL-5  the gate finds the file missing: BLOCKED (lock), sent again inline, takes, pushes, releases;
 //         gates (and ships) built with the file that answer after another switched the run: the same
 //   SL-6  the seal finds the file missing: sent again inline, the marker sealed
@@ -39,6 +40,34 @@ const TMP = mkdtempSync(join(tmpdir(), 'grim-sl-'))
 let n = 0
 const fresh = (tag) => { const d = join(TMP, `${tag}-${++n}`); mkdirSync(d, { recursive: true }); return d }
 const SHELL = SHELLS[0] || 'sh'
+// POSIX cksum over raw bytes (CRC-32, polynomial 0x04C11DB7, the length folded in, complemented): what
+// the old check ran. For a fixed length it is affine in the bits, so 32 chosen bits can be solved for to
+// give an altered file the original's cksum: what a planted file can do against a CRC, not a SHA-256.
+function cksumOf(buf) {
+  let c = 0
+  const step = (x) => { c = (c ^ (x << 24)) >>> 0; for (let k = 0; k < 8; k++) c = (c & 0x80000000 ? ((c << 1) ^ 0x04c11db7) : c << 1) >>> 0 }
+  for (const x of buf) step(x)
+  for (let n = buf.length; n > 0; n = Math.floor(n / 256)) step(n & 0xff)
+  return ~c >>> 0
+}
+function forgeCksum(orig, altered, at) {
+  const buf = Buffer.from(altered)
+  const want = (cksumOf(Buffer.from(orig)) ^ cksumOf(buf)) >>> 0
+  const base = cksumOf(buf)
+  const basis = [] // Gaussian elimination over GF(2): each row is a cksum change and the bits that make it
+  for (let i = 0; i < 32; i++) {
+    const b = Buffer.from(buf); b[at + (i >> 3)] ^= 1 << (i & 7)
+    let v = (cksumOf(b) ^ base) >>> 0, m = 2 ** i
+    for (const r of basis) if (((v ^ r.v) >>> 0) < v) { v = (v ^ r.v) >>> 0; m = Number(BigInt(m) ^ BigInt(r.m)) }
+    if (v) { basis.push({ v, m }); basis.sort((x, y) => y.v - x.v) }
+  }
+  let v = want, m = 0
+  for (const r of basis) if (((v ^ r.v) >>> 0) < v) { v = (v ^ r.v) >>> 0; m = Number(BigInt(m) ^ BigInt(r.m)) }
+  if (v) return null
+  for (let i = 0; i < 32; i++) if (Number((BigInt(m) >> BigInt(i)) & 1n)) buf[at + (i >> 3)] ^= 1 << (i & 7)
+  return buf
+}
+const sysCksum = (f) => (spawnSync('sh', ['-c', 'cksum < "$1"', 'sh', f], { encoding: 'utf8' }).stdout || '').trim()
 const LAST = SHELLS[SHELLS.length - 1] || 'sh' // dash where it is installed (CI)
 
 // ══════════════ SL-1 · the file is the engine's lock; --check fails on drift ══════════════
@@ -89,7 +118,7 @@ const LAST = SHELLS[SHELLS.length - 1] || 'sh' // dash where it is installed (CI
   ok(shell(f.seal) < 4400, `the seal script is under 4,400 bytes besides its paths (${shell(f.seal)})`)
   ok(/`LOCK missing`[^\n]*failedStep `lock`/.test(file.gate) && !/`LOCK missing`/.test(inline.gate), 'the gate is told what LOCK missing means (only while its scripts use the file)')
   const ship = read(join(ROOT, 'workflows', 'briefs', 'ship.md')) || '', gate = read(join(ROOT, 'workflows', 'briefs', 'gate.md')) || ''
-  ok(/`lockMissing`: a `LOCK missing` line/.test(ship) && /never write, copy\s+or look for/i.test(ship), 'ship.md maps LOCK missing to lockMissing, and forbids fixing the file by hand')
+  ok(/A lone `LOCK missing` line means the file is missing or altered/.test(ship) && /never write, copy\s+or look for/i.test(ship), 'ship.md says what LOCK missing means, and forbids fixing the file by hand')
   ok(/`LOCK missing`/.test(gate) && /`failedStep: lock`/.test(gate), 'gate.md: LOCK missing → BLOCKED with failedStep lock')
   X.done()
 }
@@ -104,6 +133,13 @@ for (const [id, shell, what, setup] of [
   ['SL-3', SHELL, 'missing', (d) => d],
   // the same size, other bytes: only the cksum tells it apart
   ['SL-4', LAST, 'altered (same size, other bytes)', (d) => { writeFileSync(join(d, 'ship-lock.sh'), (read(FILE) || '').replace('LOCK busy', 'LOCK bust')); return d }],
+  // the same size AND the same cksum: four bytes of its first comment solved for, after the change
+  ['SL-4b', SHELL, 'forged (same size, same cksum, other bytes)', (d) => {
+    const orig = read(FILE) || ''
+    const forged = forgeCksum(orig, orig.replace('LOCK busy', 'LOCK bust'), 2)
+    writeFileSync(join(d, 'ship-lock.sh'), forged || '')
+    return d
+  }],
 ]) {
   const X = sandbox()
   const c1 = X.commit('c1')
@@ -112,7 +148,11 @@ for (const [id, shell, what, setup] of [
   const r = await run(`${id} · [${shell}] the lock's file is ${what}: the first ship moves nothing and is sent again inline`, [T('PROJ-1')],
     by({ 'impl:PROJ-1': impl(c1.slice(0, 7)), 'ship:api#1': shipReal(X, shell, outs, 1), 'ship:api#1.inline': shipReal(X, shell, outs, 2) }),
     { args: { ...QUIET, repos: realRepo(X.W), builtinEnvChecks: false, scriptsDir: dir } })
-  if (what !== 'missing') ok(bytes(read(join(dir, 'ship-lock.sh'))) === bytes(read(FILE)), 'the altered file has the engine\'s byte count')
+  if (what !== 'missing') ok(readFileSync(join(dir, 'ship-lock.sh')).length === readFileSync(FILE).length, 'the altered file has the engine\'s byte count')
+  if (id === 'SL-4b') {
+    const planted = readFileSync(join(dir, 'ship-lock.sh'))
+    ok(!planted.equals(readFileSync(FILE)) && planted.includes('LOCK bust') && sysCksum(join(dir, 'ship-lock.sh')) === sysCksum(FILE) && !!sysCksum(FILE), `the planted file differs from the engine's yet the system cksum gives both ${sysCksum(FILE)}: the old check would have sourced it`)
+  }
   const first = (outs[1] || '').trim()
   ok(first === `LOCK missing: ${join(dir, 'ship-lock.sh')}`, `the first ship prints LOCK missing and nothing else (${JSON.stringify(first.slice(0, 120))})`)
   const after = outs['1.after'] || {}
