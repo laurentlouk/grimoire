@@ -65,14 +65,17 @@ const NO_SHIP = { deliver: 'end', builtinEnvChecks: false }
 // ══════════════ J · a run dir the writer resolved stays absolute ══════════════
 {
   const ABS = '/main/checkout/.grimoire/runs/run-j1'
-  const { calls } = await run('J1 · a resumed run whose first flush resolved its dir writes every later flush there', [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })], (label, p) => {
-    if (/^journal#/.test(label)) return { runDir: label === 'journal#1' ? ABS : (/^DIR='([^']+)'$/m.exec(p) || [])[1], lines: 0, bytes: 0, runJson: 'kept' }
+  // Each writer prints the dir it resolved; the engine takes it once two writers agree (0.49.0: one
+  // haiku retyped it with a segment missing, and the journal was split across two directories).
+  const { calls } = await run('J1 · a resumed run writes later flushes where two writers resolved its dir', [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })], (label, p) => {
+    if (/^journal#/.test(label)) return { runDir: ABS, lines: 0, bytes: 0, runJson: 'kept' }
     return happy(label, p)
   }, { args: { ...QUIET, ...NO_SHIP, runId: 'run-j1', resumeState: { version: 2, attempt: 1, lastSeq: 4, landedTasks: [] }, telemetry: { flushEvery: 1 } } })
-  const dirs = calls.filter((c) => /^journal#\d+$/.test(c.label)).map((c) => (/^DIR='([^']+)'$/m.exec(c.prompt) || [])[1])
-  ok(dirs.length >= 3, `several flushes (${dirs.length})`)
-  eq(dirs[0], '.grimoire/runs/run-j1', 'the first flush carries the relative dir the resume knows')
-  eq([...new Set(dirs.slice(1))], [ABS], 'every later flush carries the absolute dir the writer resolved')
+  // every writer dispatch in order, resends included: two replies make the agreement
+  const dirs = calls.filter((c) => /^journal#/.test(c.label)).map((c) => (/^DIR='([^']+)'$/m.exec(c.prompt) || [])[1])
+  ok(dirs.length >= 4, `several flushes (${dirs.length})`)
+  eq(dirs.slice(0, 2), ['.grimoire/runs/run-j1', '.grimoire/runs/run-j1'], 'the first two writers carry the relative dir the resume knows')
+  eq([...new Set(dirs.slice(2))], [ABS], 'every writer after two agreeing replies carries the absolute dir they resolved')
 }
 
 // ══════════════ E · an environment halt names the failure it saw ══════════════

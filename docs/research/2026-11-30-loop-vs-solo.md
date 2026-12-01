@@ -1,6 +1,6 @@
 # The build loop against one agent: measured, fixed, measured again
 
-Research input behind grimoire 0.48.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
+Research input behind grimoire 0.48.0 and 0.49.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
 
 **Run on 2026-11-30**, starting from grimoire 0.47.0. The project was a throwaway one, `tallyx`: a CSV expense-summary CLI with no dependencies. Its spec, plan and three GitHub issues lived on a private sandbox repo: two independent libraries, then a CLI blocked by both. One agent with one review built it once; the loop built it five times, fixing what each run exposed before the next. Every tree was scored on a **hidden acceptance suite of 52 cases**. The suite was written from the spec before any run, checked 52/52 against a reference implementation, and seen by no run. The kit to repeat it is in `2026-11-30-loop-vs-solo/`.
 
@@ -13,7 +13,8 @@ Research input behind grimoire 0.48.0. It records what live runs of `orchestrate
 3. **Over five iterations the loop went from 12.3 min and 4.31M effective tokens (broken) to 9.1 min and 3.81M (working).** It now builds the two parallel tasks in parallel on sonnet, writes its ledger, and learns only when the run gave it something to learn from. Solo remains 2 agents, 3.5 min and 0.38M.
 4. **The biggest cost was not the review: it was agents doing more than asked.** These included an opus implementer's twelve-minute timing, property and mutation campaigns for a CSV reader (and a mutation run left burning a CPU core for three hours), an opus crystallize on a clean run (35% of a run), and mechanical dispatches carrying the session's whole tool and skill surface.
 5. **One machine problem caused six kinds of damage.** `~/.zshrc` aliases `cd` to zoxide's `z` unconditionally, while zoxide's init is interactive-only, so every agent's `cd` fails. That led to a wrong DAG, a precheck that judged nothing, a journal writer read as missing, a PR body written into another checkout, a solo agent's branch in the wrong repository, and an index reading another repository's plan. A new built-in check, `shell:cd`, refuses the run until the alias is guarded.
-6. **What remains fragile is agents retyping base64.** Journal chunks, `run.json`, a PR body and a ledger were each mis-copied at least once, in about 1 dispatch in 10. Checksums catch every one, nothing corrupt is written, and the loop resends. Payloads are now smaller and rarer. Removing the retyping is the next design step (§5).
+6. **Agents no longer retype their scripts** (round two, §6). Mis-copied base64 had lost a write in about 1 dispatch in 10. Each mechanical step now takes its whole script from the agent's saved transcript and checks it, so journal output fell from 246k to 59k tokens and no write was lost in runs #7 and #8.
+7. **Round two (§6): 8.4–9.8 min and 3.36–3.46M tokens with up to two real fix rounds, learning moved after the run (58 s instead of 13.8 min).** The largest cost left is the start-up of agents that inherit the whole session: the narrow agents that address it ship in 0.49.0 and wait on a session that loads them.
 
 ---
 
@@ -91,11 +92,53 @@ Most of this is a fixed cost per dispatch. A workflow subagent caches the sessio
 
 ## 5. Still open
 
-- **Retyped base64.** About 1 in 10 payload-carrying dispatches mis-copies. Checksums make it safe; resends make it slow. Next steps, in order: measure the scribe (a narrower agent copies better?), then compress payloads before base64, then question whether the journal needs an agent per flush at all.
-- **The review panel on small, well-specified work.** 34 of 35 stages passed first round here, and 90–100% across the private project's runs. A spec-bound panel also rated as a "nit" an overflow a security review flagged as a crash. That argues for a security lens on CLIs that print file content, rather than more spec lenses.
-- **`scribe` savings** wait on a plugin update and a new session.
-- **Crystallize synced the spec to the code.** In run #5 it rewrote the design spec's exit codes to include the 65 a fix introduced. That follows "docs follow code", but a spec is a design artifact. Whether crystallize may edit `docs/specs/` is a decision for the skill's owner.
-- **Fixes can be shallower than their finding.** Run #5's overflow fix checks only the final totals, so a running sum that overflows and comes back is still wrong (a security review said so). A guard that verifies a fix against its finding would catch that.
+Updated after round two (§6); struck items are done.
+
+- **The narrow agents, measured live.** `scribe`, `planner` and an allowlisted team agent should take some 25 dispatches a run from a ~70k start to a ~14k one. That is an estimate from the reviewer's measured start-up; it needs a session that loads 0.49.0's agent definitions.
+- ~~**Retyped base64.**~~ The fast path (§6): no write lost in runs #7 and #8.
+- **The review panel on small, well-specified work.** Over eight runs, 52 of 56 review stages passed first round. All four that gated found something real: the adversarial lens twice (amounts past the safe-integer range), the new security lens twice (unescaped terminal output). The spec stage never gated; whether it earns its dispatch on fully specified tasks is still open.
+- ~~**`scribe` savings** wait on a plugin update.~~ Folded into the first item.
+- ~~**Crystallize synced the spec to the code.**~~ The design spec and the plan are design artifacts: the learning step reports a disagreement and leaves them as they are.
+- ~~**Fixes can be shallower than their finding.**~~ Every reviewer of a re-review now sees the findings the fix answered and must try another input the same defect would reach.
+
+## 6. Round two (2026-12-01): what a run starts with, what it retypes, when it learns
+
+Three more live runs on fresh issues, each scored on the same hidden suite. Every change is in 0.49.0.
+
+| | #6 | #7 | #8 |
+| --- | --- | --- | --- |
+| Engine | learning after the run, parallel start and tail, GitHub states known, preflight without built-ins | + fast path (its first version), security lens | + the whole script pulled, sweep fix on its tasks' tier, seal beside the ledger |
+| Dispatches | 34 | 38 | 41 |
+| Wall clock | **8.4 min** | 9.8 min | 9.0 min |
+| Effective tokens | 3.46M | 3.46M | **3.36M** |
+| Hidden suite | 52/52 | 52/52 | 52/52 |
+| Own tests | 39 | 50 | 66 |
+| Fix rounds | 0 | 1 | 2 |
+| Learning step | skipped (clean run) | after the run: 58 s, 8 tool calls, 91k tokens | handed back |
+
+Runs #7 and #8 each bought fix rounds the earlier runs did not, and stayed at or under run #6's cost. Without its fix round, run #7 is about 3.1M.
+
+**What a dispatch starts with.** A default subagent's first request held 66–76k tokens before its task: the session's tool schemas (~115 kB), its skills listing (~77 kB, most of it from one installed plugin's skills) and its deferred-tool list (~43 kB). The plugin's reviewer, which declares `tools: Read, Grep, Glob, Bash`, starts with 10–14k. That start-up was 60% of run #4's tokens. 0.49.0 gives every loop role a narrow agent: `scribe` (scripts), `planner` (hydrations and replans over a CLI tracker), the team-agent template's allowlist, and the specialists'. Claude Code loads agent definitions only when a session starts, so these runs used the logged fallback; the reviewer's start-up is the measured proxy for them.
+
+**What an agent retypes.** On run #6 the journal was 879k tokens over 8 flushes, a quarter of the run, and two writes were lost to mis-copies (a PR body, a run.json). The fast path takes the whole script from the agent's own saved transcript, checks its `cksum` and runs it:
+
+| | run #6 | run #7 | run #8 |
+| --- | ---: | ---: | ---: |
+| Journal, output tokens (×5) | 246k | 94k | 59k |
+| Journal, total | 879k | 645k | 571k |
+| Ledger, total | 201k | 140k | 126k |
+| A journal flush | 22–33 s | 11–15 s | 10–14 s |
+| Mis-copied writes | 2 | 0 | 0 |
+
+Its first live try printed `PULL missing` every time: the Workflow harness saves the task indented by two spaces, which the tests' fake transcript did not. The test now builds the transcript as the harness does.
+
+**When it learns.** Inside run #5, crystallize took 13.8 minutes and 2.07M tokens on opus, 80 tool calls of it re-deriving costs from transcripts. Handed back and launched after run #7 from the run's logs, on sonnet, it took 58 seconds and 91k tokens. It reported nothing durable to patch, the security lens working as written, and one gap in the design: ledger fields were never said to be untrusted for terminal output.
+
+**The tail.** After the gate, run #6 spent 82 s on seal, then ledger and journal. Run #8 spent 26 s, with seal, ledger and the last chunk side by side. The sweep's fix had defaulted to opus (118 s, 284k tokens for an escaping fix in run #7). It now runs on the tier its tasks needed: 41 s on sonnet in run #8.
+
+**What the new lens caught.** The security lens gated in runs #7 and #8: ledger text reached the terminal unescaped, a crafted category could write escape sequences, and an error message echoed raw field content. An outside security review had flagged the same thing on run #6's tree. Run #8's quality panel also gated an amount parsed past 2^53 that came out silently wrong. The hidden suite tests neither.
+
+**A defect the runs exposed.** In run #8 the first journal writer printed the right run directory, then copied it into its reply with a path segment missing. The engine trusted the reply, and every later flush wrote beside the real directory. With a root, flushes now keep the relative directory; a reported absolute one is used only once two writers agree.
 
 ## Probes
 

@@ -1520,6 +1520,36 @@ function utf8Bytes(s) {
 }
 
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const SHA256_K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
+const rotr32 = (x, n) => (x >>> n) | (x << (32 - n))
+function sha256(str) {
+  const bytes = utf8Encode(str)
+  const n = bytes.length
+  const buf = new Uint8Array(((n + 9 + 63) >> 6) << 6)
+  buf.set(bytes)
+  buf[n] = 0x80
+  const dv = new DataView(buf.buffer)
+  dv.setUint32(buf.length - 8, Math.floor((n * 8) / 4294967296))
+  dv.setUint32(buf.length - 4, (n * 8) >>> 0)
+  let H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+  const W = new Uint32Array(64)
+  for (let o = 0; o < buf.length; o += 64) {
+    for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4)
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr32(W[i - 15], 7) ^ rotr32(W[i - 15], 18) ^ (W[i - 15] >>> 3)
+      const s1 = rotr32(W[i - 2], 17) ^ rotr32(W[i - 2], 19) ^ (W[i - 2] >>> 10)
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0
+    }
+    let [a, b, c, d, e, f, g, h] = H
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + W[i]) >>> 0
+      const t2 = ((rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0
+    }
+    H = [a, b, c, d, e, f, g, h].map((x, i) => (x + H[i]) >>> 0)
+  }
+  return H.map((x) => x.toString(16).padStart(8, '0')).join('')
+}
 function utf8Encode(s) {
   const out = []
   for (let i = 0; i < s.length; i++) {
@@ -2668,6 +2698,7 @@ const journal = {
   seq: 0,
   runDir: null,
   absRunDir: null,
+  absSeen: null,
   chain: Promise.resolve(),
   flushes: 0,
   written: 0,
@@ -2721,7 +2752,7 @@ let runJsonFor = null
 let landedDelta = () => []
 async function writeJournal(label, { lines = [], firstSeq = 0, tag = '', runJson = null, landed = [], cost = false }) {
   const dispatch = (lbl) =>
-    agentT(journalPrompt({ lines, runJson, landed, firstSeq, tag, runDir: journal.absRunDir || journal.runDir, slug: projectSlug, session: journal.session, seed: journal.seed, inline: journal.inline, cost }), {
+    agentT(journalPrompt({ lines, runJson, landed, firstSeq, tag, runDir: ROOT ? journal.runDir : journal.absRunDir || journal.runDir, slug: projectSlug, session: journal.session, seed: journal.seed, inline: journal.inline, cost }), {
       label: lbl,
       phase: 'Implement',
       model: 'haiku',
@@ -2748,7 +2779,11 @@ async function writeJournal(label, { lines = [], firstSeq = 0, tag = '', runJson
   else if (r.pull === 'missing') journal.pullMissing = (journal.pullMissing || 0) + 1
   if (typeof r.runDir === 'string' && r.runDir.trim()) {
     journal.runDir = journal.runDir || r.runDir.trim()
-    if (r.runDir.trim().startsWith('/')) journal.absRunDir = r.runDir.trim()
+    const abs = r.runDir.trim()
+    if (abs.startsWith('/') && !journal.absRunDir) {
+      if (journal.absSeen === abs) journal.absRunDir = abs
+      else journal.absSeen = abs
+    }
   }
   return r
 }
@@ -2916,12 +2951,12 @@ function pullWrap(prompt, label) {
   const full = m[1].endsWith('\n') ? m[1] : `${m[1]}\n`
   if (full.length < PULL_MIN_BYTES) return prompt
   const nonce = `${fnv1a(`${journal.session}:${label}:${++pullSeq}`)}${fnv1a(`${runId || ''}:${pullSeq}:${label}`)}`
-  const fast = `NONCE=${nonce}; F=$(mktemp 2>/dev/null) || F=/tmp/grimoire-pull.$$
-TF=$(find "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -name 'agent-*.jsonl' -mmin -30 -exec grep -l -F "grimoire-script $NONCE" {} + 2>/dev/null | head -n 1)
-if [ -n "$TF" ] && command -v node >/dev/null 2>&1 && node -e '${PULL_JS}' "$TF" "$NONCE" "$F" 2>/dev/null && [ "$(cksum < "$F" 2>/dev/null | awk '{ print $1 "/" $2 }')" = ${checkOf(full).join('/')} ]; then echo "PULL ok"; sh "$F"; P_RC=$?; rm -f "$F"; exit $P_RC; fi
+  const fast = `NONCE=${nonce}; F=$(mktemp 2>/dev/null) || { echo "PULL missing"; exit 0; }
+TF=$(find "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -path '*/subagents/*' -name 'agent-*.jsonl' -mmin -30 -exec grep -l -F "grimoire-script $NONCE" {} + 2>/dev/null | head -n 1)
+if [ -n "$TF" ] && command -v node >/dev/null 2>&1 && node -e '${PULL_JS}' "$TF" "$NONCE" "$F" 2>/dev/null && [ "$( (sha256sum "$F" || shasum -a 256 "$F") 2>/dev/null | awk '{ print $1 }')" = ${sha256(full)} ]; then echo "PULL ok"; sh "$F"; P_RC=$?; rm -f "$F"; exit $P_RC; fi
 rm -f "$F"; echo "PULL missing"
 `
-  const section = `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks it, and runs it, so you never retype it:
+  const section = `**Fast path first.** Run THIS short script VERBATIM in one Bash call. It takes the full script below from your own prompt, as Claude Code saved it on disk, checks its SHA-256, and runs it, so you never retype it:
 
 \`\`\`sh
 ${fast}\`\`\`
@@ -6829,4 +6864,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 a69cb47b8abc4e38ab27e109524e901f86d9aa51f53067da9b6bc62acab60eba · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 c2f64b961e6d96ebdba43235f2c263a1ec9ae1a12df954b4dc317226ce6a9316 · do not edit: scripts/build-engine.mjs

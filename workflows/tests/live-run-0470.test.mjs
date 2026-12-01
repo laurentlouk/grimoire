@@ -19,7 +19,7 @@
 //      omits, spells differently ('1.1') or answers with [] is kept, and the disagreement journaled
 //
 //  Same harness contract as the other loop tests: scripted agent stubs keyed by dispatch label.
-import { body, lockArgs, lockShim, happy, tick, T, impl, sandbox, scriptOf, RUN_BRANCH } from './support/script-harness.mjs'
+import { body, lockArgs, lockShim, happy, tick, T, impl, sandbox, scriptOf, RUN_BRANCH, payloadOf } from './support/script-harness.mjs'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 let PASS = 0, FAIL = 0
@@ -484,6 +484,34 @@ const hydrateFrom = (table, spell = (id) => id) => (prompt) => ({
   const b = await run('19b · a task that needed opus: the sweep fix runs on opus', sweepFail({ '#2': T('#2', { model: 'opus' }) }))
   const fb = b.calls.find((c) => /^fix:api:final/.test(c.label))
   ok(!!fb && fb.opts.model === 'opus', `on opus (${fb && fb.opts.model})`)
+}
+
+// ══════ 20 · a writer that retypes its run dir wrong never moves the journal (run 8) ══════
+{
+  const tasks = { '#2': T('#2'), '#3': T('#3') }
+  // a writer confirming what it was sent, and reporting the run dir it is given (run 8: a haiku dropped a segment)
+  const writer = (dirFor) => {
+    let n = 0
+    return (label, p) => {
+      if (label === 'parse-index') return indexOf([issue('#2'), issue('#3')])
+      if (label.startsWith('hydrate:')) return hydrateFrom(tasks)(p)
+      if (label.startsWith('impl:')) return impl(label.includes('#3') ? 'bbbbbbb' : 'aaaaaaa')
+      if (label.startsWith('journal#')) {
+        const chunk = payloadOf(p, 'chunk') || ''
+        const rj = payloadOf(p, 'runjson')
+        return { writer: 'ok', runDir: dirFor(n++), lines: chunk ? chunk.trim().split('\n').length : 0, bytes: Buffer.byteLength(chunk), runJson: rj ? 'ok' : 'kept', runJsonBytes: rj ? Buffer.byteLength(rj) : 0, landed: 0 }
+      }
+    }
+  }
+  const dirOf = (c) => (/^DIR='([^']*)'/m.exec(c.prompt) || [])[1]
+  const TEL = { telemetry: { enabled: true }, runId: 'r20' }
+  const a = await run('20a · with a root: every flush keeps the relative dir, whatever a writer reports', writer((i) => (i === 0 ? '/wrong/.grimoire/runs/r20' : '/root/x/.grimoire/runs/r20')), { ...TEL, root: '/root/x' })
+  const dirs = a.calls.filter((c) => /^journal#\d+$/.test(c.label)).map(dirOf)
+  ok(dirs.length > 1 && dirs.every((d) => d === '.grimoire/runs/r20'), `every flush writes to .grimoire/runs/r20 (${[...new Set(dirs)].join(', ')})`)
+  const b = await run('20b · no root: one report is not enough; two that agree are', writer((i) => (i === 0 ? '/wrong/.grimoire/runs/r20' : '/main/.grimoire/runs/r20')), TEL)
+  const bd = b.calls.filter((c) => /^journal#\d+$/.test(c.label)).map(dirOf)
+  ok(bd[1] === '.grimoire/runs/r20' && bd[2] === '.grimoire/runs/r20' && !bd.includes('/wrong/.grimoire/runs/r20'), `the first report moves nothing (${bd.slice(0, 3).join(' · ')})`)
+  ok(bd.slice(3).every((d) => d === '/main/.grimoire/runs/r20') && bd.length > 3, `after two writers agree, their dir is used (${bd.slice(3).join(' · ')})`)
 }
 
 console.log(`\n${'═'.repeat(60)}\n${PASS} passed · ${FAIL} failed`)
