@@ -132,7 +132,8 @@ let D1 = null
   console.log('\n── K · ship and env dispatches: haiku, low effort, the runtime\'s closed option set')
   const sh = D1.calls.filter((c) => /^(ship|env):/.test(c.label))
   ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort', 'agentType'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && [undefined, 'grimoire:scribe'].includes(c.opts.agentType)), 'no kind, repo or task key reaches agent(); the scribe (once the preflight saw it) or a generic agent, on haiku/low')
-  ok(sh.every((c) => /## Brief\nYour FIRST action: Read `workflows\/briefs\/(ship|env)\.md`/.test(c.prompt)), 'each reads its brief')
+  // first, or, behind a fast path, only when it prints PULL missing
+  ok(sh.every((c) => /## Brief\n(Your FIRST action: Read `workflows\/briefs\/(ship|env)\.md`|Your FIRST action is the fast path below[^\n]* Read `workflows\/briefs\/(ship|env)\.md` \(the binding rest of this brief: rules, definition of done\) only when it prints `PULL missing`)/.test(c.prompt)), 'each reads its brief (first, or on PULL missing behind a fast path)')
 }
 {
   const R = (repo) => ({ ...A, repo })

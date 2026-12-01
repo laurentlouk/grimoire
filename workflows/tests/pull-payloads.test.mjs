@@ -167,6 +167,17 @@ try {
     const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-o', telemetry: { dir: TEL }, pullPayloads: false })
     ok(r.journals.length > 0 && r.journals.every((c) => !fastOf(c.prompt) && !c.prompt.includes('# grimoire-script')), 'no flush carries a fast path or a marker')
     ok(r.result.telemetry.journal.mismatches === 0, 'and the journal is written')
+    ok(r.journals.every((c) => /Your FIRST action: Read `[^`]*\/journal\.md`/.test(c.prompt)), 'without a fast path, the brief is still the first thing read')
+  }
+  {
+    // run #9: the first Read of the brief was a whole turn of every mechanical dispatch (about 3 s, and
+    // what that Read pulled in after it); with PULL ok the reply comes from the printed lines
+    console.log('\n── PL-3b · with a fast path, it is the first action; the brief is read only on PULL missing')
+    const r = await run([T(1)], (label, p) => receiptOf(bash(scriptOf(p)).stdout), { runId: 'run-b', telemetry: { dir: fresh('tel') } })
+    const fastOnes = r.calls.filter((c) => fastOf(c.prompt))
+    ok(fastOnes.length > 0 && fastOnes.every((c) => !/Your FIRST action: Read/.test(c.prompt) && /Your FIRST action is the fast path below, before you read anything/.test(c.prompt)), `no Read before the fast path (${fastOnes.map((c) => c.label).join(', ')})`)
+    ok(fastOnes.every((c) => new RegExp('Read `[^`]*/' + c.label.replace(/[#:].*/, '').replace(/^seal$/, 'ship') + '\\.md` \\(the binding rest of this brief: rules, definition of done\\) only when it prints `PULL missing`').test(c.prompt)), 'each still names its brief, for PULL missing')
+    ok(fastOnes.every((c) => c.prompt.indexOf('Your FIRST action is the fast path') < c.prompt.indexOf('**Fast path first.**')), 'the instruction comes before the fast path itself')
   }
   {
     console.log('\n── PL-4 · the fast path only rides mechanical dispatches')

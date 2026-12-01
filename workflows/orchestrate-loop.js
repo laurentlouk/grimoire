@@ -264,8 +264,8 @@ const HARNESS_CONTEXT_SCHEMA = {
 const LEDGER_SCHEMA = {
   type: 'object',
   properties: {
-    path: { type: 'string', description: 'the ledger file written, e.g. runs/2026-09-17-PROJ-600.json' },
-    branch: { type: 'string', description: 'the branch the ledger was committed on' },
+    path: { type: 'string', description: 'the <path> of the `LEDGER <path> <branch>` line: the ledger file written, e.g. runs/2026-09-17-PROJ-600.json; "" when it printed `LEDGER bad: …` (nothing was committed)' },
+    branch: { type: 'string', description: 'the <branch> of the `LEDGER <path> <branch>` line; "" when it printed `LEDGER bad: …`' },
   },
   required: ['path', 'branch'],
 }
@@ -702,7 +702,7 @@ const SHIP_SCHEMA = {
   type: 'object',
   required: ['pushed'],
   properties: {
-    pushed: { type: 'boolean', description: 'PUSH ok=1 → true; PUSH ok=0, or no PUSH line → false' },
+    pushed: { type: 'boolean', description: 'PUSH ok=1 → true; PUSH ok=0, PUSH skipped, or no PUSH line → false' },
     remoteHead: { type: 'string', description: 'the remote= SHA of the PUSH line' },
     prUrl: { type: 'string', description: 'the url= of the PR line ("" when none)' },
     draft: { type: 'boolean', description: 'the DRAFT line: true or false' },
@@ -3752,6 +3752,7 @@ const PULL_MIN_BYTES = 1500 // the fast path is ~1 kB of its own: a shorter scri
 // harness saves the computed task INDENTED (two spaces on a live run): whatever precedes the marker on
 // its line is taken off every line first, or the script would not check out.
 const PULL_JS = 'const fs=require("fs");const[f,n,o]=process.argv.slice(1);const m="# grimoire-script "+n;const q="\\x60\\x60\\x60bash\\n";for(const l of fs.readFileSync(f,"utf8").split("\\n")){if(!l.includes(n))continue;let j;try{j=JSON.parse(l)}catch(e){continue}const x=j&&j.message&&j.message.content;const t=typeof x==="string"?x:Array.isArray(x)?x.map((p)=>(p&&p.text)||"").join("\\n"):"";const i=t.indexOf(m);if(i<0)continue;const b=t.lastIndexOf("\\n",i)+1;const w=t.slice(b,i);const st=t.lastIndexOf(q,i);if(st<0)break;let s=t.slice(st+q.length,b);if(w)s=s.split("\\n").map((y)=>(y.startsWith(w)?y.slice(w.length):y)).join("\\n");fs.writeFileSync(o,s);process.exit(0)}process.exit(1)'
+const FIRST_READ_RE = /Your FIRST action: Read `([^`]+)` — it is the binding rest of this brief \(rules, definition of done, how to decide\)\. The header below holds only what is specific to THIS dispatch\./
 function pullWrap(prompt, label) {
   const m = /```bash\n([\s\S]*?)```/.exec(prompt)
   if (!m) return prompt
@@ -3779,7 +3780,12 @@ ${fast}\`\`\`
 
 The full script:
 `
-  return prompt.slice(0, m.index) + section + '```bash\n' + full + '# grimoire-script ' + nonce + '\n```' + prompt.slice(m.index + m[0].length)
+  // The brief is read only when the fast path does not run the step: on run #9 that first Read was a
+  // whole turn of every mechanical dispatch (about 3 s, and what it pulled in: the brief, plus a
+  // directory's AGENTS.md and the session's MCP instructions after a first tool call). With PULL ok
+  // the reply comes from the printed lines, which the reply's own fields describe.
+  const wrapped = prompt.slice(0, m.index) + section + '```bash\n' + full + '# grimoire-script ' + nonce + '\n```' + prompt.slice(m.index + m[0].length)
+  return wrapped.replace(FIRST_READ_RE, (_, file) => `Your FIRST action is the fast path below, before you read anything: when it prints \`PULL ok\`, the step ran and you reply from what it printed, as the reply's fields describe. Read \`${file}\` (the binding rest of this brief: rules, definition of done) only when it prints \`PULL missing\`, before you run the full script. The header below holds only what is specific to THIS dispatch.`)
 }
 // A verified PR marker NEWER than the resumeState passed in (the run went on on another machine, and
 // this machine's run.json is behind it) gives its counters only when asked: {trustNewerMarker: true}
