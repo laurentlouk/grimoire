@@ -44,11 +44,13 @@ At the prompt of a terminal session, with grimoire installed:
 From this folder:
 
 ```bash
-claude plugin validate .
+claude plugin validate --strict .
 ```
 
 ```bash
 claude plugin test .
 ```
+
+`--strict` fails on a type error, where plain `validate` only warns. grimoire's pre-push hook runs both on every pushed commit, since CI has no Claude binary to run them (see the repository's README).
 
 `hooks/view.ts` holds what the drawings say, as plain functions. `hooks/register.tsx` holds the hooks. `types/index.d.ts` holds the snapshot's contract (version 1) and the values the mod keeps for the session.

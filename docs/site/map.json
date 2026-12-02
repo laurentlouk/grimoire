@@ -1,0 +1,304 @@
+{
+  "schema": 1,
+  "title": "grimoire map",
+  "lede": "A spellbook for coding agents: portable skills, a roster of agents, a memory, and a build loop that learns from every pull request.",
+  "install": [
+    { "label": "Add the marketplace", "command": "/plugin marketplace add laurentlouk/grimoire" },
+    { "label": "Install the plugin", "command": "/plugin install grimoire@grimoire" },
+    { "label": "Set it up in your project", "command": "/grimoire:setup" }
+  ],
+  "chapters": [
+    {
+      "id": "setup",
+      "name": "Set up",
+      "color": "#39c5cf",
+      "summary": "Give the project a roster, a memory and a config.",
+      "groups": [{ "name": "Bootstrap the harness", "skills": ["setup"] }]
+    },
+    {
+      "id": "design",
+      "name": "Design",
+      "color": "#a371f7",
+      "summary": "Settle the decisions before any code is written.",
+      "groups": [{ "name": "Stress-test the idea", "skills": ["roast"] }],
+      "note": "Facts come from the docs and the code first. You are asked only the decisions that are yours."
+    },
+    {
+      "id": "plan",
+      "name": "Plan",
+      "color": "#d29922",
+      "summary": "Turn the approved design into tracked work.",
+      "groups": [{ "name": "Plan, then slice", "skills": ["to-plan", "to-issues"] }]
+    },
+    {
+      "id": "build",
+      "name": "Build",
+      "color": "#4493f8",
+      "summary": "Test-first, by the agent that owns the repository.",
+      "groups": [
+        { "name": "One issue at a time", "layout": "hub", "skills": ["implement", "tdd", "launch-agent"] },
+        { "name": "A whole project, unattended", "layout": "hub", "skills": ["orchestrate", "adaptive-replanning"] }
+      ],
+      "loopsWith": "review"
+    },
+    {
+      "id": "review",
+      "name": "Review",
+      "color": "#3fb950",
+      "summary": "An independent panel gates the pull request.",
+      "groups": [{ "name": "Gate the pull request", "skills": ["review"] }],
+      "note": "Fixes go back to the implementer until the panel passes. A human merges."
+    },
+    {
+      "id": "learn",
+      "name": "Learn",
+      "color": "#db61a2",
+      "summary": "What the review taught goes back into the harness.",
+      "groups": [{ "name": "Crystallize the lessons", "skills": ["crystallize"] }],
+      "note": "Skill patches, memory facts and doc fixes arrive as one pull request a human reviews.",
+      "returnsTo": "design"
+    },
+    {
+      "id": "release",
+      "name": "After release",
+      "color": "#f0883e",
+      "summary": "Use the build the way a user would.",
+      "groups": [{ "name": "Find bugs before users do", "skills": ["explore"] }]
+    }
+  ],
+  "returnLabel": "every run’s lessons flow back into the next design",
+  "loopLabel": "until the panel passes",
+  "returnArc": "Every run ends by crystallizing what it learned into skills, memory and docs, so the next design starts smarter.",
+  "anytime": [
+    { "name": "See the code", "layout": "hub", "skills": ["graph", "architecture", "data-model", "user-flows"] },
+    { "name": "See the runs", "skills": ["logs"] },
+    { "name": "Brief the team", "skills": ["manager"] }
+  ],
+  "edges": [
+    ["to-plan", "to-issues"],
+    ["implement", "tdd"],
+    ["implement", "launch-agent"],
+    ["orchestrate", "adaptive-replanning"],
+    ["graph", "architecture"],
+    ["graph", "data-model"],
+    ["graph", "user-flows"]
+  ],
+  "paths": [
+    {
+      "id": "walk",
+      "name": "Walk it yourself",
+      "summary": "One skill at a time, each recommending the next.",
+      "skills": ["setup", "roast", "to-plan", "to-issues", "implement", "tdd", "review", "crystallize"],
+      "also": { "launch-agent": "inside implement" }
+    },
+    {
+      "id": "loop",
+      "name": "Run it unattended",
+      "summary": "Design it yourself, then orchestrate starts the loop: it builds each issue test-first, reviews it with its own panel, and opens the PRs. Crystallize learns from them after the run.",
+      "skills": ["setup", "roast", "to-plan", "to-issues", "orchestrate", "crystallize", "logs"],
+      "also": { "tdd": "inside the loop", "review": "inside the loop", "adaptive-replanning": "explains a replan" }
+    }
+  ],
+  "skills": {
+    "setup": {
+      "tagline": "install the harness in a project",
+      "start": true,
+      "when": [
+        "Right after installing the plugin.",
+        "The roster, memory or config needs an update: it shows one diff and writes only what you approve."
+      ],
+      "callsOn": [],
+      "next": "roast"
+    },
+    "roast": {
+      "tagline": "stress-test a design before code",
+      "start": true,
+      "when": [
+        "You are scoping a feature or choosing how to approach it.",
+        "A plan exists and you want it pressure-tested.",
+        "The docs may have drifted from the code: roast fixes them as it goes."
+      ],
+      "callsOn": ["codebase-scout", "reference-scout", "tracker-scout", "design-scout", "contract-checker", "security-scout", "perf-scout"],
+      "next": "to-plan"
+    },
+    "to-plan": {
+      "tagline": "synthesize the approved design into a plan",
+      "when": [
+        "roast has produced an approved spec.",
+        "You want a written plan before slicing it into work. No interview: it only synthesizes what roast settled."
+      ],
+      "callsOn": ["codebase-scout"],
+      "next": "to-issues"
+    },
+    "to-issues": {
+      "tagline": "one tracker issue per vertical slice",
+      "when": [
+        "A plan is ready to become tracked work.",
+        "Your tracker is Jira, Linear, GitHub Issues or another one."
+      ],
+      "callsOn": ["codebase-scout", "tracker-scout", "design-scout"],
+      "next": "implement"
+    },
+    "implement": {
+      "tagline": "build one issue through its team agent",
+      "when": [
+        "One vertical-slice issue is ready to build.",
+        "You want it test-first, committed and opened as a pull request. It stops at the PR."
+      ],
+      "callsOn": ["<repo>-engineer", "migration-engineer", "test-engineer"],
+      "next": "review"
+    },
+    "tdd": {
+      "tagline": "red, green, then refactor",
+      "when": [
+        "Building a feature or fixing a bug test first.",
+        "One behavior at a time, tested through the public interface."
+      ],
+      "callsOn": []
+    },
+    "launch-agent": {
+      "tagline": "dispatch an agent from the roster",
+      "when": [
+        "Start a team agent, send a scout, or launch the reviewer on a diff.",
+        "A skill needs an agent with its memory and settled config filled in."
+      ],
+      "callsOn": ["<repo>-engineer", "reviewer"]
+    },
+    "orchestrate": {
+      "tagline": "build a whole project unattended",
+      "when": [
+        "A whole tracker project should be built without supervision.",
+        "You want to preview what the loop would do and how long it would take.",
+        "A halted or killed run should pick up where it stopped."
+      ],
+      "callsOn": ["planner", "<repo>-engineer", "migration-engineer", "test-engineer", "reviewer", "scribe"],
+      "next": "logs"
+    },
+    "adaptive-replanning": {
+      "tagline": "replan from where things are",
+      "when": [
+        "Explaining why the loop replanned or stopped.",
+        "Tuning how the loop reacts when a step fails."
+      ],
+      "callsOn": []
+    },
+    "review": {
+      "tagline": "gate the PR with an independent panel",
+      "when": [
+        "After implement, before the pull request merges.",
+        "You want spec fidelity and production quality checked through several lenses."
+      ],
+      "callsOn": ["reviewer"],
+      "next": "crystallize"
+    },
+    "crystallize": {
+      "tagline": "turn review threads into skills and memory",
+      "when": [
+        "A pull request's review threads are settled, or it has merged.",
+        "Not mid-implementation: the PR and its review come first."
+      ],
+      "callsOn": []
+    },
+    "explore": {
+      "tagline": "use the release like a user, file the bugs",
+      "when": [
+        "After a release or a merge to the default branch.",
+        "The repo has a feature map (docs/features.json) to run every feature from."
+      ],
+      "callsOn": [],
+      "next": "implement"
+    },
+    "graph": {
+      "tagline": "browse the code graph as a page",
+      "when": [
+        "You want to see what depends on what, the call graph, or the hotspots.",
+        "You want to browse or edit the project's docs as a vault."
+      ],
+      "callsOn": []
+    },
+    "architecture": {
+      "tagline": "a diagram the code backs",
+      "when": [
+        "Draw or update how the system is put together.",
+        "A branch changes the architecture: update the diagram in the same pull request."
+      ],
+      "callsOn": ["codebase-scout"]
+    },
+    "data-model": {
+      "tagline": "map the data across its stores",
+      "when": [
+        "Document which table mirrors which, across stores.",
+        "Describe a store no extractor reads yet: a cache, a document collection, a search index."
+      ],
+      "callsOn": ["codebase-scout"]
+    },
+    "user-flows": {
+      "tagline": "the product from the user's side",
+      "when": [
+        "Map what a user sees and does, each step tied to the code that serves it.",
+        "Check the rules the team agrees to, like \"a stack trace is never shown\"."
+      ],
+      "callsOn": []
+    },
+    "logs": {
+      "tagline": "what the loop decided, and why",
+      "when": [
+        "Ask why a task ran on opus or escalated.",
+        "See the success rate and what runs really cost."
+      ],
+      "callsOn": []
+    },
+    "manager": {
+      "tagline": "the team's briefing, ranked by rules",
+      "when": [
+        "Ask what is urgent, what needs a decision, and what can go to AI next.",
+        "Launch ready issues into their own conversations."
+      ],
+      "callsOn": ["tracker-scout"]
+    }
+  },
+  "teamAgent": {
+    "name": "<repo>-engineer",
+    "tagline": "one per repository, owns its stack",
+    "description": "The implementer for one repository, created by setup from templates/team-agent.md. It builds test-first, commits, and returns a structured status (DONE, NEEDS_CONTEXT, BLOCKED and the rest) with the commits that prove it. Continuity between runs comes from artifacts and its own memory file, never chat history.",
+    "source": "templates/team-agent.md"
+  },
+  "roster": [
+    {
+      "name": "Scouts",
+      "summary": "One-shot and read-only: ask, get a fact, gone.",
+      "layout": "grid",
+      "cols": 2,
+      "agents": ["codebase-scout", "reference-scout", "tracker-scout", "design-scout", "contract-checker", "security-scout", "perf-scout"]
+    },
+    {
+      "name": "Review",
+      "summary": "Independent of the implementer. Never reviews its own work.",
+      "agents": ["reviewer"]
+    },
+    {
+      "name": "The loop's hands",
+      "summary": "Narrow agents the build loop dispatches for scripts and plans.",
+      "agents": ["scribe", "planner"]
+    },
+    {
+      "name": "Specialists",
+      "summary": "Implementers with a narrower lens, enabled per repository.",
+      "agents": ["migration-engineer", "test-engineer"]
+    }
+  ],
+  "agents": {
+    "codebase-scout": { "tagline": "where or how X works today" },
+    "reference-scout": { "tagline": "how credible open-source projects do it" },
+    "tracker-scout": { "tagline": "what a ticket actually requires" },
+    "design-scout": { "tagline": "the facts in the design source" },
+    "contract-checker": { "tagline": "do both sides of a contract agree" },
+    "security-scout": { "tagline": "one security question, answered" },
+    "perf-scout": { "tagline": "where time or memory goes" },
+    "reviewer": { "tagline": "a verdict on a diff" },
+    "scribe": { "tagline": "runs the loop's scripts verbatim" },
+    "planner": { "tagline": "hydrates issues, replans the rest" },
+    "migration-engineer": { "tagline": "schema and data migrations" },
+    "test-engineer": { "tagline": "gets untested code under test" }
+  }
+}

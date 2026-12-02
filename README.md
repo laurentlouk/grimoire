@@ -11,6 +11,8 @@
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) plus the pieces around them that make an agent workflow repeatable: an agent roster (`AGENTS.md`), curated memory (`memory/`), and an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills. Stack-agnostic, tracker-agnostic (Jira, Linear, GitHub Issues, or other).
 
+**🗺️ [See the map](https://laurentlouk.github.io/grimoire/)**: the pipeline, the roster, how the harness learns and the code graph's tools on one page, each skill and agent a click away from when to use it.
+
 ## 🚀 Setup
 
 ### 🧩 With Claude Code, as a plugin (recommended)
@@ -215,6 +217,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, and the graph refresh after each subagent |
 | [`tools/graph/`](tools/graph/README.md) | the code graph: indexer, MCP server (`.mcp.json`), CLI, the page and its local server, research-only |
 | [`docs/architecture/`](docs/architecture/grimoire.architecture.json) | grimoire's own architecture diagram, checked against its code graph |
+| [`docs/site/`](docs/site/map.json) | the public map's layout and page; `scripts/build-site.mjs` fills it from the repository and `.github/workflows/pages.yml` publishes it |
 | [`.harness/`](.harness/README.md) | the MCP policy and a manifest of the files that decide what agents may do; checked in CI |
 | [`scripts/`](scripts) · [`evals/`](evals/README.md) | the log renderer, the setup re-run's config merge, the config every checkout sees (`project-config.mjs`), the manager briefing, the drift check CI runs, and the skill evals (`skills/*/evals/evals.json`, generated into `evals/` for `claude plugin eval`) |
 
@@ -226,11 +229,14 @@ npm run test:fast      # the same without the six slow loop-durability files: ab
 node scripts/run-tests.mjs scripts/manager.test.mjs   # only the files you name
 npm run check          # drift: roster ↔ agents, briefs ↔ engine, evals present, config documented, no private name on the deny list
 npm run evals:check    # evals/ is up to date with skills/*/evals/evals.json
+npm run site           # build the public map into _site/index.html (open it in a browser); site:check only validates
 claude plugin eval .   # run the skill evals (paid; see evals/README.md)
 npm run hooks          # once per clone: the pre-push check below
 ```
 
-The pre-push check runs CI's fast checks (`npm run check`, `npm run evals:check`) on exactly the commit being pushed, in about a second, and blocks the push when one fails: no model, no API key, no sign-in. The full test suite stays in CI. It is opt-in per clone, `git push --no-verify` skips it, and once `core.hooksPath` points at `.githooks`, hooks in `.git/hooks` stop running.
+The pre-push check runs CI's fast checks (`npm run check`, `npm run evals:check`) on exactly the commit being pushed, in about a second, and blocks the push when one fails: no model, no API key, no sign-in. Then it gives each mod (`mods/<name>/`) what CI cannot, since CI has no Claude binary: its type check (`claude plugin validate --strict`) and its tests (`claude plugin test`), a second or two more. They need a Claude that has `plugin test` (`GRIMOIRE_CLAUDE`, else `claude` on PATH, else the desktop app's own); without one the push goes through and says the mods went unchecked. The full test suite stays in CI. It is opt-in per clone, `git push --no-verify` skips it, and once `core.hooksPath` points at `.githooks`, hooks in `.git/hooks` stop running.
+
+**The public map** ([laurentlouk.github.io/grimoire](https://laurentlouk.github.io/grimoire/)) is rebuilt from the repository on every push to main, so names, descriptions, models, the version, the graph tools and the releases follow the code by themselves. What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, and the two paths through the pipeline. Adding a skill or an agent means adding it there too: the drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
 
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 

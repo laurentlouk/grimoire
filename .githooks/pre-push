@@ -3,13 +3,45 @@
 # the machine: the drift check (roster, memory, evals present, briefs, personas, versions, config,
 # harness manifest) and the generated evals/ in sync with skills/*/evals/evals.json. No model, no
 # key, no sign-in; a second or two per pushed commit. The full test suite (minutes) stays in CI.
+# Then each mod (mods/<name>/, e.g. grimoire-live) gets what CI cannot give it, since CI has no
+# Claude binary: its type check (`claude plugin validate --strict`, which fails on a type error)
+# and its tests (`claude plugin test`), a second or two more. They need a Claude that has
+# `plugin test`: $GRIMOIRE_CLAUDE when set, else `claude` on PATH, else the desktop app's own.
+# Without one, the mods go unchecked and the push says so, once.
 # Each pushed commit is checked out in a temporary worktree, so uncommitted edits never skew it.
 # Install once per clone: `npm run hooks`. Skip once: `git push --no-verify`.
 # It never wedges a push on its own problems: without node, or when a commit cannot be checked
 # out, it warns and lets the push through.
 say() { echo "grimoire pre-push: $*" >&2; }
 command -v node >/dev/null 2>&1 || { say "node is not on PATH, checks skipped"; exit 0; }
+# the first Claude binary that runs a mod's tests (an older one has no `plugin test`)
+mods_claude() {
+  if [ -n "${GRIMOIRE_CLAUDE+set}" ]; then
+    printf '%s\n' "$GRIMOIRE_CLAUDE"
+  else
+    command -v claude 2>/dev/null
+    # shellcheck disable=SC2012 # one path per line, read whole below: the folder has a space in it
+    [ -n "${HOME:-}" ] && ls -d "$HOME/Library/Application Support/Claude/claude-code/"*/*/claude.app/Contents/MacOS/claude 2>/dev/null | sort -r
+  fi | while IFS= read -r c; do
+    [ -n "$c" ] && [ -x "$c" ] || continue
+    if "$c" plugin test --help 2>/dev/null | grep -q '^Usage:.* plugin test'; then printf '%s\n' "$c"; break; fi
+  done
+}
+# a failed type check, reduced to its findings: "<file>: line L, column C: error TS…"
+type_errors() {
+  awk -v root="$2" '
+    BEGIN { gsub(/\/\/+/, "/", root) }
+    /^Validating / { file = $0; sub(/^Validating [^:]*: /, "", file); gsub(/\/\/+/, "/", file); if (index(file, root) == 1) file = substr(file, length(root) + 1); next }
+    /plugin directory/ { show = 0; next }
+    /Found [0-9]+ (warning|error)/ { show = 1; next }
+    show && /^  ❯ / { line = $0; sub(/^  ❯ /, "", line); print file ": " line; next }
+    show && !/^$/ { show = 0 }
+  ' "$1"
+}
 status=0
+mods_bin=
+mods_looked=
+mods_unchecked=
 # the version check compares with origin/main when this clone has it (a change that ships bumps)
 if git rev-parse --verify -q origin/main >/dev/null 2>&1; then GRIMOIRE_VERSION_BASE=origin/main; export GRIMOIRE_VERSION_BASE; fi
 seen=" "
@@ -34,8 +66,26 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       status=1
     fi
   done
+  for mod in "$dir/tree/mods"/*/; do
+    [ "$status" -eq 0 ] || break
+    [ -f "${mod}.claude-plugin/plugin.json" ] || continue
+    [ -n "$mods_looked" ] || { mods_bin=$(mods_claude); mods_looked=1; }
+    [ -n "$mods_bin" ] || { mods_unchecked=1; break; }
+    name=mods/$(basename "$mod")
+    if ! "$mods_bin" plugin validate --strict "$mod" >"$dir/out" 2>&1; then
+      say "$local_ref: $name: its type check (claude plugin validate --strict) failed:"
+      found=$(type_errors "$dir/out" "$dir/tree/")
+      if [ -n "$found" ]; then printf '%s\n' "$found" >&2; else tail -n 25 "$dir/out" >&2; fi
+      status=1
+    elif ! "$mods_bin" plugin test "$mod" >"$dir/out" 2>&1; then
+      say "$local_ref: $name: its tests (claude plugin test) failed:"
+      grep -v '^(pass)' "$dir/out" >&2
+      status=1
+    fi
+  done
   git worktree remove --force "$dir/tree" >/dev/null 2>&1
   rm -rf "$dir"
 done
+[ -z "$mods_unchecked" ] || say "mods/ not checked: no Claude here has \`plugin test\` (point GRIMOIRE_CLAUDE at one that does)"
 [ "$status" -eq 0 ] || say "fix it and push again (\`git push --no-verify\` skips this check)"
 exit $status
