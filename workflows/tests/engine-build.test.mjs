@@ -15,6 +15,7 @@ import { childWorkflow, stageRunner } from './support/child-workflow.mjs'
 import { readFileSync } from 'node:fs'
 import { SRC, DIST, CAP, DIST_DIR, checkDist, checkBuild, stages, compiles, loadParser, strip, buildText } from '../../scripts/build-engine.mjs'
 import { lockArgs, lockShim, happy, T, impl } from './support/script-harness.mjs'
+import { loadTargets, checkTarget } from '../../scripts/build-ts.mjs'
 
 let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
@@ -81,10 +82,15 @@ if (parser) {
 
 console.log('\n── 3b · the stages: each built, checked, and none without its source')
 {
-  ok(stages().map((st) => st.name).includes('reconcile.js') && checkBuild().length === 0, `the reconcile stage is built and checked with the engine (${stages().map((st) => st.name).join(', ')})`)
-  const st = stages().find((x) => x.name === 'reconcile.js')
-  const stDist = readFileSync(st.dist, 'utf8')
-  ok(checkDist({ src: readFileSync(st.src, 'utf8') + '\n// edited', dist: stDist, name: 'workflows/dist/reconcile.js' }).some((p) => /reconcile\.js is stale/.test(p)), 'a stage edited after the build reads as stale, by its name')
+  // the reconcile stage is TypeScript since 0.59.0 (src/workflows/stages/reconcile/), built by scripts/build-ts.mjs,
+  // which checks it (scripts/build-ts.test.mjs: stale, edited, over the cap); this build leaves it alone
+  const ts = loadTargets().targets.find((t) => t.out === 'workflows/dist/reconcile.js')
+  ok(!!ts && ts.runtime === 'workflow' && checkTarget(ts).length === 0, `the reconcile stage is the current build of its TypeScript sources${ts ? ` (src/${ts.entry})` : ''}`)
+  ok(checkBuild().length === 0 && !stages().some((st) => st.name === 'reconcile.js'), `the engine's build checks the engine and its JavaScript stages (${stages().length}), and counts the TypeScript one as sourced`)
+  for (const st of stages()) {
+    const stDist = readFileSync(st.dist, 'utf8')
+    ok(checkDist({ src: readFileSync(st.src, 'utf8') + '\n// edited', dist: stDist, name: `workflows/dist/${st.name}` }).some((p) => p.includes(`${st.name} is stale`)), `the stage ${st.name} edited after the build reads as stale, by its name`)
+  }
 }
 
 console.log(`\n── 4 · the stripper removes comments, and nothing else${parser ? '' : ' — SKIPPED: no parser'}`)

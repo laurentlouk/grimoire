@@ -1,0 +1,5 @@
+# Files built from src/ by scripts/build-ts.mjs (src/targets.json): GitHub folds their diffs in a pull
+# request, since a review reads their TypeScript sources. The drift check (npm run check) proves each one
+# is its sources' current build, and that every target is listed here. Always LF: the stamp is the last line.
+workflows/dist/reconcile.js linguist-generated text eol=lf
+scripts/project-config.mjs linguist-generated text eol=lf

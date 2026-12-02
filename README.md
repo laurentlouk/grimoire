@@ -373,7 +373,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`docs/architecture/`](docs/architecture/grimoire.architecture.json) | grimoire's own architecture diagram, checked against its code graph |
 | [`docs/site/`](docs/site/map.json) | the public map's layout and page; `scripts/build-site.mjs` fills it from the repository and `.github/workflows/pages.yml` publishes it |
 | [`.harness/`](.harness/README.md) | the MCP policy and a manifest of the files that decide what agents may do; checked in CI |
-| [`scripts/`](scripts) · [`evals/`](evals/README.md) | the log renderer, the setup re-run's config merge, the config every checkout sees (`project-config.mjs`), the manager briefing, the drift check CI runs, and the skill evals (`skills/*/evals/evals.json`, generated into `evals/` for `claude plugin eval`) |
+| [`scripts/`](scripts) · [`evals/`](evals/README.md) | the log renderer, the setup re-run's config merge, the config every checkout sees (`project-config.mjs`), the manager briefing, the drift check CI runs, the engine's build and the TypeScript build (`build-ts.mjs`: [`src/`](src/README.md) into the files the runtimes run), and the skill evals (`skills/*/evals/evals.json`, generated into `evals/` for `claude plugin eval`) |
 
 ## 🧪 Developing grimoire
 

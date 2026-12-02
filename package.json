@@ -2,11 +2,14 @@
   "name": "grimoire",
   "private": true,
   "type": "module",
-  "description": "Repo tooling for the grimoire plugin: tests, the drift check, the eval generator, the log renderer, the harness manifest, the journal writer's and the ship lock's files, the engine build the Workflow tool runs, the code graph CLI, the public map's builder, and the pre-push check. No dependencies (the graph's parser runtime lives in tools/graph/package.json).",
+  "description": "Repo tooling for the grimoire plugin: tests, the drift check, the eval generator, the log renderer, the harness manifest, the journal writer's and the ship lock's files, the engine build the Workflow tool runs, the TypeScript build (src/ into the files the runtimes run), the code graph CLI, the public map's builder, and the pre-push check. No runtime dependency: TypeScript and Node's types are dev dependencies, for the type check only (the build erases types with Node's own stripper); the graph's parser runtime lives in tools/graph/package.json.",
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
     "check": "node scripts/check-drift.mjs",
+    "build": "node scripts/build-ts.mjs",
+    "build:check": "node scripts/build-ts.mjs --check",
+    "typecheck": "node scripts/build-ts.mjs --typecheck",
     "engine:build": "node scripts/build-engine.mjs",
     "evals:build": "node scripts/build-evals.mjs",
     "evals:check": "node scripts/build-evals.mjs --check",
@@ -21,5 +24,9 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
   }
 }

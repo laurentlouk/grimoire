@@ -48,6 +48,12 @@
 //                the page reads are still there.
 //  13 style      no prose sentence over 60 words in skills, agents, briefs, personas and templates
 //                (scripts/style-check.mjs; the house style is skills/writing/SKILL.md).
+//  14 typescript every file built from src/ (src/targets.json) is its sources' current build (its
+//                stamp: the sources' hash and the file's own, so a hand edit is caught), within its
+//                cap, compiles for its runtime (a Workflow script: an async body that begins with
+//                `export const meta`; a node one: an ES module), has its target's mode, and is
+//                marked linguist-generated; no stamped file, anywhere, outlived its target
+//                (build-ts --check, no TypeScript or parser needed).
 // Plain Node, no dependencies.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -55,6 +61,7 @@ import { SURFACE, sha256 } from './harness-manifest.mjs'
 import { writerText, WRITER_FILE } from './build-journal-writer.mjs'
 import { lockText, LOCK_FILE } from './build-ship-lock.mjs'
 import { checkBuild } from './build-engine.mjs'
+import { checkAll as checkTsBuild } from './build-ts.mjs'
 import { versionVerdict, againstBase } from './version-check.mjs'
 import { loadRouter } from './policy-counterfactual.mjs'
 import { scanTree, report as namesReport } from './private-names.mjs'
@@ -323,6 +330,11 @@ group('site · docs/site/map.json places every skill, agent and loop brief', (ba
 // ─────────────────────────── 13 · style ───────────────────────────
 group('style · no sentence over 60 words where agents read (skills/writing)', (bad) => {
   for (const p of styleProblems(ROOT)) bad(p)
+})
+
+// ─────────────────────────── 14 · typescript ───────────────────────────
+group('typescript · the files built from src/ (src/targets.json)', (bad) => {
+  for (const p of checkTsBuild()) bad(p)
 })
 
 // ─────────────────────────── report ───────────────────────────

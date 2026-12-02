@@ -1,0 +1,10 @@
+{
+  "$comment": "Workflow tool scripts: their globals are runtime.d.ts, and nothing else (no Node, no DOM).",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "types": []
+  },
+  "include": ["**/*.ts"]
+}
