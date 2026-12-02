@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.56.1 — the skills, agents, briefs and READMEs rewritten to be easy to read
+## 0.56.2 — the skills, agents, briefs and READMEs rewritten to be easy to read
 
 The Markdown grimoire runs on was hard for people to read: long sentences chained with colons, semicolons and parentheses, and paragraphs packing five rules together. It is rewritten in plain, short sentences, with numbered steps, bullets and small tables. What every agent is told is unchanged.
 
@@ -8,6 +8,13 @@ The Markdown grimoire runs on was hard for people to read: long sentences chaine
 - **Kept exactly as it was**: every frontmatter block (so skill triggering is unchanged), every fenced block, script, command, JSON shape, line format and status name, every heading other files or code cite, every phrase a test matches, and the tables scripts parse (the AGENTS.md roster and stores, the briefs table, the policy defaults, the README's Seatbelts).
 - **Checked**: each file was compared with its previous version, sentence by sentence, by an agent that did not write it, for any instruction lost, changed in scope, weakened, strengthened or added. The minor slips found were restored to the original wording. Two passages were reordered to match their own text: `gate.md` cleans up the review worktrees before the clean-tree check (the original said "Before that"), and `to-issues` creates issues after the sign-off it requires. `ledger.md`'s steps are numbered 1, 2, 3 (they skipped 3).
 - **Not rewritten**: `CHANGELOG.md` and the dated specs, plans, research and crystallize reports (they are records), the eval graders (they are test fixtures), and the memory facts.
+
+## 0.56.1 — test fixtures use secrets that read as fakes
+
+GitHub secret scanning raised an alert on a test fixture: an AWS temporary key ID written out in `scripts/config-merge.test.mjs` (commit `cf67ade`). It was never a real key, but it had the exact shape of one, and so did the JWT, the Slack webhook and a few prefixed tokens next to it.
+
+- **`scripts/config-merge.test.mjs`, section 20**: the JWT is `eyJfake-header.fake-payload.fake-signature`, the Slack webhook path `FAKE/NOT-A/WEBHOOK`, the AWS key `ASIA` + `FAKE`×4 (assembled at runtime), the query token `FAKE-TOKEN`. Each still matches the redactor's mask, so the test checks the same shapes.
+- **`scripts/economy/facts.test.mjs`**: the token-shaped values `safeEnvValue` must redact are `ghp_FAKE-TOKEN`, `sk_live_FAKE` and `AKIA` + `FAKE`×4, assembled at runtime; the redaction rule matches their prefixes, so the test is unchanged.
 
 ## 0.56.0 — roast sweeps what the design reaches, and the drift report checks it
 
