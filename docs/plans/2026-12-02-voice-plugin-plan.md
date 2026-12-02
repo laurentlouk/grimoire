@@ -53,7 +53,7 @@ mods/grimoire-voice/
   README.md                    what it does, the requirements (D10), the privacy line (D9), install, develop
   types/index.d.ts             PluginState: the band's live state, the session's voice mode
   hooks/hooks.json             { "modules": ["./register.tsx"] }
-  hooks/register.tsx           the hooks: session.start, command.run (/voice …), prompt.compose,
+  hooks/register.tsx           the hooks: session.start, command.run (/talk …), prompt.compose,
                                turn.complete, prompt.submit, skill.prompt, ui.render (AbovePrompt)
   hooks/voice.ts               plain functions: the 🔊 paragraph, the fallback, voice lists,
                                settings, the mic owner rule
@@ -83,36 +83,36 @@ Numbers in brackets are the spec's slices. The spec's slice 3 is split in two he
 ### 1. Hear a reply [spec 1]
 - **What:**
   - The plugin skeleton, its marketplace entry (`.claude-plugin/marketplace.json`), and a line in the main README marking it optional and Mac-only.
-  - `/voice read` and `/voice off`, per session.
+  - `/talk read` and `/talk off`, per session.
   - The system section while voice is on (`prompt.compose`): the 🔊 paragraph rule.
   - On `turn.complete` (main agent, not aborted): the last 🔊 paragraph, or the short fallback, spoken by the Mac voice through `$.audio.speak`. A typed prompt aborts it (`prompt.submit` from the composer).
-  - The Mac-only guard: on another OS or in a remote session, `/voice` says why and does nothing.
+  - The Mac-only guard: on another OS or in a remote session, `/talk` says why and does nothing.
 - **Done:**
   - The section appears only while voice is on.
   - The paragraph is extracted as the prototype does: the last 🔊 one, with paths, code and markup left out. A reply without one speaks the fallback.
   - Subagents and aborted turns are never spoken.
   - A typed prompt stops the voice.
-  - In the desktop app, `/voice read` then a question: the answer's 🔊 paragraph is heard.
+  - In the desktop app, `/talk read` then a question: the answer's 🔊 paragraph is heard.
 - **Seam:** A.
 
 ### 2. The natural voice and picking one [spec 2]
 - **What:**
-  - The first time voice turns on, the ask (`$.ui.ask`): download Kokoro, about 430 MB? A no is stored and never asked again; `/voice setup` asks on demand.
+  - The first time voice turns on, the ask (`$.ui.ask`): download Kokoro, about 430 MB? A no is stored and never asked again; `/talk setup` asks on demand.
   - `engine/setup.mjs`: checks for `uv` and the Command Line Tools. Makes the Python 3.13 environment with `kokoro-onnx` 0.6.1 and its `onnxruntime`, pinned. Downloads `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the kokoro-onnx release, checks each against a pinned SHA-256 (taken from the prototype's files, which came from that release), and moves each into place only once it matches.
   - The Mac voice speaks while the download runs.
   - `engine/kokoro-say.py` from the prototype: sentence by sentence, 4 threads.
-  - `/voice voices` (grouped by accent and gender) and `/voice use <name>` (saved for every session, plays a sample line). Claude runs the same commands when asked by voice.
+  - `/talk voices` (grouped by accent and gender) and `/talk use <name>` (saved for every session, plays a sample line). Claude runs the same commands when asked by voice.
   - On any failure (no `uv`, a failed download, a mismatched sum, a reply Kokoro can't make), that reply falls back to the Mac voice, and the reason is said once.
 - **Done:**
   - Seam A: the ask is shown once and never after a no. The spawn arguments are right. The Mac voice is used during setup and on each failure.
-  - On a Mac, from an empty voice folder: the ask, a reply in the Mac voice during the download, then one in `af_heart`, then one in `bf_emma` after `/voice use bf_emma`.
+  - On a Mac, from an empty voice folder: the ask, a reply in the Mac voice during the download, then one in `af_heart`, then one in `bf_emma` after `/talk use bf_emma`.
 - **Seam:** A.
 
 ### 3. Answer by voice [spec 3, part 1]
 - **What:**
   - The listener moved into `listen/`, under the plugin's own bundle identifier, signed with the designated requirement so grants survive rebuilds.
   - It is built on first use into the voice folder. Without the Command Line Tools, voice stays read-only, with `xcode-select --install` named.
-  - It is launched through `open` and the relay. `/voice` turns on speaking and listening.
+  - It is launched through `open` and the relay. `/talk` turns on speaking and listening.
   - On-device only: `requiresOnDeviceRecognition` always. Where unsupported, listening stays off and says why.
   - Answers are submitted with `$.prompt.submit({ text, asUser: true })`. A typed prompt stops the current answer.
   - The 2.5 s pause counting words.

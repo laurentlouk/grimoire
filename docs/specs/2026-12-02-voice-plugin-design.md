@@ -1,6 +1,6 @@
 # grimoire-voice, talking with Claude: design
 
-**Status:** approved 2026-12-02, roasted by voice with the owner · **Prototype:** `~/.claude/voice-test` on the owner's Mac (outside the repository): `speak.mjs`, `kokoro-say.py`, `listen/listen.swift`, and the `voice-visualizer` mod
+**Status:** approved 2026-12-02, roasted by voice with the owner · amended 2026-12-02 in building: the command is `/talk`, since Claude Code has a built-in `/voice` (D2) · **Prototype:** `~/.claude/voice-test` on the owner's Mac (outside the repository): `speak.mjs`, `kokoro-say.py`, `listen/listen.swift`, and the `voice-visualizer` mod
 
 ## Problem
 
@@ -31,13 +31,14 @@ Roasts are long written conversations. The owner wants to have them by voice ins
 
 ## Decisions
 
-**D1. Voice turns on three ways: a roast offers it, `/voice` turns it on anywhere, and "always on" is a setting.** *(owner)*
+**D1. Voice turns on three ways: a roast offers it, `/talk` turns it on anywhere, and "always on" is a setting.** *(owner)*
 - Rejected:
   - **Roast only.** The owner wants to talk outside roasts too.
   - **Always on by default.** A mic switched on in every session without asking is the wrong default.
 
 **D2. One switch covers speaking and listening, with a read-only mode. It ships as its own plugin, `mods/grimoire-voice`, listed in the marketplace like grimoire-live.** *(owner)*
-- `/voice` turns on both; `/voice read` speaks without the mic; `/voice off` turns both off.
+- `/talk` turns on both; `/talk read` speaks without the mic; `/talk off` turns both off.
+- The command is `/talk`, not `/voice`: Claude Code 2.1.334 has a built-in `/voice` (its own voice mode), and `$.command.register` refuses that name. Covering the built-in through its `command.run` was rejected: `/voice off` would mean two things. Found in building slice 1; the owner may rename it before release.
 - Rejected:
   - **Two independent switches.** More states to explain for little gain: reading without speaking is just typing.
   - **Inside grimoire core.** Voice is optional and Mac-only (D10); core runs everywhere.
@@ -50,7 +51,7 @@ Roasts are long written conversations. The owner wants to have them by voice ins
   - **Ship a ready binary in the repository.** It needs Apple notarization to run cleanly, and it puts an opaque binary in the repo.
   - **A signed app from releases.** It needs an Apple developer account and a release pipeline.
 
-**D4. The first time voice turns on, ask once before the Kokoro download (about 430 MB). Use the Mac voice while it downloads. After a no, never ask again; `/voice setup` offers it later.** *(owner)*
+**D4. The first time voice turns on, ask once before the Kokoro download (about 430 MB). Use the Mac voice while it downloads. After a no, never ask again; `/talk setup` offers it later.** *(owner)*
 - The install: `uv` makes a Python 3.13 environment (kokoro-onnx 0.6.1 requires Python below 3.14) with `kokoro-onnx` and `onnxruntime`, then downloads `kokoro-v1.0.onnx` (fp32, 310 MB) and `voices-v1.0.bin` from the kokoro-onnx GitHub releases (code MIT, model Apache-2.0), checked against pinned SHA-256 sums.
 - Everything lives in `~/.claude/grimoire-voice/kokoro/`, never in the plugin.
 - The default voice is `af_heart`. Users pick another (D11).
@@ -113,8 +114,8 @@ Roasts are long written conversations. The owner wants to have them by voice ins
   - **Whisper elsewhere.** Another large download and a second recognizer to keep.
 
 **D11. Picking a voice: commands and plain requests now, a panel later.** *(owner)*
-- `/voice voices` lists them, grouped by accent and gender (54 for Kokoro, the Mac's from `say -v ?`).
-- `/voice use <name>` switches, saves the choice for every session, and plays a sample line. Asking by voice ("a British voice") works too: Claude runs the same command.
+- `/talk voices` lists them, grouped by accent and gender (54 for Kokoro, the Mac's from `say -v ?`).
+- `/talk use <name>` switches, saves the choice for every session, and plays a sample line. Asking by voice ("a British voice") works too: Claude runs the same command.
 - A later slice adds a panel with a play button per voice.
 
 **D12. The band above the prompt ships in the plugin, on by default, with a setting to hide it.** *(owner)*
@@ -143,7 +144,7 @@ Roasts are long written conversations. The owner wants to have them by voice ins
 - **How an answer arrives.** The plugin submits the transcript with `$.prompt.submit({ text, asUser: true })`, so Claude reads the user's own words. The prototype's Stop hook with `asyncRewake`, which shows up as a hook notice, goes away.
 - **How a typed prompt wins.** A `prompt.submit` hook from the composer stops the listener's current answer, as the prototype's `killListener` does.
 - **Processes.** The plugin starts the listener with `$.process.spawn` (`open -n -W -g …`, `--owner <engine pid>`), and Kokoro per reply as today (first sound about 2 s after launch).
-- **Settings.** `/voice` subcommands and `$.store`:
+- **Settings.** `/talk` subcommands and `$.store`:
   - always on;
   - read-only;
   - the voice and the engine;
@@ -155,9 +156,9 @@ Roasts are long written conversations. The owner wants to have them by voice ins
 
 Each ends in something the owner hears or sees in the desktop app.
 
-1. **Hear a reply.** The plugin skeleton, its marketplace entry, `/voice read` and `/voice off`, the system section, and the 🔊 paragraph spoken by the Mac voice (`say`). *Demo:* `/voice read`, ask a question, hear the paragraph.
-2. **The natural voice.** The first-time ask (D4), the `uv` install with pinned sums, the Mac voice while it downloads, `/voice setup`, and `/voice voices` and `/voice use` (D11). *Demo:* a fresh voice folder, the ask, a reply in the Mac voice during the download, then in `af_heart`, then in `bf_emma`.
-3. **Answer by voice.** The listener built on first use (D3), on-device only (D9), `/voice` for both, answers submitted as the user's words, the pause with the language tagger (D6), and the band (D12). *Demo:* a spoken answer ending on "like" waits 5 s; a typed prompt stops the listener.
+1. **Hear a reply.** The plugin skeleton, its marketplace entry, `/talk read` and `/talk off`, the system section, and the 🔊 paragraph spoken by the Mac voice (`say`). *Demo:* `/talk read`, ask a question, hear the paragraph.
+2. **The natural voice.** The first-time ask (D4), the `uv` install with pinned sums, the Mac voice while it downloads, `/talk setup`, and `/talk voices` and `/talk use` (D11). *Demo:* a fresh voice folder, the ask, a reply in the Mac voice during the download, then in `af_heart`, then in `bf_emma`.
+3. **Answer by voice.** The listener built on first use (D3), on-device only (D9), `/talk` for both, answers submitted as the user's words, the pause with the language tagger (D6), and the band (D12). *Demo:* a spoken answer ending on "like" waits 5 s; a typed prompt stops the listener.
 4. **Talk over Claude on speakers.** The listener plays the voice through voice processing (D5); talk-over and stop words; read-only keeps plain playback. *Demo:* on the MacBook speakers, "wait, no" stops Claude mid-sentence. The recorded tests (talk-over, echo alone, dropped words, noise, hyphenated echo, headphones, stop word) pass.
 5. **The roast offer.** The `skill.prompt` hook, the dialog (D13), and the spoken-friendly roast. *Demo:* `/grimoire:roast` shows the dialog once; "Voice on" turns the questions short.
 6. **Interrupt work by voice** (D8). *Demo:* "stop" during a long tool run aborts the turn; "hang on, use the other file" aborts and sends the rest.
