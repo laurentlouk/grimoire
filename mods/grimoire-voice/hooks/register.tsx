@@ -1,9 +1,10 @@
-// grimoire-voice · talking with Claude on a Mac. This release reads Claude's replies aloud:
+// grimoire-voice · talking with Claude on a Mac: Claude's replies read aloud, and the answers heard.
 //
-//   - `/talk read` turns voice on for this session, read-only (the microphone stays off), and
-//     `/talk off` turns it off. On another OS, or where the session runs on another machine, the
-//     command says why and turns nothing on: the audio would not be where the person is (spec D10).
-//     The spec's name, `/voice`, is Claude Code's own command (voice.ts, COMMAND).
+//   - `/talk` turns voice on for this session, speaking and listening; `/talk read` speaks only (the
+//     microphone stays off), and `/talk off` turns both off. On another OS, or where the session
+//     runs on another machine, the command says why and turns nothing on: the audio would not be
+//     where the person is (spec D10). The spec's name, `/voice`, is Claude Code's own command
+//     (voice.ts, COMMAND).
 //   - While voice is on, a system section asks Claude to end each reply with one 🔊 paragraph written
 //     to be heard (prompt.compose).
 //   - When a turn of the main agent ends without being interrupted, that paragraph is spoken; a reply
@@ -16,6 +17,10 @@
 //     a child of the session, its progress on the status line, while the Mac voice speaks.
 //   - `/talk voices` lists the voices and `/talk use <name>` picks one for every session and plays a
 //     sample (spec D11). Claude reaches the same two through a tool when asked for a voice in words.
+//   - Listening (spec D3, D9, D6): after each reply, one listener (listen/listen.swift, built from
+//     its source on this Mac the first time, into the voice folder) hears one answer, on this Mac
+//     only, and the mod submits it as the person's own words once they pause. A typed prompt stops
+//     it. Without the Command Line Tools, or where it fails, voice stays on, read-only, and says why.
 //
 // A thread keeps the system prompt it started with, so the section reaches the model from the next
 // thread or compaction on. Turning voice on or off mid-thread therefore also leaves the model a note
@@ -23,32 +28,44 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { VoiceEngine } from '../types'
+import type { VoiceEngine, VoiceMode } from '../types'
+import type { Heard, ListenerEvent } from './voice'
 import {
   argument,
   ASK_NO,
   ASK_YES,
   askKokoro,
+  buildArgv,
   COMMAND,
   DEFAULT_VOICE,
   findKokoro,
   findMac,
+  heard,
   installedMarker,
   kokoroArgv,
   kokoroFolder,
   kokoroKind,
   kokoroVoices,
   lastLine,
+  lastText,
+  listenerLines,
   listKokoro,
   listMac,
   macVoices,
+  NO_TOOLS,
   OFF_NOTE,
+  playingPid,
+  READ_ON,
+  relayArgv,
   sampleLine,
   SECTION,
   SECTION_ID,
   setupArgv,
+  speakingArgv,
   spoken,
+  stateFolder,
   subcommand,
+  TALK_ON,
   tilde,
   TOOL_DESCRIPTION,
   usage,
@@ -116,6 +133,28 @@ async function kokoro($: EngineInterface, text: string, argv: string[], signal: 
   }
 }
 
+// While the listener runs, the voice is marked for it as the prototype marked it, until the
+// listener plays the voice itself: state/last.txt holds the words said (their echo is not the
+// person's), and state/playing.pid a process alive while they are said. A person who talks over
+// the voice makes the listener end that process (a signal the mod did not send), and the voice is
+// cut. The returned function ends the mark; the newest voice also removes the pid file, so a later
+// process given the same pid is never taken for the voice.
+async function mark($: EngineInterface, vh: string, text: string, stop: AbortController): Promise<(isNewest: boolean) => void> {
+  await $.fs.write(lastText(vh), `${text}\n`)
+  const marker = $.process.spawn({ argv: speakingArgv(vh) })
+  let isEnded = false
+  void (async () => {
+    let step = await marker.next()
+    while (!step.done) step = await marker.next()
+    if (!isEnded && step.value?.signal) stop.abort('talked over')
+  })().catch(() => {})
+  return (isNewest) => {
+    isEnded = true
+    void marker.return(undefined as never).catch(() => {})
+    if (isNewest) void $.fs.remove(playingPid(vh)).catch(() => {})
+  }
+}
+
 // One voice at a time: a newer reply cuts the one still being spoken. An utterance cut off rejects;
 // that is the cut, not a failure. A reply Kokoro cannot make is read by the Mac voice, and the
 // reason is said once.
@@ -123,8 +162,11 @@ async function speak($: EngineInterface, text: string) {
   stopVoice('a newer reply')
   const stop = new AbortController()
   speaking = stop
+  let unmark: ((isNewest: boolean) => void) | null = null
   try {
     const s = await settings($)
+    if ((await read($, mode)) === 'talk') unmark = await mark($, s.vh, text, stop).catch(() => null)
+    if (stop.signal.aborted) return
     if (s.engine === 'kokoro') {
       const failed = await kokoro($, text, kokoroArgv($.plugin.root, s.vh, s.voice), stop.signal)
       if (failed === null || stop.signal.aborted) return
@@ -137,7 +179,9 @@ async function speak($: EngineInterface, text: string) {
   } catch (err) {
     if (!stop.signal.aborted) $.ui.toast(`grimoire-voice: the Mac voice could not speak (${message(err)})`)
   } finally {
+    const isNewest = speaking === stop || speaking === null
     if (speaking === stop) speaking = null
+    unmark?.(isNewest)
   }
 }
 
@@ -242,12 +286,142 @@ async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string)
   return `Voice: ${voice.name}, for every session.`
 }
 
+// ── answering by voice ──
+
+// The listener hearing the answer under way: one per reply (--once), behind its relay. A newer one,
+// a typed prompt, /talk read and /talk off let go of the relay, and the listener ends with it.
+// `listening` counts every start and stop, so a start still waiting on the engine knows when it was
+// overtaken. Like the voice, a reload forgets it, and the module's children die with it.
+type Relay = ReturnType<EngineInterface['process']['spawn']>
+let listener: { relay: Relay; isCancelled: boolean } | null = null
+let listening = 0
+
+function stopListening() {
+  listening += 1
+  const l = listener
+  listener = null
+  if (!l) return
+  l.isCancelled = true
+  void l.relay.return(undefined as never).catch(() => {})
+}
+
+// The build under way in this session: listening starts when it ends, never before.
+let building: Promise<void> | null = null
+
+// Whether the listener can run here: built from this plugin's sources ('ready'), to be built first
+// ('build'), or why not (no Command Line Tools: checked first, since xcrun would open Apple's
+// install dialog).
+async function listenerState($: EngineInterface, s: Settings): Promise<'ready' | 'build' | string> {
+  const succeeds = (argv: string[]) => $.process.run(argv, { timeoutMs: 15000 }).then((r) => r.exitCode === 0, () => false)
+  if (await succeeds(buildArgv($.plugin.root, s.vh, true))) return 'ready'
+  if (await succeeds(['/usr/bin/xcode-select', '-p'])) return 'build'
+  return NO_TOOLS
+}
+
+// Listening stops for this session, and says why in the transcript; speaking goes on.
+async function listeningOff($: EngineInterface, why: string) {
+  stopListening()
+  if ((await read($, mode)) === 'talk') await update($, mode, () => 'read')
+  $.ui.log(`grimoire-voice: ${why} Replies are still read aloud, and /${COMMAND} listens again.`)
+}
+
+// The listener built into the voice folder (listen/build.sh, a few seconds), its progress on the
+// status line, then listening starts.
+function build($: EngineInterface, s: Settings): Promise<void> {
+  building ??= (async () => {
+    let failed = ''
+    $.ui.status('grimoire-voice: building the listener on this Mac')
+    try {
+      const built = await $.process.run(buildArgv($.plugin.root, s.vh), { timeoutMs: 300000 })
+      if (built.exitCode !== 0) failed = lastLine(built.stderr) || `build.sh ended with exit code ${built.exitCode}.`
+    } catch (err) {
+      failed = `build.sh could not run (${message(err)}).`
+    }
+    $.ui.status(undefined)
+    if (failed) return listeningOff($, `The listener could not be built: ${failed}`)
+  })().finally(() => {
+    building = null
+  })
+  return building.then(() => listen($))
+}
+
+// One listener for one answer. Its JSON lines arrive in pieces on the relay's output; how it ended
+// decides what follows (settle).
+async function listen($: EngineInterface) {
+  stopListening()
+  const turn = listening
+  const [m, s, env] = await Promise.all([read($, mode), settings($), $.process.hookEnv().catch(() => ({}) as Record<string, string>)])
+  if (turn !== listening || m !== 'talk' || building) return
+  const me = { relay: $.process.spawn({ argv: relayArgv(s.vh, env.CLAUDE_PID) }), isCancelled: false }
+  listener = me
+  const events: ListenerEvent[] = []
+  let rest = ''
+  let failed = ''
+  try {
+    for await (const piece of me.relay) {
+      if (piece.stream !== 'stdout') continue
+      const lines = listenerLines(rest + piece.text)
+      rest = lines.rest
+      events.push(...lines.events)
+    }
+  } catch (err) {
+    failed = `The listener could not start (${message(err)}).`
+  } finally {
+    if (listener === me) listener = null
+  }
+  if (me.isCancelled) return
+  await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events))
+}
+
+// An answer is submitted as the person's own words, and the voice stops: they are answering. The
+// next reply listens again. A stop from the listener's menu, or a failure (a locale this Mac cannot
+// recognize itself, a permission refused), turns listening off with its reason; a listener that
+// ended without a word is said once, and the next reply starts another.
+async function settle($: EngineInterface, s: Settings, end: Heard) {
+  if (end.kind === 'sent') {
+    stopVoice('an answer')
+    await $.prompt.submit({ text: end.text, asUser: true }).catch((err: unknown) => {
+      $.ui.toast(`grimoire-voice: your spoken answer could not be sent (${message(err)}): ${end.text.slice(0, 200)}`, { timeoutMs: 12000 })
+    })
+  } else if (end.kind === 'stopped') {
+    await listeningOff($, 'Listening was paused from its menu bar icon.')
+  } else if (end.kind === 'failed') {
+    await listeningOff($, end.why)
+  } else if (end.kind === 'crashed') {
+    $.ui.toast(`grimoire-voice: the listener stopped unexpectedly (its log: ${tilde(`${stateFolder(s.vh)}/listen.log`, s.home)}). It listens again after the next reply.`, { timeoutMs: 12000 })
+  }
+}
+
+// `/talk` and `/talk read`: listening too, or speaking only. Listening needs the listener: built
+// already, built now in the background, or, without the Command Line Tools, voice read-only with
+// what to install. Claude is told about voice only when it turns on from off: the section is the same.
+async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk') {
+  const fromOff = was === 'off'
+  const context = fromOff ? [SECTION] : undefined
+  if (want === 'read') {
+    stopListening()
+    await update($, mode, () => 'read')
+    if (!fromOff) return { text: `Listening off: replies are still read aloud. /${COMMAND} listens again; /${COMMAND} off turns voice off.`, isTextDisplayOnly: true as const }
+    return { text: `${READ_ON}${await firstTime($)}`, context, isTextDisplayOnly: true as const }
+  }
+  const s = await settings($)
+  const can = building ? 'build' : await listenerState($, s)
+  if (can !== 'ready' && can !== 'build') {
+    await update($, mode, () => 'read')
+    return { text: `${fromOff ? 'Voice on, read-only' : 'Voice stays read-only'}. ${can}${fromOff ? await firstTime($) : ''}`, context, isTextDisplayOnly: true as const }
+  }
+  await update($, mode, () => 'talk')
+  const text = `${TALK_ON}${can === 'build' ? ' The listener is built on this Mac first, once; it listens as soon as it is ready.' : ''}${fromOff ? await firstTime($) : ''}`
+  void (can === 'build' ? build($, s) : listen($)).catch(() => {})
+  return { text, context, isTextDisplayOnly: true as const }
+}
+
 export const register: Register = (on) => {
   // The names are spelled here, not read from COMMAND and TOOL, so `claude plugin validate` checks
   // them against the names Claude Code ships; the tests hold them to the constants. A tool refused
   // here (a policy, a host without tools) leaves the command as it is: only asking in words is lost.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} read has the Mac read replies aloud, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup' })
+    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup' })
     try {
       await $.tool.register({
         name: 'talk',
@@ -274,6 +448,7 @@ export const register: Register = (on) => {
     const was = await read($, mode)
     if (sub === 'off') {
       stopVoice('voice off')
+      stopListening()
       if (was === 'off') return { text: 'Voice is already off in this session.', isTextDisplayOnly: true }
       await update($, mode, () => 'off')
       return { text: 'Voice off.', context: [OFF_NOTE], isTextDisplayOnly: true }
@@ -282,14 +457,10 @@ export const register: Register = (on) => {
     if (why) return { text: why, isTextDisplayOnly: true }
     if (sub === 'setup') return { text: await setupOnDemand($), isTextDisplayOnly: true }
     if (sub === 'voices' || sub === 'use') return { text: await voices($, sub, argument(e.args)), isTextDisplayOnly: true }
-    if (sub !== 'read') return { text: usage(was), isTextDisplayOnly: true }
-    if (was === 'read') return { text: 'Voice is already on, read-only, in this session.', isTextDisplayOnly: true }
-    await update($, mode, () => 'read')
-    return {
-      text: `Voice on, read-only: each reply now ends with a short paragraph read aloud. Typing a prompt stops the voice; /${COMMAND} off turns it off.${await firstTime($)}`,
-      context: [SECTION],
-      isTextDisplayOnly: true,
-    }
+    if (sub !== '' && sub !== 'read') return { text: usage(was), isTextDisplayOnly: true }
+    const want = sub === 'read' ? 'read' : 'talk'
+    if (was === want) return { text: want === 'read' ? 'Voice is already on, read-only, in this session.' : 'Voice is already on in this session, listening after each reply.', isTextDisplayOnly: true }
+    return turnOn($, was, want)
   }).catch(($, e, next) => ({ text: `grimoire-voice failed: ${(next.error.message ?? next.error.kind).slice(0, 160)}`, isTextDisplayOnly: true as const }))
 
   // Claude's way to `/talk voices` and `/talk use`, answered before the permission check: it changes
@@ -310,19 +481,26 @@ export const register: Register = (on) => {
 
   // Spoken without waiting: the turn ends now, the voice goes on (and a toast that fails in speak's
   // catch is dropped, never left unhandled). A newer reply cuts the older voice even when it has
-  // nothing to say itself.
+  // nothing to say itself. While listening is on, the answer is listened for at once, the voice
+  // marked for the listener, so the person can talk over it.
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined && !e.isAborted && (await read($, mode)) !== 'off') {
+    const now = e.agentId === undefined && !e.isAborted ? await read($, mode) : 'off'
+    if (now !== 'off') {
       stopVoice('a newer reply')
       const text = spoken(e.answer)
       if (text) void speak($, text).catch(() => {})
+      if (now === 'talk') void listen($).catch(() => {})
     }
     return next(e)
   })
 
-  // It only stops the voice: whatever happens here, the prompt goes on.
+  // A typed prompt stops the voice and the listening (the person answered with the keyboard), but
+  // `/talk` itself, which starts or stops them on its own. Whatever happens here, the prompt goes on.
   on('prompt.submit', ($, e, next) => {
-    if (e.origin.kind === 'composer') stopVoice('a typed prompt')
+    if (e.origin.kind === 'composer') {
+      stopVoice('a typed prompt')
+      if (e.command?.name !== COMMAND) stopListening()
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 }

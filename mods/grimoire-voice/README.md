@@ -4,7 +4,7 @@ Talk with Claude on a Mac. Each reply ends with a short paragraph written to be 
 
 **Your voice never leaves your Mac. Listening and speaking both run on it, and only your words reach Claude, as when you type.**
 
-This release reads replies aloud, in a natural voice once you have said yes to its download. Answering by voice comes next.
+This release reads replies aloud, in a natural voice once you have said yes to its download, then listens for your answer and sends it once you pause. Talking over Claude on speakers, and a pause that waits when a sentence is left open, come next.
 
 ## Commands
 
@@ -12,12 +12,12 @@ The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice
 
 | Command | What |
 | --- | --- |
-| `/talk read` | Voice on in this session, read-only: Claude's replies are spoken, the microphone stays off. |
+| `/talk` | Voice on in this session: Claude's replies are spoken, then the Mac listens for your answer and sends it as your prompt. Asked again, says whether voice is on, and the commands. |
+| `/talk read` | Voice on in this session, read-only: Claude's replies are spoken, the microphone stays off. From `/talk`, it stops listening and keeps the voice. |
 | `/talk off` | Voice off in this session. |
 | `/talk voices` | Lists the voices: Kokoro's 54, grouped American and British, female and male, then the other languages'; before Kokoro, the Mac's, grouped by accent. |
 | `/talk use <name>` | Picks a voice for every session and says a line in it at once: `/talk use bf_emma`, or `/talk use emma`. |
 | `/talk setup` | Offers the natural voice's download again, whatever you answered before. |
-| `/talk` | Says whether voice is on, and the commands. |
 
 Voice is per session: turning it on in one session leaves the others as they are. The voice you pick, and the natural voice once installed, hold for every session.
 
@@ -29,9 +29,20 @@ You can also ask Claude in words ("a British voice, please"): while voice is on,
 - **Left out of speech:** code (blocks and spans), file paths, links' addresses, tables and markdown.
 - **A reply without a 🔊 paragraph:** its first 400 characters are spoken, cleaned the same way. An empty reply says nothing.
 - **Never spoken:** a subagent's turn, or a turn you interrupted.
-- **Typing a prompt stops the voice.** So does a newer reply, and `/talk off`.
+- **Typing a prompt stops the voice**, and the listening. So does a newer reply, and `/talk off`.
 
 Claude is told about voice in two ways. A system section asks for the 🔊 paragraph while voice is on, and a conversation keeps the system prompt it started with. So turning voice on or off also leaves Claude a note, and the change holds from the next reply.
+
+## Answering by voice
+
+After each reply, while voice is on with `/talk`, a small app, the listener, turns your answer into text on your Mac and sends it as your prompt, as if you had typed it, once you stop for 2.5 seconds. Pauses are counted from your last new word, so noise and breathing do not hold the answer open, and fillers alone ("um", "uh") send nothing. Nothing listens while Claude works. Typing a prompt stops the listening, and the next reply listens again.
+
+- **On your Mac only.** The listener always uses on-device recognition. Where your Mac cannot recognize your language itself, listening stays off and says why; it never falls back to a server.
+- **Built on your Mac, on first use.** `listen/build.sh` compiles `listen/listen.swift` with the Xcode Command Line Tools into `~/.claude/grimoire-voice/VoiceListen.app`, signed so the permissions you give it survive rebuilds. It is rebuilt only when its source changes. Without the tools, voice stays read-only and names `xcode-select --install`.
+- **Two permissions, asked once.** The first time it listens, macOS asks to allow grimoire-voice to use the microphone and speech recognition. If one is refused, listening turns off and says where to allow it, and replies are still read aloud.
+- **Talking over Claude, with headphones.** If you speak while Claude's voice plays, the listener stops the voice and takes what you said as your answer. On speakers, the Mac hears Claude too; that comes in a later release.
+- **It stops with the session.** The listener follows Claude Code's process and the mod's: if either goes, it stops within half a second. Its menu bar icon pauses it, and listening turns off until `/talk` again.
+- **Its log stays on your Mac**, at `~/.claude/grimoire-voice/state/listen.log`, emptied once it passes 1 MB.
 
 ## The natural voice
 
@@ -52,7 +63,7 @@ Nothing of Kokoro is part of grimoire or this plugin: it lives in your voice fol
 ## Requirements
 
 - **macOS 14 or later.** On another system, or in a session that runs on another machine (a cloud session, or a terminal attached to one), `/talk` says why and turns nothing on.
-- **The Xcode Command Line Tools**, to build the listener on your Mac (answering by voice).
+- **The Xcode Command Line Tools**, to build the listener on your Mac (answering by voice). Without them, voice is read-only.
 - **`uv`**, for the natural voice (Kokoro). Without it, the Mac's voice.
 - **Node**, which runs the natural voice's install, as it runs grimoire's scripts.
 
@@ -82,4 +93,10 @@ The install has tests of its own, with `fetch` and the commands faked: nothing i
 node --test engine/
 ```
 
-`hooks/voice.ts` holds what is said and what Claude is told, as plain functions. `hooks/register.tsx` holds the hooks. `types/index.d.ts` holds the values the mod keeps, for the session and across sessions. `engine/setup.mjs` installs the natural voice, and `engine/kokoro-say.py` speaks with it.
+The listener has tests that run it for real, on spoken answers made with `say` at run time and mixed with silence and noise by `listen/tests/mix.mjs`: an answer sent after its pause, an answer the recognizer restarts in the middle of, noise and fillers that send nothing, a locale the Mac cannot recognize itself, a stop, and talking over Claude. They build their own copy of the listener in a temporary folder, never in your voice folder, and need speech recognition and the microphone allowed for its identifier, which `GRIMOIRE_VOICE_TEST_ID` sets (`local.grimoire-voice.listen` by default). They take about two minutes:
+
+```bash
+sh listen/tests/run.sh
+```
+
+`hooks/voice.ts` holds what is said and what Claude is told, as plain functions. `hooks/register.tsx` holds the hooks. `types/index.d.ts` holds the values the mod keeps, for the session and across sessions. `engine/setup.mjs` installs the natural voice, and `engine/kokoro-say.py` speaks with it. `listen/` holds the listener: its Swift source, its `Info.plist`, and `build.sh`, which takes `--out` and `--id`.

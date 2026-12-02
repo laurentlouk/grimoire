@@ -16,7 +16,7 @@
     {
       "name": "grimoire-voice",
       "source": "./mods/grimoire-voice",
-      "description": "Optional, Mac only: talk with Claude. Each reply ends with a short paragraph the Mac reads aloud; your voice never leaves your Mac."
+      "description": "Optional, Mac only: talk with Claude. Each reply ends with a short paragraph the Mac reads aloud, then it listens for your answer; your voice never leaves your Mac."
     }
   ]
 }

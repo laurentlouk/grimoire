@@ -1,7 +1,8 @@
 // grimoire-voice · the values the mod keeps: per session in $.state, across sessions in $.store.
 
-// The session's voice: off, or read-only (Claude's replies are spoken, the microphone stays off).
-export type VoiceMode = 'off' | 'read'
+// The session's voice: off; read-only (Claude's replies are spoken, the microphone stays off); or
+// talk (the replies are spoken, then the Mac listens for the answer and sends it as the user's words).
+export type VoiceMode = 'off' | 'read' | 'talk'
 
 // What speaks: Kokoro, the natural voice, once it is installed; the Mac's own voice (`say`) before,
 // and for any reply Kokoro cannot make.

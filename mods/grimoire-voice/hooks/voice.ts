@@ -126,13 +126,20 @@ export function whyNot(info: { platform?: string; isHosted?: boolean; isWorkspac
   return null
 }
 
-// What the command with no argument, or one it does not know, answers.
+// What the command answers to an argument it does not know.
 export function usage(mode: VoiceMode): string {
+  const now = mode === 'off' ? 'off' : mode === 'read' ? 'on, read-only' : 'on, speaking and listening'
   return (
-    `Voice is ${mode === 'off' ? 'off' : 'on, read-only'} in this session. /${COMMAND} read has the Mac read Claude's replies aloud; /${COMMAND} off stops. ` +
+    `Voice is ${now} in this session. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
     `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice.`
   )
 }
+
+// What turning voice on says, read-only or listening too.
+export const READ_ON = `Voice on, read-only: each reply now ends with a short paragraph read aloud. Typing a prompt stops the voice; /${COMMAND} off turns it off.`
+export const TALK_ON =
+  `Voice on: each reply now ends with a short paragraph read aloud, then the Mac listens for your answer, on this Mac only, and sends it once you pause. ` +
+  `Typing a prompt stops the voice and the listening; /${COMMAND} read only reads, /${COMMAND} off turns voice off.`
 
 // ── the natural voice and picking one (spec D4, D11) ──
 
@@ -231,4 +238,113 @@ export function findMac(voices: readonly MacVoice[], wanted: string): MacVoice |
 export function sampleLine(voice: string): string {
   const name = voice.split(' (')[0]!.replace(/^[a-z]{2}_/, '')
   return `Hi, this is ${name.charAt(0).toUpperCase()}${name.slice(1)}. I'll read my replies to you from now on.`
+}
+
+// ── answering by voice (spec D3, D9, D6) ──
+
+// The listening app, built from listen/ on this Mac the first time listening turns on, into the
+// voice folder (a plugin update never replaces it). Its grants are kept under this identifier.
+export const LISTEN_ID = 'local.grimoire-voice.listen'
+export const listenApp = (vh: string) => `${vh}/VoiceListen.app`
+export const stateFolder = (vh: string) => `${vh}/state`
+
+// How long a pause in words sends the answer.
+export const PAUSE_SECONDS = 2.5
+
+// build.sh builds the app, or with --check says whether the one in place is built from these sources.
+export const buildArgv = (root: string, vh: string, check = false) => ['/bin/sh', `${root}/listen/build.sh`, ...(check ? ['--check'] : []), '--out', listenApp(vh), '--id', LISTEN_ID]
+
+export const NO_TOOLS =
+  `Listening needs the Xcode Command Line Tools, to build its app on this Mac, and they are not installed. ` +
+  `Install them with xcode-select --install, then /${COMMAND} again; replies are read aloud meanwhile.`
+
+// The relay between the listener and the mod. The listener is started through `open`, as an app in
+// its own right: started as a child of Claude Code, macOS holds Claude Code responsible for the
+// microphone and kills it (exit 134). So the relay makes a named pipe, puts `cat` on it before the
+// app opens it (macOS drops what is written to a pipe nobody reads), and launches the app with its
+// output on the pipe: the listener's JSON lines arrive on the relay's standard output, which
+// `$.process.spawn` streams. The listener follows the relay (`--owner $$`): whatever ends the relay
+// (the mod letting go of it, the module unloading) ends the listener within half a second. Once the
+// app has ended, the pipe is opened once more without blocking, which frees a `cat` still waiting
+// for an app that never came, with the reason when `open` failed, and is removed.
+//   $1 the state folder, $2 the app, then the listener's own arguments
+export const RELAY = [
+  'state=$1 app=$2',
+  'shift 2',
+  'fifo=$state/listen-$$.fifo',
+  'mkdir -p "$state" && rm -f "$fifo" && /usr/bin/mkfifo -m 600 "$fifo" || exit 1',
+  'cat "$fifo" &',
+  'reader=$!',
+  '{',
+  '  /usr/bin/open -n -W -g -a "$app" --stdout "$fifo" --stderr "$state/listen.log" --args "$@" --owner $$',
+  '  code=$?',
+  '  exec 3<>"$fifo"',
+  `  [ "$code" -eq 0 ] || printf '{"type":"error","message":"macOS could not start the listener (open ended with %s)."}\\n' "$code" >&3`,
+  '  exec 3>&-',
+  '  rm -f "$fifo"',
+  '} >>"$state/listen.log" 2>&1 &',
+  'wait "$reader"',
+].join('\n')
+
+// One listener, for one answer (--once): the relay, the app, the pause, the state folder, and the
+// processes it follows besides the relay (Claude Code's, so a session that dies never leaves the
+// microphone on).
+export const relayArgv = (vh: string, owner?: string) => [
+  '/bin/sh', '-c', RELAY, 'grimoire-voice-listen', stateFolder(vh), listenApp(vh),
+  '--once', '--pause', String(PAUSE_SECONDS), '--state', stateFolder(vh), ...(owner ? ['--owner', owner] : []),
+]
+
+// While the listener runs, what speaks is marked for it the prototype's way, until the listener
+// plays the voice itself: state/last.txt holds the words being said (their echo is not the
+// person's) and state/playing.pid a process alive while they are said. When the person talks over
+// the voice, the listener ends that process, and the mod cuts the voice.
+export const lastText = (vh: string) => `${stateFolder(vh)}/last.txt`
+export const playingPid = (vh: string) => `${stateFolder(vh)}/playing.pid`
+export const SPEAKING = 'echo $$ > "$1"; exec /bin/sleep 3600'
+export const speakingArgv = (vh: string) => ['/bin/sh', '-c', SPEAKING, 'grimoire-voice-speaking', playingPid(vh)]
+
+// What the listener prints, one JSON object a line.
+export type ListenerEvent =
+  | { type: 'ready'; onDevice?: boolean; locale?: string }
+  | { type: 'utterance'; text: string }
+  | { type: 'error'; message: string }
+  | { type: 'end'; code: number }
+
+// The whole lines in what arrived so far, read as the listener's events, and the part line left
+// for the next piece. A line that is not one of its events (`open`'s own words) is skipped.
+export function listenerLines(text: string): { events: ListenerEvent[]; rest: string } {
+  const lines = String(text ?? '').split('\n')
+  const rest = lines.pop() ?? ''
+  const events: ListenerEvent[] = []
+  for (const line of lines) {
+    try {
+      const e = JSON.parse(line) as ListenerEvent
+      if (e && typeof e === 'object' && ['ready', 'utterance', 'error', 'end'].includes(e.type)) events.push(e)
+    } catch {
+      // not the listener's
+    }
+  }
+  return { events, rest }
+}
+
+// How a listener ended, from its events: an answer to send; stopped from its menu (3); failed (4,
+// or an error, which says why); cancelled (5); or no end line at all, a crash.
+export type Heard =
+  | { kind: 'sent'; text: string }
+  | { kind: 'stopped' }
+  | { kind: 'failed'; why: string }
+  | { kind: 'cancelled' }
+  | { kind: 'crashed' }
+
+const of = <T extends ListenerEvent['type']>(events: readonly ListenerEvent[], type: T) => events.filter((e): e is Extract<ListenerEvent, { type: T }> => e.type === type)
+
+export function heard(events: readonly ListenerEvent[]): Heard {
+  const text = of(events, 'utterance').map((e) => String(e.text ?? '').trim()).filter(Boolean).at(-1)
+  if (text) return { kind: 'sent', text }
+  const code = of(events, 'end').map((e) => e.code).at(-1)
+  const why = of(events, 'error').map((e) => String(e.message ?? '')).at(-1)
+  if (code === 3) return { kind: 'stopped' }
+  if (code === 4 || why !== undefined) return { kind: 'failed', why: why || 'It could not listen.' }
+  if (code !== undefined) return { kind: 'cancelled' }
+  return { kind: 'crashed' }
 }

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>local.grimoire-voice.listen</string>
+	<key>CFBundleName</key>
+	<string>grimoire-voice</string>
+	<key>CFBundleDisplayName</key>
+	<string>grimoire-voice</string>
+	<key>CFBundleExecutable</key>
+	<string>voice-listen</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Listens to you so you can talk to Claude hands-free. Your voice never leaves your Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turns what you say into text for Claude, on your Mac only.</string>
+</dict>
+</plist>
