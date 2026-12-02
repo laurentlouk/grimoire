@@ -43,7 +43,7 @@ The rule lives in the definitions themselves: `templates/team-agent.md`, every `
 
 ### The code graph: a map for research, the code is the territory
 
-`tools/graph` indexes every repository of the project with tree-sitter (14 languages with relations: TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift). The result is a local SQLite graph, served to agents as the `graph_*` MCP tools. It holds:
+`tools/graph` indexes every repository of the project with tree-sitter (14 languages with relations: TypeScript, TSX, JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift). The result is a local SQLite graph, served to agents as the `graph_*` MCP tools. It holds:
 
 - definitions and their `CALLS`, `IMPORTS`, `EXTENDS` / `IMPLEMENTS` and `REFERENCES` (a function passed as a value) edges;
 - test markers and git co-change;

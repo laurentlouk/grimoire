@@ -249,7 +249,7 @@ Show it beside the estimate, with the page's path: a schema change or a new scre
 
 - `policy` is `auto | fast | balanced | strict` for the run. It can also be set as `repos[].policy`, and as a tracker label `grimoire:policy/<p>` on an issue, which wins.
 - Absent, every task runs balanced, as before, and the router's `auto` pick is only recorded.
-- `strict` floors the implementer at opus, and adds the privacy or data-integrity lens to a task's review when its files call for it.
+- `strict` floors the implementer at opus, and adds the lenses a task's files promote to its review (privacy, data-integrity or contract, per `policies.promote`; a dependency on another repo's task adds data-integrity and contract).
 - An explicit policy below a hard floor (a migration, an auth path, an `infra` repo, a dependency on another repo) is refused, and the task runs strict.
 - The preview lists the issues already strict at index level under `policies.strictAtIndex`. Each task's policy and why are logged when it is hydrated.
 - `fast` reviews once with two lenses, buys one consolidated fix checked by the guard (and the repo's `check` command), and escalates to strict on the same head when that fails. `result.policies.fast` counts passes, escalations and failures.

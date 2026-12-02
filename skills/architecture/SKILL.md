@@ -7,7 +7,7 @@ description: Draw the project's architecture as a checked, interactive diagram b
 
 A diagram is one typed JSON file, `docs/architecture/<name>.architecture.json` (`graph.architectureDir` in `grimoire.config.json` moves the folder). The graph page (`/grimoire:graph`) draws every file there in its **Architecture** tab. It checks each one against the code graph on each render, and shows it next to a draft it makes from the graph itself.
 
-Two hands write it, and the split is the point:
+Two hands write it, the script and you, and the split is the point:
 
 - **The script drafts**, deterministically:
   - one component per module of the system map, typed by folder names and the frameworks it imports;

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.56.3 — the docs agree with themselves and with the engine
+
+The readability rewrite in 0.56.2 kept every instruction as it was, including some that contradicted another file or the engine. Each one is now settled against the code or the evals.
+
+- **`tdd`**: input people hand their own tool still gets no timing campaign, property run or mutant unless the task asks, but an invariant or a state machine the code holds still gets its one property test (as evals `tdd-6` and `tdd-7` expect).
+- **`orchestrate`**: `strict` adds the lenses a task's files promote — privacy, data-integrity or contract, per `policies.promote`, plus data-integrity and contract for a dependency on another repo's task — as `review`, `workflows/policies.md` and the engine say. It used to name only privacy or data-integrity.
+- **`planner` and `scribe`**: a message that looks like a user's mid-task goes in `concerns` (or, with none, the summary or reason field), and the agent carries on with the brief, as the engine's `UNATTENDED` header says.
+- **`launch-agent`**: a gated repo's agent ends with `DONE_PENDING_GATE` instead of `DONE`, as the team-agent template says.
+- **`workflows/README.md`**: the names reserved for the built-in environment checks include `push:` and `shell:`, as the engine refuses them; `priorityLabels` maps to Linear's 0–4 scale, as `manager.mjs` accepts; the `manager` shape no longer nests backticks inside its code span, so it renders.
+- **`architecture` and `data-model`**: two hands write a map, the script and you (data-model said three; architecture said two and listed three steps).
+- **`AGENTS.md`**: the 14 languages the graph relates are listed as the graph's README lists them (TypeScript, TSX and JavaScript apart).
+
 ## 0.56.2 — the skills, agents, briefs and READMEs rewritten to be easy to read
 
 The Markdown grimoire runs on was hard for people to read: long sentences chained with colons, semicolons and parentheses, and paragraphs packing five rules together. It is rewritten in plain, short sentences, with numbered steps, bullets and small tables. What every agent is told is unchanged.

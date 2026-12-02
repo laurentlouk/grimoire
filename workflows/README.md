@@ -650,7 +650,7 @@ header.
 | ----- | ------- | ------- |
 | `guard` | — | not read by the loop: the `PreToolUse` guard hook's config (`hooks/README.md`) |
 | `graph` | `{enabled: true}` | not read by the loop: the code graph's config, `{enabled, repos?, dir: '.grimoire/graph', exclude?, maxFileKB: 512}` (`tools/graph/README.md`); scouts use it for research, never for what code does |
-| `manager` | — | not read by the loop: the manager briefing's config (`skills/manager/SKILL.md`), bound and probed by `/grimoire:setup` (its manager section), `{sources: [{id, category: 'tracker' \| 'prs' \| 'runs', kind, hint?, readOnly?: 'endpoint' \| 'flag' \| 'admin-group' \| 'permission-rule' \| 'guard', scope?, verifiedAt?}], urgent: {priorityAtMost: 2, dueWithinDays: 2, blocksAtLeast: 2, stalledDays: 5}, priorityLabels? (label → 0–4, case-insensitive; replaces the defaults `priority: urgent`/`high`/`medium`/`low`, `P0`–`P3`, `critical`), repoLabels?, maxItemsPerSource: 200, schedule?: {kind: 'desktop-task' \| 'cron', when, taskId?, verifiedAt?}, share: null \| {kind: 'linear-document' \| 'github-issue' \| 'slack-canvas', target, hint?}, budgetUsd: null}` (below) |
+| `manager` | — | not read by the loop: the manager briefing's config (`skills/manager/SKILL.md`), bound and probed by `/grimoire:setup` (its manager section), `{sources: [{id, category: 'tracker' \| 'prs' \| 'runs', kind, hint?, readOnly?: 'endpoint' \| 'flag' \| 'admin-group' \| 'permission-rule' \| 'guard', scope?, verifiedAt?}], urgent: {priorityAtMost: 2, dueWithinDays: 2, blocksAtLeast: 2, stalledDays: 5}, priorityLabels? (label → 0–4, case-insensitive; replaces the defaults priority: urgent/high/medium/low, P0–P3, critical), repoLabels?, maxItemsPerSource: 200, schedule?: {kind: 'desktop-task' \| 'cron', when, taskId?, verifiedAt?}, share: null \| {kind: 'linear-document' \| 'github-issue' \| 'slack-canvas', target, hint?}, budgetUsd: null}` (below) |
 
 **`manager`**, field by field:
 
@@ -658,7 +658,7 @@ header.
   `--read-only` flag, a read-only account, permission rules (`gh` for issues), or only the
   guard's MCP rule and the scout's instructions (a claude.ai connector, a `gh` PR source).
 - `verifiedAt` is when the source last passed setup's probe after being added or changed.
-- `priorityLabels` maps GitHub labels to Linear's 1–4 scale. `repoLabels` maps a tracker
+- `priorityLabels` maps GitHub labels to Linear's 0–4 priority scale. `repoLabels` maps a tracker
   label to a `repos[].name`.
 - `share` is the opt-in shared post, `null` by default (nothing shared), chosen at setup.
   - It is one rolling post the team reads, which every briefing replaces, found again by its
@@ -1537,7 +1537,7 @@ What the checks cover:
 - The stall check covers the repos in play and the `environmentChecks` whose `when` has `stall`.
 - One stall check runs at a time (its checks in parallel), and a check that returns nothing is
   not a failure.
-- Names that start with `commit:` or `remote:`, and `power`, are the built-ins'. An
+- Names that start with `commit:`, `remote:`, `push:` or `shell:`, and `power`, are the built-ins'. An
   `environmentChecks` entry named so is ignored with a warning, since it would be judged as the
   built-in check and printed under the same name.
 
