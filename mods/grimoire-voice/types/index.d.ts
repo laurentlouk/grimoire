@@ -65,6 +65,9 @@ export type Band = {
   level: number
   // what the listener has heard of this answer so far
   heard: string
+  // the listener runs without Apple's voice processing: the mod reads replies aloud, and talking
+  // over them does not stop them on speakers
+  isPlain?: boolean
 }
 
 // What the band's Client module (hooks/meter.tsx) is handed: the band and its words.

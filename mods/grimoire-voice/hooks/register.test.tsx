@@ -26,6 +26,7 @@ import {
   listKokoro,
   listMac,
   macVoices,
+  meterProps,
   MIC_ELSEWHERE,
   MIC_POLL_MS,
   micBlocker,
@@ -37,6 +38,8 @@ import {
   pauseArgs,
   pausesOf,
   plain,
+  PLAIN_HINT,
+  plainLine,
   PLAY,
   PRIVATE,
   QUIET_POLL_MS,
@@ -53,6 +56,7 @@ import {
   ROAST_TALK,
   roastOfferText,
   roastPrompt,
+  sameBand,
   sampleLine,
   SAY_INTO,
   SECTION,
@@ -913,6 +917,58 @@ test('stopped from its menu mid-reply: the mod plays the rest of the queue in or
   expect([seen.said, seen.toasts, seen.submitted]).toEqual([[], [], []])
 })
 
+// A listener that could not start with Apple's voice processing on this Mac starts without it, and
+// says so in its `ready`: it plays no voice, so the mod plays each reply itself, as read-only does.
+// Why is said once a session. Stop in the listener's menu still cuts the voice at once.
+test('a listener without voice processing: the mod plays the reply itself, says why once, and Stop in its menu cuts it', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  const why = 'the microphone could not start with voice processing (The operation couldn’t be completed. (com.apple.coreaudio.avfaudio error -10875.))'
+  const line = plainLine(why, '~/.claude/grimoire-voice/state/listen.log')
+  expect(line).toMatch(/^grimoire-voice: Listening works without Apple's voice processing on this Mac \(the microphone could not start/)
+  seen.listeners[0]!.say({ type: 'ready', onDevice: true, locale: 'en-US', voiceProcessing: false, why })
+  await clock.settle()
+  expect(seen.logs).toEqual([line])
+  await complete($, REPLY)
+  await clock.settle()
+  const { id, dir } = lastReply(seen)
+  seen.files[`${dir}/0001.wav`] = ''
+  expect([seen.files[`${dir}/taken`], seen.plays]).toEqual([undefined, []]) // its listener is on its way
+  seen.listeners[1]!.say({ type: 'ready', onDevice: true, locale: 'en-US', voiceProcessing: false, why })
+  await clock.settle()
+  expect(seen.files[`${dir}/taken`]).toBe('')
+  expect(seen.plays.map((c) => c.argv)).toEqual([['/usr/bin/afplay', `${dir}/0001.wav`]])
+  expect(seen.logs).toEqual([line]) // once a session
+  // Stop in its menu: it removes the reply the mod reads and says so, and the voice stops at once
+  seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: id }, { type: 'end', code: 3 })
+  seen.listeners[1]!.exit()
+  await clock.settle()
+  expect([seen.plays[0]!.isAborted, seen.kokoro[0]!.isAborted]).toEqual([true, true])
+  expect(seen.plays).toHaveLength(1)
+  expect(seen.logs.at(-1)).toBe(`grimoire-voice: Listening was paused from its menu bar icon. Replies are still read aloud, and /${COMMAND} listens again.`)
+  expect(seen.submitted).toEqual([])
+})
+
+// A listener with voice processing never leaves a reply to the mod: the same `ready` without the
+// flag changes nothing.
+test('a listener with voice processing plays the reply itself: nothing is played here, nothing said', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await complete($, REPLY)
+  await clock.settle()
+  const { dir } = lastReply(seen)
+  seen.files[`${dir}/0001.wav`] = ''
+  seen.listeners[1]!.say({ type: 'ready', onDevice: true, locale: 'en-US', voiceProcessing: true })
+  await clock.advance(1000)
+  expect([seen.files[`${dir}/taken`], seen.plays, seen.logs]).toEqual([undefined, [], []])
+})
+
 // The writer writes its last sentence, and ends, while the mod lists the folder: the listing misses
 // that sentence, and the writer is done by the time it is answered. The sentence is still played.
 test('the last sentence, written as the mod lists the folder and the writer ends, is still played', async ($, on) => {
@@ -1741,6 +1797,13 @@ test('the band\'s state: fresh and written since this listener started, else Sta
   expect(bandOf(at(NOW - 100), NOW, { listeningSince: null, isSpeaking: false })).toEqual(BAND_OFF) // not this session's listener
   expect(bandOf(at(NOW - 100, 'hearing', { level: 7, heard: 'x'.repeat(400) }), NOW, listening)).toMatchObject({ level: 1, heard: 'x'.repeat(300) })
   expect(bandLine(BAND_OFF)).toBe('')
+  // a listener without voice processing: the band says no talking over Claude while it listens
+  const plain = bandOf(at(NOW - 100, 'listening', { heard: '', voiceProcessing: false }), NOW, listening)
+  expect(plain).toEqual({ mode: 'listening', level: 0.35, heard: '', isPlain: true })
+  expect(meterProps(plain).hint).toBe(PLAIN_HINT)
+  expect(meterProps(plain)).not.toHaveProperty('isPlain')
+  expect(meterProps(bandOf(at(NOW - 100, 'listening', { heard: '' }), NOW, listening)).hint).toBe('talk when ready; a pause sends it')
+  expect(sameBand(plain, { mode: 'listening', level: 0.35, heard: '' })).toBe(false)
 })
 
 test('the pauses: stored values in range, the open one never shorter', async () => {

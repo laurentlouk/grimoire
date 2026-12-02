@@ -412,7 +412,9 @@ export const isSentence = (name: string) => !name.startsWith('.') && /\.(wav|aif
 
 // What the listener prints, one JSON object a line.
 export type ListenerEvent =
-  | { type: 'ready'; onDevice?: boolean; locale?: string }
+  // voiceProcessing false: it listens without Apple's voice processing (`why`), and leaves the voice
+  // to the mod
+  | { type: 'ready'; onDevice?: boolean; locale?: string; voiceProcessing?: boolean; why?: string }
   | { type: 'utterance'; text: string }
   | { type: 'error'; message: string }
   | { type: 'end'; code: number }
@@ -566,7 +568,8 @@ export const privateArgv = (vh: string) => ['/bin/sh', '-c', PRIVATE, 'grimoire-
 // ── the band (spec D12) ──
 
 // The listener's live state, which it writes about ten times a second while it runs:
-// {"t": ms, "mode": …, "level": 0…1, "heard": "…"}.
+// {"t": ms, "mode": …, "level": 0…1, "heard": "…"}, with "voiceProcessing": false while it listens
+// without Apple's voice processing.
 export const liveFile = (vh: string) => `${stateFolder(vh)}/live.json`
 
 // The band is polled this often while it shows, and this often while it does not. A live state
@@ -586,12 +589,13 @@ const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'wo
 export function bandOf(live: string | null, now: number, own: { listeningSince: number | null; isSpeaking: boolean; isElsewhere?: boolean }): Band {
   if (own.listeningSince !== null && live !== null) {
     try {
-      const raw = JSON.parse(live) as { t?: unknown; mode?: unknown; level?: unknown; heard?: unknown }
+      const raw = JSON.parse(live) as { t?: unknown; mode?: unknown; level?: unknown; heard?: unknown; voiceProcessing?: unknown }
       const t = Number(raw.t) || 0
       const mode = raw.mode as BandMode
       if (now - t < STALE_MS && t >= own.listeningSince && LIVE_MODES.includes(mode)) {
         const level = Math.min(1, Math.max(0, Number(raw.level) || 0))
-        return { mode, level: Math.round(level * 20) / 20, heard: String(raw.heard ?? '').slice(-300) }
+        const band: Band = { mode, level: Math.round(level * 20) / 20, heard: String(raw.heard ?? '').slice(-300) }
+        return raw.voiceProcessing === false ? { ...band, isPlain: true } : band
       }
     } catch {
       // between two writes, or not yet written: as if stale
@@ -603,7 +607,7 @@ export function bandOf(live: string | null, now: number, own: { listeningSince: 
   return BAND_OFF
 }
 
-export const sameBand = (a: Band, b: Band) => a.mode === b.mode && a.level === b.level && a.heard === b.heard
+export const sameBand = (a: Band, b: Band) => a.mode === b.mode && a.level === b.level && a.heard === b.heard && a.isPlain === b.isPlain
 
 // What each state is called, and the hint under it while nothing moves.
 export const BAND_LABEL: Record<Exclude<BandMode, 'off'>, string> = {
@@ -627,8 +631,21 @@ const BAND_HINT: Partial<Record<BandMode, string>> = {
   elsewhere: "it comes here once this session's next reply is read",
 }
 
+// Listening without Apple's voice processing: the mod reads each reply aloud, and talking over it no
+// longer stops it on speakers.
+export const PLAIN_HINT = 'talk once Claude has finished: no voice processing, so no talking over it'
+
 // What the band's Client module draws (hooks/meter.tsx), the words included, so they are written once.
-export const meterProps = (b: Band): MeterProps => ({ ...b, label: b.mode === 'off' ? '' : BAND_LABEL[b.mode], hint: BAND_HINT[b.mode] ?? '' })
+export const meterProps = (b: Band): MeterProps => {
+  const { isPlain, ...shown } = b
+  const hint = isPlain && b.mode === 'listening' ? PLAIN_HINT : (BAND_HINT[b.mode] ?? '')
+  return { ...shown, label: b.mode === 'off' ? '' : BAND_LABEL[b.mode], hint }
+}
+
+// Said once a session, in the transcript, when a listener starts without Apple's voice processing
+// (it could not start with it on this Mac): why, and what changes.
+export const plainLine = (why: string, log: string) =>
+  `grimoire-voice: Listening works without Apple's voice processing on this Mac (${why.slice(0, 200)}). Replies are read aloud as when listening is off, and talking over one no longer stops it on speakers: answer once it ends. Its log: ${log}.`
 
 // The microphone's level as a bar of blocks.
 const BLOCKS = '▁▂▃▄▅▆▇█'
