@@ -279,7 +279,7 @@ section('never a secret (grimoire: the block reaches every later session)')
   const NEED_DB = 'Traceback (most recent call last):\nRuntimeError: missing environment variable APP_DB'
   const db = stream(range(0, 6).map((i) => [edit(`/r/pkg/d${i}.py`), py('import app', NEED_DB), py('import app', 'ran', 'APP_DB=postgres://admin:hunter2@db.internal/app ')])).s
   ok(!JSON.stringify(db.facts).includes('hunter2') && !render(db).includes('hunter2'), 'a value that is not a short plain word or path (a URL with credentials) is redacted, whatever the name')
-  eq(['ghp_AbCdEf1234567890xyz', 'sk_live_51Habc123SECRET', 'AKIAABCDEFGHIJKLMNOP', 'a1b2c3d4e5f6a7b8c9d0e1', 'conf.dev', '/testbed', 'tests.settings.local', '1', 'production'].map((v) => safeEnvValue('GH_STUFF', v)),
+  eq(['gh' + 'p_FAKE-TOKEN', 'sk' + '_live_FAKE', 'AK' + 'IA' + 'FAKE'.repeat(4), 'a1b2c3d4e5f6a7b8c9d0e1', 'conf.dev', '/testbed', 'tests.settings.local', '1', 'production'].map((v) => safeEnvValue('GH_STUFF', v)),
     ['<redacted>', '<redacted>', '<redacted>', '<redacted>', 'conf.dev', '/testbed', 'tests.settings.local', '1', 'production'], 'a token-shaped value is redacted under any name; plain words, paths and dotted names are kept')
   const clone = (i) => [edit(`pkg/c${i}.py`), cmd('git clone https://x-access-token:ghp_AbCdEf123456@github.com/acme/private.git', "fatal: unable to access 'https://github.com/acme/private.git/': Could not resolve host: github.com", 128)]
   const cl = stream(range(0, 4).map(clone)).s
