@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { LiveSnapshot } from '../types'
 import { BIG, CLOSED, CORRUPT, FAILING, HALTED, OLD, RUNNING } from './fixtures/snapshots'
-import { bandLine, diffSummary, reviewToOpen, statusLine, transitions } from './view'
+import { diffSummary, reviewToOpen, statusLine, transitions } from './view'
 
 const NOW = '2026-11-21T12:00:00.000Z'
 const RUN: LiveSnapshot = {
@@ -36,8 +36,8 @@ const BAND = { plugin: 'grimoire-live', component: 'AbovePrompt', requestId: 'ba
 
 // the engine beneath the mod: a project with grimoire's pointer to an installed grimoire, a
 // live.mjs printing `box.snap` (changed between polls by the test)
-type Seen = { status: (string | undefined)[]; toasts: string[]; opened: string[]; argv: string[][] }
-const seenOf = (): Seen => ({ status: [], toasts: [], opened: [], argv: [] })
+type Seen = { status: (string | undefined)[]; toasts: string[]; opened: string[]; argv: string[][]; commands: string[] }
+const seenOf = (): Seen => ({ status: [], toasts: [], opened: [], argv: [], commands: [] })
 function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?: string | null; manifest?: string; exit?: number; other?: (argv: string[], box: { snap: LiveSnapshot | null }) => { exitCode: number; stdout: string; stderr: string } | null } = {}) {
   const box = { snap }
   const pointer = opts.pointer === undefined ? (snap ? '/opt/grimoire' : null) : opts.pointer
@@ -49,7 +49,7 @@ function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?:
   files['/proj/secret.svg'] = '<svg xmlns="http://www.w3.org/2000/svg"><text>secret</text></svg>'
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/proj' }))
-  on('command.register', (_: unknown, e: any) => ({ value: { command: e.name } }))
+  on('command.register', (_: unknown, e: any) => { seen.commands.push(e.name); return { value: { command: e.name } } })
   on('clock.every', () => ({ value: { cancel() {} } }))
   on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }))
   on('fs.stat', (_: unknown, e: any) => (e.path === '/opt/grimoire/scripts/live.mjs' || e.path === './scripts/live.mjs' ? { value: { size: 1, isFile: true } } : { deny: 'ENOENT' }))
@@ -67,9 +67,11 @@ function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?:
 }
 const RUN_70: LiveSnapshot = { ...RUN, run: { ...RUN.run!, cost: { ...RUN.run!.cost, effective: 3_500_000 } } }
 
-test('a running run: the pane, the status line and the band, on every surface', async ($, on) => {
+test('a running run: the pane and the status line on every surface, nothing above the prompt', async ($, on) => {
   const seen = seenOf()
   const box = world(on, RUN_70, seen)
+  // what the engine draws where the mod passes
+  on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>engine</Text> })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'grimoire-run', args: '' } as any)
   // the session's first snapshot is a baseline: no toast, no pane opened unasked
@@ -89,24 +91,24 @@ test('a running run: the pane, the status line and the band, on every surface', 
     expect((await pane.find({ type: 'Text', text: /T6 · review · reviewer on sonnet · round 2 · 4m/ }))).toBeTruthy()
     expect((await pane.find({ type: 'Text', text: /T5 review: pass/ }))).toBeTruthy()
     await pane.unmount()
+    // the briefing asks for attention (2 urgent): the band above the prompt is still the engine's,
+    // left to other mods (grimoire-voice's listening and speaking)
     const band = await $.ui.mount({ ...BAND, surface })
-    expect((await band.find({ type: 'Text', text: /2 urgent/ }))).toBeTruthy()
+    expect(await band.find({ type: 'Text', text: /2 urgent/ })).toBeFalsy()
+    expect((await band.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
     await band.unmount()
   }
+  expect(seen.commands).toEqual(['grimoire-run', 'grimoire-changes'])
 })
 
-test('no grimoire in the project: the pane says why, the band and status stay empty', async ($, on) => {
+test('no grimoire in the project: the pane says why, the status line stays empty', async ($, on) => {
   const seen = seenOf()
   world(on, null, seen)
-  on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>engine</Text> })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'grimoire-run', args: '' } as any)
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await pane.find({ type: 'Text', text: /has not run in this project/ }))).toBeTruthy()
   await pane.unmount()
-  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await band.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
-  await band.unmount()
   expect(seen.status.filter(Boolean).length).toBe(0)
 })
 
@@ -140,9 +142,8 @@ test('graph_changes: the plan against the code under its row', async ($, on) => 
   await plain.unmount()
 })
 
-test('the plain functions: status, band, toasts, the diff summary', async () => {
+test('the plain functions: status, toasts, the diff summary', async () => {
   expect(statusLine({ ...RUN, run: { ...RUN.run!, status: 'done' } })).toBe(undefined)
-  expect(bandLine({ ...RUN, briefing: { ...RUN.briefing!, urgent: 0, ready: 0 } })).toBe(null)
   const halted = { ...RUN, run: { ...RUN.run!, status: 'halted', haltReason: 'budget_exhausted' } }
   expect(transitions(RUN, halted)).toEqual(['grimoire run r7 halted: budget_exhausted'])
   const other = { ...RUN, run: { ...RUN.run!, id: 'r8' } }
@@ -268,8 +269,8 @@ test('a new change review opens its pane once, with a toast', async ($, on) => {
   const seen = seenOf()
   const box = world(on, RUN_70, seen)
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
-  await $.command.run({ command: 'grimoire-band', args: '' } as any) // any hook: the poll has run once, the baseline
-  expect(seen.opened).toEqual([])
+  await $.command.run({ command: 'grimoire-run', args: '' } as any) // the poll has run once, the baseline
+  expect(seen.opened).not.toContain('grimoire-changes')
   box.snap = WITH_REVIEW
   await $.command.run({ command: 'grimoire-run', args: '' } as any)
   expect(seen.opened).toContain('grimoire-changes')

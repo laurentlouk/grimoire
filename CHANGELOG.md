@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.55.4 — grimoire-live leaves the band above the prompt to the voice
+
+grimoire-live drew the manager briefing's line above the prompt whenever the briefing asked for attention: urgent or ready-for-AI items, or a stale or partial briefing. In practice the line was not useful, and it crowded the space grimoire-voice uses to show when Claude listens or speaks. grimoire-live 0.3.0 no longer draws anything there.
+
+- **The band is gone, with `/grimoire-band`** (`mods/grimoire-live/hooks/register.tsx`, `view.ts`): no `AbovePrompt` render, no `bandLine`, no `isBandHidden` state. The band only ever showed the briefing, so nothing else is lost. The run is still on the status line, in `/grimoire-run`'s pane and in the toasts, and the pane still shows the briefing's line while no run is going. `scripts/live.mjs` still prints `briefing`, which the pane reads, so the snapshot contract (version 1) is unchanged.
+- **Tests** (`mods/grimoire-live/hooks/register.test.tsx`, 23): with a briefing that asks for attention, the space above the prompt stays the engine's on every surface, and the mod registers only `/grimoire-run` and `/grimoire-changes`.
+- **Docs**: the mod's README, its plugin and marketplace descriptions, the README's live section and `hooks/README.md` no longer mention a band.
+
 ## 0.55.3 — a voice Claude picks speaks in Kokoro, not the Mac voice
 
 In a live test, Claude picked `af_heart` through grimoire-voice's `talk` tool, and the sample line was read by the Mac voice. Kokoro never started. grimoire-voice ran it as `python -I kokoro-say.py … --voice af_heart`. Claude Code's built-in security mod (`sec-default`) treats what follows a script's file as that script's data, but with a flag right after the interpreter it found no script file. So it read every argument, and the reply on standard input, as text handed to Python to run. `af_heart` repeated the model's own `talk` call, so it refused the child, and the mod fell back to the Mac voice. Any reply could be refused the same way, whenever its text repeated an argument of a model's call that was still held.

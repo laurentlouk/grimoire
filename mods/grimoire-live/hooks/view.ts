@@ -49,7 +49,7 @@ export function costText(run: LiveRun): string {
 
 export const isLive = (run: LiveRun | null): run is LiveRun => !!run && RUNNING.has(run.status)
 
-// The status line: the run while one runs, else nothing (the band holds the briefing).
+// The status line: the run while one runs, else nothing.
 export function statusLine(snap: LiveSnapshot | null): string | undefined {
   const run = snap?.run ?? null
   if (!isLive(run)) return undefined
@@ -63,13 +63,6 @@ export function statusLine(snap: LiveSnapshot | null): string | undefined {
   const flags = snap?.watch?.flags.length ?? 0
   if (flags) parts.push(`${flags} stuck flag${flags > 1 ? 's' : ''}`)
   return parts.join(' · ')
-}
-
-// The band above the prompt: the briefing when it asks for attention, or a running run's line.
-export function bandLine(snap: LiveSnapshot | null): string | null {
-  const b = snap?.briefing ?? null
-  if (b && ((b.urgent ?? 0) > 0 || (b.ready ?? 0) > 0 || b.isStale || b.isPartial)) return b.line
-  return null
 }
 
 // What changed between two snapshots that deserves a toast (one line each). The mod passes the
