@@ -120,6 +120,7 @@
   function node(kind, id, { name, desc, color, badges = [], dashed = false }) {
     const el = h('button', { class: `node${dashed ? ' dashed' : ''}`, type: 'button', style: `--c:${color}`, 'data-kind': kind, 'data-id': id, onclick: () => open(kind, id) },
       h('span', { class: 'step', 'aria-hidden': 'true' }),
+      h('span', { class: 'path-tag', 'aria-hidden': 'true' }),
       badges.length ? h('span', { class: 'badges' }, badges) : null,
       h('span', { class: 'nm', text: name }),
       desc ? h('span', { class: 'ds' }, inline(desc)) : null,
@@ -365,8 +366,11 @@
       const slash = key.indexOf('/')
       const kind = key.slice(0, slash), name = key.slice(slash + 1)
       const i = path && kind === 'skill' ? path.skills.indexOf(name) : -1
-      el.classList.toggle('in-path', i >= 0)
+      // `also`: on the path without a step of its own (the loop's TDD and review), with a short note.
+      const also = path && kind === 'skill' && path.also && Object.hasOwn(path.also, name) ? path.also[name] : ''
+      el.classList.toggle('in-path', i >= 0 || !!also)
       el.querySelector('.step').textContent = i >= 0 ? String(i + 1) : ''
+      el.querySelector('.path-tag').textContent = also
     }
   }
 

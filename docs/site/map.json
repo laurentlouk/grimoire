@@ -93,8 +93,9 @@
     {
       "id": "loop",
       "name": "Run it unattended",
-      "summary": "Design it yourself, then let the loop build, review, push and learn.",
-      "skills": ["setup", "roast", "to-plan", "to-issues", "orchestrate", "adaptive-replanning", "crystallize", "logs"]
+      "summary": "Design it yourself, then orchestrate starts the loop: it builds each issue test-first, reviews it with its own panel, and opens the PRs. Crystallize learns from them after the run.",
+      "skills": ["setup", "roast", "to-plan", "to-issues", "orchestrate", "crystallize", "logs"],
+      "also": { "tdd": "inside the loop", "review": "inside the loop", "adaptive-replanning": "explains a replan" }
     }
   ],
   "skills": {
@@ -178,7 +179,7 @@
         "Explaining why the loop replanned or stopped.",
         "Tuning how the loop reacts when a step fails."
       ],
-      "callsOn": ["planner"]
+      "callsOn": []
     },
     "review": {
       "tagline": "gate the PR with an independent panel",

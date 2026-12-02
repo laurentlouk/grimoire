@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.54.1 — the map shows what the unattended loop really runs
+
+The map's "Run it unattended" path lit `adaptive-replanning` as a step and dimmed `tdd` and `review`, as if the loop built without tests or review. The engine says otherwise. Every implementer's prompt hands it the `tdd` skill, and the precheck fails a behaviour change that touches no test. Every task passes a spec review and a quality review, two reviewers even under the `fast` policy, and each repository's whole branch is reviewed again before its gate. The loop never runs `adaptive-replanning`: it replans with its own brief, and that skill explains a replan.
+
+- **The path now tags `tdd` and `review` "inside the loop"** in place of a step number, and `adaptive-replanning` "explains a replan". Its description says what the loop does: it builds each issue test-first, reviews it with its own panel and opens the PRs, and `crystallize` learns from them after the run.
+- **`also` on a path** (`docs/site/map.json`): skills on the path without a step of their own, each with a short note. The drift check fails an `also` that names no skill, repeats a step, or leaves a note empty.
+- **`adaptive-replanning` no longer lists the planner as an agent it calls on.** The skill explains how the loop replans and dispatches no agent itself.
+- **Tests** (`scripts/build-site.test.mjs`, 34): the `also` rules.
+
 ## 0.54.0 — a public map of what grimoire does, rebuilt from the repository
 
 grimoire had no page to point someone at: the README is long, and a newcomer could not see the pipeline, the roster and how the harness learns at a glance. There is one now, on GitHub Pages, and it cannot go stale on its own.
