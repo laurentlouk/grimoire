@@ -67,7 +67,7 @@ Where the input comes from decides how far the tests go:
 | The code reads | What to test |
 | --- | --- |
 | Input from outside its users' trust boundary: a repository it is pointed at, an upload, a network payload | Two more kinds of test, below: time the hostile shapes, and follow a planted secret. Write them as you build the code; don't leave them to the review. |
-| Input people hand their own tool: a CLI reading their own file | The behaviours the spec names, one case each plus the obvious edge. Run no timing campaign, property run or mutant unless the task asks for one. |
+| Input people hand their own tool: a CLI reading their own file | The behaviours the spec names, one case each plus the obvious edge. Run no timing campaign, property run or mutant unless the task asks for one. An invariant or a state machine the code holds still gets its one property test (below). |
 
 ### Time the hostile shapes
 

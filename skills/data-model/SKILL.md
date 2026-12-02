@@ -22,7 +22,7 @@ The code graph's index extracts the map of a project's data (`graph_data`) from:
 
 Some facts no file declares. They go in one typed JSON file per map, `docs/architecture/<name>.data.json`, beside the architecture diagrams (`graph.architectureDir` in `grimoire.config.json` moves the folder). The graph page (`/grimoire:graph`) draws them in its **Data** tab, labelled *refined*.
 
-Three hands, as for the architecture diagrams:
+Two hands, the script and you, as for the architecture diagrams:
 
 - **The script extracts** the model, deterministically, every element citing the `path:line` that declares it.
 - **You refine**, reading the code: what mirrors what across stores, the relations and index purposes the code relies on, the binding the script could not settle, the declarations of one table the evidence does not tie, and the stores no extractor reads yet.
