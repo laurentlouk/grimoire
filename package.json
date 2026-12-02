@@ -2,7 +2,7 @@
   "name": "grimoire",
   "private": true,
   "type": "module",
-  "description": "Repo tooling for the grimoire plugin: tests, the drift check, the eval generator, the log renderer, the harness manifest, the journal writer's and the ship lock's files, the engine build the Workflow tool runs, the code graph CLI, and the pre-push check. No dependencies (the graph's parser runtime lives in tools/graph/package.json).",
+  "description": "Repo tooling for the grimoire plugin: tests, the drift check, the eval generator, the log renderer, the harness manifest, the journal writer's and the ship lock's files, the engine build the Workflow tool runs, the code graph CLI, the public map's builder, and the pre-push check. No dependencies (the graph's parser runtime lives in tools/graph/package.json).",
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
@@ -15,6 +15,8 @@
     "harness:manifest": "node scripts/harness-manifest.mjs",
     "logs": "node scripts/render-logs.mjs",
     "graph": "node --no-warnings tools/graph/graph.mjs",
+    "site": "node --no-warnings scripts/build-site.mjs",
+    "site:check": "node --no-warnings scripts/build-site.mjs --check",
     "hooks": "git config core.hooksPath .githooks"
   },
   "engines": {

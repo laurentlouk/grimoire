@@ -2,3 +2,4 @@
 .worktrees/
 .grimoire/
 node_modules/
+_site/
