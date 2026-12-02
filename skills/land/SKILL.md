@@ -1,0 +1,63 @@
+---
+name: land
+description: Take an open pull request to its merge - make it easy to review, turn every review thread into an action, fix failing CI at its cause, resolve merge conflicts, and watch it until a person merges it or it closes. Use when the user says "land this PR", "get this merged", "babysit the PR", "fix CI on my PR", "the PR has conflicts", "go through the review comments", "make this PR easier to review", or "/grimoire:land". Never merges by itself, except under the repository's opt-in auto-merge (review's rules), and shows every reply it would post before posting it. Not for reviewing the change (review), building it (implement), or learning from it after the merge (crystallize).
+---
+
+# Land
+
+Take an open pull request from "opened" to "merged" with nothing left hanging. A person merges. This skill makes that merge a quick yes.
+
+Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
+
+1. **Read where the PR stands.** `gh pr view <number> -R <owner>/<repo> --json state,isDraft,mergeable,reviewDecision,statusCheckRollup,headRefName,baseRefName,url`. A merged or closed PR: say so and stop.
+2. **Make it easy to review.**
+   - The description says what changed and why, how it was tested (with `verify`'s evidence when there is some), and where a reviewer should start. It links the issue, the spec and the plan.
+   - A PR over about 400 changed lines, or one that holds two unrelated changes, is hard to review. Propose a split along the plan's slices. Split only when the user says yes.
+   - Remove noise the diff does not need: debug output, commented-out code, formatting of lines the change did not touch. One commit for the cleanup.
+3. **Turn every review thread into an action.** List each unresolved thread, from bots and people alike, with one action:
+
+   | The thread | Action |
+   | --- | --- |
+   | Right, and in scope | Fix it with a commit, and reply with the commit |
+   | Right, but out of scope | Open a ticket, and reply with its link |
+   | Wrong, or already handled | Decline with a reason |
+   | A decision only the owner holds | Ask the user |
+
+   A blocker or major finding from the review panel goes back through `review`'s fix rounds, not around them. Show the list and the replies to the user, and post the replies only once they approve.
+4. **Make CI green at its cause.** For each failing check:
+   - read its log (`gh run view <run id> -R <owner>/<repo> --log-failed`);
+   - run the same command locally and watch it fail;
+   - fix the cause, with `debug` when the cause is not obvious;
+   - push, and read the new run.
+
+   A check that fails now and then is a bug to find with `debug`, not a run to retry until it passes.
+5. **Resolve the conflicts.** Bring the base into the branch the way the repository does it (merge or rebase: its contributing guide and its history say which). Resolve each conflict by reading what both sides meant. A conflict that needs a product decision goes to the user. Run the repository's gate (its tests, lint and build) before you push.
+6. **Watch it until it lands.** After each push, read the checks, the new threads and the mergeable state again. Look again when the checks would have finished, not sooner.
+   - When the host already watches the PR (an auto-fix or steward feature), leave the CI fixes and conflicts to it. Do the parts it does not: the description and the thread list.
+   - Stop when the PR is merged or closed, or when the user says stop.
+7. **After the merge,** the next step is `crystallize`, while the review threads are fresh.
+
+## Guardrails
+
+- **Never merge.** A person merges every PR. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto --squash`, only under the rules that section sets, and never for a `crystallize` PR.
+- **Push only to the PR's own branch.** Never to its base. Never force-push a branch someone else works on, unless the user says so.
+- **Never hide a failure.** No skipped, disabled or loosened check, no weakened test, no retry-until-green.
+- **Show before you post.** A reply, a description rewrite, a comment or a label is shown to the user first, unless they asked for that exact post in their own words.
+- **Explore before asking; don't guess.** Read the PR, its checks, its threads and the repository's conventions before you ask anything.
+
+## When it is not this skill
+
+| The situation | Use |
+| --- | --- |
+| The change has not been reviewed yet | `review` |
+| Prove the change on the real app first | `verify` |
+| The PR is merged, and the threads taught something | `crystallize` |
+
+## What you report
+
+```
+PR:          <url> · <state> · mergeable: <yes | no | unknown> · review: <decision>
+Done:        <commits pushed, threads resolved, checks fixed, conflicts resolved>
+Waiting on:  <a person's review | a check | a decision from you>
+Next:        <a person merges | crystallize once it is merged>
+```

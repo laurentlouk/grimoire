@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-21-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-23-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -80,7 +80,7 @@ npx skills add laurentlouk/grimoire      # every skill → .claude/skills/
 **🔁 The pipeline**, one skill recommending the next:
 
 ```
-roast → to-plan → to-issues → build ⇄ review → PR → crystallize → ship
+roast → to-plan → to-issues → build ⇄ verify + review → land → crystallize → ship
 ```
 
 ```text
@@ -90,6 +90,8 @@ roast → to-plan → to-issues → build ⇄ review → PR → crystallize → 
 /launch-agent …      # dispatch a team agent or scout from AGENTS.md, memory pasted in
 /tdd                 # the discipline for writing the code
 /debug               # a bug whose cause is not clear: reproduce, find the root cause, pin it with a test, fix
+/verify              # prove a branch on the real app before review: what it reaches, its features run, its numbers measured
+/land                # take a reviewed PR to its merge: CI, conflicts, every thread answered; a person merges
 /crystallize         # after the PR: patch/create skills, add memory facts, sync docs, one reviewable PR
 /orchestrate {specPath, planPath, project, repos}   # or run the whole build half unattended
 /grimoire:logs       # what the loop decided, and why: a local HTML report of every run
@@ -361,6 +363,8 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`agents/`](agents) | scouts (`codebase-scout`, `reference-scout`, `contract-checker`, `tracker-scout`, `design-scout`, `security-scout`, `perf-scout`), the `reviewer`, and the specialists `migration-engineer` and `test-engineer` the loop can route tasks to |
 | [`templates/`](templates) | the team-agent definition to copy per repository |
 | [`skills/implement`](skills/implement/SKILL.md) · [`skills/review`](skills/review/SKILL.md) | Build one issue through its team agent; gate it with the diverse-lens panel |
+| [`skills/verify`](skills/verify/SKILL.md) | Prove a branch on the real app before review: what the diff reaches, the touched features run like a user, claimed numbers measured against the base. Evidence, never a verdict |
+| [`skills/land`](skills/land/SKILL.md) | Take a reviewed PR to its merge: easy to review, every thread given an action, CI fixed at its cause, conflicts resolved, watched until a person merges |
 | [`memory/`](memory/README.md) | Harness and per-agent stores: small, capped, declarative facts |
 | [`AGENTS.md`](AGENTS.md) | The roster and the three learning stores |
 | [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.58.0 — verify proves a change on the real app; land takes the PR to its merge
+
+The pipeline had no step between "built" and "reviewed" that runs the change, and stopped at the open PR. Two skills close both gaps.
+
+- **`verify`** (`skills/verify/SKILL.md`): proves a branch or PR on the real app before review.
+  - It lists what the diff reaches: `graph_diff` against the merge base, `scripts/features.mjs touched`, and the touched user flows when the project keeps them.
+  - It runs each touched feature the way a user would, from `docs/features.json`: setup, normal case, each `try` case, one edge, plus one untouched neighbour as a smoke check. It works in a throwaway worktree, and uses a browser or simulator only when the session has one.
+  - It measures any number the change claims: base and head on the same machine and input, at least five runs each, median and spread.
+  - It reports evidence in a fixed format, never a verdict, and fixes nothing. It posts on the PR only when the user says yes.
+- **`land`** (`skills/land/SKILL.md`): takes an open PR to its merge.
+  - It makes it easy to review: the description, a split proposed past about 400 lines, noise removed.
+  - It gives every review thread one action (fix, ticket, decline with a reason, or ask the user), and shows the replies before posting them.
+  - It fixes failing CI at its cause (`debug` when it is not obvious), resolves conflicts the repository's way, reruns the gate, and watches until a person merges.
+  - It never merges itself, except under `review`'s opt-in auto-merge, and never skips, disables or loosens a check.
+- **The map**: the Review stage becomes "Test and review", with `verify` beside `review`. A new "Land" stage sits before Learn. Both are on the "Walk it yourself" path, and noted on "Run it unattended". Inside orchestrate, the step that checks each blocking finding is now labelled `confirm` (its brief is still `verify.md`), so the map does not show two different `verify`s.
+- **`review`** points at `land` on PASS; **`help`** routes to both.
+- **Evals**: three cases each (`evals/verify-*`, `evals/land-*`).
+
 ## 0.57.0 — debug, help and writing; the house style is a rule; the map shows inside orchestrate
 
 Three skills fill obvious gaps, the readable style of 0.56.2 becomes a checked rule, and the public map opens up what `orchestrate` runs.

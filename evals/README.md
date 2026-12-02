@@ -28,6 +28,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | graph | 8 | 1 | 3 | 4 |
 | help | 3 | 1 | 1 | 1 |
 | implement | 9 | 1 | 1 | 7 |
+| land | 3 | 1 | 1 | 1 |
 | launch-agent | 5 | 1 | 1 | 3 |
 | logs | 7 | 1 | 1 | 5 |
 | manager | 11 | 1 | 1 | 9 |
@@ -39,4 +40,5 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | to-issues | 5 | 1 | 1 | 3 |
 | to-plan | 4 | 1 | 1 | 2 |
 | user-flows | 3 | 1 | 1 | 1 |
+| verify | 3 | 1 | 1 | 1 |
 | writing | 3 | 1 | 1 | 1 |

@@ -4,7 +4,7 @@ Source of truth for the agents the orchestrator dispatches. Each has a definitio
 
 ## The model: a main agent that learns, plus two tiers
 
-The orchestrator is the main agent. It runs the pipeline (`roast` → `to-plan` → `to-issues` → build ⇄ review → PR → `crystallize`) and holds the big picture. It learns from one run to the next through three stores, none of which is chat history:
+The orchestrator is the main agent. It runs the pipeline (`roast` → `to-plan` → `to-issues` → build ⇄ `verify` + review → PR → `land` → `crystallize`) and holds the big picture. It learns from one run to the next through three stores, none of which is chat history:
 
 | Store | What | Where | Written by |
 | --- | --- | --- | --- |
