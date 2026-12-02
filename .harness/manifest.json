@@ -12,6 +12,6 @@
     "hooks/scripts/graph-refresh.sh": "1c6d2a808e4998a35eb0c2a2d02c20e00ddd3e2820df05796d17fe62959fd0ea",
     "hooks/scripts/economy.sh": "472ae44b100aff9fb75449f27f7d443bdef599e8167aefc0f70bdac487a720c7",
     "hooks/scripts/economy.mjs": "45a94e11ef0c11c241179184586ce00f8307f7c8ec66dde6677715f369d4cad2",
-    "scripts/project-config.mjs": "2b749b30936f6ca1311c869b2f4183fb798e50b7ab5268deab7fc14faf712acc"
+    "scripts/project-config.mjs": "9c7f67fc520fcdff7ed85da9f6a58222bff444237b1c28bd1463da8b4371d46c"
   }
 }

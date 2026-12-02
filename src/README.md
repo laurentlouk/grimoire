@@ -16,7 +16,8 @@ npm run build:check       # is every built file its sources' current build? (no 
 
 Edit `src/`, run `npm run build`, commit both. Never edit a built file: its first lines say where it comes
 from, and its last line is a stamp the drift check (`npm run check`, CI, the pre-push hook) compares
-with the sources.
+with the sources and with the file's own text, so a stale file and a hand edit are both caught. CI also
+builds again and fails if that changes a committed file.
 
 ## What is built
 
@@ -47,7 +48,7 @@ is still JavaScript, and moves here one file at a time.
    follows a `// ── src/<path>` line. The build refuses what one scope cannot hold: a top-level name
    declared in two modules, an import cycle, a default export, a renamed import, a re-export.
 4. **The file is checked** for its runtime (above), then stamped: the sha256 of the build's format, the
-   target and every source, which are listed.
+   target and every source, which are listed, and the sha256 of the file's text above the stamp.
 
 The output is not minified: it is the source, minus its types, readable line for line.
 

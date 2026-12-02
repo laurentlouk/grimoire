@@ -98,4 +98,4 @@ function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
-// grimoire build · sha256 c4bd6349e3a434a0e325230d922ae0da6580f7f8f574582b3aae3047e26fc4b7 · from src/scripts/project-config.ts · do not edit: npm run build
+// grimoire build · sha256 d9e1761372b206c1c13b9c1ffef920ee4713fd1d8081a9db78abcd28f854e2c0 · body b74ee9efc538fdcf010493755ebf3f995fbaebdb754af6c5df072bc1de92bc07 · from src/scripts/project-config.ts · do not edit: npm run build
