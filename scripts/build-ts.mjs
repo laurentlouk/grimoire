@@ -131,6 +131,7 @@ function generatedPaths(root) {
 export function checkTarget(t, { root = ROOT, generated = generatedPaths(root) } = {}) {
   const file = join(root, t.out)
   if (!existsSync(file)) return [`${t.out} is missing: npm run build`]
+  if (!statSync(file).isFile()) return [`${t.out} is not a file: remove what is there, then npm run build`]
   const text = readFileSync(file, 'utf8')
   const problems = []
   const m = STAMP.exec(text)
@@ -334,8 +335,9 @@ function isPureLiteral(node) {
   }
 }
 
-// A function's scope, and a block's: what declares names, and where.
-const FUNCTIONS = new Set(['function_declaration', 'generator_function_declaration', 'function_expression', 'function', 'generator_function', 'arrow_function', 'method_definition'])
+// A function's scope, and a block's: what declares names, and where. A class's static block holds its
+// own `var`s, as a function does.
+const FUNCTIONS = new Set(['function_declaration', 'generator_function_declaration', 'function_expression', 'function', 'generator_function', 'arrow_function', 'method_definition', 'class_static_block'])
 const BLOCKS = new Set(['statement_block', 'for_statement', 'for_in_statement', 'catch_clause', 'switch_body', 'class_body'])
 const declareInto = (names, node) => { if (node) for (const nm of boundNames(node)) names.add(nm) }
 /**

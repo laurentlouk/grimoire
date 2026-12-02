@@ -70,6 +70,10 @@ section('2 · the check, on a copy of the repository\'s targets')
   chmodSync(join(root, node.out), 0o755)
   ok(process.platform === 'win32' || checkTarget(node, { root }).some((p) => p.includes('is executable; its target says false')), 'the wrong mode: refused (a node target is 644 unless it says executable)')
   root = copy()
+  rmSync(join(root, node.out))
+  mkdirSync(join(root, node.out))
+  ok(checkAll({ root }).some((p) => p === `${node.out} is not a file: remove what is there, then npm run build`), 'a directory where a built file should be: reported, not a crash')
+  root = copy()
   writeFileSync(join(root, '.gitattributes'), '')
   ok(checkTarget(wf, { root }).some((p) => p.includes('linguist-generated')), 'a built file .gitattributes does not mark generated: refused')
   root = copy()
@@ -168,6 +172,7 @@ if (can) {
     ['a global another module would read as this one\'s top-level name', nodeTarget, { 'src/n/main.ts': "import { flags } from './b.ts'\nexport const args = (): string[] => [...process.argv, ...flags]\n", 'src/n/b.ts': 'const process = { argv: [] as string[] }\nexport const flags: string[] = process.argv\n' }, /src\/n\/main\.ts uses `process` without declaring or importing it, and src\/n\/b\.ts binds `process` at the top level/],
     ['a built-in one module imports, read as a global by another', nodeTarget, { 'src/n/main.ts': "import { wait } from './b.ts'\nexport const later = (f: () => void): unknown => setTimeout(f, 1) && wait\n", 'src/n/b.ts': "import { setTimeout } from 'node:timers/promises'\nexport const wait = setTimeout\n" }, /src\/n\/main\.ts uses `setTimeout` without declaring or importing it, and src\/n\/b\.ts binds `setTimeout`/],
     ['a global used in one function, when another function names a local the same', nodeTarget, { 'src/n/main.ts': "import { flags } from './b.ts'\nconst f = (process: string): string => process\nexport const n = (): number => process.argv.length + f('x').length + flags.length\n", 'src/n/b.ts': 'const process = { argv: [] as string[] }\nexport const flags: string[] = process.argv\n' }, /src\/n\/main\.ts uses `process` without declaring or importing it/],
+    ['a global read beside a class static block whose var has its name', nodeTarget, { 'src/n/main.ts': "import { Q } from './b.ts'\nconst URL = 1\nexport const q = new Q().x + URL\n", 'src/n/b.ts': 'export class Q { static { var URL = 1; void URL } x = String(URL) }\n' }, /src\/n\/b\.ts uses `URL` without declaring or importing it, and src\/n\/main\.ts binds `URL`/],
     ['Date.now through globalThis, by subscript, by destructuring', wfTarget, { 'src/w/main.ts': `${META}export function main() { const { now } = Date; return [globalThis.Date.now(), Date['now'](), Math["random"](), new globalThis.Date(), now] }\n` }, /globalThis\.Date\.now.*Date\['now'\].*Math\["random"\].*new globalThis\.Date\(\)/s],
     ['a Workflow script over its cap', { ...wfTarget, maxBytes: 200 }, { 'src/w/main.ts': `${META}export function main() { return 1 }\n` }, /would be \d+ bytes, over its cap of 200 .*"comments": "strip"/],
   ]
