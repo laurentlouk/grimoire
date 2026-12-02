@@ -9,7 +9,7 @@
 #   listen/tests/run.sh                every case
 #   listen/tests/run.sh answer open    only these
 #
-# The cases: selftest, answer (and private, the state folder's mode after it), noun, open, reset,
+# The cases: selftest, answer (and private, the state folder's mode after it), noun, open, reset, restart,
 # noise, locale, sigterm; and talking over Claude, whose voice the listener plays from a queue:
 # echo, talkover, dropped, echo-noise, hyphen, headphones, stopword. `--selftest` needs no permission and runs first. The others
 # need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
@@ -225,6 +225,24 @@ if wanted reset; then
     fi
   else
     fail reset "wanted both halves once, in one answer (code 0); ended $(ended reset), the recognizer started over $restarts time(s): \"$text\""
+  fi
+fi
+
+# Headphones in or out replace the recognition request, since one request is fed one format: halfway
+# through the answer the request is replaced (--restart-at, the same code the engine's restart runs).
+# What was said before is kept as it was written, once, followed by what is said after, and the
+# answer is sent. The word being said at that moment may be lost, as a change of device cuts it.
+if wanted restart; then
+  half=$(mix restart-first "$work/first.wav" | node -e 'process.stdin.on("data", (d) => process.stdout.write(String(1 + Number(d) / 2)))')
+  mix restart silence:1 "$work/first.wav" silence:6 >/dev/null
+  launch restart 0 --file "$work/restart.wav" --restart-at "$half"
+  text=$(said restart)
+  kept=$(sed -n 's/.*a fresh recognition request, keeping: \(.*\)$/\1/p' "$work/restart/log" | head -1)
+  case "$text" in "$kept "*) isKept=1 ;; *) isKept= ;; esac
+  if [ "$(ended restart)" = 0 ] && [ -n "$kept" ] && [ -n "$isKept" ] && [ "$(count think "$text")" = 1 ] && [ "$(count smallest "$text")" = 1 ]; then
+    pass restart "replaced at ${half} s, keeping \"$kept\"; sent once, nothing twice: \"$text\""
+  else
+    fail restart "wanted the request replaced at ${half} s, the answer sent once (code 0), opening with the words kept and ending with the rest, nothing twice; kept \"$kept\", ended $(ended restart): \"$text\""
   fi
 fi
 

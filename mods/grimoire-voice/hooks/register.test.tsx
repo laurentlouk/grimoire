@@ -121,6 +121,9 @@ type World = {
   // the play script fails (a full disk)
   playFails?: boolean
   macFails?: string
+  // runs once a folder's names are read, before they are answered: what happens meanwhile is not
+  // in that listing
+  listed?: (path: string) => Promise<void> | void
 }
 
 const HOME = '/Users/tester'
@@ -164,9 +167,10 @@ function world(on: any, opts: World = {}): Seen {
   on('store.get', (_: unknown, e: any) => { seen.gets.push(e.key); return { value: seen.store[e.key] } })
   on('store.set', (_: unknown, e: any) => { seen.store[e.key] = e.value; return { value: undefined } })
   on('fs.exists', (_: unknown, e: any) => ({ value: e.path in files || dirs.has(e.path) }))
-  on('fs.list', (_: unknown, e: any) => {
+  on('fs.list', async (_: unknown, e: any) => {
     if (!dirs.has(e.path)) return { deny: `ENOENT: ${e.path}` }
     const names = Object.keys(files).filter((f) => f.startsWith(`${e.path}/`)).map((f) => f.slice(e.path.length + 1)).filter((n) => !n.includes('/'))
+    await opts.listed?.(e.path)
     return { value: names.map((name) => ({ name, kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }
   })
   on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: `ENOENT: ${e.path}` }))
@@ -779,6 +783,42 @@ test('stopped from its menu mid-reply: the mod plays the rest of the queue in or
   await clock.advance(1000)
   expect(seen.plays).toHaveLength(2)
   expect([seen.said, seen.toasts, seen.submitted]).toEqual([[], [], []])
+})
+
+// The writer writes its last sentence, and ends, while the mod lists the folder: the listing misses
+// that sentence, and the writer is done by the time it is answered. The sentence is still played.
+test('the last sentence, written as the mod lists the folder and the writer ends, is still played', async ($, on) => {
+  const clock = mock.clock(on)
+  let isRaced = false
+  const seen: Seen = world(on, {
+    store: { kokoroAnswer: 'yes', engine: 'kokoro' },
+    files: { ...INSTALLED },
+    listed: async (path) => {
+      if (isRaced || !seen.removed.includes(`${path}/0002.wav`)) return
+      isRaced = true
+      seen.files[`${path}/0003.wav`] = ''
+      seen.files[`${path}/end`] = ''
+      seen.kokoro[0]!.end()
+      await clock.sleep(1)
+    },
+  })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await complete($, REPLY)
+  await clock.settle()
+  const { id, dir } = lastReply(seen)
+  seen.files[`${dir}/0002.wav`] = ''
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id }, { type: 'end', code: 3 })
+  seen.listeners[1]!.exit()
+  await clock.settle()
+  seen.plays[0]!.end()
+  await clock.advance(200)
+  expect(isRaced).toBe(true)
+  expect(seen.plays.map((c) => c.argv[1])).toEqual([`${dir}/0002.wav`, `${dir}/0003.wav`])
+  seen.plays[1]!.end()
+  await clock.advance(1000)
+  expect(seen.plays).toHaveLength(2)
 })
 
 test('a reply queued with no listener on its way is played here at once; Kokoro failing hands it to the Mac voice, said once', async ($, on) => {

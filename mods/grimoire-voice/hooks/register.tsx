@@ -281,6 +281,9 @@ function heardVoice(e: { on: boolean; cut?: boolean; reply?: string }) {
 // menu, failed, cancelled by a prompt that does not stop the voice, /talk read), or none came: the
 // mod plays the rest itself, as read-only does (afplay), so no reply's voice is lost. `taken` tells
 // a listener still ending not to play it too. Each file played is removed, as the listener does.
+// Whether every sentence is written is read before the folder is listed: a writer that writes its
+// last sentence and ends between the two is then seen ending only at the next listing, which holds
+// that sentence, so it is played, never dropped.
 async function takeOver($: EngineInterface, voice: Voice) {
   const q = voice.queue
   if (!q || q.isTaken || speaking !== voice) return
@@ -291,13 +294,14 @@ async function takeOver($: EngineInterface, voice: Voice) {
   try {
     await $.process.run(['/usr/bin/touch', `${q.dir}/taken`], { timeoutMs: 5000 })
     while (!signal.aborted) {
+      const isWritten = q.isWritten
       const names = (await $.fs.list(q.dir)).map((e) => e.name)
       const next = names.filter((n) => isSentence(n) && !played.has(n)).sort()[0]
       if (next) {
         played.add(next)
         await runChild($, ['/usr/bin/afplay', `${q.dir}/${next}`], signal)
         if (!signal.aborted) await $.fs.remove(`${q.dir}/${next}`).catch(() => {})
-      } else if (q.isWritten || names.includes('end')) {
+      } else if (isWritten || names.includes('end')) {
         return
       } else {
         await $.clock.sleep(100)

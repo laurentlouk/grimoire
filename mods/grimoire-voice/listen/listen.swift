@@ -37,7 +37,9 @@
 //   voice-listen --fake "text" ...   emit these utterances and exit (tests, no microphone)
 //   voice-listen --file AUDIO ...    feed a recording instead of the microphone, at its own pace
 //                                    (tests the recognition and the pause, without a voice); the
-//                                    voice is rendered offline into state/played.wav, never heard
+//                                    voice is rendered offline into state/played.wav, never heard;
+//                                    --restart-at SECONDS replaces the recognition request then, as
+//                                    headphones in or out replace it
 //
 // Its log is its standard error (the caller's `open --stderr`, state/listen.log): it holds what
 // you said, stays on the Mac, and starts over past about 1 MB, as state/levels.log does.
@@ -67,6 +69,9 @@ struct Options {
     var owners: [pid_t] = []
     var pidfile: String?
     var file: String?
+    // --file only: the seconds into the recording at which the recognition request is replaced, as a
+    // change of device replaces it (restartRequest), for the tests.
+    var restartAt: Double?
 }
 
 func parseOptions() -> Options {
@@ -86,6 +91,7 @@ func parseOptions() -> Options {
         case "--owner": if let v = next(), let p = Int32(v), p > 0 { o.owners.append(p) }
         case "--pidfile": if let v = next() { o.pidfile = v }
         case "--file": if let v = next() { o.file = v }
+        case "--restart-at": if let v = next(), let d = Double(v), d > 0 { o.restartAt = d }
         default: break
         }
     }
@@ -479,7 +485,7 @@ final class Listener: NSObject, NSApplicationDelegate {
     // Headphones in or out (or another device): the engine stopped, and it starts again on the
     // devices there are now. What the player had scheduled went with it, so the sentence it was
     // playing plays again from its start, then the rest. If it cannot start, listening is held,
-    // and tried again every 2 seconds (tick).
+    // and tried again every 2 seconds (tick); the voice waits for it (pumpQueue).
     func restartAudio(_ why: String) {
         guard running, o.file == nil, Date().timeIntervalSince(lastStart) > 1 else { return }
         log("\(why): the audio engine starts again")
@@ -490,10 +496,35 @@ final class Listener: NSObject, NSApplicationDelegate {
         engine.inputNode.removeTap(onBus: 0)
         do {
             try startEngine()
-            if held?.hasPrefix("the microphone could not") == true { release() }
+            engineStartedAgain()
         } catch {
             hold("the microphone could not start again (\(error.localizedDescription))")
         }
+    }
+
+    // The engine runs again, perhaps on another microphone in another format: a recognition
+    // request is fed one format from its start to its end, so a fresh one takes over (restartRequest).
+    func engineStartedAgain() {
+        restartRequest("the microphone started again")
+        if held?.hasPrefix("the microphone could not") == true { release() }
+    }
+
+    // A fresh recognition request in place of the running one, keeping what you have said so far:
+    // its words are kept as an earlier segment (as when the recognizer starts over), and the answer
+    // heard, the pause under way and a talk-over stand. The words the old request was still working
+    // on, the last half second or so, are lost with it: left to finish beside the fresh one, it wrote
+    // none of them in the tests, and a change of device cuts the sound at that moment anyway.
+    func restartRequest(_ why: String) {
+        let kept = [committed, segment].filter { !$0.isEmpty }.joined(separator: " ")
+        let (wasHeard, wasChange, wasBargedIn) = (heard, lastChange, bargedIn)
+        newRequest()
+        committed = kept
+        full = kept
+        heard = wasHeard
+        lastChange = wasChange
+        bargedIn = wasBargedIn
+        log("\(why): a fresh recognition request\(kept.isEmpty ? "" : ", keeping: \(kept)")")
+        refresh()
     }
 
     // Listening held, and why: the menu and the band say so, and nothing is sent until it is over.
@@ -574,6 +605,9 @@ final class Listener: NSObject, NSApplicationDelegate {
         log("feeding \(path) (\(file.processingFormat.sampleRate) Hz)")
         newRequest()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
+        if let at = o.restartAt {
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in self?.restartRequest("a restart, at \(at) s (--restart-at)") }
+        }
         DispatchQueue.global().async { [weak self] in
             let format = file.processingFormat
             while let self, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) {
@@ -645,6 +679,12 @@ final class Listener: NSObject, NSApplicationDelegate {
             log("the recognizer started over; kept: \(committed)")
         }
         segment = text
+        heardAgain()
+    }
+
+    // What the transcript, earlier segments and this one, now says: your words, the voice's echo
+    // left out, and whether you talked over it.
+    func heardAgain() {
         full = [committed, segment].filter { !$0.isEmpty }.joined(separator: " ")
         // While the Mac talks, the microphone hears it too: what matches its words is its echo.
         let yours = spoken.isEmpty ? full : withoutEcho(full, atTail: speaking && !bargedIn)
@@ -759,9 +799,11 @@ final class Listener: NSObject, NSApplicationDelegate {
     // The voice's queue, once a tick: the newest reply's sentence files not yet on the player go on
     // it, in name order, as they appear. A newer reply, or this one's folder removed (the mod cut
     // it), stops what plays. The voice is on from its first sentence until every one has played and
-    // `end` is there, or nothing more came for `waitForMore` seconds.
+    // `end` is there, or nothing more came for `waitForMore` seconds. Nothing is scheduled while the
+    // engine is stopped (it could not start again after a change of device): playing on a stopped
+    // engine raises an exception that ends the listener. The voice waits for it to start again.
     func pumpQueue() {
-        guard isPlayerReady else { return }
+        guard isPlayerReady, engine.isRunning else { return }
         let newest = newestReply()
         if newest != reply {
             if reply != nil { stopVoice(cut: false, why: newest == nil ? "its reply was removed, or the plugin plays it" : "a newer reply") }
@@ -974,7 +1016,7 @@ final class Listener: NSObject, NSApplicationDelegate {
             release()
         } else if held?.hasPrefix("the microphone could not") == true, Date().timeIntervalSince(lastRetry) >= 2 {
             lastRetry = Date()
-            if (try? startEngine()) != nil { release() }
+            if (try? startEngine()) != nil { engineStartedAgain() }
         }
     }
 
