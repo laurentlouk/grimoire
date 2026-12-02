@@ -1,0 +1,91 @@
+// grimoire-voice · the values the mod keeps: per session in $.state, across sessions in $.store.
+
+// The session's voice: off; read-only (Claude's replies are spoken, the microphone stays off); or
+// talk (the replies are spoken, then the Mac listens for the answer and sends it as the user's words).
+export type VoiceMode = 'off' | 'read' | 'talk'
+
+// What speaks: Kokoro, the natural voice, once it is installed; the Mac's own voice (`say`) before,
+// and for any reply Kokoro cannot make.
+export type VoiceEngine = 'kokoro' | 'say'
+
+// What $.store holds for every session (each key absent until it is first set).
+export type VoiceStore = {
+  engine: VoiceEngine
+  // Kokoro's voice (af_heart until the user picks another)
+  voice: string
+  // the Mac voice's exact name (the system's default voice until the user picks one)
+  macVoice: string
+  // the answer to the first-time question about the Kokoro download; after a no it is never asked
+  // again, and /talk setup asks on demand
+  kokoroAnswer: 'yes' | 'no'
+  // seconds of pause that send an answer (2.5 until set), and when the sentence is left open (5)
+  pause: number
+  openPause: number
+  // the band above the prompt, hidden with /talk band off (shown until then)
+  isBandHidden: boolean
+  // "Don't ask again" in the roast's dialog: no roast offers voice until /talk ask-on-roast
+  isRoastOfferOff: boolean
+  // always on (spec D1): /talk always turns voice on, speaking and listening, at the start of every
+  // session a person is at; /talk always off stops that
+  isAlwaysOn: boolean
+}
+
+// Who holds the microphone, with voice on in several sessions (spec D7): state/mic.json. The session
+// taking it writes session, pid and since, and hearing false; hearing is written by the session it
+// names, and by no other.
+export type Mic = {
+  // the session's id ($.session.id())
+  session: string
+  // Claude Code's process for that session: once it has ended, the microphone is free
+  pid: number
+  // when it was taken, in milliseconds
+  since: number
+  // its listener is capturing words that will be sent: an answer from its first word until it is
+  // sent or dropped, or an interruption until its turn has ended
+  hearing: boolean
+}
+
+// Whose voice plays now, of every session's: state/voice.json, written by the voice that takes it and
+// removed by it once it ends.
+export type Speaker = {
+  session: string
+  pid: number
+  since: number
+}
+
+// What the band above the prompt shows (spec D12): nothing; the listener starting, listening,
+// hearing words, listening for interruption words only while Claude works (spec D8), paused from
+// its menu, held (another app has the microphone), or failed; Claude's voice speaking; or, with
+// voice on in several sessions, the microphone in another one (spec D7).
+export type BandMode = 'off' | 'starting' | 'listening' | 'hearing' | 'working' | 'paused' | 'held' | 'speaking' | 'error' | 'elsewhere'
+
+export type Band = {
+  mode: BandMode
+  // the microphone's level, 0 to 1, rounded to a twentieth
+  level: number
+  // what the listener has heard of this answer so far
+  heard: string
+}
+
+// What the band's Client module (hooks/meter.tsx) is handed: the band and its words.
+export type MeterProps = {
+  mode: BandMode
+  level: number
+  heard: string
+  label: string
+  hint: string
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'grimoire-voice': {
+      // per session, never across sessions: each one turns voice on for itself
+      mode: VoiceMode
+      // what the band shows in this session, polled from the listener and the voice
+      band: Band
+      // always on has been looked at in this session: it turns voice on once, and a reload, or a
+      // client attaching again, never turns it back on after /talk off
+      isAlwaysChecked: boolean
+    }
+  }
+}

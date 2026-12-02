@@ -3,7 +3,7 @@
 // A throwaway repo built from this checkout's files (tracked and new, not ignored), so the hook and
 // the checks under test are the ones in the working tree; real commits, and a real `git push` to a
 // bare remote through `core.hooksPath`. Nothing here touches this repository.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, rmSync, existsSync, symlinkSync, chmodSync, statSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, rmSync, existsSync, symlinkSync, chmodSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -133,7 +133,10 @@ git('checkout -q main')
   eq(r.status, 0, 'both pass: exit 0')
   eq(r.stderr.trim(), '', 'nothing to say')
   const run = calls().filter((c) => !c.endsWith('--help'))
-  ok(run.length === 2 && /^plugin validate --strict .*\/tree\/mods\/grimoire-live\/$/.test(run[0]) && /^plugin test .*\/tree\/mods\/grimoire-live\/$/.test(run[1]), 'the type check (strict), then the tests, on the pushed commit\'s checkout')
+  // every mod the repository ships (grimoire-live, grimoire-voice, …), each checked in the hook's glob order
+  const mods = readdirSync(path.join(W, 'mods')).filter((m) => existsSync(path.join(W, 'mods', m, '.claude-plugin', 'plugin.json'))).sort()
+  const isChecked = (m, i) => run[2 * i]?.startsWith('plugin validate --strict ') && run[2 * i].endsWith(`/tree/mods/${m}/`) && run[2 * i + 1]?.startsWith('plugin test ') && run[2 * i + 1].endsWith(`/tree/mods/${m}/`)
+  ok(mods.includes('grimoire-live') && run.length === 2 * mods.length && mods.every(isChecked), 'the type check (strict), then the tests, on the pushed commit\'s checkout, for each mod')
 
   const typeErr = hook([ref(GOOD)], { FAKE_TYPE_ERROR: '1' })
   eq(typeErr.status, 1, 'a type error blocks the push')

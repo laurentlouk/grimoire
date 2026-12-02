@@ -129,6 +129,14 @@ An optional second plugin in this marketplace, [`mods/grimoire-live`](mods/grimo
 
 It decides nothing itself, and grimoire works the same without it. To install it: `/plugin install grimoire-live@grimoire`.
 
+## 🎙️ Talking with Claude: the `grimoire-voice` mod
+
+An optional plugin in this marketplace, **Mac only**: [`mods/grimoire-voice`](mods/grimoire-voice/README.md). Each of Claude's replies ends with a short paragraph written to be heard, and the Mac reads it aloud: `/talk read` turns it on for a session, `/talk off` turns it off. The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice` command. Code, paths and markup are never read out, and typing a prompt stops the voice. On another system, or in a session that runs on another machine, it says why and stays off.
+
+Your voice never leaves your Mac. Listening and speaking both run on it, and only your words reach Claude, as when you type.
+
+Nothing in grimoire depends on it. To install it: `/plugin install grimoire-voice@grimoire`.
+
 ## 🧭 The team's briefing: `/grimoire:manager`
 
 One page of what the team owes, from three sources: tracker issues (Linear, Jira or GitHub), open pull requests, and grimoire's own loop runs.
