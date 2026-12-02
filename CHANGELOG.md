@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.55.3 — grimoire-live leaves the band above the prompt to the voice
+## 0.55.4 — grimoire-live leaves the band above the prompt to the voice
 
 grimoire-live drew the manager briefing's line above the prompt whenever the briefing asked for attention: urgent or ready-for-AI items, or a stale or partial briefing. In practice the line was not useful, and it crowded the space grimoire-voice uses to show when Claude listens or speaks. grimoire-live 0.3.0 no longer draws anything there.
 
 - **The band is gone, with `/grimoire-band`** (`mods/grimoire-live/hooks/register.tsx`, `view.ts`): no `AbovePrompt` render, no `bandLine`, no `isBandHidden` state. The band only ever showed the briefing, so nothing else is lost. The run is still on the status line, in `/grimoire-run`'s pane and in the toasts, and the pane still shows the briefing's line while no run is going. `scripts/live.mjs` still prints `briefing`, which the pane reads, so the snapshot contract (version 1) is unchanged.
 - **Tests** (`mods/grimoire-live/hooks/register.test.tsx`, 23): with a briefing that asks for attention, the space above the prompt stays the engine's on every surface, and the mod registers only `/grimoire-run` and `/grimoire-changes`.
 - **Docs**: the mod's README, its plugin and marketplace descriptions, the README's live section and `hooks/README.md` no longer mention a band.
+
+## 0.55.2 — grimoire-voice listens where the microphone and the speakers run at different rates
+
+On a MacBook Pro whose microphone ran at 48 kHz and speakers at 44.1 kHz, `/talk` never listened: "The microphone could not start: … (com.apple.coreaudio.avfaudio error -10875.)" every time, and replies were only read aloud. The engine could start with voice processing alone, and failed once the voice's player was connected. Connecting it made the engine connect its mixer to the output at the speakers' rate, while voice processing runs the microphone and the output at one rate, the microphone's. -10875 is kAudioUnitErr_FailedInitialization. The listener's tests had never started the real engine: they feed recordings and render the voice offline.
+
+- **The listener connects the voice's mixer at the microphone's rate** (`connectOutput` in `listen/listen.swift`), at every start, since a change of device can change the rate. On that Mac it now starts with voice processing on, listens, and plays the voice through it. Nothing in the Mac's audio settings changes.
+- **If the engine still cannot start with voice processing, the listener starts without it** and logs why. Its `ready` says `"voiceProcessing":false` and why, and its live state says so too. Without voice processing the voice's echo would be all in the microphone, so the listener plays no voice. The mod plays each reply itself, as read-only does (`afplay`), and the listener counts it as Claude speaking while the reply's sentences are there: what is said meanwhile is dropped, its words are taken for their echo, and talking over it no longer stops it on speakers. The transcript says why once a session, and the band's hint says it while listening: *talk once Claude has finished: no voice processing, so no talking over it*. Stop in the listener's menu still stops the voice at once, by cutting the reply the mod reads.
+- **Tests.** `listen/tests/run.sh` gains two cases that start the listener on the Mac's own microphone and output, as `/talk` does, for a few seconds, playing only silence. `live`: the engine starts with voice processing, listens, and plays a reply's sentence through it to its end; on `main`'s listener it fails with -10875 on that Mac. `fallback`: made to fail with voice processing (`--fail-voice-processing`), it starts without it and listens, never plays a reply the plugin reads, and counts it as Claude speaking until it ends. Both are skipped when the microphone is not allowed for the test build. The mod's tests (`hooks/register.test.tsx`, 110) add a listener without voice processing (the mod plays the reply itself, says why once, and the menu's Stop cuts it), one with it (nothing played by the mod), and the band's hint.
 
 ## 0.55.0 — talking with Claude: grimoire-voice
 

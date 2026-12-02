@@ -13,7 +13,8 @@
 # noise, locale, sigterm; and talking over Claude, whose voice the listener plays from a queue:
 # echo, play-own, talkover, dropped, echo-noise, hyphen, headphones, stopword; and while Claude works
 # (--interrupt-only): work-chatter, work-stop, work-hang-on, work-after-chatter, work-word-in-chatter,
-# work-echo. `--selftest` needs no permission and runs first. The others
+# work-echo; and on the real microphone and output, with no recording: live, fallback.
+# `--selftest` needs no permission and runs first. The others
 # need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
 # once listening has been turned on with /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID
 # names (one already allowed). `--status` checks it first, which asks nothing; when it is not
@@ -648,6 +649,72 @@ if wanted work-echo; then
     pass work-echo "the plugin's voice heard at full level, \"wait\", \"stop\" and \"hold on\" in it: ${echoed} words of its echo left out, no interrupt, never played here"
   else
     fail work-echo "wanted its echo heard and left out, no interrupt, nothing sent (code 5), and the taken reply never played here; ${echoed:-no} echo words, $(interrupts work-echo) interrupt(s) on \"$(interrupted_on work-echo)\", ended $(ended work-echo)"
+  fi
+fi
+
+# ── The real microphone ──
+#
+# The two cases that start the engine on the Mac's own microphone and output, as /talk does, where
+# every case above feeds a recording and renders the voice offline. The microphone is on for a few
+# seconds and nothing is heard: the sentence played is silence. They need the microphone allowed
+# for the test build's identifier (the run checks it first, and skips them when it is not, rather
+# than raise macOS's dialog). Something said in the room while they run may end them early.
+mic=$(sed -n 's/.*"microphone":"\([a-zA-Z]*\)".*/\1/p' "$work/status/out")
+live_wanted() {
+  wanted "$1" || return 1
+  [ "$mic" = authorized ] && return 0
+  echo "SKIP $1: the microphone is $mic for $id"
+  return 1
+}
+# The live state's mode, as the band reads it.
+mode_of() { sed -n 's/.*"mode":"\([a-z]*\)".*/\1/p' "$1" 2>/dev/null; }
+
+# Voice processing on, and the voice's player beside it: the engine starts (it failed with -10875
+# where the microphone's rate and the output's differ, a 48 kHz microphone beside 44.1 kHz speakers,
+# until the mixer was connected at the microphone's rate), the listener listens, and a reply's
+# sentence plays through it to its end.
+if live_wanted live; then
+  [ -f "$work/hush.wav" ] || mix hush silence:0.5 >/dev/null
+  reply live "Nothing." "$work/hush.wav" >/dev/null
+  : >"$dir/end"
+  launch live 5
+  if grep -q '"voiceProcessing":true' "$work/live/out" && grep -q 'voice processing on' "$work/live/log" \
+    && grep -q 'voice-listen: listening (' "$work/live/log" && grep -q 'voice: done, the reply was read to its end' "$work/live/log" && grep -q '"on":false' "$work/live/out"; then
+    pass live "$(sed -n 's/.*voice-listen: \(microphone: .*\)$/\1/p' "$work/live/log" | head -1): listening, and the reply's sentence played to its end"
+  else
+    fail live "wanted the engine started with voice processing on, ready, listening, and the sentence played to its end"
+  fi
+fi
+
+# The engine cannot start with voice processing on (forced): it says why, starts again without it,
+# and listens. It never plays the voice: the plugin does (`taken`), and while a reply's sentence is
+# there the listener counts the Mac as speaking, its echo taken for its words; once it is played and
+# `end` written, it listens again.
+if live_wanted fallback; then
+  [ -f "$work/hush.wav" ] || mix hush silence:0.5 >/dev/null
+  reply fallback "Nothing." "$work/hush.wav" >/dev/null
+  : >"$dir/taken"
+  d=$work/fallback
+  (
+    n=0
+    while [ ! -s "$d/pid" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done
+    sleep 3.5
+    cp "$d/live.json" "$d/during.json" 2>/dev/null
+    rm -f "$dir/0001.wav"
+    : >"$dir/end"
+    sleep 1.5
+    cp "$d/live.json" "$d/after.json" 2>/dev/null
+  ) &
+  staged=$!
+  launch fallback 7 --fail-voice-processing
+  wait "$staged"
+  if grep -q '"voiceProcessing":false' "$d/out" && grep -q '"why":"the microphone could not start with voice processing' "$d/out" \
+    && grep -q 'it starts again without it' "$d/log" && grep -q 'voice processing off' "$d/log" && grep -q 'voice-listen: listening (' "$d/log" \
+    && grep -q 'the plugin reads a reply aloud' "$d/log" && ! grep -q 'voice: playing' "$d/log" && ! grep -q '"type":"speaking"' "$d/out" \
+    && [ "$(mode_of "$d/during.json")" = speaking ] && [ "$(mode_of "$d/after.json")" = listening ] && grep -q '"voiceProcessing":false' "$d/after.json"; then
+    pass fallback "started again without voice processing and listening; the plugin's reply counted as speaking, never played here, then listening again"
+  else
+    fail fallback "wanted ready with voiceProcessing false and why, listening, the taken reply never played here, speaking while it was there ($(mode_of "$d/during.json")) and listening after ($(mode_of "$d/after.json"))"
   fi
 fi
 
