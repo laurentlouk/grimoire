@@ -27,7 +27,9 @@ Point the user to the one skill that fits their next step. Read where the projec
 | Issues ready to build, one at a time | `/grimoire:implement <issue>` |
 | Issues ready to build, the whole project unattended | `/grimoire:orchestrate` |
 | A loop run in `.grimoire/runs/` that halted | `/grimoire:orchestrate` on the same project (it resumes) |
+| A branch built, not yet run on the real app | `/grimoire:verify` |
 | An open pull request not reviewed yet | `/grimoire:review` |
+| A reviewed pull request held up by CI, conflicts or open threads | `/grimoire:land` |
 | A merged pull request whose review threads taught something | `/grimoire:crystallize` |
 | A release just shipped | `/grimoire:explore` |
 

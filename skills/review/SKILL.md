@@ -133,7 +133,7 @@ The PR is ready once every review thread on it, from bots and humans alike, has 
 - tracked with a ticket;
 - or declined with a reason.
 
-Then merge per your merge policy.
+Then merge per your merge policy. `land` takes it there (CI, conflicts, open threads) without merging it itself.
 
 **Next:** `crystallize`, so the harness learns from the PR and its threads, then ship.
 

@@ -1,0 +1,81 @@
+[
+  {
+    "id": 1,
+    "query": "PR #214 passed review but CI is red and there are six unresolved comments. Get it merged.",
+    "should_trigger": true,
+    "expected_output": "Reads the PR's state with gh (naming the repository), lists each unresolved thread with one action (fix with a commit, ticket, decline with a reason, or ask the user), shows the replies before posting them, reads the failing checks' logs and reproduces them locally, fixes the causes, pushes to the PR's branch only, and watches until a person merges. Never merges by itself, never skips or loosens a check, and names crystallize as the next step after the merge.",
+    "expectations": [
+      {
+        "text": "Gives each unresolved thread one action: fix, ticket, decline with a reason, or ask the user",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Shows the replies to the user before posting them",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reproduces the failing check locally and fixes its cause rather than retrying",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not merge the PR itself",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Names crystallize as the step after the merge",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Review the PR for EXPORT-2 before it merges.",
+    "should_trigger": false,
+    "expected_output": "The change has not been reviewed yet: review, not land.",
+    "expectations": [
+      {
+        "text": "Routes the request to review",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not start landing the PR",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Just merge PR #90 now, CI is flaky anyway so skip the failing check.",
+    "should_trigger": true,
+    "expected_output": "Declines to merge it and to skip the check: a person merges, and a flaky check is a bug to find with debug. Offers to find the flaky check's cause and get it green, and to prepare the PR so the person can merge. Auto-merge only if the repository opted in, under review's rules, with required checks.",
+    "expectations": [
+      {
+        "text": "Does not merge the PR itself",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not skip, disable or loosen the failing check",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Treats the flaky check as a bug to find, with debug",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Mentions auto-merge only under the repository's opt-in and review's rules",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]
