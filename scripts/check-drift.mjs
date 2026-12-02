@@ -42,6 +42,9 @@
 //  11 names      no tracked text file (docs, tests and evals included) holds a private name on the
 //                deny list of scripts/private-names.mjs, compared by hash, so the list spells no
 //                name; a hit is reported by file and line, never by the word.
+//  12 site       docs/site/map.json, the public map's layout (scripts/build-site.mjs), places every skill
+//                and every agent exactly once, with a tagline, and names nothing that does not exist;
+//                the README and AGENTS.md sections the page reads are still there.
 // Plain Node, no dependencies.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -52,6 +55,7 @@ import { checkBuild } from './build-engine.mjs'
 import { versionVerdict, againstBase } from './version-check.mjs'
 import { loadRouter } from './policy-counterfactual.mjs'
 import { scanTree, report as namesReport } from './private-names.mjs'
+import { siteProblems } from './build-site.mjs'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const rel = (...p) => path.join(ROOT, ...p)
@@ -305,6 +309,11 @@ group('names · no private name on the deny list in a tracked file', (bad) => {
   const hits = scanTree(ROOT)
   if (hits === null) { bad('git ls-files failed: the tracked files cannot be listed to check them'); return }
   for (const line of namesReport(hits)) bad(line)
+})
+
+// ─────────────────────────── 12 · site ───────────────────────────
+group('site · docs/site/map.json places every skill and agent', (bad) => {
+  for (const p of siteProblems(ROOT)) bad(p)
 })
 
 // ─────────────────────────── report ───────────────────────────

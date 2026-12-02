@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.54.0 — a public map of what grimoire does, rebuilt from the repository
+
+grimoire had no page to point someone at: the README is long, and a newcomer could not see the pipeline, the roster and how the harness learns at a glance. There is one now, on GitHub Pages, and it cannot go stale on its own.
+
+- **The map** (`https://laurentlouk.github.io/grimoire/`): the pipeline in seven chapters, from setup to after the release, with the arc from Learn back to Design; the skills used any time; the roster by role, with each agent's model and whether it writes code; the three stores and who writes them; the code graph's tools; the seatbelts for unattended runs; the live mod; the latest releases. Two voices: the serif tells the story (the wordmark, the ledes, the section titles), and everything technical is set in Roboto and Roboto Mono, inside panes that stay dark like an editor in either theme, each labelled with the file its content is read from. Select any skill, agent or tool to read when to use it, what it does, who it calls on and what comes next, with a link to its source and a shareable address (`#skill/roast`). Two switches highlight the path you walk yourself and the one the loop runs unattended, step by step. Search, a light and a dark theme, and a phone layout.
+- **Facts come from the repository on every build** (`scripts/build-site.mjs`): each skill's and agent's frontmatter, the version, the graph tools from the registry the MCP server serves, the stores table in `AGENTS.md`, the seatbelts and the live mod's features in the README, the CHANGELOG's latest entries, and the commit. Only the layout and the one-line taglines are curated, in `docs/site/map.json`, and edits there ship nothing to projects, so they need no version bump.
+- **A new skill or agent cannot land without its place on the map.** The drift check's new group 12 (`site`) fails when `docs/site/map.json` leaves a skill or an agent out, places one twice, lacks a tagline, or names a skill, agent or chapter that does not exist, and when a README or `AGENTS.md` section the page reads is gone. Each message says what to add and where.
+- **Published by `.github/workflows/pages.yml`** on every push to main: it builds one self-contained page (the only outside request is Roboto, from Google Fonts) and deploys it. Once per repository: Settings, Pages, Source: GitHub Actions. Locally, `npm run site` writes `_site/index.html`.
+- **Tests** (`scripts/build-site.test.mjs`, 30): the readers, every validation rule with its message, a description that tries to close the page's data block, and this repository's own map built end to end.
+
 ## 0.53.1 — the pre-push hook checks the mods: their types and their tests
 
 grimoire-live is TypeScript, and its types are what keep the pane in step with `scripts/live.mjs`. Nothing ran its type check or its tests on its own: `npm test` runs `.test.mjs` files, CI has no Claude binary, and `claude plugin test` ran only when someone typed it. It had drifted already: four type errors in its own test file, which `claude plugin validate` reports as warnings and passes.

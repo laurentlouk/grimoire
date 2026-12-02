@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{TITLE}}">
+<meta property="og:description" content="{{DESCRIPTION}}">
+<meta property="og:image" content="{{SITE_URL}}banner.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 C17 12 20 15 30 16 C20 17 17 20 16 30 C15 20 12 17 2 16 C12 15 15 12 16 2Z' fill='%23a68aff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500;700&display=swap">
+<script>try{var t=localStorage.getItem('grimoire-theme');document.documentElement.dataset.theme=t||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark')}catch(e){}</script>
+<style>{{CSS}}</style>
+</head>
+<body>
+<a class="skip" href="#pipeline">Skip to the map</a>
+<header class="bar" id="bar"></header>
+<main id="app">
+  <section class="hero" id="hero"></section>
+  <section class="block" id="pipeline" aria-labelledby="pipeline-title"></section>
+  <section class="block" id="anytime" aria-labelledby="anytime-title"></section>
+  <section class="block" id="roster" aria-labelledby="roster-title"></section>
+  <section class="block" id="learns" aria-labelledby="learns-title"></section>
+  <section class="block" id="graph" aria-labelledby="graph-title"></section>
+  <section class="block" id="seatbelts" aria-labelledby="seatbelts-title"></section>
+  <section class="block split" id="more"></section>
+</main>
+<footer class="foot" id="foot"></footer>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" hidden></aside>
+<noscript><p class="noscript">This map is drawn with JavaScript. The same content is in the repository's README.</p></noscript>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>{{JS}}</script>
+</body>
+</html>
