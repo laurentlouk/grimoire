@@ -134,7 +134,8 @@ export function usage(mode: VoiceMode): string {
   return (
     `Voice is ${now} in this session. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
     `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
-    `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt.`
+    `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
+    `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "${ROAST_NEVER}".`
   )
 }
 
@@ -503,3 +504,33 @@ export const bandText = (isHidden: boolean, isChanged: boolean) =>
   isHidden
     ? `The band above the prompt is hidden${isChanged ? ' in every session' : ''}. /${COMMAND} band on shows it.`
     : `The band above the prompt is shown${isChanged ? ' in every session' : ''} while voice is on: Starting, Listening, Hearing you, Claude is speaking. /${COMMAND} band off hides it.`
+
+// ── the roast offer (spec D13) ──
+
+// The dialog grimoire's roast opens when it starts while voice is off, and its four answers. Any
+// other answer (a dialog dismissed, no one to ask, the dialog's own text) is "Not now".
+export const ROAST_ASK = 'Talk this roast through?'
+export const ROAST_TALK = 'Voice on'
+export const ROAST_READ = 'Read-only voice'
+export const ROAST_NOT_NOW = 'Not now'
+export const ROAST_NEVER = "Don't ask again"
+
+// What the roast's own prompt gains while voice is on: its questions are heard, so each is short,
+// alone in its message, and said in the 🔊 paragraph with the recommendation and the choices.
+export const ROAST_LINES =
+  `Voice is on for this roast: the user hears your questions read aloud and may answer out loud. ` +
+  `Keep each question short and easy to follow by ear, and ask only one question per message. ` +
+  `Say it in the ${MARK} paragraph with your recommendation and the choices, in a few short spoken sentences, so the user can answer without reading the screen.`
+
+// The roast's prompt as the model reads it while voice is on: the spoken-question lines, and the
+// system section too when the dialog has just turned voice on, since this thread's system prompt
+// was composed without it (the command's hidden context does that for /talk).
+export const roastPrompt = (text: string, isTurnedOn: boolean) =>
+  `${text.trimEnd()}\n\n## Voice\n\n${isTurnedOn ? `${SECTION}\n\n` : ''}${ROAST_LINES}\n`
+
+// What "Don't ask again" says, and what /talk ask-on-roast says.
+export const ROAST_NEVER_NOTE = `A roast will not offer voice again, in any session. /${COMMAND} ask-on-roast brings the offer back, and /${COMMAND} turns voice on at any time.`
+export const roastOfferText = (wasOff: boolean) =>
+  wasOff
+    ? 'A roast offers voice again when it starts, in every session.'
+    : `A roast already offers voice when it starts while voice is off. "${ROAST_NEVER}" in its dialog stops that, and /${COMMAND} ask-on-roast brings it back.`

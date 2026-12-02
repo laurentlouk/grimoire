@@ -23,6 +23,8 @@ export type VoiceStore = {
   openPause: number
   // the band above the prompt, hidden with /talk band off (shown until then)
   isBandHidden: boolean
+  // "Don't ask again" in the roast's dialog: no roast offers voice until /talk ask-on-roast
+  isRoastOfferOff: boolean
 }
 
 // What the band above the prompt shows (spec D12): nothing; the listener starting, listening,

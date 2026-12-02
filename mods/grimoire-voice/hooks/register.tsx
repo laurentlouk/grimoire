@@ -31,6 +31,10 @@
 //   - The band above the prompt (spec D12): Starting, Listening, Hearing you, Claude is speaking,
 //     drawn by hooks/meter.tsx where the surface runs Client modules, one line of text elsewhere.
 //     On while voice is on; `/talk band off` hides it for every session.
+//   - The roast offer (spec D13): when grimoire's roast starts while voice is off, a dialog asks
+//     whether to talk it through: voice on, read-only, not now, or never again (kept for every
+//     session, `/talk ask-on-roast` brings it back). While voice is on, the roast's own prompt asks
+//     for short spoken questions, one per message. Grimoire knows nothing of it.
 //
 // A thread keeps the system prompt it started with, so the section reaches the model from the next
 // thread or compaction on. Turning voice on or off mid-thread therefore also leaves the model a note
@@ -81,6 +85,14 @@ import {
   READ_ON,
   replyId,
   relayArgv,
+  ROAST_ASK,
+  ROAST_NEVER,
+  ROAST_NEVER_NOTE,
+  ROAST_NOT_NOW,
+  ROAST_READ,
+  ROAST_TALK,
+  roastOfferText,
+  roastPrompt,
   sameBand,
   sampleLine,
   sayIntoArgv,
@@ -540,7 +552,9 @@ async function settle($: EngineInterface, s: Settings, end: Heard, turn: number)
 // `/talk` and `/talk read`: listening too, or speaking only. Listening needs the listener: built
 // already, built now in the background, or, without the Command Line Tools, voice read-only with
 // what to install. Claude is told about voice only when it turns on from off: the section is the same.
-async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk') {
+// `isNow` false is the roast's dialog, inside a turn about to run: listening then starts where it
+// does after any reply, at the turn's end, never during it, even once a build has ended.
+async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk', isNow = true) {
   const fromOff = was === 'off'
   const context = fromOff ? [SECTION] : undefined
   if (want === 'read') {
@@ -556,10 +570,50 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk')
     return { text: `${fromOff ? 'Voice on, read-only' : 'Voice stays read-only'}. ${can}${fromOff ? await firstTime($) : ''}`, context, isTextDisplayOnly: true as const }
   }
   await update($, mode, () => 'talk')
-  const text = `${TALK_ON}${can === 'build' ? ' The listener is built on this Mac first, once; it listens as soon as it is ready.' : ''}${fromOff ? await firstTime($) : ''}`
+  const built = isNow ? ' The listener is built on this Mac first, once; it listens as soon as it is ready.' : ' The listener is built on this Mac first, once.'
+  const text = `${TALK_ON}${can === 'build' ? built : ''}${fromOff ? await firstTime($) : ''}`
   if (can === 'build') void build($, s).catch(() => {})
-  void listen($).catch(() => {})
+  if (isNow) void listen($).catch(() => {})
   return { text, context, isTextDisplayOnly: true as const }
+}
+
+// ── the roast offer (spec D13) ──
+
+// The dialog, when grimoire's roast starts while voice is off here, unless "Don't ask again" was
+// answered (in any session) or voice cannot run here: voice on, read-only, or nothing. It runs while
+// the roast's prompt is expanded, so the turn waits for the answer, and the lines reach this very
+// roast. What turning on says goes to the transcript (this is no command, with no output of its
+// own). The first time voice ever turns on, the question about the natural voice (firstTime)
+// follows the answer: one dialog after the other, never both at once, and its download runs in the
+// background. A dialog dismissed, or with no one to answer it (a -p run), rejects: "Not now".
+// Resolves whether voice was turned on here.
+async function roastOffer($: EngineInterface): Promise<boolean> {
+  if ((await $.store.get('isRoastOfferOff')) === true || whyNot(await $.session.info())) return false
+  let answer = ROAST_NOT_NOW
+  try {
+    answer = await $.ui.ask(ROAST_ASK, { options: [ROAST_TALK, ROAST_READ, ROAST_NOT_NOW, ROAST_NEVER], header: 'Voice' })
+  } catch {
+    return false
+  }
+  if (answer === ROAST_NEVER) {
+    await $.store.set('isRoastOfferOff', true)
+    $.ui.log(`grimoire-voice: ${ROAST_NEVER_NOTE}`)
+    return false
+  }
+  if (answer !== ROAST_TALK && answer !== ROAST_READ) return false
+  const was = await read($, mode)
+  if (was !== 'off') return false
+  const turned = await turnOn($, was, answer === ROAST_TALK ? 'talk' : 'read', false)
+  startBand($)
+  $.ui.log(`grimoire-voice: ${turned.text}`)
+  return (await read($, mode)) !== 'off'
+}
+
+// `/talk ask-on-roast`: the offer back, for every session.
+async function roastOfferCommand($: EngineInterface): Promise<string> {
+  const wasOff = (await $.store.get('isRoastOfferOff')) === true
+  if (wasOff) await $.store.set('isRoastOfferOff', false)
+  return roastOfferText(wasOff)
 }
 
 // ── the band (spec D12) ──
@@ -644,7 +698,7 @@ export const register: Register = (on) => {
   // them against the names Claude Code ships; the tests hold them to the constants. A tool refused
   // here (a policy, a host without tools) leaves the command as it is: only asking in words is lost.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup | pause <seconds> | band on|off' })
+    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup | pause <seconds> | band on|off | ask-on-roast' })
     try {
       await $.tool.register({
         name: 'talk',
@@ -691,6 +745,7 @@ export const register: Register = (on) => {
     if (sub === 'voices' || sub === 'use') return { text: await voices($, sub, argument(e.args)), isTextDisplayOnly: true }
     if (sub === 'pause') return { text: await pauseCommand($, e.args), isTextDisplayOnly: true }
     if (sub === 'band') return { text: await bandCommand($, e.args), isTextDisplayOnly: true }
+    if (sub === 'ask-on-roast') return { text: await roastOfferCommand($), isTextDisplayOnly: true }
     if (sub !== '' && sub !== 'read') return { text: usage(was), isTextDisplayOnly: true }
     const want = sub === 'read' ? 'read' : 'talk'
     if (was === want) return { text: want === 'read' ? 'Voice is already on, read-only, in this session.' : 'Voice is already on in this session, listening after each reply.', isTextDisplayOnly: true }
@@ -731,6 +786,19 @@ export const register: Register = (on) => {
       if (now === 'talk') void listen($).catch(() => {})
     }
     return next(e)
+  })
+
+  // grimoire's roast, as the engine names it: `/grimoire:roast`, `/roast` and the Skill tool all
+  // report `grimoire:roast` (read from Claude Code 2.1.334 itself, with grimoire loaded); a preload
+  // names it as its agent wrote it, so `roast` too. `pluginName` keeps out another plugin's roast
+  // (`other:roast`) and a person's own skill called roast. While voice is off, the dialog first;
+  // while voice is on, the spoken-question lines. Its text as the hooks beneath computed it stays,
+  // and grows by these lines only; a hook that fails passes the roast's prompt through unchanged.
+  on('skill.prompt', { skill: ['grimoire:roast', 'roast'], pluginName: 'grimoire' }, async ($, e, next) => {
+    const computed = await next(e)
+    const isTurnedOn = (await read($, mode)) === 'off' && (await roastOffer($))
+    if ((await read($, mode)) === 'off') return computed
+    return { ...computed, text: roastPrompt(computed.text, isTurnedOn) }
   })
 
   // Any prompt stops the listening: it starts a turn, and nothing listens while Claude works,

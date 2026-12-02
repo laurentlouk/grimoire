@@ -34,6 +34,15 @@ import {
   RELAY,
   relayArgv,
   replyId,
+  ROAST_ASK,
+  ROAST_LINES,
+  ROAST_NEVER,
+  ROAST_NEVER_NOTE,
+  ROAST_NOT_NOW,
+  ROAST_READ,
+  ROAST_TALK,
+  roastOfferText,
+  roastPrompt,
   sampleLine,
   SAY_INTO,
   SECTION,
@@ -93,8 +102,10 @@ type World = {
   isHosted?: boolean
   isWorkspaceRemote?: boolean
   speakFails?: string
-  // the dialog's answer: a label, or null for a dialog closed without one
+  // the dialog's answer: a label, or null for a dialog closed without one; the roast's dialog
+  // answers roastAnswer (Not now unless set)
   answer?: string | null
+  roastAnswer?: string | null
   store?: Record<string, unknown>
   files?: Record<string, string>
   setupLines?: string[]
@@ -146,6 +157,7 @@ function world(on: any, opts: World = {}): Seen {
     return { text: e.text }
   })
   on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
+  on('skill.prompt', (_: unknown, e: any) => ({ text: e.text }))
   on('ui.toast', (_: unknown, e: any) => { seen.toasts.push(e.text); return { value: undefined } })
   on('ui.status', (_: unknown, e: any) => { seen.status.push(e.text); return { value: undefined } })
   on('ui.log', (_: unknown, e: any) => { if (e.to !== 'debug') seen.logs.push(e.text); return { value: undefined } })
@@ -198,7 +210,7 @@ function world(on: any, opts: World = {}): Seen {
   on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => {
     const q = e.questions[0]
     seen.asks.push({ question: q.question, header: q.header, options: q.options.map((o: any) => o.label) })
-    const answer = opts.answer === undefined ? ASK_NO : opts.answer
+    const answer = q.question === ROAST_ASK ? (opts.roastAnswer === undefined ? ROAST_NOT_NOW : opts.roastAnswer) : opts.answer === undefined ? ASK_NO : opts.answer
     return answer === null ? { deny: 'The user closed the dialog.' } : { result: { questions: e.questions, answers: { [q.question]: answer } } }
   })
   on('process.spawn', async function* (_: unknown, e: any, next: any) {
@@ -263,6 +275,17 @@ const compose = ($: any) => $.prompt.compose({ model: 'claude-opus-5-5', promptM
 const complete = ($: any, answer: string, more: Record<string, unknown> = {}) =>
   $.turn.complete({ answer, durationMs: 1200, isAborted: false, turnId: 't1', reason: 'answer', ...more } as any)
 const REPLY = 'I read the spec and the plan.\n\n🔊 The plan has eight slices. I recommend starting with the first. Shall I?'
+// grimoire's roast as Claude Code 2.1.334 expands it for `/grimoire:roast`, `/roast` and the Skill
+// tool (its event read from the real engine with grimoire loaded), or as an agent names it in a
+// preload; and the line typed for it, which reaches prompt.submit before the skill is expanded
+const ROAST_TEXT = 'Base directory for this skill: /plugins/grimoire/skills/roast\n\n# Roast the design\n\nInterrogate the plan until you and the user genuinely agree on it.'
+const ROAST = { skill: 'grimoire:roast', text: ROAST_TEXT, source: 'plugin', pluginName: 'grimoire', path: '/plugins/grimoire/skills/roast/SKILL.md', frontmatter: { name: 'roast' } }
+const skill = ($: any, more: Record<string, unknown> = {}) => $.skill.prompt({ ...ROAST, ...more } as any)
+const roast = async ($: any) => {
+  await $.prompt.submit({ text: '/grimoire:roast', wait: false, origin: { kind: 'composer' }, command: { name: 'grimoire:roast', args: '' } } as any)
+  return skill($)
+}
+const ROAST_DIALOG = { question: ROAST_ASK, header: 'Voice', options: [ROAST_TALK, ROAST_READ, ROAST_NOT_NOW, ROAST_NEVER] }
 
 test('read-only voice: the section while on, the paragraph spoken, the section gone with off', async ($, on) => {
   const clock = mock.clock(on)
@@ -395,8 +418,9 @@ for (const [name, where, want] of [
     await clock.settle()
     expect(seen.said).toEqual([])
     expect((await run($, '')).text).toMatch(want)
-    for (const sub of ['setup', 'voices', 'use bf_emma', 'pause 3', 'band off']) expect((await run($, sub)).text).toMatch(want)
+    for (const sub of ['setup', 'voices', 'use bf_emma', 'pause 3', 'band off', 'ask-on-roast']) expect((await run($, sub)).text).toMatch(want)
     expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'bf_emma' } as any)).result).toMatch(want)
+    expect((await roast($)).text).toBe(ROAST_TEXT) // no offer of a voice that cannot run here
     expect([seen.asks, seen.setups, seen.kokoro, seen.store]).toEqual([[], [], [], {}])
     expect((await run($, 'off')).text).toMatch(/already off/)
   })
@@ -408,7 +432,8 @@ test(`/${COMMAND} with an argument it does not know says what it does, and what 
   expect((await run($, 'what')).text).toBe(
     `Voice is off in this session. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
       `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
-      `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt.`,
+      `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
+      `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "Don't ask again".`,
   )
   await run($, 'READ')
   expect((await run($, 'what')).text).toMatch(/^Voice is on, read-only in this session/)
@@ -1299,6 +1324,183 @@ test('the pauses: stored values in range, the open one never shorter', async () 
   expect(pauseArgs('pause 2,5 4', now)).toEqual({ pause: 2.5, openPause: 4 })
   expect(pauseArgs('pause 4 2', now)).toEqual({ pause: 4, openPause: 4 })
   expect(typeof pauseArgs('pause NaN', now)).toBe('string')
+})
+
+// ── the roast offer (D13) ──
+
+test('"Voice on" in the roast\'s dialog: this very roast gains the section and the spoken-question lines; nothing listens during its turn, one listener after its reply', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  const r = await roast($)
+  expect(seen.asks).toEqual([ROAST_DIALOG])
+  expect(r.text).toBe(roastPrompt(ROAST_TEXT, true))
+  expect(r.text.startsWith(ROAST_TEXT)).toBe(true)
+  expect(r.text).toContain(SECTION)
+  expect(r.text).toContain(ROAST_LINES)
+  expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON}`])
+  expect(seen.runs).toEqual([CHECK])
+
+  // the roast's turn: voice is on, and nothing listens, however long it runs
+  await clock.settle()
+  expect(await mode($)).toBe('on, speaking and listening')
+  expect(seen.listeners).toEqual([])
+  expect((await compose($)).sections.map((s: any) => s.id)).toEqual(['intro', 'env', SECTION_ID])
+
+  // its reply: spoken, then listened after, as any reply
+  await complete($, REPLY)
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
+  expect(seen.listeners).toHaveLength(1)
+  expect(queued(seen)).toHaveLength(1)
+  seen.listeners[0]!.say({ type: 'utterance', text: 'Start with the first slice.' }, { type: 'end', code: 0 })
+  seen.listeners[0]!.exit()
+  await clock.settle()
+  expect(answers(seen)).toEqual([{ text: 'Start with the first slice.', asUser: true }])
+  expect(seen.toasts).toEqual([])
+})
+
+test('"Voice on" the first time: the listener is built during the roast\'s turn, and listens only once its reply ends', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK, unbuilt: true, holdBuild: true })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await roast($)).text).toBe(roastPrompt(ROAST_TEXT, true))
+  expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON} The listener is built on this Mac first, once.`])
+  await clock.settle()
+  expect(seen.builds).toHaveLength(1)
+  seen.builds[0]!() // built while Claude works: nothing listens
+  await clock.settle()
+  expect(seen.listeners).toEqual([])
+  await complete($, REPLY)
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
+  expect(seen.listeners).toHaveLength(1)
+})
+
+test('"Read-only voice": the lines, the replies read aloud, and nothing listens', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_READ })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await roast($)).text).toBe(roastPrompt(ROAST_TEXT, true))
+  expect(seen.logs).toEqual([`grimoire-voice: ${READ_ON}`])
+  expect(await mode($)).toBe('on, read-only')
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.said.map((u) => u.text)).toEqual([SAID])
+  expect([seen.listeners, seen.runs]).toEqual([[], []])
+})
+
+// "Not now", and every answer that is none of the four: the roast goes on as it is
+for (const [name, answer] of [
+  ['"Not now"', ROAST_NOT_NOW],
+  ['a dialog dismissed, or no one to answer it (it rejects)', null],
+  ['text typed under the dialog\'s Other', 'Maybe later'],
+] as const) {
+  test(`${name}: the roast's prompt untouched, voice off, nothing kept, and the next roast asks again`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: answer })
+    await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+    expect((await roast($)).text).toBe(ROAST_TEXT)
+    expect(await mode($)).toBe('off')
+    expect([seen.store, seen.logs]).toEqual([{ kokoroAnswer: 'no' }, []])
+    await complete($, REPLY)
+    await clock.settle()
+    expect([seen.said, seen.listeners]).toEqual([[], []])
+    await roast($)
+    expect(seen.asks).toEqual([ROAST_DIALOG, ROAST_DIALOG])
+  })
+}
+
+test('"Don\'t ask again": kept for every session, no dialog after it, and /talk ask-on-roast brings it back', async ($, on) => {
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_NEVER })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'ask-on-roast')).text).toBe(roastOfferText(false))
+  expect((await roast($)).text).toBe(ROAST_TEXT)
+  expect(seen.store.isRoastOfferOff).toBe(true)
+  expect(seen.logs).toEqual([`grimoire-voice: ${ROAST_NEVER_NOTE}`])
+  expect(await mode($)).toBe('off')
+  expect((await roast($)).text).toBe(ROAST_TEXT)
+  expect(seen.asks).toEqual([ROAST_DIALOG])
+  const back = await run($, 'ask-on-roast')
+  expect(back).toMatchObject({ text: roastOfferText(true), isTextDisplayOnly: true })
+  expect(seen.store.isRoastOfferOff).toBe(false)
+  await roast($)
+  expect(seen.asks).toEqual([ROAST_DIALOG, ROAST_DIALOG])
+})
+
+test('after "Don\'t ask again" in another session, a roast asks nothing', async ($, on) => {
+  const seen = world(on, { store: { kokoroAnswer: 'no', isRoastOfferOff: true }, roastAnswer: ROAST_TALK })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await roast($)).text).toBe(ROAST_TEXT)
+  expect([seen.asks, seen.logs, await mode($)]).toEqual([[], [], 'off'])
+})
+
+test('while voice is on, no dialog: the roast gains the lines alone; off again, the next roast asks', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_NOT_NOW })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  for (const sub of ['', 'read']) {
+    await run($, sub)
+    const r = await roast($)
+    expect(r.text).toBe(roastPrompt(ROAST_TEXT, false))
+    expect(r.text).toContain(ROAST_LINES)
+    expect(r.text).not.toContain(SECTION) // Claude was told when /talk turned voice on
+  }
+  expect([seen.asks, seen.logs]).toEqual([[], []])
+  await run($, 'off')
+  await clock.settle()
+  expect((await roast($)).text).toBe(ROAST_TEXT)
+  expect(seen.asks).toEqual([ROAST_DIALOG])
+})
+
+test('a second roast in the same session asks again, unless voice is on', async ($, on) => {
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_NOT_NOW })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await roast($)
+  await roast($)
+  expect(seen.asks).toEqual([ROAST_DIALOG, ROAST_DIALOG])
+  await run($, 'read')
+  await roast($)
+  expect(seen.asks).toHaveLength(2)
+})
+
+test('only grimoire\'s roast: another skill, another plugin\'s roast and a person\'s own roast are untouched, while voice is off or on', async ($, on) => {
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  const others = [
+    { skill: 'grimoire:to-plan', text: 'Synthesize the plan.', path: '/plugins/grimoire/skills/to-plan/SKILL.md' },
+    { skill: 'other:roast', text: 'Roast a marshmallow.', pluginName: 'other', path: '/plugins/other/skills/roast/SKILL.md' },
+    { skill: 'roast', text: 'My own roast.', source: 'userSettings', pluginName: undefined, path: '/Users/tester/.claude/skills/roast/SKILL.md' },
+  ]
+  for (const other of others) expect((await skill($, other)).text).toBe(other.text)
+  expect(seen.asks).toEqual([])
+  await run($, 'read')
+  for (const other of others) expect((await skill($, other)).text).toBe(other.text)
+  // grimoire's roast preloaded by an agent that names it without its plugin
+  expect((await skill($, { skill: 'roast' })).text).toBe(roastPrompt(ROAST_TEXT, false))
+  expect(seen.asks).toEqual([])
+})
+
+test('the first time voice turns on from the roast\'s dialog, the natural voice\'s question follows it, then the roast goes on while it downloads', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { roastAnswer: ROAST_TALK, answer: ASK_YES })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await roast($)).text).toBe(roastPrompt(ROAST_TEXT, true))
+  expect(seen.asks).toEqual([ROAST_DIALOG, ask()]) // one after the other
+  expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON} The natural voice (Kokoro) is downloading; the Mac voice reads replies until it is ready.`])
+  await clock.settle()
+  expect(seen.setups).toHaveLength(1) // the roast did not wait for the download
+  expect(seen.listeners).toEqual([])
+  seen.setups[0]!.end()
+  await clock.settle()
+  expect(seen.listeners).toEqual([])
+})
+
+test('the roast\'s prompt while voice is on: its text, then the lines; the section too when the dialog has just turned voice on', async () => {
+  expect(roastPrompt('Roast.\n\n', false)).toBe(`Roast.\n\n## Voice\n\n${ROAST_LINES}\n`)
+  expect(roastPrompt('Roast.', true)).toBe(`Roast.\n\n## Voice\n\n${SECTION}\n\n${ROAST_LINES}\n`)
+  expect(ROAST_LINES).toMatch(/one question per message/)
+  expect(ROAST_LINES).toMatch(/recommendation and the choices/)
 })
 
 // ── the plain functions ──

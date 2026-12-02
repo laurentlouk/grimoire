@@ -4,7 +4,7 @@ Talk with Claude on a Mac. Each reply ends with a short paragraph written to be 
 
 **Your voice never leaves your Mac. Listening and speaking both run on it, and only your words reach Claude, as when you type.**
 
-This release reads replies aloud, in a natural voice once you have said yes to its download, then listens for your answer and sends it once you pause, waiting longer when your sentence is left open. A band above the prompt shows what it hears. You can talk over Claude, on speakers too.
+This release reads replies aloud, in a natural voice once you have said yes to its download, then listens for your answer and sends it once you pause, waiting longer when your sentence is left open. A band above the prompt shows what it hears. You can talk over Claude, on speakers too. A roast offers to be talked through when it starts.
 
 ## Commands
 
@@ -20,10 +20,22 @@ The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice
 | `/talk setup` | Offers the natural voice's download again, whatever you answered before. |
 | `/talk pause` | Says how long a pause sends your answer. `/talk pause 3` sets it to 3 seconds, `/talk pause 3 6` sets the one for a sentence left open too, for every session (1 to 15 seconds). |
 | `/talk band off` | Hides the band above the prompt in every session; `/talk band on` shows it again. |
+| `/talk ask-on-roast` | Brings back the roast's offer of voice after "Don't ask again". |
 
 Voice is per session: turning it on in one session leaves the others as they are. The voice you pick, and the natural voice once installed, hold for every session.
 
 You can also ask Claude in words ("a British voice, please"): while voice is on, Claude is told to list the voices and pick one through the plugin's `talk` tool, which runs the same code as `/talk voices` and `/talk use`.
+
+## The roast offer
+
+When grimoire's roast starts while voice is off (`/grimoire:roast`, or Claude running the skill), a dialog asks: *Talk this roast through?*
+
+- **Voice on** turns voice on, as `/talk` does. Nothing listens while Claude works on the roast's first question: the listener starts once that reply ends, as after any reply.
+- **Read-only voice** turns voice on as `/talk read` does: replies are read aloud, and the microphone stays off.
+- **Not now** leaves voice off for this roast. Closing the dialog does the same. The next roast asks again.
+- **Don't ask again** keeps the roast from asking, in every session, until `/talk ask-on-roast`.
+
+The dialog never shows while voice is on, and never where voice cannot run. While voice is on, the roast's prompt also asks Claude for short questions, easy to follow by ear, one per message, each said with its recommendation and the choices. The first time voice ever turns on, the question about the natural voice follows the dialog. Only grimoire's roast is offered voice: another plugin's skill called roast, or your own, is left as it is.
 
 ## What is spoken
 
