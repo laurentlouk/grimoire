@@ -19,10 +19,14 @@
 //     sample (spec D11). Claude reaches the same two through a tool when asked for a voice in words.
 //   - Listening (spec D3, D9, D6): after each reply, one listener (listen/listen.swift, built from
 //     its source on this Mac the first time, into the voice folder) hears one answer, on this Mac
-//     only, and the mod submits it as the person's own words once they pause. Nothing listens, and
-//     nothing is sent, while Claude works: any prompt that starts a turn (typed, another session's,
-//     a plugin's) stops it. Without the Command Line Tools, or where it fails, voice stays on,
-//     read-only, and says why.
+//     only, and the mod submits it as the person's own words once they pause: 2.5 s, or 5 s when
+//     the sentence is left open (`/talk pause` sets both). Nothing listens, and nothing is sent,
+//     while Claude works: any prompt that starts a turn (typed, another session's, a plugin's)
+//     stops it. Without the Command Line Tools, or where it fails, voice stays on, read-only, and
+//     says why.
+//   - The band above the prompt (spec D12): Starting, Listening, Hearing you, Claude is speaking,
+//     drawn by hooks/meter.tsx where the surface runs Client modules, one line of text elsewhere.
+//     On while voice is on; `/talk band off` hides it for every session.
 //
 // A thread keeps the system prompt it started with, so the section reaches the model from the next
 // thread or compaction on. Turning voice on or off mid-thread therefore also leaves the model a note
@@ -31,12 +35,18 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { VoiceEngine, VoiceMode } from '../types'
-import type { Heard, ListenerEvent } from './voice'
+import type { Heard, ListenerEvent, Pauses } from './voice'
 import {
   argument,
   ASK_NO,
   ASK_YES,
   askKokoro,
+  BAND_FAST_MS,
+  BAND_OFF,
+  BAND_SLOW_MS,
+  bandLine,
+  bandOf,
+  bandText,
   buildArgv,
   COMMAND,
   DEFAULT_VOICE,
@@ -53,12 +63,18 @@ import {
   listenerLines,
   listKokoro,
   listMac,
+  liveFile,
   macVoices,
+  meterProps,
   NO_TOOLS,
   OFF_NOTE,
+  pauseArgs,
+  pausesOf,
+  pauseText,
   playingPid,
   READ_ON,
   relayArgv,
+  sameBand,
   sampleLine,
   SECTION,
   SECTION_ID,
@@ -77,6 +93,7 @@ import {
 } from './voice'
 
 const mode = atom({ plugin: 'grimoire-voice', key: 'mode' } as const, 'off')
+const band = atom({ plugin: 'grimoire-voice', key: 'band' } as const, BAND_OFF)
 
 // The reply being spoken, to cut it off. A controller cannot live in $.state; a reload forgets it,
 // and the utterance under way then ends by itself (a Kokoro child dies with the module).
@@ -97,14 +114,17 @@ const told = new Set<string>()
 const message = (err: unknown) => String((err as Error)?.message ?? err).slice(0, 160)
 
 // The settings every session shares ($.store), and where the voice folder is.
-type Settings = { engine: VoiceEngine; voice: string; macVoice: string | undefined; home: string; vh: string }
+type Settings = { engine: VoiceEngine; voice: string; macVoice: string | undefined; pauses: Pauses; home: string; vh: string }
 
 async function settings($: EngineInterface): Promise<Settings> {
-  const [engine, voice, macVoice, home] = await Promise.all([$.store.get('engine'), $.store.get('voice'), $.store.get('macVoice'), $.env.get('HOME')])
+  const [engine, voice, macVoice, pause, openPause, home] = await Promise.all(
+    [$.store.get('engine'), $.store.get('voice'), $.store.get('macVoice'), $.store.get('pause'), $.store.get('openPause'), $.env.get('HOME')],
+  )
   return {
     engine: engine === 'kokoro' ? 'kokoro' : 'say',
     voice: typeof voice === 'string' ? voice : DEFAULT_VOICE,
     macVoice: typeof macVoice === 'string' ? macVoice : undefined,
+    pauses: pausesOf(pause, openPause),
     home: home ?? '',
     vh: voiceHome(home ?? ''),
   }
@@ -296,16 +316,16 @@ async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string)
 // every stop and every turn started: a listen remembers the count it was asked at, and gives up
 // after each wait (the build, the engine's answers, the listener's end) once the count has moved,
 // the last check right before its answer is submitted. Like the voice, a reload forgets it, and the
-// module's children die with it.
+// module's children die with it. `since` is when it started, for the band.
 type Relay = ReturnType<EngineInterface['process']['spawn']>
-let listener: Relay | null = null
+let listener: { relay: Relay; since: number } | null = null
 let listening = 0
 
 function stopListening() {
   listening += 1
-  const relay = listener
+  const l = listener
   listener = null
-  void relay?.return(undefined as never).catch(() => {})
+  void l?.relay.return(undefined as never).catch(() => {})
 }
 
 // The build under way in this session: listening waits for it, and never starts before it ends.
@@ -356,10 +376,16 @@ async function listen($: EngineInterface, asked = listening) {
   if (asked !== listening) return
   stopListening()
   const turn = listening
-  const [m, s, env] = await Promise.all([read($, mode), settings($), $.process.hookEnv().catch(() => ({}) as Record<string, string>)])
+  const [m, s, env, since] = await Promise.all([
+    read($, mode),
+    settings($),
+    $.process.hookEnv().catch(() => ({}) as Record<string, string>),
+    $.clock.now().catch(() => 0),
+  ])
   if (turn !== listening || m !== 'talk') return
-  const relay = $.process.spawn({ argv: relayArgv(s.vh, env.CLAUDE_PID) })
-  listener = relay
+  const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID) })
+  const me = { relay, since }
+  listener = me
   const events: ListenerEvent[] = []
   let rest = ''
   let failed = ''
@@ -373,7 +399,7 @@ async function listen($: EngineInterface, asked = listening) {
   } catch (err) {
     failed = `The listener could not start (${message(err)}).`
   } finally {
-    if (listener === relay) listener = null
+    if (listener === me) listener = null
   }
   await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events), turn)
 }
@@ -425,12 +451,50 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk')
   return { text, context, isTextDisplayOnly: true as const }
 }
 
+// ── the band (spec D12) ──
+
+// What the band shows in this session, worked out again at each poll: nothing while voice is off
+// here or the band is hidden (for every session, /talk band off); while this session's listener
+// runs, what its live state says (state/live.json), Starting until it says; Speaking while the voice
+// reads a reply. Resolves whether it shows, for the pace of the next poll.
+async function pollBand($: EngineInterface, vh: string): Promise<boolean> {
+  const [m, isHidden] = await Promise.all([read($, mode), $.store.get('isBandHidden')])
+  let now = BAND_OFF
+  if (m !== 'off' && isHidden !== true) {
+    const l = listener
+    const live = l ? await $.fs.read(liveFile(vh)).then(String, () => null) : null
+    now = bandOf(live, await $.clock.now(), { listeningSince: l?.since ?? null, isSpeaking: speaking !== null })
+  }
+  if (!sameBand(await read($, band), now)) await update($, band, () => now)
+  return now.mode !== 'off'
+}
+
+// `/talk band`, `/talk band on` and `/talk band off`: hidden or shown for every session, at once here.
+async function bandCommand($: EngineInterface, args: string): Promise<string> {
+  const want = argument(args).toLowerCase()
+  if (want !== 'on' && want !== 'off') return bandText((await $.store.get('isBandHidden')) === true, false)
+  await $.store.set('isBandHidden', want === 'off')
+  if (want === 'off') await update($, band, () => BAND_OFF)
+  return bandText(want === 'off', true)
+}
+
+// `/talk pause` and `/talk pause <seconds> [<seconds left open>]`: kept for every session, passed to
+// the next listener.
+async function pauseCommand($: EngineInterface, args: string): Promise<string> {
+  const now = (await settings($)).pauses
+  const wanted = pauseArgs(args, now)
+  if (wanted === null) return pauseText(now, false)
+  if (typeof wanted === 'string') return wanted
+  await Promise.all([$.store.set('pause', wanted.pause), $.store.set('openPause', wanted.openPause)])
+  return pauseText(wanted, true)
+}
+
 export const register: Register = (on) => {
   // The names are spelled here, not read from COMMAND and TOOL, so `claude plugin validate` checks
   // them against the names Claude Code ships; the tests hold them to the constants. A tool refused
   // here (a policy, a host without tools) leaves the command as it is: only asking in words is lost.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup' })
+    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup | pause <seconds> | band on|off' })
     try {
       await $.tool.register({
         name: 'talk',
@@ -448,6 +512,14 @@ export const register: Register = (on) => {
     } catch (err) {
       $.ui.log(`grimoire-voice: Claude cannot pick a voice when asked in words here (${message(err)}); /${COMMAND} use still works.`, { to: 'debug' })
     }
+    // The band's poll: a chain of waits, quick while the band shows, slow while it does not. It
+    // ends with this copy of the module.
+    const vh = voiceHome((await $.env.get('HOME').catch(() => undefined)) ?? '')
+    const poll = async (): Promise<void> => {
+      const isShown = await pollBand($, vh).catch(() => false)
+      $.clock.after(isShown ? BAND_FAST_MS : BAND_SLOW_MS, () => void poll().catch(() => {}))
+    }
+    void poll().catch(() => {})
     return next(e)
   })
 
@@ -466,6 +538,8 @@ export const register: Register = (on) => {
     if (why) return { text: why, isTextDisplayOnly: true }
     if (sub === 'setup') return { text: await setupOnDemand($), isTextDisplayOnly: true }
     if (sub === 'voices' || sub === 'use') return { text: await voices($, sub, argument(e.args)), isTextDisplayOnly: true }
+    if (sub === 'pause') return { text: await pauseCommand($, e.args), isTextDisplayOnly: true }
+    if (sub === 'band') return { text: await bandCommand($, e.args), isTextDisplayOnly: true }
     if (sub !== '' && sub !== 'read') return { text: usage(was), isTextDisplayOnly: true }
     const want = sub === 'read' ? 'read' : 'talk'
     if (was === want) return { text: want === 'read' ? 'Voice is already on, read-only, in this session.' : 'Voice is already on in this session, listening after each reply.', isTextDisplayOnly: true }
@@ -514,4 +588,26 @@ export const register: Register = (on) => {
     if (e.command?.name !== COMMAND && !isOwnAnswer) stopListening()
     return next(e)
   }).catch(($, e, next) => next(e))
+
+  // The band above the prompt: the meter where the surface runs Client modules (it moves between
+  // polls on the surface's own clock), one line of text elsewhere. Nothing while it is off, or
+  // while a survey asks for the room.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const now = await read($, band)
+    if (now.mode === 'off' || e.props.hasSurvey) return next(e)
+    if (e.surface === 'desktop' || e.surface === 'terminal') {
+      const { Box, Client } = $.ui.resolve(e)
+      return (
+        <Box flexDirection="row" width="100%">
+          <Client key="voice-meter" module="./meter.tsx" props={meterProps(now)} flexGrow={1} />
+        </Box>
+      )
+    }
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box>
+        <Text wrap="truncate-end">{bandLine(now)}</Text>
+      </Box>
+    )
+  })
 }

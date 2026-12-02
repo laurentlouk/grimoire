@@ -7,12 +7,14 @@
 # launches it, its output read through named pipes, each line stamped with when it arrived.
 #
 #   listen/tests/run.sh                every case
-#   listen/tests/run.sh answer reset   only these
+#   listen/tests/run.sh answer open    only these
 #
-# Speech Recognition must be allowed for the test build's bundle identifier:
-# local.grimoire-voice.listen once listening has been turned on with /talk and allowed, or the
-# identifier GRIMOIRE_VOICE_TEST_ID names (one already allowed). `--status` checks it first, which
-# asks nothing; when it is not allowed the run stops there rather than raise macOS's dialog.
+# The cases: selftest, answer, noun, open, reset, noise, locale, sigterm, talkover. `--selftest`
+# needs no permission and runs first. The others need Speech Recognition allowed for the test
+# build's bundle identifier: local.grimoire-voice.listen once listening has been turned on with
+# /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID names (one already allowed).
+# `--status` checks it first, which asks nothing; when it is not allowed the run stops there rather
+# than raise macOS's dialog.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 id=${GRIMOIRE_VOICE_TEST_ID:-local.grimoire-voice.listen}
@@ -102,6 +104,24 @@ plus() { node -e "process.stdout.write(String(Math.ceil(Number(process.argv[1]) 
 echo "Building the listener as $id into $work"
 /bin/sh "$here/../build.sh" --out "$app" --id "$id" >"$work/build.log" 2>&1 || { echo "FAIL build"; sed 's/^/    /' "$work/build.log"; exit 1; }
 
+# The pure rules on their tables (the open sentence, the word splitter): no permission needed.
+if wanted selftest; then
+  mkdir -p "$work/selftest"
+  /usr/bin/open -n -W -g -a "$app" --stdout "$work/selftest/out" --stderr /dev/null --args --selftest
+  counts=$(grep '"passed"' "$work/selftest/out")
+  if printf '%s' "$counts" | grep -q '"failed":0'; then
+    pass selftest "$counts"
+  else
+    fail selftest "wanted every case to pass; got ${counts:-no counts}"
+  fi
+fi
+# Asked for the selftest alone: nothing below runs, so no grant is needed.
+if [ "$cases" = selftest ]; then
+  [ "$failed" -eq 0 ] || exit 1
+  echo "Every case passed (built as $id)."
+  exit 0
+fi
+
 # The grants, read without asking for them.
 mkdir -p "$work/status"
 /usr/bin/open -n -W -g -a "$app" --stdout "$work/status/out" --stderr /dev/null --args --status --state "$work/status"
@@ -116,15 +136,11 @@ echo "Speech Recognition is allowed for $id. The user speaks as $user, Claude as
 rec "$user" first "I think we should start with the first slice, because it is the smallest one."
 rec "$user" second "Then we can add the listener and test it on the speakers."
 
-# An answer is sent once it has paused 2.5 s: no sooner than 2.5 s after its words last changed
-# (a final result the recognizer settles after the pause does not count), and not much later.
-if wanted answer; then
-  mix answer "$work/first.wav" silence:6 >/dev/null
-  launch answer 0 --file "$work/answer.wav"
-  text=$(said answer)
-  # The listener's own rule, read from its stamped log: the last time the heard words changed
-  # before the send. A change in the 1.6 s before it is the final result, settled after the pause.
-  pause=$(node -e '
+# How long the answer waited: the listener's own rule, read from its stamped log, the last time
+# the heard words changed before the send. A change in the 1.6 s before it is the final result,
+# settled after the pause.
+waited() {
+  node -e '
     const lines = require("node:fs").readFileSync(process.argv[1], "utf8").split("\n")
     const fillers = new Set(["um", "uh", "hmm", "mm", "mhm", "ah", "er", "erm", "euh", "oh"])
     const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}\x27]+/u).filter((w) => w && !fillers.has(w)).join(" ")
@@ -137,12 +153,48 @@ if wanted answer; then
       if (words(m[3]) !== last) { last = words(m[3]); pause = (sent - Number(m[1])) / 1000 }
     }
     process.stdout.write(pause.toFixed(2))
-  ' "$work/answer/log")
-  if [ "$(ended answer)" = 0 ] && [ "$(count smallest "$text")" = 1 ] && [ "$(count slice "$text")" = 1 ] &&
-    node -e 'process.exit(+process.argv[1] >= 2.5 && +process.argv[1] <= 4.5 ? 0 : 1)' "$pause"; then
+  ' "$work/$1/log"
+}
+within() { node -e 'process.exit(+process.argv[1] >= +process.argv[2] && +process.argv[1] <= +process.argv[3] ? 0 : 1)' "$1" "$2" "$3"; }
+
+# An answer is sent once it has paused 2.5 s: no sooner than 2.5 s after its words last changed
+# (a final result the recognizer settles after the pause does not count), and not much later.
+if wanted answer; then
+  mix answer "$work/first.wav" silence:6 >/dev/null
+  launch answer 0 --file "$work/answer.wav"
+  text=$(said answer)
+  pause=$(waited answer)
+  if [ "$(ended answer)" = 0 ] && [ "$(count smallest "$text")" = 1 ] && [ "$(count slice "$text")" = 1 ] && within "$pause" 2.5 4.5; then
     pass answer "sent once, ${pause} s after its last words: \"$text\""
   else
     fail answer "wanted the answer sent once (code 0) 2.5 to 4.5 s after its last words; sent after ${pause} s, ended $(ended answer): \"$text\""
+  fi
+fi
+
+# A sentence that ends on a noun is closed: it is sent at the short pause, 2.5 s.
+if wanted noun; then
+  mix noun "$work/second.wav" silence:6 >/dev/null
+  launch noun 0 --file "$work/noun.wav"
+  text=$(said noun)
+  pause=$(waited noun)
+  if [ "$(ended noun)" = 0 ] && [ "$(count speakers "$text")" = 1 ] && ! grep -q 'left open on' "$work/noun/log" && within "$pause" 2.5 4.5; then
+    pass noun "ends on a noun, sent ${pause} s after its last words: \"$text\""
+  else
+    fail noun "wanted it sent (code 0) 2.5 to 4.5 s after its last words, never left open; sent after ${pause} s, ended $(ended noun): \"$text\""
+  fi
+fi
+
+# A sentence left open, ending on "like", waits the long pause, 5 s, before it is sent (D6).
+if wanted open; then
+  rec "$user" like "I think we should start with the first slice, because it is like"
+  mix open "$work/like.wav" silence:9 >/dev/null
+  launch open 0 --file "$work/open.wav"
+  text=$(said open)
+  pause=$(waited open)
+  if [ "$(ended open)" = 0 ] && [ "$(count like "$text")" = 1 ] && grep -q 'left open on "like"' "$work/open/log" && within "$pause" 5 7; then
+    pass open "left open on \"like\", sent ${pause} s after its last words: \"$text\""
+  else
+    fail open "wanted it left open on \"like\" and sent (code 0) 5 to 7 s after its last words; sent after ${pause} s, ended $(ended open): \"$text\""
   fi
 fi
 

@@ -18,6 +18,32 @@ export type VoiceStore = {
   // the answer to the first-time question about the Kokoro download; after a no it is never asked
   // again, and /talk setup asks on demand
   kokoroAnswer: 'yes' | 'no'
+  // seconds of pause that send an answer (2.5 until set), and when the sentence is left open (5)
+  pause: number
+  openPause: number
+  // the band above the prompt, hidden with /talk band off (shown until then)
+  isBandHidden: boolean
+}
+
+// What the band above the prompt shows (spec D12): nothing; the listener starting, listening,
+// hearing words, paused from its menu, or failed; or Claude's voice speaking.
+export type BandMode = 'off' | 'starting' | 'listening' | 'hearing' | 'paused' | 'speaking' | 'error'
+
+export type Band = {
+  mode: BandMode
+  // the microphone's level, 0 to 1, rounded to a twentieth
+  level: number
+  // what the listener has heard of this answer so far
+  heard: string
+}
+
+// What the band's Client module (hooks/meter.tsx) is handed: the band and its words.
+export type MeterProps = {
+  mode: BandMode
+  level: number
+  heard: string
+  label: string
+  hint: string
 }
 
 declare module 'claude-code' {
@@ -25,6 +51,8 @@ declare module 'claude-code' {
     'grimoire-voice': {
       // per session, never across sessions: each one turns voice on for itself
       mode: VoiceMode
+      // what the band shows in this session, polled from the listener and the voice
+      band: Band
     }
   }
 }

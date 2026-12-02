@@ -3,7 +3,9 @@
 // Listens on the microphone with the Mac's own speech recognition, on this Mac only (spec D9: a
 // locale the Mac cannot recognize itself is refused, never sent to Apple's servers), and, once
 // you stop talking for `--pause` seconds (words, never sound), prints what you said as a JSON
-// line on stdout: {"type":"utterance","text":"..."}. The plugin reads those lines through a relay
+// line on stdout: {"type":"utterance","text":"..."}. A sentence left open, its last word a
+// conjunction, a preposition, an article or a particle ("like", "as in", "because", "the"), waits
+// `--open-pause` seconds instead (spec D6). The plugin reads those lines through a relay
 // (hooks/voice.ts, RELAY) and submits each one as your own words.
 //
 // While the Mac is speaking (state/playing.pid names a live process, state/last.txt its words)
@@ -17,9 +19,11 @@
 // it prints is always {"type":"end","code":N}: 0 sent, 3 Stop or Pause in the menu, 4 permission
 // or recognizer failure (an unsupported locale included), 5 cancelled.
 //
-//   voice-listen [--pause 2.5] [--locale en-US] [--state DIR] [--owner PID]… [--pidfile PATH]
+//   voice-listen [--pause 2.5] [--open-pause 5] [--locale en-US] [--state DIR] [--owner PID]… [--pidfile PATH]
 //   voice-listen --once ...          one answer, then exit (the plugin starts one per reply)
 //   voice-listen --status            print permissions and recognizer state, no prompt
+//   voice-listen --selftest          check the pure rules (the open sentence, the word splitter)
+//                                    on tables, no permission; exit 0 when every case passes
 //   voice-listen --fake "text" ...   emit these utterances and exit (tests, no microphone)
 //   voice-listen --file AUDIO ...    feed a recording instead of the microphone, at its own pace
 //                                    (tests the recognition and the pause, without a voice)
@@ -33,14 +37,17 @@
 import AppKit
 import AVFoundation
 import Darwin
+import NaturalLanguage
 import Speech
 
 struct Options {
     var pause = 2.5
+    var openPause = 5.0
     var locale = "en-US"
     var stateDir = NSString(string: "~/.claude/grimoire-voice/state").expandingTildeInPath
     var fake: [String] = []
     var status = false
+    var selftest = false
     var once = false
     // Every process it follows: the plugin's relay (whatever lets go of the relay ends the
     // listener) and Claude Code itself (a crashed session never leaves the microphone on).
@@ -55,11 +62,13 @@ func parseOptions() -> Options {
     func next() -> String? { args.isEmpty ? nil : args.removeFirst() }
     while let a = next() {
         switch a {
-        case "--pause": if let v = next(), let d = Double(v) { o.pause = d }
+        case "--pause": if let v = next(), let d = Double(v), d > 0 { o.pause = d }
+        case "--open-pause": if let v = next(), let d = Double(v), d > 0 { o.openPause = d }
         case "--locale": if let v = next() { o.locale = v }
         case "--state": if let v = next() { o.stateDir = v }
         case "--fake": if let v = next() { o.fake.append(v) }
         case "--status": o.status = true
+        case "--selftest": o.selftest = true
         case "--once": o.once = true
         case "--owner": if let v = next(), let p = Int32(v), p > 0 { o.owners.append(p) }
         case "--pidfile": if let v = next() { o.pidfile = v }
@@ -67,6 +76,8 @@ func parseOptions() -> Options {
         default: break
         }
     }
+    // An open sentence never waits less than a closed one.
+    o.openPause = max(o.openPause, o.pause)
     return o
 }
 
@@ -168,6 +179,88 @@ func kept(_ a: [String], _ b: [String]) -> Int {
         }
     }
     return row[b.count]
+}
+
+// A sentence left open (spec D6): its last word, fillers left out, is one Apple's on-device
+// language tagger reads as a conjunction, a preposition, an article (a determiner, to the tagger)
+// or a particle: "because", "as in", "the", "to". The tagger reads the whole transcript, so a word
+// is classed in its sentence. "like" is open too, whatever the tagger says: at the end of a
+// sentence it reads it as an interjection, as it reads "thanks", "yeah" and "great", which close
+// one. Returns the word that leaves it open, or nil.
+let openClasses: Set<NLTag> = [.conjunction, .preposition, .determiner, .particle]
+let openWords: Set<String> = ["like"]
+func openEnding(_ text: String) -> String? {
+    let tagger = NLTagger(tagSchemes: [.lexicalClass])
+    tagger.string = text
+    var last: (word: String, tag: NLTag?)?
+    tagger.enumerateTags(in: text.startIndex..<text.endIndex, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation, .joinContractions]) { tag, range in
+        let word = spokenWords(text[range]).joined(separator: " ")
+        if !word.isEmpty, !fillers.contains(word) { last = (word, tag) }
+        return true
+    }
+    guard let last else { return nil }
+    if openWords.contains(last.word) { return last.word }
+    if let tag = last.tag, openClasses.contains(tag) { return last.word }
+    return nil
+}
+
+// The pure rules, on tables (--selftest): what needs no microphone, no recognizer and no
+// permission. Prints one JSON line per case that fails, then the counts; exits 0 when all pass.
+func selftest() -> Never {
+    var passed = 0
+    var failed = 0
+    func check(_ name: String, _ input: String, _ got: Any, _ want: Any, _ ok: Bool) {
+        if ok { passed += 1; return }
+        failed += 1
+        emit(["type": "selftest", "case": name, "input": input, "got": "\(got)", "want": "\(want)"])
+    }
+    // The open sentence: the ending, and whether it waits the long pause.
+    let endings: [(String, String?)] = [
+        ("I think we should start with the first slice, because it is like", "like"),
+        ("It should be, like, um", "like"),
+        ("We could do it as in", "in"),
+        ("Start with the first one because", "because"),
+        ("Let's take the", "the"),
+        ("It is a bit like a", "a"),
+        ("The first slice and", "and"),
+        ("The first or", "or"),
+        ("I'm going to", "to"),
+        ("Go with the first one if", "if"),
+        ("Then we can add the listener and test it on the speakers.", nil),
+        ("Start with the first slice", nil),
+        ("That sounds good", nil),
+        ("Yeah", nil),
+        ("Thanks", nil),
+        ("Great", nil),
+        ("Let's go with Emma", nil),
+        ("It is the smallest one.", nil),
+        ("Wait for it", nil),
+        ("Um", nil),
+        ("", nil),
+    ]
+    for (text, want) in endings {
+        let got = openEnding(text)
+        check("open sentence", text, got ?? "closed", want ?? "closed", got == want)
+    }
+    // The word splitter: lower case, split at anything but letters, digits and apostrophes, curly
+    // apostrophes made straight; then fillers left out for the pause.
+    let splits: [(String, [String], [String])] = [
+        ("Ready-built, isn't it?", ["ready", "built", "isn't", "it"], ["ready", "built", "isn't", "it"]),
+        ("Don\u{2019}t stop.", ["don't", "stop"], ["don't", "stop"]),
+        ("Um, I think so. Uh", ["um", "i", "think", "so", "uh"], ["i", "think", "so"]),
+        ("3 options, 2nd one", ["3", "options", "2nd", "one"], ["3", "options", "2nd", "one"]),
+        ("Hmm... mhm!", ["hmm", "mhm"], []),
+        ("  ", [], []),
+    ]
+    for (text, all, counted) in splits {
+        let got = spokenWords(Substring(text))
+        check("spoken words", text, got, all, got == all)
+        let kept = words(text)
+        check("words", text, kept, counted, kept == counted)
+        check("filler", text, isFiller(text), counted.isEmpty, isFiller(text) == counted.isEmpty)
+    }
+    emit(["type": "selftest", "passed": passed, "failed": failed])
+    exit(failed == 0 ? 0 : 1)
 }
 
 final class Listener: NSObject, NSApplicationDelegate {
@@ -273,7 +366,7 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
             return fail("The microphone could not start: \(error.localizedDescription)")
         }
         running = true
-        log("listening (\(o.locale), on this Mac, pause \(o.pause)s)")
+        log("listening (\(o.locale), on this Mac, pause \(o.pause)s, \(o.openPause)s left open)")
         emit(["type": "ready", "onDevice": true, "locale": o.locale])
         newRequest()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
@@ -526,7 +619,8 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
             }
         }
         setMuted(paused)
-        if !paused, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= o.pause {
+        if !paused, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
+            log("paused \(pauseFor.seconds)s\(pauseFor.open.map { ", left open on \"\($0)\"" } ?? "")")
             finalizeAndSend()
         }
         let l = takeLevel()
@@ -545,6 +639,17 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
             "heard": heard,
         ])
         refresh()
+    }
+
+    // How long the answer heard so far waits once its words stop: --open-pause when it is left
+    // open (openEnding), --pause otherwise. Worked out once per transcript, not ten times a second.
+    var pauseFor: (text: String, seconds: Double, open: String?) = ("", 0, nil)
+    func pause(_ text: String) -> Double {
+        if pauseFor.text != text || pauseFor.seconds == 0 {
+            let open = openEnding(text)
+            pauseFor = (text, open == nil ? o.pause : o.openPause, open)
+        }
+        return pauseFor.seconds
     }
 
     // state/levels.log: one line per tick while the Mac speaks (level, echo heard, talked over), the
@@ -642,6 +747,7 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
 let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "grimoire-voice"
 
 let options = parseOptions()
+if options.selftest { selftest() }
 if !options.status && options.fake.isEmpty {
     liveFile = options.stateDir + "/live.json"
     capLog()

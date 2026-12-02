@@ -4,6 +4,9 @@ import {
   argument,
   ASK_NO,
   ASK_YES,
+  BAND_OFF,
+  bandLine,
+  bandOf,
   buildArgv,
   clip,
   COMMAND,
@@ -20,7 +23,10 @@ import {
   macVoices,
   NO_TOOLS,
   OFF_NOTE,
+  OPEN_PAUSE_SECONDS,
   PAUSE_SECONDS,
+  pauseArgs,
+  pausesOf,
   plain,
   READ_ON,
   RELAY,
@@ -132,6 +138,8 @@ function world(on: any, opts: World = {}): Seen {
   on('fs.write', (_: unknown, e: any) => { seen.writes.push([e.path, e.text]); return { value: undefined } })
   on('fs.remove', (_: unknown, e: any) => { seen.removed.push(e.path); return { value: undefined } })
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
+  // what the engine draws above the prompt when the mod passes: nothing of the mod's
+  on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>engine</Text> })
   on('process.run', (_: unknown, e: any) => {
     const argv: string[] = [...e.argv]
     if (argv[0] !== '/usr/bin/say') seen.runs.push(argv)
@@ -350,7 +358,7 @@ for (const [name, where, want] of [
     await clock.settle()
     expect(seen.said).toEqual([])
     expect((await run($, '')).text).toMatch(want)
-    for (const sub of ['setup', 'voices', 'use bf_emma']) expect((await run($, sub)).text).toMatch(want)
+    for (const sub of ['setup', 'voices', 'use bf_emma', 'pause 3', 'band off']) expect((await run($, sub)).text).toMatch(want)
     expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'bf_emma' } as any)).result).toMatch(want)
     expect([seen.asks, seen.setups, seen.kokoro, seen.store]).toEqual([[], [], [], {}])
     expect((await run($, 'off')).text).toMatch(/already off/)
@@ -362,7 +370,8 @@ test(`/${COMMAND} with an argument it does not know says what it does, and what 
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   expect((await run($, 'what')).text).toBe(
     `Voice is off in this session. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
-      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice.`,
+      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
+      `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt.`,
   )
   await run($, 'READ')
   expect((await run($, 'what')).text).toMatch(/^Voice is on, read-only in this session/)
@@ -587,7 +596,7 @@ const APP = `${VH}/VoiceListen.app`
 const STATE = `${VH}/state`
 const CHECK = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--check', '--out', APP, '--id', LISTEN_ID]
 const BUILD = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--out', APP, '--id', LISTEN_ID]
-const LISTENER = ['/bin/sh', '-c', RELAY, 'grimoire-voice-listen', STATE, APP, '--once', '--pause', '2.5', '--state', STATE, '--owner', '4242']
+const LISTENER = ['/bin/sh', '-c', RELAY, 'grimoire-voice-listen', STATE, APP, '--once', '--pause', '2.5', '--open-pause', '5', '--state', STATE, '--owner', '4242']
 const SAID = 'The plan has eight slices. I recommend starting with the first. Shall I?'
 const mode = async ($: any) => (await run($, 'what')).text.replace(/^Voice is (.*?) in this session\..*$/, '$1')
 
@@ -881,10 +890,164 @@ test('the listener\'s lines and how it ended', async () => {
   expect(heard([{ type: 'end', code: 5 }])).toEqual({ kind: 'cancelled' })
   expect(heard([{ type: 'ready' }])).toEqual({ kind: 'crashed' })
   expect(heard([])).toEqual({ kind: 'crashed' })
-  expect(PAUSE_SECONDS).toBe(2.5)
-  expect(relayArgv(VH)).toEqual(LISTENER.slice(0, -2)) // without Claude Code's pid, the relay alone
+  expect([PAUSE_SECONDS, OPEN_PAUSE_SECONDS]).toEqual([2.5, 5])
+  expect(relayArgv(VH, { pause: 2.5, openPause: 5 })).toEqual(LISTENER.slice(0, -2)) // without Claude Code's pid, the relay alone
   expect(buildArgv('/p', VH)).toEqual(['/bin/sh', '/p/listen/build.sh', '--out', APP, '--id', 'local.grimoire-voice.listen'])
   expect(usage('talk')).toMatch(/^Voice is on, speaking and listening in this session\./)
+})
+
+// ── the smart pause (D6) and the band (D12) ──
+
+test('the section tells Claude that an answer cut off mid-sentence gets only "go on"', async () => {
+  expect(SECTION).toContain('if their message stops mid-sentence, reply only "🔊 Go on." and do nothing else, no tool call and no action')
+})
+
+test(`/${COMMAND} pause: both pauses said, set for every session, and passed to the next listener`, async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'pause')).text).toBe(
+    `Your answer is sent after a 2.5 s pause, or 5 s when the sentence is left open ("like", "because", "the"). /${COMMAND} pause <seconds> [<seconds left open>] changes them for every session.`,
+  )
+  expect((await run($, 'pause 3')).text).toBe('From the next answer, in every session, your answer is sent after a 3 s pause, or 5 s when the sentence is left open ("like", "because", "the").')
+  expect([seen.store.pause, seen.store.openPause]).toEqual([3, 5])
+  expect((await run($, 'pause 2 6.5')).text).toMatch(/after a 2 s pause, or 6\.5 s when/)
+  for (const bad of ['pause soon', 'pause 0.2', 'pause 40', 'pause 1 2 3']) expect((await run($, bad)).text).toBe(`A pause is a number of seconds from 1 to 15: /${COMMAND} pause 2.5, or /${COMMAND} pause 2.5 5 to set the one left open too.`)
+  expect([seen.store.pause, seen.store.openPause]).toEqual([2, 6.5])
+  await run($, '')
+  await clock.settle()
+  expect(seen.listeners[0]!.argv.slice(7, 11)).toEqual(['--pause', '2', '--open-pause', '6.5'])
+})
+
+const NOW = 1_000_000
+const LIVE = `${STATE}/live.json`
+const BAND = { plugin: 'grimoire-voice', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 3, bodyColumns: 80, scroll: { offset: 0, bodyRows: 3 }, view: {} } } as any
+const live = (clock: any, mode: string, level = 0, heard = '', ago = 50) => JSON.stringify({ t: clock.now() - ago, mode, level, heard })
+
+// What the band draws on a surface: the meter's own texts where Client modules run (the terminal,
+// the desktop), its one line elsewhere (the editor and the phone, which stack each plugin's band
+// over the engine's own), or the engine's alone when it passes.
+async function drawn($: any, surface: string): Promise<string> {
+  const ui = await $.ui.mount({ ...BAND, surface })
+  const meter = await ui.find({ type: 'Client', key: 'voice-meter' })
+  const texts = (await ui.findAll(meter ? { type: 'Text', in: 'voice-meter' } : { type: 'Text' })).map((t: any) => t.text).filter((t: string) => t !== 'engine')
+  await ui.unmount()
+  return meter ? `meter: ${texts.join(' | ')}` : texts.join(' | ') || 'engine'
+}
+
+test('the band: Starting while the listener opens, then what it says, on every surface; gone once it has ended', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const files: Record<string, string> = {}
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect(await drawn($, 'terminal')).toBe('engine') // voice off: no band
+  await run($, '')
+  await clock.advance(1000)
+  for (const surface of ['terminal', 'desktop']) expect(await drawn($, surface)).toBe('meter: 🎙 Starting | allow the microphone if macOS asks')
+  for (const surface of ['vscode', 'mobile']) expect(await drawn($, surface)).toBe('🎙 Starting')
+
+  files[LIVE] = live(clock, 'listening')
+  await clock.advance(120)
+  expect(await drawn($, 'desktop')).toBe(`meter: 🎙 Listening | ${'▁'.repeat(48)} | talk when ready; a pause sends it`)
+  expect(await drawn($, 'mobile')).toBe(`🎙 Listening ${'▁'.repeat(20)}`)
+
+  files[LIVE] = live(clock, 'hearing', 0.62, 'I think the menu bar')
+  await clock.advance(120)
+  expect(await drawn($, 'terminal')).toMatch(/^meter: 🎙 Hearing you \| [▁-█]+ \| “I think the menu bar”$/)
+  expect(await drawn($, 'vscode')).toBe(`🎙 Hearing you ${'█'.repeat(12)}${'▁'.repeat(8)}`)
+
+  // older than 2 s: the listener's live state is gone, and while its relay runs, it is starting again
+  await clock.advance(2000)
+  expect(await drawn($, 'vscode')).toBe('🎙 Starting')
+
+  // the listener ends: no band
+  seen.listeners[0]!.exit()
+  await clock.advance(1000)
+  for (const surface of ['terminal', 'vscode']) expect(await drawn($, surface)).toBe('engine')
+})
+
+test('the band: the Mac voice reading a reply is Speaking, read-only too; paused and failed as the listener says', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const files: Record<string, string> = {}
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await complete($, REPLY)
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toBe('🔊 Claude is speaking')
+  expect(await drawn($, 'desktop')).toMatch(/^meter: 🔊 Claude is speaking \| [▁-█]+$/)
+  seen.said[0]!.end()
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toBe('engine')
+
+  await run($, '')
+  await clock.advance(1000)
+  for (const [mode, line] of [['speaking', '🔊 Claude is speaking'], ['paused', '⏸ Paused'], ['error', '⚠ Not listening']]) {
+    files[LIVE] = live(clock, mode!)
+    await clock.advance(1000)
+    expect(await drawn($, 'vscode')).toBe(line)
+  }
+  expect(await drawn($, 'terminal')).toBe('meter: ⚠ Not listening | see the menu bar or listen.log')
+})
+
+test(`the band: hidden for every session with /${COMMAND} band off, shown again with /${COMMAND} band on, and never while voice is off`, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const files: Record<string, string> = {}
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'band')).text).toBe(`The band above the prompt is shown while voice is on: Starting, Listening, Hearing you, Claude is speaking. /${COMMAND} band off hides it.`)
+  await run($, '')
+  await clock.advance(1000)
+  files[LIVE] = live(clock, 'listening')
+  await clock.advance(120)
+  expect(await drawn($, 'vscode')).toMatch(/^🎙 Listening/)
+  expect((await run($, 'band off')).text).toBe(`The band above the prompt is hidden in every session. /${COMMAND} band on shows it.`)
+  expect(seen.store.isBandHidden).toBe(true)
+  expect(await drawn($, 'vscode')).toBe('engine') // at once
+  files[LIVE] = live(clock, 'hearing', 0.5, 'Yes')
+  await clock.advance(1000)
+  expect(await drawn($, 'terminal')).toBe('engine')
+  expect((await run($, 'band')).text).toBe(`The band above the prompt is hidden. /${COMMAND} band on shows it.`)
+  expect((await run($, 'band on')).text).toMatch(/^The band above the prompt is shown in every session while voice is on/)
+  files[LIVE] = live(clock, 'hearing', 0.5, 'Yes')
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toMatch(/^🎙 Hearing you/)
+  // voice off: no band, whatever another listener writes
+  await run($, 'off')
+  files[LIVE] = live(clock, 'listening')
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toBe('engine')
+})
+
+test('the band\'s state: fresh and written since this listener started, else Starting; Speaking from the voice', async () => {
+  const at = (t: number, mode = 'hearing', more = {}) => JSON.stringify({ t, mode, level: 0.333, heard: 'yes', ...more })
+  const listening = { listeningSince: NOW - 5000, isSpeaking: false }
+  expect(bandOf(at(NOW - 100), NOW, listening)).toEqual({ mode: 'hearing', level: 0.35, heard: 'yes' })
+  expect(bandOf(at(NOW - 1999), NOW, listening).mode).toBe('hearing')
+  expect(bandOf(at(NOW - 2000), NOW, listening).mode).toBe('starting') // older than 2 s: gone
+  expect(bandOf(at(NOW - 6000), NOW, { ...listening, isSpeaking: true }).mode).toBe('speaking')
+  expect(bandOf(at(NOW - 100), NOW, { listeningSince: NOW - 50, isSpeaking: false }).mode).toBe('starting') // an earlier listener's
+  expect(bandOf(at(NOW - 100, 'off'), NOW, listening).mode).toBe('starting')
+  expect(bandOf(at(NOW - 100, 'singing'), NOW, listening).mode).toBe('starting')
+  expect(bandOf('{"t":', NOW, listening).mode).toBe('starting')
+  expect(bandOf(null, NOW, listening).mode).toBe('starting')
+  expect(bandOf(at(NOW - 100), NOW, { listeningSince: null, isSpeaking: false })).toEqual(BAND_OFF) // not this session's listener
+  expect(bandOf(at(NOW - 100, 'hearing', { level: 7, heard: 'x'.repeat(400) }), NOW, listening)).toMatchObject({ level: 1, heard: 'x'.repeat(300) })
+  expect(bandLine(BAND_OFF)).toBe('')
+})
+
+test('the pauses: stored values in range, the open one never shorter', async () => {
+  expect(pausesOf(undefined, undefined)).toEqual({ pause: 2.5, openPause: 5 })
+  expect(pausesOf(3, 4)).toEqual({ pause: 3, openPause: 4 })
+  expect(pausesOf(6, 4)).toEqual({ pause: 6, openPause: 6 })
+  expect(pausesOf('3', 99)).toEqual({ pause: 2.5, openPause: 5 })
+  const now = { pause: 2.5, openPause: 5 }
+  expect(pauseArgs('pause', now)).toBe(null)
+  expect(pauseArgs('pause 3s', now)).toEqual({ pause: 3, openPause: 5 })
+  expect(pauseArgs('pause 7', now)).toEqual({ pause: 7, openPause: 7 })
+  expect(pauseArgs('pause 2,5 4', now)).toEqual({ pause: 2.5, openPause: 4 })
+  expect(pauseArgs('pause 4 2', now)).toEqual({ pause: 4, openPause: 4 })
+  expect(typeof pauseArgs('pause NaN', now)).toBe('string')
 })
 
 // ── the plain functions ──

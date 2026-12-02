@@ -1,7 +1,7 @@
 // grimoire-voice · what is said and what Claude is told, as plain functions (no `$`), so the tests
 // read them without an engine. Ported from the voice prototype's speak.mjs (`plain`, `clip`,
 // `spoken`, and the voice lists), with code spans and paths now left out of speech, not read aloud.
-import type { VoiceMode } from '../types'
+import type { Band, BandMode, MeterProps, VoiceMode } from '../types'
 
 // The slash command's name. Not `voice`: Claude Code ships `/voice` (its own voice mode, `[hold|tap|off]`),
 // and `$.command.register` refuses a built-in's name.
@@ -31,6 +31,8 @@ export const SECTION =
   `If you ask a question, say the question, your recommendation and the choices. ` +
   `Otherwise say what you did or found and what comes next. ` +
   `Write everything above that paragraph as you normally would. ` +
+  `The user may answer by voice, and a spoken answer can arrive cut off mid-sentence: ` +
+  `if their message stops mid-sentence, reply only "${MARK} Go on." and do nothing else, no tool call and no action, so they can finish. ` +
   `If the user asks for another voice (a British voice, a man's voice), call the ${TOOL_NAME} tool: ` +
   `"voices" lists them, then "use" with a voice's name switches to it for every session and plays a sample.`
 
@@ -131,7 +133,8 @@ export function usage(mode: VoiceMode): string {
   const now = mode === 'off' ? 'off' : mode === 'read' ? 'on, read-only' : 'on, speaking and listening'
   return (
     `Voice is ${now} in this session. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
-    `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice.`
+    `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
+    `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt.`
   )
 }
 
@@ -248,8 +251,44 @@ export const LISTEN_ID = 'local.grimoire-voice.listen'
 export const listenApp = (vh: string) => `${vh}/VoiceListen.app`
 export const stateFolder = (vh: string) => `${vh}/state`
 
-// How long a pause in words sends the answer.
+// How long a pause in words sends the answer, and how long when the sentence is left open (it ends
+// on "like", "because", "the": the listener's language tagger decides). Both are settings, kept for
+// every session ($.store), between PAUSE_MIN and PAUSE_MAX seconds, the open one never shorter.
 export const PAUSE_SECONDS = 2.5
+export const OPEN_PAUSE_SECONDS = 5
+export const PAUSE_MIN = 1
+export const PAUSE_MAX = 15
+export type Pauses = { pause: number; openPause: number }
+
+const isPause = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= PAUSE_MIN && v <= PAUSE_MAX
+
+// The pauses as stored, each falling back to its default when unset or out of range.
+export function pausesOf(pause: unknown, openPause: unknown): Pauses {
+  const p = isPause(pause) ? pause : PAUSE_SECONDS
+  return { pause: p, openPause: Math.max(p, isPause(openPause) ? openPause : OPEN_PAUSE_SECONDS) }
+}
+
+// `/talk pause` with its arguments: none (null: say what they are), the pause, or the pause and the
+// open one, in seconds. A pause alone keeps the open one, lengthened to it if shorter. What is not
+// a number in range is a string saying what is.
+export function pauseArgs(args: string, now: Pauses): Pauses | string | null {
+  const given = String(args ?? '').trim().split(/\s+/).slice(1).filter(Boolean)
+  if (given.length === 0) return null
+  const n = given.map((g) => Number(g.replace(/s$/i, '').replace(',', '.')))
+  if (given.length > 2 || !n.every(isPause)) return `A pause is a number of seconds from ${PAUSE_MIN} to ${PAUSE_MAX}: /${COMMAND} pause 2.5, or /${COMMAND} pause 2.5 5 to set the one left open too.`
+  const [pause, open] = n as [number, number | undefined]
+  return { pause, openPause: Math.max(pause, open ?? now.openPause) }
+}
+
+const seconds = (n: number) => `${Number(n.toFixed(2))} s`
+
+// What /talk pause says: the pauses now, and how to change them, or that they changed.
+export function pauseText(p: Pauses, isChanged: boolean): string {
+  const rule = `after a ${seconds(p.pause)} pause, or ${seconds(p.openPause)} when the sentence is left open ("like", "because", "the")`
+  return isChanged
+    ? `From the next answer, in every session, your answer is sent ${rule}.`
+    : `Your answer is sent ${rule}. /${COMMAND} pause <seconds> [<seconds left open>] changes them for every session.`
+}
 
 // build.sh builds the app, or with --check says whether the one in place is built from these sources.
 export const buildArgv = (root: string, vh: string, check = false) => ['/bin/sh', `${root}/listen/build.sh`, ...(check ? ['--check'] : []), '--out', listenApp(vh), '--id', LISTEN_ID]
@@ -286,12 +325,12 @@ export const RELAY = [
   'wait "$reader"',
 ].join('\n')
 
-// One listener, for one answer (--once): the relay, the app, the pause, the state folder, and the
-// processes it follows besides the relay (Claude Code's, so a session that dies never leaves the
-// microphone on).
-export const relayArgv = (vh: string, owner?: string) => [
+// One listener, for one answer (--once): the relay, the app, the pauses, the state folder, and
+// the processes it follows besides the relay (Claude Code's, so a session that dies never leaves
+// the microphone on).
+export const relayArgv = (vh: string, p: Pauses, owner?: string) => [
   '/bin/sh', '-c', RELAY, 'grimoire-voice-listen', stateFolder(vh), listenApp(vh),
-  '--once', '--pause', String(PAUSE_SECONDS), '--state', stateFolder(vh), ...(owner ? ['--owner', owner] : []),
+  '--once', '--pause', String(p.pause), '--open-pause', String(p.openPause), '--state', stateFolder(vh), ...(owner ? ['--owner', owner] : []),
 ]
 
 // While the listener runs, what speaks is marked for it the prototype's way, until the listener
@@ -348,3 +387,80 @@ export function heard(events: readonly ListenerEvent[]): Heard {
   if (code !== undefined) return { kind: 'cancelled' }
   return { kind: 'crashed' }
 }
+
+// ── the band (spec D12) ──
+
+// The listener's live state, which it writes about ten times a second while it runs:
+// {"t": ms, "mode": …, "level": 0…1, "heard": "…"}.
+export const liveFile = (vh: string) => `${stateFolder(vh)}/live.json`
+
+// The band is polled this often while it shows, and this often while it does not. A live state
+// older than STALE_MS is a listener gone (it writes every 100 ms).
+export const BAND_FAST_MS = 120
+export const BAND_SLOW_MS = 1000
+export const STALE_MS = 2000
+
+export const BAND_OFF: Band = { mode: 'off', level: 0, heard: '' }
+
+const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'paused', 'speaking', 'error']
+
+// What the band shows in this session. While its listener runs (since `listeningSince`), the
+// listener's live state says, when it is fresh and written since that listener started; until it
+// is, the listener is starting. Otherwise the Mac voice reading a reply is Speaking, and nothing
+// else shows.
+export function bandOf(live: string | null, now: number, own: { listeningSince: number | null; isSpeaking: boolean }): Band {
+  if (own.listeningSince !== null && live !== null) {
+    try {
+      const raw = JSON.parse(live) as { t?: unknown; mode?: unknown; level?: unknown; heard?: unknown }
+      const t = Number(raw.t) || 0
+      const mode = raw.mode as BandMode
+      if (now - t < STALE_MS && t >= own.listeningSince && LIVE_MODES.includes(mode)) {
+        const level = Math.min(1, Math.max(0, Number(raw.level) || 0))
+        return { mode, level: Math.round(level * 20) / 20, heard: String(raw.heard ?? '').slice(-300) }
+      }
+    } catch {
+      // between two writes, or not yet written: as if stale
+    }
+  }
+  if (own.isSpeaking) return { ...BAND_OFF, mode: 'speaking' }
+  if (own.listeningSince !== null) return { ...BAND_OFF, mode: 'starting' }
+  return BAND_OFF
+}
+
+export const sameBand = (a: Band, b: Band) => a.mode === b.mode && a.level === b.level && a.heard === b.heard
+
+// What each state is called, and the hint under it while nothing moves.
+export const BAND_LABEL: Record<Exclude<BandMode, 'off'>, string> = {
+  starting: '🎙 Starting',
+  listening: '🎙 Listening',
+  hearing: '🎙 Hearing you',
+  paused: '⏸ Paused',
+  speaking: '🔊 Claude is speaking',
+  error: '⚠ Not listening',
+}
+const BAND_HINT: Partial<Record<BandMode, string>> = {
+  starting: 'allow the microphone if macOS asks',
+  listening: 'talk when ready; a pause sends it',
+  paused: 'resume from the menu bar',
+  error: 'see the menu bar or listen.log',
+}
+
+// What the band's Client module draws (hooks/meter.tsx), the words included, so they are written once.
+export const meterProps = (b: Band): MeterProps => ({ ...b, label: b.mode === 'off' ? '' : BAND_LABEL[b.mode], hint: BAND_HINT[b.mode] ?? '' })
+
+// The microphone's level as a bar of blocks.
+const BLOCKS = '▁▂▃▄▅▆▇█'
+export const levelBar = (level: number, width = 20) => {
+  const full = Math.round(Math.min(1, Math.max(0, level)) * width)
+  return BLOCKS.charAt(7).repeat(full) + BLOCKS.charAt(0).repeat(width - full)
+}
+
+// The band as one line, where the surface draws no Client module (the editor, the phone).
+export const bandLine = (b: Band) =>
+  b.mode === 'off' ? '' : `${BAND_LABEL[b.mode]}${b.mode === 'listening' || b.mode === 'hearing' ? ` ${levelBar(b.level)}` : ''}`
+
+// What /talk band says.
+export const bandText = (isHidden: boolean, isChanged: boolean) =>
+  isHidden
+    ? `The band above the prompt is hidden${isChanged ? ' in every session' : ''}. /${COMMAND} band on shows it.`
+    : `The band above the prompt is shown${isChanged ? ' in every session' : ''} while voice is on: Starting, Listening, Hearing you, Claude is speaking. /${COMMAND} band off hides it.`
