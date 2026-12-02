@@ -106,6 +106,7 @@ import {
   pauseArgs,
   pausesOf,
   pauseText,
+  plainLine,
   playArgv,
   playFolder,
   privateArgv,
@@ -335,12 +336,14 @@ async function write($: EngineInterface, s: Settings, text: string, voice: Voice
 // What the listener says of the voice it plays, naming the reply (another reply's is not this
 // voice's): on; off once read to its end, which ends the voice once every sentence is written (a
 // late sentence turns it on again); cut when the person talked over it, the listener having stopped
-// it and removed the queue, so the writer stops too.
+// it and removed the queue, so the writer stops too. A listener without voice processing plays none
+// (the mod does, takeOver), but Stop in its menu cuts the reply the mod reads, and says so.
 function heardVoice($: EngineInterface, e: { on: boolean; cut?: boolean; reply?: string }) {
   const voice = speaking
   const q = voice?.queue
-  if (!voice || !q || q.isTaken || e.reply !== q.id) return
+  if (!voice || !q || e.reply !== q.id) return
   if (e.cut) return void talkedOver($, voice).catch(() => {})
+  if (q.isTaken) return
   q.isHeard = e.on
   q.isSaid = !e.on
   if (q.isSaid && q.isWritten) voiceDone(voice)
@@ -502,16 +505,35 @@ async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string)
 // after each wait (the build, the engine's answers, the listener's end, the abort) once the count
 // has moved, the last check right before its words are submitted. Like the voice, a reload forgets
 // it, and the module's children die with it. `since` is when it started, for the band; `work` the
-// turn it watches, null for an answer.
+// turn it watches, null for an answer; `isPlain` once it said it listens without Apple's voice
+// processing, and so plays no voice (plain).
 type Relay = ReturnType<EngineInterface['process']['spawn']>
-let listener: { relay: Relay; since: number; work: string | null } | null = null
+let listener: { relay: Relay; since: number; work: string | null; isPlain: boolean } | null = null
 let listening = 0
 
 // Listens for an answer asked for and not yet running (a build to wait for, the engine's answers): a
 // reply queued meanwhile waits for that listener rather than play here. A listener while Claude
-// works never plays the voice, so a reply queued then (a voice's sample) is played here.
+// works never plays the voice, nor one without voice processing, so a reply queued then (a voice's
+// sample) is played here.
 let opening = 0
-const isUnheard = () => (listener === null || listener.work !== null) && opening === 0
+const isUnheard = () => (listener === null || listener.work !== null || listener.isPlain) && opening === 0
+
+// A listener started without Apple's voice processing (it could not start with it on this Mac): it
+// listens, but the voice's echo would be all in its microphone, so it plays none and drops what it
+// hears while one plays. The mod plays each reply itself, as read-only does (takeOver), and talking
+// over it no longer stops it on speakers. Why is said once a session, the band says it while it
+// listens (PLAIN_HINT).
+let isPlainSaid = false
+
+function plain($: EngineInterface, s: Settings, me: NonNullable<typeof listener>, why: string | undefined) {
+  if (listener !== me) return
+  me.isPlain = true
+  if (!isPlainSaid) {
+    isPlainSaid = true
+    $.ui.log(plainLine(why ?? 'it could not start with it', tilde(`${stateFolder(s.vh)}/listen.log`, s.home)))
+  }
+  if (speaking?.queue && isUnheard()) void takeOver($, speaking)
+}
 
 // The main agent's turn while it runs (turn.start to turn.complete), and the one an interruption is
 // aborting, with what its end wakes. The words of an interruption wait for that end, ABORT_WAIT_MS at
@@ -619,7 +641,7 @@ async function listen($: EngineInterface) {
       return
     }
     const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null, w.key) })
-    const me = { relay, since, work }
+    const me = { relay, since, work, isPlain: false }
     listener = me
     opened()
     // The band shows it from now, not from its next poll: the checks above take a moment.
@@ -636,7 +658,8 @@ async function listen($: EngineInterface) {
         events.push(...lines.events)
         for (const e of lines.events) {
           if (turn !== listening) continue
-          if (e.type === 'speaking') heardVoice($, e)
+          if (e.type === 'ready' && e.voiceProcessing === false) plain($, s, me, e.why)
+          else if (e.type === 'speaking') heardVoice($, e)
           else if (e.type === 'interrupt' && work !== null && interrupted === null) interrupted = interrupt($, work, turn)
           else if (e.type === 'utterance') {
             capturing = turn
