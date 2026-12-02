@@ -226,13 +226,15 @@ test('a linked worktree: the main checkout\'s pointer is read', async ($, on) =>
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/main/.claude/worktrees/wt1' }))
   on('command.register', (_: unknown, e: any) => ({ value: { command: e.name } }))
-  on('clock.every', () => ({ value: { cancel() {} } }))
+  // the engine's own shapes, so the type check holds these stubs to what the engine returns
+  on('clock.every', () => ({ value: undefined }))
   const files: Record<string, string> = { '/main/.grimoire/live/plugin-root': '/opt/grimoire\n', '/opt/grimoire/.claude-plugin/plugin.json': '{"name":"grimoire"}' }
-  on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }))
-  on('fs.stat', () => ({ value: { size: 1 } }))
+  on('fs.read', (_: unknown, e: any) => { const text = files[e.path]; return text === undefined ? { deny: 'ENOENT' } : { value: text } })
+  on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false } }))
+  const ran = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
   on('process.run', (_: unknown, e: any) => {
     seen.argv.push([...e.argv])
-    return e.argv[0] === 'git' ? { value: { exitCode: 0, stdout: '/main/.git\n', stderr: '' } } : { value: { exitCode: 0, stdout: JSON.stringify(RUN), stderr: '' } }
+    return e.argv[0] === 'git' ? ran('/main/.git\n') : ran(JSON.stringify(RUN))
   })
   on('ui.status', (_: unknown, e: any) => { seen.status.push(e.text); return { value: undefined } })
   on('ui.open', () => ({ value: { isPlaced: true } }))

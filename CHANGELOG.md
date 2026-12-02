@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.53.1 — the pre-push hook checks the mods: their types and their tests
+
+grimoire-live is TypeScript, and its types are what keep the pane in step with `scripts/live.mjs`. Nothing ran its type check or its tests on its own: `npm test` runs `.test.mjs` files, CI has no Claude binary, and `claude plugin test` ran only when someone typed it. It had drifted already: four type errors in its own test file, which `claude plugin validate` reports as warnings and passes.
+
+- **The pre-push hook checks each mod** (`mods/<name>/`) on the pushed commit, after the drift and evals checks: `claude plugin validate --strict` (a type error fails it, where plain `validate` only warns), then `claude plugin test`. About two seconds more. A failure names the ref, the mod and the check, and shows each type error with its file, or the failing tests without the passing ones.
+- **It needs a Claude that has `plugin test`:** `GRIMOIRE_CLAUDE` when set, else `claude` on PATH, else the desktop app's own binary. Without one (an older Claude has no `plugin test`), the push goes through and says once that the mods went unchecked.
+- **The four type errors are fixed.** The linked-worktree test's stubs return the engine's own shapes (a timer with no value, a stat with its kind, a process result with its truncation flags), so the check holds them to what the engine returns.
+- **Tests** (`scripts/pre-push.test.mjs`, 41): a stand-in Claude covers a pass, a type error, a failing test, an older Claude and a missing one, so they run in CI. P-10 runs this machine's real Claude when there is one, on a real type error and a real failing test.
+
 ## 0.53.0 — the product from the user's side, what a plan changes before it runs, and what drifted after
 
 The same talk asked for a map of the product as its users see it. Running the loop asked for the rest: a schema change or a new screen should be read before it is built, and what drifted from the plan should be shown at the end of every run, not found in a diff. All of it is checked without a model call, and none of it blocks a run.
