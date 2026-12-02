@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.54.0 — talking with Claude: grimoire-voice
+
+Roasts are long written conversations, and they read better spoken: hear Claude's question, answer out loud, cut Claude off. A prototype on a Mac showed it works, and where it breaks (talking over Claude on speakers, a pause that cuts sentences, nothing that installs it). This release moves it into an optional plugin, Mac only, that grimoire core knows nothing about (design: `docs/specs/2026-12-02-voice-plugin-design.md`).
+
+- **A new optional plugin, `grimoire-voice` 0.1.0** (`mods/grimoire-voice`, `/plugin install grimoire-voice@grimoire`), Mac only. `/talk read` has the Mac read Claude's replies aloud in this session, and `/talk off` stops. The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice` command. While voice is on, a system section asks Claude to end each reply with one 🔊 paragraph written to be heard. Only that paragraph is spoken, by the Mac's own voice, with code, paths and markup left out. A reply without one has its first 400 characters spoken, cleaned. A subagent's turn and an interrupted one are never spoken, and typing a prompt stops the voice. On another system, or in a session that runs on another machine, `/talk` says why and turns nothing on.
+
 ## 0.53.0 — the product from the user's side, what a plan changes before it runs, and what drifted after
 
 The same talk asked for a map of the product as its users see it. Running the loop asked for the rest: a schema change or a new screen should be read before it is built, and what drifted from the plan should be shown at the end of every run, not found in a diff. All of it is checked without a model call, and none of it blocks a run.

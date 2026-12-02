@@ -12,6 +12,11 @@
       "name": "grimoire-live",
       "source": "./mods/grimoire-live",
       "description": "Optional: grimoire live in Claude Code's interface: the build loop's run in a pane, the manager briefing above the prompt, the run's cost on the status line, graph_diff's risk on its row."
+    },
+    {
+      "name": "grimoire-voice",
+      "source": "./mods/grimoire-voice",
+      "description": "Optional, Mac only: talk with Claude. Each reply ends with a short paragraph the Mac reads aloud; your voice never leaves your Mac."
     }
   ]
 }

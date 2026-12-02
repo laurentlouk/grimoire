@@ -1,0 +1,8 @@
+{
+  "name": "grimoire-voice",
+  "version": "0.1.0",
+  "description": "Talk with Claude on a Mac: each reply ends with a short paragraph written to be heard, and the Mac reads it aloud. Optional, Mac only, on-device.",
+  "author": { "name": "Laurent Loukopoulos", "url": "https://github.com/laurentlouk" },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
