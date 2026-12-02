@@ -46,7 +46,9 @@ is still JavaScript, and moves here one file at a time.
 2. **Comments** stay, or go through the engine build's stripper, which proves the same.
 3. **Modules are merged**, dependencies first, into one scope: no renaming, no wrapper. Each module
    follows a `// ── src/<path>` line. The build refuses what one scope cannot hold: a top-level name
-   declared in two modules, an import cycle, a default export, a renamed import, a re-export.
+   declared in two modules, an import cycle, a default export, a renamed import, a re-export, and a global
+   one module uses (`process`, `setTimeout`) that another binds at the top level, which one scope would
+   hand it (tsc cannot see that: each source is a module there).
 4. **The file is checked** for its runtime (above), then stamped: the sha256 of the build's format, the
    target and every source, which are listed, and the sha256 of the file's text above the stamp.
 

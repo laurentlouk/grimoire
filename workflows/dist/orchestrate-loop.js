@@ -7125,4 +7125,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 17550506ee681988286245472ba8dddda085d93f8acf0c80aefcbc69ae2a9e27 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 20a75553675ab5da421792b87bb01d83812e9fd1be6f15717913a96775576a28 · do not edit: scripts/build-engine.mjs

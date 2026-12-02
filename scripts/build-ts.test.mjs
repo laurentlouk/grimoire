@@ -165,6 +165,8 @@ if (can) {
     ['Date.now(), Math.random() and an argless new Date', wfTarget, { 'src/w/main.ts': `${META}export function main() { return [Date.now(), Math.random(), new Date(), new Date(0)] }\n` }, /Date\.now; line \d+: Math\.random; line \d+: new Date\(\)$/],
     ['a node script importing a package', nodeTarget, { 'src/n/main.ts': "import ts from 'typescript'\nexport const v = ts\n" }, /Node's built-ins only, by their node: name/],
     ['a node: built-in by its bare name', nodeTarget, { 'src/n/main.ts': "import { readFileSync } from 'fs'\nexport const r = readFileSync\n" }, /by their node: name/],
+    ['a global another module would read as this one\'s top-level name', nodeTarget, { 'src/n/main.ts': "import { flags } from './b.ts'\nexport const args = (): string[] => [...process.argv, ...flags]\n", 'src/n/b.ts': 'const process = { argv: [] as string[] }\nexport const flags: string[] = process.argv\n' }, /src\/n\/main\.ts uses `process` without declaring or importing it, and src\/n\/b\.ts binds `process` at the top level/],
+    ['a built-in one module imports, read as a global by another', nodeTarget, { 'src/n/main.ts': "import { wait } from './b.ts'\nexport const later = (f: () => void): unknown => setTimeout(f, 1) && wait\n", 'src/n/b.ts': "import { setTimeout } from 'node:timers/promises'\nexport const wait = setTimeout\n" }, /src\/n\/main\.ts uses `setTimeout` without declaring or importing it, and src\/n\/b\.ts binds `setTimeout`/],
     ['a Workflow script over its cap', { ...wfTarget, maxBytes: 200 }, { 'src/w/main.ts': `${META}export function main() { return 1 }\n` }, /would be \d+ bytes, over its cap of 200 .*"comments": "strip"/],
   ]
   for (const [name, target, files, want] of refusals) {

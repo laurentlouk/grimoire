@@ -341,7 +341,7 @@ function isPureLiteral(node) {
 export function analyze(js, parser, file) {
   const tree = parser.parse(js)
   if (tree.rootNode.hasError) throw new Error(`${file}: the JavaScript does not parse`)
-  const mod = { file, js, shebang: null, imports: [], exported: new Set(), names: [], cuts: [], clauses: [], meta: null, mainExported: false, dynamic: [] }
+  const mod = { file, js, shebang: null, imports: [], exported: new Set(), names: [], cuts: [], clauses: [], meta: null, mainExported: false, dynamic: [], used: new Set(), declared: new Set() }
   const refuse = (node, why) => { throw new Error(`${file}:${node.startPosition.row + 1}: ${why}`) }
   for (const st of tree.rootNode.namedChildren) {
     if (st.type === 'hash_bang_line') { mod.shebang = st.text; mod.cuts.push({ s: st.startIndex, e: st.endIndex, line: true }); continue }
@@ -390,8 +390,17 @@ export function analyze(js, parser, file) {
     }
     if (DECLS.has(st.type)) mod.names.push(...boundNames(st).map((nm) => ({ name: nm, node: st })))
   }
+  // Every name the module uses, and every name it declares at any depth (a declaration, a parameter, a
+  // catch binding, a function or class name): what it uses and never declares is a global, or an import.
+  const declare = (node) => { if (node) for (const nm of boundNames(node)) mod.declared.add(nm) }
   const walk = (n) => {
     if (n.type === 'call_expression' && n.childForFieldName('function')?.type === 'import') mod.dynamic.push(n)
+    if (n.type === 'identifier' || n.type === 'shorthand_property_identifier') mod.used.add(n.text)
+    else if (n.type === 'variable_declarator') declare(n.childForFieldName('name'))
+    else if (n.type === 'formal_parameters') for (const p of n.namedChildren) declare(p)
+    else if (n.type === 'arrow_function' || n.type === 'catch_clause') declare(n.childForFieldName('parameter'))
+    else if (n.type === 'for_in_statement' && n.childForFieldName('kind')) declare(n.childForFieldName('left'))
+    if (/^(function|generator_function|class)(_declaration|_expression)?$/.test(n.type) || n.type === 'class') declare(n.childForFieldName('name'))
     for (const c of n.namedChildren) walk(c)
   }
   walk(tree.rootNode)
@@ -480,6 +489,17 @@ export function merge(target, mods) {
     }
     if (m !== entry && m.shebang) throw new Error(`${m.file}: only the entry's first line may be a shebang`)
     if (m !== entry && m.meta) throw new Error(`${m.file}: only the entry exports \`meta\``)
+  }
+  // One scope also means a module's global can be captured: a name a module uses without declaring or
+  // importing it (`process`, `URL`, `setTimeout`) would read another module's top-level binding of
+  // that name once merged. tsc cannot see it (each source is a module there), so the build refuses it.
+  for (const m of mods) {
+    const own = new Set(m.imports.flatMap((imp) => [imp.default, imp.namespace, ...imp.named.map((x) => x.local)]).filter(Boolean))
+    for (const name of m.used) {
+      if (m.declared.has(name) || own.has(name)) continue
+      const other = owner.get(name)
+      if (other && other.file !== m.file) throw new Error(`${m.file} uses \`${name}\` without declaring or importing it, and ${other.file} binds \`${name}\` at the top level: merged into one scope, ${m.file} would read ${other.file}'s. Rename it in ${other.file}, or import it where it is used`)
+    }
   }
   if (wf) {
     if (!entry.meta) throw new Error(`${entry.file}: a workflow's entry exports \`const meta = {…}\`, the Workflow tool's literal`)

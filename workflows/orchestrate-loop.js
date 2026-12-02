@@ -1136,8 +1136,8 @@ const MARKER_TITLE_MAX = 120
 const RECONCILE_OUTPUT_BUDGET = 28000
 const CHECKPOINT_TASK_CAP = 250 // checkpoint tasks the reconcile checks per repo, newest first; each one's line in the script is short (id and 12-character SHAs), the output budget is what binds
 const TASK_ID_RE = /^[A-Za-z0-9._#/-]{1,64}$/ // a landed task id the run will check and absorb (the script refuses any other)
-// The script itself is a stage of its own, workflows/stages/reconcile.js (built beside this engine as
-// dist/reconcile.js), run through the runtime's workflow() before anything is dispatched: it kept the
+// The script itself is a stage of its own, written in TypeScript in src/workflows/stages/reconcile/
+// (built beside this engine as dist/reconcile.js, by npm run build), run through the runtime's workflow() before anything is dispatched: it kept the
 // engine's build ~11 KB further under the Workflow tool's limit. A stage shares nothing with the engine
 // but its arguments and its return value, so the repos, their run branches, the checkpoint's tasks and
 // the constants above go in `args`. STAGE_API is the contract both sides check: a stage that does not
