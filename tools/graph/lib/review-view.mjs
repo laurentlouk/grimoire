@@ -12,7 +12,7 @@ export function reviewClient(ctx) {
   const { D, h, st, render } = ctx
   const V = D.view || {}
   const R = V.review || null
-  const PART = { data: ['Data model', 'data'], architecture: ['Architecture', 'architecture'], flows: ['User flows', 'flows'] }
+  const PART = { data: ['Data model', 'data'], architecture: ['Architecture', 'architecture'], flows: ['User flows', 'flows'], reach: ['Reach', null] } // the reach has no tab: its entries are code to read
   const STATE = { 'planned-built': ['built as planned', 'ok'], pending: [V.kind === 'before' ? 'to build' : 'not built', V.kind === 'before' ? 'muted' : 'warn'], 'built-differently': ['built differently', 'warn'], unknown: ['state unknown', 'muted'] }
   const EXPLAIN = (R && R.explain) || {}
   const ackText = (i) => (i.ack === 'acked' ? `acknowledged by ${i.by}` : i.ack === 'stale' ? 'acknowledgement stale: edited since' : 'not acknowledged')
@@ -33,7 +33,7 @@ export function reviewClient(ctx) {
     h('div', { class: 'muted' }, `why: ${i.why}`))
   const parts = (items) => Object.keys(PART).map((p) => {
     const xs = items.filter((i) => i.part === p)
-    return xs.length ? h('div', { class: 'rvpart' }, h('h4', null, `${PART[p][0]} (${xs.length}) `, go(PART[p][1])), h('ul', { class: 'rvlist' }, xs.map(change))) : null
+    return xs.length ? h('div', { class: 'rvpart' }, h('h4', null, `${PART[p][0]} (${xs.length}) `, PART[p][1] ? go(PART[p][1]) : null), h('ul', { class: 'rvlist' }, xs.map(change))) : null
   })
   const head = () => h('div', { class: 'rvhead' },
     h('h2', null, R.title),

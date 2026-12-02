@@ -4,7 +4,8 @@
 // never written into the file. The only thing ever written back is an acknowledgement (serve.mjs).
 //
 // The file: docs/specs/<date>-<topic>.delta.json, 2-space JSON
-//   { schema: 1, spec: 'docs/specs/<date>-<topic>-design.md', data: [Change], architecture: [Change] }
+//   { schema: 1, spec: 'docs/specs/<date>-<topic>-design.md', data: [Change], architecture: [Change],
+//     flows?: [Change], reach?: [ReachEntry] }
 //   Change { id, op: add | change | remove | rename, target, before?, after?, why, slice?,
 //            origin: planned | unplanned, ack?: { by, at, hash } }
 //   `architecture` holds the architecture's changes, in the same shape, its targets naming the
@@ -20,7 +21,10 @@
 //   type), a connection { label?, variant?, via?, note? }, a boundary { kind?, wraps } (add: wraps);
 //   a rename: a component's { id }, a boundary's { label } (a connection has no name: remove it and
 //   add the new one). Their states are computed by lib/arch-change.mjs, against the diagrams.
-//   Ids are unique across both lists: an acknowledgement names a change by its id alone.
+//   `reach` (optional) holds what roast's closing sweep found the design reaches: { id, target:
+//   def:<path>#<qualified name> | file:<path>, disposition: change | unaffected | out-of-scope, why,
+//   slice?, origin, ack? }, checked against the branch by lib/reach-change.mjs.
+//   Ids are unique across every list: an acknowledgement names a change by its id alone.
 //
 // Targets address an element the way diff.mjs identifies it (KEY), so a target resolves exactly
 // where the diff matches: names in any letter case where the dialect's are (SQLite), a key by its
@@ -88,6 +92,7 @@ import { KEY, NAME, foldOf } from './diff.mjs'
 import { parseJson } from './readers/json-lines.mjs'
 import { TYPES, VARIANTS, BOUNDARY_KINDS, ID } from '../arch.mjs'
 import { flowChangeErrors } from '../flows-change.mjs'
+import { reachEntryErrors, isReachTarget } from '../reach-change.mjs'
 
 export const OPS = ['add', 'change', 'remove', 'rename']
 export const ORIGINS = ['planned', 'unplanned']
@@ -96,7 +101,7 @@ export const KIND_WORD = { entity: 'table', field: 'column', key: 'key', index: 
 const LIST = { field: 'fields', key: 'keys', index: 'indexes', relation: 'relations' }
 const ROLES = ['primary', 'unique', 'partition', 'sort', 'ttl']
 const KEYS = ['id', 'op', 'target', 'before', 'after', 'why', 'slice', 'origin', 'ack']
-const TOP = ['schema', 'spec', 'data', 'architecture', 'flows'] // flows: optional, the user flows maps' changes (flows-change.mjs)
+const TOP = ['schema', 'spec', 'data', 'architecture', 'flows', 'reach'] // flows: optional, the user flows maps' changes (flows-change.mjs); reach: optional, what the design reaches (reach-change.mjs)
 
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const str = (x) => typeof x === 'string' && x.trim() !== ''
@@ -211,11 +216,12 @@ export function validateDelta(doc) {
   if (!Array.isArray(doc.data)) errors.push('data: an array of changes to the data model ([] when none)')
   if (!Array.isArray(doc.architecture)) errors.push('architecture: an array of changes to the architecture ([] when none)')
   if (doc.flows !== undefined && !Array.isArray(doc.flows)) errors.push('flows: an array of changes to the user flows maps (or leave it out)')
+  if (doc.reach !== undefined && !Array.isArray(doc.reach)) errors.push('reach: an array of what the design reaches, from roast\'s closing sweep (or leave it out)')
   const seen = new Map()
-  for (const list of ['data', 'architecture', 'flows']) {
+  for (const list of ['data', 'architecture', 'flows', 'reach']) {
     ;(Array.isArray(doc[list]) ? doc[list] : []).forEach((c, i) => {
       const at = `${list}[${i}]${isObj(c) && str(c.id) ? ` (${c.id})` : ''}`
-      for (const e of (list === 'data' ? changeErrors : list === 'architecture' ? archChangeErrors : flowsChangeErrors)(c)) errors.push(`${at}: ${e}`)
+      for (const e of (list === 'data' ? changeErrors : list === 'architecture' ? archChangeErrors : list === 'flows' ? flowsChangeErrors : reachEntryErrors)(c)) errors.push(`${at}: ${e}`)
       if (isObj(c) && str(c.id)) { if (seen.has(c.id)) errors.push(`${at}: the id ${q(c.id)} is ${seen.get(c.id)}'s too: ids are unique`); else seen.set(c.id, `${list}[${i}]`) }
     })
   }
@@ -586,8 +592,10 @@ export function setAcks(text, edits, list = 'data') {
 //   again writes nothing twice); one that would not validate is refused with its problems, and the
 //   others still go in. `errors`: the file itself does not validate (nothing is written, text null).
 //   An entry whose target is the architecture's (component:, connection:, boundary:, isArchTarget)
-//   goes to `architecture`, checked as one; the others to `data`. A repository named component,
-//   connection or boundary is therefore never the target of an appended data change.
+//   goes to `architecture`, checked as one; a reach target's (def:, file:, isReachTarget) to `reach`,
+//   checked as a reach entry, the list made when the file has none; the others to `data`. A
+//   repository named component, connection, boundary, def or file is therefore never the target of
+//   an appended data change.
 //   `text` is the file with the added changes after the last one of their list, every other byte
 //   kept: one per line when its changes are written on one line each, else spread in its own
 //   indentation. A layout the edit cannot handle is written whole, after the same check (setAcks'
@@ -596,25 +604,25 @@ export function appendChanges(text, entries) {
   const { errors } = parseDelta(text)
   if (errors.length) return { text: null, added: [], already: [], refused: [], errors }
   const doc = JSON.parse(text)
-  const have = new Set([...doc.data, ...doc.architecture].map((c) => c.id))
+  const have = new Set(['data', 'architecture', 'flows', 'reach'].flatMap((l) => (Array.isArray(doc[l]) ? doc[l] : []).map((c) => c.id)))
   const added = [], already = [], refused = []
   for (const e of Array.isArray(entries) ? entries : []) {
     if (!isObj(e) || !str(e.id)) { refused.push({ id: isObj(e) && typeof e.id === 'string' ? e.id : null, errors: ['id: a non-empty string, unique in the file'] }); continue }
     if (have.has(e.id)) { already.push(e.id); continue }
-    const errs = e.origin !== 'unplanned' ? [`origin ${q(e.origin)}: only an unplanned change is appended`] : e.ack !== undefined ? ['ack: an appended change is not acknowledged yet'] : (isArchTarget(e.target) ? archChangeErrors : changeErrors)(e)
+    const errs = e.origin !== 'unplanned' ? [`origin ${q(e.origin)}: only an unplanned change is appended`] : e.ack !== undefined ? ['ack: an appended change is not acknowledged yet'] : (isArchTarget(e.target) ? archChangeErrors : isReachTarget(e.target) ? reachEntryErrors : changeErrors)(e)
     if (errs.length) { refused.push({ id: e.id, errors: errs }); continue }
     have.add(e.id)
     added.push(e)
   }
   if (!added.length) return { text, added: [], already, refused, errors: [] }
-  const byList = { data: added.filter((x) => !isArchTarget(x.target)), architecture: added.filter((x) => isArchTarget(x.target)) }
-  const want = { ...doc, data: [...doc.data, ...byList.data], architecture: [...doc.architecture, ...byList.architecture] }
+  const byList = { data: added.filter((x) => !isArchTarget(x.target) && !isReachTarget(x.target)), architecture: added.filter((x) => isArchTarget(x.target)), reach: added.filter((x) => isReachTarget(x.target)) }
+  const want = { ...doc, data: [...doc.data, ...byList.data], architecture: [...doc.architecture, ...byList.architecture], ...(doc.reach || byList.reach.length ? { reach: [...(doc.reach || []), ...byList.reach] } : {}) }
   const nl = text.includes('\r\n') ? '\r\n' : '\n'
   const unit = (/\n([ \t]+)"/.exec(text) || [, '  '])[1]
   const ids = added.map((x) => x.id)
   try {
     let out = text
-    for (const list of ['data', 'architecture']) if (byList[list].length) out = appendTo(out, list, byList[list], nl, unit)
+    for (const list of ['data', 'architecture', 'reach']) if (byList[list].length) out = appendTo(out, list, byList[list], nl, unit) // a list the file lacks throws: written whole below
     if (JSON.stringify(JSON.parse(out)) === JSON.stringify(want)) return { text: out, added: ids, already, refused, errors: [] }
   } catch {}
   const whole = (JSON.stringify(want, null, unit) + (/\r?\n$/.test(text) ? '\n' : '')).split('\n').join(nl)

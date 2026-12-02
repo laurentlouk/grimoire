@@ -487,15 +487,12 @@ function routesGone(g, code, based) {
   return gone
 }
 
-export function changeImpact(g, project, base, { repo = null, depth = 2, text = true, data = null, diff = null } = {}) {
-  const files = diff || readDiff(base, project, repo)
-  const isCode = (p) => { const l = p && langOf(p); return !!l && l !== 'other' }
-  const code = files.filter((f) => isCode(f.path || f.oldPath))
-  const others = files.filter((f) => !isCode(f.path || f.oldPath))
-  const inDiff = new Set(files.flatMap((f) => [f.path && `${f.repo}|${f.path}`, f.oldPath && `${f.repo}|${f.oldPath}`].filter(Boolean)))
-  const head = `Changes against ${base.text}`
-  if (!files.length) return `${head}: none (the working tree matches it).`
-
+// The definitions a diff changed, the index (the working tree) against the base: added (+), removed
+// (-), modified (~, with `sig` when its signature changed) or moved (>, removed here and added there
+// under the same qualified name), each with its file; and the notes on what could not be compared.
+// `code`: the diff's code files (readDiff, filtered). → { live: [{ op, node?, was?, file, sig? }], notes,
+// based: the base's definitions and routes per file (baseDefs), read once for the routes gone too }
+export function diffDefinitions(g, project, code) {
   const based = baseDefs(code, project)
   const fileRow = g.db.prepare('SELECT * FROM files WHERE repo = ? AND path = ?')
   const defsOf = g.db.prepare("SELECT n.*, f.repo, f.path, f.lang FROM nodes n JOIN files f ON f.id = n.file_id WHERE n.file_id = ? AND n.kind != 'file'")
@@ -523,7 +520,20 @@ export function changeImpact(g, project, base, { repo = null, depth = 2, text = 
     const to = added.find((a) => a.op === '+' && a.node.kind === c.was.kind && a.node.qualname === c.was.qualname && a.file !== c.file)
     if (to) { c.op = '>'; c.node = to.node; to.op = null; if ((c.was.signature || '') !== (to.node.signature || '')) c.sig = { was: c.was.signature, now: to.node.signature } }
   }
-  const live = changes.filter((c) => c.op)
+  return { live: changes.filter((c) => c.op), notes, based }
+}
+
+export function changeImpact(g, project, base, { repo = null, depth = 2, text = true, data = null, diff = null } = {}) {
+  const files = diff || readDiff(base, project, repo)
+  const isCode = (p) => { const l = p && langOf(p); return !!l && l !== 'other' }
+  const code = files.filter((f) => isCode(f.path || f.oldPath))
+  const others = files.filter((f) => !isCode(f.path || f.oldPath))
+  const inDiff = new Set(files.flatMap((f) => [f.path && `${f.repo}|${f.path}`, f.oldPath && `${f.repo}|${f.oldPath}`].filter(Boolean)))
+  const head = `Changes against ${base.text}`
+  if (!files.length) return `${head}: none (the working tree matches it).`
+
+  const { live, notes, based } = diffDefinitions(g, project, code)
+  const fileRow = g.db.prepare('SELECT * FROM files WHERE repo = ? AND path = ?')
   const count = (op) => live.filter((c) => c.op === op).length
   const sigs = live.filter((c) => c.sig && c.op === '~').length
   const out = [`${head}: ${files.length} file(s) (${code.length} code, ${others.length} other), ${live.length} definition(s): ${count('~')} modified${sigs ? ` (${sigs} with a new signature)` : ''}, ${count('+')} added, ${count('-')} removed, ${count('>')} moved`]
