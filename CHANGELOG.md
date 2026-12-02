@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.55.1 — a voice Claude picks speaks in Kokoro, not the Mac voice
+
+In a live test, Claude picked `af_heart` through grimoire-voice's `talk` tool, and the sample line was read by the Mac voice. Kokoro never started. grimoire-voice ran it as `python -I kokoro-say.py … --voice af_heart`. Claude Code's built-in security mod (`sec-default`) treats what follows a script's file as that script's data, but with a flag right after the interpreter it found no script file. So it read every argument, and the reply on standard input, as text handed to Python to run. `af_heart` repeated the model's own `talk` call, so it refused the child, and the mod fell back to the Mac voice. Any reply could be refused the same way, whenever its text repeated an argument of a model's call that was still held.
+
+- **grimoire-voice 0.1.1 starts Kokoro with the script right after Python** (`kokoroArgv`, and `kokoroQueueArgv` from it), so the security mod reads the voice, the folders and the reply as the script's data. Python is still isolated, as `-I` did it, by its environment (`KOKORO_ENV`): `PYTHONSAFEPATH=1` (not the script's folder), `PYTHONNOUSERSITE=1` (not the user's site), and the host's `PYTHONPATH` and `PYTHONHOME` set empty (which Python reads as unset). Its path is the standard library and the environment's own packages, as before.
+- **Tests** (`hooks/register.test.tsx`, 108): Kokoro's command and its environment, for a reply played by the mod and one queued for the listener.
+
 ## 0.55.0 — talking with Claude: grimoire-voice
 
 Roasts are long written conversations, and they read better spoken: hear Claude's question, answer out loud, cut Claude off. A prototype on a Mac showed it works, and where it breaks (talking over Claude on speakers, a pause that cuts sentences, nothing that installs it). This release moves it into an optional plugin, Mac only, that grimoire core knows nothing about (design: `docs/specs/2026-12-02-voice-plugin-design.md`).

@@ -88,7 +88,9 @@ import {
 // ifVersion land only at it), the files every session shares (mic.json, voice.json, voices/), kept
 // apart from the writes and removals above, and which Claude Code processes have ended (kill -0)
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
-type Child = { argv: string[]; input?: string; isAborted: boolean; end: (code?: number, stderr?: string) => void }
+// Kokoro's environment: what Python's -I did, by variables (an empty one reads as unset)
+const ISOLATED = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
+type Child = { argv: string[]; input?: string; env?: Record<string, string>; isAborted: boolean; end: (code?: number, stderr?: string) => void }
 type Relay = { argv: string[]; isAborted: boolean; isEnded: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
 type Seen = {
   said: Utterance[]
@@ -351,7 +353,7 @@ function world(on: any, opts: World = {}): Seen {
       }
       return { value: { code: relay.isAborted ? null : 0, signal: relay.isAborted ? 'SIGTERM' : null } }
     }
-    const child: Child = { argv: [...e.argv], input: e.input, isAborted: false, end: () => {} }
+    const child: Child = { argv: [...e.argv], input: e.input, env: e.env, isAborted: false, end: () => {} }
     const ended = new Promise<{ code: number | null; stderr?: string }>((resolve) => {
       child.end = (code = 0, stderr) => resolve({ code, stderr })
       next.signal?.addEventListener('abort', () => { child.isAborted = true; resolve({ code: null }) })
@@ -624,7 +626,9 @@ test('a yes installs Kokoro: the setup\'s argv, the Mac voice while it runs, the
   expect(seen.logs).toEqual([`grimoire-voice: the natural voice is installed and reads replies from now on, as af_heart. /${COMMAND} voices lists the others.`])
   await complete($, '🔊 Now in the natural voice.')
   await clock.settle()
-  expect(seen.kokoro.map((c) => [c.argv, c.input])).toEqual([[[`${VH}/kokoro/.venv/bin/python`, '-I', expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart'], 'Now in the natural voice.']])
+  // the script right after Python, so Claude Code's security mod reads the rest as its data, and
+  // Python isolated by its environment, as -I would
+  expect(seen.kokoro.map((c) => [c.argv, c.input, c.env])).toEqual([[[`${VH}/kokoro/.venv/bin/python`, expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart'], 'Now in the natural voice.', ISOLATED]])
   expect(seen.said[0]!.isAborted).toBe(true) // the Mac voice's reply was cut by the newer one
   expect(seen.said).toHaveLength(1)
 
@@ -790,7 +794,7 @@ const lastReply = (seen: Seen) => {
   const id = queued(seen).at(-1)![6]!
   return { id, dir: `${STATE}/play/sess-a/${id}` }
 }
-const KOKORO_QUEUE = (dir: string) => [`${VH}/kokoro/.venv/bin/python`, '-I', expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart', '--queue', dir]
+const KOKORO_QUEUE = (dir: string) => [`${VH}/kokoro/.venv/bin/python`, expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart', '--queue', dir]
 
 test(`/${COMMAND}: the section, a listener at once, its answer submitted as the user's own words, one for interruption words while Claude works, then one after each reply`, async ($, on) => {
   const clock = mock.clock(on)
@@ -854,7 +858,7 @@ test('talking over the voice: the listener cuts it and empties its queue, the mo
   await clock.settle()
   const { id, dir } = lastReply(seen)
   // Kokoro writes it, a wav a sentence, into the reply's folder
-  expect(seen.kokoro.map((c) => [c.argv, c.input])).toEqual([[KOKORO_QUEUE(dir), SAID]])
+  expect(seen.kokoro.map((c) => [c.argv, c.input, c.env])).toEqual([[KOKORO_QUEUE(dir), SAID, ISOLATED]])
   seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
   // another reply's word is not this voice's
   seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: '0000000000001-0001' })
