@@ -206,6 +206,8 @@ body.searching .node.is-hit { opacity: 1; box-shadow: 0 0 0 3px #d29922; }
 }
 .link-chip:hover { border-color: var(--violet); }
 .link-chip small { margin-left: 6px; font: 11px var(--tech); color: var(--faint); }
+.links.phase { align-items: center; margin-bottom: 6px; }
+.phase-name { flex: 0 0 100%; font: 11px var(--tech); color: var(--faint); }
 
 ol.order { margin: 0; padding: 0; list-style: none; }
 ol.order li { display: grid; grid-template-columns: 30px 1fr; gap: 14px; padding: 16px 0; border-top: 1px solid var(--line-soft); }

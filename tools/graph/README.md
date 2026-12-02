@@ -910,7 +910,7 @@ Unacknowledging removes `ack`. `serve --delta <file>` picks the delta shown firs
 
 ## Architecture diagrams
 
-A diagram is `docs/architecture/<name>.architecture.json` (`graph.architectureDir` moves the folder). [archify](https://github.com/tt-a1i/archify) was the example. The format is grimoire's own, shaped by what the code graph can check and free to evolve with it (no dependency, no compatibility promise):
+A diagram is `docs/architecture/<name>.architecture.json` (`graph.architectureDir` moves the folder). The format is grimoire's own, shaped by what the code graph can check and free to evolve with it (no dependency, no compatibility promise):
 
 - `components`: `id`, `label`, `sublabel`, `type` (frontend · backend · worker · database · messagebus · cloud · security · external · library · cli), `paths` (globs of its code), `imports` (package prefixes reaching it), `sources` (as `repo:path:start-end`), `note`, `tag`, optional `col`/`row`;
 - `connections`: `from`, `to`, `label`, `variant` (default · emphasis · security · async · dashed), `via` (for what carries a line the code graph cannot see);

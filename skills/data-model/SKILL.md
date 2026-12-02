@@ -163,6 +163,7 @@ Open the page locally (`open` on macOS, `xdg-open` on Linux). Point the user at 
 Reply with:
 
 - the file's path;
+- the page, open at the Data tab, and what to look at there (the list above);
 - what the refined map adds, in a sentence or two;
 - what was left out and why;
 - the check's result (no drift; the gaps left).

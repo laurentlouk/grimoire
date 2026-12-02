@@ -1,0 +1,76 @@
+[
+  {
+    "id": 1,
+    "query": "This brief is a wall of text, nobody on the team can read it. Rewrite workflows/briefs/gate.md so it reads well, but the loop must behave exactly the same.",
+    "should_trigger": true,
+    "expected_output": "Rewrites in the house style (short sentences, bullets, numbered steps, small tables) while keeping the frontmatter, every instruction at its strength, the verbatim zones, cited headings, phrases tests match and machine-read structures. Finds the tests that read the file first, checks the new text against the original sentence by sentence, then runs those tests, the style check and the drift check.",
+    "expectations": [
+      {
+        "text": "Finds the tests that read the file before editing, and keeps the phrases they match",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Keeps every rule, number, command and status name, with the same never/always/only/must strength",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Leaves fenced blocks, JSON shapes and printed line formats byte for byte",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs the style check, the drift check and the tests that read the file",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Write the commit message for these staged changes.",
+    "should_trigger": false,
+    "expected_output": "A commit message is not a Markdown file people and agents read as instructions; the writing skill is not for commit messages, which follow the repository's own convention.",
+    "expectations": [
+      {
+        "text": "Does not apply the writing skill to a commit message",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Follows the repository's commit conventions instead",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Crystallize wants to add a new skill for our deploy runbook. Draft its SKILL.md.",
+    "should_trigger": true,
+    "expected_output": "Drafts the skill in the house style: frontmatter with name equal to the directory and a description saying what, when and when not; a one-to-three sentence summary; numbered steps with bold names; rules as bullets; the output format in a fenced block; and an evals/evals.json with at least three cases (one that triggers, one that does not, one edge case). No sentence over 60 words.",
+    "expectations": [
+      {
+        "text": "Gives the frontmatter a name matching the directory and a description with what, when and when not",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Opens with a short summary and uses numbered steps with bold step names",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Adds evals/evals.json with at least three cases, including one that should not trigger",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Keeps every sentence under the 60-word limit",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

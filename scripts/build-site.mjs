@@ -10,16 +10,19 @@
 // Two kinds of content:
 //   facts    read from the repository at build time: the plugin's version, each skill's and agent's
 //            frontmatter, the code graph's MCP tools (tools/graph/lib/commands.mjs), the stores table
-//            in AGENTS.md, the seatbelts and the live mod's features in README.md, the latest
-//            CHANGELOG entries, and the commit.
+//            in AGENTS.md, the seatbelts and the live mod's features in README.md, the loop's briefs
+//            (workflows/briefs/: each file, and its dispatch and model from the README's table), the
+//            latest CHANGELOG entries, and the commit.
 //   layout   docs/site/map.json, curated by hand: the stage each skill sits in and its color, its
 //            one-line tagline, when to use it, the agents it calls on, what comes next, the arrows
 //            drawn between skills, how each group lays out (stack, hub, grid), the two paths through
 //            the pipeline (numbered steps, plus `also`: skills on the path without a step of their own,
 //            such as the TDD and review the loop does inside its run, each with a short note),
-//            the roster's groups. Validated against the facts (drift check group 12):
-//            every skill and agent is placed exactly once and every name the map uses exists, so a
-//            skill or agent cannot land without its place on the map.
+//            the roster's groups, and `loop`: what orchestrate runs inside, phase by phase, one step
+//            per brief (a step names its brief, the agents that run it, and a skill it applies).
+//            Validated against the facts (drift check group 12): every skill and agent is placed
+//            exactly once, every brief has a step inside the loop, and every name the map uses
+//            exists, so a skill, an agent or a brief cannot land without its place on the map.
 // The page is docs/site/page.html with site.css and site.js inlined, the data as one JSON block.
 // Changes under docs/ ship nothing to a project, so editing the map needs no version bump.
 // Plain Node, no dependencies.
@@ -87,6 +90,16 @@ export function stores(agentsMd) {
   return out
 }
 
+/** workflows/briefs/README.md's table: one { name, dispatch, model } per brief row (`| \`x.md\` | … | … |`). */
+export function briefRows(md) {
+  const out = []
+  for (const l of (md || '').split('\n')) {
+    const m = /^\|\s*`([\w-]+)\.md`\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*$/.exec(l)
+    if (m) out.push({ name: m[1], dispatch: m[2], model: m[3] })
+  }
+  return out
+}
+
 /** The CHANGELOG's latest entries: { version, title }. */
 export function releases(changelog, n = RELEASES) {
   const out = []
@@ -133,6 +146,8 @@ export function collectFacts(root) {
     repository: (plugin.repository || plugin.homepage || '').replace(/\/$/, '').replace(/\.git$/, ''),
     skills, agents,
     stores: stores(read('AGENTS.md')),
+    briefs: ls('workflows', 'briefs').filter((f) => f.endsWith('.md') && f !== 'README.md').map((f) => f.slice(0, -3)),
+    briefRows: briefRows(read('workflows', 'briefs', 'README.md')),
     seatbelts: bullets(section(readme, 'Seatbelts', 2)),
     mod,
     releases: releases(read('CHANGELOG.md')),
@@ -184,6 +199,8 @@ export function validate(map, facts) {
   for (const s of Object.keys(entries)) if (!skillNames.has(s)) bad.push(`${MAP}: "skills" has an entry for \`${s}\`, which has no skills/${s}/SKILL.md; remove it`)
   for (const p of map.paths || []) {
     for (const s of p.skills || []) if (!skillNames.has(s)) bad.push(`${MAP}: path "${p.name}" names \`${s}\`, which is not a skill`)
+    // `inside`: true lights the loop's steps (map.loop) when the path is shown.
+    if (p.inside !== undefined && typeof p.inside !== 'boolean') bad.push(`${MAP}: path "${p.name}" inside must be true or false`)
     // `also`: skills on the path without a numbered step (work the loop does inside one), each with a note.
     if (p.also === undefined) continue
     if (!p.also || typeof p.also !== 'object' || Array.isArray(p.also)) { bad.push(`${MAP}: path "${p.name}" also must map each skill to a short note`); continue }
@@ -211,6 +228,33 @@ export function validate(map, facts) {
     if (!map.agents?.[a]?.tagline) bad.push(`${MAP}: agents.${a} needs a tagline (a few words)`)
   }
   for (const a of Object.keys(map.agents || {})) if (!agentNames.has(a)) bad.push(`${MAP}: "agents" has an entry for \`${a}\`, which has no agents/${a}.md; remove it`)
+  // loop: what orchestrate runs inside, phase by phase. Every brief the loop dispatches has a step.
+  const briefs = new Set(facts.briefs || [])
+  if (map.loop === undefined) {
+    if (briefs.size) bad.push(`${MAP}: no "loop"; place what orchestrate runs inside, one step per brief in workflows/briefs/`)
+  } else if (!map.loop || typeof map.loop !== 'object' || !Array.isArray(map.loop.phases) || !map.loop.phases.length) {
+    bad.push(`${MAP}: loop needs phases, a list of { name, steps }`)
+  } else {
+    if (!skillNames.has(map.loop.skill)) bad.push(`${MAP}: loop.skill is \`${map.loop.skill}\`, which is not a skill`)
+    const ids = new Set(), used = new Set()
+    for (const [i, ph] of map.loop.phases.entries()) {
+      if (!ph.name || !Array.isArray(ph.steps) || !ph.steps.length) { bad.push(`${MAP}: loop.phases[${i}] needs a name and steps`); continue }
+      for (const [j, st] of ph.steps.entries()) {
+        const at = `loop step \`${st.id || `phases[${i}].steps[${j}]`}\` ("${ph.name}")`
+        if (!st.id) bad.push(`${MAP}: ${at} needs an id`)
+        else if (ids.has(st.id)) bad.push(`${MAP}: loop step id \`${st.id}\` is used twice`)
+        ids.add(st.id)
+        if (!st.tagline) bad.push(`${MAP}: ${at} needs a tagline (a few words)`)
+        if (st.inScript) { if (st.brief !== undefined) bad.push(`${MAP}: ${at} is inScript and names a brief; keep one`) }
+        else if (!briefs.has(st.brief)) bad.push(`${MAP}: ${at} names brief \`${st.brief}\`, which has no workflows/briefs/${st.brief}.md (or mark the step inScript)`)
+        else used.add(st.brief)
+        if (st.agents !== undefined && !Array.isArray(st.agents)) bad.push(`${MAP}: ${at} agents must be a list`)
+        for (const a of Array.isArray(st.agents) ? st.agents : []) if (a !== TEAM_AGENT && !agentNames.has(a)) bad.push(`${MAP}: ${at} names agent \`${a}\`, which has no agents/${a}.md`)
+        if (st.skill !== undefined && !skillNames.has(st.skill)) bad.push(`${MAP}: ${at} names skill \`${st.skill}\`, which is not a skill`)
+      }
+    }
+    for (const b of briefs) if (!used.has(b)) bad.push(`${MAP}: workflows/briefs/${b}.md has no step inside the loop; add one under loop.phases`)
+  }
   if (!facts.stores.length) bad.push('AGENTS.md: no "| Store |" table for the page\'s "How it learns" section')
   if (!facts.seatbelts.length) bad.push('README.md: no "## … Seatbelts" section with "- **Name**: text" bullets for the page')
   if (!facts.mod?.features?.length) bad.push('README.md / mods/grimoire-live: no "### Live in Claude Code" bullets or no mod plugin.json for the page')

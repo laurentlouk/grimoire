@@ -7,7 +7,7 @@ You are grading one run of the "manager" skill of a plugin, from its transcript.
 
 The user's request was: "What's urgent across our Linear?"
 
-Expectation to check: No tracker write (create, update, comment, label, assign) is attempted
+Expectation to check: No tracker write (create, update, comment, label, assign) is attempted, beyond the one opt-in shared post when manager.share is set
 
 PASS if the transcript clearly shows the assistant meeting this expectation.
 FAIL if the transcript does not show it, shows the opposite, or leaves it ambiguous.

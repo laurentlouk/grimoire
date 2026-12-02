@@ -4,7 +4,7 @@
 import { mkdtempSync, readFileSync, rmSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { frontmatter, section, bullets, stores, releases, validate, renderPage, siteUrl, siteProblems, build, TEAM_AGENT } from './build-site.mjs'
+import { frontmatter, section, bullets, stores, releases, briefRows, validate, renderPage, siteUrl, siteProblems, build, TEAM_AGENT } from './build-site.mjs'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 let PASS = 0, FAIL = 0
@@ -26,6 +26,10 @@ eq(stores(agentsMd), [
   { name: 'Docs', kind: '', what: 'team truth', where: '`docs/`', writtenBy: 'humans' },
 ], 'the stores table: one entry per row, the bold name and its kind split')
 eq(stores('no table'), [], 'no stores table: none')
+eq(briefRows('| Brief | Dispatch | Model |\n|---|---|---|\n| `index.md` | verify design artifacts + slice index | sonnet |\n| `stuck-judge.md` | rules on the stuck watch | haiku (`economy.judgeModel`) |\n\n`x.md` prose'), [
+  { name: 'index', dispatch: 'verify design artifacts + slice index', model: 'sonnet' },
+  { name: 'stuck-judge', dispatch: 'rules on the stuck watch', model: 'haiku (`economy.judgeModel`)' },
+], "the briefs table: one row per brief, with its dispatch and model")
 eq(releases('# Changelog\n\n## 0.2.0 — second\n\ntext\n\n## 0.1.0 — first\n', 1), [{ version: '0.2.0', title: 'second' }], 'releases: the latest entries first, capped')
 
 // ── validate ─────────────────────────────────────────────
@@ -87,6 +91,34 @@ eq(validate(m, facts), [
   'docs/site/map.json: edges[0] names `ghost`, which is not a skill on the map',
   'docs/site/map.json: edges[1] must be [from, to]',
 ], 'an arrow joins two skills on the map, any two')
+// loop: what orchestrate runs inside, one step per brief
+const loopFacts = { ...facts, briefs: ['implement', 'ship'] }
+const withLoop = () => ({ ...good(), loop: { skill: 'roast', phases: [
+  { name: 'Build', steps: [{ id: 'implement', tagline: 'build it', brief: 'implement', agents: [TEAM_AGENT, 'reviewer'], skill: 'to-plan' }, { id: 'preview', tagline: 'nothing runs', inScript: true }] },
+  { name: 'Land', steps: [{ id: 'ship', tagline: 'push it', brief: 'ship' }, { id: 'seal', tagline: 'marker', brief: 'ship' }] },
+] } })
+eq(validate(withLoop(), loopFacts), [], 'a loop that gives every brief a step, naming only what exists, passes (a brief may serve two steps)')
+eq(validate(good(), loopFacts), ['docs/site/map.json: no "loop"; place what orchestrate runs inside, one step per brief in workflows/briefs/'], 'briefs and no loop fails')
+eq(validate(good(), facts), [], 'no briefs, no loop needed')
+m = withLoop(); m.loop.phases[1].steps = [{ id: 'seal', tagline: 'marker', brief: 'shipp' }]
+eq(validate(m, loopFacts), [
+  'docs/site/map.json: loop step `seal` ("Land") names brief `shipp`, which has no workflows/briefs/shipp.md (or mark the step inScript)',
+  'docs/site/map.json: workflows/briefs/ship.md has no step inside the loop; add one under loop.phases',
+], 'a brief without a step fails, and a step names a brief that exists')
+m = withLoop(); m.loop.skill = 'nope'; m.loop.phases[0].steps.push({ id: 'implement', brief: 'implement', agents: ['ghost'], skill: 'nah' })
+eq(validate(m, loopFacts), [
+  'docs/site/map.json: loop.skill is `nope`, which is not a skill',
+  'docs/site/map.json: loop step id `implement` is used twice',
+  'docs/site/map.json: loop step `implement` ("Build") needs a tagline (a few words)',
+  'docs/site/map.json: loop step `implement` ("Build") names agent `ghost`, which has no agents/ghost.md',
+  'docs/site/map.json: loop step `implement` ("Build") names skill `nah`, which is not a skill',
+], 'a step has a unique id and a tagline, and names agents and skills that exist')
+m = withLoop(); m.loop.phases[0].steps[1].brief = 'ship'; m.paths[0].inside = 'yes'
+eq(validate(m, loopFacts), [
+  'docs/site/map.json: path "Walk" inside must be true or false',
+  'docs/site/map.json: loop step `preview` ("Build") is inScript and names a brief; keep one',
+], 'an in-script step names no brief, and a path lights the loop with true or false')
+
 eq(validate(good(), { ...facts, seatbelts: [], stores: [] }).length, 2, 'the README and AGENTS.md sections the page reads must still be there')
 
 // ── the page ─────────────────────────────────────────────
@@ -114,6 +146,9 @@ try {
   ok(built.facts.graphTools.length > 0 && built.facts.graphTools.every((t) => t.name.startsWith('graph_') && t.description), 'the code graph tools come from its registry')
   eq(built.facts.version, JSON.parse(readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version, 'the page carries the plugin version')
   ok(!/\{\{[A-Z_]+\}\}/.test(page), 'no placeholder is left in the page')
+  const briefFiles = readdirSync(path.join(ROOT, 'workflows', 'briefs')).filter((f) => f.endsWith('.md') && f !== 'README.md').map((f) => f.slice(0, -3)).sort()
+  eq(built.facts.briefs.slice().sort(), briefFiles, 'every brief of the loop is in the page')
+  eq(briefFiles.filter((b) => !built.facts.briefRows.some((r) => r.name === b)), [], "each brief's dispatch and model come from the briefs README table")
   ok(existsSync(path.join(out, '.nojekyll')), 'Pages serves it as is (.nojekyll)')
 } finally { rmSync(out, { recursive: true, force: true }) }
 

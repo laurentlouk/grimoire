@@ -41,6 +41,12 @@ Only decisions the owner holds travel back as a question: product/UX calls, cost
 
 The rule lives in the definitions themselves: `templates/team-agent.md`, every `agents/*.md`, the loop's briefs and dispatch header, and the skills that ask. So a project does not have to add it to its own instructions.
 
+### One house style for what agents read
+
+Skills, agent definitions, briefs, personas and templates follow the `writing` skill: short sentences with one idea each, numbered steps when order matters, bullets for rules, small tables for choices. A rewrite never changes what the text makes an agent do.
+
+The drift check holds the part a script can measure: no prose sentence over 60 words in those files (`scripts/style-check.mjs`). Every new skill or agent, and every `crystallize` patch, is written this way.
+
 ### The code graph: a map for research, the code is the territory
 
 `tools/graph` indexes every repository of the project with tree-sitter (14 languages with relations: TypeScript, TSX, JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift). The result is a local SQLite graph, served to agents as the `graph_*` MCP tools. It holds:
@@ -123,7 +129,7 @@ They follow the repo's own conventions. They are off by default: enable one per 
 | `test-engineer` | sonnet (loop overrides per task) | getting untested code under test: highest seam, characterization tests, the red step |
 
 ## Adding an agent
-1. Write `agents/<name>.md` (frontmatter `name`, `description`, optional `tools`, `model`; body is the system prompt).
+1. Write `agents/<name>.md` (frontmatter `name`, `description`, optional `tools`, `model`; body is the system prompt), in the house style of the `writing` skill.
 2. Add its row here.
 3. Team agent, specialist or reviewer: create `memory/agents/<name>.md` and add the "Your memory (read it first)" section to its definition.
 4. Cover it in the evals of the skill that dispatches it (`skills/<skill>/evals/evals.json`): evals are written per skill, and there is no per-agent eval suite.

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.57.0 — debug, help and writing; the house style is a rule; the map shows inside orchestrate
+
+Three skills fill obvious gaps, the readable style of 0.56.1 becomes a checked rule, and the public map opens up what `orchestrate` runs.
+
+- **`debug`** (`skills/debug/SKILL.md`): for a bug whose cause is not obvious (a wrong result, a crash, a flaky test, a regression). Reproduce it, narrow it down (bisect, halve the input, check halfway along the path), state the cause in one sentence with its `path:line`, pin it with a failing regression test through `tdd`, fix only the cause, then look for the same pattern elsewhere. A retry, a sleep or a skipped test is never the fix. It reports in a fixed format.
+- **`help`** (`skills/help/SKILL.md`): which skill next. It reads where the project stands (setup, specs, plans, open pull requests, halted loop runs), matches the user's goal to one skill, and answers `Next / Why / Then`. Read-only: it never starts the skill.
+- **`writing`** (`skills/writing/SKILL.md`): the house style for what people and agents read, and how to rewrite a file without changing what it makes an agent do (frontmatter, verbatim zones, cited headings, phrases tests match and parsed tables stay as they are).
+- **The style is a rule.** `scripts/style-check.mjs` (drift check group 13) fails on any prose sentence over 60 words in skills, agents, briefs, personas and templates. `AGENTS.md` says every new skill or agent is written this way, and `crystallize` (its skill and its loop brief) writes every skill it creates or patches in that style.
+- **The map shows inside orchestrate.** A new band, "Inside orchestrate", lays out the loop's seven phases (start, plan each task, build, review, land, when work is stuck, finish). Each step names its brief, the agent that runs it and its model, read from `workflows/briefs/README.md`. The "Run it unattended" path lights them. `scripts/build-site.mjs` fails until every loop brief has a step, so a new brief cannot land without its place.
+- **The map places the new skills**: `debug` under Build, `help` and `writing` under Any time. The README's skill list and the box table list them, with `user-flows` and `explore`, which the table was missing.
+- **No outside names.** The architecture skill, the graph's README and code, the memory README and the README no longer name the tools they took ideas from. The rule they carried stays: a diagram tool a user names is a reference for the look, never installed, called or converted to.
+- **Evals**: three cases each for `debug`, `help` and `writing` (`evals/debug-*`, `evals/help-*`, `evals/writing-*`).
+- **The rewrite of 0.56.1, tested for behaviour.** 35 eval cases ran as a dry run: an answerer that saw only the request, the skills' descriptions and the skill it picked, then a separate grader with the expectations. They covered the 9 new cases, the cases where a new skill could take another's trigger (`tdd`, `manager`, `implement`, `explore`, `roast`, `to-plan`), and one case for each rewritten skill. All 35 picked the right skill, and 118 of 124 expectations passed. Every miss traced to text that was already there before the rewrite, or to the answerer cutting its answer short.
+- **Fixed from those misses** (each was in the text before 0.56.1):
+  - `user-flows` hands off every rule with its status (it holds, or it breaks with its path), not only the broken ones;
+  - `data-model` replies with the page, open at the Data tab;
+  - `launch-agent` reminds a team agent that its `NEEDS_CONTEXT` question says what it checked and what is still unknown, as `implement` and `AGENTS.md` say;
+  - the eval `manager-1` allows the one opt-in shared post its skill permits.
+- **Tests**: `scripts/style-check.test.mjs` (15), and `scripts/build-site.test.mjs` for the loop's validation and the briefs table.
+
 ## 0.56.2 — the docs agree with themselves and with the engine
 
 The readability rewrite in 0.56.1 kept every instruction as it was, including some that contradicted another file or the engine. Each one is now settled against the code or the evals.
