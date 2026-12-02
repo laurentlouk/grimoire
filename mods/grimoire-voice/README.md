@@ -35,7 +35,7 @@ Claude is told about voice in two ways. A system section asks for the 🔊 parag
 
 ## Answering by voice
 
-After each reply, while voice is on with `/talk`, a small app, the listener, turns your answer into text on your Mac and sends it as your prompt, as if you had typed it, once you stop for 2.5 seconds. Pauses are counted from your last new word, so noise and breathing do not hold the answer open, and fillers alone ("um", "uh") send nothing. Nothing listens while Claude works. Typing a prompt stops the listening, and the next reply listens again.
+After each reply, while voice is on with `/talk`, a small app, the listener, turns your answer into text on your Mac and sends it as your prompt, as if you had typed it, once you stop for 2.5 seconds. Pauses are counted from your last new word, so noise and breathing do not hold the answer open, and fillers alone ("um", "uh") send nothing. Nothing listens, and nothing is sent, while Claude works: any prompt that starts a turn stops the listening, whether you type it or it comes from another session or a plugin, and the next reply listens again.
 
 - **On your Mac only.** The listener always uses on-device recognition. Where your Mac cannot recognize your language itself, listening stays off and says why; it never falls back to a server.
 - **Built on your Mac, on first use.** `listen/build.sh` compiles `listen/listen.swift` with the Xcode Command Line Tools into `~/.claude/grimoire-voice/VoiceListen.app`, signed so the permissions you give it survive rebuilds. It is rebuilt only when its source changes. Without the tools, voice stays read-only and names `xcode-select --install`.

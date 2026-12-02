@@ -19,8 +19,10 @@
 //     sample (spec D11). Claude reaches the same two through a tool when asked for a voice in words.
 //   - Listening (spec D3, D9, D6): after each reply, one listener (listen/listen.swift, built from
 //     its source on this Mac the first time, into the voice folder) hears one answer, on this Mac
-//     only, and the mod submits it as the person's own words once they pause. A typed prompt stops
-//     it. Without the Command Line Tools, or where it fails, voice stays on, read-only, and says why.
+//     only, and the mod submits it as the person's own words once they pause. Nothing listens, and
+//     nothing is sent, while Claude works: any prompt that starts a turn (typed, another session's,
+//     a plugin's) stops it. Without the Command Line Tools, or where it fails, voice stays on,
+//     read-only, and says why.
 //
 // A thread keeps the system prompt it started with, so the section reaches the model from the next
 // thread or compaction on. Turning voice on or off mid-thread therefore also leaves the model a note
@@ -289,23 +291,24 @@ async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string)
 // ── answering by voice ──
 
 // The listener hearing the answer under way: one per reply (--once), behind its relay. A newer one,
-// a typed prompt, /talk read and /talk off let go of the relay, and the listener ends with it.
-// `listening` counts every start and stop, so a start still waiting on the engine knows when it was
-// overtaken. Like the voice, a reload forgets it, and the module's children die with it.
+// a prompt that starts a turn, /talk read and /talk off let go of the relay, and the listener ends
+// with it. Nothing listens, and nothing is sent, while Claude works (spec D3), so `listening` counts
+// every stop and every turn started: a listen remembers the count it was asked at, and gives up
+// after each wait (the build, the engine's answers, the listener's end) once the count has moved,
+// the last check right before its answer is submitted. Like the voice, a reload forgets it, and the
+// module's children die with it.
 type Relay = ReturnType<EngineInterface['process']['spawn']>
-let listener: { relay: Relay; isCancelled: boolean } | null = null
+let listener: Relay | null = null
 let listening = 0
 
 function stopListening() {
   listening += 1
-  const l = listener
+  const relay = listener
   listener = null
-  if (!l) return
-  l.isCancelled = true
-  void l.relay.return(undefined as never).catch(() => {})
+  void relay?.return(undefined as never).catch(() => {})
 }
 
-// The build under way in this session: listening starts when it ends, never before.
+// The build under way in this session: listening waits for it, and never starts before it ends.
 let building: Promise<void> | null = null
 
 // Whether the listener can run here: built from this plugin's sources ('ready'), to be built first
@@ -326,7 +329,7 @@ async function listeningOff($: EngineInterface, why: string) {
 }
 
 // The listener built into the voice folder (listen/build.sh, a few seconds), its progress on the
-// status line, then listening starts.
+// status line. A listen asked for meanwhile waits for it (listen).
 function build($: EngineInterface, s: Settings): Promise<void> {
   building ??= (async () => {
     let failed = ''
@@ -342,23 +345,26 @@ function build($: EngineInterface, s: Settings): Promise<void> {
   })().finally(() => {
     building = null
   })
-  return building.then(() => listen($))
+  return building
 }
 
-// One listener for one answer. Its JSON lines arrive in pieces on the relay's output; how it ended
-// decides what follows (settle).
-async function listen($: EngineInterface) {
+// One listener for one answer, asked for when the count stood at `asked`: after a build under way,
+// and only if nothing stopped listening or started a turn since. Its JSON lines arrive in pieces on
+// the relay's output; how it ended decides what follows (settle).
+async function listen($: EngineInterface, asked = listening) {
+  if (building) await building.catch(() => {})
+  if (asked !== listening) return
   stopListening()
   const turn = listening
   const [m, s, env] = await Promise.all([read($, mode), settings($), $.process.hookEnv().catch(() => ({}) as Record<string, string>)])
-  if (turn !== listening || m !== 'talk' || building) return
-  const me = { relay: $.process.spawn({ argv: relayArgv(s.vh, env.CLAUDE_PID) }), isCancelled: false }
-  listener = me
+  if (turn !== listening || m !== 'talk') return
+  const relay = $.process.spawn({ argv: relayArgv(s.vh, env.CLAUDE_PID) })
+  listener = relay
   const events: ListenerEvent[] = []
   let rest = ''
   let failed = ''
   try {
-    for await (const piece of me.relay) {
+    for await (const piece of relay) {
       if (piece.stream !== 'stdout') continue
       const lines = listenerLines(rest + piece.text)
       rest = lines.rest
@@ -367,17 +373,19 @@ async function listen($: EngineInterface) {
   } catch (err) {
     failed = `The listener could not start (${message(err)}).`
   } finally {
-    if (listener === me) listener = null
+    if (listener === relay) listener = null
   }
-  if (me.isCancelled) return
-  await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events))
+  await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events), turn)
 }
 
-// An answer is submitted as the person's own words, and the voice stops: they are answering. The
-// next reply listens again. A stop from the listener's menu, or a failure (a locale this Mac cannot
-// recognize itself, a permission refused), turns listening off with its reason; a listener that
-// ended without a word is said once, and the next reply starts another.
-async function settle($: EngineInterface, s: Settings, end: Heard) {
+// How a listener ended, once it has: nothing follows if listening stopped or a prompt started a turn
+// since it began (`turn`), even after its end, since that turn runs now and the answer would land in
+// it. Otherwise an answer is submitted as the person's own words, and the voice stops: they are
+// answering. The next reply listens again. A stop from the listener's menu, or a failure (a locale
+// this Mac cannot recognize itself, a permission refused), turns listening off with its reason; a
+// listener that ended without a word is said once, and the next reply starts another.
+async function settle($: EngineInterface, s: Settings, end: Heard, turn: number) {
+  if (turn !== listening) return
   if (end.kind === 'sent') {
     stopVoice('an answer')
     await $.prompt.submit({ text: end.text, asUser: true }).catch((err: unknown) => {
@@ -412,7 +420,8 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk')
   }
   await update($, mode, () => 'talk')
   const text = `${TALK_ON}${can === 'build' ? ' The listener is built on this Mac first, once; it listens as soon as it is ready.' : ''}${fromOff ? await firstTime($) : ''}`
-  void (can === 'build' ? build($, s) : listen($)).catch(() => {})
+  if (can === 'build') void build($, s).catch(() => {})
+  void listen($).catch(() => {})
   return { text, context, isTextDisplayOnly: true as const }
 }
 
@@ -494,13 +503,15 @@ export const register: Register = (on) => {
     return next(e)
   })
 
-  // A typed prompt stops the voice and the listening (the person answered with the keyboard), but
-  // `/talk` itself, which starts or stops them on its own. Whatever happens here, the prompt goes on.
+  // Any prompt stops the listening: it starts a turn, and nothing listens while Claude works,
+  // whoever sent it (the person, another session, a plugin, a schedule). But `/talk` itself, which
+  // starts or stops listening on its own, and the mod's own spoken answer, sent once its listener
+  // has ended. Only a typed prompt stops the voice: the person answered with the keyboard. Whatever
+  // happens here, the prompt goes on.
   on('prompt.submit', ($, e, next) => {
-    if (e.origin.kind === 'composer') {
-      stopVoice('a typed prompt')
-      if (e.command?.name !== COMMAND) stopListening()
-    }
+    const isOwnAnswer = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name && e.origin.asUser === true
+    if (e.origin.kind === 'composer') stopVoice('a typed prompt')
+    if (e.command?.name !== COMMAND && !isOwnAnswer) stopListening()
     return next(e)
   }).catch(($, e, next) => next(e))
 }

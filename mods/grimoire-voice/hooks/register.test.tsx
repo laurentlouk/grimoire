@@ -46,10 +46,11 @@ import {
 // build and its check, `xcode-select -p`), Claude Code's pid, the files written and removed, the
 // prompts plugins submit, and two more children: the listener's relay (its output written by the
 // test, piece by piece, until it exits or the mod lets go of it) and the mark of a voice speaking
-// (held until the mod ends it, or the test ends it as the listener does on a talk-over)
+// (held until the mod ends it, or the test ends it as the listener does on a talk-over); and a
+// build the test holds, to act while it runs
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
 type Child = { argv: string[]; input?: string; isAborted: boolean; end: (code?: number, stderr?: string) => void }
-type Relay = { argv: string[]; isAborted: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
+type Relay = { argv: string[]; isAborted: boolean; isEnded: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
 type Marker = { argv: string[]; isAborted: boolean; talkedOver: () => void }
 type Seen = {
   said: Utterance[]
@@ -68,6 +69,8 @@ type Seen = {
   submitted: { text: string; asUser?: boolean }[]
   listeners: Relay[]
   markers: Marker[]
+  // the builds held (holdBuild), each ended by calling it
+  builds: (() => void)[]
 }
 type World = {
   platform?: string
@@ -82,10 +85,11 @@ type World = {
   setupFails?: 'start' | string
   kokoroFails?: string
   // the listener: not yet built (its check fails), no Command Line Tools, a build that fails with
-  // this on its standard error, a relay that cannot start
+  // this on its standard error, a build held until the test ends it, a relay that cannot start
   unbuilt?: boolean
   noTools?: boolean
   buildFails?: string
+  holdBuild?: boolean
   relayFails?: string
 }
 
@@ -105,7 +109,7 @@ const SAY_LIST = [
 const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices.txt`]: `${KOKORO_VOICES.join('\n')}\n` }
 
 function world(on: any, opts: World = {}): Seen {
-  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, setups: [], kokoro: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], markers: [] }
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, setups: [], kokoro: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], markers: [], builds: [] }
   const files = opts.files ?? {}
   mock.env(on, { HOME })
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -136,7 +140,8 @@ function world(on: any, opts: World = {}): Seen {
     if (argv[0] === '/usr/bin/xcode-select') return opts.noTools ? ran(2, '', 'xcode-select: error: unable to get active developer directory') : ran(0, '/Library/Developer/CommandLineTools\n')
     if (argv[1]?.endsWith('/listen/build.sh')) {
       if (argv.includes('--check')) return ran(opts.unbuilt ? 1 : 0)
-      return opts.buildFails ? ran(1, '', `listen.swift: compiling\n${opts.buildFails}\n`) : ran(0, 'built\n')
+      const built = opts.buildFails ? ran(1, '', `listen.swift: compiling\n${opts.buildFails}\n`) : ran(0, 'built\n')
+      return opts.holdBuild ? new Promise((resolve) => seen.builds.push(() => resolve(built))) : built
     }
     return ran(0)
   })
@@ -152,14 +157,18 @@ function world(on: any, opts: World = {}): Seen {
       const queue: (string | null)[] = []
       let wake = () => {}
       const push = (t: string | null) => { queue.push(t); wake() }
-      const relay: Relay = { argv: [...e.argv], isAborted: false, write: push, say: (...events) => { for (const ev of events) push(`${JSON.stringify(ev)}\n`) }, exit: () => push(null) }
+      const relay: Relay = { argv: [...e.argv], isAborted: false, isEnded: false, write: push, say: (...events) => { for (const ev of events) push(`${JSON.stringify(ev)}\n`) }, exit: () => push(null) }
       next.signal?.addEventListener('abort', () => { relay.isAborted = true; push(null) })
       seen.listeners.push(relay)
-      for (;;) {
-        if (queue.length === 0) await new Promise<void>((resolve) => { wake = resolve })
-        const text = queue.shift()
-        if (text === null) break
-        if (text !== undefined) yield { stream: 'stdout', text }
+      try {
+        for (;;) {
+          if (queue.length === 0) await new Promise<void>((resolve) => { wake = resolve })
+          const text = queue.shift()
+          if (text === null) break
+          if (text !== undefined) yield { stream: 'stdout', text }
+        }
+      } finally {
+        relay.isEnded = true
       }
       return { value: { code: relay.isAborted ? null : 0, signal: relay.isAborted ? 'SIGTERM' : null } }
     }
@@ -641,26 +650,107 @@ test('talking over the voice: the listener ends its mark, the voice is cut, and 
   expect(seen.logs).toEqual([])
 })
 
-test('a typed prompt stops the listener; /talk itself, another session\'s or a plugin\'s prompt does not', async ($, on) => {
+// Nothing listens, and nothing is sent, while Claude works (D3): whatever starts a turn ends the
+// listener, even one that has heard an answer, and the spoken answer never follows that prompt.
+const running = (seen: Seen) => seen.listeners.filter((l) => !l.isEnded)
+const answers = (seen: Seen) => seen.submitted.filter((p) => p.asUser)
+const TYPED = { kind: 'composer' }
+const PEER = { kind: 'peer' }
+const PLUGIN = { kind: 'plugin', name: 'other', asUser: false }
+
+test('any prompt that starts a turn stops the listener, typed, another session\'s or a plugin\'s; /talk itself does not', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { kokoroAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
-  await $.prompt.submit({ text: '/talk voices', wait: false, origin: { kind: 'composer' }, command: { name: COMMAND, args: 'voices' } } as any)
-  await $.prompt.submit({ text: 'done?', wait: false, origin: { kind: 'peer' } } as any)
-  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'plugin', name: 'other', asUser: false } } as any)
+  await $.prompt.submit({ text: '/talk voices', wait: false, origin: TYPED, command: { name: COMMAND, args: 'voices' } } as any)
   await clock.settle()
-  expect(seen.listeners[0]!.isAborted).toBe(false)
-  await $.prompt.submit({ text: 'Actually, the second one.', wait: false, origin: { kind: 'composer' } } as any)
-  await clock.settle()
-  expect(seen.listeners[0]!.isAborted).toBe(true)
-  expect(seen.submitted.filter((p) => p.asUser)).toEqual([])
+  expect(running(seen)).toHaveLength(1)
+  for (const [i, origin] of [TYPED, PEER, PLUGIN, { kind: 'task-notification' }].entries()) {
+    seen.listeners[i]!.say({ type: 'utterance', text: 'Start with the first slice.' }) // heard, not yet sent
+    await $.prompt.submit({ text: 'Actually, the second one.', wait: false, origin } as any)
+    await clock.settle()
+    expect([seen.listeners[i]!.isAborted, running(seen), answers(seen)]).toEqual([true, [], []])
+    await complete($, REPLY) // that turn's reply: listened after, as every reply
+    await clock.settle()
+    expect(running(seen)).toEqual([seen.listeners[i + 1]])
+  }
   expect([seen.toasts, seen.logs]).toEqual([[], []]) // a cancel is no crash
+  expect(await mode($)).toBe('on, speaking and listening')
+})
+
+test('a prompt that comes once the listener has ended, before its answer is sent, wins: the answer is dropped', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  for (const [i, origin] of [TYPED, PEER, PLUGIN].entries()) {
+    seen.listeners[i]!.say({ type: 'utterance', text: 'Start with the first slice.' }, { type: 'end', code: 0 })
+    seen.listeners[i]!.exit()
+    await $.prompt.submit({ text: 'Actually, the second one.', wait: false, origin } as any)
+    await clock.settle()
+    expect([running(seen), answers(seen)]).toEqual([[], []])
+    await complete($, REPLY)
+    await clock.settle()
+  }
+  expect([seen.toasts, seen.logs]).toEqual([[], []])
+})
+
+// The first build runs for up to five minutes: what happens meanwhile holds once it ends.
+for (const [name, during, after] of [
+  ['a typed prompt', ($: any) => $.prompt.submit({ text: 'Meanwhile, read the plan.', wait: false, origin: TYPED }), 'on, speaking and listening'],
+  ['another session\'s prompt', ($: any) => $.prompt.submit({ text: 'done?', wait: false, origin: PEER }), 'on, speaking and listening'],
+  [`/${COMMAND} read`, ($: any) => run($, 'read'), 'on, read-only'],
+  [`/${COMMAND} off`, ($: any) => run($, 'off'), 'off'],
+] as const) {
+  test(`${name} during the first build: nothing listens once it is built`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, holdBuild: true })
+    await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+    await run($, '')
+    await clock.settle()
+    expect(seen.builds).toHaveLength(1)
+    await during($)
+    await clock.settle()
+    seen.builds[0]!()
+    await clock.settle()
+    expect([seen.listeners, answers(seen), seen.logs]).toEqual([[], [], []])
+    expect(await mode($)).toBe(after)
+  })
+}
+
+test('a reply that ends during the first build is listened after once the listener is built, by one listener', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, holdBuild: true })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await $.prompt.submit({ text: 'Meanwhile, read the plan.', wait: false, origin: TYPED } as any)
   await complete($, REPLY)
   await clock.settle()
-  expect(seen.listeners).toHaveLength(2)
-  expect(await mode($)).toBe('on, speaking and listening')
+  expect(seen.listeners).toEqual([])
+  seen.builds[0]!()
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
+  expect(seen.listeners).toHaveLength(1)
+})
+
+test(`/${COMMAND} read, then /${COMMAND} again, during the first build: one build, then one listener`, async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, unbuilt: true, holdBuild: true })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await run($, 'read')
+  expect((await run($, '')).text).toBe(`${TALK_ON} The listener is built on this Mac first, once; it listens as soon as it is ready.`)
+  await clock.settle()
+  expect(seen.builds).toHaveLength(1)
+  seen.builds[0]!()
+  await clock.settle()
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER])
+  expect(running(seen)).toHaveLength(1)
 })
 
 test('without the Command Line Tools, voice turns on read-only and names xcode-select --install', async ($, on) => {
