@@ -62,7 +62,7 @@ Roasts are long written conversations. The owner wants to have them by voice ins
 **D5. The listening app plays Claude's voice whenever listening is on, so Apple's echo cancellation removes it from the mic.** *(owner)*
 - The listener enables voice processing on its audio engine (`setVoiceProcessingEnabled`) and plays the reply's audio through the same engine. Apple's echo cancellation only removes audio played through the engine that captures; another app's audio, such as `afplay`'s, is only ducked (Apple Developer Forums thread 751100, WWDC19 session 510).
 - The speech engine (Kokoro, or `say -o`) writes the reply sentence by sentence as audio files. The listener plays them in order, and a talk-over stops them at once.
-- In read-only mode the plugin plays the files itself (`$.audio.play`), as `afplay` does today.
+- In read-only mode nothing captures, so plain playback stays: Kokoro plays its own files with `afplay`, as today, and the Mac voice speaks through `$.audio.speak`. (`$.audio.play` only plays the plugin's own files, a URL or base64 bytes.)
 - Accepted cost: while the mic is on, macOS turns down other audio, such as music. The ducking is set to its minimum (`voiceProcessingOtherAudioDuckingConfiguration`, macOS 14).
 - Talk-over rules, kept from the prototype and its tests:
   - two of the user's own words cut Claude off while no echo has been heard (headphones), three once the echo is in the mic;
