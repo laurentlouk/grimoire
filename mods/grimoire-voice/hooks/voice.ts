@@ -85,12 +85,19 @@ export function clip(s: string, n: number): string {
   return end > n / 3 ? cut.slice(0, end + 1) : `${cut}…`
 }
 
-// What is spoken of a reply: its last 🔊 paragraph, as plain text; without one, its start, cleaned
-// and clipped; '' when there is nothing to say. A 🔊 inside code is not a paragraph's mark.
+// A mark opens a paragraph only at the start of a line: a 🔊 mentioned mid-sentence is not one.
+const PARAGRAPH_MARK = new RegExp(`^[ \\t]*${MARK}`, 'gm')
+
+// What is spoken of a reply: its last 🔊 paragraph, up to the next blank line, as plain text; without
+// one, its start, cleaned and clipped; '' when there is nothing to say. A 🔊 inside code, or one that
+// does not open a line, is not a paragraph's mark, and what follows the paragraph (a list, more
+// text) stays on screen.
 export function spoken(answer: string, fallbackChars = FALLBACK_CHARS): string {
   const text = withoutCode(String(answer ?? ''))
-  const at = text.lastIndexOf(MARK)
-  return at >= 0 ? plain(text.slice(at + MARK.length)) : clip(plain(text), fallbackChars)
+  const last = [...text.matchAll(PARAGRAPH_MARK)].at(-1)
+  if (!last) return clip(plain(text), fallbackChars)
+  const paragraph = text.slice(last.index + last[0].length).split(/\n[ \t]*\n/)[0] ?? ''
+  return plain(paragraph)
 }
 
 // Why voice cannot run here, from the session's info, or null when it can: the Mac only (D10), and

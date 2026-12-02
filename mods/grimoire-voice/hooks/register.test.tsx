@@ -3,7 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import { clip, COMMAND, FALLBACK_CHARS, isPath, OFF_NOTE, plain, SECTION, SECTION_ID, spoken, whyNot } from './voice'
 
 // the engine beneath the mod: the session's platform, the Mac voice (each utterance recorded, held
-// until the test ends it or its signal aborts), the system prompt's own sections, and the toasts
+// until the test ends it, rejected as the real one is when its signal aborts), the system prompt's
+// own sections, and the toasts
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
 type Seen = { said: Utterance[]; toasts: string[]; commands: string[] }
 type World = { platform?: string; isHosted?: boolean; isWorkspaceRemote?: boolean; speakFails?: string }
@@ -19,10 +20,13 @@ function world(on: any, opts: World = {}): Seen {
   on('ui.toast', (_: unknown, e: any) => { seen.toasts.push(e.text); return { value: undefined } })
   on('audio.speak', (_: unknown, e: any, next: any) => {
     if (opts.speakFails) return { deny: opts.speakFails }
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const u: Utterance = { text: e.text, voice: e.voice, isAborted: false, end: () => resolve({ value: { via: 'system' } }) }
       seen.said.push(u)
-      next.signal?.addEventListener('abort', () => { u.isAborted = true; resolve({ value: { via: 'system' } }) })
+      next.signal?.addEventListener('abort', () => {
+        u.isAborted = true
+        reject(next.signal.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }))
+      })
     })
   })
   return seen
@@ -65,6 +69,8 @@ test('read-only voice: the section while on, the paragraph spoken, the section g
   const off = await run($, 'off')
   expect(off).toMatchObject({ text: 'Voice off.', context: [OFF_NOTE], isTextDisplayOnly: true })
   expect(seen.said[0]!.isAborted).toBe(true)
+  await clock.settle()
+  expect(seen.toasts).toEqual([])
   expect((await compose($)).sections.map((s: any) => s.id)).toEqual(['intro', 'env'])
   await complete($, REPLY)
   await clock.settle()
@@ -110,7 +116,26 @@ test('a typed prompt cuts the voice; another session\'s or a plugin\'s does not;
   expect(seen.said.map((u) => [u.text, u.isAborted])).toEqual([[seen.said[0]!.text, true], ['A second reply.', false]])
   await $.prompt.submit({ text: 'stop talking', wait: false, origin: { kind: 'composer' } } as any)
   expect(seen.said[1]!.isAborted).toBe(true)
+  await clock.settle()
   expect(seen.toasts).toEqual([]) // a cut is not a failure
+})
+
+test('a newer reply with nothing to say still cuts the voice', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on)
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await complete($, REPLY)
+  await clock.settle()
+  await complete($, '```ts\nconst x = 1\n```')
+  await clock.settle()
+  expect(seen.said.map((u) => u.isAborted)).toEqual([true])
+  await complete($, REPLY)
+  await clock.settle()
+  await complete($, '')
+  await clock.settle()
+  expect(seen.said.map((u) => u.isAborted)).toEqual([true, true])
+  expect(seen.toasts).toEqual([])
 })
 
 test('the Mac voice failing says so once, in a toast', async ($, on) => {
@@ -165,6 +190,16 @@ test('the 🔊 paragraph: the last one wins, code, paths and markup are left out
   expect(spoken('🔊')).toBe('')
   expect(spoken('')).toBe('')
   expect(spoken('   \n ')).toBe('')
+})
+
+test('the 🔊 paragraph ends at the next blank line, and only a mark that opens a line counts', async () => {
+  // what follows the paragraph stays on screen: a list, a second paragraph
+  expect(spoken('🔊 Done. Next is X.\n\n- a\n- b')).toBe('Done. Next is X.')
+  expect(spoken('Intro.\n\n  🔊 Done.\nStill the same paragraph.\n \nA second paragraph.')).toBe('Done. Still the same paragraph.')
+  // a 🔊 mid-sentence is a mention, not a mark: without a real one, the reply's start is spoken
+  expect(spoken('Hi 🔊 inline mention.\n\nmore text')).toBe('Hi inline mention. more text')
+  // and after a real 🔊 paragraph, a later mention does not replace it
+  expect(spoken('🔊 The real one.\n\nThen I wrote 🔊 in passing.')).toBe('The real one.')
 })
 
 test('the fallback: the reply\'s start, cut after a sentence', async () => {

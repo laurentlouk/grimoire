@@ -81,11 +81,14 @@ export const register: Register = (on) => {
     return { ...composed, sections: [...composed.sections.filter((s) => s.id !== SECTION_ID), { id: SECTION_ID, text: SECTION, scope: 'session' as const }] }
   })
 
-  // Spoken without waiting: the turn ends now, the voice goes on.
+  // Spoken without waiting: the turn ends now, the voice goes on (and a toast that fails in speak's
+  // catch is dropped, never left unhandled). A newer reply cuts the older voice even when it has
+  // nothing to say itself.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined && !e.isAborted && (await read($, mode)) !== 'off') {
+      stopVoice('a newer reply')
       const text = spoken(e.answer)
-      if (text) void speak($, text)
+      if (text) void speak($, text).catch(() => {})
     }
     return next(e)
   })
