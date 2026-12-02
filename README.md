@@ -222,7 +222,7 @@ claude plugin eval .   # run the skill evals (paid; see evals/README.md)
 npm run hooks          # once per clone: the pre-push check below
 ```
 
-The pre-push check runs CI's fast checks (`npm run check`, `npm run evals:check`) on exactly the commit being pushed, in about a second, and blocks the push when one fails: no model, no API key, no sign-in. The full test suite stays in CI. It is opt-in per clone, `git push --no-verify` skips it, and once `core.hooksPath` points at `.githooks`, hooks in `.git/hooks` stop running.
+The pre-push check runs CI's fast checks (`npm run check`, `npm run evals:check`) on exactly the commit being pushed, in about a second, and blocks the push when one fails: no model, no API key, no sign-in. Then it gives each mod (`mods/<name>/`) what CI cannot, since CI has no Claude binary: its type check (`claude plugin validate --strict`) and its tests (`claude plugin test`), a second or two more. They need a Claude that has `plugin test` (`GRIMOIRE_CLAUDE`, else `claude` on PATH, else the desktop app's own); without one the push goes through and says the mods went unchecked. The full test suite stays in CI. It is opt-in per clone, `git push --no-verify` skips it, and once `core.hooksPath` points at `.githooks`, hooks in `.git/hooks` stop running.
 
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 
