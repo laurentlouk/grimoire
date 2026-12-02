@@ -67,6 +67,8 @@ type Seen = {
   status: (string | undefined)[]
   logs: string[]
   store: Record<string, unknown>
+  // every key read from $.store, in order (the band's poll reads isBandHidden once a poll)
+  gets: string[]
   setups: Child[]
   kokoro: Child[]
   runs: string[][]
@@ -115,7 +117,7 @@ const SAY_LIST = [
 const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices.txt`]: `${KOKORO_VOICES.join('\n')}\n` }
 
 function world(on: any, opts: World = {}): Seen {
-  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, setups: [], kokoro: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], markers: [], builds: [] }
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], markers: [], builds: [] }
   const files = opts.files ?? {}
   mock.env(on, { HOME })
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -131,13 +133,14 @@ function world(on: any, opts: World = {}): Seen {
   on('ui.toast', (_: unknown, e: any) => { seen.toasts.push(e.text); return { value: undefined } })
   on('ui.status', (_: unknown, e: any) => { seen.status.push(e.text); return { value: undefined } })
   on('ui.log', (_: unknown, e: any) => { if (e.to !== 'debug') seen.logs.push(e.text); return { value: undefined } })
-  on('store.get', (_: unknown, e: any) => ({ value: seen.store[e.key] }))
+  on('store.get', (_: unknown, e: any) => { seen.gets.push(e.key); return { value: seen.store[e.key] } })
   on('store.set', (_: unknown, e: any) => { seen.store[e.key] = e.value; return { value: undefined } })
   on('fs.exists', (_: unknown, e: any) => ({ value: e.path in files }))
   on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: `ENOENT: ${e.path}` }))
   on('fs.write', (_: unknown, e: any) => { seen.writes.push([e.path, e.text]); return { value: undefined } })
   on('fs.remove', (_: unknown, e: any) => { seen.removed.push(e.path); return { value: undefined } })
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
+  on('session.end', (_: unknown, e: any) => ({ sessionId: e.sessionId }))
   // what the engine draws above the prompt when the mod passes: nothing of the mod's
   on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>engine</Text> })
   on('process.run', (_: unknown, e: any) => {
@@ -1017,6 +1020,68 @@ test(`the band: hidden for every session with /${COMMAND} band off, shown again 
   files[LIVE] = live(clock, 'listening')
   await clock.advance(1000)
   expect(await drawn($, 'vscode')).toBe('engine')
+})
+
+// The band's poll costs a dispatch a poll: it runs only while voice is on here and the band shown.
+test(`the band is polled only while voice is on and the band shown: /${COMMAND} starts it, /${COMMAND} off and /${COMMAND} band off end it`, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const polls = () => seen.gets.filter((k) => k === 'isBandHidden').length
+  const during = async (ms: number) => {
+    const before = polls()
+    await clock.advance(ms)
+    return polls() - before
+  }
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect(await during(10_000)).toBe(0) // voice off: nothing polled
+  await run($, 'read')
+  await clock.settle()
+  expect(await during(10_000)).toBe(10) // on, nothing to show: once a second
+  await run($, 'off')
+  await clock.settle()
+  expect(await during(10_000)).toBe(0)
+  expect(await drawn($, 'vscode')).toBe('engine')
+
+  await run($, '')
+  await clock.settle()
+  expect(await during(1200)).toBe(10) // the listener starting shows: every 120 ms
+  await run($, 'band off')
+  await clock.settle()
+  expect(await during(10_000)).toBe(0)
+  await run($, 'band on')
+  await clock.settle()
+  expect(await during(1200)).toBe(10)
+  await run($, 'band off')
+  await run($, 'read') // turning on another way while hidden: still nothing
+  await clock.settle()
+  expect(await during(10_000)).toBe(0)
+  await run($, 'band on')
+  await clock.settle()
+  expect(await during(10_000)).toBe(10)
+})
+
+test('one poll per session: a second session.start replaces the chain, and the session\'s end stops it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const polls = () => seen.gets.filter((k) => k === 'isBandHidden').length
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any) // a reload keeps the mode
+  await clock.settle()
+  let before = polls()
+  await clock.advance(10_000)
+  expect(polls() - before).toBe(10)
+  await $.session.end({ reason: 'other', sessionId: 's1', resume: { id: 's1' } } as any)
+  before = polls()
+  await clock.advance(10_000)
+  expect(polls() - before).toBe(0)
+  // voice still on after the end (a /clear): the next reply polls again, once
+  await complete($, '🔊 Still here.')
+  await clock.settle()
+  before = polls()
+  await clock.advance(10_000)
+  expect(polls() - before).toBeGreaterThanOrEqual(10)
+  expect(polls() - before).toBeLessThanOrEqual(84) // Speaking shows at 120 ms; one chain, not two
 })
 
 test('the band\'s state: fresh and written since this listener started, else Starting; Speaking from the voice', async () => {

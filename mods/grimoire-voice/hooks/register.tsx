@@ -453,11 +453,13 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk')
 
 // ── the band (spec D12) ──
 
-// What the band shows in this session, worked out again at each poll: nothing while voice is off
-// here or the band is hidden (for every session, /talk band off); while this session's listener
+// What the band shows in this session, worked out again at each poll: while this session's listener
 // runs, what its live state says (state/live.json), Starting until it says; Speaking while the voice
-// reads a reply. Resolves whether it shows, for the pace of the next poll.
-async function pollBand($: EngineInterface, vh: string): Promise<boolean> {
+// reads a reply. Resolves how long to wait before the next poll, quick while the band shows, or
+// null once voice is off here or the band is hidden (for every session, /talk band off): the band
+// is then cleared, and the poll ends. A poll that is no longer current (`isCurrent`, a stop came
+// while it read) writes nothing, so it never puts back a band /talk off has just cleared.
+async function pollBand($: EngineInterface, vh: string, isCurrent: () => boolean): Promise<number | null> {
   const [m, isHidden] = await Promise.all([read($, mode), $.store.get('isBandHidden')])
   let now = BAND_OFF
   if (m !== 'off' && isHidden !== true) {
@@ -465,8 +467,39 @@ async function pollBand($: EngineInterface, vh: string): Promise<boolean> {
     const live = l ? await $.fs.read(liveFile(vh)).then(String, () => null) : null
     now = bandOf(live, await $.clock.now(), { listeningSince: l?.since ?? null, isSpeaking: speaking !== null })
   }
+  if (!isCurrent()) return null
   if (!sameBand(await read($, band), now)) await update($, band, () => now)
-  return now.mode !== 'off'
+  if (m === 'off' || isHidden === true) return null
+  return now.mode === 'off' ? BAND_SLOW_MS : BAND_FAST_MS
+}
+
+// The band's poll: one chain of waits, and only while the band can show, voice on in this session
+// and the band not hidden. Turning voice on starts it (so does /talk band on, and a session that
+// starts with voice already on); it ends itself once voice is off or the band hidden, and the
+// session's end stops it. Each start replaces the chain before it: `polling` counts the starts and
+// stops, and a chain whose count has moved stops at its next wait, before it polls. (Its wait is not
+// cancelled: a timer cancelled under the test kit held back the next command.) A copy of the module
+// that a reload replaced keeps its own chain until it unloads (clock.after).
+let polling = 0
+let isPolling = false
+
+function stopBand() {
+  polling += 1
+  isPolling = false
+}
+
+function startBand($: EngineInterface) {
+  stopBand()
+  isPolling = true
+  const me = polling
+  const step = async (vh: string): Promise<void> => {
+    if (me !== polling) return
+    const wait = await pollBand($, vh, () => me === polling).catch(() => BAND_SLOW_MS)
+    if (me !== polling) return
+    isPolling = wait !== null
+    if (wait !== null) $.clock.after(wait, () => void step(vh).catch(() => {}))
+  }
+  void $.env.get('HOME').catch(() => undefined).then((home) => step(voiceHome(home ?? ''))).catch(() => {})
 }
 
 // `/talk band`, `/talk band on` and `/talk band off`: hidden or shown for every session, at once here.
@@ -474,7 +507,12 @@ async function bandCommand($: EngineInterface, args: string): Promise<string> {
   const want = argument(args).toLowerCase()
   if (want !== 'on' && want !== 'off') return bandText((await $.store.get('isBandHidden')) === true, false)
   await $.store.set('isBandHidden', want === 'off')
-  if (want === 'off') await update($, band, () => BAND_OFF)
+  if (want === 'off') {
+    stopBand()
+    await update($, band, () => BAND_OFF)
+  } else if ((await read($, mode)) !== 'off') {
+    startBand($)
+  }
   return bandText(want === 'off', true)
 }
 
@@ -512,14 +550,13 @@ export const register: Register = (on) => {
     } catch (err) {
       $.ui.log(`grimoire-voice: Claude cannot pick a voice when asked in words here (${message(err)}); /${COMMAND} use still works.`, { to: 'debug' })
     }
-    // The band's poll: a chain of waits, quick while the band shows, slow while it does not. It
-    // ends with this copy of the module.
-    const vh = voiceHome((await $.env.get('HOME').catch(() => undefined)) ?? '')
-    const poll = async (): Promise<void> => {
-      const isShown = await pollBand($, vh).catch(() => false)
-      $.clock.after(isShown ? BAND_FAST_MS : BAND_SLOW_MS, () => void poll().catch(() => {}))
-    }
-    void poll().catch(() => {})
+    // A reload keeps the session's mode: the band is polled again if voice is on.
+    if ((await read($, mode)) !== 'off') startBand($)
+    return next(e)
+  })
+
+  on('session.end', ($, e, next) => {
+    stopBand()
     return next(e)
   })
 
@@ -530,6 +567,8 @@ export const register: Register = (on) => {
     if (sub === 'off') {
       stopVoice('voice off')
       stopListening()
+      stopBand()
+      await update($, band, () => BAND_OFF)
       if (was === 'off') return { text: 'Voice is already off in this session.', isTextDisplayOnly: true }
       await update($, mode, () => 'off')
       return { text: 'Voice off.', context: [OFF_NOTE], isTextDisplayOnly: true }
@@ -543,7 +582,9 @@ export const register: Register = (on) => {
     if (sub !== '' && sub !== 'read') return { text: usage(was), isTextDisplayOnly: true }
     const want = sub === 'read' ? 'read' : 'talk'
     if (was === want) return { text: want === 'read' ? 'Voice is already on, read-only, in this session.' : 'Voice is already on in this session, listening after each reply.', isTextDisplayOnly: true }
-    return turnOn($, was, want)
+    const turned = await turnOn($, was, want)
+    startBand($)
+    return turned
   }).catch(($, e, next) => ({ text: `grimoire-voice failed: ${(next.error.message ?? next.error.kind).slice(0, 160)}`, isTextDisplayOnly: true as const }))
 
   // Claude's way to `/talk voices` and `/talk use`, answered before the permission check: it changes
@@ -569,6 +610,8 @@ export const register: Register = (on) => {
   on('turn.complete', async ($, e, next) => {
     const now = e.agentId === undefined && !e.isAborted ? await read($, mode) : 'off'
     if (now !== 'off') {
+      // The poll stopped at a session's end that left voice on (a /clear): the band follows again.
+      if (!isPolling) startBand($)
       stopVoice('a newer reply')
       const text = spoken(e.answer)
       if (text) void speak($, text).catch(() => {})
