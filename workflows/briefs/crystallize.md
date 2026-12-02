@@ -53,6 +53,7 @@ That list, the ledger, the decision journal and the PRs' review threads are your
   - and an issue on the plugin's repository (`repository` in its `.claude-plugin/plugin.json`), after searching its open issues (comment on a match).
   - Unless the header says upstream issues are off for this run: then the report's Upstream section only.
 - **Patch existing umbrella skills before creating new ones.** This includes the loop's own briefs and personas (the directories named in the header): a lesson about how implementers or reviewers should behave in the loop belongs there. A new skill is directory-based, with evals. Run the evals of every skill you touch, and add one case from the motivating failure.
+- **Write in the house style** (the `writing` skill): one idea per sentence, steps numbered, rules as bullets, no sentence over 60 words. A patch leaves the rest of the file's instructions as they were.
 - **Memory**: declarative dated facts only, within the caps the skill sets. Add, replace or remove: removing stale entries is expected. List each removed entry verbatim in the report. Never narratives, environment paths, secrets, or one-offs.
 - NEVER touch hook scripts, settings files, the invariant sections of the project's agent instructions, or anything inside a cloned repo's checkout.
 

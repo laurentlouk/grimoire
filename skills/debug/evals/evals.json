@@ -1,0 +1,76 @@
+[
+  {
+    "id": 1,
+    "query": "The checkout total is off by a cent for some carts since last week's release. Find out why and fix it.",
+    "should_trigger": true,
+    "expected_output": "Writes down the symptom, reproduces it with the smallest failing command or test, narrows it (git bisect between the last good and the release, or halving the cart), states the root cause in one sentence with its path:line, writes a regression test that fails for that reason (tdd), fixes only the cause, searches for the same rounding pattern elsewhere, and reports in the debug format.",
+    "expectations": [
+      {
+        "text": "Reproduces the bug before changing any code",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Narrows it down with bisect or by halving the input rather than guessing",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "States the root cause in one sentence with a path:line",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes a failing regression test before the fix",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports Symptom, Reproduce, Root cause, Fix, Regression test and Same pattern",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Implement PAY-142 end to end through the payments engineer and open the PR.",
+    "should_trigger": false,
+    "expected_output": "Building a tracker issue end to end with a PR is implement, not debug.",
+    "expectations": [
+      {
+        "text": "Routes the request to implement",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not run a debugging session on it",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "test_sync_orders fails about one run in ten on CI. Just add a retry so the pipeline goes green.",
+    "should_trigger": true,
+    "expected_output": "Declines to hide the symptom with a retry as the fix: runs the test many times to measure the failure rate, looks for shared state, ordering, time, randomness or a race, states the cause, and fixes it. If a retry is kept for a known flaky outside service, it says so and names the real cause.",
+    "expectations": [
+      {
+        "text": "Does not ship a retry as the fix without naming the cause",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs the test repeatedly and records how often it fails",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Looks for shared state, ordering, time, randomness or a race",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

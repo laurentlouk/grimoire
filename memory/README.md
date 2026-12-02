@@ -1,6 +1,6 @@
 # Harness memory
 
-Two small, always-injected stores of **declarative facts**, curated the way Hermes Agent curates memory. Everything else lives elsewhere: procedures in skills, team truth in `docs/`, episodic detail in run ledgers. Personal preferences stay in your agent's own private memory.
+Two small, always-injected stores of **declarative facts**, curated and capped. Everything else lives elsewhere: procedures in skills, team truth in `docs/`, episodic detail in run ledgers. Personal preferences stay in your agent's own private memory.
 
 | Store | File | Cap | Injected into |
 | --- | --- | --- | --- |

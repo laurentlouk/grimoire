@@ -1,0 +1,76 @@
+[
+  {
+    "id": 1,
+    "query": "I just installed grimoire in this repo. What do I run first?",
+    "should_trigger": true,
+    "expected_output": "Checks for grimoire.config.json and AGENTS.md, finds neither, and answers with /grimoire:setup, why (the harness is not set up), and what comes after (roast for the first feature). Starts nothing itself.",
+    "expectations": [
+      {
+        "text": "Checks the project's state before recommending",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Recommends /grimoire:setup",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Answers in the Next / Why / Then format",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not start the setup itself",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Run /grimoire:roast on adding SSO to the admin app.",
+    "should_trigger": false,
+    "expected_output": "The user named the skill: run roast, not the help router.",
+    "expectations": [
+      {
+        "text": "Does not answer with a recommendation instead of running roast",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not use the help skill",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "We have docs/specs/2026-11-20-billing-design.md approved. Which skill now?",
+    "should_trigger": true,
+    "expected_output": "Reads docs/specs and docs/plans, sees no plan cites the billing spec, and recommends /grimoire:to-plan, with to-issues after it. One recommendation, read-only.",
+    "expectations": [
+      {
+        "text": "Looks for a plan in docs/plans that cites the spec",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Recommends /grimoire:to-plan",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Names /grimoire:to-issues as what comes after",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives one recommendation and starts nothing",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

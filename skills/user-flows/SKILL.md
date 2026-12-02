@@ -112,6 +112,6 @@ Give the user:
 
 - the page (`/grimoire:graph`, User flows tab);
 - each map with its state, step and rule counts;
-- every rule broken (its path), and what the replay showed;
+- every rule with its status: it holds, or it breaks (its path, and what the replay showed);
 - the steps left out (`hidden`);
 - the command that checks it again.

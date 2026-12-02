@@ -1,7 +1,7 @@
 // grimoire graph · architecture diagrams. A diagram is a typed JSON file (docs/architecture/
 // <name>.architecture.json, the graph.architectureDir setting moves it): components with a type,
-// boundaries around them, labelled connections, and cards for what a line cannot say. archify was
-// the example; the format is grimoire's own, shaped by what the code graph can check, and evolves
+// boundaries around them, labelled connections, and cards for what a line cannot say. The format
+// is grimoire's own, shaped by what the code graph can check, and evolves
 // with it (no dependency, no compatibility promise). Two hands write it:
 //   draft   the script, deterministically: one component per module of the system map
 //           (modules.mjs), typed by its folder names and the frameworks it imports, plus the

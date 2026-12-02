@@ -144,6 +144,7 @@ The machine store (`.grimoire/economy/facts/`) keeps learning either way; memory
 
 - **Be active.** Most PRs teach at least one thing. A pass that writes nothing must say why.
 - **Patch before you create.** A new skill needs a `SKILL.md` with `name` and `description`, an imperative body, and three evaluation cases (a positive, a negative, an edge case) in `evals/evals.json`.
+- **Write in the house style.** Every skill, brief or persona you create or patch follows the `writing` skill: one idea per sentence, steps numbered, rules as bullets, no sentence over 60 words. A patch keeps the rest of the file's instructions as they were.
 - **Facts, not stories.**
   - Memory entries are declarative, and dated when they record a decision.
   - They are never environment-specific paths, one-off failures, secrets, or anything the repository already states.

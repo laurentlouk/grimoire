@@ -37,6 +37,7 @@
       "summary": "Test-first, by the agent that owns the repository.",
       "groups": [
         { "name": "One issue at a time", "layout": "hub", "skills": ["implement", "tdd", "launch-agent"] },
+        { "name": "Fix a hard bug", "skills": ["debug"] },
         { "name": "A whole project, unattended", "layout": "hub", "skills": ["orchestrate", "adaptive-replanning"] }
       ],
       "loopsWith": "review"
@@ -70,14 +71,17 @@
   "loopLabel": "until the panel passes",
   "returnArc": "Every run ends by crystallizing what it learned into skills, memory and docs, so the next design starts smarter.",
   "anytime": [
+    { "name": "Not sure what comes next", "skills": ["help"] },
     { "name": "See the code", "layout": "hub", "skills": ["graph", "architecture", "data-model", "user-flows"] },
     { "name": "See the runs", "skills": ["logs"] },
-    { "name": "Brief the team", "skills": ["manager"] }
+    { "name": "Brief the team", "skills": ["manager"] },
+    { "name": "Write it so people read it", "skills": ["writing"] }
   ],
   "edges": [
     ["to-plan", "to-issues"],
     ["implement", "tdd"],
     ["implement", "launch-agent"],
+    ["debug", "tdd"],
     ["orchestrate", "adaptive-replanning"],
     ["graph", "architecture"],
     ["graph", "data-model"],
@@ -89,16 +93,89 @@
       "name": "Walk it yourself",
       "summary": "One skill at a time, each recommending the next.",
       "skills": ["setup", "roast", "to-plan", "to-issues", "implement", "tdd", "review", "crystallize"],
-      "also": { "launch-agent": "inside implement" }
+      "also": { "launch-agent": "inside implement", "debug": "when the cause is not clear", "help": "ask it at any step" }
     },
     {
       "id": "loop",
       "name": "Run it unattended",
       "summary": "Design it yourself, then orchestrate starts the loop: it builds each issue test-first, reviews it with its own panel, and opens the PRs. Crystallize learns from them after the run.",
       "skills": ["setup", "roast", "to-plan", "to-issues", "orchestrate", "crystallize", "logs"],
-      "also": { "tdd": "inside the loop", "review": "inside the loop", "adaptive-replanning": "explains a replan" }
+      "also": { "tdd": "inside the loop", "review": "inside the loop", "adaptive-replanning": "explains a replan" },
+      "inside": true
     }
   ],
+  "loop": {
+    "skill": "orchestrate",
+    "title": "Inside orchestrate",
+    "sub": "what the unattended loop runs for you, one dispatch per step",
+    "phases": [
+      {
+        "name": "1 · Start",
+        "summary": "Nothing is built until the inputs and the machine check out.",
+        "steps": [
+          { "id": "index", "tagline": "check the spec and plan, list every slice", "brief": "index" },
+          { "id": "env", "tagline": "check the machine: signing, remote, your checks", "brief": "env", "agents": ["scribe"] },
+          { "id": "preview", "tagline": "the plan, the panels and a time estimate; nothing runs", "inScript": true },
+          { "id": "claim", "tagline": "claim the issues; hand back what did not land", "brief": "claim" }
+        ]
+      },
+      {
+        "name": "2 · Plan each task",
+        "summary": "Just in time, as soon as its blockers land.",
+        "steps": [
+          { "id": "hydrate", "tagline": "turn an issue into a full task, pick its agent and model", "brief": "hydrate", "agents": ["planner"] },
+          { "id": "status", "tagline": "move the issue: in progress, in review, blocked", "brief": "status" }
+        ]
+      },
+      {
+        "name": "3 · Build it",
+        "summary": "Test-first, by the agent that owns the repository.",
+        "steps": [
+          { "id": "implement", "tagline": "build the task test-first, commit by commit", "brief": "implement", "agents": ["<repo>-engineer", "migration-engineer", "test-engineer"], "skill": "tdd" },
+          { "id": "resolve", "tagline": "a scout answers the implementer's one question", "brief": "resolve", "agents": ["codebase-scout", "contract-checker", "security-scout", "perf-scout"] },
+          { "id": "precheck", "tagline": "a real diff, no stubs, the declared files", "brief": "precheck", "agents": ["reviewer"] }
+        ]
+      },
+      {
+        "name": "4 · Review it",
+        "summary": "Spec and quality lenses on the same head; fixes go back to the implementer.",
+        "steps": [
+          { "id": "review", "tagline": "the panel: spec fidelity, then quality lenses", "brief": "review", "agents": ["reviewer"], "skill": "review" },
+          { "id": "verify", "tagline": "confirm each blocking finding before a fix is paid", "brief": "verify", "agents": ["reviewer"] },
+          { "id": "guard", "tagline": "the fix fixed it, and nothing else moved", "brief": "guard", "agents": ["reviewer"] },
+          { "id": "stuck-judge", "tagline": "rule on an agent that may be looping", "brief": "stuck-judge" }
+        ]
+      },
+      {
+        "name": "5 · Land it",
+        "summary": "Each landed task reaches the draft PR at once.",
+        "steps": [
+          { "id": "integrate", "tagline": "merge a parallel lane into the run branch", "brief": "integrate", "agents": ["<repo>-engineer"] },
+          { "id": "ship", "tagline": "push the landed work, update the draft PR", "brief": "ship", "agents": ["scribe"] },
+          { "id": "journal", "tagline": "write down every decision, and why", "brief": "journal", "agents": ["scribe"] }
+        ]
+      },
+      {
+        "name": "6 · When work is stuck",
+        "summary": "Only when nothing else is in flight.",
+        "steps": [
+          { "id": "replan", "tagline": "replan from where things are, or halt with a reason", "brief": "replan", "agents": ["planner"], "skill": "adaptive-replanning" }
+        ]
+      },
+      {
+        "name": "7 · Finish the run",
+        "summary": "Once every task has landed, repositories in parallel.",
+        "steps": [
+          { "id": "sweep", "tagline": "release lenses over the whole run branch", "brief": "review", "agents": ["reviewer"] },
+          { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"] },
+          { "id": "gate", "tagline": "run the gate once, mark the PR ready", "brief": "gate", "agents": ["<repo>-engineer"] },
+          { "id": "seal", "tagline": "put the PR's state marker back, nothing else", "brief": "ship", "agents": ["scribe"] },
+          { "id": "ledger", "tagline": "one file per run, read by the next one", "brief": "ledger", "agents": ["scribe"] },
+          { "id": "learn", "tagline": "turn the run's PRs into skills, memory and docs", "brief": "crystallize", "skill": "crystallize" }
+        ]
+      }
+    ]
+  },
   "skills": {
     "setup": {
       "tagline": "install the harness in a project",
@@ -155,6 +232,15 @@
         "One behavior at a time, tested through the public interface."
       ],
       "callsOn": []
+    },
+    "debug": {
+      "tagline": "reproduce, find the cause, pin it with a test",
+      "when": [
+        "A bug whose cause is not obvious: a wrong result, a crash, a flaky test, a regression.",
+        "A stack trace in hand, or a bug that explore filed."
+      ],
+      "callsOn": ["perf-scout", "security-scout"],
+      "next": "review"
     },
     "launch-agent": {
       "tagline": "dispatch an agent from the roster",
@@ -255,6 +341,22 @@
         "Launch ready issues into their own conversations."
       ],
       "callsOn": ["tracker-scout"]
+    },
+    "help": {
+      "tagline": "which skill, from where you stand",
+      "when": [
+        "Not sure which skill comes next.",
+        "A goal in your own words: it reads the project's state and names one skill."
+      ],
+      "callsOn": []
+    },
+    "writing": {
+      "tagline": "one idea per sentence, checked",
+      "when": [
+        "Writing or rewriting a skill, an agent, a brief or a README.",
+        "Crystallize follows it for every skill it creates or patches."
+      ],
+      "callsOn": []
     }
   },
   "teamAgent": {

@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-18-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-21-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -89,6 +89,7 @@ roast → to-plan → to-issues → build ⇄ review → PR → crystallize → 
 /to-issues           # one tracker issue per slice, with blocked-by links
 /launch-agent …      # dispatch a team agent or scout from AGENTS.md, memory pasted in
 /tdd                 # the discipline for writing the code
+/debug               # a bug whose cause is not clear: reproduce, find the root cause, pin it with a test, fix
 /crystallize         # after the PR: patch/create skills, add memory facts, sync docs, one reviewable PR
 /orchestrate {specPath, planPath, project, repos}   # or run the whole build half unattended
 /grimoire:logs       # what the loop decided, and why: a local HTML report of every run
@@ -98,6 +99,8 @@ roast → to-plan → to-issues → build ⇄ review → PR → crystallize → 
 /grimoire:user-flows    # the product from the user's side: what they see, what moves them, the rules they must never break, checked
 /grimoire:manager    # the briefing: what is urgent, what to decide, what to hand to AI, ranked from the tracker
 /grimoire:explore    # after a release: use the app like a user from its feature map, file each bug it reproduces
+/grimoire:help       # not sure what comes next: reads where the project stands and names one skill
+/grimoire:writing    # the house style for skills, agents, briefs and READMEs; the drift check holds its 60-word limit
 ```
 
 **Running the loop.** `/orchestrate` needs a fourth input besides the three design artifacts: `repos`, the list of repositories with their owning agent, tags (for review-lens selection) and gate command.
@@ -145,7 +148,7 @@ Test code and ambiguous links are hidden until asked for, and unique-name matche
 
 ### Architecture diagrams, backed by the code
 
-Grimoire's own, after the example of [archify](https://github.com/tt-a1i/archify) (no dependency on it). A diagram is typed JSON (components with a type, boundaries, labelled connections, cards), drawn as an interactive page. Unlike a free-hand diagram, it is checked by the code graph.
+Grimoire's own format, with no dependency on an outside tool. A diagram is typed JSON (components with a type, boundaries, labelled connections, cards), drawn as an interactive page. Unlike a free-hand diagram, it is checked by the code graph.
 
 `/grimoire:architecture` does three things:
 
@@ -201,7 +204,7 @@ A claim the code no longer supports is drift, never trusted (an equivalence that
 
 ### The docs as a vault
 
-The page's **Docs** tab holds every Markdown note of the project, the Obsidian way: a folder tree, a reading view with callouts and front matter, `[[wikilinks]]`, backlinks, an outline, and the code each note mentions linked to its neighbourhood (and each file's notes listed on its page).
+The page's **Docs** tab holds every Markdown note of the project, as a vault: a folder tree, a reading view with callouts and front matter, `[[wikilinks]]`, backlinks, an outline, and the code each note mentions linked to its neighbourhood (and each file's notes listed on its page).
 
 `graph.mjs serve` serves the page on `127.0.0.1` behind a token. Then notes can be edited (source, reading or side by side), saved with Ctrl/⌘-S, and created. A save from a stale copy is refused, and the disk version is offered.
 
@@ -342,6 +345,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/roast`](skills/roast/SKILL.md) | Stress-test a design: docs and code recon in parallel, self-answer ladder, open-source references, one question at a time |
 | [`skills/to-plan`](skills/to-plan/SKILL.md) · [`skills/to-issues`](skills/to-issues/SKILL.md) | Spec → plan → vertical-slice issues |
 | [`skills/tdd`](skills/tdd/SKILL.md) | Red, green, refactor, one behaviour at a time |
+| [`skills/debug`](skills/debug/SKILL.md) | A bug whose cause is not clear: reproduce, narrow down, state the root cause with its `path:line`, pin it with a failing test, fix only the cause |
 | [`skills/launch-agent`](skills/launch-agent/SKILL.md) | Dispatch from the roster with memory injected |
 | [`skills/crystallize`](skills/crystallize/SKILL.md) | Post-PR learning into skills, memory and docs |
 | [`skills/orchestrate`](skills/orchestrate/SKILL.md) · [`skills/adaptive-replanning`](skills/adaptive-replanning/SKILL.md) | Front door and failure behaviour of the loop |
@@ -349,11 +353,15 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/graph`](skills/graph/SKILL.md) | Browse the code graph as a local page: architecture, system map, file map, neighbourhoods, hotspots, and the docs as a vault (editable when served) |
 | [`skills/architecture`](skills/architecture/SKILL.md) | An architecture diagram the code backs: drafted from the graph, refined by reading the code, checked against the index |
 | [`skills/data-model`](skills/data-model/SKILL.md) | The data model map refined with what no file declares (lineage across stores, relations no foreign key states, index purposes, local and production declarations of one table, stores no extractor reads), each claim cited and re-checked |
+| [`skills/user-flows`](skills/user-flows/SKILL.md) | The product from the user's side: what they see, what moves them, the rules they must never break, each step tied to the code and checked |
+| [`skills/explore`](skills/explore/SKILL.md) | After a release: use the build like a user from its feature map, and file each bug it reproduces |
 | [`skills/manager`](skills/manager/SKILL.md) | The briefing: tracker issues ranked and grouped by what the team owes, by read-only scouts and a tested script |
+| [`skills/help`](skills/help/SKILL.md) | Which skill next: reads where the project stands (setup, specs, plans, open PRs, loop runs) and names one, read-only |
+| [`skills/writing`](skills/writing/SKILL.md) | The house style for what people and agents read, and how to rewrite a file without changing what it makes an agent do |
 | [`agents/`](agents) | scouts (`codebase-scout`, `reference-scout`, `contract-checker`, `tracker-scout`, `design-scout`, `security-scout`, `perf-scout`), the `reviewer`, and the specialists `migration-engineer` and `test-engineer` the loop can route tasks to |
 | [`templates/`](templates) | the team-agent definition to copy per repository |
 | [`skills/implement`](skills/implement/SKILL.md) · [`skills/review`](skills/review/SKILL.md) | Build one issue through its team agent; gate it with the diverse-lens panel |
-| [`memory/`](memory/README.md) | Harness and per-agent stores, Hermes-style rules |
+| [`memory/`](memory/README.md) | Harness and per-agent stores: small, capped, declarative facts |
 | [`AGENTS.md`](AGENTS.md) | The roster and the three learning stores |
 | [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |
 | [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, and the graph refresh after each subagent |
@@ -385,7 +393,7 @@ npm run hooks          # once per clone: the pre-push check below
 
 **The public map** ([laurentlouk.github.io/grimoire](https://laurentlouk.github.io/grimoire/)) is rebuilt from the repository on every push to main. So names, descriptions, models, the version, the graph tools and the releases follow the code by themselves.
 
-What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, and the two paths through the pipeline. Adding a skill or an agent means adding it there too. The drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
+What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, the two paths through the pipeline, and what `orchestrate` runs inside (one step per loop brief, with the agent that runs it). Adding a skill, an agent or a loop brief means adding it there too. The drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
 
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 

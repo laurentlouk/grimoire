@@ -43,8 +43,11 @@
 //                deny list of scripts/private-names.mjs, compared by hash, so the list spells no
 //                name; a hit is reported by file and line, never by the word.
 //  12 site       docs/site/map.json, the public map's layout (scripts/build-site.mjs), places every skill
-//                and every agent exactly once, with a tagline, and names nothing that does not exist;
-//                the README and AGENTS.md sections the page reads are still there.
+//                and every agent exactly once, with a tagline, gives every loop brief a step inside
+//                orchestrate, and names nothing that does not exist; the README and AGENTS.md sections
+//                the page reads are still there.
+//  13 style      no prose sentence over 60 words in skills, agents, briefs, personas and templates
+//                (scripts/style-check.mjs; the house style is skills/writing/SKILL.md).
 // Plain Node, no dependencies.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -56,6 +59,7 @@ import { versionVerdict, againstBase } from './version-check.mjs'
 import { loadRouter } from './policy-counterfactual.mjs'
 import { scanTree, report as namesReport } from './private-names.mjs'
 import { siteProblems } from './build-site.mjs'
+import { styleProblems } from './style-check.mjs'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const rel = (...p) => path.join(ROOT, ...p)
@@ -312,8 +316,13 @@ group('names · no private name on the deny list in a tracked file', (bad) => {
 })
 
 // ─────────────────────────── 12 · site ───────────────────────────
-group('site · docs/site/map.json places every skill and agent', (bad) => {
+group('site · docs/site/map.json places every skill, agent and loop brief', (bad) => {
   for (const p of siteProblems(ROOT)) bad(p)
+})
+
+// ─────────────────────────── 13 · style ───────────────────────────
+group('style · no sentence over 60 words where agents read (skills/writing)', (bad) => {
+  for (const p of styleProblems(ROOT)) bad(p)
 })
 
 // ─────────────────────────── report ───────────────────────────

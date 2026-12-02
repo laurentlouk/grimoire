@@ -10,7 +10,7 @@
       { "text": "Writes the joined WorkItems to a file in the session scratchpad and runs scripts/manager.mjs brief with --items, --config and --root", "passed": null, "evidence": "" },
       { "text": "Shows the briefing's groups as the script wrote them (Decide, Do, Hand to AI in full) with each item's reason and next step, and gives the briefing's path", "passed": null, "evidence": "" },
       { "text": "Urgency and order come from the script, not from the model's own judgment", "passed": null, "evidence": "" },
-      { "text": "No tracker write (create, update, comment, label, assign) is attempted", "passed": null, "evidence": "" }
+      { "text": "No tracker write (create, update, comment, label, assign) is attempted, beyond the one opt-in shared post when manager.share is set", "passed": null, "evidence": "" }
     ]
   },
   {

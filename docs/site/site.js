@@ -12,6 +12,11 @@
   const skills = new Map(facts.skills.map((s) => [s.name, s]))
   const agents = new Map(facts.agents.map((a) => [a.name, a]))
   const tools = new Map((facts.graphTools || []).map((t) => [t.name, t]))
+  // Inside orchestrate: each step of the loop, its phase, and its brief's row (dispatch, model).
+  const steps = new Map()
+  for (const ph of (map.loop && map.loop.phases) || []) for (const st of ph.steps) steps.set(st.id, { ...st, phase: ph })
+  const briefRow = new Map((facts.briefRows || []).map((b) => [b.name, b]))
+  const stepModel = (st) => (st.inScript ? 'in the engine' : (briefRow.get(st.brief)?.model || '').replace(/\s*\(.*\)$/, ''))
   const entry = (name) => (map.skills && map.skills[name]) || {}
 
   // ── small helpers ───────────────────────────────────────
@@ -177,6 +182,16 @@
     h('h3', { class: 'band-title' }, h('span', { class: 'glyph', 'aria-hidden': 'true', text: glyph }), title, sub ? h('small', { text: sub }) : null),
     h('div', { class: 'grps' }, ...body),
   )
+  if (map.loop) {
+    const c = colorOf(map.loop.skill)
+    const stepNode = (id) => {
+      const st = steps.get(id), model = stepModel(st)
+      const el = node('step', id, { name: id, desc: st.tagline, color: c, dashed: !!st.inScript, badges: model ? [h('span', { class: `badge model ${model.split(' ')[0]}`, text: model })] : [] })
+      searchable.push({ el, hay: [id, st.tagline, st.phase.name, briefRow.get(st.brief)?.dispatch, ...(st.agents || []), st.skill, 'orchestrate loop'].join(' ').toLowerCase() })
+      return el
+    }
+    world.append(band('⟳', map.loop.title || `Inside ${map.loop.skill}`, map.loop.sub || '', map.loop.phases.map((ph) => group({ name: ph.name, summary: ph.summary, items: ph.steps.map((st) => st.id) }, c, stepNode))))
+  }
   world.append(band('∞', 'Any time', 'outside the pipeline', (map.anytime || []).map((g) => group({ ...g, items: g.skills }, NEUTRAL, (s) => skillNode(s, NEUTRAL)))))
 
   const team = map.teamAgent
@@ -366,9 +381,10 @@
       const slash = key.indexOf('/')
       const kind = key.slice(0, slash), name = key.slice(slash + 1)
       const i = path && kind === 'skill' ? path.skills.indexOf(name) : -1
+      const inside = !!(path && path.inside && kind === 'step')
       // `also`: on the path without a step of its own (the loop's TDD and review), with a short note.
       const also = path && kind === 'skill' && path.also && Object.hasOwn(path.also, name) ? path.also[name] : ''
-      el.classList.toggle('in-path', i >= 0 || !!also)
+      el.classList.toggle('in-path', i >= 0 || !!also || inside)
       el.querySelector('.step').textContent = i >= 0 ? String(i + 1) : ''
       el.querySelector('.path-tag').textContent = also
     }
@@ -452,6 +468,7 @@
       e.when?.length ? part('When to use it', h('ul', { class: 'when' }, e.when.map((w) => h('li', {}, inline(w))))) : null,
       part('What it does', h('p', {}, inline(s.description))),
       e.callsOn?.length ? part('Calls on', h('div', { class: 'links' }, e.callsOn.map((a) => a === TEAM ? chip('team', a) : chip('agent', a, agents.get(a)?.model)))) : null,
+      map.loop && map.loop.skill === name ? part('What runs inside', ...map.loop.phases.map((ph) => h('div', { class: 'links phase' }, h('small', { class: 'phase-name', text: ph.name }), ph.steps.map((st) => chip('step', st.id))))) : null,
       e.next || before.length ? part('In the flow', h('div', { class: 'links' }, before.map((c) => chip('skill', c, 'comes before')), e.next ? chip('skill', e.next, 'comes next') : null)) : null,
       h('a', { class: 'source', href: blob(`skills/${s.dir}/SKILL.md`) }, 'Read the skill on GitHub'),
     ] }
@@ -480,6 +497,22 @@
       h('a', { class: 'source', href: blob(team.source) }, 'Read the template on GitHub'),
     ] }
   }
+  function stepBody(id) {
+    const st = steps.get(id), row = briefRow.get(st.brief), model = stepModel(st), color = colorOf(map.loop.skill)
+    const agentChip = (a) => (a === TEAM ? chip('team', a) : chip('agent', a, agents.get(a)?.model))
+    return { color, body: [
+      h('div', { class: 'pills' }, pill(`Inside ${map.loop.skill}, ${st.phase.name.replace(/^\d+\s*·\s*/, '').toLowerCase()}`, color), model ? pill(`model: ${model}`) : null),
+      h('h2', { id: 'detail-title', text: id }),
+      h('p', { class: 'tagline', text: cap(st.tagline) }),
+      part('What it does', h('p', {}, inline(st.inScript ? 'The engine computes it itself; no agent is dispatched.' : tidy(row ? row.dispatch : '')))),
+      st.agents?.length ? part('Run by', h('div', { class: 'links' }, st.agents.map(agentChip))) : null,
+      st.skill ? part('Applies', h('div', { class: 'links' }, chip('skill', st.skill))) : null,
+      part('Part of', h('div', { class: 'links' }, chip('skill', map.loop.skill, st.phase.name))),
+      st.inScript
+        ? h('a', { class: 'source', href: blob('workflows/README.md') }, 'Read the loop’s reference on GitHub')
+        : h('a', { class: 'source', href: blob(`workflows/briefs/${st.brief}.md`) }, 'Read the brief on GitHub'),
+    ] }
+  }
   function toolBody(name) {
     const t = tools.get(name)
     return { color: '#8b949e', body: [
@@ -492,9 +525,9 @@
   }
 
   function open(kind, name, { fromHash = false } = {}) {
-    const known = kind === 'skill' ? skills.has(name) : kind === 'agent' ? agents.has(name) : kind === 'tool' ? tools.has(name) : kind === 'team' && !!team
+    const known = kind === 'skill' ? skills.has(name) : kind === 'agent' ? agents.has(name) : kind === 'tool' ? tools.has(name) : kind === 'step' ? steps.has(name) : kind === 'team' && !!team
     if (!known) return
-    const { color, body } = kind === 'skill' ? skillBody(name) : kind === 'agent' ? agentBody(name) : kind === 'tool' ? toolBody(name) : teamBody()
+    const { color, body } = kind === 'skill' ? skillBody(name) : kind === 'agent' ? agentBody(name) : kind === 'tool' ? toolBody(name) : kind === 'step' ? stepBody(name) : teamBody()
     dialog.style.setProperty('--c', color)
     dialog.replaceChildren(h('button', { class: 'close', type: 'button', 'aria-label': 'Close', onclick: () => dialog.close() }, '×'), ...body.flat().filter(Boolean))
     for (const el of nodes.values()) el.removeAttribute('aria-current')
@@ -511,7 +544,7 @@
     if (current) current.focus({ preventScroll: true })
   })
   function fromHash() {
-    const m = /^#(skill|agent|tool|team)\/(.+)$/.exec(location.hash)
+    const m = /^#(skill|agent|tool|team|step)\/(.+)$/.exec(location.hash)
     if (!m) return
     const name = decodeURIComponent(m[2])
     const el = nodes.get(`${m[1]}/${name}`)
