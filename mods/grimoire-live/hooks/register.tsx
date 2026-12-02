@@ -4,7 +4,6 @@
 //   - a pane, "grimoire run": the build loop's run as it goes (tasks, who works on what, the
 //     latest decisions, the cost against its cap), opened by /grimoire-run (a toast says when a
 //     run starts; the mod never opens a pane unasked);
-//   - the band above the prompt: the manager briefing's line while it asks for attention;
 //   - the status line: the running run, its progress and its cost;
 //   - a card on graph_diff's row: its risk and what it reaches, at a glance;
 //   - a toast when a run halts or ends, nears its cost cap, goes quiet, or the stuck watch flags
@@ -15,6 +14,9 @@
 //     review. It is the one pane the mod opens unasked: once per new review, so what changed is read
 //     and acknowledged, not missed. /grimoire-changes opens it any time.
 //
+// It draws nothing above the prompt: that band is left to the engine and to other mods (grimoire-voice
+// says there whether it listens or speaks).
+//
 // Where it finds the script: grimoire's SessionStart hook writes the plugin's root into
 // `<project>/.grimoire/live/plugin-root` (in a linked worktree, the main checkout's is read too).
 // It is followed only when it names an installed grimoire outside the project. Without it
@@ -23,14 +25,13 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { LiveSnapshot } from '../types'
-import { ago, bandLine, changesSummary, costShare, costText, diffSummary, driftMarkdown, isChangesTool, isDiffTool, isLive, isReviewSvg, reviewKey, reviewLine, reviewTitle, reviewToOpen, statusLine, STATE_WORD, transitions } from './view'
+import { ago, changesSummary, costShare, costText, diffSummary, driftMarkdown, isChangesTool, isDiffTool, isReviewSvg, reviewKey, reviewLine, reviewTitle, reviewToOpen, statusLine, STATE_WORD, transitions } from './view'
 
 const PANE = 'grimoire-run'
 const REVIEW = 'grimoire-changes'
 const EVERY_MS = 5000
 const snapshot = atom({ plugin: 'grimoire-live', key: 'snapshot' } as const, null, { shape: 'snapshot-1' })
 const problem = atom({ plugin: 'grimoire-live', key: 'problem' } as const, null)
-const isBandHidden = atom({ plugin: 'grimoire-live', key: 'isBandHidden' } as const, false)
 const reviewShown = atom({ plugin: 'grimoire-live', key: 'reviewShown' } as const, null)
 const reviewNote = atom({ plugin: 'grimoire-live', key: 'reviewNote' } as const, null)
 // the plugin root the last poll found: the acknowledge buttons run its change-review.mjs
@@ -185,7 +186,6 @@ async function acknowledge($: EngineInterface, id: string, change: string | null
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'grimoire-run', description: 'Show the grimoire build loop\'s run in a pane, live' })
-    await $.command.register({ name: 'grimoire-band', description: 'Show or hide the grimoire briefing above the prompt' })
     await $.command.register({ name: 'grimoire-changes', description: 'Show the latest grimoire change review: what a plan changes, what drifted, what to acknowledge' })
     tick?.cancel()
     tick = $.clock.every(EVERY_MS, () => { void poll($) })
@@ -198,11 +198,6 @@ export const register: Register = (on) => {
     const snap = await read($, snapshot)
     await $.ui.open({ id: PANE, title: snap?.run ? `grimoire run ${snap.run.id}` : 'grimoire run' })
     return { text: snap?.run ? `grimoire run ${snap.run.id}: ${snap.run.status}.` : 'No grimoire run in the last 6 hours.' }
-  })
-
-  on('command.run', { command: 'grimoire-band' }, async ($) => {
-    const hidden = await update($, isBandHidden, (x) => !x)
-    return { text: hidden ? 'The grimoire briefing band is hidden.' : 'The grimoire briefing band is shown.' }
   })
 
   // ── the pane ──
@@ -343,21 +338,6 @@ export const register: Register = (on) => {
           {r.page ? <Button key="open-page" label={r.kind === 'before' ? 'Open the plan page' : 'Open the drift page'} onPress={() => openPage($, r.page!)} /> : null}
           <Text dimColor wrap="truncate">{` ${r.page ?? r.md}`}</Text>
         </Box>
-      </Box>
-    )
-  })
-
-  // ── the band above the prompt ──
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const snap = await read($, snapshot)
-    const line = bandLine(snap)
-    if (!line || e.props.hasSurvey || (await read($, isBandHidden))) return next(e)
-    const { Box, Button, Text } = $.ui.resolve(e)
-    return (
-      <Box>
-        <Text dimColor wrap="truncate">{`${line} `}</Text>
-        {isLive(snap?.run ?? null) ? <Button key="run" label="Run" onPress={() => $.ui.open({ id: PANE, title: `grimoire run ${snap!.run!.id}` })} /> : null}
-        <Button key="hide" label="Hide" onPress={() => update($, isBandHidden, () => true)} />
       </Box>
     )
   })

@@ -11,7 +11,7 @@
     {
       "name": "grimoire-live",
       "source": "./mods/grimoire-live",
-      "description": "Optional: grimoire live in Claude Code's interface: the build loop's run in a pane, the manager briefing above the prompt, the run's cost on the status line, graph_diff's risk on its row."
+      "description": "Optional: grimoire live in Claude Code's interface: the build loop's run in a pane, the run's cost on the status line, graph_diff's risk on its row, the change reviews in a pane."
     },
     {
       "name": "grimoire-voice",

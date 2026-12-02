@@ -85,7 +85,6 @@ declare module 'claude-code' {
       snapshot: Shaped<LiveSnapshot | null>
       // why there is no snapshot (no grimoire in this project, no node, a script error), or null
       problem: string | null
-      isBandHidden: boolean
       // the change review the pane last opened itself for (`<id>/<kind>`), so it opens once per review
       reviewShown: string | null
       // what the last acknowledgement said, shown in the pane until the next one

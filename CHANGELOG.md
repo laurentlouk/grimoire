@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.55.3 — grimoire-live leaves the band above the prompt to the voice
+
+grimoire-live drew the manager briefing's line above the prompt whenever the briefing asked for attention: urgent or ready-for-AI items, or a stale or partial briefing. In practice the line was not useful, and it crowded the space grimoire-voice uses to show when Claude listens or speaks. grimoire-live 0.3.0 no longer draws anything there.
+
+- **The band is gone, with `/grimoire-band`** (`mods/grimoire-live/hooks/register.tsx`, `view.ts`): no `AbovePrompt` render, no `bandLine`, no `isBandHidden` state. The band only ever showed the briefing, so nothing else is lost. The run is still on the status line, in `/grimoire-run`'s pane and in the toasts, and the pane still shows the briefing's line while no run is going. `scripts/live.mjs` still prints `briefing`, which the pane reads, so the snapshot contract (version 1) is unchanged.
+- **Tests** (`mods/grimoire-live/hooks/register.test.tsx`, 23): with a briefing that asks for attention, the space above the prompt stays the engine's on every surface, and the mod registers only `/grimoire-run` and `/grimoire-changes`.
+- **Docs**: the mod's README, its plugin and marketplace descriptions, the README's live section and `hooks/README.md` no longer mention a band.
+
 ## 0.55.0 — talking with Claude: grimoire-voice
 
 Roasts are long written conversations, and they read better spoken: hear Claude's question, answer out loud, cut Claude off. A prototype on a Mac showed it works, and where it breaks (talking over Claude on speakers, a pause that cuts sentences, nothing that installs it). This release moves it into an optional plugin, Mac only, that grimoire core knows nothing about (design: `docs/specs/2026-12-02-voice-plugin-design.md`).
