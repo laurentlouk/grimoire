@@ -228,7 +228,7 @@ function leaves(tree) {
 }
 function sameProgram(parser, a, b, what) {
   const ta = parser.parse(a), tb = parser.parse(b)
-  if (ta.rootNode.hasError) throw new Error(`${what}: the JavaScript the stripper left does not parse`)
+  if (ta.rootNode.hasError) throw new Error(`${what}: the JavaScript the stripper left does not parse${PARSE_HINT}`)
   if (tb.rootNode.hasError) throw new Error(`${what}: the tidied JavaScript does not parse`)
   const x = leaves(ta), y = leaves(tb)
   const i = x.findIndex((t, k) => t !== y[k])
@@ -334,6 +334,59 @@ function isPureLiteral(node) {
   }
 }
 
+// A function's scope, and a block's: what declares names, and where.
+const FUNCTIONS = new Set(['function_declaration', 'generator_function_declaration', 'function_expression', 'function', 'generator_function', 'arrow_function', 'method_definition'])
+const BLOCKS = new Set(['statement_block', 'for_statement', 'for_in_statement', 'catch_clause', 'switch_body', 'class_body'])
+const declareInto = (names, node) => { if (node) for (const nm of boundNames(node)) names.add(nm) }
+/**
+ * The names a module uses that none of its scopes declares: its globals, and its imports. Resolved by
+ * scope, as JavaScript does: let, const, class and function declarations belong to their block; var to
+ * its function (or the module); a parameter, a catch binding or a function expression's name to its own.
+ */
+function freeNames(root) {
+  const free = new Set()
+  // what `node`'s scope declares, before any use in it is resolved (declarations are hoisted)
+  const collect = (node, names, isFunction) => {
+    const visit = (n, nested) => {
+      if (n !== node && FUNCTIONS.has(n.type)) { if (!nested && n.type.endsWith('_declaration')) declareInto(names, n.childForFieldName('name')); return }
+      if (!nested && n.type === 'class_declaration') declareInto(names, n.childForFieldName('name'))
+      if (!nested && n.type === 'lexical_declaration') for (const d of n.namedChildren) if (d.type === 'variable_declarator') declareInto(names, d.childForFieldName('name'))
+      if (isFunction && n.type === 'variable_declaration') for (const d of n.namedChildren) if (d.type === 'variable_declarator') declareInto(names, d.childForFieldName('name'))
+      if (n.type === 'for_in_statement') {
+        const kind = n.childForFieldName('kind')?.text
+        if ((kind === 'var' && isFunction) || ((kind === 'let' || kind === 'const') && n === node)) declareInto(names, n.childForFieldName('left'))
+      }
+      if (n.type === 'class') return // a class expression's name is its own; its body is a scope of its own
+      for (const c of n.namedChildren) visit(c, nested || BLOCKS.has(c.type))
+    }
+    visit(node, false)
+  }
+  const resolve = (n, scope) => {
+    if (FUNCTIONS.has(n.type) || BLOCKS.has(n.type) || n.type === 'class') {
+      const names = new Set()
+      if (FUNCTIONS.has(n.type)) {
+        if (!n.type.endsWith('_declaration') && n.type !== 'method_definition') declareInto(names, n.childForFieldName('name'))
+        for (const p of n.childForFieldName('parameters')?.namedChildren ?? []) declareInto(names, p)
+        declareInto(names, n.childForFieldName('parameter'))
+      }
+      if (n.type === 'catch_clause') declareInto(names, n.childForFieldName('parameter'))
+      if (n.type === 'class') declareInto(names, n.childForFieldName('name'))
+      collect(n, names, FUNCTIONS.has(n.type))
+      scope = { names, parent: scope }
+    }
+    if (n.type === 'identifier' || n.type === 'shorthand_property_identifier') {
+      let s = scope
+      while (s && !s.names.has(n.text)) s = s.parent
+      if (!s) free.add(n.text)
+    }
+    for (const c of n.namedChildren) resolve(c, scope)
+  }
+  const top = new Set()
+  collect(root, top, true)
+  for (const c of root.namedChildren) resolve(c, { names: top, parent: null })
+  return free
+}
+
 /**
  * What the merge needs from one module's JavaScript: its imports (relative ones resolved), its
  * exports, its top-level names, and the ranges to cut. Throws on what one file cannot hold.
@@ -341,7 +394,7 @@ function isPureLiteral(node) {
 export function analyze(js, parser, file) {
   const tree = parser.parse(js)
   if (tree.rootNode.hasError) throw new Error(`${file}: the JavaScript does not parse`)
-  const mod = { file, js, shebang: null, imports: [], exported: new Set(), names: [], cuts: [], clauses: [], meta: null, mainExported: false, dynamic: [], used: new Set(), declared: new Set() }
+  const mod = { file, js, shebang: null, imports: [], exported: new Set(), names: [], cuts: [], clauses: [], meta: null, mainExported: false, dynamic: [], free: freeNames(tree.rootNode) }
   const refuse = (node, why) => { throw new Error(`${file}:${node.startPosition.row + 1}: ${why}`) }
   for (const st of tree.rootNode.namedChildren) {
     if (st.type === 'hash_bang_line') { mod.shebang = st.text; mod.cuts.push({ s: st.startIndex, e: st.endIndex, line: true }); continue }
@@ -390,17 +443,8 @@ export function analyze(js, parser, file) {
     }
     if (DECLS.has(st.type)) mod.names.push(...boundNames(st).map((nm) => ({ name: nm, node: st })))
   }
-  // Every name the module uses, and every name it declares at any depth (a declaration, a parameter, a
-  // catch binding, a function or class name): what it uses and never declares is a global, or an import.
-  const declare = (node) => { if (node) for (const nm of boundNames(node)) mod.declared.add(nm) }
   const walk = (n) => {
     if (n.type === 'call_expression' && n.childForFieldName('function')?.type === 'import') mod.dynamic.push(n)
-    if (n.type === 'identifier' || n.type === 'shorthand_property_identifier') mod.used.add(n.text)
-    else if (n.type === 'variable_declarator') declare(n.childForFieldName('name'))
-    else if (n.type === 'formal_parameters') for (const p of n.namedChildren) declare(p)
-    else if (n.type === 'arrow_function' || n.type === 'catch_clause') declare(n.childForFieldName('parameter'))
-    else if (n.type === 'for_in_statement' && n.childForFieldName('kind')) declare(n.childForFieldName('left'))
-    if (/^(function|generator_function|class)(_declaration|_expression)?$/.test(n.type) || n.type === 'class') declare(n.childForFieldName('name'))
     for (const c of n.namedChildren) walk(c)
   }
   walk(tree.rootNode)
@@ -409,10 +453,36 @@ export function analyze(js, parser, file) {
 
 // ─────────────────────────── 3 · the merge ───────────────────────────
 
-/** `text` without the given ranges; a range alone on its line(s) takes the whole line(s) with it. */
+const PARSE_HINT = ' (a line after an import or an export that begins with `(`, `[` or a template needs a `;` before it, as the no-semicolon style writes it)'
+// A statement that begins with one of these continues the one before it when no `;` stands between
+// them (ASI does not separate them): `a\n(b)` is a call. The no-semicolon style writes `;(` and `;[`.
+const HAZARD = new Set(['(', '[', '`', '+', '-', '/'])
+/** The index of the first character of `text` from `i` that is neither whitespace nor in a comment. */
+export function nextCode(text, i = 0) {
+  while (i < text.length) {
+    if (/\s/.test(text[i])) i++
+    else if (text.startsWith('//', i)) { const n = text.indexOf('\n', i); i = n < 0 ? text.length : n }
+    else if (text.startsWith('/*', i)) { const n = text.indexOf('*/', i + 2); i = n < 0 ? text.length : n + 2 }
+    else return i
+  }
+  return i
+}
+/** `text` with a `;` before its first statement when that statement begins with a hazard (at a seam). */
+export function guardStart(text) {
+  const g = nextCode(text)
+  return g < text.length && HAZARD.has(text[g]) ? `${text.slice(0, g)};${text.slice(g)}` : text
+}
+
+/**
+ * `text` without the given ranges; a range alone on its line(s) takes the whole line(s) with it. A removed
+ * statement can take a `;` that guarded the next one (the parser counts `import …\n;(` as the import's), and
+ * the next one now follows whatever came before: so a statement after a seam that begins with a hazard
+ * gets a `;` in front of it, which is an empty statement wherever a statement begins.
+ */
 export function cut(text, ranges) {
   const sorted = [...ranges].sort((a, b) => a.s - b.s)
-  let out = '', at = 0
+  const kept = [] // [from, to, put] in order
+  let at = 0
   for (const { s, e, line, text: put = '' } of sorted) {
     if (s < at) throw new Error('overlapping cuts')
     let ls = s, le = e
@@ -421,10 +491,11 @@ export function cut(text, ranges) {
       while (le < text.length && (isWs(text[le]) || text[le] === ';')) le++
       if ((ls === 0 || text[ls - 1] === '\n') && (le >= text.length || text[le] === '\n')) { if (le < text.length) le++ } else { ls = s; le = e }
     }
-    out += text.slice(at, ls) + put
+    kept.push([at, ls, put])
     at = le
   }
-  return out + text.slice(at)
+  kept.push([at, text.length, ''])
+  return kept.map(([from, to, put], i) => (i === 0 ? text.slice(from, to) : guardStart(text.slice(from, to))) + put).join('')
 }
 
 /** The target's modules, dependencies first, each erased, its comments kept or stripped, and analyzed. */
@@ -495,8 +566,8 @@ export function merge(target, mods) {
   // that name once merged. tsc cannot see it (each source is a module there), so the build refuses it.
   for (const m of mods) {
     const own = new Set(m.imports.flatMap((imp) => [imp.default, imp.namespace, ...imp.named.map((x) => x.local)]).filter(Boolean))
-    for (const name of m.used) {
-      if (m.declared.has(name) || own.has(name)) continue
+    for (const name of m.free) {
+      if (own.has(name)) continue
       const other = owner.get(name)
       if (other && other.file !== m.file) throw new Error(`${m.file} uses \`${name}\` without declaring or importing it, and ${other.file} binds \`${name}\` at the top level: merged into one scope, ${m.file} would read ${other.file}'s. Rename it in ${other.file}, or import it where it is used`)
     }
@@ -538,7 +609,8 @@ export function merge(target, mods) {
       c.line = false
       c.text = `import ${parts.join(', ')} from '${imp.source}'`
     }
-    return cut(m.js, cuts).replace(/^\n+/, '').replace(/\s+$/, '')
+    // a module's first statement now follows the one before it in the file: a seam too
+    return guardStart(cut(m.js, cuts).replace(/^\n+/, '').replace(/\s+$/, ''))
   })
   const files = mods.map((m) => m.file)
   const banner = (m) => (mods.length > 1 ? `// ── ${m.file}\n` : '')
@@ -547,16 +619,29 @@ export function merge(target, mods) {
   return { files, text: [head.join('\n'), ...body, ...(wf ? ['return main(args)'] : [])].join('\n\n') + '\n' }
 }
 
-/** Nothing the Workflow runtime throws on: Date.now(), Math.random(), an argless new Date (they would break resume). */
+/**
+ * What the Workflow runtime throws on (they would break resume): Date.now(), Math.random(), an argless
+ * new Date, written directly, through globalThis, by subscript (`Date['now']`) or by destructuring
+ * (`const { now } = Date`). A lint, not a proof: an alias (`const D = Date; D.now()`) gets past it.
+ */
 export function workflowLint(text, parser) {
   const tree = parser.parse(text)
   const found = []
+  // Date or Math, by name or through globalThis (window, self, global)
+  const is = (o, name) => !!o && ((o.type === 'identifier' && o.text === name) || (o.type === 'member_expression' && ['globalThis', 'window', 'self', 'global'].includes(o.childForFieldName('object')?.text) && o.childForFieldName('property')?.text === name))
+  const banned = (o, key) => (is(o, 'Date') && key === 'now') || (is(o, 'Math') && key === 'random')
+  const keyOf = (k) => (k?.type === 'string' ? k.text.slice(1, -1) : k?.type === 'template_string' && !k.namedChildren.length ? k.text.slice(1, -1) : null)
   const walk = (n) => {
-    if (n.type === 'member_expression') {
-      const o = n.childForFieldName('object'), p = n.childForFieldName('property')
-      if (o?.type === 'identifier' && ((o.text === 'Date' && p?.text === 'now') || (o.text === 'Math' && p?.text === 'random'))) found.push(`line ${n.startPosition.row + 1}: ${n.text}`)
+    if (n.type === 'member_expression' && banned(n.childForFieldName('object'), n.childForFieldName('property')?.text)) found.push(`line ${n.startPosition.row + 1}: ${n.text}`)
+    if (n.type === 'subscript_expression' && banned(n.childForFieldName('object'), keyOf(n.childForFieldName('index')))) found.push(`line ${n.startPosition.row + 1}: ${n.text}`)
+    if (n.type === 'variable_declarator' && n.childForFieldName('name')?.type === 'object_pattern') {
+      const v = n.childForFieldName('value')
+      for (const p of n.childForFieldName('name').namedChildren) {
+        const key = p.type === 'shorthand_property_identifier_pattern' ? p.text : p.type === 'pair_pattern' ? (keyOf(p.childForFieldName('key')) ?? p.childForFieldName('key')?.text) : p.type === 'object_assignment_pattern' ? p.childForFieldName('left')?.text : null
+        if (banned(v, key)) found.push(`line ${n.startPosition.row + 1}: ${n.text}`)
+      }
     }
-    if (n.type === 'new_expression' && n.childForFieldName('constructor')?.text === 'Date') {
+    if (n.type === 'new_expression' && is(n.childForFieldName('constructor'), 'Date')) {
       const a = n.childForFieldName('arguments')
       if (!a || a.namedChildren.filter((c) => c.type !== 'comment').length === 0) found.push(`line ${n.startPosition.row + 1}: ${n.text}`)
     }

@@ -167,12 +167,35 @@ if (can) {
     ['a node: built-in by its bare name', nodeTarget, { 'src/n/main.ts': "import { readFileSync } from 'fs'\nexport const r = readFileSync\n" }, /by their node: name/],
     ['a global another module would read as this one\'s top-level name', nodeTarget, { 'src/n/main.ts': "import { flags } from './b.ts'\nexport const args = (): string[] => [...process.argv, ...flags]\n", 'src/n/b.ts': 'const process = { argv: [] as string[] }\nexport const flags: string[] = process.argv\n' }, /src\/n\/main\.ts uses `process` without declaring or importing it, and src\/n\/b\.ts binds `process` at the top level/],
     ['a built-in one module imports, read as a global by another', nodeTarget, { 'src/n/main.ts': "import { wait } from './b.ts'\nexport const later = (f: () => void): unknown => setTimeout(f, 1) && wait\n", 'src/n/b.ts': "import { setTimeout } from 'node:timers/promises'\nexport const wait = setTimeout\n" }, /src\/n\/main\.ts uses `setTimeout` without declaring or importing it, and src\/n\/b\.ts binds `setTimeout`/],
+    ['a global used in one function, when another function names a local the same', nodeTarget, { 'src/n/main.ts': "import { flags } from './b.ts'\nconst f = (process: string): string => process\nexport const n = (): number => process.argv.length + f('x').length + flags.length\n", 'src/n/b.ts': 'const process = { argv: [] as string[] }\nexport const flags: string[] = process.argv\n' }, /src\/n\/main\.ts uses `process` without declaring or importing it/],
+    ['Date.now through globalThis, by subscript, by destructuring', wfTarget, { 'src/w/main.ts': `${META}export function main() { const { now } = Date; return [globalThis.Date.now(), Date['now'](), Math["random"](), new globalThis.Date(), now] }\n` }, /globalThis\.Date\.now.*Date\['now'\].*Math\["random"\].*new globalThis\.Date\(\)/s],
     ['a Workflow script over its cap', { ...wfTarget, maxBytes: 200 }, { 'src/w/main.ts': `${META}export function main() { return 1 }\n` }, /would be \d+ bytes, over its cap of 200 .*"comments": "strip"/],
   ]
   for (const [name, target, files, want] of refusals) {
     const r = build(target, files)
     ok(!!r.error && want.test(r.error), `refused: ${name}${r.error && want.test(r.error) ? '' : ` — got ${r.error ? JSON.stringify(r.error) : 'a build'}`}`)
   }
+
+  // ASI: a statement after a seam that begins with `(` or `[` keeps a `;` before it, guarded or not in the source
+  const asi = build(nodeTarget, {
+    'src/n/main.ts': "import { c, seen } from './b.ts'\n;(function () { seen.push(typeof c) })()\nimport { d } from './d.ts'\n;[1, 2].forEach((x) => seen.push(x + d))\nexport { seen }\n",
+    'src/n/b.ts': "export const seen: unknown[] = []\nexport const b = (x: number): number => x\nexport const c = b\n",
+    'src/n/d.ts': 'export const d = 10\n',
+  })
+  if (asi.error) ok(false, `a statement after a cut import keeps its guard — ${asi.error}`)
+  else {
+    const mod = await import(join(fixture({ 'n.mjs': asi.text }), 'n.mjs'))
+    ok(/\n;\(function \(\) \{/.test(asi.text) && /\n;\[1, 2\]\.forEach/.test(asi.text) && JSON.stringify(mod.seen) === '["function",11,12]', `a \`;(\` or \`;[\` after a cut import keeps its \`;\`, and the module runs as written${JSON.stringify(mod.seen) === '["function",11,12]' ? '' : ` — seen ${JSON.stringify(mod.seen)}`}`)
+  }
+  const bare = build(nodeTarget, { 'src/n/main.ts': "import { d } from './d.ts'\n[1, 2].forEach((x) => x + d)\n", 'src/n/d.ts': 'export const d = 1\n' })
+  ok(!!bare.error && bare.error.includes('needs a `;` before it'), `a \`[\` line right after an import with no \`;\`: refused, saying so${bare.error ? '' : ' — built'}`)
+  const asiW = build(wfTarget, { 'src/w/main.ts': `${META};[0].forEach(() => {})\nlet total = 0\n;[1, 2].forEach((x) => { total += x })\nexport function main() { return total }\n` })
+  ok(!asiW.error && /\n;\[0\]\.forEach/.test(asiW.text) && (await run(asiW.text, {})) === 3, `a Workflow module's first statement, after the meta, keeps its \`;\`, and the script runs${asiW.error ? ` — ${asiW.error}` : ''}`)
+  const shadow = build(nodeTarget, {
+    'src/n/main.ts': "import { one } from './b.ts'\nconst g = (later: number): number => later\nfunction h(x: boolean): number { if (x) { var later = 2 } return later + g(1) + one }\nexport const v = h(true)\n",
+    'src/n/b.ts': 'export const later = 5\nexport const one = later - 4\n',
+  })
+  ok(!shadow.error, `a local, a parameter or a var named like another module's top-level name is no capture: built${shadow.error ? ` — ${shadow.error}` : ''}`)
 
   const nb = build(nodeTarget, {
     'src/n/main.ts': "#!/usr/bin/env node\n// the entry\nimport { join } from 'node:path'\nimport { readFileSync } from 'node:fs'\nimport { helper } from './lib.ts'\nexport const here = (p: string): string => join(helper(p), 'x')\nexport { helper }\nexport const read = readFileSync\n",

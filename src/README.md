@@ -48,7 +48,8 @@ is still JavaScript, and moves here one file at a time.
    follows a `// ── src/<path>` line. The build refuses what one scope cannot hold: a top-level name
    declared in two modules, an import cycle, a default export, a renamed import, a re-export, and a global
    one module uses (`process`, `setTimeout`) that another binds at the top level, which one scope would
-   hand it (tsc cannot see that: each source is a module there).
+   hand it (tsc cannot see that: each source is a module there). Where a statement is removed or two
+   modules meet, one that begins with `(`, `[` or a template keeps a `;` before it.
 4. **The file is checked** for its runtime (above), then stamped: the sha256 of the build's format, the
    target and every source, which are listed, and the sha256 of the file's text above the stamp.
 
