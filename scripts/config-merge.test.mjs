@@ -692,10 +692,10 @@ try {
       ['Authorization: token X', 'Bash(curl -H "Authorization: token plainabc" https://api.example.com)', 'Bash(curl -H "Authorization: «redacted»" https://api.example.com)'],
       ['Cookie: …', 'Bash(curl -H "Cookie: session=abc123; theme=dark" https://x.example.com)', 'Bash(curl -H "Cookie: «redacted»" https://x.example.com)'],
       ['?key=', 'WebFetch(https://maps.example.com/api?key=AIzaPlain123&format=json)', 'WebFetch(https://maps.example.com/api?key=«redacted»&format=json)'],
-      ['&token=', 'WebFetch(https://x.example.com/feed?format=rss&token=plaintok77)', 'WebFetch(https://x.example.com/feed?format=rss&token=«redacted»)'],
-      ['a JWT', 'Bash(curl -H "X-Id: ey' + 'JhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U" https://x.example.com)', 'Bash(curl -H "X-Id: «redacted»" https://x.example.com)'],
-      ['a Slack webhook', 'Bash(curl -X POST https://hooks.slack.com/services/T0001/B0002/abcdefXYZ)', 'Bash(curl -X POST https://hooks.slack.com/services/«redacted»)'],
-      ['an ASIA key', 'Bash(aws sts get-caller-identity AS' + 'IAABCDEFGHIJKLMNOP)', 'Bash(aws sts get-caller-identity «redacted»)'],
+      ['&token=', 'WebFetch(https://x.example.com/feed?format=rss&token=FAKE-TOKEN)', 'WebFetch(https://x.example.com/feed?format=rss&token=«redacted»)'],
+      ['a JWT', 'Bash(curl -H "X-Id: ey' + 'Jfake-header.fake-payload.fake-signature" https://x.example.com)', 'Bash(curl -H "X-Id: «redacted»" https://x.example.com)'],
+      ['a Slack webhook', 'Bash(curl -X POST https://hooks.slack.com/services/FAKE/NOT-A/WEBHOOK)', 'Bash(curl -X POST https://hooks.slack.com/services/«redacted»)'],
+      ['an ASIA key', 'Bash(aws sts get-caller-identity AS' + 'IA' + 'FAKE'.repeat(4) + ')', 'Bash(aws sts get-caller-identity «redacted»)'],
     ]
     writeFileSync(join(d, 'settings.json'), pretty({ permissions: { allow: SHAPES.map(([, raw]) => raw) } }))
     writeFileSync(join(d, 'proposal.json'), '{}\n')

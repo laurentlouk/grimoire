@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.56.1 — test fixtures use secrets that read as fakes
+
+GitHub secret scanning raised an alert on a test fixture: an AWS temporary key ID written out in `scripts/config-merge.test.mjs` (commit `cf67ade`). It was never a real key, but it had the exact shape of one, and so did the JWT, the Slack webhook and a few prefixed tokens next to it.
+
+- **`scripts/config-merge.test.mjs`, section 20**: the JWT is `eyJfake-header.fake-payload.fake-signature`, the Slack webhook path `FAKE/NOT-A/WEBHOOK`, the AWS key `ASIA` + `FAKE`×4 (assembled at runtime), the query token `FAKE-TOKEN`. Each still matches the redactor's mask, so the test checks the same shapes.
+- **`scripts/economy/facts.test.mjs`**: the token-shaped values `safeEnvValue` must redact are `ghp_FAKE-TOKEN`, `sk_live_FAKE` and `AKIA` + `FAKE`×4, assembled at runtime; the redaction rule matches their prefixes, so the test is unchanged.
+
 ## 0.56.0 — roast sweeps what the design reaches, and the drift report checks it
 
 The code graph is for finding the cases a design missed, and roast used it only for the recon, before any decision existed. Decisions reach further than that first map: a caller of a function whose signature changes, a type that implements a trait the design extends, the code that reads a configuration key. Nothing recorded what the design had looked at, so after the build nothing could tell whether the branch changed code the design never considered. This release adds the check at both ends: roast sweeps the design's reach before approval and records it in the delta, and the drift report compares that record with what the branch changed.
