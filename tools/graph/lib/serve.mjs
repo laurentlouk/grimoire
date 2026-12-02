@@ -143,14 +143,14 @@ export async function serve(project, { port = 0, log = () => {}, refresh = true,
           if (docHash(disk) !== body.base) return [409, { error: 'changed on disk since it was loaded', text: disk, hash: docHash(disk) }]
           const { delta: doc, errors } = parseDelta(disk)
           if (errors.length) return [422, { error: `the delta does not validate: ${errors.join('; ')}` }]
-          // ids are unique across both lists: each names a data change or an architecture one
-          const at = new Map([...doc.data.map((c, i) => [c.id, ['data', i]]), ...doc.architecture.map((c, i) => [c.id, ['architecture', i]])])
+          // ids are unique across every list: each names a data change, an architecture one or a reach entry
+          const at = new Map(['data', 'architecture', 'reach'].flatMap((list) => (doc[list] || []).map((c, i) => [c.id, [list, i]])))
           const missing = [...new Set(body.ids)].filter((id) => !at.has(id))
           if (missing.length) return [400, { error: `no change with the id ${missing.map((x) => JSON.stringify(x)).join(', ')}` }]
           const when = new Date().toISOString()
           const ackOf = new Map(body.ids.map((id) => { const [list, i] = at.get(id); return [id, body.ack ? { by, at: when, hash: changeHash(doc[list][i]) } : null] }))
           let text = disk
-          for (const list of ['data', 'architecture']) {
+          for (const list of ['data', 'architecture', 'reach']) {
             const edits = new Map([...ackOf].filter(([id]) => at.get(id)[0] === list).map(([id, a]) => [at.get(id)[1], a]))
             if (edits.size) text = setAcks(text, edits, list)
           }

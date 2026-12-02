@@ -11,14 +11,17 @@
 //   node scripts/change-review.mjs list   --root <project> [--json]
 //
 // before   per slice of the plan (each batch that runs together): its tasks, and the changes the
-//          design's delta plans for the data model, the architecture and the user flows, each with
+//          design's delta plans for the data model, the architecture and the user flows, and the code
+//          roast's closing sweep recorded it reaches (its `reach`), each with
 //          what is there now and what is planned (graph_changes with the delta, read per change), and
 //          the rules of the user flows maps as they stand
 // recap    the same delta against the branch, now: what was built as planned, what is still pending,
 //          what was built another way, what the branch changed that no change planned; the tasks
 //          planned against those done (the loop's result: done, needs attention, blocked, replans);
 //          the changes to stored data the implementers kept outside the plan; a user flows rule the
-//          maps now break. Each of those is drift, listed first.
+//          maps now break; the reach entries the branch did not change as planned, or changed though
+//          the design left them alone, and what it changed or reached that no entry names. Each of
+//          those is drift, listed first.
 // ack      writes who acknowledged it and when: into the delta for its changes (the same
 //          acknowledgement the graph page writes: who, when, the change's hash), and the report's own
 //          ack.json for the report as a whole
@@ -51,6 +54,7 @@ export function readAnswer(text) {
   for (const line of String(text || '').split('\n')) {
     if (/^Architecture: /.test(line)) { part = 'architecture'; inUnplanned = false; cur = null; continue }
     if (/^User flows/.test(line)) { part = 'flows'; inUnplanned = false; cur = null; continue }
+    if (/^Reach: /.test(line)) { part = 'reach'; inUnplanned = false; cur = null; continue }
     if (/^Unplanned \(\d+\)/.test(line)) { inUnplanned = true; cur = null; continue }
     if (/^(Unplanned:|Summary:|Not compared:|Delta )/.test(line)) { inUnplanned = false; cur = null; continue }
     const m = /^ {2}(planned and built|pending|built differently) {2}(\S+) {2}(.*)$/.exec(line)
@@ -64,12 +68,12 @@ export function readAnswer(text) {
 // ── the delta's changes, by slice ──────────────────────────────────────────────────────────────
 export function deltaItems(delta, answer, hashOf) {
   const out = []
-  for (const list of ['data', 'architecture', 'flows']) {
+  for (const list of ['data', 'architecture', 'flows', 'reach']) {
     for (const c of Array.isArray(delta[list]) ? delta[list] : []) {
       const b = answer.blocks.get(c.id)
       const ack = c.ack ? (c.ack.hash === hashOf(c) ? 'acked' : 'stale') : null
       out.push({
-        id: c.id, part: list, op: c.op, target: c.target, why: c.why, slice: c.slice ?? null, origin: c.origin,
+        id: c.id, part: list, op: list === 'reach' ? c.disposition : c.op, target: c.target, why: c.why, slice: c.slice ?? null, origin: c.origin,
         state: b ? b.state : 'unknown', detail: b ? b.lines.filter((l) => !/^why: /.test(l)) : [],
         after: c.after ?? null, ack, by: c.ack && ack === 'acked' ? c.ack.by : null,
       })
@@ -104,16 +108,25 @@ export const EXPLAIN = {
   blocked: 'Waiting behind a task that did not land: it never started.',
   replanned: 'The plan changed while it ran: the replanner revised the remaining tasks, and what it learned is listed.',
   halted: 'The run stopped before the end. Resume it by state (/orchestrate on the same project) once the cause is fixed.',
+  'reach-not-changed': 'roast\'s closing sweep found the design changes this, and the branch has not changed it: its slice did not land, or the change went elsewhere. Read the code there; acknowledge it only if it no longer needs to change.',
+  'reach-changed-anyway': 'The design read this and judged it unaffected or out of scope, and the branch changed it. Either the design\'s reasoning or the build is wrong: read the change, then acknowledge it (the design was wrong) or revert it.',
+  'reach-outside': 'The branch changed this, or it still names a contract the branch changed, and roast\'s sweep never recorded it: code the design did not look at. Read it: a caller left behind is a bug to fix; a change that belongs is a gap the design missed, to record in the delta.',
 }
 // → [{ kind, text, ack?: delta id }] in the order a reader should see them
 export function driftOf({ items = [], unplanned = [], tasks = [], result = null, rules = [] }) {
   const out = []
   for (const i of items) {
+    if (i.part === 'reach') {
+      if (i.state === 'pending') out.push({ kind: 'reach-not-changed', text: `reach ${i.id}: planned to change, not changed (${i.target})`, ack: i.id })
+      else if (i.state === 'built-differently') { const hit = i.detail.map((l) => /^changed in the branch, though the design says [^:]+: (.*)$/.exec(l)).find(Boolean); out.push({ kind: 'reach-changed-anyway', text: `reach ${i.id}: changed, though the design says ${i.op} (${i.target})${hit ? `: ${hit[1]}` : ''}`, ack: i.id }) }
+      if (i.origin === 'unplanned' && i.ack !== 'acked') out.push({ kind: 'kept-unplanned', text: `reach ${i.id}: kept outside the plan by the implementer: ${i.why}`, ack: i.id })
+      continue
+    }
     if (i.state === 'pending') out.push({ kind: 'not-built', text: `${i.part} ${i.id}: planned and not built (${i.op} ${i.target})`, ack: i.id })
     else if (i.state === 'built-differently') out.push({ kind: 'built-differently', text: `${i.part} ${i.id}: built differently: ${i.detail.find((l) => /planned → built/.test(l)) || `${i.op} ${i.target}`}`, ack: i.id })
     if (i.origin === 'unplanned' && i.ack !== 'acked') out.push({ kind: 'kept-unplanned', text: `${i.part} ${i.id}: kept outside the plan by the implementer: ${i.why}`, ack: i.id })
   }
-  for (const u of unplanned) out.push({ kind: 'unplanned', text: `${u.part}: ${u.line}` })
+  for (const u of unplanned) out.push(u.part === 'reach' ? { kind: 'reach-outside', text: `reach: ${u.line}` } : { kind: 'unplanned', text: `${u.part}: ${u.line}` })
   for (const r of rules) if (!r.holds) out.push({ kind: 'rule-broken', text: `user flows rule ${r.id} breaks on the map: "${r.says}": ${r.text}` })
   if (result) {
     const ids = (xs) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? String(x.id ?? '') : String(x))).filter(Boolean) : [])
@@ -158,10 +171,10 @@ export function markdown(r) {
     const s = bySlice.get(k)
     out.push(`### ${k}`, '')
     if (s.tasks.length) out.push(...s.tasks.map((t) => `- task ${t.id}${t.repo ? ` (${t.repo})` : ''}${t.title ? `: ${t.title}` : ''}`), '')
-    for (const part of ['data', 'architecture', 'flows']) {
+    for (const part of ['data', 'architecture', 'flows', 'reach']) {
       const xs = s.items.filter((i) => i.part === part)
       if (!xs.length) continue
-      out.push(`**${part === 'data' ? 'Data model' : part === 'architecture' ? 'Architecture' : 'User flows'}**`, '')
+      out.push(`**${part === 'data' ? 'Data model' : part === 'architecture' ? 'Architecture' : part === 'flows' ? 'User flows' : 'Reach'}**`, '')
       for (const i of xs) {
         out.push(`- \`${i.id}\` ${i.op} \`${i.target}\` · **${i.state.replace('-', ' ')}** · ${i.ack === 'acked' ? `acknowledged by ${i.by}` : i.ack === 'stale' ? 'acknowledgement stale' : 'not acknowledged'}`)
         for (const d of i.detail) out.push(`  - ${d}`)
@@ -378,7 +391,7 @@ export async function acknowledge({ root, id, changes = [], all = false, by = nu
     const { delta, errors } = parseDelta(file.text)
     if (!delta) throw new Error(`the delta does not validate: ${errors[0]}`)
     let text = file.text
-    for (const list of ['data', 'architecture', 'flows']) {
+    for (const list of ['data', 'architecture', 'flows', 'reach']) {
       const edits = []
       ;(delta[list] || []).forEach((c, i) => { if (wanted.includes(c.id)) edits.push([i, { by: who, at, hash: changeHash(c) }]) })
       if (edits.length) { text = setAcks(text, edits, list); written.push(...edits.map(([i]) => delta[list][i].id)) }

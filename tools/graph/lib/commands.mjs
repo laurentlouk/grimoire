@@ -29,6 +29,7 @@ import { routesTool } from './route-graph.mjs'
 import { configAnswer, configDeclPaths } from './config.mjs'
 import { Graph, sql, baseText, FOOTER, DATA_FOOTER, CHANGES_FOOTER, DELTA_FOOTER, ARCH_CHANGES_FOOTER, ARCH_DELTA_FOOTER } from './query.mjs'
 import { currentFlows, flowsAt, diffFlows, flowsDeltaStates, flowsDeltaLines } from './flows-change.mjs'
+import { branchReach, reachDeltaStates, reachDeltaLines } from './reach-change.mjs'
 
 const FRESH_MS = Number(process.env.GRIMOIRE_GRAPH_FRESH_MS ?? 15_000)
 let lastFresh = 0
@@ -186,6 +187,14 @@ export const TOOLS = [
         const s = flowsDeltaStates(delta.flows || [], current, { before })
         return (delta.flows || []).length || s.unplanned.length ? `\n\n${flowsDeltaLines(s, { against: !!before }).join('\n')}` : ''
       }
+      // the reach's part (reach-change.mjs), last, when the delta records one (roast's closing sweep):
+      // each entry against what the branch changed, then what the branch changed or reached that no
+      // entry names. It spans the repositories: `repo` leaves it out.
+      const reach = (delta) => {
+        if (a.repo || !Array.isArray(delta.reach)) return ''
+        const branch = base.error ? null : branchReach(g, ctx.project, base)
+        return `\n\n${reachDeltaLines(reachDeltaStates(delta.reach, branch), { against: !!branch }).join('\n')}`
+      }
       if (!a.delta) {
         if (base.error) throw new Error(base.error)
         return g.changes(base, await modelAt(ctx.project, base, eq), eq) + refined() + await arch(null) + flows(null)
@@ -193,7 +202,7 @@ export const TOOLS = [
       const file = confinedDelta(ctx.project, String(a.delta))
       if (base.error && a.base) throw new Error(base.error)
       const { delta } = parseDelta(file.text)
-      return g.delta(file, base.error ? { why: base.error } : { base, at: await modelAt(ctx.project, base, eq) }, a.repo || null, eq) + refined() + (delta ? await arch(delta) + flows(delta) : '')
+      return g.delta(file, base.error ? { why: base.error } : { base, at: await modelAt(ctx.project, base, eq) }, a.repo || null, eq) + refined() + (delta ? await arch(delta) + flows(delta) + reach(delta) : '')
     },
     footer: CHANGES_FOOTER,
   },

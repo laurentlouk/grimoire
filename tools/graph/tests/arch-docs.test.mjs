@@ -345,6 +345,18 @@ else {
     const hubBy = (spawnSync('git', ['-C', DH, 'config', 'user.name'], { encoding: 'utf8' }).stdout || '').trim() || userInfo().username
     r = await dput({ repo: path.basename(DH), path: REL, base: docHash(disk(REL)), ids: ['three'], ack: true })
     ok(r.status === 200 && JSON.parse(disk(REL)).data[2].ack.by === hubBy, `a delta beside the hub's own specs is written too, by the git user.name its folder sees, else the system user (${hubBy})`)
+    // a reach entry (roast's closing sweep) is acknowledged by its id like a change, though no tab draws it
+    const RREL = 'docs/specs/2026-11-07-reach.delta.json'
+    const RDELTA = { schema: 1, spec: 'docs/specs/2026-11-07-reach-design.md', data: [], architecture: [], reach: [
+      { id: 'r-refresh', target: 'def:src/session.js#refresh', disposition: 'change', why: 'slice 1 passes the clock', slice: 1, origin: 'planned' },
+      { id: 'r-expiry', target: 'file:src/expiry.js', disposition: 'unaffected', why: 'reads the token, never refreshes it', origin: 'planned' },
+    ] }
+    w(`repos/api/${RREL}`, JSON.stringify(RDELTA, null, 2) + '\n')
+    r = await dput({ repo: 'api', path: RREL, base: docHash(disk(`repos/api/${RREL}`)), ids: ['r-expiry'], ack: true })
+    const rx = JSON.parse(disk(`repos/api/${RREL}`)).reach
+    ok(r.status === 200 && rx[1].ack && rx[1].ack.hash === changeHash(RDELTA.reach[1]) && rx[0].ack === undefined && JSON.stringify(r.j.changes) === JSON.stringify([{ id: 'r-expiry', ack: rx[1].ack }]),
+      `a reach entry is acknowledged by its id, with its own hash, and no other entry is touched (${JSON.stringify(rx[1].ack)})`)
+    rmSync(at(`repos/api/${RREL}`)) // the page's list of deltas, checked below, holds the loans delta alone
     ok((await dput({ repo: 'api', path: REL, base: 'x', ids: ['one'], ack: true }, { 'x-grimoire-token': 'wrong' })).status === 403 && (await dput({ repo: 'api', path: REL, base: 'x', ids: ['one'], ack: true }, { origin: 'http://evil.example' })).status === 403 && (await dput({ repo: 'api', path: REL, base: 'x', ids: ['one'], ack: true }, { 'content-type': 'text/plain' })).status === 415,
       'the notes\' rules hold: the token, no cross-origin write, JSON only')
     const rawHost = await new Promise(async (resolve) => { const q = (await import('node:http')).request({ host: '127.0.0.1', port: s2.port, path: '/api/delta', method: 'PUT', headers: { host: 'evil.example', 'x-grimoire-token': s2.token, 'content-type': 'application/json' } }, (x) => { x.resume(); resolve(x.statusCode) }); q.end('{}') })

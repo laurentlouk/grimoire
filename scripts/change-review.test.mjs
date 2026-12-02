@@ -3,7 +3,8 @@
 //   Run:  node scripts/change-review.test.mjs
 //
 //  What this locks down:
-//    • the graph's answer is read per change (data, architecture, user flows) and per unplanned line
+//    • the graph's answer is read per change (data, architecture, user flows, reach) and per unplanned line
+//    • the reach's drift: planned to change and not changed, changed though left alone, reached outside
 //    • drift: planned and not built, built differently, kept outside the plan, unplanned, a broken
 //      user flows rule, tasks not landed, blocked, replanned, halted; nothing when all went to plan
 //    • on a real repository: `before` lists each batch's tasks and planned changes, all pending;
@@ -70,6 +71,46 @@ console.log('\n2 · drift')
   eq(resumed.map((x) => x.text), ['task 14: planned, not landed'], 'a task resumed from an earlier attempt or already settled has landed; only the one nobody landed is drift')
   eq(d.find((x) => x.kind === 'built-differently').text, 'data b: built differently: planned → built: type text → varchar(80)', 'built differently says how')
   eq(driftOf({ items: items.slice(0, 1), result: { done: [{ id: 't1' }] }, tasks: [{ id: 't1' }] }), [], 'all as planned: no drift')
+}
+
+console.log('\n2a · the reach: what the design recorded against what the branch changed')
+{
+  const { deltaItems, EXPLAIN } = await import('./change-review.mjs')
+  const text = [
+    'Reach: 3 entries in the delta',
+    '  planned and built  r1  change def:src/session.js#refresh',
+    '    changed in the branch: modified refresh',
+    '    why: slice 1 takes the clock · not acknowledged',
+    '  pending  r2  change def:src/login.js#login',
+    '    not changed in the branch',
+    '    why: slice 2 signs with the new key · not acknowledged',
+    '  built differently  r3  unaffected def:src/cart.js#total',
+    '    changed in the branch, though the design says unaffected: modified total',
+    '    why: it never reads the session · not acknowledged',
+    'Unplanned (1): changed or reached by the branch, on no entry of the reach',
+    '  ~ def:src/pay.js#pay  names refresh, whose contract changed',
+    'Summary: 1 planned and built · 1 pending · 1 built differently · 1 unplanned · 0 acknowledged · 0 stale · 3 not acknowledged',
+  ].join('\n')
+  const r = readAnswer(text)
+  eq([...r.blocks].map(([id, b]) => [id, b.part, b.state]), [['r1', 'reach', 'planned-built'], ['r2', 'reach', 'pending'], ['r3', 'reach', 'built-differently']], 'the Reach part is read per entry')
+  eq(r.unplanned, [{ part: 'reach', line: '~ def:src/pay.js#pay  names refresh, whose contract changed' }], 'and its unplanned lines, with their part')
+  const delta = { schema: 1, spec: 'x', data: [], architecture: [], reach: [
+    { id: 'r1', target: 'def:src/session.js#refresh', disposition: 'change', why: 'slice 1 takes the clock', slice: 1, origin: 'planned' },
+    { id: 'r2', target: 'def:src/login.js#login', disposition: 'change', why: 'slice 2 signs with the new key', slice: 2, origin: 'planned' },
+    { id: 'r3', target: 'def:src/cart.js#total', disposition: 'unaffected', why: 'it never reads the session', origin: 'planned' },
+  ] }
+  const items = deltaItems(delta, r, () => 'h')
+  eq(items.map((i) => [i.id, i.part, i.op, i.target, i.state, i.slice, i.detail]), [
+    ['r1', 'reach', 'change', 'def:src/session.js#refresh', 'planned-built', 1, ['changed in the branch: modified refresh']],
+    ['r2', 'reach', 'change', 'def:src/login.js#login', 'pending', 2, ['not changed in the branch']],
+    ['r3', 'reach', 'unaffected', 'def:src/cart.js#total', 'built-differently', null, ['changed in the branch, though the design says unaffected: modified total']],
+  ], 'each reach entry is an item, its disposition standing for the op')
+  eq(driftOf({ items, unplanned: r.unplanned }), [
+    { kind: 'reach-not-changed', text: 'reach r2: planned to change, not changed (def:src/login.js#login)', ack: 'r2' },
+    { kind: 'reach-changed-anyway', text: 'reach r3: changed, though the design says unaffected (def:src/cart.js#total): modified total', ack: 'r3' },
+    { kind: 'reach-outside', text: 'reach: ~ def:src/pay.js#pay  names refresh, whose contract changed' },
+  ], 'the three kinds of reach drift, each with what to look at')
+  ok(['reach-not-changed', 'reach-changed-anyway', 'reach-outside'].every((k) => typeof EXPLAIN[k] === 'string' && EXPLAIN[k].length > 40), 'each kind of reach drift is explained')
 }
 
 console.log('\n2b · the tables a review touches, as the pane draws them')
