@@ -1,23 +1,122 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { clip, COMMAND, FALLBACK_CHARS, isPath, OFF_NOTE, plain, SECTION, SECTION_ID, spoken, whyNot } from './voice'
+import {
+  argument,
+  ASK_NO,
+  ASK_YES,
+  clip,
+  COMMAND,
+  FALLBACK_CHARS,
+  findKokoro,
+  findMac,
+  isPath,
+  kokoroVoices,
+  listKokoro,
+  listMac,
+  macVoices,
+  OFF_NOTE,
+  plain,
+  sampleLine,
+  SECTION,
+  SECTION_ID,
+  spoken,
+  TOOL,
+  TOOL_NAME,
+  whyNot,
+} from './voice'
 
 // the engine beneath the mod: the session's platform, the Mac voice (each utterance recorded, held
 // until the test ends it, rejected as the real one is when its signal aborts), the system prompt's
-// own sections, and the toasts
+// own sections, the toasts, the status line and the transcript's notices; and for the natural voice,
+// $.store (shared by every session), HOME, the voice folder's files, `say -v ?`, the dialog, and the
+// children: the setup (its progress lines, held until the test finishes it) and Kokoro (one per
+// reply, held until the test ends it or the mod cuts it)
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
-type Seen = { said: Utterance[]; toasts: string[]; commands: string[] }
-type World = { platform?: string; isHosted?: boolean; isWorkspaceRemote?: boolean; speakFails?: string }
+type Child = { argv: string[]; input?: string; isAborted: boolean; end: (code?: number, stderr?: string) => void }
+type Seen = {
+  said: Utterance[]
+  toasts: string[]
+  commands: string[]
+  tools: string[]
+  asks: { question: string; header: string; options: string[] }[]
+  status: (string | undefined)[]
+  logs: string[]
+  store: Record<string, unknown>
+  setups: Child[]
+  kokoro: Child[]
+}
+type World = {
+  platform?: string
+  isHosted?: boolean
+  isWorkspaceRemote?: boolean
+  speakFails?: string
+  // the dialog's answer: a label, or null for a dialog closed without one
+  answer?: string | null
+  store?: Record<string, unknown>
+  files?: Record<string, string>
+  setupLines?: string[]
+  setupFails?: 'start' | string
+  kokoroFails?: string
+}
+
+const HOME = '/Users/tester'
+const VH = `${HOME}/.claude/grimoire-voice`
+const KOKORO_VOICES = ['af_bella', 'af_heart', 'am_adam', 'am_michael', 'bf_emma', 'bf_isabella', 'bm_george', 'ef_dora', 'jf_alpha', 'zm_yunxi']
+const SAY_LIST = [
+  'Albert              en_US    # Hello! My name is Albert.',
+  'Alice               it_IT    # Ciao! Mi chiamo Alice.',
+  'Daniel              en_GB    # Hello! My name is Daniel.',
+  'Eddy (English (UK)) en_GB    # Hello! My name is Eddy.',
+  'Eddy (English (US)) en_US    # Hello! My name is Eddy.',
+  'Karen               en_AU    # Hello! My name is Karen.',
+  'Samantha            en_US    # Hello! My name is Samantha.',
+  'Thomas              fr_FR    # Bonjour, je m\u2019appelle Thomas.',
+].join('\n')
+const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices.txt`]: `${KOKORO_VOICES.join('\n')}\n` }
 
 function world(on: any, opts: World = {}): Seen {
-  const seen: Seen = { said: [], toasts: [], commands: [] }
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, setups: [], kokoro: [] }
+  const files = opts.files ?? {}
+  mock.env(on, { HOME })
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('command.register', (_: unknown, e: any) => { seen.commands.push(e.name); return { value: { command: e.name } } })
+  on('tool.register', (_: unknown, e: any) => { seen.tools.push(e.name); return { value: { tool: `mcp__grimoire-voice__${e.name}` } } })
   on('session.info', () => ({ value: { transcriptPath: '', platform: opts.platform ?? 'macos', isHosted: opts.isHosted ?? false, isWorkspaceRemote: opts.isWorkspaceRemote ?? false } }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude Code.', scope: 'shared' }, { id: 'env', text: 'cwd: /proj', scope: 'session' }] }))
   on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
   on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
   on('ui.toast', (_: unknown, e: any) => { seen.toasts.push(e.text); return { value: undefined } })
+  on('ui.status', (_: unknown, e: any) => { seen.status.push(e.text); return { value: undefined } })
+  on('ui.log', (_: unknown, e: any) => { if (e.to !== 'debug') seen.logs.push(e.text); return { value: undefined } })
+  on('store.get', (_: unknown, e: any) => ({ value: seen.store[e.key] }))
+  on('store.set', (_: unknown, e: any) => { seen.store[e.key] = e.value; return { value: undefined } })
+  on('fs.exists', (_: unknown, e: any) => ({ value: e.path in files }))
+  on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: `ENOENT: ${e.path}` }))
+  on('process.run', (_: unknown, e: any) => ({ value: { exitCode: 0, stdout: e.argv.join(' ') === '/usr/bin/say -v ?' ? SAY_LIST : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', { tool: 'AskUserQuestion' }, (_: unknown, e: any) => {
+    const q = e.questions[0]
+    seen.asks.push({ question: q.question, header: q.header, options: q.options.map((o: any) => o.label) })
+    const answer = opts.answer === undefined ? ASK_NO : opts.answer
+    return answer === null ? { deny: 'The user closed the dialog.' } : { result: { questions: e.questions, answers: { [q.question]: answer } } }
+  })
+  on('process.spawn', async function* (_: unknown, e: any, next: any) {
+    const child: Child = { argv: [...e.argv], input: e.input, isAborted: false, end: () => {} }
+    const ended = new Promise<{ code: number | null; stderr?: string }>((resolve) => {
+      child.end = (code = 0, stderr) => resolve({ code, stderr })
+      next.signal?.addEventListener('abort', () => { child.isAborted = true; resolve({ code: null }) })
+    })
+    if (e.argv[0] === 'node') {
+      if (opts.setupFails === 'start') return { deny: 'spawn node ENOENT' }
+      seen.setups.push(child)
+      for (const line of opts.setupLines ?? []) yield { stream: 'stdout', text: `${line}\n` }
+    } else {
+      seen.kokoro.push(child)
+      if (opts.kokoroFails) child.end(1, `Traceback (most recent call last):\nkokoro-say: ${opts.kokoroFails}\n`)
+    }
+    const { code, stderr } = await ended
+    if (stderr) yield { stream: 'stderr', text: stderr }
+    return { value: { code, signal: code === null ? 'SIGTERM' : null } }
+  })
   on('audio.speak', (_: unknown, e: any, next: any) => {
     if (opts.speakFails) return { deny: opts.speakFails }
     return new Promise((resolve, reject) => {
@@ -43,6 +142,7 @@ test('read-only voice: the section while on, the paragraph spoken, the section g
   const seen = world(on)
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   expect(seen.commands).toEqual([COMMAND])
+  expect(seen.tools).toEqual([TOOL])
 
   // off: no section, nothing spoken
   expect((await compose($)).sections.map((s: any) => s.id)).toEqual(['intro', 'env'])
@@ -168,6 +268,9 @@ for (const [name, where, want] of [
     await clock.settle()
     expect(seen.said).toEqual([])
     expect((await run($, '')).text).toMatch(want)
+    for (const sub of ['setup', 'voices', 'use bf_emma']) expect((await run($, sub)).text).toMatch(want)
+    expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'bf_emma' } as any)).result).toMatch(want)
+    expect([seen.asks, seen.setups, seen.kokoro, seen.store]).toEqual([[], [], [], {}])
     expect((await run($, 'off')).text).toMatch(/already off/)
   })
 }
@@ -175,9 +278,223 @@ for (const [name, where, want] of [
 test(`/${COMMAND} with no argument, or one it does not know, says what it does`, async ($, on) => {
   world(on)
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
-  expect((await run($, '')).text).toBe(`Voice is off in this session. /${COMMAND} read has the Mac read Claude's replies aloud; /${COMMAND} off stops.`)
+  expect((await run($, '')).text).toBe(
+    `Voice is off in this session. /${COMMAND} read has the Mac read Claude's replies aloud; /${COMMAND} off stops. ` +
+      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice.`,
+  )
   await run($, 'READ')
   expect((await run($, 'what')).text).toMatch(/^Voice is on, read-only in this session/)
+})
+
+// ── the natural voice (D4) and picking one (D11) ──
+
+const ask = (folder = '~/.claude/grimoire-voice/kokoro') => ({ question: `Download the natural voice (Kokoro), about 430 MB, into ${folder}?`, header: 'Voice', options: [ASK_YES, ASK_NO] })
+
+test('the first time voice turns on, the download is asked once; a no is kept and never asked again', async ($, on) => {
+  const seen = world(on, { answer: ASK_NO })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  const r = await run($, 'read')
+  expect(seen.asks).toEqual([ask()])
+  expect(r.text).toMatch(/^Voice on, read-only: .* The Mac voice reads replies; \/talk setup offers the natural voice again\.$/)
+  expect(seen.store).toEqual({ kokoroAnswer: 'no' })
+  await run($, 'off')
+  await run($, 'read')
+  expect(seen.asks).toHaveLength(1)
+  expect(seen.setups).toEqual([])
+})
+
+test('after a no in another session, voice turns on without asking; /talk setup asks on demand', async ($, on) => {
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, answer: ASK_YES })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toBe(`Voice on, read-only: each reply now ends with a short paragraph read aloud. Typing a prompt stops the voice; /${COMMAND} off turns it off.`)
+  expect(seen.asks).toEqual([])
+  expect((await run($, 'setup')).text).toBe('The natural voice (Kokoro) is downloading; the Mac voice reads replies until it is ready.')
+  expect(seen.asks).toEqual([ask()])
+  expect(seen.store.kokoroAnswer).toBe('yes')
+  expect(seen.setups).toHaveLength(1)
+})
+
+test('a dialog closed without an answer keeps nothing: the next time voice turns on, it asks again', async ($, on) => {
+  const seen = world(on, { answer: null })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(/off turns it off\. Nothing was downloaded\.$/)
+  expect(seen.store).toEqual({})
+  await run($, 'off')
+  await run($, 'read')
+  expect(seen.asks).toHaveLength(2)
+})
+
+test('a yes installs Kokoro: the setup\'s argv, the Mac voice while it runs, then Kokoro, then the voice picked', async ($, on) => {
+  const clock = mock.clock(on)
+  const files: Record<string, string> = {}
+  const seen = world(on, { answer: ASK_YES, files, setupLines: ['Making a Python 3.13 environment with uv.', 'Downloading kokoro-v1.0.onnx: 40% (124 of 310 MB).'] })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(/The natural voice \(Kokoro\) is downloading; the Mac voice reads replies until it is ready\.$/)
+  await clock.settle()
+  expect(seen.setups.map((c) => c.argv)).toEqual([['node', expect.stringMatching(/\/engine\/setup\.mjs$/), '--home', VH]])
+  expect(seen.status).toEqual(['grimoire-voice: Making a Python 3.13 environment with uv.', 'grimoire-voice: Downloading kokoro-v1.0.onnx: 40% (124 of 310 MB).'])
+
+  // while it runs: the Mac voice, and no second install
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.said.map((u) => u.text)).toEqual(['The plan has eight slices. I recommend starting with the first. Shall I?'])
+  expect(seen.kokoro).toEqual([])
+  expect((await run($, 'setup')).text).toBe('The natural voice is being installed; the status line shows how far.')
+  expect(seen.setups).toHaveLength(1)
+
+  // done: Kokoro reads the next reply, af_heart, the reply on its standard input
+  Object.assign(files, INSTALLED)
+  seen.setups[0]!.end(0)
+  await clock.settle()
+  expect(seen.status.at(-1)).toBeUndefined()
+  expect(seen.store.engine).toBe('kokoro')
+  expect(seen.logs).toEqual([`grimoire-voice: the natural voice is installed and reads replies from now on, as af_heart. /${COMMAND} voices lists the others.`])
+  await complete($, '🔊 Now in the natural voice.')
+  await clock.settle()
+  expect(seen.kokoro.map((c) => [c.argv, c.input])).toEqual([[[`${VH}/kokoro/.venv/bin/python`, '-I', expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart'], 'Now in the natural voice.']])
+  expect(seen.said[0]!.isAborted).toBe(true) // the Mac voice's reply was cut by the newer one
+  expect(seen.said).toHaveLength(1)
+
+  // /talk use bf_emma: kept for every session, a sample at once (cutting the reply), then every reply
+  const used = await run($, 'use bf_emma')
+  await clock.settle()
+  expect(used.text).toBe('Voice: bf_emma (British female), for every session.')
+  expect(seen.store.voice).toBe('bf_emma')
+  expect(seen.kokoro.map((c) => [c.argv.at(-1), c.input, c.isAborted])).toEqual([['af_heart', 'Now in the natural voice.', true], ['bf_emma', "Hi, this is Emma. I'll read my replies to you from now on.", false]])
+  await complete($, '🔊 Still here.')
+  await clock.settle()
+  expect(seen.kokoro.at(-1)!.argv.at(-1)).toBe('bf_emma')
+  expect((await run($, 'setup')).text).toBe(`The natural voice is installed, reading as bf_emma. /${COMMAND} voices lists the others.`)
+  expect(seen.asks).toHaveLength(1)
+
+  // a typed prompt cuts Kokoro too, and a cut is no failure: no Mac voice, no toast
+  await $.prompt.submit({ text: 'quiet', wait: false, origin: { kind: 'composer' } } as any)
+  await clock.settle()
+  expect(seen.kokoro.at(-1)!.isAborted).toBe(true)
+  expect(seen.said).toHaveLength(1)
+  expect(seen.toasts).toEqual([])
+})
+
+test('a failed install says why once, keeps the Mac voice, and /talk setup asks again', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { answer: ASK_YES })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await clock.settle()
+  seen.setups[0]!.end(1, 'uv is not installed, and the natural voice needs it to make its Python environment. Install it with `brew install uv` (or see https://docs.astral.sh/uv/), then run /talk setup again.\n')
+  await clock.settle()
+  expect(seen.logs).toEqual([
+    'grimoire-voice: the natural voice was not installed. uv is not installed, and the natural voice needs it to make its Python environment. ' +
+      'Install it with `brew install uv` (or see https://docs.astral.sh/uv/), then run /talk setup again. The Mac voice reads replies; /talk setup tries again.',
+  ])
+  expect(seen.store.engine).toBeUndefined()
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.said).toHaveLength(1)
+  expect(seen.kokoro).toEqual([])
+  await run($, 'setup')
+  expect(seen.asks).toHaveLength(2)
+})
+
+for (const [name, why] of [
+  ['a sum mismatch', 'kokoro-v1.0.onnx does not match its pinned SHA-256: 12 bytes summing to 0123456789ab…, where 325532387 bytes summing to 7d5df8ecf7d4… were expected. It was deleted, and nothing was installed.'],
+  ['a failed download', 'The download of voices-v1.0.bin failed: HTTP 404. Nothing of it was kept.'],
+] as const) {
+  test(`${name} during the install: the reason in the transcript, the Mac voice after`, async ($, on) => {
+    const clock = mock.clock(on)
+    const seen = world(on, { answer: ASK_YES })
+    await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+    await run($, 'read')
+    await clock.settle()
+    seen.setups[0]!.end(1, `${why}\n`)
+    await clock.settle()
+    expect(seen.logs).toEqual([`grimoire-voice: the natural voice was not installed. ${why} The Mac voice reads replies; /${COMMAND} setup tries again.`])
+    await complete($, REPLY)
+    await clock.settle()
+    expect([seen.said.length, seen.kokoro.length, seen.store.engine]).toEqual([1, 0, undefined])
+  })
+}
+
+test('a setup that cannot start says so', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { answer: ASK_YES, setupFails: 'start' })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  await clock.settle()
+  expect(seen.logs).toHaveLength(1)
+  expect(seen.logs[0]).toMatch(/^grimoire-voice: the natural voice was not installed\. The setup could not start \(.*spawn node ENOENT\)\. The Mac voice reads replies; \/talk setup tries again\.$/)
+  expect(seen.status).toEqual([undefined])
+})
+
+test('a reply Kokoro cannot make is read by the Mac voice, and why is said once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { engine: 'kokoro', macVoice: 'Daniel' }, files: INSTALLED, kokoroFails: 'no Kokoro voice is called xx_nobody' })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'read')
+  expect(seen.asks).toEqual([]) // installed: nothing to ask
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.kokoro).toHaveLength(1)
+  expect(seen.said.map((u) => [u.text, u.voice])).toEqual([['The plan has eight slices. I recommend starting with the first. Shall I?', 'Daniel']])
+  expect(seen.toasts).toEqual([`grimoire-voice: Kokoro could not read a reply (kokoro-say: no Kokoro voice is called xx_nobody), so the Mac voice does. Its log: ~/.claude/grimoire-voice/state/kokoro.log.`])
+  await complete($, '🔊 Again.')
+  await clock.settle()
+  expect(seen.said.map((u) => u.text)).toEqual(['The plan has eight slices. I recommend starting with the first. Shall I?', 'Again.'])
+  expect(seen.toasts).toHaveLength(1)
+})
+
+test('/talk voices: Kokoro\'s grouped by accent and gender, from its voices file', async ($, on) => {
+  world(on, { store: { engine: 'kokoro', voice: 'bf_emma' }, files: INSTALLED })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  expect((await run($, 'voices')).text).toBe(
+    [
+      `Kokoro's 10 voices; /${COMMAND} use <name> picks one for every session.`,
+      'American female: af_bella, af_heart',
+      'American male: am_adam, am_michael',
+      'British female: bf_emma (current), bf_isabella',
+      'British male: bm_george',
+      'Other languages: ef_dora, jf_alpha, zm_yunxi',
+    ].join('\n'),
+  )
+  expect((await run($, 'use nobody')).text).toBe(`No Kokoro voice is called nobody. /${COMMAND} voices lists them.`)
+  expect((await run($, 'use')).text).toBe(`Which voice? /${COMMAND} voices lists them, and /${COMMAND} use <name> picks one.`)
+})
+
+test('/talk voices and /talk use with the Mac voice: grouped by accent, kept for every session, a sample at once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  expect((await run($, 'voices')).text).toBe(
+    [
+      `The Mac's voices; /${COMMAND} use <name> picks one for every session, and /${COMMAND} setup installs the natural voice.`,
+      'American English: Albert, Eddy (English (US)), Samantha',
+      'British English: Daniel, Eddy (English (UK))',
+      'Australian English: Karen',
+      "And 2 in other languages (say -v '?' lists them).",
+    ].join('\n'),
+  )
+  expect((await run($, 'use daniel')).text).toBe('Voice: Daniel, for every session.')
+  await clock.settle()
+  expect(seen.store.macVoice).toBe('Daniel')
+  expect(seen.said.map((u) => [u.text, u.voice])).toEqual([["Hi, this is Daniel. I'll read my replies to you from now on.", 'Daniel']])
+  expect((await run($, 'use Eddy')).text).toBe('Voice: Eddy (English (UK)), for every session.')
+  expect((await run($, 'use Bad News')).text).toBe(`No Mac voice is called Bad News. /${COMMAND} voices lists them.`)
+  await run($, 'read')
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.said.at(-1)!.voice).toBe('Eddy (English (UK))')
+})
+
+test('Claude picks a voice through the tool, by the same code; the section tells it how', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { engine: 'kokoro' }, files: INSTALLED })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect(SECTION).toContain(`call the ${TOOL_NAME} tool`)
+  expect((await $.tool.call({ tool: TOOL_NAME, command: 'voices' } as any)).result).toMatch(/^Kokoro's 10 voices;[^]*British female: bf_emma, bf_isabella/)
+  expect((await $.tool.call({ tool: TOOL_NAME, command: 'use', name: 'Emma' } as any)).result).toBe('Voice: bf_emma (British female), for every session.')
+  await clock.settle()
+  expect(seen.store.voice).toBe('bf_emma')
+  expect(seen.kokoro.map((c) => [c.argv.at(-1), c.input])).toEqual([['bf_emma', "Hi, this is Emma. I'll read my replies to you from now on."]])
 })
 
 // ── the plain functions ──
@@ -229,4 +546,19 @@ test('whyNot: the Mac, here', async () => {
   expect(whyNot({ platform: 'unknown' })).toMatch(/runs on another system/)
   expect(whyNot({})).toMatch(/needs macOS/)
   expect(whyNot({ platform: 'macos', isHosted: true })).toMatch(/another machine/)
+})
+
+test('voice lists: parsed, grouped and found by short names', async () => {
+  expect(kokoroVoices('af_heart\n\nbf_emma \nnot a voice\nAF_X\n')).toEqual(['af_heart', 'bf_emma'])
+  expect(listKokoro(['af_heart', 'bm_lewis'], 'af_heart')).toBe('American female: af_heart (current)\nBritish male: bm_lewis')
+  expect(findKokoro(['af_heart', 'bf_emma'], ' Emma ')).toBe('bf_emma')
+  expect(findKokoro(['af_heart', 'bf_emma'], 'BF_EMMA')).toBe('bf_emma')
+  expect(findKokoro(['af_heart'], 'nobody')).toBeUndefined()
+  // a long name leaves one space before its locale
+  expect(macVoices('Eddy (Anglais (R.-U.)) en_GB    # Hello!\nBad News            en_US    # Hello!\nnot a voice')).toEqual([{ name: 'Eddy (Anglais (R.-U.))', locale: 'en_GB' }, { name: 'Bad News', locale: 'en_US' }])
+  expect(listMac([{ name: 'Moira', locale: 'en_IE' }, { name: 'Fiona', locale: 'en_SC' }], 'Moira')).toBe('Irish English: Moira (current)\nOther English: Fiona')
+  expect(findMac([{ name: 'Eddy (French)', locale: 'fr_FR' }, { name: 'Eddy (English (UK))', locale: 'en_GB' }], 'eddy')?.name).toBe('Eddy (English (UK))')
+  expect(sampleLine('am_michael')).toBe("Hi, this is Michael. I'll read my replies to you from now on.")
+  expect(sampleLine('Eddy (English (UK))')).toBe("Hi, this is Eddy. I'll read my replies to you from now on.")
+  expect(argument('  use   Bad News ')).toBe('Bad News')
 })

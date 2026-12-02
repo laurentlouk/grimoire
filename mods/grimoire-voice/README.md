@@ -4,7 +4,7 @@ Talk with Claude on a Mac. Each reply ends with a short paragraph written to be 
 
 **Your voice never leaves your Mac. Listening and speaking both run on it, and only your words reach Claude, as when you type.**
 
-This release reads replies aloud. Answering by voice comes next.
+This release reads replies aloud, in a natural voice once you have said yes to its download. Answering by voice comes next.
 
 ## Commands
 
@@ -14,9 +14,14 @@ The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice
 | --- | --- |
 | `/talk read` | Voice on in this session, read-only: Claude's replies are spoken, the microphone stays off. |
 | `/talk off` | Voice off in this session. |
+| `/talk voices` | Lists the voices: Kokoro's 54, grouped American and British, female and male, then the other languages'; before Kokoro, the Mac's, grouped by accent. |
+| `/talk use <name>` | Picks a voice for every session and says a line in it at once: `/talk use bf_emma`, or `/talk use emma`. |
+| `/talk setup` | Offers the natural voice's download again, whatever you answered before. |
 | `/talk` | Says whether voice is on, and the commands. |
 
-Voice is per session: turning it on in one session leaves the others as they are.
+Voice is per session: turning it on in one session leaves the others as they are. The voice you pick, and the natural voice once installed, hold for every session.
+
+You can also ask Claude in words ("a British voice, please"): while voice is on, Claude is told to list the voices and pick one through the plugin's `talk` tool, which runs the same code as `/talk voices` and `/talk use`.
 
 ## What is spoken
 
@@ -26,15 +31,30 @@ Voice is per session: turning it on in one session leaves the others as they are
 - **Never spoken:** a subagent's turn, or a turn you interrupted.
 - **Typing a prompt stops the voice.** So does a newer reply, and `/talk off`.
 
-The voice is the Mac's own (`say`), with the voice set in System Settings.
-
 Claude is told about voice in two ways. A system section asks for the 🔊 paragraph while voice is on, and a conversation keeps the system prompt it started with. So turning voice on or off also leaves Claude a note, and the change holds from the next reply.
+
+## The natural voice
+
+The first time you turn voice on, the plugin asks before it downloads the natural voice, [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (the code MIT, the model Apache-2.0), about 430 MB, into `~/.claude/grimoire-voice/kokoro`. If you say no, it never asks again; `/talk setup` offers it whenever you want.
+
+On a yes, `engine/setup.mjs` runs in the background, its progress on the status line:
+
+1. It needs [`uv`](https://docs.astral.sh/uv/) (`brew install uv`), which makes a Python 3.13 environment (kokoro-onnx 0.6.1 needs Python below 3.14) with kokoro-onnx 0.6.1 and onnxruntime 1.32.0.
+2. It downloads `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the kokoro-onnx release, each checked against a pinned size and SHA-256 before it is moved into place. A file that does not match is deleted, never used.
+3. It lists the voices into `kokoro/voices.txt` and marks the install finished, so it is never repeated.
+
+Until it is done, the Mac's own voice reads replies. Closing the session stops the download, and `/talk setup` starts it again. The voice starts as `af_heart`. `engine/kokoro-say.py` makes each reply sentence by sentence, on 4 threads, and plays it with `afplay`; its timings and failures go to `~/.claude/grimoire-voice/state/kokoro.log`.
+
+**The Mac voice is the fallback.** Without `uv`, after a failed download or a sum that does not match, or for a reply Kokoro cannot make, the Mac's own voice (`say`) reads it, and the plugin says why once. Before Kokoro, `/talk use` picks among the Mac's voices; until you pick one, the Mac speaks with the voice set in System Settings.
+
+Nothing of Kokoro is part of grimoire or this plugin: it lives in your voice folder, which a plugin update never touches. Removing that folder removes it.
 
 ## Requirements
 
 - **macOS 14 or later.** On another system, or in a session that runs on another machine (a cloud session, or a terminal attached to one), `/talk` says why and turns nothing on.
 - **The Xcode Command Line Tools**, to build the listener on your Mac (answering by voice).
 - **`uv`**, for the natural voice (Kokoro). Without it, the Mac's voice.
+- **Node**, which runs the natural voice's install, as it runs grimoire's scripts.
 
 ## Install
 
@@ -56,4 +76,10 @@ claude plugin validate .
 claude plugin test .
 ```
 
-`hooks/voice.ts` holds what is said and what Claude is told, as plain functions. `hooks/register.tsx` holds the hooks. `types/index.d.ts` holds the values the mod keeps for the session.
+The install has tests of its own, with `fetch` and the commands faked: nothing is downloaded or installed. `npm test` runs them from the repository's root; from this folder, alone:
+
+```bash
+node --test engine/
+```
+
+`hooks/voice.ts` holds what is said and what Claude is told, as plain functions. `hooks/register.tsx` holds the hooks. `types/index.d.ts` holds the values the mod keeps, for the session and across sessions. `engine/setup.mjs` installs the natural voice, and `engine/kokoro-say.py` speaks with it.
