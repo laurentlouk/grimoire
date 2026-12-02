@@ -150,3 +150,41 @@ export function reviewLine(r: LiveReview): string {
 }
 
 export const STATE_WORD: Record<string, string> = { 'planned-built': 'built as planned', pending: 'not built yet', 'built-differently': 'built differently', unknown: 'state unknown' }
+
+// Markdown that draws text as written: a review's text comes from the repository (a target, a reason),
+// so nothing in it may become a link, an image or a heading
+export const mdEsc = (s: string) => String(s).replace(/[\\`*_{}[\]()<>#+!|~-]/g, (c) => `\\${c}`).replace(/\n+/g, ' ')
+
+// The drift, each kind with what it means and what to do, then its items.
+export function driftMarkdown(r: LiveReview): string {
+  const kinds = [...new Set(r.drift.map((d) => d.kind))]
+  return kinds.map((k) => {
+    const items = r.drift.filter((d) => d.kind === k).map((d) => `- ${mdEsc(d.text)}`).join('\n')
+    const why = r.explain?.[k]
+    return `**${mdEsc(k.replace(/-/g, ' '))}**${why ? `: ${mdEsc(why)}` : ''}\n\n${items}`
+  }).join('\n\n')
+}
+
+// A diagram the pane may read: a standalone SVG a change review wrote beside its report
+export const isReviewSvg = (p: string) => p.startsWith('/') && p.endsWith('.svg') && p.includes('/.grimoire/changes/') && !/(^|\/)\.\.?(\/|$)/.test(p)
+
+// graph_changes' answer with a delta, read from its text: each part's summary (the data model, the
+// architecture, the user flows), summed. Null without a delta (no summary line to read).
+export type ChangesSummary = { built: number; pending: number; differently: number; unplanned: number | null; unacked: number; parts: { part: string; built: number; pending: number; differently: number; unplanned: number | null }[] }
+export function changesSummary(output: unknown): ChangesSummary | null {
+  const text = textOf(output)
+  const parts: ChangesSummary['parts'] = []
+  let part = 'data model', unacked = 0
+  for (const line of text.split('\n')) {
+    if (/^Architecture: /.test(line)) part = 'architecture'
+    else if (/^User flows/.test(line)) part = 'user flows'
+    const m = /^Summary: (\d+) planned and built · (\d+) pending · (\d+) built differently(?: · (\d+) unplanned)?(?:.*?· (\d+) not acknowledged)?/.exec(line)
+    if (m) { parts.push({ part, built: Number(m[1] ?? 0), pending: Number(m[2] ?? 0), differently: Number(m[3] ?? 0), unplanned: m[4] === undefined ? null : Number(m[4]) }); unacked += m[5] ? Number(m[5]) : 0 }
+  }
+  if (!parts.length) return null
+  const sum = (k: 'built' | 'pending' | 'differently') => parts.reduce((a, p) => a + p[k], 0)
+  const un = parts.every((p) => p.unplanned === null) ? null : parts.reduce((a, p) => a + (p.unplanned ?? 0), 0)
+  return { built: sum('built'), pending: sum('pending'), differently: sum('differently'), unplanned: un, unacked, parts }
+}
+
+export const isChangesTool = (tool: string) => tool === 'graph_changes' || /__graph_changes$/.test(tool)

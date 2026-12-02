@@ -44,6 +44,9 @@ function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?:
   const files: Record<string, string> = {}
   if (pointer !== null) files['/proj/.grimoire/live/plugin-root'] = `${pointer}\n`
   files['/opt/grimoire/.claude-plugin/plugin.json'] = opts.manifest ?? '{"name":"grimoire","version":"0.47.0"}'
+  // a change review's diagrams, and a file no review wrote
+  files['/main/.grimoire/changes/pay-1/recap.flows-shop.svg'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+  files['/proj/secret.svg'] = '<svg xmlns="http://www.w3.org/2000/svg"><text>secret</text></svg>'
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/proj' }))
   on('command.register', (_: unknown, e: any) => ({ value: { command: e.name } }))
@@ -117,6 +120,24 @@ test('graph_diff: the risk under its row', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /^row$/ }))).toBeTruthy()
     await ui.unmount()
   }
+})
+
+test('graph_changes: the plan against the code under its row', async ($, on) => {
+  on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>row</Text> })
+  const text = ['Delta docs/specs/x.delta.json (the design: docs/specs/x-design.md), against the model and the branch against main: 2 data changes',
+    '  planned and built  d-a  add app:db/t.a', 'Summary: 1 planned and built · 0 pending · 1 built differently · 2 unplanned · 0 acknowledged · 0 stale · 2 not acknowledged', '',
+    'Architecture: 1 change in the delta, against the saved diagrams and the branch against main', 'Summary: 0 planned and built · 1 pending · 0 built differently · 0 unplanned · 0 acknowledged · 0 stale · 1 not acknowledged', '',
+    'User flows: 1 change(s) in the delta', 'Summary: 1 planned and built · 0 pending · 0 built differently · 1 unplanned · 1 acknowledged · 0 stale · 0 not acknowledged'].join('\n')
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'grimoire-live', component: 'ToolUse', requestId: 'tu2', surface, props: { tool_use_id: 'tu2', tool: 'mcp__plugin_grimoire_graph__graph_changes', input: {}, isRunning: false, isErrored: false, isInterrupted: false, output: { content: [{ type: 'text', text }] } } } as any)
+    expect((await ui.find({ type: 'Text', text: /^Against the plan: 2 built as planned · 1 pending · 1 built differently · 3 not in the plan$/ }))).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /data model 1✓ 0◌ 1≠ 2✦ · architecture 0✓ 1◌ 0≠ 0✦ · user flows 1✓ 0◌ 0≠ 1✦ · 3 to acknowledge/ }))).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /^row$/ }))).toBeTruthy()
+    await ui.unmount()
+  }
+  const plain = await $.ui.mount({ plugin: 'grimoire-live', component: 'ToolUse', requestId: 'tu3', surface: 'desktop', props: { tool_use_id: 'tu3', tool: 'mcp__plugin_grimoire_graph__graph_changes', input: {}, isRunning: false, isErrored: false, isInterrupted: false, output: 'Changes against main: no change to stored data' } } as any)
+  expect(await plain.findAll({ type: 'Text' })).toHaveLength(1) // no delta: the row alone
+  await plain.unmount()
 })
 
 test('the plain functions: status, band, toasts, the diff summary', async () => {
@@ -232,6 +253,11 @@ const REVIEW: NonNullable<LiveSnapshot['changes']> = {
     toAck: [{ id: 'f-pay', part: 'flows', op: 'add', target: 'step:cart->paid', state: 'built-differently', why: 'paying from the cart' }, { id: 'f-cart', part: 'flows', op: 'change', target: 'state:cart', state: 'pending', why: 'the cart is the user\'s' }],
     rules: [{ id: 'no-crash', holds: true, says: 'A stack trace is never shown' }],
     acked: null, root: '/main', md: '/proj/.grimoire/changes/pay-1/recap.md', page: '/proj/.grimoire/changes/pay-1/recap.html',
+    diagrams: [
+      { kind: 'flows', title: 'shop: what was built against the plan', alt: 'shop, user flows: 1 planned and built; 1 built differently', file: '/main/.grimoire/changes/pay-1/recap.flows-shop.svg' },
+      { kind: 'tables', title: 'The table this run changed', alt: 'orders: 1 planned and built', file: '/proj/secret.svg' },
+    ],
+    explain: { 'built-differently': 'The design planned one shape and the branch built another.', 'not-built': 'Planned for this run, and the branch does not have it.' },
   },
 }
 const WITH_REVIEW: LiveSnapshot = { ...RUN_70, changes: REVIEW }
@@ -268,9 +294,22 @@ test('the change review pane: the drift, each change with its button, and an ack
     const pane = await $.ui.mount({ ...REVIEW_PANE, surface })
     expect((await pane.find({ type: 'Text', text: /^What drifted: 2026-11-21-pay-design$/ }))).toBeTruthy()
     expect((await pane.find({ type: 'Text', text: /^Drift from the plan \(2\)$/ }))).toBeTruthy()
-    expect((await pane.find({ type: 'Text', text: /label "you pay" → "you pay now"/ }))).toBeTruthy()
+    // the drift as Markdown, each kind with what it means, the review's own text escaped
+    const md = await pane.find({ type: 'Markdown' })
+    expect(md?.props.text).toContain('**built differently**: The design planned one shape and the branch built another.')
+    expect(md?.props.text).toContain('- flows f\\-pay: built differently') // the review's text escaped: nothing in it becomes markup
+    expect(md?.props.text).toContain('label "you pay" → "you pay now"')
     expect((await pane.find({ type: 'Text', text: /flows · add step:cart->paid · built differently/ }))).toBeTruthy()
-    expect(await pane.findAll({ type: 'Button' })).toHaveLength(4) // each change, all, and the page
+    expect(await pane.findAll({ type: 'Button' })).toHaveLength(4) // each change, all, and the page (a button: the desktop app draws a file: link as text)
+    if (surface === 'desktop') {
+      // the review's diagram drawn; a file outside the reviews is never read, only described
+      const svgs = await pane.findAll({ type: 'Svg' })
+      expect(svgs.map((x: any) => [x.props.alt, x.props.isInteractive])).toEqual([['shop, user flows: 1 planned and built; 1 built differently', true]])
+      expect((await pane.find({ type: 'Text', text: /^orders: 1 planned and built$/ }))).toBeTruthy()
+    } else {
+      // the terminal shows an Svg as its alt (the engine's own fallback); a diagram never read is described
+      expect((await pane.find({ type: 'Text', text: /^orders: 1 planned and built$/ }))).toBeTruthy()
+    }
     await pane.unmount()
   }
   const pane = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' })

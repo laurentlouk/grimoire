@@ -246,7 +246,7 @@ Besides `graph.html`, the renderer (`lib/render.mjs`, `VIEWS`) writes three page
 | **Before it runs** | `scripts/change-review.mjs before` → `.grimoire/changes/<id>/before.html` | The plan, batch by batch · Data · Architecture · User flows | each batch's tasks and changes (now → planned), the delta drawn over each model from the start, the user flows rules as the plan would leave them (`lib/flows-change.mjs` overlayFlows) |
 | **Built and drifted** | `scripts/change-review.mjs recap` → `.grimoire/changes/<id>/recap.html` | Built, and what drifted · Data · Architecture · User flows | the drift grouped by kind, each with what it means and what to do; each planned change's state; the delta's states and the branch's unplanned changes drawn over each model |
 
-The review tab is `lib/review-view.mjs`. The pages read nothing back: an acknowledgement goes through grimoire-live's pane, `change-review.mjs ack`, or the page `graph.mjs serve` serves.
+The review tab is `lib/review-view.mjs`. Beside each review, `lib/review-svg.mjs` writes its diagrams as standalone SVG documents (own styles, light and dark, no script, under 128 KB): the user flows map with the plan or the result over it, and the tables the review touches with each planned change marked; grimoire-live's pane draws them. The pages read nothing back: an acknowledgement goes through grimoire-live's pane, `change-review.mjs ack`, or the page `graph.mjs serve` serves.
 
 ## User flows
 

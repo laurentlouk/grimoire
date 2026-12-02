@@ -135,7 +135,9 @@ export function flowsDeltaStates(list, current, { before = null } = {}) {
       else {
         const d = attrDiffs(t.kind, c.after || {}, cur.el, only)
         if (!d.length) out.state = 'planned-built'
-        else if (was && !attrDiffs(t.kind, was.el, cur.el, only).length) { out.state = 'pending'; out.proposed = d.map((x) => ({ attr: x.attr, now: x.after, planned: x.before })) }
+        // pending: the map still has it as it was at the base, or, with no base to tell, as it is now
+        // (nothing says it was built another way: now → planned)
+        else if (!before || (was && !attrDiffs(t.kind, was.el, cur.el, only).length)) { out.state = 'pending'; out.proposed = d.map((x) => ({ attr: x.attr, now: x.after, planned: x.before })) }
         else { out.state = 'built-differently'; out.diffs = d.map((x) => ({ attr: x.attr, planned: x.before, built: x.after })) }
       }
     }
@@ -175,6 +177,8 @@ export function flowsDeltaLines(s, { against = true } = {}) {
     out.push(s.unplanned.length ? `Unplanned (${s.unplanned.length}): in the maps of the branch, in no change of the delta` : 'Unplanned: none')
     for (const x of s.unplanned) out.push(`  ${x.op === 'added' ? '+' : x.op === 'removed' ? '-' : '~'} ${x.target}  ${x.text}`)
   }
+  const k = s.counts
+  out.push(`Summary: ${k['planned-built']} planned and built · ${k.pending} pending · ${k['built-differently']} built differently${against ? ` · ${k.unplanned} unplanned` : ''} · ${k.acked} acknowledged · ${k.stale} stale · ${k.unacked} not acknowledged`)
   return out
 }
 

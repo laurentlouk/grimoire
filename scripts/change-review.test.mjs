@@ -72,6 +72,31 @@ console.log('\n2 · drift')
   eq(driftOf({ items: items.slice(0, 1), result: { done: [{ id: 't1' }] }, tasks: [{ id: 't1' }] }), [], 'all as planned: no drift')
 }
 
+console.log('\n2b · the tables a review touches, as the pane draws them')
+{
+  const { tableCards } = await import('./change-review.mjs')
+  const { parseTarget } = await import('../tools/graph/lib/data/delta.mjs')
+  const { tablesSvg } = await import('../tools/graph/lib/review-svg.mjs')
+  const f = (name, raw, nullable = true) => ({ name, type: { raw, norm: raw.toLowerCase() }, nullable })
+  const model = { stores: [{ id: 'app:db', entities: [{ name: 'orders', fields: [f('id', 'INTEGER', false), f('total', 'INTEGER', false), f('note', 'TEXT'), f('cache', 'TEXT')], keys: [{ role: 'primary', parts: ['id'] }] }] }] }
+  const baseModel = { stores: [{ id: 'app:db', entities: [{ name: 'orders', fields: [f('id', 'INTEGER', false), f('total', 'INTEGER', false), f('legacy', 'TEXT')], keys: [{ role: 'primary', parts: ['id'] }] }] }] }
+  const items = [
+    { id: 'd-note', part: 'data', op: 'add', target: 'app:db/orders.note', state: 'planned-built', after: { type: 'TEXT', nullable: true }, detail: [], why: 'a note' },
+    { id: 'd-total', part: 'data', op: 'change', target: 'app:db/orders.total', state: 'built-differently', after: { type: 'BIGINT' }, detail: ['planned → built: type BIGINT → INTEGER'], why: 'big sums' },
+    { id: 'd-tag', part: 'data', op: 'add', target: 'app:db/orders.tag', state: 'pending', after: { type: 'TEXT', nullable: true }, detail: [], why: 'tags' },
+    { id: 'd-refunds', part: 'data', op: 'add', target: 'app:db/refunds', state: 'pending', after: { fields: [{ name: 'id', type: 'INTEGER', nullable: false }, { name: 'amount', type: 'INTEGER', nullable: false }] }, detail: [], why: 'refunds' },
+  ]
+  const unplanned = [{ part: 'data', line: '+ app:db/orders.cache  TEXT, nullable  — db/0003.sql:1' }, { part: 'data', line: '- app:db/orders.legacy  TEXT  — was db/0001.sql:4' }, { part: 'flows', line: '+ shop/state:x' }]
+  const cards = tableCards('recap', items, unplanned, { model, baseModel, parseTarget })
+  eq(cards.map((c) => [c.name, c.isNew, c.rows.map((r) => `${r.pk ? 'PK ' : ''}${r.name}:${r.mark || '-'}`)]), [
+    ['orders', false, ['PK id:-', 'total:diff', 'note:built', 'cache:unpl', 'tag:pend', 'legacy:gone']],
+    ['refunds', true, ['id:pend', 'amount:pend']],
+  ], 'each table as built: a column built as planned, built differently, still to build, not in the plan, removed and put back from the base; a new table from its planned columns')
+  eq(tableCards('before', items.slice(2, 3), [], { model, parseTarget })[0].rows.map((r) => `${r.name}:${r.mark || '-'}`), ['id:-', 'total:-', 'note:-', 'cache:-', 'tag:add'], 'before: the table as it is, the planned column to add')
+  const svg = tablesSvg(cards, { title: 't <x> & "y"' })
+  ok(svg && svg.length < 131072 && !/<script/i.test(svg) && svg.includes('t &lt;x&gt; &amp; &quot;y&quot;') && /class="row-gone"/.test(svg) && /class="row-unpl"/.test(svg), 'the drawing: escaped, standalone, every mark drawn')
+}
+
 console.log('\n3 · on a real repository: before, recap, ack, list')
 {
   const { findDeps } = await import('../tools/graph/lib/deps.mjs')

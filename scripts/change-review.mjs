@@ -23,7 +23,9 @@
 //          acknowledgement the graph page writes: who, when, the change's hash), and the report's own
 //          ack.json for the report as a whole
 // Each report also gets its own page, before.html or recap.html (render.mjs VIEWS: the plan or the drift,
-// then the Data, Architecture and User flows tabs with the delta drawn over them).
+// then the Data, Architecture and User flows tabs with the delta drawn over them), and its diagrams as
+// standalone SVG files (review-svg.mjs: <kind>.flows-<map>.svg, <kind>.tables.svg) that grimoire-live's
+// pane draws where no page runs.
 // Reports live in <root>/.grimoire/changes/<id>/{before,recap}.{json,md,html} (and ack.json); `list`
 // prints them newest first, with what is still to acknowledge (what grimoire-live reads).
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs'
@@ -207,6 +209,109 @@ async function gather(root, { delta: deltaArg, base }) {
   return { project, file, delta: parsed.delta, answer, read, items, rules, base: base || (baseLine ? baseLine[1] : null) }
 }
 
+// ── the review's diagrams (review-svg.mjs): standalone SVG files beside the report ─────────────
+// The user flows maps with the plan (before) or the result (recap) over them, and the tables the
+// review touches with each change marked: what grimoire-live's pane draws, where no page runs.
+// → [{ kind: 'flows' | 'tables', title, file (beside the report), alt }]
+const ROW_MARK = {
+  before: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'add' : i.op === 'remove' ? 'rm' : 'chg'),
+  recap: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'pend' : i.op === 'remove' ? 'rm' : 'chg'),
+}
+export function tableCards(kind, items, unplanned, { model, baseModel = null, parseTarget }) {
+  const cards = new Map()
+  const find = (m, t) => { const st = (m && m.stores || []).find((x) => x.id.toLowerCase() === t.storeId.toLowerCase()); return st ? st.entities.find((e) => e.name.toLowerCase() === t.entity.toLowerCase()) || null : null }
+  const typeOf = (f) => (f.type && typeof f.type === 'object' ? f.type.raw || f.type.norm || '' : f.type || '')
+  const rowsOf = (e) => { const pk = new Set(((e.keys || []).find((k) => k.role === 'primary') || { parts: [] }).parts); return (e.fields || []).map((f) => ({ name: f.name, type: typeOf(f), nullable: f.nullable, pk: pk.has(f.name) })) }
+  const card = (t) => {
+    const k = `${t.storeId}\0${t.entity.toLowerCase()}`
+    if (!cards.has(k)) { const e = find(model, t) || (kind === 'recap' ? null : null); cards.set(k, { store: t.storeId, name: e ? e.name : t.entity, isNew: !e, rows: e ? rowsOf(e) : [] }) }
+    return cards.get(k)
+  }
+  const label = (t) => (t.kind === 'field' ? t.el.name : t.kind === 'index' ? `index ${t.el.name}` : t.kind === 'key' ? `${t.el.role} key (${t.el.parts.join(', ')})` : t.kind === 'relation' ? `(${t.el.columns.join(', ')}) → ${t.el.to}` : t.entity)
+  for (const i of items.filter((x) => x.part === 'data')) {
+    const t = parseTarget(i.target)
+    if (t.error) continue
+    const c = card(t), mark = ROW_MARK[kind](i)
+    const note = `${i.id}: ${i.op} · ${(i.detail || []).filter((d) => !/^why:/.test(d)).join(' · ') || (i.after ? JSON.stringify(i.after) : '')} · why: ${i.why}`
+    if (t.kind === 'entity') {
+      if (c.isNew && i.after && Array.isArray(i.after.fields)) for (const f of i.after.fields) c.rows.push({ name: f.name, type: typeOf(f), nullable: f.nullable, mark, note })
+      else c.rows.forEach((r) => { r.mark = r.mark || mark; r.note = r.note || note })
+      continue
+    }
+    const name = label(t)
+    const row = c.rows.find((r) => r.name.toLowerCase() === name.toLowerCase())
+    if (row) Object.assign(row, { mark, note })
+    else c.rows.push({ name, type: t.kind === 'field' && i.after ? i.after.type || '' : '', nullable: i.after ? i.after.nullable : undefined, mark, note })
+  }
+  // recap: what the branch changed that no change planned, on its table (a table nobody planned gets a card)
+  for (const u of kind === 'recap' ? unplanned.filter((x) => x.part === 'data') : []) {
+    const m = /^([+~-]) (\S+)/.exec(u.line)
+    if (!m) continue
+    const t = parseTarget(m[2])
+    if (t.error) continue
+    const c = card(t), name = label(t)
+    if (t.kind === 'entity') { c.rows.forEach((r) => { r.mark = r.mark || (m[1] === '-' ? 'gone' : 'unpl') }); if (m[1] === '-' && !c.rows.length) { const e = find(baseModel, t); if (e) c.rows.push(...rowsOf(e).map((r) => ({ ...r, mark: 'gone' }))) } continue }
+    const row = c.rows.find((r) => r.name.toLowerCase() === name.toLowerCase())
+    const mark = m[1] === '-' ? 'gone' : 'unpl', note = `not in the plan: ${u.line}`
+    if (row) Object.assign(row, { mark, note })
+    else { const was = m[1] === '-' && find(baseModel, t); const f = was && t.kind === 'field' ? (was.fields || []).find((x) => x.name.toLowerCase() === t.el.name.toLowerCase()) : null; c.rows.push({ name, type: f ? typeOf(f) : '', nullable: f ? f.nullable : undefined, mark, note }) }
+  }
+  return [...cards.values()]
+}
+
+async function diagramsOf(kind, g, { base, dir }) {
+  const out = []
+  const { flowsSvg, tablesSvg, MARK_WORD } = await import(path.join(GRAPH, 'review-svg.mjs'))
+  const counts = (marks) => { const k = {}; for (const m of marks) if (m) k[m] = (k[m] || 0) + 1; return Object.entries(k).map(([m, n]) => `${n} ${MARK_WORD[m]}`).join('; ') }
+  const word = kind === 'before' ? 'the plan over it' : 'what was built against the plan'
+  const resolved = base && g.project.root ? (await import(path.join(GRAPH, 'data', 'base.mjs'))).resolveBase(g.project, { explicit: base }) : null
+  const baseOk = resolved && !resolved.error ? resolved : null
+  // the user flows maps
+  try {
+    const { currentFlows, flowsAt, flowsDeltaStates, overlayFlows } = await import(path.join(GRAPH, 'flows-change.mjs'))
+    const current = currentFlows(g.project)
+    const at = kind === 'recap' && baseOk ? flowsAt(g.project, baseOk) : null
+    const before = at && at.list ? at.list : null
+    if (current.length && ((g.delta && (g.delta.flows || []).length) || before)) {
+      const st = flowsDeltaStates((g.delta && g.delta.flows) || [], current, { before })
+      for (const o of overlayFlows(current, st, { before })) {
+        const marks = [...Object.values(o.marks.states), ...o.marks.steps]
+        if (!marks.some(Boolean)) continue
+        const title = `${o.doc.title}: ${word}`
+        const svg = flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title })
+        if (!svg) continue
+        const file = path.join(dir, `${kind}.flows-${o.map.replace(/[^A-Za-z0-9._-]+/g, '-')}.svg`)
+        writeAtomic(file, svg)
+        out.push({ kind: 'flows', title, file, alt: `${o.doc.title}, user flows: ${counts(marks)}` })
+      }
+    }
+  } catch {}
+  // the tables the review touches
+  try {
+    if (g.items.some((i) => i.part === 'data') || (kind === 'recap' && g.read.unplanned.some((u) => u.part === 'data'))) {
+      const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
+      const { Graph } = await import(path.join(GRAPH, 'query.mjs'))
+      const { parseTarget } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
+      const db = await openStore(g.project.dbPath, { readOnly: true })
+      let model
+      try { model = new Graph(db).currentModel(db.prepare('SELECT name FROM repos').all().map((r) => r.name)) } finally { db.close() }
+      let baseModel = null
+      if (kind === 'recap' && baseOk) { try { baseModel = (await (await import(path.join(GRAPH, 'data', 'base.mjs'))).modelAt(g.project, baseOk)).model } catch {} }
+      const cards = tableCards(kind, g.items, g.read.unplanned, { model, baseModel, parseTarget })
+      if (cards.length) {
+        const title = `${cards.length === 1 ? 'The table' : `${cards.length} tables`} this ${kind === 'before' ? 'plan changes' : 'run changed'}: ${kind === 'before' ? 'now, and what is planned' : 'as built, against the plan'}`
+        const svg = tablesSvg(cards, { title })
+        if (svg) {
+          const file = path.join(dir, `${kind}.tables.svg`)
+          writeAtomic(file, svg)
+          out.push({ kind: 'tables', title, file, alt: `${cards.map((c) => c.name).join(', ')}: ${counts(cards.flatMap((c) => c.rows.map((r) => r.mark)))}` })
+        }
+      }
+    }
+  } catch {}
+  return out
+}
+
 const stamp = (d = new Date()) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
 function writeAtomic(file, text) { const tmp = `${file}.tmp-${process.pid}`; writeFileSync(tmp, text); renameSync(tmp, file) }
@@ -230,6 +335,8 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   }
   const dir = path.join(reportsDir(g.project.root), rid)
   mkdirSync(dir, { recursive: true })
+  // its diagrams, beside it: what the pane draws (their paths kept in the report)
+  r.diagrams = (await diagramsOf(kind, g, { base, dir })).map((d) => ({ ...d, file: path.basename(d.file) }))
   writeAtomic(path.join(dir, `${kind}.json`), JSON.stringify(r, null, 2) + '\n')
   writeAtomic(path.join(dir, `${kind}.md`), markdown(r))
   // the page of its own: the before page (the plan, batch by batch, drawn over the models) or the after
@@ -311,6 +418,8 @@ export function listReports(root) {
         tasks: (r.tasks || []).length, rules: (r.rules || []).map((x) => ({ id: x.id, holds: x.holds, says: x.says })),
         md: path.join(d, `${kind}.md`),
         page: existsSync(path.join(d, `${kind}.html`)) ? path.join(d, `${kind}.html`) : null,
+        diagrams: (r.diagrams || []).filter((x) => x && typeof x.file === 'string' && /^[A-Za-z0-9._-]+\.svg$/.test(x.file) && existsSync(path.join(d, x.file))).map((x) => ({ kind: x.kind, title: x.title, alt: x.alt, file: path.join(d, x.file) })),
+        explain: Object.fromEntries([...new Set((r.drift || []).map((x) => x.kind))].map((k) => [k, EXPLAIN[k] || ''])),
       })
     }
   }

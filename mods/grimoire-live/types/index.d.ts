@@ -59,6 +59,10 @@ export type LiveReview = {
   md: string
   // the review's own page (before.html or recap.html), when it was written
   page?: string | null
+  // its diagrams, standalone SVG files beside it: the user flows map and the tables, with the plan or the result over them
+  diagrams?: { kind: 'flows' | 'tables'; title: string; alt: string; file: string }[]
+  // what each kind of drift means and what to do (recap)
+  explain?: Record<string, string>
 }
 
 export type LiveChanges = { open: number; latest: LiveReview | null }

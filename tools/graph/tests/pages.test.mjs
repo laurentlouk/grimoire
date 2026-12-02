@@ -41,6 +41,10 @@ const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: tr
 const node = (...a) => spawnSync(process.execPath, ['--no-warnings', ...a], { encoding: 'utf8', env })
 // PAGES_OUT=<dir>: keep a copy of each page, to look at it in a browser
 const keep = (name, html) => { if (process.env.PAGES_OUT) { mkdirSync(process.env.PAGES_OUT, { recursive: true }); writeFileSync(path.join(process.env.PAGES_OUT, name), html) } }
+// a review's diagram: a standalone SVG document Claude Code's Svg element takes (no script, no outside
+// reference, under its 128 KB limit)
+const svgOk = (svg) => /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/.test(svg) && svg.endsWith('</svg>') && !/<script|\son[a-z]+=|href=["']?https?:/i.test(svg) && svg.length <= 131072
+const diagrams = (id, kind) => { const r = JSON.parse(readFileSync(path.join(P, `.grimoire/changes/${id}/${kind}.json`), 'utf8')); return r.diagrams.map((d) => ({ ...d, svg: readFileSync(path.join(P, `.grimoire/changes/${id}`, d.file), 'utf8') })) }
 const selfContained = (html) => !/\b(src|href)=["']?(https?:)?\/\//i.test(html) && !/<link\b/i.test(html)
 const DELTA = 'docs/specs/2026-12-01-pay.delta.json'
 
@@ -99,6 +103,13 @@ try {
     ok(/Before it runs/.test(t) && /Batch 1/.test(t) && /Batch 2/.test(t) && /one-tap buy and a note/.test(t) && /to build/.test(t) && /the plan breaks it/.test(t) && /once the plan is built: the user reaches paid without cart/.test(t), 'the plan tab: each batch, its tasks and changes, and the rule the plan breaks, with its path')
     pg.press('tab-data')
     ok(pg.ctl('data-delta') && pg.ctl('data-delta').attrs['aria-pressed'] === 'true', 'the Data tab opens with the plan drawn over the schemas')
+    const dg = diagrams('run-1', 'before')
+    for (const d of dg) keep(d.file, d.svg)
+    eq(dg.map((d) => [d.kind, d.file, svgOk(d.svg)]), [['flows', 'before.flows-shop.svg', true], ['tables', 'before.tables.svg', true]], 'its diagrams beside it: the user flows map with the plan over it, and the table it changes, each a standalone SVG')
+    const [fl, tb] = dg
+    ok(/class="m-prop"/.test(fl.svg) && /class="m-chg"/.test(fl.svg) && /proposed, not built/.test(fl.svg) && /f-one-tap: add/.test(fl.svg), 'the map: the proposed step and state as ghosts, the state to change, each change named in its tooltip')
+    ok(/>orders</.test(tb.svg) && /class="row-add"/.test(tb.svg) && />note</.test(tb.svg) && />PK id</.test(tb.svg) && /d-note: add/.test(tb.svg), 'the table: its columns as they are, and the planned column marked to add')
+    eq([fl.alt, tb.alt], ['shop: what a buyer goes through, user flows: 2 proposed, not built; 1 to change', 'orders: 1 to add'], 'each with a description for a surface that draws no SVG')
     pg.press('tab-flows')
     ok(pg.ctl('flows-overlay') && pg.ctl('flows-overlay').attrs['aria-pressed'] === 'true' && /Once the plan is built, a rule breaks/.test(pg.text()), 'the User flows tab opens with the plan over the map, and says which rule it breaks')
   }
@@ -127,6 +138,12 @@ try {
     ok(/Built and drifted/.test(t) && /What drifted/.test(t) && /built differently/.test(t) && /The design planned one shape and the branch built another/.test(t) && /changed outside the plan/.test(t) && /1\/2/.test(t) && /needs attention/.test(t), 'the review tab: the drift grouped by kind, each with what it means and what to do; 1 of 2 tasks landed, the other needing attention')
     pg.press('tab-flows')
     ok(pg.ctl('flows-overlay').attrs['aria-pressed'] === 'true' && /not in the plan/.test(pg.text()), 'the User flows tab draws what was built against the plan')
+    const dg = diagrams('run-1', 'recap')
+    for (const d of dg) keep(d.file, d.svg)
+    eq(dg.map((d) => [d.kind, d.file, svgOk(d.svg)]), [['flows', 'recap.flows-shop.svg', true], ['tables', 'recap.tables.svg', true]], 'its diagrams: what was built, over the map and on the table')
+    const [fl, tb] = dg
+    ok(/class="m-built"/.test(fl.svg) && /class="m-diff"/.test(fl.svg) && /class="m-unpl"/.test(fl.svg) && /class="m-prop"/.test(fl.svg), 'the map: built as planned, built differently, not in the plan, and the step still to build')
+    ok(/class="row-built"/.test(tb.svg) && />note</.test(tb.svg), 'the table: the planned column, built')
   }
 } finally { rmSync(P, { recursive: true, force: true }) }
 

@@ -21,7 +21,8 @@
 //      watch: null | { mode, flags: [{ agent, reason, at }] },                       ≤ 5, last hour
 //      changes: null | { open, latest: null | { id, kind, title, at, delta, counts,   the change reviews
 //                 drift: [{ kind, text }] ≤ 12, toAck: [{ id, part, op, target, state, why }] ≤ 20,
-//                 rules: [{ id, holds, says }], acked, md, page } },                 (change-review.mjs)
+//                 rules: [{ id, holds, says }], acked, md, page,                     (change-review.mjs)
+//                 diagrams: [{ kind, title, alt, file }] ≤ 6, explain: { kind: text } } },
 //      errors: <how many parts failed and were left null> }
 //
 //  What it reads, through the parsers that own each file (nothing re-parsed here):
@@ -416,7 +417,8 @@ export function changesPart(abs, stateRoot) {
   return {
     open: open.length,
     latest: { id: r.id, kind: r.kind, root: r.root, title: r.title, at: r.at, delta: r.delta, counts: r.counts, drift: r.drift.slice(0, 12).map((d) => ({ kind: d.kind, text: d.text })),
-      toAck: r.toAck.slice(0, 20).map((x) => ({ id: x.id, part: x.part, op: x.op, target: x.target, state: x.state, why: x.why })), rules: r.rules.slice(0, 12), acked: r.acked, md: r.md, page: r.page || null },
+      toAck: r.toAck.slice(0, 20).map((x) => ({ id: x.id, part: x.part, op: x.op, target: x.target, state: x.state, why: x.why })), rules: r.rules.slice(0, 12), acked: r.acked, md: r.md, page: r.page || null,
+      diagrams: (r.diagrams || []).slice(0, 6), explain: r.explain || {} },
   }
 }
 
