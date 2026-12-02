@@ -20,7 +20,7 @@ The pipeline had no step between "built" and "reviewed" that runs the change, an
 
 ## 0.57.0 — debug, help and writing; the house style is a rule; the map shows inside orchestrate
 
-Three skills fill obvious gaps, the readable style of 0.56.1 becomes a checked rule, and the public map opens up what `orchestrate` runs.
+Three skills fill obvious gaps, the readable style of 0.56.2 becomes a checked rule, and the public map opens up what `orchestrate` runs.
 
 - **`debug`** (`skills/debug/SKILL.md`): for a bug whose cause is not obvious (a wrong result, a crash, a flaky test, a regression). Reproduce it, narrow it down (bisect, halve the input, check halfway along the path), state the cause in one sentence with its `path:line`, pin it with a failing regression test through `tdd`, fix only the cause, then look for the same pattern elsewhere. A retry, a sleep or a skipped test is never the fix. It reports in a fixed format.
 - **`help`** (`skills/help/SKILL.md`): which skill next. It reads where the project stands (setup, specs, plans, open pull requests, halted loop runs), matches the user's goal to one skill, and answers `Next / Why / Then`. Read-only: it never starts the skill.
@@ -30,17 +30,17 @@ Three skills fill obvious gaps, the readable style of 0.56.1 becomes a checked r
 - **The map places the new skills**: `debug` under Build, `help` and `writing` under Any time. The README's skill list and the box table list them, with `user-flows` and `explore`, which the table was missing.
 - **No outside names.** The architecture skill, the graph's README and code, the memory README and the README no longer name the tools they took ideas from. The rule they carried stays: a diagram tool a user names is a reference for the look, never installed, called or converted to.
 - **Evals**: three cases each for `debug`, `help` and `writing` (`evals/debug-*`, `evals/help-*`, `evals/writing-*`).
-- **The rewrite of 0.56.1, tested for behaviour.** 35 eval cases ran as a dry run: an answerer that saw only the request, the skills' descriptions and the skill it picked, then a separate grader with the expectations. They covered the 9 new cases, the cases where a new skill could take another's trigger (`tdd`, `manager`, `implement`, `explore`, `roast`, `to-plan`), and one case for each rewritten skill. All 35 picked the right skill, and 118 of 124 expectations passed. Every miss traced to text that was already there before the rewrite, or to the answerer cutting its answer short.
-- **Fixed from those misses** (each was in the text before 0.56.1):
+- **The rewrite of 0.56.2, tested for behaviour.** 35 eval cases ran as a dry run: an answerer that saw only the request, the skills' descriptions and the skill it picked, then a separate grader with the expectations. They covered the 9 new cases, the cases where a new skill could take another's trigger (`tdd`, `manager`, `implement`, `explore`, `roast`, `to-plan`), and one case for each rewritten skill. All 35 picked the right skill, and 118 of 124 expectations passed. Every miss traced to text that was already there before the rewrite, or to the answerer cutting its answer short.
+- **Fixed from those misses** (each was in the text before 0.56.2):
   - `user-flows` hands off every rule with its status (it holds, or it breaks with its path), not only the broken ones;
   - `data-model` replies with the page, open at the Data tab;
   - `launch-agent` reminds a team agent that its `NEEDS_CONTEXT` question says what it checked and what is still unknown, as `implement` and `AGENTS.md` say;
   - the eval `manager-1` allows the one opt-in shared post its skill permits.
 - **Tests**: `scripts/style-check.test.mjs` (15), and `scripts/build-site.test.mjs` for the loop's validation and the briefs table.
 
-## 0.56.2 — the docs agree with themselves and with the engine
+## 0.56.3 — the docs agree with themselves and with the engine
 
-The readability rewrite in 0.56.1 kept every instruction as it was, including some that contradicted another file or the engine. Each one is now settled against the code or the evals.
+The readability rewrite in 0.56.2 kept every instruction as it was, including some that contradicted another file or the engine. Each one is now settled against the code or the evals.
 
 - **`tdd`**: input people hand their own tool still gets no timing campaign, property run or mutant unless the task asks, but an invariant or a state machine the code holds still gets its one property test (as evals `tdd-6` and `tdd-7` expect).
 - **`orchestrate`**: `strict` adds the lenses a task's files promote — privacy, data-integrity or contract, per `policies.promote`, plus data-integrity and contract for a dependency on another repo's task — as `review`, `workflows/policies.md` and the engine say. It used to name only privacy or data-integrity.
@@ -50,7 +50,7 @@ The readability rewrite in 0.56.1 kept every instruction as it was, including so
 - **`architecture` and `data-model`**: two hands write a map, the script and you (data-model said three; architecture said two and listed three steps).
 - **`AGENTS.md`**: the 14 languages the graph relates are listed as the graph's README lists them (TypeScript, TSX and JavaScript apart).
 
-## 0.56.1 — the skills, agents, briefs and READMEs rewritten to be easy to read
+## 0.56.2 — the skills, agents, briefs and READMEs rewritten to be easy to read
 
 The Markdown grimoire runs on was hard for people to read: long sentences chained with colons, semicolons and parentheses, and paragraphs packing five rules together. It is rewritten in plain, short sentences, with numbered steps, bullets and small tables. What every agent is told is unchanged.
 
@@ -58,6 +58,13 @@ The Markdown grimoire runs on was hard for people to read: long sentences chaine
 - **Kept exactly as it was**: every frontmatter block (so skill triggering is unchanged), every fenced block, script, command, JSON shape, line format and status name, every heading other files or code cite, every phrase a test matches, and the tables scripts parse (the AGENTS.md roster and stores, the briefs table, the policy defaults, the README's Seatbelts).
 - **Checked**: each file was compared with its previous version, sentence by sentence, by an agent that did not write it, for any instruction lost, changed in scope, weakened, strengthened or added. The minor slips found were restored to the original wording. Two passages were reordered to match their own text: `gate.md` cleans up the review worktrees before the clean-tree check (the original said "Before that"), and `to-issues` creates issues after the sign-off it requires. `ledger.md`'s steps are numbered 1, 2, 3 (they skipped 3).
 - **Not rewritten**: `CHANGELOG.md` and the dated specs, plans, research and crystallize reports (they are records), the eval graders (they are test fixtures), and the memory facts.
+
+## 0.56.1 — test fixtures use secrets that read as fakes
+
+GitHub secret scanning raised an alert on a test fixture: an AWS temporary key ID written out in `scripts/config-merge.test.mjs` (commit `cf67ade`). It was never a real key, but it had the exact shape of one, and so did the JWT, the Slack webhook and a few prefixed tokens next to it.
+
+- **`scripts/config-merge.test.mjs`, section 20**: the JWT is `eyJfake-header.fake-payload.fake-signature`, the Slack webhook path `FAKE/NOT-A/WEBHOOK`, the AWS key `ASIA` + `FAKE`×4 (assembled at runtime), the query token `FAKE-TOKEN`. Each still matches the redactor's mask, so the test checks the same shapes.
+- **`scripts/economy/facts.test.mjs`**: the token-shaped values `safeEnvValue` must redact are `ghp_FAKE-TOKEN`, `sk_live_FAKE` and `AKIA` + `FAKE`×4, assembled at runtime; the redaction rule matches their prefixes, so the test is unchanged.
 
 ## 0.56.0 — roast sweeps what the design reaches, and the drift report checks it
 
