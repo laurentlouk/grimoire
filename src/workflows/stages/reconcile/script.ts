@@ -1,62 +1,31 @@
-export const meta = {
-  name: 'orchestrate-loop-reconcile',
-  description: "A stage of the orchestrate-loop engine, run by it only: writes the reconcile script its index runs, which checks what earlier attempts of a run landed against each run branch and the base. Dispatches no agent.",
-}
-// ════════════════════════════════════════════════════════════════════════════
-//  orchestrate-loop · stage: the RECONCILE script
-// ════════════════════════════════════════════════════════════════════════════
-//
-// The engine (orchestrate-loop.js) runs this with the runtime's workflow({scriptPath}, args) before it
-// dispatches anything, and pastes the `block` it returns into its index prompt. It lives apart so the
-// engine's build stays under the Workflow tool's 524,288-byte limit (0.51.0 moved it out, ~11 KB): a
-// stage shares nothing with the engine but `args` in and its return value out, so everything it reads
-// comes in `args` (the repos with their run branches, the checkpoint's landed tasks, the engine's
-// constants), and it dispatches no agent. Its build is workflows/dist/reconcile.js, beside the engine's.
-// `api` is the contract: an engine and a stage that disagree on it refuse the run (a stale copy of one
-// of them), never build a script from mismatched arguments.
-//
-// RECONCILE: what earlier attempts of this run already landed. The tracker closes an issue only
-// when its PR merges, so a relaunch that trusted the tracker re-dispatched every task an earlier
-// session had landed. The run's state survives in two places: the checkpoint the skill passes back
-// (`known`, from the local journal) and the state marker in the run branch's draft PR (the only copy
-// on another machine — the journal is local). One fixed script fetches each run branch, brings a
-// local branch that is missing or strictly behind up to origin (never a reset; never in a preview,
-// which is READ-ONLY), reads the PRs' markers RAW, and checks every listed task against the branch
-// AND the base: a landed task's head is on the run branch and not in the base (an ancestor the run
-// branch shares with the base proves nothing landed). The LAST marker of a body is read, one longer
-// than MARKER_MAX_CHARS is reported by its length only, and the whole output is budgeted
-// (RECONCILE_OUTPUT_BUDGET). The markers stay base64 end to end: the agent
-// copies them, the engine checks the copy against the length and `cksum` the script printed, then
-// decodes it (parseStateMarker). The script is POSIX sh and runs as it is under bash, zsh and dash:
-// every parameter followed by a character zsh would read as a modifier or subscript is braced
-// (`"$3:refs"` is `$3` with zsh's `:r` modifier — a fresh clone never fetched its run branch). Every
-// repo runs in parallel, each network call has its own limit, and the whole script one deadline, so
-// it returns well inside the Bash tool's 120 s.
-const API = 1
-const a = args && typeof args === 'object' ? args : {}
-if (a.api !== API) return { api: API, error: `this stage speaks api ${API}; the engine asked for api ${a.api}` }
-const known = Array.isArray(a.known) ? a.known : []
-const repos = Array.isArray(a.repos) ? a.repos : []
-const { afterProbe = false, readOnly = true, home = null, base = 'origin/main', rootCd = '', perlGroupTo = '' } = a
-const { MARKER_MAX_CHARS, MARKER_TASK_CAP, MARKER_FIRST_LEN, RECONCILE_DEADLINE_SEC, RECONCILE_STEP_SEC, RECONCILE_OUTPUT_BUDGET, CHECKPOINT_TASK_CAP } = a.c || {}
-const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
-// Two SHAs name the same commit when one is a prefix of the other (a short SHA meets its full form).
-const shaEq = (x, y) => !!x && !!y && (x.startsWith(y) || y.startsWith(x))
-// The LAST marker of a body is the run's (draftBody writes it as the body's last line): text above it,
-// a title or a summary quoting a marker, never shadows it.
-const jq = `[.[] | select(.isCrossRepository == false)] | sort_by([(if .state == "OPEN" then 0 elif .state == "MERGED" then 1 else 2 end), -(.number // 0)]) | .[:3] | map(. + {m: (([(.body // "") | match("<!-- grimoire:state v1 ([A-Za-z0-9+/=]+) -->"; "g") | .captures[0].string] | last) // "none")}) | ([to_entries[] | select(.value.m != "none") | .key][0] // -1) as $k | to_entries[] | .key as $i | .value | (if $i == $k then .m else "none" end) as $m | ($m != "none" and ($m | length) > ${MARKER_MAX_CHARS}) as $big | (if $big then "toolong:" + ($m | length | tostring) else $m end) as $p | "P\\t\\(.url)\\t\\(.state)\\t\\(.isDraft)\\t\\($p)", (if $m == "none" or $big then empty else ($m | try (@base64d | fromjson | .landedTasks | if type == "array" then .[:${MARKER_TASK_CAP}][] else empty end | (if type == "array" then {id: .[0], headSha: .[1], firstSha: .[2]} else . end) | select(type == "object" and (.id | type) == "string" and (.headSha | type) == "string") | select((.id | test("^[A-Za-z0-9._#/-]{1,64}$")) and (.headSha | test("^[0-9a-f]{7,40}$"))) | "T\\t\\(.id)\\t\\(.headSha)\\t\\(if (.firstSha | type) == "string" and (.firstSha | test("^[0-9a-f]{7,40}$")) then .firstSha else "-" end)") catch empty) end)`
-const short = (sha) => String(sha).slice(0, MARKER_FIRST_LEN) // git resolves it; the engine matches SHAs by prefix
-const jobs = repos.map((r, i) => {
-  const chks = known
-    .filter((t) => t.repo === r.name)
-    .reverse()
-    .slice(0, CHECKPOINT_TASK_CAP)
-    .map((t) => `  c ${shq(t.id)} ${short(t.headSha)}${t.firstSha && !shaEq(t.firstSha, t.headSha) ? ` ${short(t.firstSha)}` : ''}`)
-  return [`{ JR=${shq(r.name)}; JP=${shq(r.path)}; JB=${shq(r.runBranch)}; rb "$JR" "$JP" "$JB"${home && home.repo === r.name ? ` ${shq(home.rel)}` : ''}`, `  prs "$JR" "$JP" "$JB" ${i + 1}`, ...chks, `  mt "$JR" "$JP" "$JB" ${i + 1}`, `  echo END; } >"$W/${i + 1}" 2>/dev/null & P${i + 1}=$!`].join('\n')
-})
-const pids = repos.map((_, i) => `"$P${i + 1}"`).join(' ')
-const shows = repos.map((r, i) => `{ printf '%s\\t#NAME %s\\n' ${i + 1} ${shq(r.name)}; [ -f "$W/${i + 1}" ] && sed 's/^/${i + 1}\t/' "$W/${i + 1}"; }`).join('\n')
-const block = `
+import { shaEq, shq } from './shell.ts'
+import { prsJq } from './jq.ts'
+import type { ReconcileInput } from './contract.ts'
+
+/**
+ * The prompt section the engine pastes into its index prompt: what to report, and the script to run
+ * once, verbatim. The script is POSIX sh and runs as it is under bash, zsh and dash: every parameter
+ * followed by a character zsh would read as a modifier or subscript is braced (`"$3:refs"` is `$3`
+ * with zsh's `:r` modifier — a fresh clone never fetched its run branch). Every repo runs in
+ * parallel, each network call has its own limit, and the whole script one deadline, so it returns well
+ * inside the Bash tool's 120 s.
+ */
+export function reconcileBlock(input: ReconcileInput): string {
+  const { known, repos, afterProbe, readOnly, home, base, rootCd, perlGroupTo } = input
+  const { MARKER_MAX_CHARS, MARKER_TASK_CAP, MARKER_FIRST_LEN, RECONCILE_DEADLINE_SEC, RECONCILE_STEP_SEC, RECONCILE_OUTPUT_BUDGET, CHECKPOINT_TASK_CAP } = input.c
+  const jq = prsJq(MARKER_MAX_CHARS, MARKER_TASK_CAP)
+  const short = (sha: string) => String(sha).slice(0, MARKER_FIRST_LEN) // git resolves it; the engine matches SHAs by prefix
+  const jobs = repos.map((r, i) => {
+    const chks = known
+      .filter((t) => t.repo === r.name)
+      .reverse()
+      .slice(0, CHECKPOINT_TASK_CAP)
+      .map((t) => `  c ${shq(t.id)} ${short(t.headSha)}${t.firstSha && !shaEq(t.firstSha, t.headSha) ? ` ${short(t.firstSha)}` : ''}`)
+    return [`{ JR=${shq(r.name)}; JP=${shq(r.path)}; JB=${shq(r.runBranch)}; rb "$JR" "$JP" "$JB"${home && home.repo === r.name ? ` ${shq(home.rel)}` : ''}`, `  prs "$JR" "$JP" "$JB" ${i + 1}`, ...chks, `  mt "$JR" "$JP" "$JB" ${i + 1}`, `  echo END; } >"$W/${i + 1}" 2>/dev/null & P${i + 1}=$!`].join('\n')
+  })
+  const pids = repos.map((_, i) => `"$P${i + 1}"`).join(' ')
+  const shows = repos.map((r, i) => `{ printf '%s\\t#NAME %s\\n' ${i + 1} ${shq(r.name)}; [ -f "$W/${i + 1}" ] && sed 's/^/${i + 1}\t/' "$W/${i + 1}"; }`).join('\n')
+  const block = `
 
 ## Also RECONCILE the run branches — what earlier attempts of this run already landed
 Run this script ONCE, VERBATIM, in one Bash call${afterProbe ? " — AFTER the probe's second call, never between the two (the probe measures the gap between them)" : ''}. It returns within about ${RECONCILE_DEADLINE_SEC} s whatever the network does (repos in parallel, a time limit on each fetch and gh call, one deadline for the whole script). ${readOnly ? 'It is READ-ONLY: it fetches each repo\'s run branch and compares it with origin, and never creates, moves or checks out a branch.' : 'It fetches each repo\'s run branch, creates a missing local run branch from origin or fast-forwards one that is strictly behind (it never resets, rebases or discards a commit).'} It lists the branch's PRs from this repository and checks each landed task against the branch and the base. Then report what it printed, line for line:
@@ -199,4 +168,5 @@ ${shows}
 rm -rf "$W"
 )
 \`\`\``
-return { api: API, block }
+  return block
+}

@@ -1,0 +1,10 @@
+{
+  "$comment": "Node scripts, built as ES modules (.mjs): Node's own types, at the version .nvmrc runs.",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}

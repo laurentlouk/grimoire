@@ -1,0 +1,22 @@
+{
+  "$comment": "Shared by every project in src/ (one per runtime: src/<runtime>/tsconfig.json). tsc only checks; scripts/build-ts.mjs builds. erasableSyntaxOnly and verbatimModuleSyntax keep every source what Node's type stripper can erase, and relative imports name their .ts file, as the merge reads them.",
+  "compilerOptions": {
+    "target": "es2023",
+    "lib": ["es2023"],
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowUnreachableCode": false,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  }
+}

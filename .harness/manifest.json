@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "grimoire",
-  "version": "0.58.0",
+  "version": "0.59.0",
   "host": "claude-code",
   "files": {
     ".harness/mcp-policy.json": "6ed274eb105556410a08835aff94971f678bdc86d6541aea83ac42209f75f010",
@@ -12,6 +12,6 @@
     "hooks/scripts/graph-refresh.sh": "1c6d2a808e4998a35eb0c2a2d02c20e00ddd3e2820df05796d17fe62959fd0ea",
     "hooks/scripts/economy.sh": "472ae44b100aff9fb75449f27f7d443bdef599e8167aefc0f70bdac487a720c7",
     "hooks/scripts/economy.mjs": "45a94e11ef0c11c241179184586ce00f8307f7c8ec66dde6677715f369d4cad2",
-    "scripts/project-config.mjs": "b828299a5cb0f1012d654edfda65917959879ce114146c492cfe9d4c1f6529af"
+    "scripts/project-config.mjs": "2b749b30936f6ca1311c869b2f4183fb798e50b7ab5268deab7fc14faf712acc"
   }
 }

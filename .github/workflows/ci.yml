@@ -4,9 +4,19 @@ on:
   push:
   pull_request:
 
+# Read the repository, nothing more: no job here writes to GitHub.
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run in progress; a push to a branch runs to the end.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -14,7 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      # The repo has no dependencies; only the code graph's parser runtime is installed, for its tests.
+      # The repo has no runtime dependency; only the code graph's parser runtime is installed, for its tests
+      # and for the engine's and the TypeScript build's token proofs.
       - run: npm ci --prefix tools/graph --no-audit --no-fund --ignore-scripts
       - run: npm test
       # every change that ships bumps the plugin version: compared with the PR's base, else main
@@ -22,3 +33,49 @@ jobs:
         env:
           GRIMOIRE_VERSION_BASE: origin/${{ github.base_ref || 'main' }}
       - run: npm run evals:check
+
+  # The TypeScript in src/: its types, and its build. The build is run again from the sources and must
+  # write exactly the files committed, so a built file is never edited by hand, never stale, and never
+  # depends on the machine that built it.
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tools/graph/package-lock.json
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+      - run: npm ci --prefix tools/graph --no-audit --no-fund --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build
+      - name: The build changed nothing
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git diff
+            echo "::error::a file built from src/ differs from what is committed: run npm run build, then commit what it wrote"
+            exit 1
+          fi
+
+  # The built files are plain JavaScript: each one parses and compiles on every Node the repo supports
+  # (package.json engines), not only the one that built it. No install: the check needs nothing.
+  runtimes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node scripts/build-ts.mjs --check
+      - name: The built node scripts run
+        run: node scripts/project-config.mjs --root . && node scripts/project-config.mjs --sources --root .

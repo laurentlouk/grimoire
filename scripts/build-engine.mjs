@@ -17,8 +17,10 @@
 //  is caught without a parser. Edit the source, then rerun this script; never edit the build.
 //
 //  A STAGE is a script the engine runs through the runtime's workflow({scriptPath}) (0.51.0: the
-//  reconcile script, ~11 KB the engine no longer carries). Each one is built the same way, with its
-//  own stamp, into workflows/dist/ beside the engine, where the engine looks for it.
+//  reconcile script, ~11 KB the engine no longer carries). A JavaScript one (workflows/stages/*.js) is
+//  built the same way, with its own stamp, into workflows/dist/ beside the engine, where the engine
+//  looks for it. A TypeScript one (src/, listed in src/targets.json: the reconcile stage since 0.59.0)
+//  is built into the same place by scripts/build-ts.mjs, which checks it; this build leaves it alone.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -126,12 +128,19 @@ export function checkDist({ src = readFileSync(SRC, 'utf8'), dist = existsSync(D
   if (err) problems.push(`${name} does not compile: ${err}`)
   return problems
 }
+/** The workflows/dist/ files scripts/build-ts.mjs builds from TypeScript (src/targets.json): not this build's to check. */
+function tsBuilt() {
+  try {
+    const { targets } = JSON.parse(readFileSync(join(ROOT, 'src', 'targets.json'), 'utf8'))
+    return new Set(targets.map((t) => t && t.out).filter((o) => typeof o === 'string' && o.startsWith('workflows/dist/')).map((o) => o.slice('workflows/dist/'.length)))
+  } catch { return new Set() }
+}
 /** The engine and every stage: each build current, under the cap, compiling; no built stage without its source. */
 export function checkBuild() {
   const problems = checkDist()
-  const own = new Set(stages().map((st) => st.name))
+  const own = new Set([...stages().map((st) => st.name), ...tsBuilt()])
   for (const st of stages()) problems.push(...checkDist({ src: readFileSync(st.src, 'utf8'), dist: existsSync(st.dist) ? readFileSync(st.dist, 'utf8') : null, name: `workflows/dist/${st.name}` }))
-  for (const f of existsSync(DIST_DIR) ? readdirSync(DIST_DIR) : []) if (f.endsWith('.js') && f !== 'orchestrate-loop.js' && !own.has(f)) problems.push(`workflows/dist/${f} has no source in workflows/stages/: remove it, or restore its source`)
+  for (const f of existsSync(DIST_DIR) ? readdirSync(DIST_DIR) : []) if (f.endsWith('.js') && f !== 'orchestrate-loop.js' && !own.has(f)) problems.push(`workflows/dist/${f} has no source in workflows/stages/ or src/targets.json: remove it, or restore its source`)
   return problems
 }
 

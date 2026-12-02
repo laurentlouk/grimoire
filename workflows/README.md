@@ -41,8 +41,7 @@ The build's last line stamps the source's hash. With it, the drift check (`npm r
 fails a stale or oversized build without needing the parser. And
 `workflows/tests/engine-build.test.mjs` runs the build itself through a whole run.
 
-**Stages.** A stage is a script of its own in `workflows/stages/`. The same command builds it
-into `workflows/dist/`, beside the engine, and it is checked the same way.
+**Stages.** A stage is a script of its own, built into `workflows/dist/` beside the engine.
 
 - The engine runs it with `workflow({scriptPath}, args)`.
 - It shares nothing with the engine but its arguments and its return value, and it
@@ -51,6 +50,12 @@ into `workflows/dist/`, beside the engine, and it is checked the same way.
   11 KB the engine's build no longer carries.
 - Both sides check one `api` number. So a stale copy of either refuses the run, instead of
   building a script from mismatched arguments.
+- A stage in JavaScript sits in `workflows/stages/`. `npm run engine:build` builds it, and it is
+  checked the same way.
+- A stage in TypeScript sits in `src/workflows/stages/`. `npm run build` merges its modules
+  into the one file the runtime reads (`src/README.md`). The drift check checks it too.
+- The reconcile stage is TypeScript since 0.59.0 (`src/workflows/stages/reconcile/`). Its
+  arguments are a type (`contract.ts`) the engine can import once it is TypeScript too.
 
 ## Invoke
 
