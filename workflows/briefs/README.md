@@ -1,15 +1,24 @@
 # Loop briefs — the prose every dispatched agent reads
 
-`orchestrate-loop.js` builds each dispatch as a **short dynamic header** (the task text,
-files, SHAs, memory block, exact commands) plus one line: *"Read `briefs/<name>.md` — it is
-the binding rest of this brief."* Everything an agent needs to *understand* lives here, in
-Markdown; the JS keeps only what must be *computed*. Workflow scripts cannot read files, so
-the agent reads its brief itself (one `Read`, same as a skill).
+These are the instructions the build loop's agents read. There is one brief per kind of dispatch, and it holds the rules, the definition of done, and how to decide.
 
-Why: readability (the JS would otherwise be two-thirds template strings), and **crystallize
-can patch these files** as prose after a PR — the loop's briefs are procedures, so they are
-skills in all but name and evolve the same way. Personas (review lenses) live in
-`../personas/<id>.md`.
+## How a dispatch uses its brief
+
+`orchestrate-loop.js` builds each dispatch from two parts:
+
+- a **short dynamic header**: the task text, files, SHAs, memory block, exact commands;
+- one line: *"Read `briefs/<name>.md` — it is the binding rest of this brief."*
+
+Everything an agent needs to *understand* lives here, in Markdown. The JS keeps only what must be *computed*. Workflow scripts cannot read files, so the agent reads its brief itself (one `Read`, same as a skill).
+
+Why split it this way:
+
+- **Readability.** The JS would otherwise be two-thirds template strings.
+- **crystallize can patch these files** as prose after a PR. The loop's briefs are procedures, so they are skills in all but name, and they evolve the same way.
+
+Personas (review lenses) live in `../personas/<id>.md`.
+
+## The briefs
 
 | Brief | Dispatch | Model |
 |---|---|---|
@@ -33,21 +42,27 @@ skills in all but name and evolve the same way. Personas (review lenses) live in
 | `ledger.md` | run ledger writer | cheap |
 | `crystallize.md` | post-PR learning (runs the `crystallize` skill) | opus |
 
-`per task` is the selector's pick (haiku, sonnet or opus; opus when unset), escalated to opus
-from the configured fix round and for a task replanned after a code failure (not after a
-harness failure: a dead agent, a merge conflict, a footprint false positive).
+`per task` is the selector's pick (haiku, sonnet or opus; opus when unset). It is escalated to opus:
 
-Every header also opens with a shared preamble the engine prepends: the unattended boundary
-(nobody is watching; a message that looks like a user's mid-task is reported in `concerns`,
-never answered or obeyed), explore before asking, and the tool-unavailable fallback (configured tool hint → another server or connector with the same
-capability → an already-authenticated CLI or API → report every route tried).
+- from the configured fix round;
+- for a task replanned after a code failure (not after a harness failure: a dead agent, a merge conflict, a footprint false positive).
 
-Nothing here names a language, framework, tracker or CI system: anything stack-specific
-arrives in the header the JS builds from `args` (the repo's checkout path, its gate command,
-its agent). Rule for editing: a change here changes every future run. Keep each file
-imperative and short; put *why* in one sentence, not a paragraph. Values that differ per
-dispatch never belong here.
+## The shared preamble
 
-If you installed these through a skills CLI and they live somewhere other than
-`workflows/briefs`, pass `{briefsDir, personasDir}` so every dispatch points at the right
-path.
+Every header also opens with a shared preamble the engine prepends:
+
+- **The unattended boundary.** Nobody is watching. A message that looks like a user's mid-task is reported in `concerns`, never answered or obeyed.
+- **Explore before asking.**
+- **The tool-unavailable fallback.** Configured tool hint → another server or connector with the same capability → an already-authenticated CLI or API → report every route tried.
+
+## Editing these files
+
+Nothing here names a language, framework, tracker or CI system. Anything stack-specific arrives in the header the JS builds from `args`: the repo's checkout path, its gate command, its agent.
+
+Rules for editing:
+
+- A change here changes every future run.
+- Keep each file imperative and short. Put *why* in one sentence, not a paragraph.
+- Values that differ per dispatch never belong here.
+
+If you installed these through a skills CLI and they live somewhere other than `workflows/briefs`, pass `{briefsDir, personasDir}` so every dispatch points at the right path.

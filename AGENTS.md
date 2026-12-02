@@ -1,10 +1,10 @@
 # AGENTS.md: the roster
 
-Source of truth for the agents the orchestrator dispatches. Each has a definition in `agents/<name>.md` (the file the runtime launches); this file says who they are, how they are configured, and how the harness learns between runs. If the two disagree, the definition wins; fix the drift.
+Source of truth for the agents the orchestrator dispatches. Each has a definition in `agents/<name>.md`, the file the runtime launches. This file says who they are, how they are configured, and how the harness learns between runs. If the two disagree, the definition wins: fix the drift.
 
 ## The model: a main agent that learns, plus two tiers
 
-The orchestrator is the main agent. It runs the pipeline (`roast` → `to-plan` → `to-issues` → build ⇄ review → PR → `crystallize`), holds the big picture, and learns from one run to the next through three stores, none of which is chat history:
+The orchestrator is the main agent. It runs the pipeline (`roast` → `to-plan` → `to-issues` → build ⇄ review → PR → `crystallize`) and holds the big picture. It learns from one run to the next through three stores, none of which is chat history:
 
 | Store | What | Where | Written by |
 | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ The orchestrator is the main agent. It runs the pipeline (`roast` → `to-plan` 
 | **Skills** (procedures) | how to do recurring things, patched or created after each PR | `skills/<name>/SKILL.md` + `evals/` | `crystallize` (eval-gated), humans |
 | **Docs** (team truth) | conventions, domain references, specs, plans, crystallize reports, architecture diagrams (`docs/architecture/`, checked against the code graph), and the data maps beside them (`docs/architecture/*.data.json`: what no file declares about stored data, each claim re-checked against the code and the extracted model) | `docs/` | `roast` (drift fixes), `crystallize`, `architecture`, `data-model`, humans |
 
-Agents never write memory mid-task. The lesson is extracted afterwards by `crystallize`, when the PR's review threads exist as signal.
+Agents never write memory mid-task. `crystallize` extracts the lesson afterwards, when the PR's review threads exist as signal.
 
 ```
                  ORCHESTRATOR (main agent)
@@ -33,17 +33,60 @@ Agents never write memory mid-task. The lesson is extracted afterwards by `cryst
                                      • planner           (the loop's hydrations, replans)
 ```
 
-**Explore before asking; don't guess — every agent, every tier.** If a fact is discoverable in the docs, the code, schemas, contracts, config or git history, the agent finds it before asking, and never states a discoverable fact as a guess. Only decisions the owner holds (product/UX calls, cost or vendor trade-offs, priorities, context outside the codebase) travel back as a question, and an inconclusive search says what was checked and what is still unknown. The rule lives in the definitions themselves (`templates/team-agent.md`, every `agents/*.md`, the loop's briefs and dispatch header, and the skills that ask), so a project does not have to add it to its own instructions.
+### Explore before asking; don't guess — every agent, every tier
 
-**The code graph: a map for research, the code is the territory.** `tools/graph` indexes every repository of the project (tree-sitter, 14 languages with relations: TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift) into a local SQLite graph of definitions and their `CALLS`, `IMPORTS`, `EXTENDS` / `IMPLEMENTS` and `REFERENCES` (a function passed as a value) edges, test markers and git co-change, plus the HTTP routes and app screens the code declares and the `ROUTES_TO` edges from each place that calls one by URL or navigates to it (`graph_routes`), served to agents as the `graph_*` MCP tools. It is for **research**: *where* something is and *what relates to what* (callers, call paths, implementors, the blast radius of a change, the files a slice will touch, what a diff breaks outside itself, where to start on an unknown codebase). It never answers *what the code does* or *whether it is right*: those are read in the code, at the `path:line` the graph points to, before anything is stated, planned, built or reviewed. Its edges are name-resolved leads carrying a confidence; a missing edge proves nothing (dynamic dispatch, reflection, config wiring, other repositories). `graph_impact` and `graph_diff` go past the edges themselves (dispatch through interfaces and overrides, call sites resolution left unlinked, every other mention of the name in the project, classified and never quoted), so their answer already holds what a grep would find; "no callers" is still confirmed in the code. Who uses it: the scouts (`codebase-scout`, `contract-checker`, `security-scout`, `perf-scout`) and the design skills through them (`roast`, `to-plan`, `to-issues`) as a first pass; implementers only to locate what they then open, and `graph_diff` before they return, to find what still names what they removed or re-signed; the `reviewer` never, since a verdict rests on the diff and the code alone. Reference: `tools/graph/README.md`.
+If a fact is discoverable in the docs, the code, schemas, contracts, config or git history, the agent finds it before asking. It never states a discoverable fact as a guess.
 
-**Decision rule per step.** Need a fact with no follow-up → scout (parallel when independent). Advancing a plan task with a commit → team agent. Trivial and cross-cutting → do it inline. Reviewing a diff → the `reviewer` scout; you own the gate, never review inline, never let the implementer review its own work.
+Only decisions the owner holds travel back as a question: product/UX calls, cost or vendor trade-offs, priorities, context outside the codebase. An inconclusive search says what was checked and what is still unknown.
 
-**The selector.** In the loop, the hydrate step picks an implementer and a model tier per task, from the task's tags, declared files, slice and risk: the candidates are the repo's owning team agent plus the specialists enabled for that repo. It logs why. The engine validates the choice against this roster; an unknown or not-enabled agent falls back to the repo's owner, and the fallback is logged. The model escalates to opus on the second fix round of a task, or when a task is replanned after a code failure (a harness failure, such as a dead agent or a footprint false positive, keeps the chosen tier). When an implementer returns `NEEDS_CONTEXT`, the resolve rung picks the scout by the question's shape (where/how → `codebase-scout`, contract → `contract-checker`, security → `security-scout`, performance → `perf-scout`, …).
+The rule lives in the definitions themselves: `templates/team-agent.md`, every `agents/*.md`, the loop's briefs and dispatch header, and the skills that ask. So a project does not have to add it to its own instructions.
+
+### The code graph: a map for research, the code is the territory
+
+`tools/graph` indexes every repository of the project with tree-sitter (14 languages with relations: TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift). The result is a local SQLite graph, served to agents as the `graph_*` MCP tools. It holds:
+
+- definitions and their `CALLS`, `IMPORTS`, `EXTENDS` / `IMPLEMENTS` and `REFERENCES` (a function passed as a value) edges;
+- test markers and git co-change;
+- the HTTP routes and app screens the code declares, and the `ROUTES_TO` edges from each place that calls one by URL or navigates to it (`graph_routes`).
+
+It is for **research**: *where* something is and *what relates to what*. That means callers, call paths, implementors, the blast radius of a change, the files a slice will touch, what a diff breaks outside itself, and where to start on an unknown codebase.
+
+It never answers *what the code does* or *whether it is right*. Those are read in the code, at the `path:line` the graph points to, before anything is stated, planned, built or reviewed.
+
+- Its edges are name-resolved leads carrying a confidence.
+- A missing edge proves nothing (dynamic dispatch, reflection, config wiring, other repositories).
+- `graph_impact` and `graph_diff` go past the edges themselves: dispatch through interfaces and overrides, call sites resolution left unlinked, and every other mention of the name in the project, classified and never quoted. So their answer already holds what a grep would find, but "no callers" is still confirmed in the code.
+
+Who uses it:
+
+- **The scouts** (`codebase-scout`, `contract-checker`, `security-scout`, `perf-scout`), and the design skills through them (`roast`, `to-plan`, `to-issues`), as a first pass.
+- **Implementers** only to locate what they then open, and `graph_diff` before they return, to find what still names what they removed or re-signed.
+- **The `reviewer`** never, since a verdict rests on the diff and the code alone.
+
+Reference: `tools/graph/README.md`.
+
+### Decision rule per step
+
+| Step | Who does it |
+| --- | --- |
+| Need a fact with no follow-up | a scout (parallel when independent) |
+| Advancing a plan task with a commit | a team agent |
+| Trivial and cross-cutting | do it inline |
+| Reviewing a diff | the `reviewer` scout. You own the gate: never review inline, never let the implementer review its own work. |
+
+### The selector
+
+- In the loop, the hydrate step picks an implementer and a model tier per task, from the task's tags, declared files, slice and risk. The candidates are the repo's owning team agent plus the specialists enabled for that repo. It logs why.
+- The engine validates the choice against this roster. An unknown or not-enabled agent falls back to the repo's owner, and the fallback is logged.
+- The model escalates to opus on the second fix round of a task, or when a task is replanned after a code failure. A harness failure, such as a dead agent or a footprint false positive, keeps the chosen tier.
+- When an implementer returns `NEEDS_CONTEXT`, the resolve rung picks the scout by the question's shape: where/how → `codebase-scout`, contract → `contract-checker`, security → `security-scout`, performance → `perf-scout`, …
 
 ## Team agents
 
-Create one from `templates/team-agent.md` per repository. Interactive dispatches run one implementer per repository at a time; the loop relaxes this with worktree lanes when declared files are disjoint. Never two agents on one checkout.
+Create one from `templates/team-agent.md` per repository.
+
+- Interactive dispatches run one implementer per repository at a time. The loop relaxes this with worktree lanes when declared files are disjoint.
+- Never two agents on one checkout.
 
 | Agent | Repo | Default model | Owns |
 | --- | --- | --- | --- |
@@ -66,7 +109,13 @@ Create one from `templates/team-agent.md` per repository. Interactive dispatches
 
 ## Specialists
 
-Implementers with a narrower lens than the repo's owner, dispatched into that repo with the same brief and the same return contract (`DONE` / `DONE_WITH_CONCERNS` / `DONE_PENDING_GATE` (a gated repo's DONE) / `NEEDS_CONTEXT` / `BLOCKED`, `baseSha` / `startSha` / `commits` / `headSha`, and `modelChanges` / `deltaStates`: what the work did to stored data, as `graph_changes` shows it against the design's delta, every change outside it kept with a reason or reverted, never a reason to stop). They follow the repo's own conventions. Off by default: enable one per repo in `grimoire.config.json`, e.g. `"specialists": [{ "agent": "migration-engineer", "repos": ["api"] }]`.
+Implementers with a narrower lens than the repo's owner. They are dispatched into that repo with the same brief and the same return contract:
+
+- `DONE` / `DONE_WITH_CONCERNS` / `DONE_PENDING_GATE` (a gated repo's DONE) / `NEEDS_CONTEXT` / `BLOCKED`;
+- `baseSha` / `startSha` / `commits` / `headSha`;
+- `modelChanges` / `deltaStates`: what the work did to stored data, as `graph_changes` shows it against the design's delta. Every change outside it is kept with a reason or reverted, never a reason to stop.
+
+They follow the repo's own conventions. They are off by default: enable one per repo in `grimoire.config.json`, e.g. `"specialists": [{ "agent": "migration-engineer", "repos": ["api"] }]`.
 
 | Agent | Default model | Owns |
 | --- | --- | --- |
@@ -80,4 +129,9 @@ Implementers with a narrower lens than the repo's owner, dispatched into that re
 4. Cover it in the evals of the skill that dispatches it (`skills/<skill>/evals/evals.json`): evals are written per skill, and there is no per-agent eval suite.
 
 ## When to add an agent
-Only when telemetry shows a recurring task kind failing on the same lens, run after run; one bad PR is a memory entry or a skill patch, not an agent. `crystallize` proposes it; a human approves. Each new agent needs its definition, its row here and its memory file (implementers, the reviewer, and any agent that can write: no `tools:` line, or Write/Edit in it). The drift check in CI (`scripts/check-drift.mjs`) fails the build when any of them is missing. Its evals live with the skill that dispatches it.
+Only when telemetry shows a recurring task kind failing on the same lens, run after run. One bad PR is a memory entry or a skill patch, not an agent.
+
+- `crystallize` proposes it; a human approves.
+- Each new agent needs its definition, its row here and its memory file (implementers, the reviewer, and any agent that can write: no `tools:` line, or Write/Edit in it).
+- The drift check in CI (`scripts/check-drift.mjs`) fails the build when any of them is missing.
+- Its evals live with the skill that dispatches it.

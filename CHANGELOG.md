@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.56.1 — the skills, agents, briefs and READMEs rewritten to be easy to read
+
+The Markdown grimoire runs on was hard for people to read: long sentences chained with colons, semicolons and parentheses, and paragraphs packing five rules together. It is rewritten in plain, short sentences, with numbered steps, bullets and small tables. What every agent is told is unchanged.
+
+- **Rewritten**: all 18 skills, the 12 agent definitions, the 12 review personas, the 20 loop briefs, `workflows/policies.md`, `templates/team-agent.md`, `README.md`, `AGENTS.md`, `hooks/README.md`, `memory/README.md`, both mods' READMEs, `workflows/README.md` and `tools/graph/README.md`.
+- **Kept exactly as it was**: every frontmatter block (so skill triggering is unchanged), every fenced block, script, command, JSON shape, line format and status name, every heading other files or code cite, every phrase a test matches, and the tables scripts parse (the AGENTS.md roster and stores, the briefs table, the policy defaults, the README's Seatbelts).
+- **Checked**: each file was compared with its previous version, sentence by sentence, by an agent that did not write it, for any instruction lost, changed in scope, weakened, strengthened or added. The minor slips found were restored to the original wording. Two passages were reordered to match their own text: `gate.md` cleans up the review worktrees before the clean-tree check (the original said "Before that"), and `to-issues` creates issues after the sign-off it requires. `ledger.md`'s steps are numbered 1, 2, 3 (they skipped 3).
+- **Not rewritten**: `CHANGELOG.md` and the dated specs, plans, research and crystallize reports (they are records), the eval graders (they are test fixtures), and the memory facts.
+
 ## 0.56.0 — roast sweeps what the design reaches, and the drift report checks it
 
 The code graph is for finding the cases a design missed, and roast used it only for the recon, before any decision existed. Decisions reach further than that first map: a caller of a function whose signature changes, a type that implements a trait the design extends, the code that reads a configuration key. Nothing recorded what the design had looked at, so after the build nothing could tell whether the branch changed code the design never considered. This release adds the check at both ends: roast sweeps the design's reach before approval and records it in the delta, and the drift report compares that record with what the branch changed.
