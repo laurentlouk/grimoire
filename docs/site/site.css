@@ -182,6 +182,8 @@ html.no-scroll { overflow: hidden; }
 .badge.writes { background: #0d1117; color: #d29922; box-shadow: inset 0 0 0 1px #d29922; }
 .step { position: absolute; top: -10px; left: -10px; width: 22px; height: 22px; border-radius: 50%; background: var(--c); color: #0d1117; font: 700 11px/22px var(--code); text-align: center; }
 .step:empty { display: none; }
+.path-tag { position: absolute; top: -13px; left: -10px; height: 20px; padding: 0 9px; border-radius: 10px; background: var(--c); color: #0d1117; font: 700 10.5px/20px var(--code); white-space: nowrap; }
+.path-tag:empty { display: none; }
 body.on-path .node.in-path { box-shadow: 0 0 0 2px var(--c); }
 body.on-path .node:not(.in-path), body.on-path .edge { opacity: .26; }
 body.searching .is-miss { opacity: .22; }

@@ -15,7 +15,9 @@
 //   layout   docs/site/map.json, curated by hand: the stage each skill sits in and its color, its
 //            one-line tagline, when to use it, the agents it calls on, what comes next, the arrows
 //            drawn between skills, how each group lays out (stack, hub, grid), the two paths through
-//            the pipeline, the roster's groups. Validated against the facts (drift check group 12):
+//            the pipeline (numbered steps, plus `also`: skills on the path without a step of their own,
+//            such as the TDD and review the loop does inside its run, each with a short note),
+//            the roster's groups. Validated against the facts (drift check group 12):
 //            every skill and agent is placed exactly once and every name the map uses exists, so a
 //            skill or agent cannot land without its place on the map.
 // The page is docs/site/page.html with site.css and site.js inlined, the data as one JSON block.
@@ -180,7 +182,17 @@ export function validate(map, facts) {
     if (e.next && !skillNames.has(e.next)) bad.push(`${MAP}: skills.${s}.next is \`${e.next}\`, which is not a skill`)
   }
   for (const s of Object.keys(entries)) if (!skillNames.has(s)) bad.push(`${MAP}: "skills" has an entry for \`${s}\`, which has no skills/${s}/SKILL.md; remove it`)
-  for (const p of map.paths || []) for (const s of p.skills || []) if (!skillNames.has(s)) bad.push(`${MAP}: path "${p.name}" names \`${s}\`, which is not a skill`)
+  for (const p of map.paths || []) {
+    for (const s of p.skills || []) if (!skillNames.has(s)) bad.push(`${MAP}: path "${p.name}" names \`${s}\`, which is not a skill`)
+    // `also`: skills on the path without a numbered step (work the loop does inside one), each with a note.
+    if (p.also === undefined) continue
+    if (!p.also || typeof p.also !== 'object' || Array.isArray(p.also)) { bad.push(`${MAP}: path "${p.name}" also must map each skill to a short note`); continue }
+    for (const [s, note] of Object.entries(p.also)) {
+      if (!skillNames.has(s)) bad.push(`${MAP}: path "${p.name}" also names \`${s}\`, which is not a skill`)
+      else if ((p.skills || []).includes(s)) bad.push(`${MAP}: path "${p.name}" names \`${s}\` both as a step and in also; keep one`)
+      if (typeof note !== 'string' || !note.trim()) bad.push(`${MAP}: path "${p.name}" also.${s} needs a short note`)
+    }
+  }
   for (const c of map.chapters || []) if (c.color !== undefined && !/^#[0-9a-f]{6}$/i.test(c.color)) bad.push(`${MAP}: chapter "${c.name}" color must be #rrggbb`)
   const groups = [...(map.chapters || []).flatMap((c) => c.groups || []), ...(map.anytime || []), ...(map.roster || [])]
   for (const g of groups) if (g.layout !== undefined && !LAYOUTS.includes(g.layout)) bad.push(`${MAP}: group "${g.name}" has layout \`${g.layout}\`; use ${LAYOUTS.join(', ')}`)

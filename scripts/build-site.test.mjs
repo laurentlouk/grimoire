@@ -39,7 +39,7 @@ const good = () => ({
   chapters: [{ id: 'design', name: 'Design', color: '#a371f7', groups: [{ name: 'g', layout: 'hub', skills: ['roast', 'to-plan'] }], returnsTo: 'design' }],
   anytime: [{ name: 'See', skills: ['graph'] }],
   edges: [['roast', 'to-plan']],
-  paths: [{ id: 'walk', name: 'Walk', skills: ['roast', 'to-plan'] }],
+  paths: [{ id: 'walk', name: 'Walk', skills: ['roast', 'to-plan'], also: { graph: 'beside it' } }],
   skills: { roast: { tagline: 'stress-test', callsOn: ['codebase-scout', TEAM_AGENT], next: 'to-plan' }, 'to-plan': { tagline: 'plan' }, graph: { tagline: 'browse' } },
   roster: [{ name: 'Scouts', agents: ['codebase-scout'] }, { name: 'Review', agents: ['reviewer'] }],
   agents: { 'codebase-scout': { tagline: 'where' }, reviewer: { tagline: 'verdict' } },
@@ -69,6 +69,14 @@ eq(validate(m, facts), [
   'docs/site/map.json: chapter "Design" returnsTo `learn`, no such chapter',
   'docs/site/map.json: path "Walk" names `nope`, which is not a skill',
 ], 'returnsTo names a chapter and paths name skills')
+m = good(); m.paths[0].also = { graph: 'beside it', roast: 'again', nope: ' ' }
+eq(validate(m, facts), [
+  'docs/site/map.json: path "Walk" names `roast` both as a step and in also; keep one',
+  'docs/site/map.json: path "Walk" also names `nope`, which is not a skill',
+  'docs/site/map.json: path "Walk" also.nope needs a short note',
+], "a path's also names skills that are not already steps, each with a note")
+m = good(); m.paths[0].also = ['graph']
+eq(validate(m, facts), ['docs/site/map.json: path "Walk" also must map each skill to a short note'], "a path's also is a map, not a list")
 m = good(); m.chapters[0].color = 'violet'; m.chapters[0].groups[0].layout = 'circle'; m.roster[0].layout = 'grid'
 eq(validate(m, facts), [
   'docs/site/map.json: chapter "Design" color must be #rrggbb',
