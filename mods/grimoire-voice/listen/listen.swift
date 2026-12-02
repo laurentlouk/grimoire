@@ -20,7 +20,10 @@
 // the voice at once and empty the queue (talk-over). It says so on stdout, naming the reply:
 // {"type":"speaking","on":true,"reply":"…"} when the voice starts, "on":false when it stopped (read
 // to its end, or its reply removed), with "cut":true when it was talked over or stopped from the
-// menu. A menu-bar
+// menu. When the engine cannot start with voice processing on, it starts without it and says why
+// (`ready` has "voiceProcessing":false): it listens, but leaves the voice to the plugin, which plays
+// it as read-only does, and what is said while it plays is dropped (talking over it no longer stops
+// it on speakers). A menu-bar
 // icon shows what it is doing and holds the emergency Stop (voice off, listening paused) and
 // Pause/Resume. Headphones in or out restart the engine; another app's voice-processing capture
 // taking the microphone (a call) pauses listening until it lets go, and the listener says so.
@@ -54,6 +57,9 @@
 //                                    voice is rendered offline into state/played.wav, never heard;
 //                                    --restart-at SECONDS replaces the recognition request then, as
 //                                    headphones in or out replace it
+//   voice-listen --fail-voice-processing ...  tests: the engine fails to start with voice
+//                                    processing on, as it does where it cannot run, so that the
+//                                    start without it is exercised on any Mac
 //
 // Its log is its standard error (the caller's `open --stderr`, state/listen.log): it holds what
 // you said, stays on the Mac, and starts over past about 1 MB, as state/levels.log does.
@@ -90,6 +96,9 @@ struct Options {
     // --file only: the seconds into the recording at which the recognition request is replaced, as a
     // change of device replaces it (restartRequest), for the tests.
     var restartAt: Double?
+    // Tests: every start with voice processing on fails (startEngine), as it does on a Mac where it
+    // cannot run, so that the start without it runs on any Mac.
+    var failVoiceProcessing = false
 }
 
 func parseOptions() -> Options {
@@ -112,6 +121,7 @@ func parseOptions() -> Options {
         case "--pidfile": if let v = next() { o.pidfile = v }
         case "--file": if let v = next() { o.file = v }
         case "--restart-at": if let v = next(), let d = Double(v), d > 0 { o.restartAt = d }
+        case "--fail-voice-processing": o.failVoiceProcessing = true
         default: break
         }
     }
@@ -537,6 +547,8 @@ final class Listener: NSObject, NSApplicationDelegate {
     var watchedEcho = 0
     var interruptedIn: Int?
     var echoReply = ""
+    // Without voice processing (startAudio), the plugin plays every reply: it is reading one now.
+    var pluginReads = false
 
     var statusItem: NSStatusItem!
     var stateLine: NSMenuItem!
@@ -596,30 +608,50 @@ final class Listener: NSObject, NSApplicationDelegate {
 
     // The microphone through voice processing, which removes from it what this engine plays (the
     // voice) and turns other apps' audio down as little as it can (macOS 14), and the voice's player
-    // on the same engine.
+    // on the same engine. Without voice processing (it could not be turned on, or the engine could
+    // not start with it), it listens all the same, and says why once: the voice's echo would be all
+    // in the microphone, so it never plays the voice, and `ready` tells the plugin to play it itself
+    // ("voiceProcessing":false), as read-only does. What is said while it plays is dropped, and
+    // talking over it no longer stops it on speakers (watchEcho).
     func startAudio() {
         guard let recognizer, recognizer.isAvailable else {
             return fail("Speech recognition for \(o.locale) is not available on this Mac right now.")
         }
         let input = engine.inputNode
+        var without: String?
         do { try input.setVoiceProcessingEnabled(true) } catch {
-            log("voice processing could not be turned on (\(error.localizedDescription)): the voice plays, but its echo stays in the microphone")
+            without = "voice processing could not be turned on (\(error.localizedDescription))"
         }
-        if #available(macOS 14.0, *) {
+        if without == nil, #available(macOS 14.0, *) {
             input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
         }
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             self?.restartAudio("the audio configuration changed (headphones in or out?)")
         }
-        do { try startEngine() } catch {
+        do { try startEngine() } catch where input.isVoiceProcessingEnabled {
+            without = "the microphone could not start with voice processing (\(error.localizedDescription))"
+            log("\(without!): it starts again without it")
+            // Stopped first: an engine left prepared keeps voice processing on.
+            engine.stop()
+            do { try input.setVoiceProcessingEnabled(false) } catch {
+                return fail("The microphone could not start: \(without!), and voice processing could not be turned off (\(error.localizedDescription)).")
+            }
+            do { try startEngine() } catch {
+                return fail("The microphone could not start: \(error.localizedDescription)")
+            }
+        } catch {
             return fail("The microphone could not start: \(error.localizedDescription)")
         }
         running = true
-        isPlayerReady = true
+        isPlayerReady = without == nil
+        if let without {
+            log("listening without voice processing, since \(without): Claude's voice is the plugin's to play, and talking over it does not stop it on speakers")
+        }
         log("listening (\(o.locale), on this Mac, pause \(o.pause)s, \(o.openPause)s left open)")
-        emit(["type": "ready", "onDevice": true, "locale": o.locale])
+        var ready: [String: Any] = ["type": "ready", "onDevice": true, "locale": o.locale, "voiceProcessing": without == nil]
+        if let without { ready["why"] = without }
+        emit(ready)
         newRequest()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
     }
@@ -633,14 +665,37 @@ final class Listener: NSObject, NSApplicationDelegate {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw NSError(domain: "voice-listen", code: 1, userInfo: [NSLocalizedDescriptionKey: "no microphone"])
         }
+        connectOutput(format.sampleRate)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             self?.feed(buffer)
         }
         engine.prepare()
-        do { try engine.start() } catch {
+        do {
+            if o.failVoiceProcessing, input.isVoiceProcessingEnabled {
+                // kAudioUnitErr_FailedInitialization, the error the engine gave where it could not run
+                throw NSError(domain: "com.apple.coreaudio.avfaudio", code: -10875)
+            }
+            try engine.start()
+        } catch {
             input.removeTap(onBus: 0)
             throw error
         }
+    }
+
+    // The voice's way out, made again at each start (a change of device can change the rate): the
+    // player into the mixer, and the mixer into the output. With voice processing on, the microphone
+    // and the output run at one rate, the microphone's, and the mixer is connected at it. Left to the
+    // engine, it is connected at the output device's own rate, and the engine cannot start (-10875,
+    // kAudioUnitErr_FailedInitialization) wherever the two differ: a 48 kHz microphone beside 44.1 kHz
+    // speakers. Without voice processing, at the output device's own.
+    func connectOutput(_ rate: Double) {
+        var format: AVAudioFormat?
+        if engine.inputNode.isVoiceProcessingEnabled {
+            let channels = engine.outputNode.outputFormat(forBus: 0).channelCount
+            format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels > 0 ? channels : 2)
+        }
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
     }
 
     // Headphones in or out (or another device): the engine stopped, and it starts again on the
@@ -859,7 +914,8 @@ final class Listener: NSObject, NSApplicationDelegate {
         if !spoken.isEmpty, spokenWords(Substring(full)).count - spokenWords(Substring(yours)).count >= 3 {
             echoHeard = true
         }
-        if speaking && !bargedIn && isTalkingOver(yours) { bargeIn(yours) }
+        // Only the voice this engine plays is cut: the plugin's, without voice processing, is not.
+        if speaking && isVoiceOn && !bargedIn && isTalkingOver(yours) { bargeIn(yours) }
         var next = speaking && !bargedIn ? "" : yours
         if interruptedIn == generation {
             // The request the interruption was heard in: the answer is what was said from its
@@ -896,24 +952,43 @@ final class Listener: NSObject, NSApplicationDelegate {
         heardAgain()
     }
 
-    // While Claude works, the plugin may still be reading the reply before aloud itself (`taken`: the
-    // listener that played it ended as this turn began). This engine does not play it, so its echo
-    // is all in the microphone: its words are taken for that echo, as the voice's own are, and a
-    // "wait" it reads never interrupts.
+    // The reply the plugin reads aloud itself (`taken`), which this engine does not play: while Claude
+    // works, the reply before (the listener that played it ended as this turn began); without voice
+    // processing, every reply (startAudio). Its echo is all in the microphone: its words are taken
+    // for that echo, as the voice's own are, and a "wait" it reads never interrupts. Without voice
+    // processing it is also the Mac speaking (`pluginReads`, tick): what is said over it is dropped,
+    // but for words over its end, and talking over it does not cut it. It is over once its sentences
+    // are played and `end` is there, or nothing came for `waitForMore` seconds (a writer that died).
     func watchEcho() {
-        guard isWatching, !speaking else { return }
+        let isPlain = running && !isPlayerReady && !o.interruptOnly
+        guard isWatching || isPlain, !isVoiceOn else { return }
+        pluginReads = false
         let fm = FileManager.default
         guard let newest = ((try? fm.contentsOfDirectory(atPath: playDir)) ?? []).filter({ !$0.hasPrefix(".") }).max() else { return }
         let dir = playDir + "/" + newest
         guard fm.fileExists(atPath: dir + "/taken") else { return }
-        let isOver = fm.fileExists(atPath: dir + "/end") && ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter(isSentence).isEmpty
-        guard !isOver, let text = try? String(contentsOfFile: dir + "/text", encoding: .utf8), text != spokenText else { return }
-        spokenText = text
-        spoken = spokenWords(Substring(text))
+        let changed = ((try? fm.attributesOfItem(atPath: dir))?[.modificationDate] as? Date) ?? .distantPast
+        let isOver = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter(isSentence).isEmpty
+            && (fm.fileExists(atPath: dir + "/end") || Date().timeIntervalSince(changed) >= waitForMore)
+        guard !isOver else { return }
+        pluginReads = isPlain
         if newest != echoReply {
             echoReply = newest
             log("the plugin reads a reply aloud (\(newest)): its words are its echo")
         }
+        guard let text = try? String(contentsOfFile: dir + "/text", encoding: .utf8), text != spokenText else { return }
+        spokenText = text
+        spoken = spokenWords(Substring(text))
+    }
+
+    // Stop in the menu while the plugin reads a reply (without voice processing): its folder goes, and
+    // the plugin is told, naming it, as for the voice this engine plays, so it stops at once.
+    func cutPluginReply(_ why: String) {
+        guard pluginReads, !echoReply.isEmpty else { return }
+        pluginReads = false
+        try? FileManager.default.removeItem(atPath: playDir + "/" + echoReply)
+        log("voice: the plugin's reply cut (\(why))")
+        emit(["type": "speaking", "on": false, "cut": true, "reply": echoReply])
     }
 
     // What was heard goes; what the voice says stays while it plays, since a new request (the
@@ -1141,7 +1216,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         watchEcho()
         render()
         watchMicrophone()
-        let nowSpeaking = isVoiceOn
+        let nowSpeaking = isVoiceOn || pluginReads
         if nowSpeaking != speaking {
             speaking = nowSpeaking
             if speaking {
@@ -1163,8 +1238,9 @@ final class Listener: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        // The words of the reply the voice plays now, for its echo (a newer reply replaces them).
-        if speaking, spokenText != voiceText {
+        // The words of the reply the voice plays now, for its echo (a newer reply replaces them); the
+        // plugin's are read by watchEcho.
+        if isVoiceOn, spokenText != voiceText {
             spokenText = voiceText
             spoken = spokenWords(Substring(voiceText))
             echoHeard = false
@@ -1188,12 +1264,15 @@ final class Listener: NSObject, NSApplicationDelegate {
             peakSinceLog = 0
             lastLevelLog = Date()
         }
-        writeLive([
+        var live: [String: Any] = [
             "t": Int(Date().timeIntervalSince1970 * 1000),
             "mode": mode,
             "level": speaking || paused ? 0 : Double(level),
             "heard": heard,
-        ])
+        ]
+        // For the band: listening without voice processing, so no talking over the voice.
+        if running, !isPlayerReady { live["voiceProcessing"] = false }
+        writeLive(live)
         refresh()
     }
 
@@ -1292,6 +1371,7 @@ final class Listener: NSObject, NSApplicationDelegate {
     @objc func stopAll() {
         paused = true
         stopVoice(cut: true, why: "Stop in the menu")
+        cutPluginReply("Stop in the menu")
         if o.once { finish(3) }
         clearHeard()
         if running { newRequest() }

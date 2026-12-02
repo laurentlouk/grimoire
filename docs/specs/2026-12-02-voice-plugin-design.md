@@ -173,6 +173,7 @@ Each ends in something the owner hears or sees in the desktop app.
 - **Kokoro fails on a reply.** That reply falls back to the Mac voice. The failure goes to the voice log.
 - **A language without on-device recognition.** Listening stays off (D9).
 - **Headphones plugged in or out mid-session.** The engine restarts on the audio configuration change. Echo cancellation and the two-or-three-word rule cover both.
+- **The engine cannot start with voice processing.** It failed with -10875 (kAudioUnitErr_FailedInitialization) on a Mac whose microphone ran at 48 kHz and speakers at 44.1 kHz: the engine connected the voice's mixer at the speakers' rate, and voice processing runs both sides at the microphone's. The listener connects it at the microphone's rate. Should it still fail, the listener starts without voice processing and says why once: the plugin plays the voice as read-only does, what is said over it is dropped, and talking over it no longer stops it on speakers.
 - **Another app holds the mic with voice processing** (a call in Teams or FaceTime). Concurrent voice-processing capture can cut one app's input (Apple Developer Forums). Listening pauses and says so rather than fighting for it.
 - **A false talk-over** (misheard echo). Three own words once echo is heard; the hyphen and curly-apostrophe splits that caused one are fixed. The reply stays on screen, so nothing is lost.
 - **Half a sentence sent anyway.** Claude says "go on" (D6).
