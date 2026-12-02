@@ -59,6 +59,10 @@ import { byFunction, siteHow, isRead, isWrite, isUnknown, CAP, LABELS } from './
 import { sqlFunctions, NOT_DECLARED, queriesFrom, fnDetail } from './data/queries.mjs'
 import { redisFunctions, templatesOf, indexesOf, streamsOf, prefixTree, ttlText, NO_EXPIRY, NO_QUERY, ASSEMBLED, UNKNOWN as KS_UNKNOWN } from './data/redis.mjs'
 import { dataClient } from './data-view.mjs'
+import { flowsClient } from './flows-view.mjs'
+import { analyze as analyzeFlows, readFlows, loadFlowIndex, layoutFlows, checkRules as checkFlowRules, validate as validateFlows } from './flows.mjs'
+import { currentFlows, flowsAt, flowsDeltaStates, overlayFlows } from './flows-change.mjs'
+import { reviewClient } from './review-view.mjs'
 import { stageClient } from './stage-view.mjs'
 
 const KINDS = ['CALLS', 'IMPORTS', 'EXTENDS', 'IMPLEMENTS', 'REFERENCES']
@@ -72,12 +76,31 @@ export const DATA_COLLAPSE = 60 // a store with more tables starts collapsed: na
 // leaves the overlay out and the tab says why
 // opts.delta: the delta the Data tab shows first (a path from the project root, or absolute; it is
 // an error when it cannot be read), else the newest beside the specs (docs.mjs scanDeltas)
+// opts.view: which page. 'graph' (the default): every tab. Three pages stand on their own, each its own
+// .html (VIEWS):
+//   discovery  what exists today: the schemas and data models, the architecture, the user flows; no
+//              overlay, no delta
+//   before     one run's plan before it applies (opts.review: change-review.mjs's before report): its
+//              batches, then the data model, the architecture and the user flows with the plan's
+//              delta drawn over them, and the user flows rules as the plan would leave them
+//   after      what one run built and what drifted (opts.review: its recap report): the drift
+//              explained, then the same tabs with the delta's states and the branch's changes
+export const VIEWS = {
+  graph: { title: 'Code graph', doc: 'grimoire code graph' },
+  discovery: { title: 'Discovery', doc: 'grimoire discovery: schemas, models, architecture, user flows', tabs: ['data', 'architecture', 'flows'], first: 'data' },
+  before: { title: 'Before it runs', doc: 'grimoire: before it runs', tabs: ['review', 'data', 'architecture', 'flows'], first: 'review', review: 'The plan, batch by batch' },
+  after: { title: 'Built and drifted', doc: 'grimoire: built and drifted', tabs: ['review', 'data', 'architecture', 'flows'], first: 'review', review: 'Built, and what drifted' },
+}
 export async function renderGraph(project, opts = {}) {
+  const kind = VIEWS[opts.view || 'graph'] ? opts.view || 'graph' : null
+  if (!kind) throw new Error(`view ${JSON.stringify(opts.view)}: one of ${Object.keys(VIEWS).join(', ')}`)
+  if ((kind === 'before' || kind === 'after') && !opts.review) throw new Error(`the ${kind} page needs its review (change-review.mjs)`)
   // the refine files: their equivalences group the model and the base's alike; checked in dataData
   const refines = project.root ? readRefines(project.architectureDir, project.root) : []
   const eq = project.root ? groupingFor(refines, docRoots(project)) : { equivalences: [] }
-  const changes = await baseFor(project, opts.base || null, eq)
-  const deltas = project.root ? deltaFiles(project, opts.delta || null) : []
+  // discovery is today's model alone: no base to compare against, no delta drawn over it
+  const changes = kind === 'discovery' ? { why: null, quiet: true } : await baseFor(project, opts.base || null, eq)
+  const deltas = !project.root || kind === 'discovery' ? [] : deltaFiles(project, opts.delta || null)
   const db = await openStore(project.dbPath, { readOnly: true })
   try {
     const repos = db.prepare('SELECT name, root, head, indexed_at FROM repos ORDER BY name').all()
@@ -108,11 +131,56 @@ export async function renderGraph(project, opts = {}) {
       edges: edges.map((e) => [e.src, e.dst, KINDS.indexOf(e.kind), confs.indexOf(e.confidence || '')]),
       cochange: cochange.map((c) => [c.repo, c.a, c.b, c.n]),
       ...(await archAndData(project, db, files, repos, changes, deltas, refines)),
+      flows: project.root ? flowsData(project, db, kind === 'before' || kind === 'after' ? { delta: selectedDelta(deltas), base: changes.base || null } : null) : [],
+      view: { kind, title: VIEWS[kind].title, doc: VIEWS[kind].doc, tabs: VIEWS[kind].tabs || null, first: VIEWS[kind].first || null, reviewLabel: VIEWS[kind].review || null,
+        ...(opts.review ? { review: reviewOf(opts.review) } : {}) },
       docs: project.root ? scanDocs(project).map((d) => [d.repo, d.root, d.path, d.text, d.hash, d.big ? 1 : 0]) : [],
       ...(opts.serve ? { serve: { token: opts.serve.token } } : {}),
     }
     return html(data, !!opts.serve)
   } finally { db.close() }
+}
+const selectedDelta = (deltas) => { const f = deltas.find((d) => d.selected) || deltas[0]; if (!f) return null; const { delta } = parseDelta(f.text); return delta }
+// the review as a page carries it: its own words, never the graph's whole answer twice
+function reviewOf(r) {
+  const { answer, ...rest } = r
+  return { ...rest, answer: typeof answer === 'string' ? answer.slice(0, 40000) : null }
+}
+
+// The User flows tab: every map in the architecture directory, checked against the index's screens,
+// the feature maps and its own rules (flows.mjs), laid out for the page.
+function flowsData(project, db, overlay = null) {
+  const idx = loadFlowIndex(db)
+  const roots = docRoots(project)
+  // the before and after pages: the delta's flows changes (and, against a base, the maps' unplanned
+  // changes) drawn over each map (flows-change.mjs overlayFlows)
+  let ov = null
+  if (overlay && ((overlay.delta && Array.isArray(overlay.delta.flows) && overlay.delta.flows.length) || overlay.base)) {
+    try {
+      const current = currentFlows(project)
+      const at = overlay.base ? flowsAt(project, overlay.base) : null
+      const before = at && at.list ? at.list : null
+      const st = flowsDeltaStates((overlay.delta && overlay.delta.flows) || [], current, { before })
+      ov = { st, maps: overlayFlows(current, st, { before }) }
+    } catch { ov = null }
+  }
+  return readFlows(project.architectureDir).map(({ file, doc, error }) => {
+    const rel = path.relative(project.root, path.join(project.architectureDir, file)).split(path.sep).join('/')
+    if (error) return { file: rel, title: file, error, states: [], steps: [], rules: [], errors: [], warnings: [], info: [] }
+    const a = analyzeFlows(doc, idx, roots)
+    if (!a.layout) return { file: rel, title: typeof doc.title === 'string' ? doc.title : file, error: `does not validate: ${a.errors.join('; ')}`, states: [], steps: [], rules: [], errors: a.errors, warnings: a.warnings, info: [] }
+    const base = { file: rel, title: doc.title, summary: doc.summary || null, groups: doc.groups || [], states: doc.states, steps: doc.steps || [], hidden: doc.hidden || [], rules: a.rules, layout: a.layout, errors: a.errors, warnings: a.warnings, info: a.info }
+    const o = ov && ov.maps.find((x) => x.file === file)
+    if (!o || !(Object.keys(o.marks.states).length || o.marks.steps.some(Boolean))) return base
+    // the overlay: the merged map laid out, each element's mark and note, and the rules as the plan
+    // would leave the map (null when the planned map no longer validates: the list says why)
+    let plannedRules = null, plannedWhy = null
+    const pv = validateFlows(o.planned)
+    if (pv.errors.length) plannedWhy = pv.errors.slice(0, 3).join('; ')
+    else plannedRules = checkFlowRules(o.planned)
+    const changes = ov.st.changes.filter((r) => !r.t.error && (r.t.map ? r.t.map === o.map : true)).map((r) => ({ id: r.id, op: r.change.op, target: r.change.target, state: r.state, why: r.change.why, slice: r.change.slice ?? null, ack: r.ack }))
+    return { ...base, states: o.doc.states, steps: o.doc.steps, layout: layoutFlows(o.doc), overlay: { marks: o.marks, notes: o.notes, changes, unplanned: ov.st.unplanned.filter((u) => u.map === o.map).map((u) => ({ op: u.op, target: u.target, text: u.text })), plannedRules, plannedWhy } }
+  })
 }
 
 // The Architecture and Data tabs, and the architecture change view between them: the branch's
@@ -216,7 +284,7 @@ function packArch(doc, r, extra) {
 // of its own (dash-dot-dot), its column with no FK mark, and it replaces a lead on its columns as a
 // foreign key does (data/links.mjs).
 export function dataData(db, files, repos, changes = null, deltas = [], refined = null) {
-  const out = { stores: [], unread: [], failed: [], refine: null, changes: { base: null, why: changes?.why || 'no base was resolved' } }
+  const out = { stores: [], unread: [], failed: [], refine: null, changes: { base: null, why: changes?.why || 'no base was resolved', ...(changes?.quiet ? { quiet: true } : {}) } }
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'data_facts'").get()) return out // an index built before the data model
   const root = new Map(repos.map((r) => [r.name, r.root]))
   const shown = (repo, p) => { const r = root.get(repo); return r && r !== '.' ? (p === '.' ? r : `${r}/${p}`) : p }
@@ -765,6 +833,7 @@ export function mapData(files, nodes, edges) {
 
 // ── pure helpers: exported for the tests, injected into the page as they are ──
 export const INITIAL = { tab: 'overview', repo: '', q: '', tests: false, guesses: false, mapMode: 'modules', module: null,
+  flows: 0, flowSel: null, flowRule: null, flowZoom: null, flowScroll: null, flowsOverlay: false, flowPlanned: false,
   arch: 0, archSel: null, archTrace: null, archTo: null, archGhosts: false, archChanges: false, archDelta: false, archZoom: null, archScroll: null, sysZoom: null, full: null, doc: null, docMode: 'read', docAnchor: null, focusEditor: false, editorCaret: null,
   data: 0, dataSel: null, dataAll: false, dataZoom: null, dataScroll: null, dataChanges: false, dataDelta: false, deltaSel: null, dlStatus: null, dlOpen: null }
 export const LANE_MAX = 14 // modules drawn per lane on the system map, the largest
@@ -779,7 +848,7 @@ export function plural(n, word) { return `${n.toLocaleString()} ${word}${n === 1
 // '#sym-12' → { kind: 'sym', id: 12 }, '#map' → { kind: 'tab', tab: 'map' }, anything else → null
 // (#arch-N opens a diagram, #data-N a data store, #doc-N a note)
 export function parseHash(hash, tabs) {
-  const m = /^#(sym|file|mod|arch|data|doc)-(\d+)$/.exec(hash || '')
+  const m = /^#(sym|file|mod|arch|flow|data|doc)-(\d+)$/.exec(hash || '')
   if (m) return { kind: m[1], id: Number(m[2]) }
   const t = (hash || '').slice(1)
   return tabs.includes(t) ? { kind: 'tab', tab: t } : null
@@ -830,7 +899,7 @@ export function lanePick(mods, max) {
   return { shown: mods.filter((m) => keep.has(m)), rest: mods.length - keep.size }
 }
 
-const HELPERS = [esc, cut, cutL, plural, parseHash, pairConf, heatOf, heatBands, squarify, fitOf, lanePick, mdSlug, mdFront, mdToHtml, archClient, docsClient, erdBox, layoutErd, dataClient, stageClient]
+const HELPERS = [esc, cut, cutL, plural, parseHash, pairConf, heatOf, heatBands, squarify, fitOf, lanePick, mdSlug, mdFront, mdToHtml, archClient, flowsClient, reviewClient, docsClient, erdBox, layoutErd, dataClient, stageClient]
 
 function html(data, served) {
   // Every "<" becomes \\u003c, so no data string can close the <script> element.
@@ -843,7 +912,7 @@ function html(data, served) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}'; img-src 'none'; base-uri 'none'; form-action 'none'${served ? "; connect-src 'self'" : ''}"><meta name="referrer" content="no-referrer">
-<title>grimoire code graph</title><style>${CSS}</style></head>
+<title>${(data.view && data.view.doc ? `${data.view.doc}${data.view.review && data.view.review.title ? `: ${data.view.review.title}` : ''}` : 'grimoire code graph').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c])}</title><style>${CSS}</style></head>
 <body><noscript>This page needs JavaScript to render the code graph.</noscript>
 <script type="application/json" id="graph-data">${blob}</script>
 <script>${js}</script>
@@ -912,6 +981,21 @@ details.problems{background:var(--panel);border:1px solid var(--line);border-rad
 .archbox{padding:6px;overflow:auto;max-height:78vh;cursor:grab}.archbox:active{cursor:grabbing}.archbox svg{width:auto;min-width:0;max-width:none;height:auto;margin:0 auto}
 .panning{-webkit-user-select:none;user-select:none}.archbox.panning,#map canvas.panning{cursor:grabbing}svg.arch text,svg.erd text{-webkit-user-select:none;user-select:none}
 svg.arch text{font-family:ui-sans-serif,system-ui,-apple-system,sans-serif}
+svg.flows .comp.flow>rect:first-of-type{fill:color-mix(in srgb,var(--c,var(--muted)) 10%,var(--panel));stroke:var(--c,var(--muted));stroke-width:1.6}svg.flows .comp.flow rect.inner{fill:none;stroke:var(--c,var(--muted));stroke-width:1}
+svg.flows .comp.flow.on>rect:first-of-type,svg.flows .comp.flow:hover>rect:first-of-type,svg.flows .comp.flow:focus-visible>rect:first-of-type{stroke-width:2.8;fill:color-mix(in srgb,var(--c,var(--muted)) 22%,var(--panel))}
+svg.flows .fstate{font-size:12px;font-weight:600;fill:var(--ink)}svg.flows .fgroup{font-size:10px;fill:var(--muted);letter-spacing:.04em}svg.flows .startmk{fill:none;stroke:var(--muted);stroke-width:1.6}svg.flows .startdot{fill:var(--muted)}
+svg.flows .breakmk circle{fill:var(--err)}svg.flows .breakmk text{fill:#fff;font-size:11px;font-weight:700}svg.flows.lit .comp.flow:not(.on){opacity:.45}svg.flows.lit .conn:not(.on),svg.flows.lit .clab:not(.on){opacity:.3}.seg button.bad{color:var(--err)}
+svg.flows .comp.flow.d-prop>rect:first-of-type{fill:color-mix(in srgb,var(--ok) 6%,var(--panel));stroke:var(--ok);stroke-dasharray:7 4;stroke-width:1.9}svg.flows .comp.flow.d-built>rect:first-of-type{stroke:var(--ok);stroke-width:2.8}
+svg.flows .comp.flow.d-diff>rect:first-of-type{stroke:var(--warn);stroke-width:2.6}svg.flows .comp.flow.d-rm>rect:first-of-type,svg.flows .comp.flow.d-chg>rect:first-of-type{stroke:var(--warn);stroke-dasharray:7 4;stroke-width:1.9}
+svg.flows .comp.flow.d-unpl>rect:first-of-type{stroke:var(--t-worker);stroke-width:2.6}svg.flows .comp.flow.d-gone{opacity:.7}svg.flows .comp.flow.d-gone>rect:first-of-type{stroke:var(--err);stroke-dasharray:6 4}
+svg.flows .conn.d-prop,svg.flows .conn.d-built{stroke:var(--ok);stroke-width:2.2}svg.flows .conn.d-prop{stroke-dasharray:7 4}svg.flows .conn.d-diff,svg.flows .conn.d-chg,svg.flows .conn.d-rm{stroke:var(--warn);stroke-width:2.2}svg.flows .conn.d-rm,svg.flows .conn.d-chg{stroke-dasharray:7 4}
+svg.flows .conn.d-unpl{stroke:var(--t-worker);stroke-width:2.2}svg.flows .conn.d-gone{stroke:var(--err);stroke-dasharray:6 4}
+.ovk::before{content:'';display:inline-block;width:14px;height:10px;border-radius:3px;margin-right:5px;border:2px solid var(--line);vertical-align:-1px}.ov-prop::before{border-color:var(--ok);border-style:dashed}.ov-built::before{border-color:var(--ok)}.ov-diff::before{border-color:var(--warn)}.ov-rm::before,.ov-chg::before{border-color:var(--warn);border-style:dashed}.ov-unpl::before{border-color:var(--t-worker)}.ov-gone::before{border-color:var(--err);border-style:dashed}
+.review h2{margin:4px 0}.review h3{margin:22px 0 8px}.review h4{margin:12px 0 6px;font-size:13.5px}.rvbatch{border:1px solid var(--line);border-radius:12px;padding:10px 16px;margin:12px 0;background:var(--panel)}
+.rvlist{list-style:none;padding:0;margin:0}.rvlist>li{padding:7px 0;border-top:1px solid var(--line)}.rvlist>li:first-child{border-top:0}.rvdetail{margin:4px 0 2px 14px;padding:0;list-style:none;font-size:12.5px}.rvtasks{margin:4px 0 8px;padding-left:18px}
+.pill.rv-ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}.pill.rv-warn{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}.pill.rv-muted{background:var(--hover);color:var(--muted)}
+.card.rv-ok b{color:var(--ok)}.card.rv-warn b{color:var(--warn)}.rvdrift{border-left:3px solid var(--warn);padding-left:12px}.rvpart h4 .linkbtn{font-weight:400;font-size:12.5px}
+:is(svg.flows,.fleg) .c-cyan{--c:var(--t-cloud)}:is(svg.flows,.fleg) .c-emerald{--c:var(--t-database)}:is(svg.flows,.fleg) .c-violet{--c:var(--t-backend)}:is(svg.flows,.fleg) .c-amber{--c:var(--t-messagebus)}:is(svg.flows,.fleg) .c-rose{--c:var(--t-security)}:is(svg.flows,.fleg) .c-orange{--c:var(--t-cli)}:is(svg.flows,.fleg) .c-slate{--c:var(--muted)}.fleg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;background:var(--c)}.fleg{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin:6px 0}
 svg.arch .bound rect{fill:color-mix(in srgb,var(--hover) 60%,transparent);stroke:var(--line);stroke-width:1.3;stroke-dasharray:7 5}
 svg.arch .bound.k-trust rect{stroke:var(--t-security)}svg.arch .bound.k-region rect{stroke:var(--t-cloud)}svg.arch .bound.k-deploy rect{stroke:var(--t-backend)}svg.arch .bound.k-network rect{stroke:var(--t-messagebus)}svg.arch .bound.k-repo rect{stroke-dasharray:none}
 svg.arch .blabel{font-size:10.5px;font-weight:600;fill:var(--muted);letter-spacing:.08em}
@@ -1143,9 +1227,16 @@ function client() {
   for (const m of modules) if (perRepo.has(m.repo)) perRepo.get(m.repo).modules++
 
   // ── state ──
-  const TABS = [['overview', 'Overview'], ['architecture', 'Architecture'], ['data', 'Data'], ['map', 'Map'], ['files', 'Files'], ['symbols', 'Symbols'], ['hotspots', 'Hotspots'], ['docs', 'Docs']]
+  // the page this is (render.mjs VIEWS): the code graph's every tab, or one of the three pages that
+  // stand on their own (discovery, before, after), each with its own tabs and what it opens on
+  const V = D.view || { kind: 'graph', title: 'Code graph' }
+  const ALL_TABS = [['review', V.reviewLabel || 'Review'], ['overview', 'Overview'], ['architecture', 'Architecture'], ['flows', 'User flows'], ['data', V.kind === 'discovery' ? 'Schemas and data models' : 'Data'], ['map', 'Map'], ['files', 'Files'], ['symbols', 'Symbols'], ['hotspots', 'Hotspots'], ['docs', 'Docs']]
+  const TABS = V.tabs ? V.tabs.map((id) => ALL_TABS.find(([t]) => t === id)).filter(Boolean) : ALL_TABS.filter(([id]) => id !== 'review')
   const st = { ...INITIAL, sel: null, docOpen: new Set() }
-  let ARCH = null, DATA = null, DOCS = null // the Architecture, Data and Docs tabs (arch-view.mjs, data-view.mjs, docs-view.mjs), made once the shell exists
+  if (V.first) st.tab = V.first
+  // before and after: the plan's delta is drawn over each model from the start
+  if (V.kind === 'before' || V.kind === 'after') { st.deltaSel = (D.data && D.data.delta) || 0; st.dataDelta = !!(D.data && (D.data.deltas || []).length); st.archDelta = st.dataDelta; st.flowsOverlay = true }
+  let ARCH = null, FLOWS = null, DATA = null, DOCS = null, REVIEW = null // the Architecture, Data and Docs tabs (arch-view.mjs, data-view.mjs, docs-view.mjs), made once the shell exists
   const inRepo = (f) => !st.repo || (f && f.repo === st.repo)
   const showFile = (f) => !!f && inRepo(f) && (st.tests || !f.test)
   const showSym = (n) => !!n.file && showFile(n.file) && (st.tests || !n.test)
@@ -1160,6 +1251,7 @@ function client() {
     else if (p.kind === 'file' && files.has(p.id)) { st.sel = { file: files.get(p.id) }; st.tab = 'files' }
     else if (p.kind === 'mod') openModule(p.id)
     else if (p.kind === 'arch' && (D.arch || [])[p.id]) { if (st.arch !== p.id) { st.archSel = null; st.archTrace = null } st.arch = p.id; st.tab = 'architecture' }
+    else if (p.kind === 'flow' && FLOWS && FLOWS.has(p.id)) { if (st.flows !== p.id) { st.flowSel = null; st.flowRule = null } st.flows = p.id; st.tab = 'flows' }
     else if (p.kind === 'data' && DATA && DATA.has(p.id)) { DATA.open(p.id); st.tab = 'data' }
     else if (p.kind === 'doc' && DOCS && DOCS.has(p.id)) { st.doc = p.id; st.tab = 'docs' }
     else if (p.kind === 'tab') { st.tab = p.tab; if (p.tab === 'map') { st.mapMode = 'modules'; st.module = null } if (p.tab === 'docs') st.doc = null }
@@ -1169,6 +1261,7 @@ function client() {
       : st.tab === 'symbols' && st.sel && st.sel.sym ? `#sym-${st.sel.sym.id}`
         : st.tab === 'files' && st.sel && st.sel.file ? `#file-${st.sel.file.id}`
           : st.tab === 'architecture' && (D.arch || []).length ? `#arch-${Math.min(st.arch, D.arch.length - 1)}`
+            : st.tab === 'flows' && (D.flows || []).length ? `#flow-${Math.min(st.flows, D.flows.length - 1)}`
             : st.tab === 'data' && DATA.has(st.data) ? `#data-${st.data}`
               : st.tab === 'docs' && st.doc !== null ? `#doc-${st.doc}` : `#${st.tab}`
     if (location.hash !== want) { try { history.replaceState(null, '', want) } catch {} }
@@ -1620,9 +1713,10 @@ function client() {
     const repoSel = h('select', { 'data-ctl': 'repo', 'aria-label': 'Repository', onchange: (e) => { st.repo = e.target.value; st.sel = null; st.module = null; render() } }, h('option', { value: '' }, 'all repositories'), D.repos.map((r) => h('option', { value: r.name }, r.name)))
     repoSel.value = st.repo
     const tog = (key, label) => h('label', { class: 'tog' }, h('input', { type: 'checkbox', 'data-ctl': `tog-${key}`, checked: st[key] ? 'checked' : null, onchange: (e) => { st[key] = e.target.checked; render() } }), label)
-    return h('header', null, h('h1', null, 'Code graph'),
+    const graph = V.kind === 'graph'
+    return h('header', null, h('h1', null, V.title || 'Code graph'),
       h('nav', null, TABS.map(([id, label]) => h('button', { 'data-ctl': `tab-${id}`, 'aria-pressed': String(st.tab === id), onclick: () => { st.tab = id; render() } }, label))),
-      D.repos.length > 1 ? repoSel : null, search, tog('tests', 'Test code'), tog('guesses', 'Ambiguous links'),
+      D.repos.length > 1 ? repoSel : null, graph || st.tab === 'data' ? search : null, graph ? tog('tests', 'Test code') : null, graph ? tog('guesses', 'Ambiguous links') : null,
       h('span', { class: 'muted' }, `generated ${D.generatedAt.slice(0, 16).replace('T', ' ')} UTC · a map, not the code: read it at the path:line`))
   }
   function render(keepFocus) {
@@ -1630,7 +1724,7 @@ function client() {
     const ctl = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.ctl : null
     const caret = search ? [search.selectionStart, search.selectionEnd] : null
     staged = null
-    const view = { overview, architecture: ARCH.view, data: DATA.view, map: mapView, files: filesView, symbols, hotspots, docs: DOCS.view }[st.tab]()
+    const view = { overview, review: () => REVIEW.view(), architecture: ARCH.view, flows: FLOWS.view, data: DATA.view, map: mapView, files: filesView, symbols, hotspots, docs: DOCS.view }[st.tab]()
     if (st.full && staged !== st.full) { st.full = null; screen(false) }
     const hd = header()
     document.body.replaceChildren(hd, h('main', null, view))
@@ -1646,6 +1740,8 @@ function client() {
   }
   const ctx = { D, h, st, files, render, jumpFile, activate, plural, stage, nav }
   ARCH = archClient(ctx)
+  FLOWS = flowsClient(ctx)
+  REVIEW = reviewClient(ctx)
   DATA = dataClient(ctx)
   DOCS = docsClient(ctx)
   readHash()

@@ -1,0 +1,463 @@
+#!/usr/bin/env node
+// grimoire · change review: what a plan is about to change before it runs, and what drifted from it
+// once it ran, for a person to read and acknowledge. Each execution writes them (orchestrate's preview
+// and its result, implement before and after); grimoire-live pops them up in a pane.
+//
+//   node scripts/change-review.mjs before --root <project> [--delta <docs/specs/x.delta.json>] [--base <ref>]
+//                                         [--tasks <file.json>] [--id <id>] [--title <t>]
+//   node scripts/change-review.mjs recap  --root <project> [--delta …] [--base <ref>] [--result <file.json>]
+//                                         [--tasks <file.json>] [--id <id>] [--title <t>]
+//   node scripts/change-review.mjs ack    --root <project> --id <id> [--change <delta id>]… [--all] [--by <name>]
+//   node scripts/change-review.mjs list   --root <project> [--json]
+//
+// before   per slice of the plan (each batch that runs together): its tasks, and the changes the
+//          design's delta plans for the data model, the architecture and the user flows, each with
+//          what is there now and what is planned (graph_changes with the delta, read per change), and
+//          the rules of the user flows maps as they stand
+// recap    the same delta against the branch, now: what was built as planned, what is still pending,
+//          what was built another way, what the branch changed that no change planned; the tasks
+//          planned against those done (the loop's result: done, needs attention, blocked, replans);
+//          the changes to stored data the implementers kept outside the plan; a user flows rule the
+//          maps now break. Each of those is drift, listed first.
+// ack      writes who acknowledged it and when: into the delta for its changes (the same
+//          acknowledgement the graph page writes: who, when, the change's hash), and the report's own
+//          ack.json for the report as a whole
+// Each report also gets its own page, before.html or recap.html (render.mjs VIEWS: the plan or the drift,
+// then the Data, Architecture and User flows tabs with the delta drawn over them), and its diagrams as
+// standalone SVG files (review-svg.mjs: <kind>.flows-<map>.svg, <kind>.tables.svg) that grimoire-live's
+// pane draws where no page runs.
+// Reports live in <root>/.grimoire/changes/<id>/{before,recap}.{json,md,html} (and ack.json); `list`
+// prints them newest first, with what is still to acknowledge (what grimoire-live reads).
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { userInfo } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const GRAPH = path.join(HERE, '..', 'tools', 'graph', 'lib')
+export const SCHEMA = 1
+export const KINDS = ['before', 'recap']
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+const STATE_OF = { 'planned and built': 'planned-built', pending: 'pending', 'built differently': 'built-differently' }
+
+// ── the graph's answer, read per change ────────────────────────────────────────────────────────
+// graph_changes with a delta prints, per list, one block per change: `  <state>  <id>  <what>` and its
+// indented lines; then the branch's unplanned changes, `  + | - | ~ <target>  <what>`, under a line
+// starting "Unplanned (". → { blocks: Map(id → { state, lines }), unplanned: [{ part, line }] }
+export function readAnswer(text) {
+  const blocks = new Map(), unplanned = []
+  let cur = null, part = 'data', inUnplanned = false
+  for (const line of String(text || '').split('\n')) {
+    if (/^Architecture: /.test(line)) { part = 'architecture'; inUnplanned = false; cur = null; continue }
+    if (/^User flows/.test(line)) { part = 'flows'; inUnplanned = false; cur = null; continue }
+    if (/^Unplanned \(\d+\)/.test(line)) { inUnplanned = true; cur = null; continue }
+    if (/^(Unplanned:|Summary:|Not compared:|Delta )/.test(line)) { inUnplanned = false; cur = null; continue }
+    const m = /^ {2}(planned and built|pending|built differently) {2}(\S+) {2}(.*)$/.exec(line)
+    if (m && !inUnplanned) { cur = { part, state: STATE_OF[m[1]], head: m[3], lines: [] }; blocks.set(m[2], cur); continue }
+    if (inUnplanned && /^ {2}[+~-] /.test(line)) { unplanned.push({ part, line: line.trim() }); continue }
+    if (cur && /^ {4}/.test(line)) cur.lines.push(line.trim())
+  }
+  return { blocks, unplanned }
+}
+
+// ── the delta's changes, by slice ──────────────────────────────────────────────────────────────
+export function deltaItems(delta, answer, hashOf) {
+  const out = []
+  for (const list of ['data', 'architecture', 'flows']) {
+    for (const c of Array.isArray(delta[list]) ? delta[list] : []) {
+      const b = answer.blocks.get(c.id)
+      const ack = c.ack ? (c.ack.hash === hashOf(c) ? 'acked' : 'stale') : null
+      out.push({
+        id: c.id, part: list, op: c.op, target: c.target, why: c.why, slice: c.slice ?? null, origin: c.origin,
+        state: b ? b.state : 'unknown', detail: b ? b.lines.filter((l) => !/^why: /.test(l)) : [],
+        after: c.after ?? null, ack, by: c.ack && ack === 'acked' ? c.ack.by : null,
+      })
+    }
+  }
+  return out
+}
+const sliceKey = (s) => (s === null || s === undefined ? 'no slice' : `slice ${s}`)
+
+// The tasks of a plan, from a file: an array of { id, title?, slice?, repo? }, { tasks: [...] }, or the
+// loop's preview result as it returns it ({ plan: [{ slice, issues: [{ id, repo, title }] }] }).
+export function readTasks(file) {
+  if (!file) return []
+  const j = JSON.parse(readFileSync(file, 'utf8'))
+  const slices = Array.isArray(j.plan) ? j.plan : Array.isArray(j) && j.length && Array.isArray(j[0].issues) ? j : null
+  const list = slices ? slices.flatMap((s) => (Array.isArray(s.issues) ? s.issues.map((i) => ({ ...i, slice: s.slice })) : []))
+    : Array.isArray(j) ? j : Array.isArray(j.tasks) ? j.tasks : []
+  return list.filter((t) => t && (typeof t.id === 'string' || typeof t.id === 'number')).map((t) => ({ id: String(t.id), title: t.title ? String(t.title) : null, slice: t.slice ?? null, repo: t.repo ? String(t.repo) : null }))
+}
+
+// ── drift: what differs from the plan ──────────────────────────────────────────────────────────
+// What each kind of drift means, and what to do about it: the after page and recap.md say it once per kind.
+export const EXPLAIN = {
+  'built-differently': 'The design planned one shape and the branch built another. Either the code or the plan is wrong: acknowledge it to keep what was built (it becomes the plan), or send it back to be built as planned.',
+  'not-built': 'Planned for this run, and the branch does not have it: its task did not land, or was built around it. Check the task; acknowledge it only if it is no longer wanted.',
+  'kept-unplanned': 'An implementer changed this outside the plan and kept it, with the reason shown. It never blocks: acknowledge it so the delta records it as wanted, or revert it.',
+  unplanned: 'The branch changed this and no change of the plan names it: a side effect, or work the plan missed. Keep it and acknowledge it, or revert it.',
+  unrecorded: 'Kept by an implementer, and no ship or seal added it to the delta: add it by hand, or let the next run record it.',
+  'rule-broken': 'A user flows rule fails on the maps as they stand now; the path is how a user gets there. Replay it on the app: if it happens it is a bug, if it does not the map is wrong.',
+  'task-not-done': 'Planned in this run and not landed: it stays open in the tracker, and the next run of the same project picks it up.',
+  'needs-attention': 'Its last attempt did not land; the run\'s report says why (a failed gate, a finding it could not fix, a halt).',
+  blocked: 'Waiting behind a task that did not land: it never started.',
+  replanned: 'The plan changed while it ran: the replanner revised the remaining tasks, and what it learned is listed.',
+  halted: 'The run stopped before the end. Resume it by state (/orchestrate on the same project) once the cause is fixed.',
+}
+// → [{ kind, text, ack?: delta id }] in the order a reader should see them
+export function driftOf({ items = [], unplanned = [], tasks = [], result = null, rules = [] }) {
+  const out = []
+  for (const i of items) {
+    if (i.state === 'pending') out.push({ kind: 'not-built', text: `${i.part} ${i.id}: planned and not built (${i.op} ${i.target})`, ack: i.id })
+    else if (i.state === 'built-differently') out.push({ kind: 'built-differently', text: `${i.part} ${i.id}: built differently: ${i.detail.find((l) => /planned → built/.test(l)) || `${i.op} ${i.target}`}`, ack: i.id })
+    if (i.origin === 'unplanned' && i.ack !== 'acked') out.push({ kind: 'kept-unplanned', text: `${i.part} ${i.id}: kept outside the plan by the implementer: ${i.why}`, ack: i.id })
+  }
+  for (const u of unplanned) out.push({ kind: 'unplanned', text: `${u.part}: ${u.line}` })
+  for (const r of rules) if (!r.holds) out.push({ kind: 'rule-broken', text: `user flows rule ${r.id} breaks on the map: "${r.says}": ${r.text}` })
+  if (result) {
+    const ids = (xs) => (Array.isArray(xs) ? xs.map((x) => (x && typeof x === 'object' ? String(x.id ?? '') : String(x))).filter(Boolean) : [])
+    // landed: in this attempt (done), in an earlier one of the same run (resumedLanded), or settled
+    // before it (alreadyDone); a task that failed or waited is said once, under its own kind
+    const done = new Set([...ids(result.done), ...ids(result.resumedLanded), ...ids(result.alreadyDone)])
+    const said = new Set([...ids(result.needsAttention), ...ids(result.blocked)])
+    for (const t of tasks) if (!done.has(t.id) && !said.has(t.id)) out.push({ kind: 'task-not-done', text: `task ${t.id}: planned, not landed` }) // its title stays in the batch list: the live snapshot carries no ticket text
+    for (const x of ids(result.needsAttention)) out.push({ kind: 'needs-attention', text: `task ${x}: needs attention` })
+    for (const x of ids(result.blocked)) out.push({ kind: 'blocked', text: `task ${x}: blocked, never reached` })
+    if (Number(result.replans) > 0) out.push({ kind: 'replanned', text: `the plan was revised ${result.replans} time(s) while it ran${Array.isArray(result.learnings) && result.learnings.length ? `: ${result.learnings.slice(0, 3).join(' · ')}` : ''}` })
+    const changes = result.dataModel && Array.isArray(result.dataModel.changes) ? result.dataModel.changes : []
+    for (const m of changes) if (m && m.kept && !items.some((i) => i.target === m.target)) out.push({ kind: 'kept-unplanned', text: `${m.task || 'a task'} kept ${m.op || 'a change'} ${m.target}${m.reason ? `: ${m.reason}` : ''}${m.delta ? ` (delta: ${m.delta})` : ''}` })
+    for (const u of result.dataModel && Array.isArray(result.dataModel.unrecorded) ? result.dataModel.unrecorded : []) out.push({ kind: 'unrecorded', text: `${u.target} kept and not added to the delta` })
+    if (result.halt) out.push({ kind: 'halted', text: `the run halted: ${typeof result.halt === 'string' ? result.halt : result.halt.reason || result.halt.kind || 'see the run'}` })
+  }
+  return out
+}
+
+// ── the report ─────────────────────────────────────────────────────────────────────────────────
+export function counts(items, drift) {
+  const k = { changes: items.length, 'planned-built': 0, pending: 0, 'built-differently': 0, unknown: 0, unacked: 0, drift: drift.length }
+  for (const i of items) { k[i.state] = (k[i.state] || 0) + 1; if (i.ack !== 'acked') k.unacked++ }
+  return k
+}
+export function markdown(r) {
+  const out = [`# ${r.kind === 'before' ? 'Before it runs' : 'What drifted'}: ${r.title}`, '', `${r.at} · against ${r.base || 'no base'}${r.delta ? ` · delta \`${r.delta.shown}\` (design \`${r.delta.spec}\`)` : ' · no delta'}`, '']
+  if (r.kind === 'recap') {
+    out.push(`## Drift from the plan (${r.drift.length})`, '')
+    if (!r.drift.length) out.push('None: everything planned was built as planned, and nothing else changed.', '')
+    for (const kind of [...new Set(r.drift.map((d) => d.kind))]) {
+      out.push(`**${kind}** — ${EXPLAIN[kind] || ''}`, '', ...r.drift.filter((d) => d.kind === kind).map((d) => `- ${d.text}`), '')
+    }
+  }
+  const bySlice = new Map()
+  for (const t of r.tasks) { const k = sliceKey(t.slice); if (!bySlice.has(k)) bySlice.set(k, { tasks: [], items: [] }); bySlice.get(k).tasks.push(t) }
+  for (const i of r.items) { const k = sliceKey(i.slice); if (!bySlice.has(k)) bySlice.set(k, { tasks: [], items: [] }); bySlice.get(k).items.push(i) }
+  const order = [...bySlice.keys()].sort((a, b) => (a === 'no slice') - (b === 'no slice') || a.localeCompare(b, undefined, { numeric: true }))
+  out.push(r.kind === 'before' ? '## Each batch: its tasks and what it changes' : '## Each batch, against the plan', '')
+  if (!order.length) out.push('No task and no planned change.', '')
+  for (const k of order) {
+    const s = bySlice.get(k)
+    out.push(`### ${k}`, '')
+    if (s.tasks.length) out.push(...s.tasks.map((t) => `- task ${t.id}${t.repo ? ` (${t.repo})` : ''}${t.title ? `: ${t.title}` : ''}`), '')
+    for (const part of ['data', 'architecture', 'flows']) {
+      const xs = s.items.filter((i) => i.part === part)
+      if (!xs.length) continue
+      out.push(`**${part === 'data' ? 'Data model' : part === 'architecture' ? 'Architecture' : 'User flows'}**`, '')
+      for (const i of xs) {
+        out.push(`- \`${i.id}\` ${i.op} \`${i.target}\` · **${i.state.replace('-', ' ')}** · ${i.ack === 'acked' ? `acknowledged by ${i.by}` : i.ack === 'stale' ? 'acknowledgement stale' : 'not acknowledged'}`)
+        for (const d of i.detail) out.push(`  - ${d}`)
+        if (i.after && !i.detail.length) out.push(`  - planned: ${JSON.stringify(i.after)}`)
+        out.push(`  - why: ${i.why}`)
+      }
+      out.push('')
+    }
+  }
+  if (r.rules.length) {
+    out.push('## User flows rules', '')
+    out.push(...r.rules.map((x) => `- ${x.holds ? '✓' : '✗'} ${x.map}: ${x.id}: ${x.says}${x.holds ? '' : ` — ${x.text}`}`), '')
+  }
+  if (r.answer) out.push('## The graph\'s answer (graph_changes)', '', '```', r.answer, '```', '')
+  return out.join('\n')
+}
+
+// ── the project's side: the graph, the delta, the maps ─────────────────────────────────────────
+async function gather(root, { delta: deltaArg, base }) {
+  const { loadProject } = await import(path.join(GRAPH, 'project.mjs'))
+  const { scanDeltas, confinedDelta } = await import(path.join(GRAPH, 'docs.mjs'))
+  const { parseDelta, changeHash } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
+  const { call } = await import(path.join(GRAPH, 'commands.mjs'))
+  const { readFlows, analyze, loadFlowIndex } = await import(path.join(GRAPH, 'flows.mjs'))
+  const { docRoots } = await import(path.join(GRAPH, 'docs.mjs'))
+  const project = loadProject(root)
+  let file = null
+  if (deltaArg) file = confinedDelta(project, deltaArg)
+  else { const all = project.root ? scanDeltas(project) : []; file = all[0] || null }
+  const parsed = file ? parseDelta(file.text) : { delta: null, errors: [] }
+  if (file && !parsed.delta) throw new Error(`the delta ${file.shown} does not validate: ${parsed.errors.slice(0, 3).join('; ')}`)
+  const answer = await call('graph_changes', { ...(file ? { delta: file.shown } : {}), ...(base ? { base } : {}) }, { root: project.root }).catch((e) => `graph_changes failed: ${e.message}`)
+  const read = readAnswer(answer)
+  const items = parsed.delta ? deltaItems(parsed.delta, read, changeHash) : []
+  // the rules of every map, on the working tree
+  let rules = []
+  if (project.root && existsSync(project.dbPath)) {
+    const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
+    const db = await openStore(project.dbPath, { readOnly: true })
+    const idx = loadFlowIndex(db)
+    db.close()
+    rules = readFlows(project.architectureDir).filter((d) => d.doc).flatMap((d) => (analyze(d.doc, idx, docRoots(project)).rules || []).map((x) => ({ map: d.file, ...x })))
+  }
+  const baseLine = /against the model and the branch against ([^:]+):/.exec(answer) || /against (\S+ @ \S+)/.exec(answer)
+  return { project, file, delta: parsed.delta, answer, read, items, rules, base: base || (baseLine ? baseLine[1] : null) }
+}
+
+// ── the review's diagrams (review-svg.mjs): standalone SVG files beside the report ─────────────
+// The user flows maps with the plan (before) or the result (recap) over them, and the tables the
+// review touches with each change marked: what grimoire-live's pane draws, where no page runs.
+// → [{ kind: 'flows' | 'tables', title, file (beside the report), alt }]
+const ROW_MARK = {
+  before: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'add' : i.op === 'remove' ? 'rm' : 'chg'),
+  recap: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'pend' : i.op === 'remove' ? 'rm' : 'chg'),
+}
+export function tableCards(kind, items, unplanned, { model, baseModel = null, parseTarget }) {
+  const cards = new Map()
+  const find = (m, t) => { const st = (m && m.stores || []).find((x) => x.id.toLowerCase() === t.storeId.toLowerCase()); return st ? st.entities.find((e) => e.name.toLowerCase() === t.entity.toLowerCase()) || null : null }
+  const typeOf = (f) => (f.type && typeof f.type === 'object' ? f.type.raw || f.type.norm || '' : f.type || '')
+  const rowsOf = (e) => { const pk = new Set(((e.keys || []).find((k) => k.role === 'primary') || { parts: [] }).parts); return (e.fields || []).map((f) => ({ name: f.name, type: typeOf(f), nullable: f.nullable, pk: pk.has(f.name) })) }
+  const card = (t) => {
+    const k = `${t.storeId}\0${t.entity.toLowerCase()}`
+    if (!cards.has(k)) { const e = find(model, t) || (kind === 'recap' ? null : null); cards.set(k, { store: t.storeId, name: e ? e.name : t.entity, isNew: !e, rows: e ? rowsOf(e) : [] }) }
+    return cards.get(k)
+  }
+  const label = (t) => (t.kind === 'field' ? t.el.name : t.kind === 'index' ? `index ${t.el.name}` : t.kind === 'key' ? `${t.el.role} key (${t.el.parts.join(', ')})` : t.kind === 'relation' ? `(${t.el.columns.join(', ')}) → ${t.el.to}` : t.entity)
+  for (const i of items.filter((x) => x.part === 'data')) {
+    const t = parseTarget(i.target)
+    if (t.error) continue
+    const c = card(t), mark = ROW_MARK[kind](i)
+    const note = `${i.id}: ${i.op} · ${(i.detail || []).filter((d) => !/^why:/.test(d)).join(' · ') || (i.after ? JSON.stringify(i.after) : '')} · why: ${i.why}`
+    if (t.kind === 'entity') {
+      if (c.isNew && i.after && Array.isArray(i.after.fields)) for (const f of i.after.fields) c.rows.push({ name: f.name, type: typeOf(f), nullable: f.nullable, mark, note })
+      else c.rows.forEach((r) => { r.mark = r.mark || mark; r.note = r.note || note })
+      continue
+    }
+    const name = label(t)
+    const row = c.rows.find((r) => r.name.toLowerCase() === name.toLowerCase())
+    if (row) Object.assign(row, { mark, note })
+    else c.rows.push({ name, type: t.kind === 'field' && i.after ? i.after.type || '' : '', nullable: i.after ? i.after.nullable : undefined, mark, note })
+  }
+  // recap: what the branch changed that no change planned, on its table (a table nobody planned gets a card)
+  for (const u of kind === 'recap' ? unplanned.filter((x) => x.part === 'data') : []) {
+    const m = /^([+~-]) (\S+)/.exec(u.line)
+    if (!m) continue
+    const t = parseTarget(m[2])
+    if (t.error) continue
+    const c = card(t), name = label(t)
+    if (t.kind === 'entity') { c.rows.forEach((r) => { r.mark = r.mark || (m[1] === '-' ? 'gone' : 'unpl') }); if (m[1] === '-' && !c.rows.length) { const e = find(baseModel, t); if (e) c.rows.push(...rowsOf(e).map((r) => ({ ...r, mark: 'gone' }))) } continue }
+    const row = c.rows.find((r) => r.name.toLowerCase() === name.toLowerCase())
+    const mark = m[1] === '-' ? 'gone' : 'unpl', note = `not in the plan: ${u.line}`
+    if (row) Object.assign(row, { mark, note })
+    else { const was = m[1] === '-' && find(baseModel, t); const f = was && t.kind === 'field' ? (was.fields || []).find((x) => x.name.toLowerCase() === t.el.name.toLowerCase()) : null; c.rows.push({ name, type: f ? typeOf(f) : '', nullable: f ? f.nullable : undefined, mark, note }) }
+  }
+  return [...cards.values()]
+}
+
+async function diagramsOf(kind, g, { base, dir }) {
+  const out = []
+  const { flowsSvg, tablesSvg, MARK_WORD } = await import(path.join(GRAPH, 'review-svg.mjs'))
+  const counts = (marks) => { const k = {}; for (const m of marks) if (m) k[m] = (k[m] || 0) + 1; return Object.entries(k).map(([m, n]) => `${n} ${MARK_WORD[m]}`).join('; ') }
+  const word = kind === 'before' ? 'the plan over it' : 'what was built against the plan'
+  const resolved = base && g.project.root ? (await import(path.join(GRAPH, 'data', 'base.mjs'))).resolveBase(g.project, { explicit: base }) : null
+  const baseOk = resolved && !resolved.error ? resolved : null
+  // the user flows maps
+  try {
+    const { currentFlows, flowsAt, flowsDeltaStates, overlayFlows } = await import(path.join(GRAPH, 'flows-change.mjs'))
+    const current = currentFlows(g.project)
+    const at = kind === 'recap' && baseOk ? flowsAt(g.project, baseOk) : null
+    const before = at && at.list ? at.list : null
+    if (current.length && ((g.delta && (g.delta.flows || []).length) || before)) {
+      const st = flowsDeltaStates((g.delta && g.delta.flows) || [], current, { before })
+      for (const o of overlayFlows(current, st, { before })) {
+        const marks = [...Object.values(o.marks.states), ...o.marks.steps]
+        if (!marks.some(Boolean)) continue
+        const title = `${o.doc.title}: ${word}`
+        const svg = flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title })
+        if (!svg) continue
+        const file = path.join(dir, `${kind}.flows-${o.map.replace(/[^A-Za-z0-9._-]+/g, '-')}.svg`)
+        writeAtomic(file, svg)
+        out.push({ kind: 'flows', title, file, alt: `${o.doc.title}, user flows: ${counts(marks)}` })
+      }
+    }
+  } catch {}
+  // the tables the review touches
+  try {
+    if (g.items.some((i) => i.part === 'data') || (kind === 'recap' && g.read.unplanned.some((u) => u.part === 'data'))) {
+      const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
+      const { Graph } = await import(path.join(GRAPH, 'query.mjs'))
+      const { parseTarget } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
+      const db = await openStore(g.project.dbPath, { readOnly: true })
+      let model
+      try { model = new Graph(db).currentModel(db.prepare('SELECT name FROM repos').all().map((r) => r.name)) } finally { db.close() }
+      let baseModel = null
+      if (kind === 'recap' && baseOk) { try { baseModel = (await (await import(path.join(GRAPH, 'data', 'base.mjs'))).modelAt(g.project, baseOk)).model } catch {} }
+      const cards = tableCards(kind, g.items, g.read.unplanned, { model, baseModel, parseTarget })
+      if (cards.length) {
+        const title = `${cards.length === 1 ? 'The table' : `${cards.length} tables`} this ${kind === 'before' ? 'plan changes' : 'run changed'}: ${kind === 'before' ? 'now, and what is planned' : 'as built, against the plan'}`
+        const svg = tablesSvg(cards, { title })
+        if (svg) {
+          const file = path.join(dir, `${kind}.tables.svg`)
+          writeAtomic(file, svg)
+          out.push({ kind: 'tables', title, file, alt: `${cards.map((c) => c.name).join(', ')}: ${counts(cards.flatMap((c) => c.rows.map((r) => r.mark)))}` })
+        }
+      }
+    }
+  } catch {}
+  return out
+}
+
+const stamp = (d = new Date()) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')
+const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+function writeAtomic(file, text) { const tmp = `${file}.tmp-${process.pid}`; writeFileSync(tmp, text); renameSync(tmp, file) }
+export function reportsDir(root) { return path.join(root, '.grimoire', 'changes') }
+
+export async function makeReport(kind, { root, delta = null, base = null, tasksFile = null, resultFile = null, id = null, title = null, now = new Date() }) {
+  const g = await gather(root, { delta, base })
+  const tasks = readTasks(tasksFile)
+  const result = resultFile ? JSON.parse(readFileSync(resultFile, 'utf8')) : null
+  const unplanned = kind === 'recap' ? g.read.unplanned : []
+  const drift = kind === 'recap' ? driftOf({ items: g.items, unplanned, tasks, result, rules: g.rules }) : []
+  const t = title || (g.delta ? path.basename(g.delta.spec || g.file.shown).replace(/\.(md|json)$/, '') : path.basename(g.project.root))
+  const rid = id || `${stamp(now)}-${slug(t) || 'run'}`
+  if (!ID.test(rid)) throw new Error(`id ${JSON.stringify(rid)}: letters, digits, . _ - only`)
+  const r = {
+    schema: SCHEMA, kind, id: rid, title: t, at: now.toISOString(), base: g.base,
+    delta: g.file ? { shown: g.file.shown, spec: g.delta.spec } : null,
+    tasks, items: g.items, unplanned, rules: g.rules, drift,
+    counts: counts(g.items, drift), answer: g.answer,
+    ...(kind === 'recap' ? { explain: EXPLAIN } : {}),
+  }
+  const dir = path.join(reportsDir(g.project.root), rid)
+  mkdirSync(dir, { recursive: true })
+  // its diagrams, beside it: what the pane draws (their paths kept in the report)
+  r.diagrams = (await diagramsOf(kind, g, { base, dir })).map((d) => ({ ...d, file: path.basename(d.file) }))
+  writeAtomic(path.join(dir, `${kind}.json`), JSON.stringify(r, null, 2) + '\n')
+  writeAtomic(path.join(dir, `${kind}.md`), markdown(r))
+  // the page of its own: the before page (the plan, batch by batch, drawn over the models) or the after
+  // page (what was built, what drifted and why), from the graph page's renderer (render.mjs VIEWS)
+  let page = null, pageWhy = null
+  try {
+    const { renderGraph } = await import(path.join(GRAPH, 'render.mjs'))
+    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: r, delta: g.file ? g.file.shown : null, base: base || null })
+    page = path.join(dir, `${kind}.html`)
+    writeAtomic(page, html)
+  } catch (e) { pageWhy = e.message }
+  return { report: r, dir, page, pageWhy }
+}
+
+// Who acknowledges: the git user.name the root sees, else the system user (as the graph page's server)
+function whoAmI(root) {
+  const r = spawnSync('git', ['-C', root, 'config', 'user.name'], { encoding: 'utf8', timeout: 5000 })
+  const name = r.status === 0 ? r.stdout.trim() : ''
+  try { return name || userInfo().username } catch { return name || 'unknown' }
+}
+
+export async function acknowledge({ root, id, changes = [], all = false, by = null, now = new Date() }) {
+  if (!ID.test(id || '')) throw new Error('--id names a report: letters, digits, . _ - only')
+  const dir = path.join(reportsDir(root), id)
+  const kinds = KINDS.filter((k) => existsSync(path.join(dir, `${k}.json`)))
+  if (!kinds.length) throw new Error(`no report ${id} in ${reportsDir(root)}`)
+  const reports = kinds.map((k) => JSON.parse(readFileSync(path.join(dir, `${k}.json`), 'utf8')))
+  const who = by || whoAmI(root), at = now.toISOString()
+  const wanted = all ? [...new Set(reports.flatMap((r) => r.items.filter((i) => i.ack !== 'acked').map((i) => i.id)))] : changes
+  let written = []
+  const shown = (reports.find((r) => r.delta) || {}).delta
+  if (wanted.length) {
+    if (!shown) throw new Error('the report has no delta: there is no change to acknowledge, only the report itself')
+    const { loadProject } = await import(path.join(GRAPH, 'project.mjs'))
+    const { confinedDelta } = await import(path.join(GRAPH, 'docs.mjs'))
+    const { parseDelta, changeHash, setAcks } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
+    const project = loadProject(root)
+    const file = confinedDelta(project, shown.shown)
+    const { delta, errors } = parseDelta(file.text)
+    if (!delta) throw new Error(`the delta does not validate: ${errors[0]}`)
+    let text = file.text
+    for (const list of ['data', 'architecture', 'flows']) {
+      const edits = []
+      ;(delta[list] || []).forEach((c, i) => { if (wanted.includes(c.id)) edits.push([i, { by: who, at, hash: changeHash(c) }]) })
+      if (edits.length) { text = setAcks(text, edits, list); written.push(...edits.map(([i]) => delta[list][i].id)) }
+    }
+    const unknown = wanted.filter((x) => !written.includes(x))
+    if (unknown.length) throw new Error(`no change ${unknown.join(', ')} in ${shown.shown}`)
+    writeAtomic(file.abs, text)
+  }
+  const ackFile = path.join(dir, 'ack.json')
+  const prev = existsSync(ackFile) ? JSON.parse(readFileSync(ackFile, 'utf8')) : { reports: {}, changes: {} }
+  for (const k of kinds) if (all || !changes.length) prev.reports[k] = { by: who, at }
+  for (const c of written) prev.changes[c] = { by: who, at }
+  writeAtomic(ackFile, JSON.stringify(prev, null, 2) + '\n')
+  return { by: who, at, kinds, changes: written }
+}
+
+// Every report, newest first: [{ id, kinds, title, at, counts, drift, acked: { before?, recap? }, toAck }]
+export function listReports(root) {
+  const dir = reportsDir(root)
+  if (!existsSync(dir)) return []
+  const out = []
+  for (const id of readdirSync(dir)) {
+    if (!ID.test(id)) continue
+    const d = path.join(dir, id)
+    try { if (!statSync(d).isDirectory()) continue } catch { continue }
+    const ack = existsSync(path.join(d, 'ack.json')) ? JSON.parse(readFileSync(path.join(d, 'ack.json'), 'utf8')) : { reports: {}, changes: {} }
+    for (const kind of KINDS) {
+      const f = path.join(d, `${kind}.json`)
+      if (!existsSync(f)) continue
+      let r
+      try { r = JSON.parse(readFileSync(f, 'utf8')) } catch { continue }
+      const open = (r.items || []).filter((i) => i.ack !== 'acked' && !ack.changes[i.id])
+      out.push({
+        id, kind, root, title: r.title, at: r.at, base: r.base, delta: r.delta ? r.delta.shown : null,
+        counts: r.counts, drift: (r.drift || []).slice(0, 30), acked: ack.reports[kind] || null,
+        toAck: open.map((i) => ({ id: i.id, part: i.part, op: i.op, target: i.target, state: i.state, why: i.why, detail: (i.detail || []).slice(0, 3) })),
+        tasks: (r.tasks || []).length, rules: (r.rules || []).map((x) => ({ id: x.id, holds: x.holds, says: x.says })),
+        md: path.join(d, `${kind}.md`),
+        page: existsSync(path.join(d, `${kind}.html`)) ? path.join(d, `${kind}.html`) : null,
+        diagrams: (r.diagrams || []).filter((x) => x && typeof x.file === 'string' && /^[A-Za-z0-9._-]+\.svg$/.test(x.file) && existsSync(path.join(d, x.file))).map((x) => ({ kind: x.kind, title: x.title, alt: x.alt, file: path.join(d, x.file) })),
+        explain: Object.fromEntries([...new Set((r.drift || []).map((x) => x.kind))].map((k) => [k, EXPLAIN[k] || ''])),
+      })
+    }
+  }
+  return out.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.kind === 'recap' ? -1 : 1))
+}
+
+async function main() {
+  const a = process.argv.slice(2)
+  const cmd = a[0]
+  const opt = (k) => { const i = a.indexOf(`--${k}`); return i >= 0 && a[i + 1] !== undefined && !a[i + 1].startsWith('--') ? a[i + 1] : null }
+  // --change <id> or --change=<id> (the pane's form: an id can never read as a flag)
+  const many = (k) => a.flatMap((x, i) => (x.startsWith(`--${k}=`) ? [x.slice(k.length + 3)] : x === `--${k}` && a[i + 1] && !a[i + 1].startsWith('--') ? [a[i + 1]] : []))
+  const root = path.resolve(opt('root') || '.')
+  for (const k of ['base', 'delta']) if (opt(k) && opt(k).startsWith('-')) { console.error(`change-review: --${k} never starts with -`); process.exit(2) }
+  if (cmd === 'before' || cmd === 'recap') {
+    const { report, dir, page, pageWhy } = await makeReport(cmd, { root, delta: opt('delta'), base: opt('base'), tasksFile: opt('tasks'), resultFile: opt('result'), id: opt('id'), title: opt('title') })
+    const k = report.counts
+    console.log(`${cmd} ${report.id}: ${k.changes} planned change(s)${cmd === 'recap' ? ` · ${k['planned-built']} built as planned · ${k.pending} pending · ${k['built-differently']} built differently · ${report.drift.length} drift item(s)` : ''} · ${k.unacked} to acknowledge`)
+    for (const d of report.drift.slice(0, 12)) console.log(`  drift: ${d.kind}: ${d.text}`)
+    console.log(path.join(dir, `${cmd}.md`))
+    console.log(page || `no page: ${pageWhy}`)
+    return
+  }
+  if (cmd === 'ack') {
+    const changes = many('change')
+    if (a.includes('--all') && changes.length) { console.error('change-review ack: --all or --change, not both'); process.exit(2) }
+    const r = await acknowledge({ root, id: opt('id'), changes, all: a.includes('--all'), by: opt('by') })
+    console.log(`acknowledged by ${r.by} at ${r.at}: ${r.changes.length ? `change(s) ${r.changes.join(', ')}` : `the ${r.kinds.join(' and ')} report`}`)
+    return
+  }
+  if (cmd === 'list') {
+    const list = listReports(root)
+    if (a.includes('--json')) { console.log(JSON.stringify({ schema: SCHEMA, reports: list })); return }
+    if (!list.length) { console.log('no change review yet'); return }
+    for (const r of list) console.log(`${r.id} · ${r.kind} · ${r.title} · ${r.counts.changes} change(s), ${r.drift.length} drift, ${r.toAck.length} to acknowledge${r.acked ? ` · acknowledged by ${r.acked.by}` : ''}`)
+    return
+  }
+  console.error('usage: change-review.mjs before|recap|ack|list --root <project> …')
+  process.exit(2)
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(`change-review: ${e.message}`); process.exit(1) })

@@ -1,6 +1,6 @@
 // grimoire-live · what the drawings say, as plain functions of the snapshot (no `$`), so the
 // tests read them without a surface.
-import type { LiveRun, LiveSnapshot } from '../types'
+import type { LiveReview, LiveRun, LiveSnapshot } from '../types'
 
 export const RUNNING = new Set(['running', 'resuming', 'started'])
 
@@ -123,3 +123,68 @@ export function diffSummary(output: unknown): DiffSummary | null {
 }
 
 export const isDiffTool = (tool: string) => tool === 'graph_diff' || /__graph_diff$/.test(tool)
+
+// ── the change reviews ──
+export const reviewKey = (r: LiveReview | null | undefined) => (r ? `${r.id}/${r.kind}` : null)
+const isOpenReview = (r: LiveReview | null | undefined): r is LiveReview => !!r && (!r.acked || r.toAck.length > 0)
+
+// The review the pane should open itself for, or null: the newest open one, once. On a session's first
+// snapshot (no `before`) only a review written in the last `freshMs` opens: one finished while the
+// session was closed, never an old one.
+export function reviewToOpen(before: LiveSnapshot | null, after: LiveSnapshot | null, shown: string | null, now: number, freshMs = 2 * 3600e3): LiveReview | null {
+  const r = after?.changes?.latest ?? null
+  if (!isOpenReview(r) || reviewKey(r) === shown) return null
+  if (!before) { const t = Date.parse(r.at); return Number.isFinite(t) && now - t <= freshMs ? r : null }
+  return reviewKey(before.changes?.latest ?? null) === reviewKey(r) && isOpenReview(before.changes?.latest) ? null : r
+}
+
+export function reviewTitle(r: LiveReview): string {
+  return `${r.kind === 'before' ? 'Before it runs' : 'What drifted'}: ${r.title}`
+}
+
+// one line: what the review counts
+export function reviewLine(r: LiveReview): string {
+  const k = r.counts
+  if (r.kind === 'before') return `${k.changes} planned change(s) to the data model, the architecture and the user flows · ${r.toAck.length} to acknowledge`
+  return `${k['planned-built'] ?? 0} built as planned · ${k.pending ?? 0} not built · ${k['built-differently'] ?? 0} built differently · ${r.drift.length} drift item(s) · ${r.toAck.length} to acknowledge`
+}
+
+export const STATE_WORD: Record<string, string> = { 'planned-built': 'built as planned', pending: 'not built yet', 'built-differently': 'built differently', unknown: 'state unknown' }
+
+// Markdown that draws text as written: a review's text comes from the repository (a target, a reason),
+// so nothing in it may become a link, an image or a heading
+export const mdEsc = (s: string) => String(s).replace(/[\\`*_{}[\]()<>#+!|~-]/g, (c) => `\\${c}`).replace(/\n+/g, ' ')
+
+// The drift, each kind with what it means and what to do, then its items.
+export function driftMarkdown(r: LiveReview): string {
+  const kinds = [...new Set(r.drift.map((d) => d.kind))]
+  return kinds.map((k) => {
+    const items = r.drift.filter((d) => d.kind === k).map((d) => `- ${mdEsc(d.text)}`).join('\n')
+    const why = r.explain?.[k]
+    return `**${mdEsc(k.replace(/-/g, ' '))}**${why ? `: ${mdEsc(why)}` : ''}\n\n${items}`
+  }).join('\n\n')
+}
+
+// A diagram the pane may read: a standalone SVG a change review wrote beside its report
+export const isReviewSvg = (p: string) => p.startsWith('/') && p.endsWith('.svg') && p.includes('/.grimoire/changes/') && !/(^|\/)\.\.?(\/|$)/.test(p)
+
+// graph_changes' answer with a delta, read from its text: each part's summary (the data model, the
+// architecture, the user flows), summed. Null without a delta (no summary line to read).
+export type ChangesSummary = { built: number; pending: number; differently: number; unplanned: number | null; unacked: number; parts: { part: string; built: number; pending: number; differently: number; unplanned: number | null }[] }
+export function changesSummary(output: unknown): ChangesSummary | null {
+  const text = textOf(output)
+  const parts: ChangesSummary['parts'] = []
+  let part = 'data model', unacked = 0
+  for (const line of text.split('\n')) {
+    if (/^Architecture: /.test(line)) part = 'architecture'
+    else if (/^User flows/.test(line)) part = 'user flows'
+    const m = /^Summary: (\d+) planned and built · (\d+) pending · (\d+) built differently(?: · (\d+) unplanned)?(?:.*?· (\d+) not acknowledged)?/.exec(line)
+    if (m) { parts.push({ part, built: Number(m[1] ?? 0), pending: Number(m[2] ?? 0), differently: Number(m[3] ?? 0), unplanned: m[4] === undefined ? null : Number(m[4]) }); unacked += m[5] ? Number(m[5]) : 0 }
+  }
+  if (!parts.length) return null
+  const sum = (k: 'built' | 'pending' | 'differently') => parts.reduce((a, p) => a + p[k], 0)
+  const un = parts.every((p) => p.unplanned === null) ? null : parts.reduce((a, p) => a + (p.unplanned ?? 0), 0)
+  return { built: sum('built'), pending: sum('pending'), differently: sum('differently'), unplanned: un, unacked, parts }
+}
+
+export const isChangesTool = (tool: string) => tool === 'graph_changes' || /__graph_changes$/.test(tool)

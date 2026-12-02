@@ -236,6 +236,34 @@ The same change view as the data model's (*The model against a base*, *Proposals
 - **`graph_changes`** ends with an *Architecture* part when the project saves a diagram (now or at the base) or the delta proposes architecture changes: without `delta`, the diagrams against the base and the new findings in the code; with it, each architecture change's state, the unplanned, a summary. `repo` leaves it out (diagrams span repositories).
 - **The page**: **Changes vs `<base>`** draws a saved diagram with its elements added (green), removed (red, put back where they stood) or modified (amber, before → after), the code's new links no line draws dotted, a legend and the list. **Delta** draws a design's architecture changes over it in the Data tab's visual language: a proposed component as a dashed ghost placed by the layout (laid out in Node with the others), a proposed line dashed, a proposed removal struck in amber dashes, planned and built solid green, built differently amber, the impact no change covers in its own colour (*not in the plan*), a stale acknowledgement badged; the delta's counts, every change with its why, slice and acknowledgement, the changes no saved diagram can hold listed apart, and in a component's passport the changes that concern it. Served, each change can be acknowledged (`PUT /api/delta`, as in the Data tab: the same lock, rules, 409 and 503 said beside the control, a Reload that reopens the page on the same overlay).
 - **Unplanned architectural impact never blocks** (spec D4): the implementer keeps it with the diagram updated in the same branch (as `/grimoire:architecture` does) or reverts it, and reports it in `modelChanges` with its architecture target; `delta-append.mjs` routes an architecture target to the delta's `architecture` list.
+## Three pages of their own
+
+Besides `graph.html`, the renderer (`lib/render.mjs`, `VIEWS`) writes three pages that stand on their own, each one self-contained `.html` with only its tabs:
+
+| page | written by | tabs | what it draws |
+| --- | --- | --- | --- |
+| **Discovery** | `graph.mjs render --view discovery` → `<graph dir>/discovery.html` | Schemas and data models · Architecture · User flows | what exists today: no delta, no base, no overlay |
+| **Before it runs** | `scripts/change-review.mjs before` → `.grimoire/changes/<id>/before.html` | The plan, batch by batch · Data · Architecture · User flows | each batch's tasks and changes (now → planned), the delta drawn over each model from the start, the user flows rules as the plan would leave them (`lib/flows-change.mjs` overlayFlows) |
+| **Built and drifted** | `scripts/change-review.mjs recap` → `.grimoire/changes/<id>/recap.html` | Built, and what drifted · Data · Architecture · User flows | the drift grouped by kind, each with what it means and what to do; each planned change's state; the delta's states and the branch's unplanned changes drawn over each model |
+
+The review tab is `lib/review-view.mjs`. Beside each review, `lib/review-svg.mjs` writes its diagrams as standalone SVG documents (own styles, light and dark, no script, under 128 KB): the user flows map with the plan or the result over it, and the tables the review touches with each planned change marked; grimoire-live's pane draws them. The pages read nothing back: an acknowledgement goes through grimoire-live's pane, `change-review.mjs ack`, or the page `graph.mjs serve` serves.
+
+## User flows
+
+A user flows map is `docs/architecture/<name>.flows.json` (the same folder as the diagrams): the product from the user's side. States are what a user sees, steps what they do or what happens to them, each tied to its `screen` (as `graph_routes` lists it), its `feature` (an id of a repository's `docs/features.json`) or its `sources`; groups colour the journey's phases; rules say what must hold (`never`, `always`, `after`). The format, grimoire's own, is documented at the top of `lib/flows.mjs`; `/grimoire:user-flows` writes and refines one.
+
+```sh
+node tools/graph/graph.mjs flows draft [--out <file>] [--title t] [--force]   # a draft from the screens the graph found
+node tools/graph/graph.mjs flows check [<file>…]                              # check the maps; exit 1 on an error or a broken rule
+node tools/graph/graph.mjs flows touched --base <ref> [--ref <ref>] | --files a,b [--json]   # what a change touches, the paths to walk
+```
+
+- **The check**, no model call: the shape (a start, every state reached from one, no dead end, labels in the user's words, about 20 steps at most); the code (a `screen` the index has no screen for is an error with the nearest names; with screens in the map, a screen in no state and a navigation from one drawn screen's file to another drawn screen that no step draws are warnings, the steps the code confirms counted); every source with its lines and every feature id; and each rule, holding or broken with the **shortest** path of steps from a start that breaks it, in the user's words. A state only a `never` rule names is the forbidden outcome, drawn so the rule can name it: out of reach is the rule holding.
+- **The draft** (`lib/flows.mjs` draftFlows): one state per screen, the root as its start, one step per navigation the code shows between two screens, an end where nothing leaves; every label a guess named from the path.
+- **What a change touches**: the states and steps whose sources, screen file or feature paths the diff names, each with the path from a start that reaches it, and each rule (to try to break, or its broken path to replay): what the runtime verifier and `explore` walk.
+- **The page**: the **User flows** tab draws each map (a column per step from the starts, a step back an arc, labels kept clear of the boxes and of each other), its check, a state's passport (screen, feature, code, steps in and out) and, for a chosen rule, the path that breaks it.
+- **Changes** (`lib/flows-change.mjs`): `graph_changes` ends with a *User flows* part when a map changed against the base, or the delta has a `flows` list: targets `[<map>/]state:<id>`, `[<map>/]step:<from>-><to>[#<label>]`, `[<map>/]rule:<id>`, each change planned and built, pending or built differently against the maps of the working tree, and the maps' changes no change planned. The maps at the base are read through git like the diagrams.
+
 ## Data models
 
 The index also reads the project's data model from what declares it in the repositories (and, for a database nothing declares, deduces it from the SQL the code sends, labelled inferred), never from a database and never by running the project's code (`lib/data/`). Each extractor names a format, not a project (`lib/data/registry.mjs`), and its facts are stored per file or per folder (`data_inputs`, `data_facts` in `graph.db`); `lib/data/reconcile.mjs` merges them when asked.

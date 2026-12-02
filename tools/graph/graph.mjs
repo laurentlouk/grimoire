@@ -13,6 +13,8 @@
 //             --delta <file>: a design's changes, each with its state against the code, then the
 //             branch's changes outside them; only a delta beside the specs of a project root
 //             (docs/specs/<name>.delta.json, relative to the project root), as the MCP tool reads it
+//             render --view discovery [--out <file>]: the discovery page alone (<graph dir>/discovery.html):
+//             the schemas and data models, the architecture and the user flows as they are, no overlay
 //             render [--out <file>] [--base <ref>] [--delta <file>]: refresh, then write the browsable
 //             HTML page (default <graph dir>/graph.html) and print its path; its Data tab's change
 //             overlay is against --base, else the default base (graph_changes'), and its delta
@@ -28,6 +30,12 @@
 //             the graph (default <architectureDir>/system.architecture.json; never overwrites
 //             without --force). architecture check [<file>…]: check diagrams against the index
 //             (default: every one in the architecture directory); exit 1 on an error.
+//             flows draft [--out <file>] [--title t] [--force]: write a user flows map drafted from the
+//             screens the graph found (default <architectureDir>/app.flows.json). flows check [<file>…]:
+//             check the maps (lib/flows.mjs) against the index, the feature maps and their rules; exit 1
+//             on an error or a broken rule. flows touched --base <ref> [--ref <ref>] | --files a,b
+//             [--json]: the states and steps a change touches, each with the path from a start that
+//             reaches it, and each rule's path to replay: what a runtime verifier walks.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { TOOLS, call } from './lib/commands.mjs'
@@ -53,9 +61,13 @@ if (cmd === 'render') {
     if (!existsSync(project.dbPath)) { console.error('graph: no index yet; build it first: node tools/graph/graph.mjs index'); process.exit(1) }
     const r = await runIndex(project.root, { onLog: (m) => process.stderr.write(m + '\n') })
     if (r.error) console.error(`graph: refresh failed, rendering the previous index: ${r.error}`)
-    const out = path.resolve(opt('out') || path.join(path.dirname(project.dbPath), 'graph.html'))
+    // --view discovery: the schemas and data models, the architecture and the user flows as they are,
+    // a page of its own (discovery.html); the before and after pages are change-review.mjs's
+    const view = opt('view') || 'graph'
+    if (!['graph', 'discovery'].includes(view)) { console.error('graph render: --view is graph or discovery (the before and after pages: scripts/change-review.mjs)'); process.exit(1) }
+    const out = path.resolve(opt('out') || path.join(path.dirname(project.dbPath), view === 'discovery' ? 'discovery.html' : 'graph.html'))
     mkdirSync(path.dirname(out), { recursive: true })
-    writeFileSync(out, await renderGraph(project, { base: opt('base'), delta: opt('delta') }))
+    writeFileSync(out, await renderGraph(project, { base: opt('base'), delta: opt('delta'), view }))
     console.log(out)
     process.exit(0)
   } catch (e) {
@@ -136,6 +148,98 @@ if (cmd === 'serve') {
     process.exit(1)
   } catch (e) {
     console.error(`graph architecture: ${e.message}`)
+    process.exit(1)
+  }
+} else if (cmd === 'flows') {
+  // the user flows maps (lib/flows.mjs): draft one from the graph's screens, check them, or list what a
+  // change touches (the paths a runtime verifier walks)
+  const sub = argv.shift()
+  const opt = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null }
+  const flags = new Set(['--out', '--title', '--root', '--base', '--ref', '--files'])
+  const positional = argv.filter((a, i) => !a.startsWith('--') && !flags.has(argv[i - 1]))
+  const F = await import('./lib/flows.mjs')
+  try {
+    const project = loadProject(opt('root'))
+    if (!project.enabled) { console.error('graph: disabled for this project (grimoire.config.json: graph.enabled = false)'); process.exit(1) }
+    await seed(project)
+    if (!existsSync(project.dbPath)) { console.error('graph: no index yet; build it first: node tools/graph/graph.mjs index'); process.exit(1) }
+    const r = await runIndex(project.root, { onLog: (m) => process.stderr.write(m + '\n') })
+    if (r.error) console.error(`graph: refresh failed, using the previous index: ${r.error}`)
+    const db = await openStore(project.dbPath, { readOnly: true })
+    const idx = F.loadFlowIndex(db)
+    db.close()
+    const roots = docRoots(project)
+    const shown = (p) => { const q = path.relative(process.cwd(), p); return q && !q.startsWith('..') ? q : p }
+    const readList = () => (positional.length
+      ? positional.map((f) => { let text; try { text = readFileSync(path.resolve(f), 'utf8') } catch (e) { return { file: f, error: `cannot be read: ${e.code || e.message}` } } try { return { file: f, doc: JSON.parse(text) } } catch (e) { return { file: f, error: `does not parse: ${e.message}` } } })
+      : F.readFlows(project.architectureDir).map((d) => ({ ...d, file: shown(path.join(project.architectureDir, d.file)) })))
+    const report = (file, doc) => {
+      const a = F.analyze(doc, idx, roots)
+      console.log(`${file}: ${a.errors.length ? `${a.errors.length} error(s)` : 'passes'}, ${a.warnings.length} warning(s)`)
+      for (const e of a.errors) console.log(`  error: ${e}`)
+      for (const w of a.warnings) console.log(`  warning: ${w}`)
+      for (const i of a.info) console.log(`  ${i}`)
+      return a.errors.length
+    }
+    if (sub === 'draft') {
+      const out = path.resolve(opt('out') || path.join(project.architectureDir, `app${F.SUFFIX}`))
+      if (!out.endsWith(F.SUFFIX)) { console.error(`graph flows: the file must end in ${F.SUFFIX}, so the page finds it`); process.exit(1) }
+      if (existsSync(out) && !argv.includes('--force')) { console.error(`graph flows: ${out} exists; refine it, or draft elsewhere with --out (or --force to replace it)`); process.exit(1) }
+      if (!idx.screens.some((s) => !s.test)) { console.error('graph flows: the graph found no screen to draft from (a CLI or an API has none): write the map from the feature map and the README, as /grimoire:user-flows does'); process.exit(1) }
+      const doc = F.draftFlows(idx, { title: opt('title') || `${path.basename(project.root)}: what a user goes through` })
+      mkdirSync(path.dirname(out), { recursive: true })
+      writeFileSync(out, JSON.stringify(doc, null, 2) + '\n')
+      console.log(out)
+      report(shown(out), doc)
+      process.exit(0)
+    }
+    if (sub === 'check') {
+      const list = readList()
+      if (!list.length) { console.log(`no user flows map in ${shown(project.architectureDir)} yet: graph.mjs flows draft writes one from the screens, /grimoire:user-flows writes and refines one`); process.exit(0) }
+      let errors = 0
+      for (const d of list) {
+        if (d.error) { console.log(`${d.file}: ${d.error}`); errors++; continue }
+        errors += report(d.file, d.doc)
+      }
+      process.exit(errors ? 1 : 0)
+    }
+    if (sub === 'touched') {
+      // the files a change made: --files a,b (repo:path or a path of the one repository), or each
+      // repository's diff base...ref
+      const base = opt('base'), ref = opt('ref') || 'HEAD'
+      if ([base, ref].some((x) => x && x.startsWith('-'))) { console.error('graph flows touched: a ref never starts with -'); process.exit(2) }
+      const names = roots.map((x) => x.name)
+      let changed = []
+      if (opt('files')) changed = opt('files').split(',').filter(Boolean).map((f) => { const m = /^([^:]+):(.+)$/.exec(f); return m && names.includes(m[1]) ? { repo: m[1], path: m[2] } : { repo: names[0], path: f } })
+      else if (base) {
+        const { spawnSync } = await import('node:child_process')
+        for (const root of roots) {
+          const d = spawnSync('git', ['-C', root.abs, 'diff', '--name-only', `${base}...${ref}`], { encoding: 'utf8' })
+          if (d.status === 0) changed.push(...d.stdout.split('\n').filter(Boolean).map((p) => ({ repo: root.name, path: p })))
+        }
+      } else { console.error('usage: graph flows touched --base <ref> [--ref <ref>] | --files a,b'); process.exit(2) }
+      const { globRe } = await import('../../scripts/features.mjs').catch(() => ({ globRe: null }))
+      const features = new Map()
+      if (globRe) for (const root of roots) { try { const fm = JSON.parse(readFileSync(path.join(root.abs, 'docs', 'features.json'), 'utf8')); for (const f of fm.features || []) features.set(f.id, (f.paths || []).map(globRe)) } catch {} }
+      const list = readList().filter((d) => d.doc && !F.validate(d.doc).errors.length)
+      if (!list.length) { console.log('no user flows map: walk the features the change touches, and say in your summary that the project has no docs/architecture/*.flows.json'); process.exit(0) }
+      const out = list.map((d) => {
+        const code = F.bindScreens(d.doc, idx)
+        return { file: d.file, title: d.doc.title, touched: F.touchedFlows(d.doc, changed, { screenOf: code.screenOf, features, repos: names }), rules: F.checkRules(d.doc) }
+      })
+      if (argv.includes('--json')) { console.log(JSON.stringify({ changed: changed.length, maps: out }, null, 2)); process.exit(0) }
+      for (const m of out) {
+        console.log(`${m.file} · ${m.title}: ${changed.length} file(s) changed, ${m.touched.length} state(s) or step(s) touched`)
+        for (const t of m.touched) console.log(`- ${t.kind} ${t.kind === 'state' ? `"${t.label}"` : `"${t.label}"`}: walk ${t.text}\n    via ${t.files.slice(0, 4).join(', ')}${t.files.length > 4 ? ', …' : ''}`)
+        if (!m.touched.length) console.log('  (no state or step names a changed file: walk the main path once, and say the map may be missing what changed)')
+        for (const r of m.rules) console.log(`  rule ${r.id} ${r.holds ? 'holds on the map' : 'breaks on the map'}: "${r.says}"${r.holds ? ': try to break it in the app' : `: replay ${r.text}`}`)
+      }
+      process.exit(0)
+    }
+    console.error('usage: graph flows draft [--out <file>] [--title t] [--force] | check [<file>…] | touched --base <ref> [--ref <ref>] [--json]')
+    process.exit(1)
+  } catch (e) {
+    console.error(`graph flows: ${e.message}`)
     process.exit(1)
   }
 } else if (cmd === 'refresh') {

@@ -66,7 +66,7 @@ export function currentDiagrams(project) {
 // (the repository's own `at` when the folder is in one of base.repos, else the same ref resolved in
 // the git work tree that holds it), nothing checked out; git lists that folder alone. → { list, at }
 // | { why } (a reason with no path in it: the page carries it)
-export function diagramsAt(project, base) {
+export function diagramsAt(project, base, suffix = SUFFIX) { // suffix: the user flows maps (flows-change.mjs) are read the same way
   if (!project.root) return { why: 'no project root' }
   const dir = realish(project.architectureDir)
   let probe = dir
@@ -85,7 +85,7 @@ export function diagramsAt(project, base) {
     at = (head && git(realTop, ['merge-base', commit, head])) || commit
   }
   const files = treeAt(realTop, at, inDir ? [inDir] : null)
-  const want = [...files.keys()].filter((p) => (inDir === '' || p.startsWith(`${inDir}/`)) && p.endsWith(SUFFIX) && !p.slice(inDir ? inDir.length + 1 : 0).split('/').slice(0, -1).some((s) => s.startsWith('.'))).sort()
+  const want = [...files.keys()].filter((p) => (inDir === '' || p.startsWith(`${inDir}/`)) && p.endsWith(suffix) && !p.slice(inDir ? inDir.length + 1 : 0).split('/').slice(0, -1).some((s) => s.startsWith('.'))).sort()
   const text = blobs(realTop, want.map((p) => files.get(p)))
   const list = want.map((p) => {
     const file = fileKey(project, inDir ? p.slice(inDir.length + 1) : p), b = text.get(files.get(p).oid)

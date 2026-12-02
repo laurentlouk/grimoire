@@ -8,7 +8,12 @@
 //   - the status line: the running run, its progress and its cost;
 //   - a card on graph_diff's row: its risk and what it reaches, at a glance;
 //   - a toast when a run halts or ends, nears its cost cap, goes quiet, or the stuck watch flags
-//     an agent.
+//     an agent;
+//   - a pane, "grimoire changes": a change review (scripts/change-review.mjs), what a plan is about
+//     to change in the data model, the architecture and the user flows before it runs, or what
+//     drifted from it once it ran, with a button to acknowledge each planned change or the whole
+//     review. It is the one pane the mod opens unasked: once per new review, so what changed is read
+//     and acknowledged, not missed. /grimoire-changes opens it any time.
 //
 // Where it finds the script: grimoire's SessionStart hook writes the plugin's root into
 // `<project>/.grimoire/live/plugin-root` (in a linked worktree, the main checkout's is read too).
@@ -18,13 +23,18 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { LiveSnapshot } from '../types'
-import { ago, bandLine, costShare, costText, diffSummary, isDiffTool, isLive, statusLine, transitions } from './view'
+import { ago, bandLine, changesSummary, costShare, costText, diffSummary, driftMarkdown, isChangesTool, isDiffTool, isLive, isReviewSvg, reviewKey, reviewLine, reviewTitle, reviewToOpen, statusLine, STATE_WORD, transitions } from './view'
 
 const PANE = 'grimoire-run'
+const REVIEW = 'grimoire-changes'
 const EVERY_MS = 5000
 const snapshot = atom({ plugin: 'grimoire-live', key: 'snapshot' } as const, null, { shape: 'snapshot-1' })
 const problem = atom({ plugin: 'grimoire-live', key: 'problem' } as const, null)
 const isBandHidden = atom({ plugin: 'grimoire-live', key: 'isBandHidden' } as const, false)
+const reviewShown = atom({ plugin: 'grimoire-live', key: 'reviewShown' } as const, null)
+const reviewNote = atom({ plugin: 'grimoire-live', key: 'reviewNote' } as const, null)
+// the plugin root the last poll found: the acknowledge buttons run its change-review.mjs
+let pluginRoot: string | null = null
 
 // what the last poll read, its time left out (a reload starts these over; the snapshot itself is
 // kept in $.state, so a reload compares with what was drawn)
@@ -106,6 +116,7 @@ async function pollOnce($: EngineInterface) {
     const cwd: string = await $.session.cwd()
     const found = await grimoireRoot($, cwd)
     if ('why' in found) return await lost($, found.why)
+    pluginRoot = found.root
     const ran = await $.process.run(['node', `${found.root}/scripts/live.mjs`, '--root', cwd], { timeoutMs: 15000 })
     if (ran.exitCode !== 0) return await lost($, `scripts/live.mjs exited ${ran.exitCode}`)
     const snap = JSON.parse(String(ran.stdout).trim()) as LiveSnapshot
@@ -121,16 +132,61 @@ async function pollOnce($: EngineInterface) {
     await update($, snapshot, () => snap)
     setStatus($, statusLine(snap))
     if (before) for (const line of transitions(before, snap)) $.ui.toast(line)
+    // a new change review opens its pane, once
+    const review = reviewToOpen(before, snap, await read($, reviewShown), Date.parse(snap.at) || Date.now())
+    if (review) {
+      await update($, reviewShown, () => reviewKey(review))
+      await update($, reviewNote, () => null)
+      await $.ui.open({ id: REVIEW, title: 'grimoire changes' })
+      $.ui.toast(`${reviewTitle(review)}: ${review.toAck.length} change(s) to acknowledge`)
+    }
   } catch (err) {
     // the module may be going (a reload, the session's end): what is left to say is said if it can be
     await lost($, `the live snapshot could not be read: ${String((err as Error)?.message ?? err).slice(0, 160)}`).catch(() => {})
   }
 }
 
+// An acknowledgement runs grimoire's own script (it writes the delta and the review's ack.json); the
+// pane says what it answered, then shows the review as the next poll reads it.
+// The review's page in the browser, through the system's opener (open on macOS, xdg-open elsewhere): the
+// mod runs where the files are, and the desktop app draws a file: link as plain text (it follows https: only)
+async function openPage($: EngineInterface, page: string) {
+  for (const opener of ['open', 'xdg-open']) {
+    try { const r = await $.process.run([opener, page], { timeoutMs: 10000 }); if (r.exitCode === 0) { await update($, reviewNote, () => `opened ${page}`); return } } catch {}
+  }
+  await update($, reviewNote, () => `not opened: open ${page} in a browser`)
+}
+
+// A review's diagram, read when the pane draws: the SVG text, or null (gone, unreadable, too large for
+// an Svg). Only a standalone SVG a change review wrote is read (view.ts isReviewSvg).
+async function readSvg($: EngineInterface, file: string): Promise<string | null> {
+  if (!isReviewSvg(file)) return null
+  try { const t = String(await $.fs.read(file)); return t.startsWith('<svg') && t.length <= 131072 ? t : null } catch { return null }
+}
+
+async function acknowledge($: EngineInterface, id: string, change: string | null, reviewRoot: string | null) {
+  const root = pluginRoot
+  if (!root) { await update($, reviewNote, () => 'grimoire was not found: nothing written'); return }
+  const cwd: string = await $.session.cwd()
+  await update($, reviewNote, () => (change ? `acknowledging ${change}…` : 'acknowledging the review…'))
+  try {
+    // the review's own root (a worktree's session may list its main checkout's), and the change as
+    // --change=<id>: an id that looks like a flag stays a value
+    const r = await $.process.run(['node', `${root}/scripts/change-review.mjs`, 'ack', '--root', reviewRoot || cwd, '--id', id, ...(change ? [`--change=${change}`] : ['--all'])], { timeoutMs: 30000 })
+    const said = String(r.exitCode === 0 ? r.stdout : r.stderr).trim().split('\n')[0] ?? ''
+    await update($, reviewNote, () => (r.exitCode === 0 ? said : `not written: ${said || `exit ${r.exitCode}`}`))
+  } catch (err) {
+    await update($, reviewNote, () => `not written: ${String((err as Error)?.message ?? err).slice(0, 160)}`)
+  }
+  lastKey = '' // draw the review as it is now, even if nothing else moved
+  await poll($)
+}
+
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'grimoire-run', description: 'Show the grimoire build loop\'s run in a pane, live' })
     await $.command.register({ name: 'grimoire-band', description: 'Show or hide the grimoire briefing above the prompt' })
+    await $.command.register({ name: 'grimoire-changes', description: 'Show the latest grimoire change review: what a plan changes, what drifted, what to acknowledge' })
     tick?.cancel()
     tick = $.clock.every(EVERY_MS, () => { void poll($) })
     void poll($)
@@ -218,6 +274,79 @@ export const register: Register = (on) => {
     )
   })
 
+  on('command.run', { command: 'grimoire-changes' }, async ($) => {
+    await poll($)
+    const snap = await read($, snapshot)
+    await $.ui.open({ id: REVIEW, title: 'grimoire changes' })
+    const r = snap?.changes?.latest ?? null
+    return { text: r ? `${reviewTitle(r)}: ${reviewLine(r)}.` : 'No grimoire change review yet: orchestrate and implement write one before and after each run.' }
+  })
+
+  // ── the change review pane ──
+  on('ui.render', { component: 'Pane', requestId: REVIEW }, async ($, e) => {
+    const el = $.ui.resolve(e) as Record<string, any>
+    const { Box, Text, Button, Markdown } = el
+    // a surface without the element shows an Svg's alt; a diagram that could not be read is described in words
+    const Svg = el.Svg ?? null
+    const snap = await read($, snapshot)
+    const note = await read($, reviewNote)
+    const r = snap?.changes?.latest ?? null
+    if (!r) return <Text dimColor>{(await read($, problem)) ?? 'No change review yet: orchestrate and implement write one before and after each run.'}</Text>
+    const open = snap?.changes?.open ?? 0
+    if (e.props.placement === 'widget') return <Text wrap="truncate">{`${reviewTitle(r)} · ${r.toAck.length} to acknowledge`}</Text>
+    const done = !!r.acked && r.toAck.length === 0
+    // its diagrams: read now, drawn as SVG where the surface has the element
+    const drawn = await Promise.all((r.diagrams ?? []).slice(0, 4).map(async (d) => ({ ...d, svg: Svg ? await readSvg($, d.file) : null })))
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          <Text bold wrap="truncate">{reviewTitle(r)}</Text>
+          <Text dimColor wrap="truncate">{`${r.at.slice(0, 16).replace('T', ' ')}${r.delta ? ` · ${r.delta}` : ' · no delta'}${open > 1 ? ` · ${open} reviews open` : ''}`}</Text>
+          <Text wrap="truncate">{reviewLine(r)}</Text>
+          {note ? <Text color={note.startsWith('not written') ? 'error' : 'success'} wrap="truncate">{note}</Text> : null}
+          {done ? <Text color="success">{`Acknowledged by ${r.acked!.by}.`}</Text> : null}
+        </Box>
+        {r.kind === 'recap' ? (
+          <Box flexDirection="column">
+            <Text bold color={r.drift.length ? 'warning' : 'success'}>{r.drift.length ? `Drift from the plan (${r.drift.length})` : 'No drift: built as planned'}</Text>
+            {r.drift.length ? <Markdown key="drift" text={driftMarkdown(r)} /> : null}
+          </Box>
+        ) : null}
+        {drawn.map((d) => (
+          <Box flexDirection="column">
+            <Text bold wrap="truncate">{d.title}</Text>
+            {d.svg && Svg ? <Svg key={`svg-${d.kind}-${d.file}`} source={d.svg} alt={d.alt} isInteractive /> : <Text dimColor maxLines={3}>{d.alt}</Text>}
+          </Box>
+        ))}
+        {r.toAck.length ? (
+          <Box flexDirection="column">
+            <Text bold>{r.kind === 'before' ? 'What the plan changes' : 'Planned changes to acknowledge'}</Text>
+            {r.toAck.map((c) => (
+              <Box flexDirection="column">
+                <Box>
+                  <Text wrap="truncate">{`${c.part === 'data' ? 'data' : c.part === 'architecture' ? 'arch' : 'flows'} · ${c.op} ${c.target} · ${STATE_WORD[c.state] ?? c.state} `}</Text>
+                  <Button key={`ack-${c.id}`} label="Acknowledge" onPress={() => acknowledge($, r.id, c.id, r.root ?? null)} />
+                </Box>
+                <Text dimColor maxLines={2}>{`  ${c.id}: ${c.why}`}</Text>
+              </Box>
+            ))}
+          </Box>
+        ) : null}
+        {r.rules.length ? (
+          <Box flexDirection="column">
+            <Text bold>User flows rules</Text>
+            {r.rules.map((x) => <Text color={x.holds ? undefined : 'error'} wrap="truncate">{`${x.holds ? '✓' : '✗'} ${x.id}: ${x.says}`}</Text>)}
+          </Box>
+        ) : null}
+        <Box>
+          {!done ? <Button key="ack-all" label={r.toAck.length ? 'Acknowledge all' : 'Acknowledge the review'} onPress={() => acknowledge($, r.id, null, r.root ?? null)} /> : null}
+          {r.page ? <Button key="open-page" label={r.kind === 'before' ? 'Open the plan page' : 'Open the drift page'} onPress={() => openPage($, r.page!)} /> : null}
+          <Text dimColor wrap="truncate">{` ${r.page ?? r.md}`}</Text>
+        </Box>
+      </Box>
+    )
+  })
+
   // ── the band above the prompt ──
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const snap = await read($, snapshot)
@@ -229,6 +358,28 @@ export const register: Register = (on) => {
         <Text dimColor wrap="truncate">{`${line} `}</Text>
         {isLive(snap?.run ?? null) ? <Button key="run" label="Run" onPress={() => $.ui.open({ id: PANE, title: `grimoire run ${snap!.run!.id}` })} /> : null}
         <Button key="hide" label="Hide" onPress={() => update($, isBandHidden, () => true)} />
+      </Box>
+    )
+  })
+
+  // ── graph_changes' row: the plan against the code, while the agent works ──
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const p = e.props
+    if (!isChangesTool(String(p.tool)) || p.isRunning || p.isErrored || p.isExpanded) return next(e)
+    const s = changesSummary(p.output)
+    if (!s) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const row = await next(e)
+    const drift = s.pending + s.differently + (s.unplanned ?? 0)
+    const color = s.differently || s.unplanned ? 'warning' : 'success'
+    const frame = e.surface === 'terminal' ? {} : { borderStyle: 'round', borderColor: color, paddingX: 1 }
+    return (
+      <Box flexDirection="column" {...frame}>
+        {row}
+        <Box flexDirection="column">
+          <Text color={color} bold>{drift ? `Against the plan: ${s.built} built as planned · ${s.pending} pending · ${s.differently} built differently${s.unplanned === null ? '' : ` · ${s.unplanned} not in the plan`}` : `Built as planned: ${s.built}`}</Text>
+          <Text dimColor wrap="truncate">{s.parts.map((x) => `${x.part} ${x.built}✓ ${x.pending}◌ ${x.differently}≠${x.unplanned === null ? '' : ` ${x.unplanned}✦`}`).join(' · ')}{s.unacked ? ` · ${s.unacked} to acknowledge` : ''}</Text>
+        </Box>
       </Box>
     )
   })

@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-17-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-18-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) plus the pieces around them that make an agent workflow repeatable: an agent roster (`AGENTS.md`), curated memory (`memory/`), and an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills. Stack-agnostic, tracker-agnostic (Jira, Linear, GitHub Issues, or other).
@@ -73,6 +73,7 @@ roast → to-plan → to-issues → build ⇄ review → PR → crystallize → 
 /grimoire:graph      # the code graph as a local HTML page: architecture, system map, file map, neighbourhoods, hotspots, docs
 /grimoire:architecture  # an architecture diagram the code backs: drafted from the graph, refined from the code, checked
 /grimoire:data-model    # the data model map refined: lineage across stores, stores no extractor reads, every claim checked
+/grimoire:user-flows    # the product from the user's side: what they see, what moves them, the rules they must never break, checked
 /grimoire:manager    # the briefing: what is urgent, what to decide, what to hand to AI, ranked from the tracker
 /grimoire:explore    # after a release: use the app like a user from its feature map, file each bug it reproduces
 ```
@@ -90,6 +91,15 @@ The plugin ships a code graph (`tools/graph`): every repository of the project p
 It is a map for research, never the source of truth: every answer is a `path:line` lead with the confidence of its edge, and what the code does or whether it is right is always read in the code. The reviewer does not get it at all. Incremental (only changed files re-parse, queries refresh themselves), no service to run, and its parser runtime installs itself on first index. Indexing is always the deterministic script, never a model: the plugin's `SubagentStop` hook re-runs it after every implementer and integrate step, and each worktree gets its own index, started from the index of the branch it is based on (see [Worktrees](#-worktrees-one-config-one-graph-per-branch)). `/grimoire:graph` renders all of it as one local page: a system map of modules that opens onto the file map, every file and symbol as a neighbourhood (what uses it, what it uses), and hotspots by size and churn, with test code and ambiguous links hidden until asked for and unique-name matches drawn dashed. `/grimoire:setup` proposes it; the reference is [`tools/graph/README.md`](tools/graph/README.md).
 
 **Architecture diagrams, backed by the code.** Grimoire's own, after the example of [archify](https://github.com/tt-a1i/archify) (no dependency on it): a diagram is typed JSON (components with a type, boundaries, labelled connections, cards) drawn as an interactive page and, unlike a free-hand diagram, checked by the code graph. `/grimoire:architecture` drafts one from the graph (modules as components, the services their imports name, file links as lines), has the agent refine it by reading the code, and checks it: every component's paths must match indexed files and its `path:line` sources must exist, each line between code components is counted against the index, and code links no line draws are reported. The page's **Architecture** tab draws every diagram in `docs/architecture/` (plus one drafted fresh on each render), with a passport per component, upstream and downstream reach, and route tracing. Scroll to zoom around the pointer (a trackpad pinch too), drag or use the scrollbars to pan, or use the controls in the diagram's corner: Fit, −, the size, +, and ⛶ for full size (the diagram fills the window; Esc leaves). The system map and the file map have the same controls.
+
+**The product from the user's side.** Where an architecture diagram shows the parts of the system, a user flows map (`docs/architecture/<name>.flows.json`, grimoire's own format) shows what a person goes through: the states they see ("Summary shown (exit 0)", "Signed out"), the steps that move them, each tied to its screen, feature or code, and the rules the team agrees to ("a stack trace is never shown"). `/grimoire:user-flows` writes one (`graph.mjs flows draft` drafts it from the screens the graph finds); `graph.mjs flows check` checks it against the code (every screen in a state, every navigation the code shows drawn) and checks each rule, a broken one with the shortest path of steps that breaks it, which is then replayed on the app. The page's **User flows** tab draws it, and the runtime verifier walks the paths a change touches.
+
+**Three pages of their own: discovery, before, after.** Each is one self-contained `.html`, apart from the code graph:
+- **Discovery** (`graph.mjs render --view discovery` → `discovery.html`): what exists today, the schemas and data models, the architecture diagrams and the user flows, with nothing drawn over them.
+- **Before it runs** (`before.html`): written by `scripts/change-review.mjs` for every orchestrate run and every implemented issue, before anything is built: each batch of the plan with its tasks and what it changes in the data model, the architecture and the user flows, what is there now beside what is planned, the plan drawn over each model, and any user flows rule the plan would break, with its path.
+- **Built and drifted** (`recap.html`): written when the run ends: what was built as planned, what drifted (a planned change not built or built another way, a change nobody planned, a broken rule, a task that did not land), each kind explained with what to do, the same models with the result drawn over them.
+
+The `grimoire-live` mod pops the before and after reviews up in a pane, with a button to acknowledge each change and one to open the page.
 
 **The data model, mapped and refined.** The index also reads every datastore's model from what declares it (SQL migrations, schema snapshots and code-declared schemas, key-value table declarations, the item shapes code converts and the calls that reach them), never from a database, and the page's **Data** tab draws it: an ERD per SQL store, a key card per key-value table, conflicts where two declarations disagree. What no file declares, `/grimoire:data-model` writes in a checked refine file beside the diagrams (`docs/architecture/<name>.data.json`): which entity of one store mirrors which of another, relations no foreign key states, what an index is for, a local-dev table and its production template as one table, and stores no extractor reads yet, described by citation. Every claim is re-checked on each render and by `graph.mjs data check`: the check confirms names at lines, not meaning (a citation proves its line names what the claim states, not that the line shows the relation), so the agent reads before it claims. One the code no longer supports is drift, never trusted (an equivalence that drifts groups nothing), and the datastores the code imports with nothing covering them are listed as gaps.
 
@@ -112,7 +122,8 @@ An optional second plugin in this marketplace, [`mods/grimoire-live`](mods/grimo
 - the manager briefing above the prompt, while it asks for attention;
 - the running run and its cost on the status line;
 - graph_diff's risk and reach on its row;
-- a toast when a run halts, nears its cost cap or goes quiet.
+- a toast when a run halts, nears its cost cap or goes quiet;
+- a pane, "grimoire changes", that opens by itself when a change review is written: what a plan changes before it runs, or what drifted once it ran, with a button to acknowledge each change and one to open its page (`/grimoire-changes` opens it any time).
 
 It decides nothing itself, and grimoire works the same without it. To install it: `/plugin install grimoire-live@grimoire`.
 

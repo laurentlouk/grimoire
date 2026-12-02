@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import type { LiveSnapshot } from '../types'
 import { BIG, CLOSED, CORRUPT, FAILING, HALTED, OLD, RUNNING } from './fixtures/snapshots'
-import { bandLine, diffSummary, statusLine, transitions } from './view'
+import { bandLine, diffSummary, reviewToOpen, statusLine, transitions } from './view'
 
 const NOW = '2026-11-21T12:00:00.000Z'
 const RUN: LiveSnapshot = {
@@ -38,12 +38,15 @@ const BAND = { plugin: 'grimoire-live', component: 'AbovePrompt', requestId: 'ba
 // live.mjs printing `box.snap` (changed between polls by the test)
 type Seen = { status: (string | undefined)[]; toasts: string[]; opened: string[]; argv: string[][] }
 const seenOf = (): Seen => ({ status: [], toasts: [], opened: [], argv: [] })
-function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?: string | null; manifest?: string; exit?: number } = {}) {
+function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?: string | null; manifest?: string; exit?: number; other?: (argv: string[], box: { snap: LiveSnapshot | null }) => { exitCode: number; stdout: string; stderr: string } | null } = {}) {
   const box = { snap }
   const pointer = opts.pointer === undefined ? (snap ? '/opt/grimoire' : null) : opts.pointer
   const files: Record<string, string> = {}
   if (pointer !== null) files['/proj/.grimoire/live/plugin-root'] = `${pointer}\n`
   files['/opt/grimoire/.claude-plugin/plugin.json'] = opts.manifest ?? '{"name":"grimoire","version":"0.47.0"}'
+  // a change review's diagrams, and a file no review wrote
+  files['/main/.grimoire/changes/pay-1/recap.flows-shop.svg'] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>'
+  files['/proj/secret.svg'] = '<svg xmlns="http://www.w3.org/2000/svg"><text>secret</text></svg>'
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/proj' }))
   on('command.register', (_: unknown, e: any) => ({ value: { command: e.name } }))
@@ -53,6 +56,8 @@ function world(on: any, snap: LiveSnapshot | null, seen: Seen, opts: { pointer?:
   on('process.run', (_: unknown, e: any) => {
     seen.argv.push([...e.argv])
     if (e.argv[0] === 'git') return { value: { exitCode: 128, stdout: '', stderr: 'not a git repository' } }
+    const other = opts.other ? opts.other([...e.argv], box) : null
+    if (other) return { value: other }
     return { value: { exitCode: opts.exit ?? 0, stdout: JSON.stringify(box.snap), stderr: '' } }
   })
   on('ui.status', (_: unknown, e: any) => { seen.status.push(e.text); return { value: undefined } })
@@ -115,6 +120,24 @@ test('graph_diff: the risk under its row', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /^row$/ }))).toBeTruthy()
     await ui.unmount()
   }
+})
+
+test('graph_changes: the plan against the code under its row', async ($, on) => {
+  on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>row</Text> })
+  const text = ['Delta docs/specs/x.delta.json (the design: docs/specs/x-design.md), against the model and the branch against main: 2 data changes',
+    '  planned and built  d-a  add app:db/t.a', 'Summary: 1 planned and built · 0 pending · 1 built differently · 2 unplanned · 0 acknowledged · 0 stale · 2 not acknowledged', '',
+    'Architecture: 1 change in the delta, against the saved diagrams and the branch against main', 'Summary: 0 planned and built · 1 pending · 0 built differently · 0 unplanned · 0 acknowledged · 0 stale · 1 not acknowledged', '',
+    'User flows: 1 change(s) in the delta', 'Summary: 1 planned and built · 0 pending · 0 built differently · 1 unplanned · 1 acknowledged · 0 stale · 0 not acknowledged'].join('\n')
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ plugin: 'grimoire-live', component: 'ToolUse', requestId: 'tu2', surface, props: { tool_use_id: 'tu2', tool: 'mcp__plugin_grimoire_graph__graph_changes', input: {}, isRunning: false, isErrored: false, isInterrupted: false, output: { content: [{ type: 'text', text }] } } } as any)
+    expect((await ui.find({ type: 'Text', text: /^Against the plan: 2 built as planned · 1 pending · 1 built differently · 3 not in the plan$/ }))).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /data model 1✓ 0◌ 1≠ 2✦ · architecture 0✓ 1◌ 0≠ 0✦ · user flows 1✓ 0◌ 0≠ 1✦ · 3 to acknowledge/ }))).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /^row$/ }))).toBeTruthy()
+    await ui.unmount()
+  }
+  const plain = await $.ui.mount({ plugin: 'grimoire-live', component: 'ToolUse', requestId: 'tu3', surface: 'desktop', props: { tool_use_id: 'tu3', tool: 'mcp__plugin_grimoire_graph__graph_changes', input: {}, isRunning: false, isErrored: false, isInterrupted: false, output: 'Changes against main: no change to stored data' } } as any)
+  expect(await plain.findAll({ type: 'Text' })).toHaveLength(1) // no delta: the row alone
+  await plain.unmount()
 })
 
 test('the plain functions: status, band, toasts, the diff summary', async () => {
@@ -217,4 +240,97 @@ test('a linked worktree: the main checkout\'s pointer is read', async ($, on) =>
   await $.command.run({ command: 'grimoire-run', args: '' } as any)
   expect(seen.argv.find((a) => a[0] === 'node')).toEqual(['node', '/opt/grimoire/scripts/live.mjs', '--root', '/main/.claude/worktrees/wt1'])
   expect(seen.status.at(-1)).toMatch(/^grimoire r7/)
+})
+
+// ── the change review pane ──
+const REVIEW_PANE = { ...PANE, requestId: 'grimoire-changes', props: { ...PANE.props, title: 'grimoire changes' } } as const
+const REVIEW: NonNullable<LiveSnapshot['changes']> = {
+  open: 1,
+  latest: {
+    id: 'pay-1', kind: 'recap', title: '2026-11-21-pay-design', at: '2026-11-21T11:58:00.000Z', delta: 'docs/specs/2026-11-21-pay.delta.json',
+    counts: { changes: 3, 'planned-built': 1, pending: 1, 'built-differently': 1, unacked: 2, drift: 2 },
+    drift: [{ kind: 'built-differently', text: 'flows f-pay: built differently: planned → built: label "you pay" → "you pay now"' }, { kind: 'not-built', text: 'flows f-cart: planned and not built (change state:cart)' }],
+    toAck: [{ id: 'f-pay', part: 'flows', op: 'add', target: 'step:cart->paid', state: 'built-differently', why: 'paying from the cart' }, { id: 'f-cart', part: 'flows', op: 'change', target: 'state:cart', state: 'pending', why: 'the cart is the user\'s' }],
+    rules: [{ id: 'no-crash', holds: true, says: 'A stack trace is never shown' }],
+    acked: null, root: '/main', md: '/proj/.grimoire/changes/pay-1/recap.md', page: '/proj/.grimoire/changes/pay-1/recap.html',
+    diagrams: [
+      { kind: 'flows', title: 'shop: what was built against the plan', alt: 'shop, user flows: 1 planned and built; 1 built differently', file: '/main/.grimoire/changes/pay-1/recap.flows-shop.svg' },
+      { kind: 'tables', title: 'The table this run changed', alt: 'orders: 1 planned and built', file: '/proj/secret.svg' },
+    ],
+    explain: { 'built-differently': 'The design planned one shape and the branch built another.', 'not-built': 'Planned for this run, and the branch does not have it.' },
+  },
+}
+const WITH_REVIEW: LiveSnapshot = { ...RUN_70, changes: REVIEW }
+
+test('a new change review opens its pane once, with a toast', async ($, on) => {
+  const seen = seenOf()
+  const box = world(on, RUN_70, seen)
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'grimoire-band', args: '' } as any) // any hook: the poll has run once, the baseline
+  expect(seen.opened).toEqual([])
+  box.snap = WITH_REVIEW
+  await $.command.run({ command: 'grimoire-run', args: '' } as any)
+  expect(seen.opened).toContain('grimoire-changes')
+  expect(seen.toasts).toContain('What drifted: 2026-11-21-pay-design: 2 change(s) to acknowledge')
+  const before = seen.opened.filter((x) => x === 'grimoire-changes').length
+  box.snap = { ...WITH_REVIEW, at: '2026-11-21T12:00:05.000Z', run: { ...WITH_REVIEW.run!, updatedAt: '2026-11-21T12:00:04.000Z' } }
+  await $.command.run({ command: 'grimoire-run', args: '' } as any)
+  expect(seen.opened.filter((x) => x === 'grimoire-changes').length).toBe(before)
+})
+
+test('the change review pane: the drift, each change with its button, and an acknowledgement', async ($, on) => {
+  const seen = seenOf()
+  // the acknowledgement: grimoire's own script, answered here, then the review as the next poll reads it
+  world(on, WITH_REVIEW, seen, {
+    other: (argv, box) => {
+      if (!String(argv[1]).endsWith('change-review.mjs')) return null
+      box.snap = { ...WITH_REVIEW, changes: { open: 1, latest: { ...REVIEW.latest!, toAck: REVIEW.latest!.toAck.slice(1) } } }
+      return { exitCode: 0, stdout: 'acknowledged by Ada at 2026-11-21T12:00:00.000Z: change(s) f-pay\n', stderr: '' }
+    },
+  })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'grimoire-changes', args: '' } as any)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const pane = await $.ui.mount({ ...REVIEW_PANE, surface })
+    expect((await pane.find({ type: 'Text', text: /^What drifted: 2026-11-21-pay-design$/ }))).toBeTruthy()
+    expect((await pane.find({ type: 'Text', text: /^Drift from the plan \(2\)$/ }))).toBeTruthy()
+    // the drift as Markdown, each kind with what it means, the review's own text escaped
+    const md = await pane.find({ type: 'Markdown' })
+    expect(md?.props.text).toContain('**built differently**: The design planned one shape and the branch built another.')
+    expect(md?.props.text).toContain('- flows f\\-pay: built differently') // the review's text escaped: nothing in it becomes markup
+    expect(md?.props.text).toContain('label "you pay" → "you pay now"')
+    expect((await pane.find({ type: 'Text', text: /flows · add step:cart->paid · built differently/ }))).toBeTruthy()
+    expect(await pane.findAll({ type: 'Button' })).toHaveLength(4) // each change, all, and the page (a button: the desktop app draws a file: link as text)
+    if (surface === 'desktop') {
+      // the review's diagram drawn; a file outside the reviews is never read, only described
+      const svgs = await pane.findAll({ type: 'Svg' })
+      expect(svgs.map((x: any) => [x.props.alt, x.props.isInteractive])).toEqual([['shop, user flows: 1 planned and built; 1 built differently', true]])
+      expect((await pane.find({ type: 'Text', text: /^orders: 1 planned and built$/ }))).toBeTruthy()
+    } else {
+      // the terminal shows an Svg as its alt (the engine's own fallback); a diagram never read is described
+      expect((await pane.find({ type: 'Text', text: /^orders: 1 planned and built$/ }))).toBeTruthy()
+    }
+    await pane.unmount()
+  }
+  const pane = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' })
+  await pane.press({ key: 'ack-f-pay' })
+  expect(seen.argv.find((a) => String(a[1]).endsWith('change-review.mjs'))).toEqual(['node', '/opt/grimoire/scripts/change-review.mjs', 'ack', '--root', '/main', '--id', 'pay-1', '--change=f-pay'])
+  await pane.unmount()
+  const after = await $.ui.mount({ ...REVIEW_PANE, surface: 'desktop' })
+  expect((await after.find({ type: 'Text', text: /^acknowledged by Ada/ }))).toBeTruthy()
+  expect(await after.findAll({ type: 'Button' })).toHaveLength(3)
+  await after.press({ key: 'open-page' })
+  expect(seen.argv.at(-1)).toEqual(['open', '/proj/.grimoire/changes/pay-1/recap.html'])
+  await after.unmount()
+})
+
+test('the review the pane opens: once, new, and on a session\'s start only when fresh', async () => {
+  const now = Date.parse('2026-11-21T12:00:00.000Z')
+  expect(reviewToOpen(RUN_70, WITH_REVIEW, null, now)?.id).toBe('pay-1')
+  expect(reviewToOpen(WITH_REVIEW, WITH_REVIEW, null, now)).toBeNull()
+  expect(reviewToOpen(RUN_70, WITH_REVIEW, 'pay-1/recap', now)).toBeNull()
+  expect(reviewToOpen(null, WITH_REVIEW, null, now)?.id).toBe('pay-1')
+  expect(reviewToOpen(null, WITH_REVIEW, null, now + 3 * 3600e3)).toBeNull()
+  const done = { ...WITH_REVIEW, changes: { open: 0, latest: { ...REVIEW.latest!, toAck: [], acked: { by: 'Ada', at: '2026-11-21T12:00:00.000Z' } } } }
+  expect(reviewToOpen(RUN_70, done, null, now)).toBeNull()
 })

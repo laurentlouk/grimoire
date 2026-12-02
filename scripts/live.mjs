@@ -19,6 +19,10 @@
 //                    cost: { effective, maxCost, output, maxOutput, isCovered } },
 //      briefing: null | { line, urgent, ready, isStale, isPartial, page },
 //      watch: null | { mode, flags: [{ agent, reason, at }] },                       ≤ 5, last hour
+//      changes: null | { open, latest: null | { id, kind, title, at, delta, counts,   the change reviews
+//                 drift: [{ kind, text }] ≤ 12, toAck: [{ id, part, op, target, state, why }] ≤ 20,
+//                 rules: [{ id, holds, says }], acked, md, page,                     (change-review.mjs)
+//                 diagrams: [{ kind, title, alt, file }] ≤ 6, explain: { kind: text } } },
 //      errors: <how many parts failed and were left null> }
 //
 //  What it reads, through the parsers that own each file (nothing re-parsed here):
@@ -59,6 +63,7 @@ import { briefingAt, briefingStale, briefingPartial, runsDirOf } from './manager
 import { indexWorkflows, runBill, rootsOf } from './economy/runs.mjs'
 import { economyDir } from './economy/paths.mjs'
 import { guardMode } from '../hooks/scripts/economy.mjs'
+import { listReports } from './change-review.mjs'
 
 export const LIVE_VERSION = 1
 const MIN = 60000
@@ -394,7 +399,27 @@ export function snapshot({ root = process.cwd(), now = Date.now(), claudeDir } =
   const run = part(() => runPart(abs, stateRoot, now, claudeDir, fail))
   const briefing = part(() => briefingPart(abs, now))
   const watch = part(() => watchPart(abs, now))
-  return { version: LIVE_VERSION, at: new Date(now).toISOString(), root: abs, run, briefing, watch, errors }
+  const changes = part(() => changesPart(abs, stateRoot))
+  return { version: LIVE_VERSION, at: new Date(now).toISOString(), root: abs, run, briefing, watch, changes, errors }
+}
+
+// The change reviews (change-review.mjs): how many still wait for an acknowledgement, and the newest
+// of those (else the newest one), in the project and its main checkout. A report is open while the
+// report itself or one of its changes is not acknowledged.
+export function changesPart(abs, stateRoot) {
+  const seen = new Set(), all = []
+  for (const r of [abs, stateRoot]) { if (seen.has(r)) continue; seen.add(r); all.push(...listReports(r)) }
+  if (!all.length) return null
+  all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+  const isOpen = (r) => !r.acked || r.toAck.length > 0
+  const open = all.filter(isOpen)
+  const r = open[0] || all[0]
+  return {
+    open: open.length,
+    latest: { id: r.id, kind: r.kind, root: r.root, title: r.title, at: r.at, delta: r.delta, counts: r.counts, drift: r.drift.slice(0, 12).map((d) => ({ kind: d.kind, text: d.text })),
+      toAck: r.toAck.slice(0, 20).map((x) => ({ id: x.id, part: x.part, op: x.op, target: x.target, state: x.state, why: x.why })), rules: r.rules.slice(0, 12), acked: r.acked, md: r.md, page: r.page || null,
+      diagrams: (r.diagrams || []).slice(0, 6), explain: r.explain || {} },
+  }
 }
 
 function arg(argv, k) {
@@ -415,7 +440,7 @@ function main(argv) {
     if (!Number.isFinite(now)) throw new Error('--now: not a time')
     out = snapshot({ root, now, claudeDir: arg(argv, 'claude-dir') ?? undefined })
   } catch {
-    out = { version: LIVE_VERSION, at: new Date().toISOString(), root, run: null, briefing: null, watch: null, errors: 1 }
+    out = { version: LIVE_VERSION, at: new Date().toISOString(), root, run: null, briefing: null, watch: null, changes: null, errors: 1 }
   }
   process.stdout.write(`${JSON.stringify(out)}\n`)
   return 0

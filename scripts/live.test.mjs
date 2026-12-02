@@ -76,7 +76,7 @@ const start = (over = {}) => ({ type: 'run.start', project: 'PROJ', mode: 'execu
 
 // The contract's keys, exactly.
 const KEYS = {
-  top: ['version', 'at', 'root', 'run', 'briefing', 'watch', 'errors'],
+  top: ['version', 'at', 'root', 'run', 'briefing', 'watch', 'changes', 'errors'],
   run: ['id', 'status', 'haltReason', 'startedAt', 'updatedAt', 'isStale', 'tasks', 'active', 'recent', 'cost'],
   tasks: ['total', 'done', 'active', 'failed', 'blocked', 'queued'],
   active: ['task', 'title', 'step', 'agent', 'model', 'round', 'since'],
@@ -521,6 +521,26 @@ try {
     sleep(100)
   }
   rmSync(TMP, { recursive: true, force: true })
+}
+
+// the change reviews (change-review.mjs): the newest one still to acknowledge, what is left in it
+{
+  section('change reviews')
+  const eq = (got, want, m) => ok(JSON.stringify(got) === JSON.stringify(want), `${m}${JSON.stringify(got) === JSON.stringify(want) ? '' : ` (got ${JSON.stringify(got)})`}`)
+  const R = realpathSync(mkdtempSync(join(tmpdir(), 'grimoire-live-review-')))
+  try {
+    const put = (id, kind, body) => { mkdirSync(join(R, '.grimoire', 'changes', id), { recursive: true }); writeFileSync(join(R, '.grimoire', 'changes', id, `${kind}.json`), JSON.stringify(body)) }
+    const item = (id, ack = null) => ({ id, part: 'data', op: 'add', target: `app:db/t.${id}`, state: 'pending', why: 'w', detail: [], ack })
+    ok(snapshot({ root: R }).changes === null, 'no review: changes is null')
+    put('a-1', 'before', { schema: 1, kind: 'before', title: 'old', at: '2026-11-30T10:00:00.000Z', items: [item('x')], drift: [], rules: [], counts: { changes: 1 } })
+    put('b-2', 'recap', { schema: 1, kind: 'recap', title: 'pay', at: '2026-12-01T10:00:00.000Z', items: [item('y'), item('z', 'acked')], drift: [{ kind: 'not-built', text: 'data y: planned and not built' }], rules: [], counts: { changes: 2 } })
+    const c = snapshot({ root: R }).changes
+    eq([c.open, c.latest.id, c.latest.kind, c.latest.toAck.map((x) => x.id), c.latest.drift.map((d) => d.kind)], [2, 'b-2', 'recap', ['y'], ['not-built']], 'the newest open review first, with what is left to acknowledge and its drift')
+    mkdirSync(join(R, '.grimoire', 'changes', 'b-2'), { recursive: true })
+    writeFileSync(join(R, '.grimoire', 'changes', 'b-2', 'ack.json'), JSON.stringify({ reports: { recap: { by: 'Ada', at: '2026-12-01T11:00:00.000Z' } }, changes: { y: { by: 'Ada', at: '2026-12-01T11:00:00.000Z' } } }))
+    const d = snapshot({ root: R }).changes
+    eq([d.open, d.latest.id], [1, 'a-1'], 'once acknowledged, the next open review comes up')
+  } finally { rmSync(R, { recursive: true, force: true }) }
 }
 
 console.log(`\n${'═'.repeat(60)}\n${PASS} passed · ${FAIL} failed`)

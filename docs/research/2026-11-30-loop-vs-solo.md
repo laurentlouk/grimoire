@@ -1,6 +1,6 @@
 # The build loop against one agent: measured, fixed, measured again
 
-Research input behind grimoire 0.48.0 to 0.52.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
+Research input behind grimoire 0.48.0 to 0.53.0. It records what live runs of `orchestrate-loop` showed and what changed because of it.
 
 **Run on 2026-11-30**, starting from grimoire 0.47.0. The project was a throwaway one, `tallyx`: a CSV expense-summary CLI with no dependencies. Its spec, plan and three GitHub issues lived on a private sandbox repo: two independent libraries, then a CLI blocked by both. One agent with one review built it once; the loop built it five times, fixing what each run exposed before the next. Every tree was scored on a **hidden acceptance suite of 52 cases**. The suite was written from the spec before any run, checked 52/52 against a reference implementation, and seen by no run. The kit to repeat it is in `2026-11-30-loop-vs-solo/`.
 
@@ -304,6 +304,22 @@ Run #15's one hidden failure (an amount with blanks around it, `'  4.20 '`, whic
 **Also seen.**
 - Outside security reviews flagged the escaping of run #15's and run #16's pushed CLI again: incomplete for bidi and format characters, and absent from error messages. The same class, again outside the panel's gate. The check candidate is the answer the harness can give; the severity call stays the user's.
 - The installed plugin is still 0.49.0, so the learning step had to be pointed at this branch's crystallize skill by path.
+
+## 10. Round six (2026-12-01): the product from the user's side, replayed on three builds
+
+0.53.0 adds user flows maps: the states a user sees, the steps between them, and rules checked with the shortest path that breaks each one. A map for `tallyx`, written from its spec (`docs/architecture/tallyx.flows.json`: one start, seven outcomes, the spec's exit codes 0, 2, 64 and 66, a "stack trace shown" state a `never` rule forbids), passes `graph.mjs flows check` with no warning. Its paths were then replayed on the shipped head of runs #14, #15 and #16, one command per step, each outcome read as a state of the map:
+
+| path | run #14 (0.51.0) | run #15 (0.52.0) | run #16 (0.52.0) |
+| --- | --- | --- | --- |
+| summary, a normal month | exit 0, table | exit 0, table | exit 0, table |
+| summary, a month past 2^53 cents | exit 1, **stack trace**: the never rule breaks | exit **65**: an outcome the map does not have | exit 2, "too large" |
+| the same with `--json` | exit **0**, a wrong total: the map says exit 2 | exit **65** | exit 2 |
+| a file that cannot be read | exit 66 | exit 66 | exit 66 |
+| a bad month | exit 64 | exit 64 | exit 64 |
+
+Three defects across two shipped builds, each found as an outcome the map does not allow, with no model call. Run #15's exit 65 shipped: the runtime verifier of 0.52.0 had found the crash, the fix round replaced it with an exit code the spec does not list, and neither the hidden suite (51/52, its one failure elsewhere) nor the panel caught it. A feature map lists what to try; a flows map also says which outcomes are allowed, so "an exit code the spec does not list" stops being a judgement call. The runtime verifier now gets `flows touched` with the paths to walk and the rule to try to break: the spec's exit-code table becomes states a replay is held to. The replay here was a script following the map; in a run it is the verifier's own walk, so how often it finds these unaided is still to be measured on a live run.
+
+Change reviews (`scripts/change-review.mjs`) were tested on a real repository: a delta of three flows changes in two slices, `before` lists them pending per batch with now → planned; a branch that builds one as planned, one with another label and not the third, plus a state nobody planned, gives a recap whose drift names each (built differently with planned → built, not built, two unplanned), the task that did not land, and acknowledgements written into the delta with the change's hash. The grimoire-live pane that pops them up was tested on the terminal and desktop surfaces (22 tests): it opens once per new review, lists the drift and each change with its button, and an acknowledgement runs the script and redraws.
 
 ## Probes
 
