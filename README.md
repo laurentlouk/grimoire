@@ -9,7 +9,13 @@
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-18-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
-Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) plus the pieces around them that make an agent workflow repeatable: an agent roster (`AGENTS.md`), curated memory (`memory/`), and an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills. Stack-agnostic, tracker-agnostic (Jira, Linear, GitHub Issues, or other).
+Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
+
+- an agent roster (`AGENTS.md`);
+- curated memory (`memory/`);
+- an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills.
+
+Stack-agnostic, tracker-agnostic (Jira, Linear, GitHub Issues, or other).
 
 **🗺️ [See the map](https://laurentlouk.github.io/grimoire/)**: the pipeline, the roster, how the harness learns and the code graph's tools on one page, each skill and agent a click away from when to use it.
 
@@ -28,9 +34,17 @@ Then, in the project, run:
 /grimoire:setup
 ```
 
-It explores the repositories and proposes, in one screen, a team agent per repo (with the gate it must never run), the memory stores seeded only with facts found in your docs, the roster (`AGENTS.md`), the loop's `repos` configuration, and the lines to add to `CLAUDE.md`. Nothing is written until you say yes, and nothing existing is overwritten. A session-start hint points at it while the project has no roster.
+It explores the repositories and proposes, in one screen:
 
-Prefer to do it by hand? Copy `memory/`, `AGENTS.md`, `templates/team-agent.md` (one per repo into `.claude/agents/`) and optionally `workflows/`, then add `@memory/harness.md` and a pointer to `AGENTS.md` in your `CLAUDE.md`.
+- a team agent per repo, with the gate it must never run;
+- the memory stores, seeded only with facts found in your docs;
+- the roster (`AGENTS.md`);
+- the loop's `repos` configuration;
+- the lines to add to `CLAUDE.md`.
+
+Nothing is written until you say yes, and nothing existing is overwritten. A session-start hint points at it while the project has no roster.
+
+Prefer to do it by hand? Copy `memory/`, `AGENTS.md`, `templates/team-agent.md` (one per repo into `.claude/agents/`) and optionally `workflows/`. Then add `@memory/harness.md` and a pointer to `AGENTS.md` in your `CLAUDE.md`.
 
 ### 👥 Pin it for the whole team
 
@@ -43,7 +57,9 @@ Add to the project's `.claude/settings.json` so everyone who trusts the folder g
 }
 ```
 
-`/grimoire:setup` writes this for you, along with `grimoire.config.json` (repos, gates, rtk guard) that `/orchestrate` reads. **Updating** is one command: `/plugin update grimoire@grimoire` (marketplace plugins also refresh in the background). Nothing is copied into the project except your own agents, memory and config, so an update reaches every project at once.
+`/grimoire:setup` writes this for you. It also writes `grimoire.config.json` (repos, gates, rtk guard), which `/orchestrate` reads.
+
+**Updating** is one command: `/plugin update grimoire@grimoire`. Marketplace plugins also refresh in the background. Nothing is copied into the project except your own agents, memory and config, so an update reaches every project at once.
 
 ### 📜 With Claude Code, skills only
 
@@ -53,11 +69,15 @@ npx skills add laurentlouk/grimoire      # every skill → .claude/skills/
 
 ### 🧭 Without Claude Code
 
-Skills are plain `SKILL.md` files and work in any agent that reads them (`npx skills add laurentlouk/grimoire` installs them for several). `AGENTS.md` and `memory/` are Markdown any agent can be pointed at; import `memory/harness.md` from whatever instruction file your agent reads. The build loop in `workflows/` is a Claude Code Workflow script and runs only there; without it you walk the pipeline one skill at a time, which is how it is meant to be used interactively anyway.
+- **Skills** are plain `SKILL.md` files and work in any agent that reads them. `npx skills add laurentlouk/grimoire` installs them for several.
+- **`AGENTS.md` and `memory/`** are Markdown any agent can be pointed at. Import `memory/harness.md` from whatever instruction file your agent reads.
+- **The build loop** in `workflows/` is a Claude Code Workflow script and runs only there. Without it, you walk the pipeline one skill at a time, which is how it is meant to be used interactively anyway.
 
 ## ⚡ Use
 
-**🪄 First run**: `/grimoire:setup`. **🔁 The pipeline**, one skill recommending the next:
+**🪄 First run**: `/grimoire:setup`.
+
+**🔁 The pipeline**, one skill recommending the next:
 
 ```
 roast → to-plan → to-issues → build ⇄ review → PR → crystallize → ship
@@ -80,42 +100,147 @@ roast → to-plan → to-issues → build ⇄ review → PR → crystallize → 
 /grimoire:explore    # after a release: use the app like a user from its feature map, file each bug it reproduces
 ```
 
-`/orchestrate` needs a fourth input besides the three design artifacts: `repos`, the list of repositories with their owning agent, tags (for review-lens selection) and gate command. It previews first, with a wall-clock estimate (a strict blocked-by chain runs one task at a time). Once it runs, every landed task is pushed to one draft PR per repo, and a halted or killed run picks up where it stopped when you invoke `/orchestrate` on the same project again. Leave the session alone while it runs: a message sent to it reaches the prompts of the agents the run dispatches, so give instructions after the run, or stop it first. `workflows/README.md` has the full reference.
+**Running the loop.** `/orchestrate` needs a fourth input besides the three design artifacts: `repos`, the list of repositories with their owning agent, tags (for review-lens selection) and gate command.
 
-**🧠 How the harness learns.** `roast` treats the code as the source of truth and fixes documentation that drifted from it. `crystallize` runs after a PR, reads its review threads, and turns what they taught into skill patches, memory facts and doc fixes, in a PR a human reviews and merges. The loop does this automatically at the end of every run, and reads the previous runs' ledgers at the start of the next one. Memory is small, capped and declarative on purpose (`memory/README.md`); procedures belong in skills.
+- It previews first, with a wall-clock estimate. A strict blocked-by chain runs one task at a time.
+- Once it runs, every landed task is pushed to one draft PR per repo.
+- A halted or killed run picks up where it stopped when you invoke `/orchestrate` on the same project again.
+- Leave the session alone while it runs. A message sent to it reaches the prompts of the agents the run dispatches, so give instructions after the run, or stop it first.
 
-**🔍 Explore before asking; don't guess: built in.** If a fact is discoverable in the docs, the code, schemas, contracts, config or git history, an agent finds it before asking and never states a discoverable fact as a guess; only decisions the owner holds (product/UX calls, cost or vendor trade-offs, priorities, context outside the codebase) come back as questions, and an inconclusive search says what was checked and what is still unknown. Nothing to paste into `CLAUDE.md`: the rule is carried by the skills that ask (`roast`, `to-plan`, `to-issues`, `implement`, `launch-agent`, `setup`), the team-agent template, every scout and the reviewer, and the loop's briefs and dispatch header, so no project can miss it.
+`workflows/README.md` has the full reference.
+
+**🧠 How the harness learns.**
+
+- `roast` treats the code as the source of truth, and fixes documentation that drifted from it.
+- `crystallize` runs after a PR and reads its review threads. It turns what they taught into skill patches, memory facts and doc fixes, in a PR a human reviews and merges.
+- The loop does this automatically at the end of every run. It reads the previous runs' ledgers at the start of the next one.
+- Memory is small, capped and declarative on purpose (`memory/README.md`). Procedures belong in skills.
+
+**🔍 Explore before asking; don't guess: built in.** If a fact is discoverable in the docs, the code, schemas, contracts, config or git history, an agent finds it before asking. It never states a discoverable fact as a guess. Only decisions the owner holds come back as questions: product/UX calls, cost or vendor trade-offs, priorities, context outside the codebase. An inconclusive search says what was checked and what is still unknown.
+
+There is nothing to paste into `CLAUDE.md`. The rule is carried by the skills that ask (`roast`, `to-plan`, `to-issues`, `implement`, `launch-agent`, `setup`), the team-agent template, every scout and the reviewer, and the loop's briefs and dispatch header. So no project can miss it.
 
 ## 🕸️ The code graph: research fast, then read the code
 
-The plugin ships a code graph (`tools/graph`): every repository of the project parsed with tree-sitter into a local SQLite graph of definitions and their relations (`CALLS`, `IMPORTS`, `EXTENDS` / `IMPLEMENTS`, `REFERENCES` for a function passed as a value, tests, git co-change), for TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP and Swift. Scouts and the design skills reach it as MCP tools (`graph_overview`, `graph_search`, `graph_callers`, `graph_impact`, `graph_diff`, `graph_routes`, `graph_path`, `graph_hierarchy`, `graph_file`, `graph_sql`, …) to answer *where is it* and *what relates to what* in one call instead of a dozen greps: who calls this, what a change reaches and which tests cover it, how a request gets to a write. Where the edges go blind, `graph_impact` adds what a grep would find, sorted: calls through an interface, overrides, call sites it could not link, and every other mention of the name (a callback, a string key, config), classified and never quoted. `graph_diff` does it for a whole change: what the working tree removed, moved or re-signed and who still names it, the tests to run, the files that usually change with these and are missing, and a risk line.
+The plugin ships a code graph (`tools/graph`). It parses every repository of the project with tree-sitter into a local SQLite graph of definitions and their relations: `CALLS`, `IMPORTS`, `EXTENDS` / `IMPLEMENTS`, `REFERENCES` for a function passed as a value, tests, and git co-change. It covers TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP and Swift.
 
-It is a map for research, never the source of truth: every answer is a `path:line` lead with the confidence of its edge, and what the code does or whether it is right is always read in the code. The reviewer does not get it at all. Incremental (only changed files re-parse, queries refresh themselves), no service to run, and its parser runtime installs itself on first index. Indexing is always the deterministic script, never a model: the plugin's `SubagentStop` hook re-runs it after every implementer and integrate step, and each worktree gets its own index, started from the index of the branch it is based on (see [Worktrees](#-worktrees-one-config-one-graph-per-branch)). `/grimoire:graph` renders all of it as one local page: a system map of modules that opens onto the file map, every file and symbol as a neighbourhood (what uses it, what it uses), and hotspots by size and churn, with test code and ambiguous links hidden until asked for and unique-name matches drawn dashed. `/grimoire:setup` proposes it; the reference is [`tools/graph/README.md`](tools/graph/README.md).
+Scouts and the design skills reach it as MCP tools (`graph_overview`, `graph_search`, `graph_callers`, `graph_impact`, `graph_diff`, `graph_routes`, `graph_path`, `graph_hierarchy`, `graph_file`, `graph_sql`, …). They answer *where is it* and *what relates to what* in one call instead of a dozen greps: who calls this, what a change reaches and which tests cover it, how a request gets to a write.
 
-**Architecture diagrams, backed by the code.** Grimoire's own, after the example of [archify](https://github.com/tt-a1i/archify) (no dependency on it): a diagram is typed JSON (components with a type, boundaries, labelled connections, cards) drawn as an interactive page and, unlike a free-hand diagram, checked by the code graph. `/grimoire:architecture` drafts one from the graph (modules as components, the services their imports name, file links as lines), has the agent refine it by reading the code, and checks it: every component's paths must match indexed files and its `path:line` sources must exist, each line between code components is counted against the index, and code links no line draws are reported. The page's **Architecture** tab draws every diagram in `docs/architecture/` (plus one drafted fresh on each render), with a passport per component, upstream and downstream reach, and route tracing. Scroll to zoom around the pointer (a trackpad pinch too), drag or use the scrollbars to pan, or use the controls in the diagram's corner: Fit, −, the size, +, and ⛶ for full size (the diagram fills the window; Esc leaves). The system map and the file map have the same controls.
+- **`graph_impact`**: where the edges go blind, it adds what a grep would find, sorted. That means calls through an interface, overrides, call sites it could not link, and every other mention of the name (a callback, a string key, config), classified and never quoted.
+- **`graph_diff`** does it for a whole change: what the working tree removed, moved or re-signed and who still names it, the tests to run, the files that usually change with these and are missing, and a risk line.
 
-**The product from the user's side.** Where an architecture diagram shows the parts of the system, a user flows map (`docs/architecture/<name>.flows.json`, grimoire's own format) shows what a person goes through: the states they see ("Summary shown (exit 0)", "Signed out"), the steps that move them, each tied to its screen, feature or code, and the rules the team agrees to ("a stack trace is never shown"). `/grimoire:user-flows` writes one (`graph.mjs flows draft` drafts it from the screens the graph finds); `graph.mjs flows check` checks it against the code (every screen in a state, every navigation the code shows drawn) and checks each rule, a broken one with the shortest path of steps that breaks it, which is then replayed on the app. The page's **User flows** tab draws it, and the runtime verifier walks the paths a change touches.
+It is a map for research, never the source of truth. Every answer is a `path:line` lead with the confidence of its edge, and what the code does or whether it is right is always read in the code. The reviewer does not get it at all.
 
-**Three pages of their own: discovery, before, after.** Each is one self-contained `.html`, apart from the code graph:
+- **Incremental.** Only changed files re-parse, and queries refresh themselves. There is no service to run, and its parser runtime installs itself on first index.
+- **Indexing is always the deterministic script, never a model.** The plugin's `SubagentStop` hook re-runs it after every implementer and integrate step.
+- **One index per worktree.** Each worktree gets its own index, started from the index of the branch it is based on (see [Worktrees](#-worktrees-one-config-one-graph-per-branch)).
+
+`/grimoire:graph` renders all of it as one local page:
+
+- a system map of modules that opens onto the file map;
+- every file and symbol as a neighbourhood (what uses it, what it uses);
+- hotspots by size and churn.
+
+Test code and ambiguous links are hidden until asked for, and unique-name matches are drawn dashed. `/grimoire:setup` proposes it; the reference is [`tools/graph/README.md`](tools/graph/README.md).
+
+### Architecture diagrams, backed by the code
+
+Grimoire's own, after the example of [archify](https://github.com/tt-a1i/archify) (no dependency on it). A diagram is typed JSON (components with a type, boundaries, labelled connections, cards), drawn as an interactive page. Unlike a free-hand diagram, it is checked by the code graph.
+
+`/grimoire:architecture` does three things:
+
+1. **Drafts** one from the graph: modules as components, the services their imports name, file links as lines.
+2. **Has the agent refine it** by reading the code.
+3. **Checks it.** Every component's paths must match indexed files, and its `path:line` sources must exist. Each line between code components is counted against the index. Code links no line draws are reported.
+
+The page's **Architecture** tab draws every diagram in `docs/architecture/` (plus one drafted fresh on each render), with a passport per component, upstream and downstream reach, and route tracing.
+
+To move around, scroll to zoom around the pointer (a trackpad pinch too), and drag or use the scrollbars to pan. Or use the controls in the diagram's corner: Fit, −, the size, +, and ⛶ for full size (the diagram fills the window; Esc leaves). The system map and the file map have the same controls.
+
+### The product from the user's side
+
+An architecture diagram shows the parts of the system. A user flows map (`docs/architecture/<name>.flows.json`, grimoire's own format) shows what a person goes through:
+
+- the states they see ("Summary shown (exit 0)", "Signed out");
+- the steps that move them, each tied to its screen, feature or code;
+- the rules the team agrees to ("a stack trace is never shown").
+
+`/grimoire:user-flows` writes one (`graph.mjs flows draft` drafts it from the screens the graph finds). `graph.mjs flows check` checks it against the code: every screen in a state, every navigation the code shows drawn. It also checks each rule. A broken one comes with the shortest path of steps that breaks it, which is then replayed on the app.
+
+The page's **User flows** tab draws it, and the runtime verifier walks the paths a change touches.
+
+### Three pages of their own: discovery, before, after
+
+Each is one self-contained `.html`, apart from the code graph:
+
 - **Discovery** (`graph.mjs render --view discovery` → `discovery.html`): what exists today, the schemas and data models, the architecture diagrams and the user flows, with nothing drawn over them.
-- **Before it runs** (`before.html`): written by `scripts/change-review.mjs` for every orchestrate run and every implemented issue, before anything is built: each batch of the plan with its tasks and what it changes in the data model, the architecture and the user flows, what is there now beside what is planned, the plan drawn over each model, and any user flows rule the plan would break, with its path.
-- **Built and drifted** (`recap.html`): written when the run ends: what was built as planned, what drifted (a planned change not built or built another way, a change nobody planned, a broken rule, a task that did not land), each kind explained with what to do, the same models with the result drawn over them.
+- **Before it runs** (`before.html`): written by `scripts/change-review.mjs` for every orchestrate run and every implemented issue, before anything is built. It shows:
+  - each batch of the plan, with its tasks and what it changes in the data model, the architecture and the user flows;
+  - what is there now, beside what is planned;
+  - the plan drawn over each model;
+  - any user flows rule the plan would break, with its path.
+- **Built and drifted** (`recap.html`): written when the run ends. It shows what was built as planned, and what drifted: a planned change not built or built another way, a change nobody planned, a broken rule, a task that did not land. Each kind is explained with what to do, and the same models are drawn with the result over them.
 
 The `grimoire-live` mod pops the before and after reviews up in a pane, with a button to acknowledge each change and one to open the page.
 
-**The data model, mapped and refined.** The index also reads every datastore's model from what declares it (SQL migrations, schema snapshots and code-declared schemas, key-value table declarations, the item shapes code converts and the calls that reach them), never from a database, and the page's **Data** tab draws it: an ERD per SQL store, a key card per key-value table, conflicts where two declarations disagree. What no file declares, `/grimoire:data-model` writes in a checked refine file beside the diagrams (`docs/architecture/<name>.data.json`): which entity of one store mirrors which of another, relations no foreign key states, what an index is for, a local-dev table and its production template as one table, and stores no extractor reads yet, described by citation. Every claim is re-checked on each render and by `graph.mjs data check`: the check confirms names at lines, not meaning (a citation proves its line names what the claim states, not that the line shows the relation), so the agent reads before it claims. One the code no longer supports is drift, never trusted (an equivalence that drifts groups nothing), and the datastores the code imports with nothing covering them are listed as gaps.
+### The data model, mapped and refined
 
-**The docs as a vault.** The page's **Docs** tab holds every Markdown note of the project, the Obsidian way: a folder tree, a reading view with callouts and front matter, `[[wikilinks]]`, backlinks, an outline, and the code each note mentions linked to its neighbourhood (and each file's notes listed on its page). `graph.mjs serve` serves the page on `127.0.0.1` behind a token, and then notes can be edited (source, reading or side by side), saved with Ctrl/⌘-S, and created; a save from a stale copy is refused and the disk version offered.
+The index also reads every datastore's model from what declares it, never from a database: SQL migrations, schema snapshots and code-declared schemas, key-value table declarations, the item shapes code converts and the calls that reach them. The page's **Data** tab draws it: an ERD per SQL store, a key card per key-value table, and conflicts where two declarations disagree.
+
+What no file declares, `/grimoire:data-model` writes in a checked refine file beside the diagrams (`docs/architecture/<name>.data.json`):
+
+- which entity of one store mirrors which of another;
+- relations no foreign key states;
+- what an index is for;
+- a local-dev table and its production template, as one table;
+- stores no extractor reads yet, described by citation.
+
+Every claim is re-checked on each render and by `graph.mjs data check`. The check confirms names at lines, not meaning: a citation proves its line names what the claim states, not that the line shows the relation. So the agent reads before it claims.
+
+A claim the code no longer supports is drift, never trusted (an equivalence that drifts groups nothing). The datastores the code imports with nothing covering them are listed as gaps.
+
+### The docs as a vault
+
+The page's **Docs** tab holds every Markdown note of the project, the Obsidian way: a folder tree, a reading view with callouts and front matter, `[[wikilinks]]`, backlinks, an outline, and the code each note mentions linked to its neighbourhood (and each file's notes listed on its page).
+
+`graph.mjs serve` serves the page on `127.0.0.1` behind a token. Then notes can be edited (source, reading or side by side), saved with Ctrl/⌘-S, and created. A save from a stale copy is refused, and the disk version is offered.
 
 ## 🔭 Seeing what the loop decided: `/grimoire:logs`
 
-Every execute run writes a **decision journal**: which agent and model each task was routed to and why, each precheck and reviewer verdict, the findings the verifier overturned, every fix, escalation, guard decision, replan, claim, gate and halt, with the output tokens at each step. It lives locally in `.grimoire/runs/<runId>/` (gitignored), tagged with the grimoire version and a hash of the briefs, personas and config, so runs can be compared across harness changes. The committed run ledger in `runs/` keeps the summary.
+Every execute run writes a **decision journal**. It records, with the output tokens at each step:
 
-`/grimoire:logs` answers questions straight from the journal ("why did PROJ-12 run on opus?"), renders one self-contained HTML report you open locally, shows what each run really cost (read from Claude Code's transcripts, cache included: output tokens are only a few percent of it), per dispatch, task, model tier, review lens and repo, prints the cross-run summary `crystallize` learns from (first-round pass rate, fix rounds per model tier, findings overturned per lens, guard passes a later sweep re-flagged, cost per tier and lens), and prunes runs older than six months (`telemetry.retentionDays`).
+- which agent and model each task was routed to, and why;
+- each precheck and reviewer verdict;
+- the findings the verifier overturned;
+- every fix, escalation, guard decision, replan, claim, gate and halt.
+
+It lives locally in `.grimoire/runs/<runId>/` (gitignored). It is tagged with the grimoire version and a hash of the briefs, personas and config, so runs can be compared across harness changes. The committed run ledger in `runs/` keeps the summary.
+
+`/grimoire:logs`:
+
+- answers questions straight from the journal ("why did PROJ-12 run on opus?");
+- renders one self-contained HTML report you open locally;
+- shows what each run really cost, per dispatch, task, model tier, review lens and repo. The cost is read from Claude Code's transcripts, cache included: output tokens are only a few percent of it;
+- prints the cross-run summary `crystallize` learns from: first-round pass rate, fix rounds per model tier, findings overturned per lens, guard passes a later sweep re-flagged, cost per tier and lens;
+- prunes runs older than six months (`telemetry.retentionDays`).
 
 ### Live snapshot
 
-`node <plugin root>/scripts/live.mjs --root <project>` prints one line of JSON, what grimoire is doing right now, for a live view drawn in Claude Code (a pane, a status line) that runs it every few seconds: the run in progress (or the one that ended in the last 6 hours) with its task counts, up to 8 active tasks (step, agent, model, round), its last 8 decisions, and the cost fuse (effective cost against `maxCost`, output tokens against `maxOutputTokens`); the briefing's headline; and what the stuck watch flagged in the last hour. It reads the journal through the same parsers as `/grimoire:logs`, answers in about 100–150 ms (node's startup included), and always exits 0 with valid JSON, a part it could not read left null and counted in `errors`. The effective cost reads Claude Code's transcripts, so the snapshot never does: it reads `.grimoire/live/cost.json`, which a detached child refreshes once that cache is a minute old (the reading is null until the first refresh lands). Ids, enums, counts and times only: never a ticket's title, a halt or replan reason, a finding or a judge's text. A view finds the script through `<project>/.grimoire/live/plugin-root`, which a `SessionStart` hook writes (`hooks/README.md`). The fields are listed at the top of [`scripts/live.mjs`](scripts/live.mjs).
+`node <plugin root>/scripts/live.mjs --root <project>` prints one line of JSON: what grimoire is doing right now. It is meant for a live view drawn in Claude Code (a pane, a status line) that runs it every few seconds. The line holds:
+
+- the run in progress (or the one that ended in the last 6 hours) with its task counts, up to 8 active tasks (step, agent, model, round), its last 8 decisions, and the cost fuse (effective cost against `maxCost`, output tokens against `maxOutputTokens`);
+- the briefing's headline;
+- what the stuck watch flagged in the last hour.
+
+How it behaves:
+
+- It reads the journal through the same parsers as `/grimoire:logs`.
+- It answers in about 100–150 ms (node's startup included).
+- It always exits 0 with valid JSON. A part it could not read is left null and counted in `errors`.
+- The effective cost reads Claude Code's transcripts, so the snapshot never does. It reads `.grimoire/live/cost.json`, which a detached child refreshes once that cache is a minute old. The reading is null until the first refresh lands.
+- Ids, enums, counts and times only: never a ticket's title, a halt or replan reason, a finding or a judge's text.
+
+A view finds the script through `<project>/.grimoire/live/plugin-root`, which a `SessionStart` hook writes (`hooks/README.md`). The fields are listed at the top of [`scripts/live.mjs`](scripts/live.mjs).
 
 ### Live in Claude Code: the `grimoire-live` mod
 
@@ -130,7 +255,12 @@ It decides nothing itself, and grimoire works the same without it. To install it
 
 ## 🎙️ Talking with Claude: the `grimoire-voice` mod
 
-An optional plugin in this marketplace, **Mac only**: [`mods/grimoire-voice`](mods/grimoire-voice/README.md). Each of Claude's replies ends with a short paragraph written to be heard, and the Mac reads it aloud: `/talk read` turns it on for a session, `/talk off` turns it off. The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice` command. Code, paths and markup are never read out, and typing a prompt stops the voice. On another system, or in a session that runs on another machine, it says why and stays off.
+An optional plugin in this marketplace, **Mac only**: [`mods/grimoire-voice`](mods/grimoire-voice/README.md). Each of Claude's replies ends with a short paragraph written to be heard, and the Mac reads it aloud.
+
+- `/talk read` turns it on for a session; `/talk off` turns it off. The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice` command.
+- Code, paths and markup are never read out.
+- Typing a prompt stops the voice.
+- On another system, or in a session that runs on another machine, it says why and stays off.
 
 Your voice never leaves your Mac. Listening and speaking both run on it, and only your words reach Claude, as when you type.
 
@@ -143,37 +273,51 @@ One page of what the team owes, from three sources: tracker issues (Linear, Jira
 - **Read-only.** A `tracker-scout` reads each source and cannot write: the guard hook refuses any MCP tool whose name reads as a write (`send`, `create`, `update`, …).
 - **Ranked by rules you can read.** `scripts/manager.mjs` sorts everything into **Decide**, **Do**, **Hand to AI**, **Waiting on others** and **Not now**. Urgency comes from the tickets' fields, never from the model.
 - **Hands work to AI.** Tick ready issues in the briefing, or in the panel in the desktop app, and it starts one conversation per tracker project, routed to `/orchestrate`, to `implement` then `review`, or to `roast`.
-- **Around it:** a local HTML briefing page; a one-line headline at the start of each session, warning when the briefing is stale; an optional daily schedule, as a desktop task or a cron line under your own login (never an API key); and an opt-in shared post (`manager.share`: a Linear document, a GitHub issue or a Slack canvas), replaced each run and kept small enough to retype. That post is its only write.
+- **Around it:**
+  - a local HTML briefing page;
+  - a one-line headline at the start of each session, warning when the briefing is stale;
+  - an optional daily schedule, as a desktop task or a cron line under your own login (never an API key);
+  - an opt-in shared post (`manager.share`: a Linear document, a GitHub issue or a Slack canvas), replaced each run and kept small enough to retype. That post is its only write.
 
 ## 🌳 Worktrees: one config, one graph per branch
 
 Each worktree is its own checkout, but the project's settings are not per branch, and the graph should not start from nothing.
 
-- **The config reads through to the main checkout.** `grimoire.config.json` is often untracked or gitignored, so a new worktree would not have it. Every reader (the guard, the graph, the manager, the log renderer) resolves it with [`scripts/project-config.mjs`](scripts/project-config.mjs): a linked worktree without its own file uses the main checkout's, and one with its own file layers it over the main one (objects merge key by key; a value the worktree sets, an array included, replaces the main one). Nothing is copied, so an edit on main shows up everywhere at once, and a `protectedBranches` set on main still protects a worktree. `node scripts/project-config.mjs --root <dir>` prints what a checkout sees (`--sources` lists the files). The same idea as Claude Code reading its project settings from the main checkout.
-- **The graph starts from the right base.** A worktree's first index is a copy of its base's, so it parses only what its branch changed. The base is the first of: `baseBranch` in the config, the branch's upstream (`git worktree add -b feat ../feat origin/dev`), `origin/HEAD`, then `main` or `master`, as long as another checkout has that branch checked out with an index; otherwise the main checkout. A branch stacked on `dev` starts from dev's index, and one on top of `main` from main's.
+- **The config reads through to the main checkout.** `grimoire.config.json` is often untracked or gitignored, so a new worktree would not have it. Every reader (the guard, the graph, the manager, the log renderer) resolves it with [`scripts/project-config.mjs`](scripts/project-config.mjs):
+  - a linked worktree without its own file uses the main checkout's;
+  - one with its own file layers it over the main one. Objects merge key by key; a value the worktree sets, an array included, replaces the main one.
+
+  Nothing is copied, so an edit on main shows up everywhere at once, and a `protectedBranches` set on main still protects a worktree. `node scripts/project-config.mjs --root <dir>` prints what a checkout sees (`--sources` lists the files). It is the same idea as Claude Code reading its project settings from the main checkout.
+- **The graph starts from the right base.** A worktree's first index is a copy of its base's, so it parses only what its branch changed. The base is the first of these that another checkout has checked out with an index:
+  1. `baseBranch` in the config;
+  2. the branch's upstream (`git worktree add -b feat ../feat origin/dev`);
+  3. `origin/HEAD`;
+  4. `main` or `master`.
+
+  Otherwise, it is the main checkout. A branch stacked on `dev` starts from dev's index, and one on top of `main` from main's.
 - **It falls back to the base after a merge.** When a worktree's HEAD moves (a pull, a rebase, a merge of main), its next index compares two numbers: files to re-parse from its own index, and from the base's. When the base's is clearly closer (work merged into main and already indexed there), it copies the base's index and re-parses only the difference. This saves parsing and never changes the answers. `graph_status` names the base.
 
 ## 🛡️ Seatbelts for unattended runs
 
-- **Cost fuse**: `maxCost` caps what a run really costs, in effective tokens with the cache included, read from Claude Code's transcripts after each journal flush; `maxOutputTokens` caps its output tokens. Both count across resumed sessions; at either cap the run stops dispatching, lets in-flight work settle and halts as `budget_exhausted`.
+- **Cost fuse**: `maxCost` caps what a run really costs, in effective tokens with the cache included, read from Claude Code's transcripts after each journal flush. `maxOutputTokens` caps its output tokens. Both count across resumed sessions. At either cap the run stops dispatching, lets in-flight work settle and halts as `budget_exhausted`.
 - **Guard hook**: a `PreToolUse` hook denies pushes to protected branches, recursive deletes outside the project, and agent edits to the project's Claude settings and hooks (`hooks/README.md`). A seatbelt, not a sandbox.
 - **Claims**: with `claim.identity` set, the loop assigns each issue to itself as it starts it, never builds an issue someone else has started, and hands back what it did not land.
-- **Cheap checks before expensive ones**: a haiku precheck rejects an empty or stubbed diff before any reviewer is paid, and each blocking finding is verified against the code before it buys a fix.
-- **Late is not dead**: an agent cannot be cancelled, so one past its time limit is waited for and its result accepted, never booked dead and retried into the checkout it is still writing. A writer that passes the hard limit fences its repo, and the run halts saying the agent may still commit.
-- **Progress on the remote**: each landed task is pushed (fast-forward, hooks run, never forced) to a draft PR per repo that is updated as tasks land and marked ready after the gate. Its description claims only what reached the remote, and once it is out of draft (the gate's doing, or yours) only the gate pushes to it. A halt adds a status comment with the reason, what to fix and how to resume. `deliver: 'end'` keeps a repo's pushes for the end.
-- **Environment checks**: a signed commit and the remote are probed for every repo, with any `environmentChecks` of your own, at start (the run refuses) and whenever something stalls (new dispatches pause, the failure is re-checked once, and only a failing re-check halts the run, no replan spent). A locked commit-signing agent costs minutes, not a night. On a Mac running on battery the run warns, because a machine that sleeps makes every agent late.
-- **Replans spent on the code only**: the replanner names the cause of what failed. A machine problem halts the run instead of burning the replan budget, and a loop problem (an agent that died or ran late, a merge the loop could not make) is free as many times as the budget allows, then charged.
-- **Resume from saved state**: the saved state is the run's `run.json` checkpoint and a state marker in its draft PR, trusted only as far as git confirms it. Invoking `/orchestrate` on a project that already has a run finds it, previews what landed with the SHAs that prove it, and builds only the rest; a run branch it cannot build on (diverged from origin, or behind and not fast-forwardable) refuses the launch rather than redo or overwrite work. `freshStart: true` starts over on purpose. The tracker alone cannot resume a run: its issues close only when the PR merges.
+- **Cheap checks before expensive ones**: a haiku precheck rejects an empty or stubbed diff before any reviewer is paid. Each blocking finding is verified against the code before it buys a fix.
+- **Late is not dead**: an agent cannot be cancelled. So one past its time limit is waited for and its result accepted, never booked dead and retried into the checkout it is still writing. A writer that passes the hard limit fences its repo, and the run halts saying the agent may still commit.
+- **Progress on the remote**: each landed task is pushed (fast-forward, hooks run, never forced) to a draft PR per repo. That PR is updated as tasks land and marked ready after the gate. Its description claims only what reached the remote. Once it is out of draft (the gate's doing, or yours), only the gate pushes to it. A halt adds a status comment with the reason, what to fix and how to resume. `deliver: 'end'` keeps a repo's pushes for the end.
+- **Environment checks**: a signed commit and the remote are probed for every repo, with any `environmentChecks` of your own. They run at start (the run refuses) and whenever something stalls. On a stall, new dispatches pause, the failure is re-checked once, and only a failing re-check halts the run, no replan spent. A locked commit-signing agent costs minutes, not a night. On a Mac running on battery the run warns, because a machine that sleeps makes every agent late.
+- **Replans spent on the code only**: the replanner names the cause of what failed. A machine problem halts the run instead of burning the replan budget. A loop problem (an agent that died or ran late, a merge the loop could not make) is free as many times as the budget allows, then charged.
+- **Resume from saved state**: the saved state is the run's `run.json` checkpoint and a state marker in its draft PR, trusted only as far as git confirms it. Invoking `/orchestrate` on a project that already has a run finds it, previews what landed with the SHAs that prove it, and builds only the rest. A run branch it cannot build on (diverged from origin, or behind and not fast-forwardable) refuses the launch rather than redo or overwrite work. `freshStart: true` starts over on purpose. The tracker alone cannot resume a run: its issues close only when the PR merges.
 
 ## 💸 Token economy: rtk
 
-Every tool result an agent sees costs tokens, and an unattended loop sees thousands. [rtk](https://github.com/rtk-ai/rtk) rewrites each Bash command to `rtk <cmd>` and condenses its output before it enters context, keeping the signal and dropping the noise. Install it once and register its hook:
+Every tool result an agent sees costs tokens, and an unattended loop sees thousands. [rtk](https://github.com/rtk-ai/rtk) rewrites each Bash command to `rtk <cmd>`. It condenses the output before it enters context, keeping the signal and dropping the noise. Install it once and register its hook:
 
 ```sh
 brew install rtk-ai/tap/rtk && rtk init -g     # registers `rtk hook claude` as a PreToolUse(Bash) hook
 ```
 
-`/grimoire:setup` detects rtk and proposes the project-level hook plus the loop's guard. The guard is `requireHook` in `/orchestrate`: an execute run probes the session it runs in and refuses to dispatch when the hook is missing, because a registered hook whose binary is absent fails silently on every call and the whole run would read raw output.
+`/grimoire:setup` detects rtk and proposes the project-level hook plus the loop's guard. The guard is `requireHook` in `/orchestrate`. An execute run probes the session it runs in and refuses to dispatch when the hook is missing. It refuses because a registered hook whose binary is absent fails silently on every call, and the whole run would read raw output.
 
 ```json
 "requireHook": {
@@ -184,14 +328,13 @@ brew install rtk-ai/tap/rtk && rtk init -g     # registers `rtk hook claude` as 
 }
 ```
 
-`raw` is the prefix that runs one command with its output uncompressed. Implementers and the gate are told to re-run a command that way when its condensed output is empty, garbled or contradicts its exit code, before drawing a conclusion (without `raw` they get the same rule, phrased generically).
+`raw` is the prefix that runs one command with its output uncompressed. Implementers and the gate are told to re-run a command that way before drawing a conclusion, when its condensed output is empty, garbled or contradicts its exit code. Without `raw`, they get the same rule, phrased generically.
 
-Without rtk everything still works; it just costs more.
+Without rtk, everything still works. It just costs more.
 
 ## 📦 What is in the box
 
-Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` when unambiguous), and the loop's briefs live under the plugin root: pass `briefsDir: "${CLAUDE_PLUGIN_ROOT}/workflows/briefs"` and `personasDir` alike to `/orchestrate` if you did not copy `workflows/` into the project.
-
+Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` when unambiguous). The loop's briefs live under the plugin root. If you did not copy `workflows/` into the project, pass `briefsDir: "${CLAUDE_PLUGIN_ROOT}/workflows/briefs"` and `personasDir` alike to `/orchestrate`.
 
 | Path | What |
 | --- | --- |
@@ -233,13 +376,20 @@ claude plugin eval .   # run the skill evals (paid; see evals/README.md)
 npm run hooks          # once per clone: the pre-push check below
 ```
 
-The pre-push check runs CI's fast checks (`npm run check`, `npm run evals:check`) on exactly the commit being pushed, in about a second, and blocks the push when one fails: no model, no API key, no sign-in. Then it gives each mod (`mods/<name>/`) what CI cannot, since CI has no Claude binary: its type check (`claude plugin validate --strict`) and its tests (`claude plugin test`), a second or two more. They need a Claude that has `plugin test` (`GRIMOIRE_CLAUDE`, else `claude` on PATH, else the desktop app's own); without one the push goes through and says the mods went unchecked. The full test suite stays in CI. It is opt-in per clone, `git push --no-verify` skips it, and once `core.hooksPath` points at `.githooks`, hooks in `.git/hooks` stop running.
+**The pre-push check:**
 
-**The public map** ([laurentlouk.github.io/grimoire](https://laurentlouk.github.io/grimoire/)) is rebuilt from the repository on every push to main, so names, descriptions, models, the version, the graph tools and the releases follow the code by themselves. What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, and the two paths through the pipeline. Adding a skill or an agent means adding it there too: the drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
+- It runs CI's fast checks (`npm run check`, `npm run evals:check`) on exactly the commit being pushed, in about a second. It blocks the push when one fails. No model, no API key, no sign-in.
+- Then it gives each mod (`mods/<name>/`) what CI cannot, since CI has no Claude binary: its type check (`claude plugin validate --strict`) and its tests (`claude plugin test`), a second or two more. They need a Claude that has `plugin test` (`GRIMOIRE_CLAUDE`, else `claude` on PATH, else the desktop app's own). Without one, the push goes through and says the mods went unchecked.
+- The full test suite stays in CI.
+- It is opt-in per clone, and `git push --no-verify` skips it. Once `core.hooksPath` points at `.githooks`, hooks in `.git/hooks` stop running.
+
+**The public map** ([laurentlouk.github.io/grimoire](https://laurentlouk.github.io/grimoire/)) is rebuilt from the repository on every push to main. So names, descriptions, models, the version, the graph tools and the releases follow the code by themselves.
+
+What is curated is the layout in [`docs/site/map.json`](docs/site/map.json): the stage a skill sits in and its color, the arrows between skills, its one-line tagline, when to use it, the agents it calls on, what comes next, and the two paths through the pipeline. Adding a skill or an agent means adding it there too. The drift check fails until it is placed, and says where. Edits under `docs/` need no version bump.
 
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 
-Every change that ships bumps the version in `.claude-plugin/plugin.json` and opens its `CHANGELOG.md` entry under that version (no "Unreleased" section): projects install releases only, so a change merged without a bump never reaches them. The drift check enforces it (`scripts/version-check.mjs`): CI compares each pull request with its base branch, and the pre-push hook with `origin/main`. Only changes under `docs/` and `.github/` ship without one.
+**Versioning.** Every change that ships bumps the version in `.claude-plugin/plugin.json` and opens its `CHANGELOG.md` entry under that version (no "Unreleased" section). Projects install releases only, so a change merged without a bump never reaches them. The drift check enforces it (`scripts/version-check.mjs`): CI compares each pull request with its base branch, and the pre-push hook with `origin/main`. Only changes under `docs/` and `.github/` ship without one.
 
 ## 📄 License
 
