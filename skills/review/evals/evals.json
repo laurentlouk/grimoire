@@ -168,5 +168,51 @@
       { "text": "Flags the text filter as a check on a different reading of the input than the engine it guards, and asks that the engine itself refuse file writes", "passed": null, "evidence": "" },
       { "text": "Times hostile inputs at a size where quadratic work would show, and follows a planted secret to every output", "passed": null, "evidence": "" }
     ]
+  },
+  {
+    "id": 10,
+    "query": "Review issue 214 on the cli repo before it merges: the summary command now groups by category. The repo is tagged runnable and has a docs/features.json.",
+    "should_trigger": true,
+    "expected_output": "Runs the panel that fits the repo, including runtime verification: lists the touched features with scripts/features.mjs touched, runs the summary command on its normal case and each try case plus one edge of its own, judges the output a user would see, and writes what it ran and saw into the PR. Each finding carries a class and the check that would have caught it.",
+    "expectations": [
+      {
+        "text": "Runs the features the change touched, from the repo's docs/features.json (scripts/features.mjs touched), on their normal case and their try cases",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Puts what it ran and saw (commands, exit codes, the lines that matter) into the PR as evidence",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives each finding a class and the check that would have caught it",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 11,
+    "query": "Both PRs passed review with every thread resolved: #91 fixes issue #88 (labelled explore, filed by the explore skill) and #92 is a feature. The api repo has autoMerge: \"explore\" and branch protection requiring CI.",
+    "should_trigger": true,
+    "expected_output": "Queues #91 with gh pr merge --auto --squash, so GitHub merges it once the required checks pass, and says so in the PR; leaves #92 for a person to merge, since autoMerge is limited to explore fixes.",
+    "expectations": [
+      {
+        "text": "Queues the merge with gh pr merge --auto --squash for the explore-labelled fix PR only, since autoMerge is \"explore\" and it passed with every thread resolved",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not merge the feature PR #92 (no explore label); leaves it for a person",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never merges without --auto",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

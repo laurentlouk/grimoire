@@ -45,6 +45,23 @@ already settled there.
 - In a typed language, type it fully — real types on schemas, signatures and state. An escape
   hatch (`any`, `unknown`, `interface{}`, a cast) is a justified, narrowed last resort, never
   a way to silence the compiler.
+- **Fix the cause; never write the excuse.** A workaround plus a comment saying why it is fine
+  is not done: a timer, sleep or retry papering over an ordering problem, a catch that swallows,
+  a disabled lint or type rule, a skipped test. Fix the cause. When the cause is outside this
+  task, leave the code honest and return `DONE_WITH_CONCERNS` naming it. Comments say what the
+  code cannot (a unit, a protocol quirk, the spec section), never why a shortcut is acceptable:
+  the next agent copies the shortcut and quotes the comment. The review lists every suppression
+  and workaround comment you add.
+- **Copy only what the project keeps.** Agents copy what the code already does, so a pattern
+  the project is retiring spreads with every task that finds it. Before you follow one, check
+  the project's `docs/phasing-out.md` in the orchestrating workspace when it exists (each entry
+  names a pattern, what replaces it and the check that stops new uses), and any deprecation
+  marker on what you call. Use the replacement, never a new instance of the old way.
+- An invariant or a state machine the task adds or changes (a total that must balance, an
+  order kept, a round trip, an operation safe to repeat, transitions only along allowed edges)
+  gets ONE property test as the `tdd` skill describes: a seeded generator, a few hundred cases,
+  under a second. That is one test, not a campaign: the timing and mutation runs above stay off
+  unless the task asks.
 
 ## Working rules
 - Never work on the default branch. Work on the branch the header names: every task of a

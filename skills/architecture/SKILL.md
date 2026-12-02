@@ -54,6 +54,8 @@ Use the graph to find *where* (`graph_search`, `graph_file`, `graph_impact`, or 
 
 **Cards** (`cards[]`: `title`, `color` cyan · emerald · violet · amber · rose · orange · slate, `items`): what a line cannot say: invariants, failure modes, what is deliberately left out and why. Few and short.
 
+**Rules** (`rules[]`: `from`, `to`, `message`, `allow?`): what the architecture forbids, checked against the code on every run with no model call. A rule says the code of `from` never uses the code of `to` (a call, an import, an extension, a function passed as a value, or an import of one of `to`'s `imports` packages). Every use is an error at its `path:line` carrying the `message`, so the message says what to do instead ("go through core: the UI never reaches the store"). `allow` lists path globs of the files still being moved off it: their uses are counted as left, never errors, and the entry belongs in `docs/phasing-out.md` until the count is zero. A boundary the team keeps correcting in reviews is a rule, not a comment or a memory line. Never draw a connection a rule forbids. Tests are not held to rules. Run the check in the repo's lint, its gate or its CI (`graph.mjs architecture check` exits 1 on a broken rule); on a branch, `graph_changes` lists only the uses the branch added.
+
 **Top level**: `schema: 1`, `title`, `summary` (two or three sentences: what the system does and its main path). Remove `"draft": true` once every component has been refined; replace the draft's cards.
 
 **Layout**: leave `col`/`row` out and let the page lay it out by flow (a column per step from what nothing points to, boundaries as bands). Give every component a `col` and `row` only when the check reports a boundary overlap or the reading order is wrong.

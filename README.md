@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-16-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-17-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview) plus the pieces around them that make an agent workflow repeatable: an agent roster (`AGENTS.md`), curated memory (`memory/`), and an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills. Stack-agnostic, tracker-agnostic (Jira, Linear, GitHub Issues, or other).
@@ -74,6 +74,7 @@ roast → to-plan → to-issues → build ⇄ review → PR → crystallize → 
 /grimoire:architecture  # an architecture diagram the code backs: drafted from the graph, refined from the code, checked
 /grimoire:data-model    # the data model map refined: lineage across stores, stores no extractor reads, every claim checked
 /grimoire:manager    # the briefing: what is urgent, what to decide, what to hand to AI, ranked from the tracker
+/grimoire:explore    # after a release: use the app like a user from its feature map, file each bug it reproduces
 ```
 
 `/orchestrate` needs a fourth input besides the three design artifacts: `repos`, the list of repositories with their owning agent, tags (for review-lens selection) and gate command. It previews first, with a wall-clock estimate (a strict blocked-by chain runs one task at a time). Once it runs, every landed task is pushed to one draft PR per repo, and a halted or killed run picks up where it stopped when you invoke `/orchestrate` on the same project again. Leave the session alone while it runs: a message sent to it reaches the prompts of the agents the run dispatches, so give instructions after the run, or stop it first. `workflows/README.md` has the full reference.

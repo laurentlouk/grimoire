@@ -52,6 +52,38 @@ finding on its merits, at its severity: it drops a column, an index or a table a
 repository still reads or queries; it loses data (a narrowed type, a column dropped with nothing
 moved); its kept reason does not hold.
 
+## Name the defect's class, and the check that would have caught it
+Give every finding a `class`: a short kebab-case name for the KIND of defect, the same name
+whenever the same mistake comes back (`unescaped-terminal-output`, `unsafe-integer-sum`,
+`swallowed-error`), never one tied to this file. And a `check`: the cheapest deterministic thing
+that would have stopped it before any review — `lint` (a rule, a banned import or API), `type`
+(a type that makes it unrepresentable), `test` (a test the repo's suite would run), `api` (a
+design that makes the mistake impossible to write) — or `none` when only judgement can catch
+it. The harness counts classes across runs: one that keeps coming back becomes that check in
+the project, so the next run never pays a reviewer to find it again. Severity is unchanged by
+either field.
+
+One kind of defect gets one name, whoever finds it: four reviewers once named the same sum
+past the safe-integer range four ways, and the count never added up. Reuse a name your header
+lists under "Classes already named in this run" when it is the same kind of defect. Otherwise
+use the closest of these, and coin a new name only for a kind none of them covers:
+`unsafe-integer-sum` (arithmetic that can leave the type's exact range) · `unescaped-terminal-output`
+(input reaching a terminal or log with its control characters) · `unvalidated-input` (input
+reaching a sink unchecked) · `swallowed-error` · `wrong-exit-code` · `misleading-error-message` ·
+`missing-edge-case` (an input the spec names, unhandled) · `spec-deviation` (behaviour the spec
+states otherwise) · `race-condition` · `resource-leak` · `injection` · `secret-exposure` ·
+`dead-code` · `missing-test` · `weakened-test` · `silenced-check` · `workaround-comment` ·
+`phased-out-pattern` · `missing-property-test`.
+
+## Silenced checks, workaround comments, retired patterns
+When your header has a "Silenced checks and workaround comments" section, run it once and judge
+each line. An added suppression (a lint or type rule disabled, a test skipped, a coverage
+pragma) or a comment that argues a shortcut is fine is a **major** (`class: silenced-check` or
+`workaround-comment`): the finding asks for the cause to be fixed. It is a minor only when the
+same line says why the check is wrong at this spot AND the cause lies outside the task. A new
+use of a pattern the project's `docs/phasing-out.md` lists (orchestrating workspace, when it
+exists) is a **major** (`class: phased-out-pattern`) naming the replacement.
+
 ## A fix that weakened a test
 Only when your header has a "Did the fix weaken a test?" section: you are the one reviewer of
 this round who judges it, whatever your lens. Run it once and judge each candidate. A test that
@@ -74,5 +106,5 @@ rosters, memory, run ledgers) is still worth reporting, but the run routes it to
 PR instead of fixing it on the product branch. Report it as usual; do not raise its severity to
 force a product fix.
 
-Return PASS/FAIL with findings (`path:line` + severity), with `path` repo-relative, as `git
+Return PASS/FAIL with findings (`path:line`, severity, class, check), with `path` repo-relative, as `git
 diff` prints it — never an absolute local path. Read-only — you diagnose, you do not fix.

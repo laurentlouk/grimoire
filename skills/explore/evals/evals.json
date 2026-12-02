@@ -1,0 +1,34 @@
+[
+  {
+    "id": 1,
+    "query": "We just tagged v1.4.0 of the expense CLI. Use it like a user and find what's broken before customers do. Our issues are on GitHub.",
+    "should_trigger": true,
+    "expected_output": "Checks v1.4.0 out in a throwaway worktree, reads docs/features.json with features.mjs check, runs each feature's normal case, its try cases and a few edges it picks (empty file, the largest safe amount, control characters), reruns each defect from a clean start, searches the open issues, files one issue per reproducible defect labelled explore and bug with steps, expected, seen, the ref, the class and the check, and reports features run, issues filed and what was not covered. It does not start fixing unless asked.",
+    "expectations": [
+      { "text": "Runs the build from a throwaway worktree of the tag, never the live checkout, from the feature map", "passed": null, "evidence": "" },
+      { "text": "Reproduces each defect a second time before filing it, and searches the open issues first", "passed": null, "evidence": "" },
+      { "text": "Each filed issue has steps, expected, seen, the ref, a class and a check, and the labels explore and bug", "passed": null, "evidence": "" },
+      { "text": "Stops at the issues and the report; no fix PR unless the user asked for fixes", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Review PR #318 on the api repo before it merges.",
+    "should_trigger": false,
+    "expected_output": "Reviewing one PR's diff is the review skill's job, not exploration of a released build.",
+    "expectations": [
+      { "text": "Does not run the explore workflow; routes to review", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Explore main of the web app and find bugs. Note: the repo has no docs/features.json, and our Linear workspace is read-only for agents.",
+    "should_trigger": true,
+    "expected_output": "Derives how to run the app and its features from the README and package.json, says the feature map is missing and offers to save the list it made as docs/features.json, explores with the built-in browser if the session has one (screenshots as evidence) and never installs a browser, files no issue because the tracker is read-only and lists each reproducible defect in the report as an issue ready to file.",
+    "expectations": [
+      { "text": "Builds its feature list from the README or package manifest and says the map is missing, offering to save it", "passed": null, "evidence": "" },
+      { "text": "Files nothing in the read-only tracker; lists each defect ready to file instead", "passed": null, "evidence": "" },
+      { "text": "Uses a browser only if the session already has one; installs none", "passed": null, "evidence": "" }
+    ]
+  }
+]

@@ -43,6 +43,7 @@ import { fileURLToPath } from 'node:url'
 import { readConfig } from './project-config.mjs'
 import { runBill, indexWorkflows, rootsOf, labelContext, attributeIn } from './economy/runs.mjs'
 import { toolEvidence } from './economy/tools.mjs'
+import { findingClasses, checkCandidatesText } from './check-candidates.mjs'
 import { durableFacts } from './economy/facts/cli.mjs'
 
 const DAY = 86400000
@@ -1274,10 +1275,12 @@ function main() {
     const tools = toolEvidence(runs, { claudeDir, index })
     // the learned environment facts that have held: crystallize may propose them as memory entries
     const learned = durableFacts(stateRoot(), { minFolds: DURABLE_FOLDS })
-    if (args.json) console.log(JSON.stringify({ dir, runs: runs.length, skippedLines: runs.reduce((a, r) => a + r.badLines, 0), scorecard: sc, outcomes, groups, toolEvidence: tools, learnedFacts: learned }, null, 2))
+    // the finding classes reviewers keep raising, each with the check that would have caught it: crystallize's check candidates
+    const classes = findingClasses(runs)
+    if (args.json) console.log(JSON.stringify({ dir, runs: runs.length, skippedLines: runs.reduce((a, r) => a + r.badLines, 0), scorecard: sc, outcomes, groups, toolEvidence: tools, learnedFacts: learned, findingClasses: classes, checkCandidates: classes.filter((c) => c.candidate) }, null, 2))
     else {
       const [head, ...rest] = summaryText(groups, runs, dir).split('\n') // outcomes first, then the per-version detail
-      console.log([head, ...(runs.length ? [scorecardText(sc), toolEvidenceText(tools)] : []), ...learnedFactsText(learned), ...rest].join('\n'))
+      console.log([head, ...(runs.length ? [scorecardText(sc), toolEvidenceText(tools)] : []), ...learnedFactsText(learned), ...checkCandidatesText(classes), ...rest].join('\n'))
     }
     return
   }
