@@ -38,7 +38,9 @@ def log(line):
     if not log_path:
         return
     try:
-        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        # The state folder holds the conversation: private, whoever made it (main sets the umask).
+        os.makedirs(os.path.dirname(log_path), mode=0o700, exist_ok=True)
+        os.chmod(os.path.dirname(log_path), 0o700)
         if os.path.exists(log_path) and os.path.getsize(log_path) > LOG_CAP:
             with open(log_path, "rb") as f:
                 f.seek(-LOG_CAP // 2, os.SEEK_END)
@@ -160,6 +162,7 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("file", nargs="?")
     a = ap.parse_args()
+    os.umask(0o077)  # its log and files hold what Claude said: readable by the user alone
     log_path = os.path.join(a.home, "state", "kokoro.log")
     try:
         speak(a, os.path.join(a.home, "kokoro", "models"))

@@ -28,6 +28,7 @@ import {
   pauseArgs,
   pausesOf,
   plain,
+  PRIVATE,
   READ_ON,
   RELAY,
   relayArgv,
@@ -627,6 +628,9 @@ test(`/${COMMAND}: the section, a listener at once, its answer submitted as the 
   await complete($, REPLY)
   await clock.settle()
   expect(seen.said.map((u) => u.text)).toEqual([SAID])
+  // the state folder made private (0700) first: $.fs.write makes a missing folder with the default mode
+  expect(seen.runs).toEqual([CHECK, ['/bin/sh', '-c', PRIVATE, 'grimoire-voice-state', STATE]])
+  expect(PRIVATE).toBe('umask 077 && mkdir -p "$1" && chmod 700 "$1"')
   expect(seen.writes).toEqual([[`${STATE}/last.txt`, `${SAID}\n`]])
   expect(seen.markers.map((m) => m.argv)).toEqual([['/bin/sh', '-c', SPEAKING, 'grimoire-voice-speaking', `${STATE}/playing.pid`]])
   expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, LISTENER])

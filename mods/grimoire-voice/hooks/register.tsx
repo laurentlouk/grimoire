@@ -72,6 +72,7 @@ import {
   pausesOf,
   pauseText,
   playingPid,
+  privateArgv,
   READ_ON,
   relayArgv,
   sameBand,
@@ -162,6 +163,8 @@ async function kokoro($: EngineInterface, text: string, argv: string[], signal: 
 // cut. The returned function ends the mark; the newest voice also removes the pid file, so a later
 // process given the same pid is never taken for the voice.
 async function mark($: EngineInterface, vh: string, text: string, stop: AbortController): Promise<(isNewest: boolean) => void> {
+  const made = await $.process.run(privateArgv(vh), { timeoutMs: 5000 })
+  if (made.exitCode !== 0) throw new Error(lastLine(made.stderr) || 'the state folder could not be made private')
   await $.fs.write(lastText(vh), `${text}\n`)
   const marker = $.process.spawn({ argv: speakingArgv(vh) })
   let isEnded = false

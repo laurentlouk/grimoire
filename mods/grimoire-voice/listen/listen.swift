@@ -746,9 +746,19 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
 // The name macOS shows for its permissions, which the failures tell you to allow.
 let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "grimoire-voice"
 
+// The state folder holds what you said (live.json's "heard", levels.log, the log): it is private,
+// 0700, made so when missing and tightened when not, and every file this process writes there is
+// 0600 by its umask, an atomic replace included (its temporary file is made under the umask).
+func makePrivate(_ dir: String) {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    _ = chmod(dir, 0o700)
+}
+
+umask(0o077)
 let options = parseOptions()
 if options.selftest { selftest() }
 if !options.status && options.fake.isEmpty {
+    makePrivate(options.stateDir)
     liveFile = options.stateDir + "/live.json"
     capLog()
 }

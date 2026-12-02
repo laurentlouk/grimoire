@@ -46,7 +46,7 @@ After each reply, while voice is on with `/talk`, a small app, the listener, tur
 - **Two permissions, asked once.** The first time it listens, macOS asks to allow grimoire-voice to use the microphone and speech recognition. If one is refused, listening turns off and says where to allow it, and replies are still read aloud.
 - **Talking over Claude, with headphones.** If you speak while Claude's voice plays, the listener stops the voice and takes what you said as your answer. On speakers, the Mac hears Claude too; that comes in a later release.
 - **It stops with the session.** The listener follows Claude Code's process and the mod's: if either goes, it stops within half a second. Its menu bar icon pauses it, and listening turns off until `/talk` again.
-- **Its log stays on your Mac**, at `~/.claude/grimoire-voice/state/listen.log`, emptied once it passes 1 MB.
+- **Its log stays on your Mac**, at `~/.claude/grimoire-voice/state/listen.log`, emptied once it passes 1 MB. The `state` folder, which holds what you said, is readable by you alone (0700, its files 0600), however it was made.
 
 ## The band
 

@@ -9,12 +9,12 @@
 #   listen/tests/run.sh                every case
 #   listen/tests/run.sh answer open    only these
 #
-# The cases: selftest, answer, noun, open, reset, noise, locale, sigterm, talkover. `--selftest`
-# needs no permission and runs first. The others need Speech Recognition allowed for the test
-# build's bundle identifier: local.grimoire-voice.listen once listening has been turned on with
-# /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID names (one already allowed).
-# `--status` checks it first, which asks nothing; when it is not allowed the run stops there rather
-# than raise macOS's dialog.
+# The cases: selftest, answer (and private, the state folder's mode after it), noun, open, reset,
+# noise, locale, sigterm, talkover. `--selftest` needs no permission and runs first. The others
+# need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
+# once listening has been turned on with /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID
+# names (one already allowed). `--status` checks it first, which asks nothing; when it is not
+# allowed the run stops there rather than raise macOS's dialog.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 id=${GRIMOIRE_VOICE_TEST_ID:-local.grimoire-voice.listen}
@@ -168,6 +168,17 @@ if wanted answer; then
     pass answer "sent once, ${pause} s after its last words: \"$text\""
   else
     fail answer "wanted the answer sent once (code 0) 2.5 to 4.5 s after its last words; sent after ${pause} s, ended $(ended answer): \"$text\""
+  fi
+fi
+
+# The state folder holds what was said: the listener keeps it private, 0700 (launch made it 0755),
+# and what it writes there 0600.
+if wanted answer; then
+  modes=$(stat -f '%Lp' "$work/answer" "$work/answer/live.json" 2>&1 | tr '\n' ' ')
+  if [ "$modes" = "700 600 " ]; then
+    pass private "the state folder is 0700 after a run, and live.json 0600"
+  else
+    fail private "wanted the state folder 0700 and live.json 0600; got $modes"
   fi
 fi
 

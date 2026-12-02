@@ -305,13 +305,16 @@ export const NO_TOOLS =
 // `$.process.spawn` streams. The listener follows the relay (`--owner $$`): whatever ends the relay
 // (the mod letting go of it, the module unloading) ends the listener within half a second. Once the
 // app has ended, the pipe is opened once more without blocking, which frees a `cat` still waiting
-// for an app that never came, with the reason when `open` failed, and is removed.
+// for an app that never came, with the reason when `open` failed, and is removed. The state folder
+// holds what the person said (the log, the live state), so the relay makes it private first, and
+// tightens one that exists already: `mkdir -p` would leave an older folder as it found it.
 //   $1 the state folder, $2 the app, then the listener's own arguments
 export const RELAY = [
+  'umask 077',
   'state=$1 app=$2',
   'shift 2',
   'fifo=$state/listen-$$.fifo',
-  'mkdir -p "$state" && rm -f "$fifo" && /usr/bin/mkfifo -m 600 "$fifo" || exit 1',
+  'mkdir -p "$state" && chmod 700 "$state" && rm -f "$fifo" && /usr/bin/mkfifo -m 600 "$fifo" || exit 1',
   'cat "$fifo" &',
   'reader=$!',
   '{',
@@ -338,6 +341,12 @@ export const relayArgv = (vh: string, p: Pauses, owner?: string) => [
 // person's) and state/playing.pid a process alive while they are said. When the person talks over
 // the voice, the listener ends that process, and the mod cuts the voice.
 export const lastText = (vh: string) => `${stateFolder(vh)}/last.txt`
+
+// The state folder made private (0700) before the mod writes in it: what it holds is the
+// conversation, and $.fs.write would make a missing folder with the default mode. Its files are
+// then out of anyone else's reach, whatever mode $.fs.write gives them (it takes none).
+export const PRIVATE = 'umask 077 && mkdir -p "$1" && chmod 700 "$1"'
+export const privateArgv = (vh: string) => ['/bin/sh', '-c', PRIVATE, 'grimoire-voice-state', stateFolder(vh)]
 export const playingPid = (vh: string) => `${stateFolder(vh)}/playing.pid`
 export const SPEAKING = 'echo $$ > "$1"; exec /bin/sleep 3600'
 export const speakingArgv = (vh: string) => ['/bin/sh', '-c', SPEAKING, 'grimoire-voice-speaking', playingPid(vh)]
