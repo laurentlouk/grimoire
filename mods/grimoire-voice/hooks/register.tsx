@@ -20,17 +20,22 @@
 //   - Listening (spec D3, D9, D6): after each reply, one listener (listen/listen.swift, built from
 //     its source on this Mac the first time, into the voice folder) hears one answer, on this Mac
 //     only, and the mod submits it as the person's own words once they pause: 2.5 s, or 5 s when
-//     the sentence is left open (`/talk pause` sets both). Nothing listens, and nothing is sent,
-//     while Claude works: any prompt that starts a turn (typed, another session's, a plugin's)
-//     stops it. Without the Command Line Tools, or where it fails, voice stays on, read-only, and
-//     says why.
+//     the sentence is left open (`/talk pause` sets both). Without the Command Line Tools, or where
+//     it fails, voice stays on, read-only, and says why.
+//   - Interrupting by voice (spec D8): while Claude works, in any turn of the main agent while
+//     listening is on (a typed prompt's, another session's, a plugin's, a spoken answer's), a
+//     listener hears interruption words only: stop, wait, hold on, hang on, pause. One aborts that
+//     turn ($.turn.abort), and only the words said with it or right after are sent, once, as the
+//     next message, once the turn has ended. Nothing else said while Claude works is ever sent. An
+//     interruption heard as the turn ends anyway aborts nothing: the next turn is never stopped.
 //   - Talking over Claude (spec D5): while listening is on, the listener plays the voice itself, from
 //     a queue of sentence files the voice writes into state/play/, so that the Mac's echo cancellation
 //     removes it from the microphone. Speaking over it, or a stop word, cuts it; a listener that ends
 //     first leaves the rest of the reply to the mod, which plays it as read-only does.
-//   - The band above the prompt (spec D12): Starting, Listening, Hearing you, Claude is speaking,
-//     drawn by hooks/meter.tsx where the surface runs Client modules, one line of text elsewhere.
-//     On while voice is on; `/talk band off` hides it for every session.
+//   - The band above the prompt (spec D12): Starting, Listening, Hearing you, Listening for stop
+//     (while Claude works), Claude is speaking, drawn by hooks/meter.tsx where the surface runs
+//     Client modules, one line of text elsewhere. On while voice is on; `/talk band off` hides it
+//     for every session.
 //   - The roast offer (spec D13): when grimoire's roast starts while voice is off, a dialog asks
 //     whether to talk it through: voice on, read-only, not now, or never again (kept for every
 //     session, `/talk ask-on-roast` brings it back). While voice is on, the roast's own prompt asks
@@ -417,21 +422,31 @@ async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string)
 
 // ── answering by voice ──
 
-// The listener hearing the answer under way: one per reply (--once), behind its relay. A newer one,
-// a prompt that starts a turn, /talk read and /talk off let go of the relay, and the listener ends
-// with it. Nothing listens, and nothing is sent, while Claude works (spec D3), so `listening` counts
-// every stop and every turn started: a listen remembers the count it was asked at, and gives up
-// after each wait (the build, the engine's answers, the listener's end) once the count has moved,
-// the last check right before its answer is submitted. Like the voice, a reload forgets it, and the
-// module's children die with it. `since` is when it started, for the band.
+// One listener at a time, behind its relay (--once): after each reply, one that hears the answer;
+// while Claude works, one per turn of the main agent that hears interruption words only (spec D8,
+// --interrupt-only), then the answer they open. A newer one, a prompt that starts a turn, /talk read
+// and /talk off let go of the relay, and the listener ends with it. `listening` counts every stop,
+// and each listen stops the one before: a listen remembers the count it started at, and gives up
+// after each wait (the build, the engine's answers, the listener's end, the abort) once the count
+// has moved, the last check right before its words are submitted. Like the voice, a reload forgets
+// it, and the module's children die with it. `since` is when it started, for the band; `work` the
+// turn it watches, null for an answer.
 type Relay = ReturnType<EngineInterface['process']['spawn']>
-let listener: { relay: Relay; since: number } | null = null
+let listener: { relay: Relay; since: number; work: string | null } | null = null
 let listening = 0
 
-// Listens asked for and not yet running (a build to wait for, the engine's answers): a reply queued
-// meanwhile waits for the listener rather than play here.
+// Listens for an answer asked for and not yet running (a build to wait for, the engine's answers): a
+// reply queued meanwhile waits for that listener rather than play here. A listener while Claude
+// works never plays the voice, so a reply queued then (a voice's sample) is played here.
 let opening = 0
-const isUnheard = () => listener === null && opening === 0
+const isUnheard = () => (listener === null || listener.work !== null) && opening === 0
+
+// The main agent's turn while it runs (turn.start to turn.complete), and the one an interruption is
+// aborting, with what its end wakes. The words of an interruption wait for that end, ABORT_WAIT_MS at
+// most once the abort is accepted.
+let working: string | null = null
+let aborting: { turnId: string; ended: () => void } | null = null
+const ABORT_WAIT_MS = 5000
 
 function stopListening() {
   listening += 1
@@ -480,35 +495,38 @@ function build($: EngineInterface, s: Settings): Promise<void> {
   return building
 }
 
-// One listener for one answer, asked for when the count stood at `asked`: after a build under way,
-// and only if nothing stopped listening or started a turn since. Its JSON lines arrive in pieces on
-// the relay's output: what it says of the voice is acted on as it comes (heardVoice), while its turn
-// lasts; how it ended decides what follows (settle). Once it has ended, or did not start, a reply it
-// left unread is played by the mod (takeOver), unless another listener is on its way.
-async function listen($: EngineInterface, asked = listening) {
-  opening += 1
-  let isOpening = true
+// One listener: while Claude works, for its turn (`working`), else for the answer to a reply. It
+// stops the one before at once, and starts after a build under way, only if nothing stopped
+// listening or started another since, and only while the turn it was asked for still runs (or none
+// does). Its JSON lines arrive in pieces on the relay's output: what it says of the voice
+// (heardVoice), and an interruption (interrupt), is acted on as it comes, while its turn lasts; how
+// it ended decides what follows (settle). Once it has ended, or did not start, a reply left unread
+// is played by the mod (takeOver), unless a listener for its answer is on its way.
+async function listen($: EngineInterface) {
+  stopListening()
+  const turn = listening
+  const work = working
+  if (work === null) opening += 1
+  let isOpening = work === null
   const opened = () => {
     if (isOpening) opening -= 1
     isOpening = false
   }
   try {
     if (building) await building.catch(() => {})
-    if (asked !== listening) return
-    stopListening()
-    const turn = listening
     const [m, s, env, since] = await Promise.all([
       read($, mode),
       settings($),
       $.process.hookEnv().catch(() => ({}) as Record<string, string>),
       $.clock.now().catch(() => 0),
     ])
-    if (turn !== listening || m !== 'talk') return
-    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID) })
-    const me = { relay, since }
+    if (turn !== listening || m !== 'talk' || work !== working) return
+    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null) })
+    const me = { relay, since, work }
     listener = me
     opened()
     const events: ListenerEvent[] = []
+    let interrupted: Promise<boolean> | null = null
     let rest = ''
     let failed = ''
     try {
@@ -517,14 +535,18 @@ async function listen($: EngineInterface, asked = listening) {
         const lines = listenerLines(rest + piece.text)
         rest = lines.rest
         events.push(...lines.events)
-        for (const e of lines.events) if (e.type === 'speaking' && turn === listening) heardVoice(e)
+        for (const e of lines.events) {
+          if (turn !== listening) continue
+          if (e.type === 'speaking') heardVoice(e)
+          else if (e.type === 'interrupt' && work !== null && interrupted === null) interrupted = interrupt($, work, turn)
+        }
       }
     } catch (err) {
       failed = `The listener could not start (${message(err)}).`
     } finally {
       if (listener === me) listener = null
     }
-    await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events), turn)
+    await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events), turn, work === null ? null : (interrupted ?? Promise.resolve(false)))
   } finally {
     opened()
     if (speaking?.queue && isUnheard()) void takeOver($, speaking)
@@ -534,12 +556,16 @@ async function listen($: EngineInterface, asked = listening) {
 // How a listener ended, once it has: nothing follows if listening stopped or a prompt started a turn
 // since it began (`turn`), even after its end, since that turn runs now and the answer would land in
 // it. Otherwise an answer is submitted as the person's own words, and the voice stops: they are
-// answering. The next reply listens again. A stop from the listener's menu, or a failure (a locale
-// this Mac cannot recognize itself, a permission refused), turns listening off with its reason; a
-// listener that ended without a word is said once, and the next reply starts another.
-async function settle($: EngineInterface, s: Settings, end: Heard, turn: number) {
+// answering. A listener while Claude works (`interrupted` not null) sends only the words of an
+// interruption that aborted its turn, once that turn has ended, and only if nothing stopped it
+// meanwhile (a typed prompt wins). The next turn, or reply, listens again. A stop from the
+// listener's menu, or a failure (a locale this Mac cannot recognize itself, a permission refused),
+// turns listening off with its reason; a listener that ended without a word is said once, and the
+// next reply starts another.
+async function settle($: EngineInterface, s: Settings, end: Heard, turn: number, interrupted: Promise<boolean> | null) {
   if (turn !== listening) return
   if (end.kind === 'sent') {
+    if (interrupted !== null && (!(await interrupted) || turn !== listening)) return
     stopVoice('an answer')
     await $.prompt.submit({ text: end.text, asUser: true }).catch((err: unknown) => {
       $.ui.toast(`grimoire-voice: your spoken answer could not be sent (${message(err)}): ${end.text.slice(0, 200)}`, { timeoutMs: 12000 })
@@ -553,11 +579,41 @@ async function settle($: EngineInterface, s: Settings, end: Heard, turn: number)
   }
 }
 
+// An interruption word heard while Claude works (spec D8): the turn the listener watches is aborted,
+// if it still runs and nothing stopped that listener since, and the voice with it; then its end is
+// awaited, so that the words said with the interruption go in only once it has ended. Resolves
+// whether it was aborted. A turn that has ended meanwhile aborts nothing: $.turn.abort names the
+// turn, and rejects for any other, so the next one is never stopped. An abort refused while the
+// turn still runs is said, and a new listener watches the turn.
+async function interrupt($: EngineInterface, turnId: string, turn: number): Promise<boolean> {
+  if (working !== turnId || turn !== listening) return false
+  stopVoice('an interruption')
+  let ended = () => {}
+  const end = new Promise<void>((resolve) => {
+    ended = resolve
+  })
+  aborting = { turnId, ended }
+  try {
+    await $.turn.abort({ turnId })
+  } catch (err) {
+    if (aborting?.turnId === turnId) aborting = null
+    if (working === turnId && turn === listening) {
+      $.ui.toast(`grimoire-voice: Claude could not be stopped by voice (${message(err)}). Esc stops it.`, { timeoutMs: 12000 })
+      void listen($).catch(() => {})
+    }
+    return false
+  }
+  if (aborting?.turnId === turnId) await Promise.race([end, $.clock.sleep(ABORT_WAIT_MS)])
+  if (aborting?.turnId === turnId) aborting = null // its end never came: no longer under way
+  return true
+}
+
 // `/talk` and `/talk read`: listening too, or speaking only. Listening needs the listener: built
 // already, built now in the background, or, without the Command Line Tools, voice read-only with
 // what to install. Claude is told about voice only when it turns on from off: the section is the same.
-// `isNow` false is the roast's dialog, inside a turn about to run: listening then starts where it
-// does after any reply, at the turn's end, never during it, even once a build has ended.
+// `isNow` false is the roast's dialog: typed, inside a turn about to run, whose start brings the
+// listener for interruption words; called by Claude (the Skill tool), inside a turn running, which
+// gets it now.
 async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk', isNow = true) {
   const fromOff = was === 'off'
   const context = fromOff ? [SECTION] : undefined
@@ -577,7 +633,7 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk',
   const built = isNow ? ' The listener is built on this Mac first, once; it listens as soon as it is ready.' : ' The listener is built on this Mac first, once.'
   const text = `${TALK_ON}${can === 'build' ? built : ''}${fromOff ? await firstTime($) : ''}`
   if (can === 'build') void build($, s).catch(() => {})
-  if (isNow) void listen($).catch(() => {})
+  if (isNow || working !== null) void listen($).catch(() => {})
   return { text, context, isTextDisplayOnly: true as const }
 }
 
@@ -774,12 +830,24 @@ export const register: Register = (on) => {
     return { ...composed, sections: [...composed.sections.filter((s) => s.id !== SECTION_ID), { id: SECTION_ID, text: SECTION, scope: 'session' as const }] }
   })
 
-  // Spoken without waiting: the turn ends now, the voice goes on (and a toast that fails in speak's
-  // catch is dropped, never left unhandled). A newer reply cuts the older voice even when it has
-  // nothing to say itself. While listening is on, the answer is listened for at once, and the
-  // listener plays the voice, so the person can talk over it (speak before listen: the reply's queue
-  // then waits for the listener on its way).
+  // Claude has stopped working. A turn aborted by voice keeps its listener, which hears the words to
+  // send and wakes the interruption waiting for this end; one stopped otherwise (Esc) stops it, and
+  // nothing listens until the next turn. A reply is spoken without waiting: the turn ends now, the
+  // voice goes on (and a toast that fails in speak's catch is dropped, never left unhandled). A newer
+  // reply cuts the older voice even when it has nothing to say itself. While listening is on, the
+  // answer is listened for at once, and the listener plays the voice, so the person can talk over it
+  // (speak before listen: the reply's queue then waits for the listener on its way).
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      const a = aborting
+      const isByVoice = e.isAborted && a?.turnId === e.turnId
+      working = null
+      if (a?.turnId === e.turnId) {
+        aborting = null
+        a.ended()
+      }
+      if (e.isAborted && !isByVoice) stopListening()
+    }
     const now = e.agentId === undefined && !e.isAborted ? await read($, mode) : 'off'
     if (now !== 'off') {
       // The poll stopped at a session's end that left voice on (a /clear): the band follows again.
@@ -789,6 +857,16 @@ export const register: Register = (on) => {
       if (text) void speak($, text).catch(() => {})
       if (now === 'talk') void listen($).catch(() => {})
     }
+    return next(e)
+  })
+
+  // Claude starts working: a turn of the main agent, whatever started it. While listening is on, a
+  // listener hears interruption words only, for this turn (spec D8); it stops the one before. A
+  // subagent's turn is not Claude's to interrupt.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    working = e.turnId
+    if ((await read($, mode)) === 'talk') void listen($).catch(() => {})
     return next(e)
   })
 
@@ -805,15 +883,18 @@ export const register: Register = (on) => {
     return { ...computed, text: roastPrompt(computed.text, isTurnedOn) }
   })
 
-  // Any prompt stops the listening: it starts a turn, and nothing listens while Claude works,
-  // whoever sent it (the person, another session, a plugin, a schedule). But `/talk` itself, which
-  // starts or stops listening on its own, and the mod's own spoken answer, sent once its listener
-  // has ended. Only a typed prompt stops the voice: the person answered with the keyboard. Whatever
-  // happens here, the prompt goes on.
+  // A prompt that starts a turn stops the listener, whoever sent it (the person, another session, a
+  // plugin, a schedule): an answer heard after it would land in that turn, and the turn's start
+  // brings a listener for interruption words. One delivered into the running turn, or typed over it,
+  // leaves the listener that watches it, unless an interruption is under way: a typed prompt then
+  // wins over the words still to come. `/talk` itself starts or stops listening on its own, and the
+  // mod's own spoken answer is sent once its listener has ended. Only a typed prompt stops the voice:
+  // the person answered with the keyboard. Whatever happens here, the prompt goes on.
   on('prompt.submit', ($, e, next) => {
     const isOwnAnswer = e.origin.kind === 'plugin' && e.origin.name === $.plugin.name && e.origin.asUser === true
-    if (e.origin.kind === 'composer') stopVoice('a typed prompt')
-    if (e.command?.name !== COMMAND && !isOwnAnswer) stopListening()
+    const isTyped = e.origin.kind === 'composer'
+    if (isTyped) stopVoice('a typed prompt')
+    if (e.command?.name !== COMMAND && !isOwnAnswer && (e.turnId === undefined || (isTyped && aborting !== null))) stopListening()
     return next(e)
   }).catch(($, e, next) => next(e))
 

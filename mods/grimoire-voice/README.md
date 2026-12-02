@@ -4,7 +4,7 @@ Talk with Claude on a Mac. Each reply ends with a short paragraph written to be 
 
 **Your voice never leaves your Mac. Listening and speaking both run on it, and only your words reach Claude, as when you type.**
 
-This release reads replies aloud, in a natural voice once you have said yes to its download, then listens for your answer and sends it once you pause, waiting longer when your sentence is left open. A band above the prompt shows what it hears. You can talk over Claude, on speakers too. A roast offers to be talked through when it starts.
+This release reads replies aloud, in a natural voice once you have said yes to its download, then listens for your answer and sends it once you pause, waiting longer when your sentence is left open. A band above the prompt shows what it hears. You can talk over Claude, on speakers too, and stop Claude while it works by saying "stop". A roast offers to be talked through when it starts.
 
 ## Commands
 
@@ -12,7 +12,7 @@ The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice
 
 | Command | What |
 | --- | --- |
-| `/talk` | Voice on in this session: Claude's replies are spoken, then the Mac listens for your answer and sends it as your prompt. Asked again, says whether voice is on, and the commands. |
+| `/talk` | Voice on in this session: Claude's replies are spoken, then the Mac listens for your answer and sends it as your prompt; while Claude works, it listens for "stop" and the like only. Asked again, says whether voice is on, and the commands. |
 | `/talk read` | Voice on in this session, read-only: Claude's replies are spoken, the microphone stays off. From `/talk`, it stops listening and keeps the voice. |
 | `/talk off` | Voice off in this session. |
 | `/talk voices` | Lists the voices: Kokoro's 54, grouped American and British, female and male, then the other languages'; before Kokoro, the Mac's, grouped by accent. |
@@ -30,7 +30,7 @@ You can also ask Claude in words ("a British voice, please"): while voice is on,
 
 When grimoire's roast starts while voice is off (`/grimoire:roast`, or Claude running the skill), a dialog asks: *Talk this roast through?*
 
-- **Voice on** turns voice on, as `/talk` does. Nothing listens while Claude works on the roast's first question: the listener starts once that reply ends, as after any reply.
+- **Voice on** turns voice on, as `/talk` does. While Claude works on the roast's first question, the microphone listens for interruption words only, as in any turn; the answer is listened for once that reply ends.
 - **Read-only voice** turns voice on as `/talk read` does: replies are read aloud, and the microphone stays off.
 - **Not now** leaves voice off for this roast. Closing the dialog does the same. The next roast asks again.
 - **Don't ask again** keeps the roast from asking, in every session, until `/talk ask-on-roast`.
@@ -43,7 +43,7 @@ The dialog never shows while voice is on, and never where voice cannot run. Whil
 - **Left out of speech:** code (blocks and spans), file paths, links' addresses, tables and markdown.
 - **A reply without a 🔊 paragraph:** its first 400 characters are spoken, cleaned the same way. An empty reply says nothing.
 - **Never spoken:** a subagent's turn, or a turn you interrupted.
-- **Typing a prompt stops the voice**, and the listening. So does a newer reply, and `/talk off`.
+- **Typing a prompt stops the voice.** So does a newer reply, an interruption word while Claude works, and `/talk off`.
 
 Claude is told about voice in two ways. A system section asks for the 🔊 paragraph while voice is on, and a conversation keeps the system prompt it started with. So turning voice on or off also leaves Claude a note, and the change holds from the next reply.
 
@@ -51,7 +51,8 @@ Claude is told about voice in two ways. A system section asks for the 🔊 parag
 
 After each reply, while voice is on with `/talk`, a small app, the listener, turns your answer into text on your Mac and sends it as your prompt, as if you had typed it, once you stop for 2.5 seconds. Pauses are counted from your last new word, so noise and breathing do not hold the answer open, and fillers alone ("um", "uh") send nothing.
 
-- **A sentence left open waits longer.** When your last word is a conjunction, a preposition, an article or a particle ("like", "as in", "because", "the"), as Apple's on-device language tagger reads it, the listener waits 5 seconds instead. `/talk pause` changes both. If half a sentence still gets through, Claude is asked to answer only "Go on." and do nothing else, so you can finish. Nothing listens, and nothing is sent, while Claude works: any prompt that starts a turn stops the listening, whether you type it or it comes from another session or a plugin, and the next reply listens again.
+- **A sentence left open waits longer.** When your last word is a conjunction, a preposition, an article or a particle ("like", "as in", "because", "the"), as Apple's on-device language tagger reads it, the listener waits 5 seconds instead. `/talk pause` changes both. If half a sentence still gets through, Claude is asked to answer only "Go on." and do nothing else, so you can finish. A prompt that starts a turn stops listening for the answer, whether you type it or it comes from another session or a plugin: what you said is not sent into that turn.
+- **Stop Claude while it works.** The microphone now stays on while Claude works, whatever started the turn (your prompt, typed or spoken, another session's, a plugin's), and listens for interruption words only: "stop", "wait", "hold on", "hang on" or "pause", opening what you say or one of its sentences ("Stop.", "Hang on, use the other file.", "OK, stop", "Yeah. Wait, …"). One stops Claude's turn at once, and what you say with it or right after is sent, once, as your next message, once the turn has stopped; "stop" alone sends nothing, and the answer is listened for as after a reply. Nothing else said while Claude works is ever sent, shown or logged: talking to someone in the room never stops the work, and an interruption word inside a sentence ("I'll wait for the bus") is not one. The limit: a sentence that opens with one is ("Wait for me!"). Words heard just as the turn ends stop nothing, and are not sent. A prompt typed meanwhile wins over the words still to come, Esc stops the listening with the turn, and `/talk read` and `/talk off` stop it all.
 
 - **On your Mac only.** The listener always uses on-device recognition. Where your Mac cannot recognize your language itself, listening stays off and says why; it never falls back to a server.
 - **Built on your Mac, on first use.** `listen/build.sh` compiles `listen/listen.swift` with the Xcode Command Line Tools into `~/.claude/grimoire-voice/VoiceListen.app`, signed so the permissions you give it survive rebuilds. It is rebuilt only when its source changes. Without the tools, voice stays read-only and names `xcode-select --install`.
@@ -63,7 +64,7 @@ After each reply, while voice is on with `/talk`, a small app, the listener, tur
 
 ## The band
 
-While voice is on, a band above the prompt says what is happening: **Starting** while the listener opens (and macOS may ask for the microphone), **Listening**, **Hearing you** with your microphone's level and the words heard so far, **Claude is speaking** with a moving wave, **Paused**, **Microphone in use** (another app has it) and **Not listening**. It reads the listener's live state, `~/.claude/grimoire-voice/state/live.json`, which the listener writes ten times a second; a state older than 2 seconds counts as gone. In the desktop app and the terminal it is drawn by `hooks/meter.tsx`, which moves between polls on its own; elsewhere it is one line of text. It is on by default, and `/talk band off` hides it in every session.
+While voice is on, a band above the prompt says what is happening: **Starting** while the listener opens (and macOS may ask for the microphone), **Listening**, **Hearing you** with your microphone's level and the words heard so far, **Listening for stop** while Claude works (the microphone is on, and only an interruption word is heard), **Claude is speaking** with a moving wave, **Paused**, **Microphone in use** (another app has it) and **Not listening**. It reads the listener's live state, `~/.claude/grimoire-voice/state/live.json`, which the listener writes ten times a second; a state older than 2 seconds counts as gone. In the desktop app and the terminal it is drawn by `hooks/meter.tsx`, which moves between polls on its own; elsewhere it is one line of text. It is on by default, and `/talk band off` hides it in every session.
 
 ## The natural voice
 
@@ -114,7 +115,7 @@ The install has tests of its own, with `fetch` and the commands faked: nothing i
 node --test engine/
 ```
 
-The listener has tests that run it for real, on spoken answers made with `say` at run time and mixed with silence and noise by `listen/tests/mix.mjs`: an answer sent after its pause, one ending on a noun sent at 2.5 seconds, one ending on "like" that waits 5, an answer the recognizer restarts in the middle of, one whose recognition is replaced halfway, as headphones in or out replace it, noise and fillers that send nothing, a locale the Mac cannot recognize itself, and a stop. Then the listener plays Claude's voice from a queue, rendered offline into a file so nothing is heard, with Claude's echo mixed in 26 dB down, as the echo cancellation leaves it: echo alone and echo with noise are never cut, nor is a hyphenated echo; talking over it cuts it at once, empties the queue and sends only your words, with a dropped word in the echo too; with headphones two words cut it; and "OK, stop" cuts at "stop" when Claude's own sentence says "stop". First, `voice-listen --selftest` checks its pure rules on tables (the open sentence, the word splitter), which needs no permission. They build their own copy of the listener in a temporary folder, never in your voice folder, and need speech recognition and the microphone allowed for its identifier, which `GRIMOIRE_VOICE_TEST_ID` sets (`local.grimoire-voice.listen` by default). They take about five minutes; `sh listen/tests/run.sh selftest` runs the selftest alone:
+The listener has tests that run it for real, on spoken answers made with `say` at run time and mixed with silence and noise by `listen/tests/mix.mjs`: an answer sent after its pause, one ending on a noun sent at 2.5 seconds, one ending on "like" that waits 5, an answer the recognizer restarts in the middle of, one whose recognition is replaced halfway, as headphones in or out replace it, noise and fillers that send nothing, a locale the Mac cannot recognize itself, and a stop. Then the listener plays Claude's voice from a queue, rendered offline into a file so nothing is heard, with Claude's echo mixed in 26 dB down, as the echo cancellation leaves it: echo alone and echo with noise are never cut, nor is a hyphenated echo; talking over it cuts it at once, empties the queue and sends only your words, with a dropped word in the echo too; with headphones two words cut it; and "OK, stop" cuts at "stop" when Claude's own sentence says "stop". While Claude works (`--interrupt-only`): chatter sends nothing and leaves no word in the log, "stop" alone says `interrupt` within a second and sends nothing, "hang on, use the other file" says `interrupt` then sends those words, chatter then "wait, use the other file" sends only the latter, "wait" and "stop" inside a sentence are no interruption, and the plugin's own voice read aloud at full level, "wait" opening it, is taken for its echo. First, `voice-listen --selftest` checks its pure rules on tables (the open sentence, the word splitter, the interruption words), which needs no permission. They build their own copy of the listener in a temporary folder, never in your voice folder, and need speech recognition and the microphone allowed for its identifier, which `GRIMOIRE_VOICE_TEST_ID` sets (`local.grimoire-voice.listen` by default). They take about six minutes; `sh listen/tests/run.sh selftest` runs the selftest alone:
 
 ```bash
 sh listen/tests/run.sh

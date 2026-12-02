@@ -23,6 +23,15 @@
 // Pause/Resume. Headphones in or out restart the engine; another app's voice-processing capture
 // taking the microphone (a call) pauses listening until it lets go, and the listener says so.
 //
+// While Claude works (spec D8, `--interrupt-only`), it listens for interruption words only:
+// "stop", "wait", "hold on", "hang on" or "pause" (`interruptions`), opening what is said or one of
+// its sentences, alone or after one word set off by a comma, said as an interjection, or "Claude"
+// ("OK, stop", "Oh wait"). One says {"type":"interrupt","words":"…"} at once (the plugin aborts
+// Claude's turn), and the words said with it or after it are then an answer like any other, sent at
+// the pause; an interruption word alone sends nothing. Anything else said is chatter: never sent,
+// never shown in the band or the menu, its words never logged, and dropped at each pause. It never
+// plays the voice: a reply the plugin reads aloud meanwhile is taken for its echo.
+//
 // It runs as VoiceListen.app, launched with `open` (listen/build.sh), so macOS asks for the
 // microphone and speech recognition in its own name. stdout reaches the caller through a named
 // pipe, `--owner` ends it when any process it names ends, and SIGTERM cancels it. The last line
@@ -31,9 +40,12 @@
 //
 //   voice-listen [--pause 2.5] [--open-pause 5] [--locale en-US] [--state DIR] [--owner PID]… [--pidfile PATH]
 //   voice-listen --once ...          one answer, then exit (the plugin starts one per reply)
+//   voice-listen --interrupt-only ...  interruption words only, while Claude works (with --once,
+//                                    one per turn): what follows one is the answer
 //   voice-listen --status            print permissions and recognizer state, no prompt
-//   voice-listen --selftest          check the pure rules (the open sentence, the word splitter)
-//                                    on tables, no permission; exit 0 when every case passes
+//   voice-listen --selftest          check the pure rules (the open sentence, the word splitter,
+//                                    the interruption words) on tables, no permission; exit 0 when
+//                                    every case passes
 //   voice-listen --fake "text" ...   emit these utterances and exit (tests, no microphone)
 //   voice-listen --file AUDIO ...    feed a recording instead of the microphone, at its own pace
 //                                    (tests the recognition and the pause, without a voice); the
@@ -45,9 +57,9 @@
 // you said, stays on the Mac, and starts over past about 1 MB, as state/levels.log does.
 //
 // While it runs it writes state/live.json ten times a second for the band:
-// {"t": ms, "mode": "starting|listening|hearing|speaking|paused|held|error|off", "level": 0…1, "heard": "…"}
-// ("held": another app holds the microphone). state/levels.log records the microphone's level each
-// tick while the voice plays.
+// {"t": ms, "mode": "starting|listening|hearing|working|speaking|paused|held|error|off", "level": 0…1, "heard": "…"}
+// ("held": another app holds the microphone; "working": interruption words only, while Claude
+// works). state/levels.log records the microphone's level each tick while the voice plays.
 
 import AppKit
 import AVFoundation
@@ -64,6 +76,8 @@ struct Options {
     var status = false
     var selftest = false
     var once = false
+    // While Claude works (spec D8): interruption words only, until one is heard.
+    var interruptOnly = false
     // Every process it follows: the plugin's relay (whatever lets go of the relay ends the
     // listener) and Claude Code itself (a crashed session never leaves the microphone on).
     var owners: [pid_t] = []
@@ -88,6 +102,7 @@ func parseOptions() -> Options {
         case "--status": o.status = true
         case "--selftest": o.selftest = true
         case "--once": o.once = true
+        case "--interrupt-only": o.interruptOnly = true
         case "--owner": if let v = next(), let p = Int32(v), p > 0 { o.owners.append(p) }
         case "--pidfile": if let v = next() { o.pidfile = v }
         case "--file": if let v = next() { o.file = v }
@@ -263,6 +278,99 @@ func openEnding(_ text: String) -> String? {
     return nil
 }
 
+// The interruption words (spec D8): what stops Claude while it works, each a phrase of whole words.
+// The spec's "and the like" is the owner's to widen: these are the five it names.
+let interruptions: [[String]] = [["stop"], ["wait"], ["hold", "on"], ["hang", "on"], ["pause"]]
+let interruptionWords = Set(interruptions.joined())
+// Words that add nothing to an interruption ("stop it", "hold on a second", "wait, Claude"): said
+// with it and nothing else, nothing is sent.
+let bareWords: Set<String> = ["it", "that", "this", "there", "now", "please", "claude", "a", "sec", "second", "minute", "moment", "just", "ok", "okay", "right"]
+
+// An interruption in what was said (spec D8): a phrase of `interruptions` that opens one of its
+// sentences, alone or after one word set off by a comma, said as an interjection, or "Claude" ("OK,
+// stop", "Oh wait", "Claude stop"), fillers aside; never one inside a sentence, so "I'll wait for the
+// bus" is chatter, and talking to someone in the room never stops the work. A phrase covers whole
+// words: "stopwatch" and "stop-gap" are not one. `parts` are the recognizer's segments, each one
+// starting a sentence, as . ? ! do. Returns the phrase; what was said from the start of its sentence
+// on, the answer; and the words after the phrase, interruption and bare words left out: none is the
+// interruption alone, with nothing to send.
+func interruption(in parts: [String]) -> (phrase: String, from: String, rest: [String])? {
+    var sentences: [[Substring]] = []
+    for part in parts {
+        var current: [Substring] = []
+        for token in part.split(whereSeparator: \.isWhitespace) {
+            current.append(token)
+            if let last = token.last, ".?!".contains(last) {
+                sentences.append(current)
+                current = []
+            }
+        }
+        if !current.isEmpty { sentences.append(current) }
+    }
+    for (n, sentence) in sentences.enumerated() {
+        // its words, each with the token it comes from and whether it opens or closes that token
+        var w: [String] = []
+        var owner: [Int] = []
+        var opens: [Bool] = []
+        var closes: [Bool] = []
+        for (k, token) in sentence.enumerated() {
+            let ws = spokenWords(token)
+            for (m, word) in ws.enumerated() {
+                w.append(word)
+                owner.append(k)
+                opens.append(m == 0)
+                closes.append(m == ws.count - 1)
+            }
+        }
+        func skip(_ from: Int) -> Int {
+            var i = from
+            while i < w.count, fillers.contains(w[i]) { i += 1 }
+            return i
+        }
+        func phrase(at i: Int) -> [String]? {
+            interruptions.first { p in
+                i + p.count <= w.count && Array(w[i..<(i + p.count)]) == p && opens[i] && closes[i + p.count - 1]
+            }
+        }
+        let lead = skip(0)
+        guard lead < w.count else { continue }
+        var at = lead
+        var found = phrase(at: lead)
+        if found == nil, opens[lead], closes[lead] {
+            let next = skip(lead + 1)
+            if let p = phrase(at: next) {
+                let token = sentence[owner[lead]]
+                let isSetOff = token.last.map { ",;:".contains($0) } ?? false
+                if isSetOff || w[lead] == "claude" || isInterjection(sentence[owner[lead]...].joined(separator: " ")) {
+                    found = p
+                    at = next
+                }
+            }
+        }
+        guard let p = found else { continue }
+        let after = Array(w[(at + p.count)...]) + sentences[(n + 1)...].flatMap { $0.flatMap { spokenWords($0) } }
+        let rest = after.filter { !fillers.contains($0) && !interruptionWords.contains($0) && !bareWords.contains($0) }
+        let from = sentences[n...].map { $0.joined(separator: " ") }.joined(separator: " ")
+        return (p.joined(separator: " "), from, rest)
+    }
+    return nil
+}
+
+// Whether the first word of a text, fillers aside, is an interjection to Apple's language tagger
+// ("OK stop", "Oh wait", but not "No wait" nor "Then wait"), read in its sentence.
+func isInterjection(_ text: String) -> Bool {
+    let tagger = NLTagger(tagSchemes: [.lexicalClass])
+    tagger.string = text
+    var isIt = false
+    tagger.enumerateTags(in: text.startIndex..<text.endIndex, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation, .joinContractions]) { tag, range in
+        let word = spokenWords(text[range]).joined(separator: " ")
+        if word.isEmpty || fillers.contains(word) { return true }
+        isIt = tag == .interjection
+        return false
+    }
+    return isIt
+}
+
 // The pure rules, on tables (--selftest): what needs no microphone, no recognizer and no
 // permission. Prints one JSON line per case that fails, then the counts; exits 0 when all pass.
 func selftest() -> Never {
@@ -317,6 +425,45 @@ func selftest() -> Never {
         let kept = words(text)
         check("words", text, kept, counted, kept == counted)
         check("filler", text, isFiller(text), counted.isEmpty, isFiller(text) == counted.isEmpty)
+    }
+    // The interruption words while Claude works: the phrase heard, and what is sent with it ("" for
+    // nothing), or chatter (nil). The last match is a limit of the rule: a word set off by a comma
+    // before "wait" makes it an interruption, whatever follows.
+    let interrupts: [([String], (String, String)?)] = [
+        (["Stop"], ("stop", "")),
+        (["Stop."], ("stop", "")),
+        (["Hang on, use the other file."], ("hang on", "Hang on, use the other file.")),
+        (["OK, stop."], ("stop", "")),
+        (["No, wait, use the other file"], ("wait", "No, wait, use the other file")),
+        (["Oh wait"], ("wait", "")),
+        (["Um, stop"], ("stop", "")),
+        (["Claude stop"], ("stop", "")),
+        (["Claude, pause."], ("pause", "")),
+        (["Stop it, Claude"], ("stop", "")),
+        (["Hold on a second."], ("hold on", "")),
+        (["Stop. Stop!"], ("stop", "")),
+        (["Yeah, I know. Wait, use the other file."], ("wait", "Wait, use the other file.")),
+        (["Let's look at the logs after lunch", "Wait, use the other file"], ("wait", "Wait, use the other file")),
+        (["Stop.", "Use the other file."], ("stop", "Stop. Use the other file.")),
+        (["Honestly, wait until you see it."], ("wait", "Honestly, wait until you see it.")),
+        (["I'll wait for the bus after lunch, then we can stop by the bakery."], nil),
+        (["Let's stop by the bakery on the way."], nil),
+        (["We should hang on to the receipts."], nil),
+        (["Can you hold on to this for me?"], nil),
+        (["The bus stop is near the station."], nil),
+        (["Then wait for me."], nil),
+        (["Waiting for the build."], nil),
+        (["Stopwatch"], nil),
+        (["Stop-gap measures, mostly."], nil),
+        (["Hold the door."], nil),
+        (["Hang in there."], nil),
+        (["Um"], nil),
+        ([""], nil),
+    ]
+    for (parts, want) in interrupts {
+        let got = interruption(in: parts).map { ($0.phrase, $0.rest.isEmpty ? "" : $0.from) }
+        let show = { (x: (String, String)?) in x.map { "\($0.0) / \($0.1)" } ?? "chatter" }
+        check("interruption", parts.joined(separator: " | "), show(got), show(want), got?.0 == want?.0 && got?.1 == want?.1)
     }
     emit(["type": "selftest", "passed": passed, "failed": failed])
     exit(failed == 0 ? 0 : 1)
@@ -377,6 +524,14 @@ final class Listener: NSObject, NSApplicationDelegate {
     var renderSince = Date()
     var lastSent = ""
     var problem: String?
+    // While Claude works (--interrupt-only): listening for interruption words only, until one is
+    // heard; the words of the chatter heard so far, never logged; the request the interruption was
+    // heard in, whose answer starts at its sentence; and the reply the plugin reads aloud itself.
+    var isWatching = false
+    var watched: [String] = []
+    var watchedEcho = 0
+    var interruptedIn: Int?
+    var echoReply = ""
 
     var statusItem: NSStatusItem!
     var stateLine: NSMenuItem!
@@ -386,6 +541,7 @@ final class Listener: NSObject, NSApplicationDelegate {
     init(_ o: Options) {
         self.o = o
         recognizer = SFSpeechRecognizer(locale: Locale(identifier: o.locale))
+        isWatching = o.interruptOnly
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -516,14 +672,18 @@ final class Listener: NSObject, NSApplicationDelegate {
     // none of them in the tests, and a change of device cuts the sound at that moment anyway.
     func restartRequest(_ why: String) {
         let kept = [committed, segment].filter { !$0.isEmpty }.joined(separator: " ")
-        let (wasHeard, wasChange, wasBargedIn) = (heard, lastChange, bargedIn)
+        let (wasHeard, wasChange, wasBargedIn, wasWatched) = (heard, lastChange, bargedIn, watched)
+        let isPrivate = isWatching || interruptedIn == generation
+        let wasInterrupted = interruptedIn == generation
         newRequest()
         committed = kept
         full = kept
         heard = wasHeard
         lastChange = wasChange
         bargedIn = wasBargedIn
-        log("\(why): a fresh recognition request\(kept.isEmpty ? "" : ", keeping: \(kept)")")
+        watched = wasWatched
+        if wasInterrupted { interruptedIn = generation }
+        log("\(why): a fresh recognition request\(kept.isEmpty ? "" : isPrivate ? ", keeping what was said" : ", keeping: \(kept)")")
         refresh()
     }
 
@@ -676,7 +836,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         if isFinal && new.count < old.count { return }
         if startsOver(old, new) {
             committed = [committed, segment].filter { !$0.isEmpty }.joined(separator: " ")
-            log("the recognizer started over; kept: \(committed)")
+            log(isWatching || interruptedIn == generation ? "the recognizer started over" : "the recognizer started over; kept: \(committed)")
         }
         segment = text
         heardAgain()
@@ -686,18 +846,69 @@ final class Listener: NSObject, NSApplicationDelegate {
     // left out, and whether you talked over it.
     func heardAgain() {
         full = [committed, segment].filter { !$0.isEmpty }.joined(separator: " ")
-        // While the Mac talks, the microphone hears it too: what matches its words is its echo.
-        let yours = spoken.isEmpty ? full : withoutEcho(full, atTail: speaking && !bargedIn)
+        // While the Mac talks, the microphone hears it too: what matches its words is its echo. While
+        // Claude works, the voice is the plugin's (watchEcho), its echo all there.
+        let yours = spoken.isEmpty ? full : withoutEcho(full, atTail: (speaking && !bargedIn) || isWatching)
+        let parts = spoken.isEmpty ? [committed, segment] : [yours]
+        if isWatching { return watch(parts, echo: words(full).count - words(yours).count) }
         if !spoken.isEmpty, spokenWords(Substring(full)).count - spokenWords(Substring(yours)).count >= 3 {
             echoHeard = true
         }
         if speaking && !bargedIn && isTalkingOver(yours) { bargeIn(yours) }
-        let next = speaking && !bargedIn ? "" : yours
-        log("hearing: \(full)\(spoken.isEmpty ? "" : " (yours: \(yours))")")
+        var next = speaking && !bargedIn ? "" : yours
+        if interruptedIn == generation {
+            // The request the interruption was heard in: the answer is what was said from its
+            // sentence on, the chatter before it left out, and only once more than it was said.
+            next = interruption(in: parts).map { $0.rest.isEmpty ? "" : $0.from } ?? ""
+            log("hearing: \(next)")
+        } else {
+            log("hearing: \(full)\(spoken.isEmpty ? "" : " (yours: \(yours))")")
+        }
         guard next != heard else { return }
         if words(next) != words(heard) { lastChange = Date() }
         heard = next
         refresh()
+    }
+
+    // While Claude works: an interruption, or chatter. One says `interrupt` at once (the plugin aborts
+    // the turn, and stops the voice it reads), and listening goes on as for an answer: what was said
+    // with it, and what follows, is sent at the pause. Chatter's words are never logged, shown or sent: only
+    // that it changed, so that it is dropped at its pause (tick), and how many of its words were the
+    // voice's echo.
+    func watch(_ parts: [String], echo: Int) {
+        let now = words(full)
+        if now != watched {
+            watched = now
+            watchedEcho = echo
+            lastChange = Date()
+        }
+        guard let found = interruption(in: parts) else { return }
+        isWatching = false
+        watched = []
+        interruptedIn = generation
+        log("interrupted on \"\(found.phrase)\": Claude's turn stops, and what is said with it or after is the answer")
+        emit(["type": "interrupt", "words": found.phrase])
+        heardAgain()
+    }
+
+    // While Claude works, the plugin may still be reading the reply before aloud itself (`taken`: the
+    // listener that played it ended as this turn began). This engine does not play it, so its echo
+    // is all in the microphone: its words are taken for that echo, as the voice's own are, and a
+    // "wait" it reads never interrupts.
+    func watchEcho() {
+        guard isWatching, !speaking else { return }
+        let fm = FileManager.default
+        guard let newest = ((try? fm.contentsOfDirectory(atPath: playDir)) ?? []).filter({ !$0.hasPrefix(".") }).max() else { return }
+        let dir = playDir + "/" + newest
+        guard fm.fileExists(atPath: dir + "/taken") else { return }
+        let isOver = fm.fileExists(atPath: dir + "/end") && ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter(isSentence).isEmpty
+        guard !isOver, let text = try? String(contentsOfFile: dir + "/text", encoding: .utf8), text != spokenText else { return }
+        spokenText = text
+        spoken = spokenWords(Substring(text))
+        if newest != echoReply {
+            echoReply = newest
+            log("the plugin reads a reply aloud (\(newest)): its words are its echo")
+        }
     }
 
     // What was heard goes; what the voice says stays while it plays, since a new request (the
@@ -708,6 +919,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         segment = ""
         full = ""
         bargedIn = false
+        watched = []
         guard !speaking else { return }
         spoken = []
         spokenText = ""
@@ -801,9 +1013,11 @@ final class Listener: NSObject, NSApplicationDelegate {
     // it), stops what plays. The voice is on from its first sentence until every one has played and
     // `end` is there, or nothing more came for `waitForMore` seconds. Nothing is scheduled while the
     // engine is stopped (it could not start again after a change of device): playing on a stopped
-    // engine raises an exception that ends the listener. The voice waits for it to start again.
+    // engine raises an exception that ends the listener. The voice waits for it to start again. A
+    // listener started while Claude works (--interrupt-only) never plays it: a reply is the next
+    // listener's, and the plugin reads any other aloud itself.
     func pumpQueue() {
-        guard isPlayerReady, engine.isRunning else { return }
+        guard isPlayerReady, engine.isRunning, !o.interruptOnly else { return }
         let newest = newestReply()
         if newest != reply {
             if reply != nil { stopVoice(cut: false, why: newest == nil ? "its reply was removed, or the plugin plays it" : "a newer reply") }
@@ -919,6 +1133,7 @@ final class Listener: NSObject, NSApplicationDelegate {
 
     func tick() {
         pumpQueue()
+        watchEcho()
         render()
         watchMicrophone()
         let nowSpeaking = isVoiceOn
@@ -934,7 +1149,7 @@ final class Listener: NSObject, NSApplicationDelegate {
                 // it are taken for that echo, and listening starts clean. Words that would have (you
                 // began your answer over its last words) are kept.
                 let yours = spoken.isEmpty ? "" : withoutEcho(full, atTail: true)
-                if words(yours).isEmpty || !isTalkingOver(yours) {
+                if isWatching || words(yours).isEmpty || !isTalkingOver(yours) {
                     newRequest()
                 } else {
                     heard = yours
@@ -950,6 +1165,11 @@ final class Listener: NSObject, NSApplicationDelegate {
             echoHeard = false
         }
         setMuted(paused)
+        // Chatter while Claude works goes at its pause, so what comes next is read on its own.
+        if isWatching, !watched.isEmpty, !finalizing, Date().timeIntervalSince(lastChange) >= o.pause {
+            log("chatter while Claude works, never sent: \(watched.count) word(s)\(watchedEcho > 0 ? ", \(watchedEcho) of them the voice's echo" : "")")
+            newRequest()
+        }
         if !paused, held == nil, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
             log("paused \(pauseFor.seconds)s\(pauseFor.open.map { ", left open on \"\($0)\"" } ?? "")")
             finalizeAndSend()
@@ -1026,6 +1246,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         if paused { return "paused" }
         if held != nil { return "held" }
         if speaking { return "speaking" }
+        if isWatching { return "working" }
         return heard.isEmpty ? "listening" : "hearing"
     }
 
@@ -1053,6 +1274,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         else if paused { icon = "⏸"; state = "Paused. Choose Resume listening to talk again." }
         else if let held { icon = "⏸"; state = "Not listening: \(held). It listens again once the microphone is free." }
         else if speaking { icon = "🔊"; state = "Claude is speaking. Listening resumes after." }
+        else if isWatching { icon = "🎙"; state = "Claude is working. Say stop, wait, hold on or hang on to interrupt it." }
         else if !heard.isEmpty { icon = "🎙●"; state = "Hearing you…" }
         else { icon = "🎙"; state = "Listening" }
         if statusItem.button?.title != icon { statusItem.button?.title = icon }

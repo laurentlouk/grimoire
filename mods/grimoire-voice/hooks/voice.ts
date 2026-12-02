@@ -143,7 +143,8 @@ export function usage(mode: VoiceMode): string {
 export const READ_ON = `Voice on, read-only: each reply now ends with a short paragraph read aloud. Typing a prompt stops the voice; /${COMMAND} off turns it off.`
 export const TALK_ON =
   `Voice on: each reply now ends with a short paragraph read aloud, then the Mac listens for your answer, on this Mac only, and sends it once you pause. ` +
-  `Typing a prompt stops the voice and the listening; /${COMMAND} read only reads, /${COMMAND} off turns voice off.`
+  `While Claude works it listens only for stop, wait, hold on, hang on or pause, which interrupt it. ` +
+  `Typing a prompt stops the voice; /${COMMAND} read only reads, /${COMMAND} off turns voice off.`
 
 // ── the natural voice and picking one (spec D4, D11) ──
 
@@ -329,12 +330,13 @@ export const RELAY = [
   'wait "$reader"',
 ].join('\n')
 
-// One listener, for one answer (--once): the relay, the app, the pauses, the state folder, and
-// the processes it follows besides the relay (Claude Code's, so a session that dies never leaves
-// the microphone on).
-export const relayArgv = (vh: string, p: Pauses, owner?: string) => [
+// One listener, for one answer (--once), or while Claude works, for interruption words only and
+// the answer they open (--interrupt-only, spec D8): the relay, the app, the pauses, the state
+// folder, and the processes it follows besides the relay (Claude Code's, so a session that dies
+// never leaves the microphone on).
+export const relayArgv = (vh: string, p: Pauses, owner?: string, isWork = false) => [
   '/bin/sh', '-c', RELAY, 'grimoire-voice-listen', stateFolder(vh), listenApp(vh),
-  '--once', '--pause', String(p.pause), '--open-pause', String(p.openPause), '--state', stateFolder(vh), ...(owner ? ['--owner', owner] : []),
+  '--once', ...(isWork ? ['--interrupt-only'] : []), '--pause', String(p.pause), '--open-pause', String(p.openPause), '--state', stateFolder(vh), ...(owner ? ['--owner', owner] : []),
 ]
 
 // ── the voice through the listener (spec D5) ──
@@ -386,6 +388,8 @@ export type ListenerEvent =
   | { type: 'end'; code: number }
   // the voice it plays: on, then off (read to its end, or its reply removed), cut when talked over
   | { type: 'speaking'; on: boolean; cut?: boolean; reply?: string }
+  // while Claude works: an interruption word heard (spec D8), the words of it
+  | { type: 'interrupt'; words?: string }
 
 // The whole lines in what arrived so far, read as the listener's events, and the part line left
 // for the next piece. A line that is not one of its events (`open`'s own words) is skipped.
@@ -396,7 +400,7 @@ export function listenerLines(text: string): { events: ListenerEvent[]; rest: st
   for (const line of lines) {
     try {
       const e = JSON.parse(line) as ListenerEvent
-      if (e && typeof e === 'object' && ['ready', 'utterance', 'error', 'end', 'speaking'].includes(e.type)) events.push(e)
+      if (e && typeof e === 'object' && ['ready', 'utterance', 'error', 'end', 'speaking', 'interrupt'].includes(e.type)) events.push(e)
     } catch {
       // not the listener's
     }
@@ -440,7 +444,7 @@ export const STALE_MS = 2000
 
 export const BAND_OFF: Band = { mode: 'off', level: 0, heard: '' }
 
-const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'paused', 'held', 'speaking', 'error']
+const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'working', 'paused', 'held', 'speaking', 'error']
 
 // What the band shows in this session. While its listener runs (since `listeningSince`), the
 // listener's live state says, when it is fresh and written since that listener started; until it
@@ -472,6 +476,7 @@ export const BAND_LABEL: Record<Exclude<BandMode, 'off'>, string> = {
   starting: '🎙 Starting',
   listening: '🎙 Listening',
   hearing: '🎙 Hearing you',
+  working: '🎙 Listening for stop',
   paused: '⏸ Paused',
   held: '⏸ Microphone in use',
   speaking: '🔊 Claude is speaking',
@@ -480,6 +485,7 @@ export const BAND_LABEL: Record<Exclude<BandMode, 'off'>, string> = {
 const BAND_HINT: Partial<Record<BandMode, string>> = {
   starting: 'allow the microphone if macOS asks',
   listening: 'talk when ready; a pause sends it',
+  working: 'Claude is working: say stop, wait, hold on or hang on to interrupt it',
   paused: 'resume from the menu bar',
   held: 'another app has it; listening resumes once it lets go',
   error: 'see the menu bar or listen.log',
@@ -503,7 +509,7 @@ export const bandLine = (b: Band) =>
 export const bandText = (isHidden: boolean, isChanged: boolean) =>
   isHidden
     ? `The band above the prompt is hidden${isChanged ? ' in every session' : ''}. /${COMMAND} band on shows it.`
-    : `The band above the prompt is shown${isChanged ? ' in every session' : ''} while voice is on: Starting, Listening, Hearing you, Claude is speaking. /${COMMAND} band off hides it.`
+    : `The band above the prompt is shown${isChanged ? ' in every session' : ''} while voice is on: Starting, Listening, Hearing you, Listening for stop (while Claude works), Claude is speaking. /${COMMAND} band off hides it.`
 
 // ── the roast offer (spec D13) ──
 

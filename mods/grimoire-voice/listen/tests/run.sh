@@ -11,7 +11,9 @@
 #
 # The cases: selftest, answer (and private, the state folder's mode after it), noun, open, reset, restart,
 # noise, locale, sigterm; and talking over Claude, whose voice the listener plays from a queue:
-# echo, talkover, dropped, echo-noise, hyphen, headphones, stopword. `--selftest` needs no permission and runs first. The others
+# echo, talkover, dropped, echo-noise, hyphen, headphones, stopword; and while Claude works
+# (--interrupt-only): work-chatter, work-stop, work-hang-on, work-after-chatter, work-word-in-chatter,
+# work-echo. `--selftest` needs no permission and runs first. The others
 # need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
 # once listening has been turned on with /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID
 # names (one already allowed). `--status` checks it first, which asks nothing; when it is not
@@ -516,6 +518,113 @@ if wanted stopword; then
     pass stopword "cut at \"$on\"; sent: \"$(said stopword)\""
   else
     fail stopword "wanted the cut at \"stop\" and the answer sent (code 0); cut on \"$on\", ended $(ended stopword): \"$(said stopword)\""
+  fi
+fi
+
+# ── While Claude works (spec D8) ──
+#
+# The listener hears interruption words only (--interrupt-only): "stop", "wait", "hold on", "hang
+# on" or "pause", opening what is said or one of its sentences (the selftest's table has the rest of
+# the rule). One says `interrupt` at once, and the words said with it and after are the answer, sent
+# at the pause as any answer; anything else said is chatter, never sent and kept out of the log.
+# Each recording opens on silence, as the microphone does: the recognizer drops a word said the very
+# moment it starts.
+interrupts() { grep -c '"type":"interrupt"' "$work/$1/out"; }
+interrupted_on() { sed -n 's/.*"type":"interrupt".*"words":"\([^"]*\)".*/\1/p; s/.*"words":"\([^"]*\)".*"type":"interrupt".*/\1/p' "$work/$1/out" | head -1; }
+# The milliseconds an event arrived at, the first of its type in a case's output.
+at() { grep "\"type\":\"$2\"" "$work/$1/out" | head -1 | cut -d' ' -f1; }
+# How long after the interruption word ended the interrupt came, in seconds: from the line that says
+# the recording is fed, plus where the word ends in it.
+late() { node -e 'process.stdout.write(((Number(process.argv[1]) - Number(process.argv[2])) / 1000 - Number(process.argv[3])).toFixed(2))' "$(at "$1" interrupt)" "$(sed -n 's/^\([0-9]*\) voice-listen: feeding .*/\1/p' "$work/$1/log" | head -1)" "$2"; }
+# The words of the chatter, which must never reach the output or the log.
+chatty() { grep -ciE 'lunch|bakery|logs|bus' "$work/$1/$2"; }
+
+if wanted work-chatter || wanted work-after-chatter; then
+  rec "$user" chatter "I think the build should be fine. Let's look at the logs after lunch."
+fi
+
+# Chatter while Claude works: nothing is said and nothing sent, and its words are not logged.
+if wanted work-chatter; then
+  long=$(mix work-chatter silence:1.5 "$work/chatter.wav" silence:4)
+  launch work-chatter "$(plus "$long" 1)" --file "$work/work-chatter.wav" --interrupt-only
+  if [ "$(interrupts work-chatter)" = 0 ] && [ -z "$(said work-chatter)" ] && [ "$(ended work-chatter)" = 5 ] && [ "$(chatty work-chatter log)" = 0 ] && grep -q 'never sent' "$work/work-chatter/log"; then
+    pass work-chatter "${long} s of chatter: nothing said or sent, none of its words in the log; cancelled after, code 5"
+  else
+    fail work-chatter "wanted no interrupt, nothing sent, code 5, and no word of it in the log; $(interrupts work-chatter) interrupt(s), ended $(ended work-chatter): \"$(said work-chatter)\""
+  fi
+fi
+
+# "Stop" alone: `interrupt` at once, and nothing sent; the listener goes on listening, for the words
+# that may follow, until it is cancelled.
+if wanted work-stop; then
+  rec "$user" stop "Stop."
+  word=$(mix work-stop-word silence:1.5 "$work/stop.wav")
+  long=$(mix work-stop "$work/work-stop-word.wav" silence:5)
+  launch work-stop "$(plus "$long" 1)" --file "$work/work-stop.wav" --interrupt-only
+  after=$(late work-stop "$word")
+  if [ "$(interrupts work-stop)" = 1 ] && [ "$(interrupted_on work-stop)" = stop ] && within "$after" -1 1.5 && [ -z "$(said work-stop)" ] && [ "$(ended work-stop)" = 5 ]; then
+    pass work-stop "interrupt on \"stop\", ${after} s after the word ended; nothing sent; cancelled after, code 5"
+  else
+    fail work-stop "wanted one interrupt on \"stop\" within 1.5 s of the word, nothing sent, code 5; $(interrupts work-stop) on \"$(interrupted_on work-stop)\" after ${after} s, ended $(ended work-stop): \"$(said work-stop)\""
+  fi
+fi
+
+# "Hang on, use the other file": `interrupt` at once, on "hang on", then those words as the answer,
+# sent at the pause.
+if wanted work-hang-on; then
+  rec "$user" hang-on "Hang on, use the other file."
+  mix work-hang-on silence:1.5 "$work/hang-on.wav" silence:6 >/dev/null
+  launch work-hang-on 0 --file "$work/work-hang-on.wav" --interrupt-only
+  text=$(said work-hang-on)
+  if [ "$(interrupts work-hang-on)" = 1 ] && [ "$(interrupted_on work-hang-on)" = "hang on" ] && [ "$(at work-hang-on interrupt)" -lt "$(at work-hang-on utterance)" ] && [ "$(count hang "$text")" = 1 ] && [ "$(count file "$text")" = 1 ] && [ "$(ended work-hang-on)" = 0 ]; then
+    pass work-hang-on "interrupt on \"hang on\", $(( $(at work-hang-on utterance) - $(at work-hang-on interrupt) )) ms before the words; sent: \"$text\""
+  else
+    fail work-hang-on "wanted an interrupt on \"hang on\", then the words sent (code 0); $(interrupts work-hang-on) on \"$(interrupted_on work-hang-on)\", ended $(ended work-hang-on): \"$text\""
+  fi
+fi
+
+# Chatter, a pause, then "Wait, use the other file": the interrupt on "wait", and only those words
+# sent, never the chatter before them.
+if wanted work-after-chatter; then
+  rec "$user" wait-file "Wait, use the other file."
+  mix work-after-chatter silence:1.5 "$work/chatter.wav" silence:3.5 "$work/wait-file.wav" silence:6 >/dev/null
+  launch work-after-chatter 0 --file "$work/work-after-chatter.wav" --interrupt-only
+  text=$(said work-after-chatter)
+  if [ "$(interrupted_on work-after-chatter)" = wait ] && [ "$(count file "$text")" = 1 ] && [ "$(chatty work-after-chatter out)" = 0 ] && [ "$(ended work-after-chatter)" = 0 ]; then
+    pass work-after-chatter "the chatter dropped, then interrupt on \"wait\"; sent only: \"$text\""
+  else
+    fail work-after-chatter "wanted the interrupt on \"wait\" and only its words sent (code 0); on \"$(interrupted_on work-after-chatter)\", ended $(ended work-after-chatter): \"$text\""
+  fi
+fi
+
+# An interruption word inside ordinary chatter, not opening it: "I'll wait for the bus…, then we can
+# stop by the bakery." Chatter: nothing said, nothing sent.
+if wanted work-word-in-chatter; then
+  rec "$user" bus "I'll wait for the bus after lunch, then we can stop by the bakery."
+  long=$(mix work-word-in-chatter silence:1.5 "$work/bus.wav" silence:4)
+  launch work-word-in-chatter "$(plus "$long" 1)" --file "$work/work-word-in-chatter.wav" --interrupt-only
+  if [ "$(interrupts work-word-in-chatter)" = 0 ] && [ -z "$(said work-word-in-chatter)" ] && [ "$(ended work-word-in-chatter)" = 5 ] && [ "$(chatty work-word-in-chatter log)" = 0 ]; then
+    pass work-word-in-chatter "\"wait\" and \"stop\" inside a sentence: no interrupt, nothing sent; cancelled after, code 5"
+  else
+    fail work-word-in-chatter "wanted no interrupt and nothing sent (code 5); $(interrupts work-word-in-chatter) interrupt(s) on \"$(interrupted_on work-word-in-chatter)\", ended $(ended work-word-in-chatter): \"$(said work-word-in-chatter)\""
+  fi
+fi
+
+# The reply before, still read by the plugin (afplay: it left the listener, `taken`), reaches the
+# microphone unremoved, at full level, while Claude works: "Wait for the tests…" opens a sentence, and
+# it is the reply's echo, never an interruption.
+if wanted work-echo; then
+  says="Wait for the tests to finish. Then stop the server and hold on to the logs."
+  claude_says waits "$says"
+  long=$(mix work-echo silence:1.5 "quiet:$work/waits.wav:0.6" silence:4)
+  dir=$(reply work-echo "$says" "$work/waits.wav")
+  : >"$dir/taken"
+  launch work-echo "$(plus "$long" 1)" --file "$work/work-echo.wav" --interrupt-only
+  echoed=$(sed -n "s/.*, \([0-9]*\) of them the voice's echo$/\1/p" "$work/work-echo/log" | sort -n | tail -1)
+  if [ "$(interrupts work-echo)" = 0 ] && [ -z "$(said work-echo)" ] && [ "$(ended work-echo)" = 5 ] && [ "${echoed:-0}" -ge 3 ] && ! grep -q 'voice: playing' "$work/work-echo/log"; then
+    pass work-echo "the plugin's voice heard at full level, \"wait\", \"stop\" and \"hold on\" in it: ${echoed} words of its echo left out, no interrupt, never played here"
+  else
+    fail work-echo "wanted its echo heard and left out, no interrupt, nothing sent (code 5), and the taken reply never played here; ${echoed:-no} echo words, $(interrupts work-echo) interrupt(s) on \"$(interrupted_on work-echo)\", ended $(ended work-echo)"
   fi
 fi
 

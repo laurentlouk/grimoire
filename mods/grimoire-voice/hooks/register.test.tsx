@@ -66,7 +66,8 @@ import {
 // piece by piece, until it exits or the mod lets go of it), and for the voice the listener plays,
 // the Mac voice writing into the reply's folder (`say -o`) and afplay where the mod plays it itself;
 // the reply folders the play script makes, and their files (the test writes what a writer would);
-// and a build the test holds, to act while it runs
+// a build the test holds, to act while it runs; and the turns: their starts, and the aborts asked for
+// (each answered, or refused, as the test says)
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
 type Child = { argv: string[]; input?: string; isAborted: boolean; end: (code?: number, stderr?: string) => void }
 type Relay = { argv: string[]; isAborted: boolean; isEnded: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
@@ -96,6 +97,8 @@ type Seen = {
   dirs: Set<string>
   // the builds held (holdBuild), each ended by calling it
   builds: (() => void)[]
+  // the turns $.turn.abort was asked to abort
+  aborts: string[]
 }
 type World = {
   platform?: string
@@ -124,6 +127,8 @@ type World = {
   // runs once a folder's names are read, before they are answered: what happens meanwhile is not
   // in that listing
   listed?: (path: string) => Promise<void> | void
+  // how the engine answers $.turn.abort: a refusal's reason, or nothing (aborted); it may act first
+  abort?: (turnId: string) => Promise<string | undefined> | string | undefined
 }
 
 const HOME = '/Users/tester'
@@ -144,7 +149,7 @@ const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices
 function world(on: any, opts: World = {}): Seen {
   const files = opts.files ?? {}
   const dirs = new Set<string>()
-  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [] }
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [], aborts: [] }
   const drop = (dir: string) => {
     dirs.delete(dir)
     for (const f of Object.keys(files)) if (f.startsWith(`${dir}/`)) delete files[f]
@@ -160,6 +165,12 @@ function world(on: any, opts: World = {}): Seen {
     return { text: e.text }
   })
   on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('turn.abort', async (_: unknown, e: any) => {
+    seen.aborts.push(e.turnId)
+    const refused = await opts.abort?.(e.turnId)
+    return refused ? { deny: refused } : { value: undefined }
+  })
   on('skill.prompt', (_: unknown, e: any) => ({ text: e.text }))
   on('ui.toast', (_: unknown, e: any) => { seen.toasts.push(e.text); return { value: undefined } })
   on('ui.status', (_: unknown, e: any) => { seen.status.push(e.text); return { value: undefined } })
@@ -663,6 +674,11 @@ const STATE = `${VH}/state`
 const CHECK = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--check', '--out', APP, '--id', LISTEN_ID]
 const BUILD = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--out', APP, '--id', LISTEN_ID]
 const LISTENER = ['/bin/sh', '-c', RELAY, 'grimoire-voice-listen', STATE, APP, '--once', '--pause', '2.5', '--open-pause', '5', '--state', STATE, '--owner', '4242']
+// the listener while Claude works: interruption words only (D8)
+const WORK = [...LISTENER.slice(0, 7), '--interrupt-only', ...LISTENER.slice(7)]
+// a turn of the main agent starting, and one ending aborted
+const start = ($: any, turnId: string, more: Record<string, unknown> = {}) => $.turn.start({ text: '', turnId, ...more } as any)
+const aborted = (turnId: string) => ({ isAborted: true, reason: 'aborted', turnId })
 const SAID = 'The plan has eight slices. I recommend starting with the first. Shall I?'
 const mode = async ($: any) => (await run($, 'what')).text.replace(/^Voice is (.*?) in this session\..*$/, '$1')
 // The replies queued for the listener (the play script's runs), and the last one's id and folder.
@@ -673,7 +689,7 @@ const lastReply = (seen: Seen) => {
 }
 const KOKORO_QUEUE = (dir: string) => [`${VH}/kokoro/.venv/bin/python`, '-I', expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart', '--queue', dir]
 
-test(`/${COMMAND}: the section, a listener at once, its answer submitted as the user's own words, then a listener after each reply`, async ($, on) => {
+test(`/${COMMAND}: the section, a listener at once, its answer submitted as the user's own words, one for interruption words while Claude works, then one after each reply`, async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { kokoroAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
@@ -691,7 +707,11 @@ test(`/${COMMAND}: the section, a listener at once, its answer submitted as the 
   seen.listeners[0]!.exit()
   await clock.settle()
   expect(seen.submitted).toEqual([{ text: 'Start with the first slice.', asUser: true }])
-  expect(seen.listeners).toHaveLength(1) // Claude works on it: nothing listens
+  expect(seen.listeners).toHaveLength(1)
+  // Claude works on it: a listener for interruption words only, for that turn
+  await start($, 't1')
+  await clock.settle()
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, WORK])
 
   // the reply: queued for the listener, which plays it, and listened after; the Mac voice writes it
   // into the reply's folder, made private first (the play script runs under umask 077)
@@ -703,17 +723,18 @@ test(`/${COMMAND}: the section, a listener at once, its answer submitted as the 
   const { id, dir } = lastReply(seen)
   expect(seen.files[`${dir}/text`]).toBe(`${SAID}\n`)
   expect(seen.macs.map((c) => c.argv)).toEqual([['/bin/sh', '-c', SAY_INTO, 'grimoire-voice-say', dir, '']])
-  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, LISTENER])
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, WORK, LISTENER])
+  expect(seen.listeners[1]!.isAborted).toBe(true) // Claude no longer works
 
   // the listener plays it to its end: nothing is played here, and nothing is cut
-  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
+  seen.listeners[2]!.say({ type: 'speaking', on: true, reply: id })
   seen.files[`${dir}/mac.aiff`] = ''
   seen.macs[0]!.end()
-  seen.listeners[1]!.say({ type: 'speaking', on: false, reply: id })
+  seen.listeners[2]!.say({ type: 'speaking', on: false, reply: id })
   await clock.settle()
   expect(seen.plays).toEqual([])
   expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([])
-  expect(seen.listeners[1]!.isAborted).toBe(false)
+  expect(seen.listeners[2]!.isAborted).toBe(false)
   expect(seen.toasts).toEqual([])
 })
 
@@ -846,8 +867,8 @@ test('a reply queued with no listener on its way is played here at once; Kokoro 
   expect([seen.listeners.length, seen.toasts.length]).toEqual([1, 2])
 })
 
-// Nothing listens, and nothing is sent, while Claude works (D3): whatever starts a turn ends the
-// listener, even one that has heard an answer, and the spoken answer never follows that prompt.
+// Whatever starts a turn ends the listener, even one that has heard an answer, and the spoken answer
+// never follows that prompt: the turn's own start brings a listener for interruption words (D8).
 const running = (seen: Seen) => seen.listeners.filter((l) => !l.isEnded)
 const answers = (seen: Seen) => seen.submitted.filter((p) => p.asUser)
 const TYPED = { kind: 'composer' }
@@ -894,7 +915,7 @@ test('a prompt that comes once the listener has ended, before its answer is sent
   expect([seen.toasts, seen.logs]).toEqual([[], []])
 })
 
-test('a prompt that starts a turn while the listener plays the voice: nothing listens or is sent, the mod plays on, and a typed prompt stops it', async ($, on) => {
+test('a prompt that starts a turn while the listener plays the voice: nothing is sent, the mod plays on beside a listener for interruption words, and a prompt typed over the turn stops it', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { kokoroAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
@@ -912,11 +933,248 @@ test('a prompt that starts a turn while the listener plays the voice: nothing li
   await clock.settle()
   expect([seen.listeners[1]!.isAborted, running(seen), answers(seen)]).toEqual([true, [], []])
   expect(seen.plays.map((c) => c.argv)).toEqual([['/usr/bin/afplay', `${dir}/mac.aiff`]])
-  await $.prompt.submit({ text: 'Stop reading, please.', wait: false, origin: TYPED } as any)
+  // the turn: a listener for interruption words, which never plays the voice; the mod plays on
+  await start($, 't2')
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([WORK])
+  expect([seen.plays.length, seen.plays[0]!.isAborted]).toEqual([1, false])
+  await $.prompt.submit({ text: 'Stop reading, please.', wait: false, origin: TYPED, turnId: 't2' } as any)
   await clock.settle()
   expect(seen.plays[0]!.isAborted).toBe(true)
   expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([['/bin/rm', '-rf', dir]])
-  expect([running(seen), answers(seen), seen.toasts, seen.logs]).toEqual([[], [], [], []])
+  expect([running(seen), answers(seen), seen.toasts, seen.logs]).toEqual([[seen.listeners[2]], [], [], []])
+})
+
+// ── interrupting by voice (D8) ──
+
+// While Claude works only an interruption word does anything: it aborts that turn, and only the words
+// said with it or right after are sent, once, as the next message, once the turn has ended. Nothing
+// else said while Claude works is ever sent; the listener says nothing else, and the mod never sends
+// what a listener while Claude works heard without an interruption.
+
+test('while Claude works, a listener hears interruption words only: one per turn of the main agent, whatever started it, gone with its end; a subagent\'s turn changes nothing', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  for (const [i, origin] of [TYPED, PEER, PLUGIN].entries()) {
+    await $.prompt.submit({ text: 'Read the plan.', wait: false, origin } as any)
+    await start($, `t${i}`)
+    await clock.settle()
+    const work = seen.listeners.at(-1)!
+    expect([work.argv, running(seen)]).toEqual([WORK, [work]])
+    // a subagent's turn: neither Claude's work starting nor ending
+    await start($, 'sub', { agentId: 'a1' })
+    await complete($, REPLY, { turnId: 'sub', agentId: 'a1' })
+    await clock.settle()
+    expect(running(seen)).toEqual([work])
+    await complete($, REPLY, { turnId: `t${i}` })
+    await clock.settle()
+    expect(work.isAborted).toBe(true)
+    expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
+  }
+  // the spoken answer's own turn too
+  seen.listeners.at(-1)!.say({ type: 'utterance', text: 'Go on.' }, { type: 'end', code: 0 })
+  seen.listeners.at(-1)!.exit()
+  await clock.settle()
+  expect(answers(seen)).toEqual([{ text: 'Go on.', asUser: true }])
+  await start($, 't9')
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([WORK])
+  expect([seen.aborts, seen.toasts, seen.logs]).toEqual([[], [], []])
+})
+
+test('an interruption aborts the running turn, once; its words become the next message only once that turn has ended', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await $.prompt.submit({ text: 'Refactor the parser.', wait: false, origin: TYPED } as any)
+  await start($, 't1')
+  await clock.settle()
+  const work = seen.listeners[1]!
+  work.say({ type: 'ready' }, { type: 'interrupt', words: 'hang on' })
+  await clock.settle()
+  expect(seen.aborts).toEqual(['t1'])
+  work.say({ type: 'interrupt', words: 'stop' }) // heard again: aborted once
+  work.say({ type: 'utterance', text: 'Hang on, use the other file.' }, { type: 'end', code: 0 })
+  work.exit()
+  await clock.settle()
+  expect([seen.aborts, answers(seen)]).toEqual([['t1'], []]) // the turn has not ended yet
+  await complete($, '', aborted('t1'))
+  await clock.settle()
+  expect(answers(seen)).toEqual([{ text: 'Hang on, use the other file.', asUser: true }])
+  expect([seen.said, queued(seen), seen.toasts, seen.logs]).toEqual([[], [], [], []]) // an aborted turn says nothing
+  // the words' own turn: Claude works again, and a listener for interruption words with it
+  await start($, 't2')
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([WORK])
+  expect(seen.aborts).toEqual(['t1'])
+})
+
+test('"stop" alone: the turn aborted and the voice the mod reads with it, nothing sent; the listener goes on, and what is said next is the next message', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await complete($, REPLY)
+  await clock.settle()
+  const { id, dir } = lastReply(seen)
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
+  seen.files[`${dir}/mac.aiff`] = ''
+  seen.files[`${dir}/end`] = ''
+  seen.macs[0]!.end()
+  await $.prompt.submit({ text: 'done?', wait: false, origin: PEER } as any) // another session's: the mod reads on
+  await start($, 't2')
+  await clock.settle()
+  const work = seen.listeners[2]!
+  expect([work.argv, seen.plays.length]).toEqual([WORK, 1])
+  work.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  expect(seen.aborts).toEqual(['t2'])
+  expect(seen.plays[0]!.isAborted).toBe(true)
+  expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([['/bin/rm', '-rf', dir]])
+  await complete($, '', aborted('t2'))
+  await clock.settle()
+  expect([work.isAborted, answers(seen)]).toEqual([false, []]) // Claude has stopped; the listener goes on
+  work.say({ type: 'utterance', text: 'Use the other file.' }, { type: 'end', code: 0 })
+  work.exit()
+  await clock.settle()
+  expect(answers(seen)).toEqual([{ text: 'Use the other file.', asUser: true }])
+  expect([seen.toasts, seen.logs]).toEqual([[], []])
+})
+
+test('nothing is aborted when no turn runs, nor when the turn has just ended: its words are never sent, and the reply is read and listened after', async ($, on) => {
+  const clock = mock.clock(on)
+  let $$: any
+  const seen = world(on, {
+    store: { kokoroAnswer: 'no' },
+    // the turn ends with its answer as the abort reaches the engine, which refuses it
+    abort: async (turnId) => {
+      await complete($$, REPLY, { turnId })
+      return `Turn ${turnId} is not the running turn.`
+    },
+  })
+  $$ = $
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  // idle: the listener is the answer's, and an interruption from it aborts nothing
+  seen.listeners[0]!.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  expect(seen.aborts).toEqual([])
+  await $.prompt.submit({ text: 'Refactor the parser.', wait: false, origin: TYPED } as any)
+  await start($, 't1')
+  await clock.settle()
+  const work = seen.listeners[1]!
+  work.say({ type: 'interrupt', words: 'wait' })
+  await clock.settle()
+  expect(seen.aborts).toEqual(['t1']) // asked, refused: that turn had ended
+  expect(work.isAborted).toBe(true)
+  expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
+  expect(queued(seen)).toHaveLength(1) // the reply is read
+  expect([answers(seen), seen.toasts, seen.logs]).toEqual([[], [], []])
+  // the reply's listener: no turn runs, nothing to abort
+  running(seen)[0]!.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  expect(seen.aborts).toEqual(['t1'])
+})
+
+test('an abort refused while the turn still runs: said, the words dropped, and a new listener watches the turn', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, abort: () => 'Refused by a policy.' })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await start($, 't1')
+  await clock.settle()
+  const work = seen.listeners[1]!
+  work.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  expect(seen.aborts).toEqual(['t1'])
+  expect(seen.toasts).toHaveLength(1)
+  expect(seen.toasts[0]).toMatch(/^grimoire-voice: Claude could not be stopped by voice \(.*Refused by a policy\..*\)\. Esc stops it\.$/)
+  expect([work.isAborted, running(seen).map((l) => l.argv)]).toEqual([true, [WORK]])
+  work.say({ type: 'utterance', text: 'Stop, use the other file.' }, { type: 'end', code: 0 })
+  await clock.settle()
+  expect(answers(seen)).toEqual([])
+})
+
+test('a typed prompt wins over the words of an interruption; otherwise, typed over the running turn or delivered into it, a prompt keeps the listener that watches it', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await $.prompt.submit({ text: 'Refactor the parser.', wait: false, origin: TYPED } as any)
+  await start($, 't1')
+  await clock.settle()
+  const work = seen.listeners[1]!
+  await $.prompt.submit({ text: 'Also update the tests.', wait: false, origin: TYPED, turnId: 't1' } as any)
+  await $.prompt.submit({ text: 'done?', wait: false, origin: PEER, turnId: 't1' } as any)
+  await clock.settle()
+  expect(work.isAborted).toBe(false)
+
+  // the words heard and the listener ended, the abort under way: a prompt typed then wins
+  work.say({ type: 'interrupt', words: 'wait' }, { type: 'utterance', text: 'Wait, use the other file.' }, { type: 'end', code: 0 })
+  work.exit()
+  await clock.settle()
+  await $.prompt.submit({ text: 'Never mind, carry on.', wait: false, origin: TYPED, turnId: 't1' } as any)
+  await complete($, '', aborted('t1'))
+  await clock.settle()
+  expect([seen.aborts, answers(seen)]).toEqual([['t1'], []])
+
+  // the turn ended, the words not yet said: a prompt typed then wins too
+  await start($, 't2')
+  await clock.settle()
+  const next = seen.listeners[2]!
+  next.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  await complete($, '', aborted('t2'))
+  await clock.settle()
+  expect(next.isAborted).toBe(false)
+  await $.prompt.submit({ text: 'Carry on.', wait: false, origin: TYPED } as any)
+  await clock.settle()
+  expect([next.isAborted, seen.aborts, answers(seen), seen.toasts]).toEqual([true, ['t1', 't2'], [], []])
+})
+
+test(`Esc stops the listener while Claude works; /${COMMAND} read and /${COMMAND} off stop everything, an interruption under way too; /${COMMAND} mid-turn listens for interruption words at once`, async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await start($, 't1')
+  await clock.settle()
+  await complete($, '', aborted('t1')) // Esc: not by voice
+  await clock.settle()
+  expect([seen.listeners[1]!.isAborted, running(seen), seen.aborts]).toEqual([true, [], []])
+
+  await start($, 't2')
+  await clock.settle()
+  seen.listeners[2]!.say({ type: 'interrupt', words: 'stop' }, { type: 'utterance', text: 'Stop, use the other file.' }, { type: 'end', code: 0 })
+  seen.listeners[2]!.exit()
+  await clock.settle()
+  await run($, 'read')
+  await complete($, '', aborted('t2'))
+  await clock.settle()
+  expect([seen.aborts, answers(seen)]).toEqual([['t2'], []])
+  await start($, 't3') // read-only: nothing listens while Claude works
+  await clock.settle()
+  expect(seen.listeners).toHaveLength(3)
+
+  await run($, '') // mid-turn: at once, for interruption words
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([WORK])
+  await run($, 'off')
+  await clock.settle()
+  expect(running(seen)).toEqual([])
+  await start($, 't4')
+  await clock.settle()
+  expect([seen.listeners.length, answers(seen), seen.toasts, seen.logs]).toEqual([4, [], [], []])
 })
 
 // The first build runs for up to five minutes: what happens meanwhile holds once it ends.
@@ -1114,6 +1372,7 @@ test('the listener\'s lines and how it ended', async () => {
   expect(listenerLines('{"type":"ready"}\nnoise\n{"type":"end","code":0}\n{"type":"utt')).toEqual({ events: [{ type: 'ready' }, { type: 'end', code: 0 }], rest: '{"type":"utt' })
   expect(listenerLines('{"type":"other"}\n[1]\nnull\n')).toEqual({ events: [], rest: '' })
   expect(listenerLines('{"type":"speaking","on":false,"cut":true,"reply":"0000001000000-0001"}\n').events).toEqual([{ type: 'speaking', on: false, cut: true, reply: '0000001000000-0001' }])
+  expect(listenerLines('{"type":"interrupt","words":"hang on"}\n').events).toEqual([{ type: 'interrupt', words: 'hang on' }])
   expect(replyId(1_000_000, 3)).toBe('0000001000000-0003')
   expect(replyId(1_000_000, 12345)).toBe('0000001000000-2345')
   for (const name of ['0001.wav', 'mac.aiff', 'x.AIF', 'a.caf']) expect(isSentence(name)).toBe(true)
@@ -1128,6 +1387,7 @@ test('the listener\'s lines and how it ended', async () => {
   expect(heard([])).toEqual({ kind: 'crashed' })
   expect([PAUSE_SECONDS, OPEN_PAUSE_SECONDS]).toEqual([2.5, 5])
   expect(relayArgv(VH, { pause: 2.5, openPause: 5 })).toEqual(LISTENER.slice(0, -2)) // without Claude Code's pid, the relay alone
+  expect(relayArgv(VH, { pause: 2.5, openPause: 5 }, '4242', true)).toEqual(WORK)
   expect(buildArgv('/p', VH)).toEqual(['/bin/sh', '/p/listen/build.sh', '--out', APP, '--id', 'local.grimoire-voice.listen'])
   expect(usage('talk')).toMatch(/^Voice is on, speaking and listening in this session\./)
 })
@@ -1244,12 +1504,35 @@ test('the band: Speaking while the listener says it plays the reply, Starting be
   expect(await drawn($, 'vscode')).toBe('🎙 Starting')
 })
 
+test('the band while Claude works: Starting, then Listening for stop and how to interrupt, the microphone on; Listening once an interruption has stopped Claude', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const files: Record<string, string> = {}
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.advance(1000)
+  await $.prompt.submit({ text: 'Refactor the parser.', wait: false, origin: TYPED } as any)
+  await start($, 't1')
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toBe('🎙 Starting')
+  files[LIVE] = live(clock, 'working', 0.4)
+  await clock.advance(120)
+  for (const surface of ['terminal', 'desktop']) expect(await drawn($, surface)).toBe('meter: 🎙 Listening for stop | Claude is working: say stop, wait, hold on or hang on to interrupt it')
+  for (const surface of ['vscode', 'mobile']) expect(await drawn($, surface)).toBe('🎙 Listening for stop')
+  seen.listeners[1]!.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  await complete($, '', aborted('t1'))
+  files[LIVE] = live(clock, 'listening')
+  await clock.advance(120)
+  expect(await drawn($, 'mobile')).toBe(`🎙 Listening ${'▁'.repeat(20)}`)
+})
+
 test(`the band: hidden for every session with /${COMMAND} band off, shown again with /${COMMAND} band on, and never while voice is off`, async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   const files: Record<string, string> = {}
   const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
-  expect((await run($, 'band')).text).toBe(`The band above the prompt is shown while voice is on: Starting, Listening, Hearing you, Claude is speaking. /${COMMAND} band off hides it.`)
+  expect((await run($, 'band')).text).toBe(`The band above the prompt is shown while voice is on: Starting, Listening, Hearing you, Listening for stop (while Claude works), Claude is speaking. /${COMMAND} band off hides it.`)
   await run($, '')
   await clock.advance(1000)
   files[LIVE] = live(clock, 'listening')
@@ -1343,6 +1626,7 @@ test('the band\'s state: fresh and written since this listener started, else Sta
   expect(bandOf(at(NOW - 2000), NOW, listening).mode).toBe('starting') // older than 2 s: gone
   expect(bandOf(at(NOW - 6000), NOW, { ...listening, isSpeaking: true }).mode).toBe('speaking')
   expect(bandOf(at(NOW - 100), NOW, { listeningSince: NOW - 50, isSpeaking: false }).mode).toBe('starting') // an earlier listener's
+  expect(bandOf(at(NOW - 100, 'working', { heard: '' }), NOW, listening)).toEqual({ mode: 'working', level: 0.35, heard: '' })
   expect(bandOf(at(NOW - 100, 'off'), NOW, listening).mode).toBe('starting')
   expect(bandOf(at(NOW - 100, 'singing'), NOW, listening).mode).toBe('starting')
   expect(bandOf('{"t":', NOW, listening).mode).toBe('starting')
@@ -1368,7 +1652,7 @@ test('the pauses: stored values in range, the open one never shorter', async () 
 
 // ── the roast offer (D13) ──
 
-test('"Voice on" in the roast\'s dialog: this very roast gains the section and the spoken-question lines; nothing listens during its turn, one listener after its reply', async ($, on) => {
+test('"Voice on" in the roast\'s dialog: this very roast gains the section and the spoken-question lines; its turn brings a listener for interruption words, its reply one for the answer', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
@@ -1381,26 +1665,30 @@ test('"Voice on" in the roast\'s dialog: this very roast gains the section and t
   expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON}`])
   expect(seen.runs).toEqual([CHECK])
 
-  // the roast's turn: voice is on, and nothing listens, however long it runs
+  // the dialog answered before the roast's turn starts: voice is on, and nothing listens yet; its
+  // turn brings a listener for interruption words, however long it runs
   await clock.settle()
   expect(await mode($)).toBe('on, speaking and listening')
   expect(seen.listeners).toEqual([])
   expect((await compose($)).sections.map((s: any) => s.id)).toEqual(['intro', 'env', SECTION_ID])
+  await start($, 't1')
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([WORK])
 
   // its reply: spoken, then listened after, as any reply
   await complete($, REPLY)
   await clock.settle()
   expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
-  expect(seen.listeners).toHaveLength(1)
+  expect(seen.listeners).toHaveLength(2)
   expect(queued(seen)).toHaveLength(1)
-  seen.listeners[0]!.say({ type: 'utterance', text: 'Start with the first slice.' }, { type: 'end', code: 0 })
-  seen.listeners[0]!.exit()
+  seen.listeners[1]!.say({ type: 'utterance', text: 'Start with the first slice.' }, { type: 'end', code: 0 })
+  seen.listeners[1]!.exit()
   await clock.settle()
   expect(answers(seen)).toEqual([{ text: 'Start with the first slice.', asUser: true }])
   expect(seen.toasts).toEqual([])
 })
 
-test('"Voice on" the first time: the listener is built during the roast\'s turn, and listens only once its reply ends', async ($, on) => {
+test('"Voice on" the first time: the listener is built during the roast\'s turn, listens for interruption words once built, then for the answer to its reply', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK, unbuilt: true, holdBuild: true })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
@@ -1408,13 +1696,27 @@ test('"Voice on" the first time: the listener is built during the roast\'s turn,
   expect(seen.logs).toEqual([`grimoire-voice: ${TALK_ON} The listener is built on this Mac first, once.`])
   await clock.settle()
   expect(seen.builds).toHaveLength(1)
-  seen.builds[0]!() // built while Claude works: nothing listens
+  await start($, 't1')
   await clock.settle()
-  expect(seen.listeners).toEqual([])
+  expect(seen.listeners).toEqual([]) // the build first
+  seen.builds[0]!() // built while Claude works: interruption words only
+  await clock.settle()
+  expect(seen.listeners.map((l) => l.argv)).toEqual([WORK])
   await complete($, REPLY)
   await clock.settle()
   expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
-  expect(seen.listeners).toHaveLength(1)
+  expect(seen.listeners).toHaveLength(2)
+})
+
+test('"Voice on" in the dialog of a roast Claude starts itself (the Skill tool), mid-turn: a listener for interruption words at once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, roastAnswer: ROAST_TALK })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await start($, 't1') // voice off: nothing listens
+  await clock.settle()
+  expect((await skill($)).text).toBe(roastPrompt(ROAST_TEXT, true))
+  await clock.settle()
+  expect(running(seen).map((l) => l.argv)).toEqual([WORK])
 })
 
 test('"Read-only voice": the lines, the replies read aloud, and nothing listens', async ($, on) => {
