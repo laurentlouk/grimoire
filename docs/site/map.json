@@ -11,12 +11,14 @@
     {
       "id": "setup",
       "name": "Set up",
+      "color": "#39c5cf",
       "summary": "Give the project a roster, a memory and a config.",
       "groups": [{ "name": "Bootstrap the harness", "skills": ["setup"] }]
     },
     {
       "id": "design",
       "name": "Design",
+      "color": "#a371f7",
       "summary": "Settle the decisions before any code is written.",
       "groups": [{ "name": "Stress-test the idea", "skills": ["roast"] }],
       "note": "Facts come from the docs and the code first. You are asked only the decisions that are yours."
@@ -24,22 +26,25 @@
     {
       "id": "plan",
       "name": "Plan",
+      "color": "#d29922",
       "summary": "Turn the approved design into tracked work.",
       "groups": [{ "name": "Plan, then slice", "skills": ["to-plan", "to-issues"] }]
     },
     {
       "id": "build",
       "name": "Build",
+      "color": "#4493f8",
       "summary": "Test-first, by the agent that owns the repository.",
       "groups": [
-        { "name": "One issue at a time", "skills": ["implement", "tdd", "launch-agent"] },
-        { "name": "A whole project, unattended", "skills": ["orchestrate", "adaptive-replanning"] }
+        { "name": "One issue at a time", "layout": "hub", "skills": ["implement", "tdd", "launch-agent"] },
+        { "name": "A whole project, unattended", "layout": "hub", "skills": ["orchestrate", "adaptive-replanning"] }
       ],
       "loopsWith": "review"
     },
     {
       "id": "review",
       "name": "Review",
+      "color": "#3fb950",
       "summary": "An independent panel gates the pull request.",
       "groups": [{ "name": "Gate the pull request", "skills": ["review"] }],
       "note": "Fixes go back to the implementer until the panel passes. A human merges."
@@ -47,6 +52,7 @@
     {
       "id": "learn",
       "name": "Learn",
+      "color": "#db61a2",
       "summary": "What the review taught goes back into the harness.",
       "groups": [{ "name": "Crystallize the lessons", "skills": ["crystallize"] }],
       "note": "Skill patches, memory facts and doc fixes arrive as one pull request a human reviews.",
@@ -55,16 +61,27 @@
     {
       "id": "release",
       "name": "After release",
+      "color": "#f0883e",
       "summary": "Use the build the way a user would.",
       "groups": [{ "name": "Find bugs before users do", "skills": ["explore"] }]
     }
   ],
   "returnLabel": "every run’s lessons flow back into the next design",
+  "loopLabel": "until the panel passes",
   "returnArc": "Every run ends by crystallizing what it learned into skills, memory and docs, so the next design starts smarter.",
   "anytime": [
-    { "name": "See the code", "skills": ["graph", "architecture", "data-model", "user-flows"] },
+    { "name": "See the code", "layout": "hub", "skills": ["graph", "architecture", "data-model", "user-flows"] },
     { "name": "See the runs", "skills": ["logs"] },
     { "name": "Brief the team", "skills": ["manager"] }
+  ],
+  "edges": [
+    ["to-plan", "to-issues"],
+    ["implement", "tdd"],
+    ["implement", "launch-agent"],
+    ["orchestrate", "adaptive-replanning"],
+    ["graph", "architecture"],
+    ["graph", "data-model"],
+    ["graph", "user-flows"]
   ],
   "paths": [
     {
@@ -248,7 +265,8 @@
     {
       "name": "Scouts",
       "summary": "One-shot and read-only: ask, get a fact, gone.",
-      "wide": true,
+      "layout": "grid",
+      "cols": 2,
       "agents": ["codebase-scout", "reference-scout", "tracker-scout", "design-scout", "contract-checker", "security-scout", "perf-scout"]
     },
     {

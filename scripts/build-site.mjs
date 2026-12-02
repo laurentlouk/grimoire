@@ -12,8 +12,9 @@
 //            frontmatter, the code graph's MCP tools (tools/graph/lib/commands.mjs), the stores table
 //            in AGENTS.md, the seatbelts and the live mod's features in README.md, the latest
 //            CHANGELOG entries, and the commit.
-//   layout   docs/site/map.json, curated by hand: the chapter each skill sits in, its one-line
-//            tagline, when to use it, the agents it calls on, what comes next, the two paths through
+//   layout   docs/site/map.json, curated by hand: the stage each skill sits in and its color, its
+//            one-line tagline, when to use it, the agents it calls on, what comes next, the arrows
+//            drawn between skills, how each group lays out (stack, hub, grid), the two paths through
 //            the pipeline, the roster's groups. Validated against the facts (drift check group 12):
 //            every skill and agent is placed exactly once and every name the map uses exists, so a
 //            skill or agent cannot land without its place on the map.
@@ -28,6 +29,7 @@ import { pathToFileURL } from 'node:url'
 export const MAP = 'docs/site/map.json'
 export const SITE_DIR = 'docs/site'
 export const TEAM_AGENT = '<repo>-engineer'
+export const LAYOUTS = ['stack', 'hub', 'grid'] // how a group lays its nodes out on the board
 const RELEASES = 8 // CHANGELOG entries shown
 
 const readIn = (root) => (...p) => { try { return readFileSync(path.join(root, ...p), 'utf8') } catch { return null } }
@@ -179,6 +181,13 @@ export function validate(map, facts) {
   }
   for (const s of Object.keys(entries)) if (!skillNames.has(s)) bad.push(`${MAP}: "skills" has an entry for \`${s}\`, which has no skills/${s}/SKILL.md; remove it`)
   for (const p of map.paths || []) for (const s of p.skills || []) if (!skillNames.has(s)) bad.push(`${MAP}: path "${p.name}" names \`${s}\`, which is not a skill`)
+  for (const c of map.chapters || []) if (c.color !== undefined && !/^#[0-9a-f]{6}$/i.test(c.color)) bad.push(`${MAP}: chapter "${c.name}" color must be #rrggbb`)
+  const groups = [...(map.chapters || []).flatMap((c) => c.groups || []), ...(map.anytime || []), ...(map.roster || [])]
+  for (const g of groups) if (g.layout !== undefined && !LAYOUTS.includes(g.layout)) bad.push(`${MAP}: group "${g.name}" has layout \`${g.layout}\`; use ${LAYOUTS.join(', ')}`)
+  for (const [i, e] of (map.edges || []).entries()) {
+    if (!Array.isArray(e) || e.length !== 2) { bad.push(`${MAP}: edges[${i}] must be [from, to]`); continue }
+    for (const n of e) if (!placed.has(n)) bad.push(`${MAP}: edges[${i}] names \`${n}\`, which is not a skill on the map`)
+  }
   const rostered = new Map()
   for (const g of map.roster || []) for (const a of g.agents || []) {
     if (!agentNames.has(a)) bad.push(`${MAP}: roster group "${g.name}" names \`${a}\`, which has no agents/${a}.md`)

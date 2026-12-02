@@ -36,8 +36,9 @@ const facts = {
 }
 const good = () => ({
   schema: 1,
-  chapters: [{ id: 'design', name: 'Design', groups: [{ name: 'g', skills: ['roast', 'to-plan'] }], returnsTo: 'design' }],
+  chapters: [{ id: 'design', name: 'Design', color: '#a371f7', groups: [{ name: 'g', layout: 'hub', skills: ['roast', 'to-plan'] }], returnsTo: 'design' }],
   anytime: [{ name: 'See', skills: ['graph'] }],
+  edges: [['roast', 'to-plan']],
   paths: [{ id: 'walk', name: 'Walk', skills: ['roast', 'to-plan'] }],
   skills: { roast: { tagline: 'stress-test', callsOn: ['codebase-scout', TEAM_AGENT], next: 'to-plan' }, 'to-plan': { tagline: 'plan' }, graph: { tagline: 'browse' } },
   roster: [{ name: 'Scouts', agents: ['codebase-scout'] }, { name: 'Review', agents: ['reviewer'] }],
@@ -68,6 +69,16 @@ eq(validate(m, facts), [
   'docs/site/map.json: chapter "Design" returnsTo `learn`, no such chapter',
   'docs/site/map.json: path "Walk" names `nope`, which is not a skill',
 ], 'returnsTo names a chapter and paths name skills')
+m = good(); m.chapters[0].color = 'violet'; m.chapters[0].groups[0].layout = 'circle'; m.roster[0].layout = 'grid'
+eq(validate(m, facts), [
+  'docs/site/map.json: chapter "Design" color must be #rrggbb',
+  'docs/site/map.json: group "g" has layout `circle`; use stack, hub, grid',
+], 'a chapter color is a hex color and a group layout is one the page draws')
+m = good(); m.edges = [['roast', 'ghost'], ['roast'], ['graph', 'roast']]
+eq(validate(m, facts), [
+  'docs/site/map.json: edges[0] names `ghost`, which is not a skill on the map',
+  'docs/site/map.json: edges[1] must be [from, to]',
+], 'an arrow joins two skills on the map, any two')
 eq(validate(good(), { ...facts, seatbelts: [], stores: [] }).length, 2, 'the README and AGENTS.md sections the page reads must still be there')
 
 // ── the page ─────────────────────────────────────────────
