@@ -15,6 +15,7 @@ import {
   findMac,
   heard,
   isPath,
+  isSentence,
   kokoroVoices,
   LISTEN_ID,
   listenerLines,
@@ -28,14 +29,15 @@ import {
   pauseArgs,
   pausesOf,
   plain,
-  PRIVATE,
+  PLAY,
   READ_ON,
   RELAY,
   relayArgv,
+  replyId,
   sampleLine,
+  SAY_INTO,
   SECTION,
   SECTION_ID,
-  SPEAKING,
   spoken,
   TALK_ON,
   TOOL,
@@ -51,14 +53,14 @@ import {
 // children: the setup (its progress lines, held until the test finishes it) and Kokoro (one per
 // reply, held until the test ends it or the mod cuts it); and for listening, the commands run (the
 // build and its check, `xcode-select -p`), Claude Code's pid, the files written and removed, the
-// prompts plugins submit, and two more children: the listener's relay (its output written by the
-// test, piece by piece, until it exits or the mod lets go of it) and the mark of a voice speaking
-// (held until the mod ends it, or the test ends it as the listener does on a talk-over); and a
-// build the test holds, to act while it runs
+// prompts plugins submit, and more children: the listener's relay (its output written by the test,
+// piece by piece, until it exits or the mod lets go of it), and for the voice the listener plays,
+// the Mac voice writing into the reply's folder (`say -o`) and afplay where the mod plays it itself;
+// the reply folders the play script makes, and their files (the test writes what a writer would);
+// and a build the test holds, to act while it runs
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
 type Child = { argv: string[]; input?: string; isAborted: boolean; end: (code?: number, stderr?: string) => void }
 type Relay = { argv: string[]; isAborted: boolean; isEnded: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
-type Marker = { argv: string[]; isAborted: boolean; talkedOver: () => void }
 type Seen = {
   said: Utterance[]
   toasts: string[]
@@ -72,12 +74,17 @@ type Seen = {
   gets: string[]
   setups: Child[]
   kokoro: Child[]
+  // the Mac voice writing a reply's folder, and afplay playing a file of it
+  macs: Child[]
+  plays: Child[]
   runs: string[][]
   writes: [string, string][]
   removed: string[]
   submitted: { text: string; asUser?: boolean }[]
   listeners: Relay[]
-  markers: Marker[]
+  // the files the mod reads and lists, and the folders the play script made
+  files: Record<string, string>
+  dirs: Set<string>
   // the builds held (holdBuild), each ended by calling it
   builds: (() => void)[]
 }
@@ -100,6 +107,9 @@ type World = {
   buildFails?: string
   holdBuild?: boolean
   relayFails?: string
+  // the play script fails (a full disk)
+  playFails?: boolean
+  macFails?: string
 }
 
 const HOME = '/Users/tester'
@@ -118,8 +128,13 @@ const SAY_LIST = [
 const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices.txt`]: `${KOKORO_VOICES.join('\n')}\n` }
 
 function world(on: any, opts: World = {}): Seen {
-  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], markers: [], builds: [] }
   const files = opts.files ?? {}
+  const dirs = new Set<string>()
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [] }
+  const drop = (dir: string) => {
+    dirs.delete(dir)
+    for (const f of Object.keys(files)) if (f.startsWith(`${dir}/`)) delete files[f]
+  }
   mock.env(on, { HOME })
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('command.register', (_: unknown, e: any) => { seen.commands.push(e.name); return { value: { command: e.name } } })
@@ -136,10 +151,15 @@ function world(on: any, opts: World = {}): Seen {
   on('ui.log', (_: unknown, e: any) => { if (e.to !== 'debug') seen.logs.push(e.text); return { value: undefined } })
   on('store.get', (_: unknown, e: any) => { seen.gets.push(e.key); return { value: seen.store[e.key] } })
   on('store.set', (_: unknown, e: any) => { seen.store[e.key] = e.value; return { value: undefined } })
-  on('fs.exists', (_: unknown, e: any) => ({ value: e.path in files }))
+  on('fs.exists', (_: unknown, e: any) => ({ value: e.path in files || dirs.has(e.path) }))
+  on('fs.list', (_: unknown, e: any) => {
+    if (!dirs.has(e.path)) return { deny: `ENOENT: ${e.path}` }
+    const names = Object.keys(files).filter((f) => f.startsWith(`${e.path}/`)).map((f) => f.slice(e.path.length + 1)).filter((n) => !n.includes('/'))
+    return { value: names.map((name) => ({ name, kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }
+  })
   on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: `ENOENT: ${e.path}` }))
   on('fs.write', (_: unknown, e: any) => { seen.writes.push([e.path, e.text]); return { value: undefined } })
-  on('fs.remove', (_: unknown, e: any) => { seen.removed.push(e.path); return { value: undefined } })
+  on('fs.remove', (_: unknown, e: any) => { seen.removed.push(e.path); delete files[e.path]; return { value: undefined } })
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
   on('session.end', (_: unknown, e: any) => ({ sessionId: e.sessionId }))
   // what the engine draws above the prompt when the mod passes: nothing of the mod's
@@ -149,6 +169,24 @@ function world(on: any, opts: World = {}): Seen {
     if (argv[0] !== '/usr/bin/say') seen.runs.push(argv)
     const ran = (exitCode: number, stdout = '', stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
     if (argv.join(' ') === '/usr/bin/say -v ?') return ran(0, SAY_LIST)
+    // the play script: the folders before this one removed, this one made, its words written
+    if (argv[3] === 'grimoire-voice-play') {
+      if (opts.playFails) return ran(1, '', 'mkdir: No space left on device')
+      const dir = `${argv[4]}/play/${argv[5]}`
+      for (const d of [...dirs]) if (d.startsWith(`${argv[4]}/play/`)) drop(d)
+      dirs.add(dir)
+      files[`${dir}/text`] = `${argv[6]}\n`
+      return ran(0)
+    }
+    if (argv[0] === '/bin/rm') {
+      drop(argv[2]!)
+      return ran(0)
+    }
+    if (argv[0] === '/usr/bin/touch') {
+      if (!dirs.has(argv[1]!.slice(0, argv[1]!.lastIndexOf('/')))) return ran(1, '', 'touch: No such file or directory')
+      files[argv[1]!] = ''
+      return ran(0)
+    }
     if (argv[0] === '/usr/bin/xcode-select') return opts.noTools ? ran(2, '', 'xcode-select: error: unable to get active developer directory') : ran(0, '/Library/Developer/CommandLineTools\n')
     if (argv[1]?.endsWith('/listen/build.sh')) {
       if (argv.includes('--check')) return ran(opts.unbuilt ? 1 : 0)
@@ -184,16 +222,6 @@ function world(on: any, opts: World = {}): Seen {
       }
       return { value: { code: relay.isAborted ? null : 0, signal: relay.isAborted ? 'SIGTERM' : null } }
     }
-    if (e.argv[3] === 'grimoire-voice-speaking') {
-      const marker: Marker = { argv: [...e.argv], isAborted: false, talkedOver: () => {} }
-      const ended = new Promise<void>((resolve) => {
-        marker.talkedOver = resolve
-        next.signal?.addEventListener('abort', () => { marker.isAborted = true; resolve() })
-      })
-      seen.markers.push(marker)
-      await ended
-      return { value: { code: null, signal: 'SIGTERM' } }
-    }
     const child: Child = { argv: [...e.argv], input: e.input, isAborted: false, end: () => {} }
     const ended = new Promise<{ code: number | null; stderr?: string }>((resolve) => {
       child.end = (code = 0, stderr) => resolve({ code, stderr })
@@ -203,6 +231,11 @@ function world(on: any, opts: World = {}): Seen {
       if (opts.setupFails === 'start') return { deny: 'spawn node ENOENT' }
       seen.setups.push(child)
       for (const line of opts.setupLines ?? []) yield { stream: 'stdout', text: `${line}\n` }
+    } else if (e.argv[3] === 'grimoire-voice-say') {
+      seen.macs.push(child)
+      if (opts.macFails) child.end(1, `${opts.macFails}\n`)
+    } else if (e.argv[0] === '/usr/bin/afplay') {
+      seen.plays.push(child)
     } else {
       seen.kokoro.push(child)
       if (opts.kokoroFails) child.end(1, `Traceback (most recent call last):\nkokoro-say: ${opts.kokoroFails}\n`)
@@ -603,6 +636,13 @@ const BUILD = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--out'
 const LISTENER = ['/bin/sh', '-c', RELAY, 'grimoire-voice-listen', STATE, APP, '--once', '--pause', '2.5', '--open-pause', '5', '--state', STATE, '--owner', '4242']
 const SAID = 'The plan has eight slices. I recommend starting with the first. Shall I?'
 const mode = async ($: any) => (await run($, 'what')).text.replace(/^Voice is (.*?) in this session\..*$/, '$1')
+// The replies queued for the listener (the play script's runs), and the last one's id and folder.
+const queued = (seen: Seen) => seen.runs.filter((argv) => argv[3] === 'grimoire-voice-play')
+const lastReply = (seen: Seen) => {
+  const id = queued(seen).at(-1)![5]!
+  return { id, dir: `${STATE}/play/${id}` }
+}
+const KOKORO_QUEUE = (dir: string) => [`${VH}/kokoro/.venv/bin/python`, '-I', expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart', '--queue', dir]
 
 test(`/${COMMAND}: the section, a listener at once, its answer submitted as the user's own words, then a listener after each reply`, async ($, on) => {
   const clock = mock.clock(on)
@@ -624,29 +664,33 @@ test(`/${COMMAND}: the section, a listener at once, its answer submitted as the 
   expect(seen.submitted).toEqual([{ text: 'Start with the first slice.', asUser: true }])
   expect(seen.listeners).toHaveLength(1) // Claude works on it: nothing listens
 
-  // the reply: spoken, marked for the listener (its words, then a process alive while it speaks), and listened after
+  // the reply: queued for the listener, which plays it, and listened after; the Mac voice writes it
+  // into the reply's folder, made private first (the play script runs under umask 077)
   await complete($, REPLY)
   await clock.settle()
-  expect(seen.said.map((u) => u.text)).toEqual([SAID])
-  // the state folder made private (0700) first: $.fs.write makes a missing folder with the default mode
-  expect(seen.runs).toEqual([CHECK, ['/bin/sh', '-c', PRIVATE, 'grimoire-voice-state', STATE]])
-  expect(PRIVATE).toBe('umask 077 && mkdir -p "$1" && chmod 700 "$1"')
-  expect(seen.writes).toEqual([[`${STATE}/last.txt`, `${SAID}\n`]])
-  expect(seen.markers.map((m) => m.argv)).toEqual([['/bin/sh', '-c', SPEAKING, 'grimoire-voice-speaking', `${STATE}/playing.pid`]])
+  expect(seen.said).toEqual([]) // never played here
+  expect(queued(seen)).toEqual([['/bin/sh', '-c', PLAY, 'grimoire-voice-play', STATE, expect.stringMatching(/^\d{13}-\d{4}$/), SAID]])
+  expect(PLAY).toMatch(/^umask 077\n[^]*mkdir -p "\$state\/play" && chmod 700 "\$state" \|\| exit 1\n/)
+  const { id, dir } = lastReply(seen)
+  expect(seen.files[`${dir}/text`]).toBe(`${SAID}\n`)
+  expect(seen.macs.map((c) => c.argv)).toEqual([['/bin/sh', '-c', SAY_INTO, 'grimoire-voice-say', dir, '']])
   expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, LISTENER])
 
-  // the voice ends by itself: so does its mark, and the pid file goes
-  seen.said[0]!.end()
+  // the listener plays it to its end: nothing is played here, and nothing is cut
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
+  seen.files[`${dir}/mac.aiff`] = ''
+  seen.macs[0]!.end()
+  seen.listeners[1]!.say({ type: 'speaking', on: false, reply: id })
   await clock.settle()
-  expect(seen.markers[0]!.isAborted).toBe(true)
-  expect(seen.removed).toEqual([`${STATE}/playing.pid`])
+  expect(seen.plays).toEqual([])
+  expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([])
   expect(seen.listeners[1]!.isAborted).toBe(false)
   expect(seen.toasts).toEqual([])
 })
 
-test('talking over the voice: the listener ends its mark, the voice is cut, and what was said is the answer', async ($, on) => {
+test('talking over the voice: the listener cuts it and empties its queue, the mod stops the writer, and what was said is the answer', async ($, on) => {
   const clock = mock.clock(on)
-  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
   await run($, '')
   await clock.settle()
@@ -655,15 +699,86 @@ test('talking over the voice: the listener ends its mark, the voice is cut, and 
   expect(seen.toasts).toEqual([`grimoire-voice: the listener stopped unexpectedly (its log: ~/.claude/grimoire-voice/state/listen.log). It listens again after the next reply.`])
   await complete($, REPLY)
   await clock.settle()
-  seen.markers[0]!.talkedOver()
+  const { id, dir } = lastReply(seen)
+  // Kokoro writes it, a wav a sentence, into the reply's folder
+  expect(seen.kokoro.map((c) => [c.argv, c.input])).toEqual([[KOKORO_QUEUE(dir), SAID]])
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
+  // another reply's word is not this voice's
+  seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: '0000000000001-0001' })
   await clock.settle()
-  expect(seen.said[0]!.isAborted).toBe(true)
+  expect(seen.kokoro[0]!.isAborted).toBe(false)
+  seen.listeners[1]!.say({ type: 'speaking', on: false, cut: true, reply: id })
+  await clock.settle()
+  expect(seen.kokoro[0]!.isAborted).toBe(true)
+  expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([['/bin/rm', '-rf', dir]])
   seen.listeners[1]!.say({ type: 'utterance', text: 'Wait, no, the other one.' }, { type: 'end', code: 0 })
   seen.listeners[1]!.exit()
   await clock.settle()
   expect(seen.submitted).toEqual([{ text: 'Wait, no, the other one.', asUser: true }])
+  expect([seen.plays, seen.said, seen.macs]).toEqual([[], [], []]) // nothing played here, no Kokoro failure
   expect(seen.toasts).toHaveLength(1) // a cut is not a failure
   expect(seen.logs).toEqual([])
+})
+
+// A listener that ends before the reply is read to its end leaves the rest to the mod, which plays it
+// as read-only does: no reply's voice is lost.
+test('stopped from its menu mid-reply: the mod plays the rest of the queue in order, as the voice writes it', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await complete($, REPLY)
+  await clock.settle()
+  const { id, dir } = lastReply(seen)
+  seen.files[`${dir}/0002.wav`] = '' // the first was played, and removed, by the listener
+  seen.files[`${dir}/.0003.wav`] = '' // being written
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id }, { type: 'end', code: 3 })
+  seen.listeners[1]!.exit()
+  await clock.settle()
+  expect(seen.logs).toEqual([`grimoire-voice: Listening was paused from its menu bar icon. Replies are still read aloud, and /${COMMAND} listens again.`])
+  expect(seen.files[`${dir}/taken`]).toBe('') // a listener still ending leaves it alone
+  expect(seen.plays.map((c) => c.argv)).toEqual([['/usr/bin/afplay', `${dir}/0002.wav`]])
+  seen.plays[0]!.end()
+  await clock.settle()
+  expect(seen.removed).toEqual([`${dir}/0002.wav`])
+  // the next sentence comes while it waits; then Kokoro ends, and so does the voice
+  await clock.advance(300)
+  delete seen.files[`${dir}/.0003.wav`]
+  seen.files[`${dir}/0003.wav`] = ''
+  seen.files[`${dir}/end`] = ''
+  seen.kokoro[0]!.end()
+  await clock.advance(100)
+  expect(seen.plays.map((c) => c.argv[1])).toEqual([`${dir}/0002.wav`, `${dir}/0003.wav`])
+  seen.plays[1]!.end()
+  await clock.advance(1000)
+  expect(seen.plays).toHaveLength(2)
+  expect([seen.said, seen.toasts, seen.submitted]).toEqual([[], [], []])
+})
+
+test('a reply queued with no listener on its way is played here at once; Kokoro failing hands it to the Mac voice, said once', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'yes', engine: 'kokoro' }, files: { ...INSTALLED }, kokoroFails: 'no Kokoro voice is called xx_nobody' })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  seen.listeners[0]!.exit() // it crashed: voice stays on, and nothing listens until the next reply
+  await clock.settle()
+  // /talk use: the sample is queued, and with no listener to play it, the mod does
+  await run($, 'use emma')
+  await clock.settle()
+  const { dir } = lastReply(seen)
+  expect(seen.kokoro.map((c) => [c.argv.at(-3), c.argv.at(-1), c.input])).toEqual([['bf_emma', dir, "Hi, this is Emma. I'll read my replies to you from now on."]])
+  expect(seen.toasts.at(-1)).toBe(`grimoire-voice: Kokoro could not read a reply (kokoro-say: no Kokoro voice is called xx_nobody), so the Mac voice does. Its log: ~/.claude/grimoire-voice/state/kokoro.log.`)
+  expect(seen.macs.map((c) => c.argv.slice(4))).toEqual([[dir, '']])
+  expect(seen.files[`${dir}/taken`]).toBe('')
+  expect(seen.plays).toEqual([]) // nothing written yet
+  seen.files[`${dir}/mac.aiff`] = ''
+  seen.files[`${dir}/end`] = ''
+  seen.macs[0]!.end()
+  await clock.advance(100)
+  expect(seen.plays.map((c) => c.argv)).toEqual([['/usr/bin/afplay', `${dir}/mac.aiff`]])
+  expect([seen.listeners.length, seen.toasts.length]).toEqual([1, 2])
 })
 
 // Nothing listens, and nothing is sent, while Claude works (D3): whatever starts a turn ends the
@@ -714,6 +829,31 @@ test('a prompt that comes once the listener has ended, before its answer is sent
   expect([seen.toasts, seen.logs]).toEqual([[], []])
 })
 
+test('a prompt that starts a turn while the listener plays the voice: nothing listens or is sent, the mod plays on, and a typed prompt stops it', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await complete($, REPLY)
+  await clock.settle()
+  const { id, dir } = lastReply(seen)
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id }, { type: 'utterance', text: 'Start with the first slice.' }) // heard, not yet sent
+  seen.files[`${dir}/mac.aiff`] = ''
+  seen.files[`${dir}/end`] = ''
+  seen.macs[0]!.end()
+  await clock.settle()
+  await $.prompt.submit({ text: 'done?', wait: false, origin: PEER } as any)
+  await clock.settle()
+  expect([seen.listeners[1]!.isAborted, running(seen), answers(seen)]).toEqual([true, [], []])
+  expect(seen.plays.map((c) => c.argv)).toEqual([['/usr/bin/afplay', `${dir}/mac.aiff`]])
+  await $.prompt.submit({ text: 'Stop reading, please.', wait: false, origin: TYPED } as any)
+  await clock.settle()
+  expect(seen.plays[0]!.isAborted).toBe(true)
+  expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([['/bin/rm', '-rf', dir]])
+  expect([running(seen), answers(seen), seen.toasts, seen.logs]).toEqual([[], [], [], []])
+})
+
 // The first build runs for up to five minutes: what happens meanwhile holds once it ends.
 for (const [name, during, after] of [
   ['a typed prompt', ($: any) => $.prompt.submit({ text: 'Meanwhile, read the plan.', wait: false, origin: TYPED }), 'on, speaking and listening'],
@@ -747,6 +887,7 @@ test('a reply that ends during the first build is listened after once the listen
   await complete($, REPLY)
   await clock.settle()
   expect(seen.listeners).toEqual([])
+  expect([seen.said.length, queued(seen).length]).toEqual([1, 0]) // the listener is being built: the voice plays here
   seen.builds[0]!()
   await clock.settle()
   expect(running(seen).map((l) => l.argv)).toEqual([LISTENER])
@@ -781,7 +922,7 @@ test('without the Command Line Tools, voice turns on read-only and names xcode-s
   expect(await mode($)).toBe('on, read-only')
   await complete($, REPLY)
   await clock.settle()
-  expect([seen.said.length, seen.listeners.length, seen.markers.length, seen.writes.length]).toEqual([1, 0, 0, 0])
+  expect([seen.said.length, seen.listeners.length, queued(seen).length, seen.writes.length]).toEqual([1, 0, 0, 0])
   // asked again later, still read-only, and Claude is not told twice
   const again = await run($, '')
   expect([again.text, again.context]).toEqual([`Voice stays read-only. ${NO_TOOLS}`, undefined])
@@ -833,7 +974,7 @@ for (const [name, events, why] of [
     expect(await mode($)).toBe('on, read-only')
     await complete($, REPLY)
     await clock.settle()
-    expect([seen.said.length, seen.listeners.length, seen.markers.length, seen.submitted.length]).toEqual([1, 1, 0, 0])
+    expect([seen.said.length, seen.listeners.length, queued(seen).length, seen.submitted.length]).toEqual([1, 1, 0, 0]) // read-only: never the listener's queue
     expect((await run($, '')).text).toBe(TALK_ON)
     await clock.settle()
     expect(seen.listeners).toHaveLength(2)
@@ -851,7 +992,7 @@ test('a relay that cannot start turns listening off with the reason', async ($, 
   expect(await mode($)).toBe('on, read-only')
 })
 
-test(`/${COMMAND} read stops listening and keeps the voice; /${COMMAND} off stops both`, async ($, on) => {
+test(`/${COMMAND} read stops listening and keeps the voice, which the mod then plays; /${COMMAND} off stops both`, async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { kokoroAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
@@ -861,20 +1002,38 @@ test(`/${COMMAND} read stops listening and keeps the voice; /${COMMAND} off stop
   await clock.settle()
   expect([read.text, read.context]).toEqual([`Listening off: replies are still read aloud. /${COMMAND} listens again; /${COMMAND} off turns voice off.`, undefined])
   expect(seen.listeners[0]!.isAborted).toBe(true)
+  // read-only never queues for the listener: the Mac voice reads it here
   await complete($, REPLY)
   await clock.settle()
-  expect([seen.said.length, seen.listeners.length, seen.markers.length]).toEqual([1, 1, 0])
+  expect([seen.said.length, seen.listeners.length, queued(seen).length, seen.macs.length]).toEqual([1, 1, 0, 0])
+
+  // listening again: the next reply is queued, and the listener that /talk started gives way to the
+  // reply's own, which plays it (the one that goes leaves it alone)
   await run($, '')
   await clock.settle()
   await complete($, REPLY)
   await clock.settle()
   expect(seen.listeners.map((l) => l.isAborted)).toEqual([true, true, false])
-  expect(seen.markers).toHaveLength(1)
-  await run($, 'off')
+  expect(seen.said[0]!.isAborted).toBe(true)
+  const { id, dir } = lastReply(seen)
+  seen.listeners[2]!.say({ type: 'speaking', on: true, reply: id })
+  seen.files[`${dir}/mac.aiff`] = ''
+  seen.files[`${dir}/end`] = ''
+  seen.macs[0]!.end()
+  await clock.settle()
+  expect(seen.plays).toEqual([])
+
+  // /talk read mid-reply: the listener goes, and the mod plays the rest
+  await run($, 'read')
   await clock.settle()
   expect(seen.listeners.map((l) => l.isAborted)).toEqual([true, true, true])
-  expect(seen.markers[0]!.isAborted).toBe(true)
-  expect(seen.said.at(-1)!.isAborted).toBe(true)
+  expect(seen.plays.map((c) => c.argv)).toEqual([['/usr/bin/afplay', `${dir}/mac.aiff`]])
+
+  // /talk off: the voice stops, and its queue goes
+  await run($, 'off')
+  await clock.settle()
+  expect(seen.plays[0]!.isAborted).toBe(true)
+  expect(seen.runs.filter((r) => r[0] === '/bin/rm')).toEqual([['/bin/rm', '-rf', dir]])
   expect([seen.toasts, seen.logs, seen.submitted]).toEqual([[], [], []])
 })
 
@@ -889,6 +1048,11 @@ test(`turned on read-only from off, /${COMMAND} read says so and tells Claude on
 test('the listener\'s lines and how it ended', async () => {
   expect(listenerLines('{"type":"ready"}\nnoise\n{"type":"end","code":0}\n{"type":"utt')).toEqual({ events: [{ type: 'ready' }, { type: 'end', code: 0 }], rest: '{"type":"utt' })
   expect(listenerLines('{"type":"other"}\n[1]\nnull\n')).toEqual({ events: [], rest: '' })
+  expect(listenerLines('{"type":"speaking","on":false,"cut":true,"reply":"0000001000000-0001"}\n').events).toEqual([{ type: 'speaking', on: false, cut: true, reply: '0000001000000-0001' }])
+  expect(replyId(1_000_000, 3)).toBe('0000001000000-0003')
+  expect(replyId(1_000_000, 12345)).toBe('0000001000000-2345')
+  for (const name of ['0001.wav', 'mac.aiff', 'x.AIF', 'a.caf']) expect(isSentence(name)).toBe(true)
+  for (const name of ['.0002.wav', '.mac.aiff', 'text', 'end', 'taken', 'wav']) expect(isSentence(name)).toBe(false)
   expect(heard([{ type: 'ready' }, { type: 'utterance', text: ' Yes. ' }, { type: 'end', code: 0 }])).toEqual({ kind: 'sent', text: 'Yes.' })
   expect(heard([{ type: 'utterance', text: '  ' }, { type: 'end', code: 0 }])).toEqual({ kind: 'cancelled' })
   expect(heard([{ type: 'end', code: 3 }])).toEqual({ kind: 'stopped' })
@@ -989,12 +1153,30 @@ test('the band: the Mac voice reading a reply is Speaking, read-only too; paused
 
   await run($, '')
   await clock.advance(1000)
-  for (const [mode, line] of [['speaking', '🔊 Claude is speaking'], ['paused', '⏸ Paused'], ['error', '⚠ Not listening']]) {
+  for (const [mode, line] of [['speaking', '🔊 Claude is speaking'], ['paused', '⏸ Paused'], ['held', '⏸ Microphone in use'], ['error', '⚠ Not listening']]) {
     files[LIVE] = live(clock, mode!)
     await clock.advance(1000)
     expect(await drawn($, 'vscode')).toBe(line)
   }
   expect(await drawn($, 'terminal')).toBe('meter: ⚠ Not listening | see the menu bar or listen.log')
+})
+
+test('the band: Speaking while the listener says it plays the reply, Starting before and after', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  await complete($, REPLY)
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toBe('🎙 Starting') // queued, not yet heard
+  const { id } = lastReply(seen)
+  seen.listeners[1]!.say({ type: 'speaking', on: true, reply: id })
+  await clock.advance(240)
+  expect(await drawn($, 'vscode')).toBe('🔊 Claude is speaking')
+  seen.listeners[1]!.say({ type: 'speaking', on: false, reply: id })
+  await clock.advance(240)
+  expect(await drawn($, 'vscode')).toBe('🎙 Starting')
 })
 
 test(`the band: hidden for every session with /${COMMAND} band off, shown again with /${COMMAND} band on, and never while voice is off`, async ($, on) => {

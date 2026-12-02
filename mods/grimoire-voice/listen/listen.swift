@@ -8,10 +8,20 @@
 // `--open-pause` seconds instead (spec D6). The plugin reads those lines through a relay
 // (hooks/voice.ts, RELAY) and submits each one as your own words.
 //
-// While the Mac is speaking (state/playing.pid names a live process, state/last.txt its words)
-// it still listens: what lines up with the Mac's words is their echo, and words of your own, or
-// a stop word, cut the Mac off (talk-over). A menu-bar icon shows what it is doing and holds the
-// emergency Stop (voice off, listening paused) and Pause/Resume.
+// It also plays Claude's voice (spec D5), so that Apple's voice processing, on for the engine that
+// captures, removes the voice's echo from the microphone: it only removes what that same engine
+// plays. The mod writes each reply into state/play/<reply>/, a folder whose name sorts newest last:
+// `text` (the words said), the sentences as audio files, played in name order as they appear (each
+// written under a dot name, then renamed), and `end` once every one is written; `taken` when the
+// mod plays it itself instead (this listener ended first). While the voice plays it still listens:
+// what lines up with the reply's words is their echo, and words of your own, or a stop word, cut
+// the voice at once and empty the queue (talk-over). It says so on stdout, naming the reply:
+// {"type":"speaking","on":true,"reply":"…"} when the voice starts, "on":false when it stopped (read
+// to its end, or its reply removed), with "cut":true when it was talked over or stopped from the
+// menu. A menu-bar
+// icon shows what it is doing and holds the emergency Stop (voice off, listening paused) and
+// Pause/Resume. Headphones in or out restart the engine; another app's voice-processing capture
+// taking the microphone (a call) pauses listening until it lets go, and the listener says so.
 //
 // It runs as VoiceListen.app, launched with `open` (listen/build.sh), so macOS asks for the
 // microphone and speech recognition in its own name. stdout reaches the caller through a named
@@ -26,13 +36,16 @@
 //                                    on tables, no permission; exit 0 when every case passes
 //   voice-listen --fake "text" ...   emit these utterances and exit (tests, no microphone)
 //   voice-listen --file AUDIO ...    feed a recording instead of the microphone, at its own pace
-//                                    (tests the recognition and the pause, without a voice)
+//                                    (tests the recognition and the pause, without a voice); the
+//                                    voice is rendered offline into state/played.wav, never heard
 //
 // Its log is its standard error (the caller's `open --stderr`, state/listen.log): it holds what
 // you said, stays on the Mac, and starts over past about 1 MB, as state/levels.log does.
 //
 // While it runs it writes state/live.json ten times a second for the band:
-// {"t": ms, "mode": "starting|listening|hearing|speaking|paused|error|off", "level": 0…1, "heard": "…"}
+// {"t": ms, "mode": "starting|listening|hearing|speaking|paused|held|error|off", "level": 0…1, "heard": "…"}
+// ("held": another app holds the microphone). state/levels.log records the microphone's level each
+// tick while the voice plays.
 
 import AppKit
 import AVFoundation
@@ -94,7 +107,11 @@ func writeLive(_ obj: [String: Any]) {
     try? data.write(to: URL(fileURLWithPath: liveFile), options: .atomic)
 }
 
+// The voice rendered offline (--file), closed on the way out so its WAV header holds its length.
+var renderOut: AVAudioFile?
+
 func finish(_ code: Int32) -> Never {
+    renderOut = nil
     writeLive(["t": Int(Date().timeIntervalSince1970 * 1000), "mode": "off", "level": 0, "heard": ""])
     emit(["type": "end", "code": Int(code)])
     exit(code)
@@ -114,12 +131,48 @@ func capLog() {
     _ = lseek(STDERR_FILENO, 0, SEEK_SET)
 }
 
-// The process speak.mjs started to talk, while it is alive.
-func speakingPid(_ stateDir: String) -> pid_t? {
-    guard let s = try? String(contentsOfFile: stateDir + "/playing.pid", encoding: .utf8),
-          let pid = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0,
-          kill(pid, 0) == 0 else { return nil }
-    return pid
+// The voice's format on the player: Kokoro's, one channel at 24 kHz. Each sentence file is
+// converted to it, whatever it was written in (Kokoro's WAV, the Mac voice's AIFF).
+let playFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+// The offline render's format (--file): what the tests' recordings are, one channel at 16 kHz.
+let renderFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+// How long the voice waits for the next sentence before it counts as over when no `end` came
+// (a writer that died): longer than Kokoro takes to make a sentence while the one before plays.
+let waitForMore = 4.0
+// A sentence file, as the voice's writers name them: never a dot name (one still being written).
+func isSentence(_ name: String) -> Bool {
+    !name.hasPrefix(".") && ["wav", "aiff", "aif", "caf"].contains((name as NSString).pathExtension.lowercased())
+}
+
+// One sentence file, read whole and converted to the player's format; nil when it cannot be read.
+func loadSentence(_ path: String) -> AVAudioPCMBuffer? {
+    guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)), file.length > 0,
+          let raw = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+          (try? file.read(into: raw)) != nil else { return nil }
+    if raw.format == playFormat { return raw }
+    guard let converter = AVAudioConverter(from: raw.format, to: playFormat),
+          let out = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(Double(raw.frameLength) * playFormat.sampleRate / raw.format.sampleRate) + 4096) else { return nil }
+    var isGiven = false
+    var error: NSError?
+    converter.convert(to: out, error: &error) { _, status in
+        if isGiven { status.pointee = .endOfStream; return nil }
+        isGiven = true
+        status.pointee = .haveData
+        return raw
+    }
+    return error == nil && out.frameLength > 0 ? out : nil
+}
+
+// Channel 0 of a buffer, alone: with voice processing on, the microphone may come with several
+// channels, and the recognizer is handed one.
+func firstChannel(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+    guard buffer.format.channelCount > 1, let from = buffer.floatChannelData?[0],
+          let format = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1),
+          let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+          let to = mono.floatChannelData?[0] else { return buffer }
+    to.update(from: from, count: Int(buffer.frameLength))
+    mono.frameLength = buffer.frameLength
+    return mono
 }
 
 let fillers: Set<String> = ["um", "uh", "hmm", "mm", "mhm", "ah", "er", "erm", "euh", "oh"]
@@ -267,12 +320,15 @@ final class Listener: NSObject, NSApplicationDelegate {
     let o: Options
     let recognizer: SFSpeechRecognizer?
     let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
+    let startedAt = Date()
 
     // Shared with the audio thread.
     private let lock = NSLock()
     private var _request: SFSpeechAudioBufferRecognitionRequest?
     private var _muted = true
     private var _level: Float = 0 // loudest since the last tick, 0…1
+    private var _silentSince: Date? // the microphone has given nothing but zeros since then
     var level: Float = 0
     var peakSinceLog: Float = 0
     var lastLevelLog = Date()
@@ -285,14 +341,34 @@ final class Listener: NSObject, NSApplicationDelegate {
     var committed = "" // earlier segments, when the recognizer started its transcript over
     var segment = ""   // the recognizer's current transcript
     var full = ""      // committed and segment: everything this request heard, echo included
-    var spoken: [String] = [] // the words the Mac is reading aloud (last.txt), while this request hears it
-    var spokenSet: Set<String> = []
+    var spoken: [String] = [] // the words the voice is reading (its reply's `text`), for its echo
+    var spokenText = ""       // the text they come from
     var bargedIn = false      // you talked over the Mac and its voice was cut
     var echoHeard = false     // the microphone has heard the Mac's voice (no headphones)
     var lastChange = Date()
     var paused = false
     var speaking = false
     var running = false
+    // Why listening is held: another app holds the microphone, or it could not restart.
+    var held: String?
+    var lastStart = Date.distantPast
+
+    // The voice (spec D5): the reply folder it plays, its files on the player and those played, the
+    // replies cut (never played again, whatever is still written into them), and whether it is on.
+    var playDir: String { o.stateDir + "/play" }
+    var isPlayerReady = false
+    var reply: String?
+    var queued: Set<String> = []
+    var played: Set<String> = []
+    var cutReplies: Set<String> = []
+    var isVoiceOn = false
+    var voiceText = ""
+    var lastSentence = Date()
+    var playing = 0 // bumped at each stop, so a stopped buffer's callback does nothing
+    // --file: the voice rendered offline at the recording's pace, never heard
+    var renderBuffer: AVAudioPCMBuffer?
+    var rendered: AVAudioFramePosition = 0
+    var renderSince = Date()
     var lastSent = ""
     var problem: String?
 
@@ -351,44 +427,120 @@ final class Listener: NSObject, NSApplicationDelegate {
 
     // MARK: audio
 
+    // The microphone through voice processing, which removes from it what this engine plays (the
+    // voice) and turns other apps' audio down as little as it can (macOS 14), and the voice's player
+    // on the same engine.
     func startAudio() {
         guard let recognizer, recognizer.isAvailable else {
             return fail("Speech recognition for \(o.locale) is not available on this Mac right now.")
         }
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.feed(buffer)
+        do { try input.setVoiceProcessingEnabled(true) } catch {
+            log("voice processing could not be turned on (\(error.localizedDescription)): the voice plays, but its echo stays in the microphone")
         }
-        engine.prepare()
-        do { try engine.start() } catch {
+        if #available(macOS 14.0, *) {
+            input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.restartAudio("the audio configuration changed (headphones in or out?)")
+        }
+        do { try startEngine() } catch {
             return fail("The microphone could not start: \(error.localizedDescription)")
         }
         running = true
+        isPlayerReady = true
         log("listening (\(o.locale), on this Mac, pause \(o.pause)s, \(o.openPause)s left open)")
         emit(["type": "ready", "onDevice": true, "locale": o.locale])
         newRequest()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
     }
 
+    // The engine started, or started again, with the microphone in the format it has now.
+    func startEngine() throws {
+        lastStart = Date()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s), voice processing \(input.isVoiceProcessingEnabled ? "on" : "off")")
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw NSError(domain: "voice-listen", code: 1, userInfo: [NSLocalizedDescriptionKey: "no microphone"])
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.feed(buffer)
+        }
+        engine.prepare()
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
+    }
+
+    // Headphones in or out (or another device): the engine stopped, and it starts again on the
+    // devices there are now. What the player had scheduled went with it, so the sentence it was
+    // playing plays again from its start, then the rest. If it cannot start, listening is held,
+    // and tried again every 2 seconds (tick).
+    func restartAudio(_ why: String) {
+        guard running, o.file == nil, Date().timeIntervalSince(lastStart) > 1 else { return }
+        log("\(why): the audio engine starts again")
+        playing += 1
+        player.stop()
+        queued = []
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        do {
+            try startEngine()
+            if held?.hasPrefix("the microphone could not") == true { release() }
+        } catch {
+            hold("the microphone could not start again (\(error.localizedDescription))")
+        }
+    }
+
+    // Listening held, and why: the menu and the band say so, and nothing is sent until it is over.
+    // The microphone stays on the recognizer, so a hold taken for a quiet room loses no word when
+    // you speak. The voice plays on.
+    func hold(_ why: String) {
+        guard held == nil else { return }
+        held = why
+        log("listening is held: \(why)")
+        refresh()
+    }
+
+    func release() {
+        guard let why = held else { return }
+        held = nil
+        log("listening again (\(why) is over)")
+        refresh()
+    }
+
     // Every buffer of sound, from the microphone or a test recording: measure it, then hand it to
-    // the recognizer unless the Mac is talking or you paused.
+    // the recognizer, its first channel alone, unless you paused. A microphone that gives nothing but
+    // zeros is one another app's voice processing has taken (watchMicrophone).
     func feed(_ buffer: AVAudioPCMBuffer) {
         var peak: Float = 0
+        var isZero = true
         if let samples = buffer.floatChannelData?[0] {
             var sum: Float = 0
-            for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+            for i in 0..<Int(buffer.frameLength) {
+                sum += samples[i] * samples[i]
+                if samples[i] != 0 { isZero = false }
+            }
             let rms = (sum / Float(max(buffer.frameLength, 1))).squareRoot()
             let db = 20 * log10(max(rms, 0.000_001))
             peak = min(max((db + 55) / 50, 0), 1) // -55 dB silent … -5 dB loud
         }
         lock.lock()
         _level = max(_level, peak)
+        if !isZero { _silentSince = nil } else if _silentSince == nil { _silentSince = Date() }
         let muted = _muted
         let request = _request
         lock.unlock()
-        if !muted { request?.append(buffer) }
+        if !muted { request?.append(firstChannel(buffer)) }
+    }
+
+    func silentSince() -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return _silentSince
     }
 
     func takeLevel() -> Float {
@@ -398,10 +550,25 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
         return l
     }
 
-    // A recording instead of the microphone, fed at its own pace (the --file test).
+    // A recording instead of the microphone, fed at its own pace (the --file test). The voice plays
+    // on an engine rendering offline, at the same pace, into state/played.wav: never heard, so a test
+    // on a shared Mac makes no sound, and what the voice would have played can be checked.
     func startFile(_ path: String) {
         guard let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)) else {
             return fail("Could not read the recording \(path).")
+        }
+        do {
+            try engine.enableManualRenderingMode(.offline, format: renderFormat, maximumFrameCount: 4096)
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: playFormat)
+            try engine.start()
+            renderBuffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096)
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: renderFormat.sampleRate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+            renderOut = try AVAudioFile(forWriting: URL(fileURLWithPath: o.stateDir + "/played.wav"), settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            renderSince = Date()
+            isPlayerReady = true
+        } catch {
+            return fail("The voice's offline player could not start: \(error.localizedDescription)")
         }
         running = true
         log("feeding \(path) (\(file.processingFormat.sampleRate) Hz)")
@@ -484,7 +651,7 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
         if !spoken.isEmpty, spokenWords(Substring(full)).count - spokenWords(Substring(yours)).count >= 3 {
             echoHeard = true
         }
-        if speaking && !bargedIn && isTalkingOver(yours) { bargeIn() }
+        if speaking && !bargedIn && isTalkingOver(yours) { bargeIn(yours) }
         let next = speaking && !bargedIn ? "" : yours
         log("hearing: \(full)\(spoken.isEmpty ? "" : " (yours: \(yours))")")
         guard next != heard else { return }
@@ -493,14 +660,17 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
         refresh()
     }
 
+    // What was heard goes; what the voice says stays while it plays, since a new request (the
+    // recognizer closed one, "No speech detected" included) still hears its echo.
     func clearHeard() {
         heard = ""
         committed = ""
         segment = ""
         full = ""
-        spoken = []
-        spokenSet = []
         bargedIn = false
+        guard !speaking else { return }
+        spoken = []
+        spokenText = ""
         echoHeard = false
     }
 
@@ -563,11 +733,122 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
         return own.count >= (echoHeard ? 3 : 2) || stops.contains { stopWords.contains($0) }
     }
 
-    func bargeIn() {
+    func bargeIn(_ yours: String) {
         bargedIn = true
-        log("you talked over the Mac: its voice stops, and what you say is your answer")
-        if let pid = speakingPid(o.stateDir) { kill(-pid, SIGTERM); kill(pid, SIGTERM) }
-        try? FileManager.default.removeItem(atPath: o.stateDir + "/playing.pid")
+        log("you talked over the Mac (\"\(yours)\"): its voice stops, and what you say is your answer")
+        stopVoice(cut: true, why: "talked over")
+    }
+
+    // MARK: the voice (spec D5)
+
+    // The newest reply in state/play/, by name, unless it was cut, the mod plays it itself (`taken`:
+    // this listener ended, or is ending, before it was read to its end), or it was written well before
+    // this listener started (an earlier one's, left by a crash: the mod names a reply by its clock).
+    func newestReply() -> String? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let names = ((try? fm.contentsOfDirectory(atPath: playDir)) ?? []).filter {
+            !$0.hasPrefix(".") && fm.fileExists(atPath: playDir + "/" + $0, isDirectory: &isDir) && isDir.boolValue
+        }
+        guard let newest = names.max(), !cutReplies.contains(newest),
+              !fm.fileExists(atPath: playDir + "/" + newest + "/taken") else { return nil }
+        if let ms = Double(newest.prefix(13)), ms / 1000 < startedAt.timeIntervalSince1970 - 30 { return nil }
+        return newest
+    }
+
+    // The voice's queue, once a tick: the newest reply's sentence files not yet on the player go on
+    // it, in name order, as they appear. A newer reply, or this one's folder removed (the mod cut
+    // it), stops what plays. The voice is on from its first sentence until every one has played and
+    // `end` is there, or nothing more came for `waitForMore` seconds.
+    func pumpQueue() {
+        guard isPlayerReady else { return }
+        let newest = newestReply()
+        if newest != reply {
+            if reply != nil { stopVoice(cut: false, why: newest == nil ? "its reply was removed, or the plugin plays it" : "a newer reply") }
+            reply = newest
+            queued = []
+            played = []
+            lastSentence = Date()
+        }
+        guard let reply else { return }
+        let dir = playDir + "/" + reply
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter(isSentence).sorted()
+        for name in names where !queued.contains(name) && !played.contains(name) {
+            guard let buffer = loadSentence(dir + "/" + name) else {
+                log("voice: \(name) could not be read, and is skipped")
+                played.insert(name)
+                continue
+            }
+            if !isVoiceOn {
+                isVoiceOn = true
+                voiceText = (try? String(contentsOfFile: dir + "/text", encoding: .utf8)) ?? ""
+                log("voice: speaking (\(reply))")
+                emit(["type": "speaking", "on": true, "reply": reply])
+            }
+            queued.insert(name)
+            let gen = playing
+            player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self] _ in
+                DispatchQueue.main.async { self?.sentencePlayed(name, gen) }
+            }
+            if !player.isPlaying { player.play() }
+            log("voice: playing \(name)")
+        }
+        guard isVoiceOn, queued.isEmpty else { return }
+        if FileManager.default.fileExists(atPath: dir + "/end") {
+            voiceEnded("the reply was read to its end")
+        } else if Date().timeIntervalSince(lastSentence) >= waitForMore {
+            voiceEnded("nothing more came for \(Int(waitForMore)) s")
+        }
+    }
+
+    // A sentence played to its end: its file goes (what is left in the folder is what was not heard).
+    func sentencePlayed(_ name: String, _ gen: Int) {
+        guard gen == playing, let reply, queued.remove(name) != nil else { return }
+        played.insert(name)
+        lastSentence = Date()
+        try? FileManager.default.removeItem(atPath: playDir + "/" + reply + "/" + name)
+        log("voice: played \(name)")
+    }
+
+    func voiceEnded(_ why: String) {
+        isVoiceOn = false
+        log("voice: done, \(why)")
+        emit(["type": "speaking", "on": false, "reply": reply ?? ""])
+    }
+
+    // The voice stops at once: the player, and what it had scheduled. A cut (talked over, Stop in the
+    // menu) also empties the queue: the reply's folder goes, and nothing written into it after is
+    // played. Said on stdout when the voice was on.
+    func stopVoice(cut: Bool, why: String) {
+        playing += 1
+        player.stop()
+        queued = []
+        guard let reply else { return }
+        if cut {
+            cutReplies.insert(reply)
+            let dir = playDir + "/" + reply
+            let left = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter(isSentence).count
+            try? FileManager.default.removeItem(atPath: dir)
+            let at = renderBuffer == nil ? "" : String(format: " at %.2f s of the render", Double(rendered) / renderFormat.sampleRate)
+            log("voice: cut\(at) (\(why)); \(left) sentence file(s) not played, removed with the queue")
+        } else {
+            log("voice: stopped (\(why))")
+        }
+        guard isVoiceOn else { return }
+        isVoiceOn = false
+        emit(cut ? ["type": "speaking", "on": false, "cut": true, "reply": reply] : ["type": "speaking", "on": false, "reply": reply])
+    }
+
+    // --file: the offline engine renders as much as the time since it started, into played.wav.
+    func render() {
+        guard let buffer = renderBuffer else { return }
+        let due = AVAudioFramePosition(Date().timeIntervalSince(renderSince) * renderFormat.sampleRate)
+        while rendered < due {
+            let frames = AVAudioFrameCount(min(AVAudioFramePosition(buffer.frameCapacity), due - rendered))
+            guard (try? engine.renderOffline(frames, to: buffer)) == .success else { break }
+            try? renderOut?.write(from: buffer)
+            rendered += AVAudioFramePosition(buffer.frameLength)
+        }
     }
 
     // You paused: close the request so the recognizer settles its last words, and send its final
@@ -595,21 +876,23 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
     }
 
     func tick() {
-        let nowSpeaking = speakingPid(o.stateDir) != nil
+        pumpQueue()
+        render()
+        watchMicrophone()
+        let nowSpeaking = isVoiceOn
         if nowSpeaking != speaking {
             speaking = nowSpeaking
             if speaking {
                 sendHeard() // you finished just as the Mac started: still send it
                 newRequest() // a fresh transcript, so its echo lines up with what the Mac says
-                let text = (try? String(contentsOfFile: o.stateDir + "/last.txt", encoding: .utf8)) ?? ""
-                spoken = spokenWords(Substring(text))
-                spokenSet = Set(spoken)
                 levelLogLines = 0
             } else if !bargedIn {
-                // The Mac finished on its own. Keep whatever you started saying over its last
-                // words; if it was only its echo, start clean.
-                let yours = spoken.isEmpty ? "" : withoutEcho(full, atTail: false)
-                if words(yours).isEmpty {
+                // The Mac finished on its own. The recognizer writes its last words late, and on
+                // speakers misheard ("way" for "voice"): words over its end that would not have cut
+                // it are taken for that echo, and listening starts clean. Words that would have (you
+                // began your answer over its last words) are kept.
+                let yours = spoken.isEmpty ? "" : withoutEcho(full, atTail: true)
+                if words(yours).isEmpty || !isTalkingOver(yours) {
                     newRequest()
                 } else {
                     heard = yours
@@ -618,8 +901,14 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
                 }
             }
         }
+        // The words of the reply the voice plays now, for its echo (a newer reply replaces them).
+        if speaking, spokenText != voiceText {
+            spokenText = voiceText
+            spoken = spokenWords(Substring(voiceText))
+            echoHeard = false
+        }
         setMuted(paused)
-        if !paused, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
+        if !paused, held == nil, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
             log("paused \(pauseFor.seconds)s\(pauseFor.open.map { ", left open on \"\($0)\"" } ?? "")")
             finalizeAndSend()
         }
@@ -672,10 +961,28 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
         else { try? data.write(to: URL(fileURLWithPath: path)) }
     }
 
+    // Another app's voice processing taking the microphone (a call in FaceTime or Teams) leaves this
+    // one nothing but zeros: after 2 seconds of them listening is held, and it listens again once
+    // sound comes back, rather than fight for the microphone. A microphone that could not start
+    // again is tried every 2 seconds.
+    var lastRetry = Date()
+    func watchMicrophone() {
+        guard running, o.file == nil else { return }
+        if held == nil, let since = silentSince(), Date().timeIntervalSince(since) >= 2 {
+            hold("another app is using the microphone, a call perhaps")
+        } else if held?.hasPrefix("another app") == true, silentSince() == nil {
+            release()
+        } else if held?.hasPrefix("the microphone could not") == true, Date().timeIntervalSince(lastRetry) >= 2 {
+            lastRetry = Date()
+            if (try? startEngine()) != nil { release() }
+        }
+    }
+
     var mode: String {
         if problem != nil { return "error" }
         if !running { return "starting" }
         if paused { return "paused" }
+        if held != nil { return "held" }
         if speaking { return "speaking" }
         return heard.isEmpty ? "listening" : "hearing"
     }
@@ -702,6 +1009,7 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
         if problem != nil { icon = "🎙⚠️"; state = "Not listening: \(problem!)" }
         else if !running { icon = "🎙…"; state = "Starting…" }
         else if paused { icon = "⏸"; state = "Paused. Choose Resume listening to talk again." }
+        else if let held { icon = "⏸"; state = "Not listening: \(held). It listens again once the microphone is free." }
         else if speaking { icon = "🔊"; state = "Claude is speaking. Listening resumes after." }
         else if !heard.isEmpty { icon = "🎙●"; state = "Hearing you…" }
         else { icon = "🎙"; state = "Listening" }
@@ -714,8 +1022,7 @@ log("microphone: \(format.sampleRate) Hz, \(format.channelCount) channel(s)")
 
     @objc func stopAll() {
         paused = true
-        if let pid = speakingPid(o.stateDir) { kill(-pid, SIGTERM) }
-        try? FileManager.default.removeItem(atPath: o.stateDir + "/playing.pid")
+        stopVoice(cut: true, why: "Stop in the menu")
         if o.once { finish(3) }
         clearHeard()
         if running { newRequest() }
@@ -791,7 +1098,6 @@ if options.status {
         "recognizer": recognizer == nil ? "none" : (recognizer!.isAvailable ? "available" : "unavailable"),
         "onDevice": recognizer?.supportsOnDeviceRecognition ?? false,
         "serverOnlyLocales": serverOnly,
-        "speaking": speakingPid(options.stateDir) != nil,
     ])
     exit(0)
 }

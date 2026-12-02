@@ -336,20 +336,46 @@ export const relayArgv = (vh: string, p: Pauses, owner?: string) => [
   '--once', '--pause', String(p.pause), '--open-pause', String(p.openPause), '--state', stateFolder(vh), ...(owner ? ['--owner', owner] : []),
 ]
 
-// While the listener runs, what speaks is marked for it the prototype's way, until the listener
-// plays the voice itself: state/last.txt holds the words being said (their echo is not the
-// person's) and state/playing.pid a process alive while they are said. When the person talks over
-// the voice, the listener ends that process, and the mod cuts the voice.
-export const lastText = (vh: string) => `${stateFolder(vh)}/last.txt`
+// ── the voice through the listener (spec D5) ──
 
-// The state folder made private (0700) before the mod writes in it: what it holds is the
-// conversation, and $.fs.write would make a missing folder with the default mode. Its files are
-// then out of anyone else's reach, whatever mode $.fs.write gives them (it takes none).
-export const PRIVATE = 'umask 077 && mkdir -p "$1" && chmod 700 "$1"'
-export const privateArgv = (vh: string) => ['/bin/sh', '-c', PRIVATE, 'grimoire-voice-state', stateFolder(vh)]
-export const playingPid = (vh: string) => `${stateFolder(vh)}/playing.pid`
-export const SPEAKING = 'echo $$ > "$1"; exec /bin/sleep 3600'
-export const speakingArgv = (vh: string) => ['/bin/sh', '-c', SPEAKING, 'grimoire-voice-speaking', playingPid(vh)]
+// While listening is on, the listener plays Claude's voice itself: the Mac's echo cancellation
+// removes from the microphone only what the listening app plays, so a voice played by anything else
+// reaches the recognizer as words. Each reply has a folder of its own, state/play/<id>/, its id the
+// time it was asked, so the newest sorts last: its words in `text` (what the listener takes for
+// their echo), its sentences as the voice makes them, played in name order, then `end`. Kokoro
+// writes a wav a sentence (--queue), the Mac voice one aiff for the whole reply (`say -o`), each
+// under a dot name first, so the listener never reads half a file.
+export const playFolder = (vh: string, id: string) => `${stateFolder(vh)}/play/${id}`
+export const replyId = (now: number, n: number) => `${String(Math.max(0, Math.floor(now))).padStart(13, '0')}-${String(n % 10000).padStart(4, '0')}`
+
+// The reply's folder, made by one process under umask 077: the state folder private first (0700,
+// tightened when it exists: it holds the conversation), the replies before this one removed (one
+// voice at a time), then this one's words.
+//   $1 the state folder, $2 the reply's id, $3 its words
+export const PLAY = [
+  'umask 077',
+  'state=$1 id=$2',
+  'mkdir -p "$state/play" && chmod 700 "$state" || exit 1',
+  'for old in "$state/play"/*; do [ "$old" = "$state/play/$id" ] || rm -rf "$old"; done',
+  'mkdir "$state/play/$id" && printf \'%s\\n\' "$3" >"$state/play/$id/text"',
+].join('\n')
+export const playArgv = (vh: string, id: string, text: string) => ['/bin/sh', '-c', PLAY, 'grimoire-voice-play', stateFolder(vh), id, text]
+
+// The Mac voice into a reply's folder: the whole reply as one file, then `end`. A folder removed
+// meanwhile (the voice was cut) fails the move, and nothing is left behind.
+//   $1 the reply's folder, $2 the Mac voice ('' for the one set in System Settings)
+export const SAY_INTO = [
+  'umask 077',
+  'dir=$1 voice=$2',
+  'set -- -o "$dir/.mac.aiff" -f "$dir/text"',
+  '[ -z "$voice" ] || set -- -v "$voice" "$@"',
+  '/usr/bin/say "$@" && mv "$dir/.mac.aiff" "$dir/mac.aiff" && : >"$dir/end"',
+].join('\n')
+export const sayIntoArgv = (dir: string, voice?: string) => ['/bin/sh', '-c', SAY_INTO, 'grimoire-voice-say', dir, voice ?? '']
+export const kokoroQueueArgv = (root: string, vh: string, voice: string, dir: string) => [...kokoroArgv(root, vh, voice), '--queue', dir]
+
+// A sentence file, as the writers name them: never a dot name (one still being written).
+export const isSentence = (name: string) => !name.startsWith('.') && /\.(wav|aiff?|caf)$/i.test(name)
 
 // What the listener prints, one JSON object a line.
 export type ListenerEvent =
@@ -357,6 +383,8 @@ export type ListenerEvent =
   | { type: 'utterance'; text: string }
   | { type: 'error'; message: string }
   | { type: 'end'; code: number }
+  // the voice it plays: on, then off (read to its end, or its reply removed), cut when talked over
+  | { type: 'speaking'; on: boolean; cut?: boolean; reply?: string }
 
 // The whole lines in what arrived so far, read as the listener's events, and the part line left
 // for the next piece. A line that is not one of its events (`open`'s own words) is skipped.
@@ -367,7 +395,7 @@ export function listenerLines(text: string): { events: ListenerEvent[]; rest: st
   for (const line of lines) {
     try {
       const e = JSON.parse(line) as ListenerEvent
-      if (e && typeof e === 'object' && ['ready', 'utterance', 'error', 'end'].includes(e.type)) events.push(e)
+      if (e && typeof e === 'object' && ['ready', 'utterance', 'error', 'end', 'speaking'].includes(e.type)) events.push(e)
     } catch {
       // not the listener's
     }
@@ -411,7 +439,7 @@ export const STALE_MS = 2000
 
 export const BAND_OFF: Band = { mode: 'off', level: 0, heard: '' }
 
-const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'paused', 'speaking', 'error']
+const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'paused', 'held', 'speaking', 'error']
 
 // What the band shows in this session. While its listener runs (since `listeningSince`), the
 // listener's live state says, when it is fresh and written since that listener started; until it
@@ -444,6 +472,7 @@ export const BAND_LABEL: Record<Exclude<BandMode, 'off'>, string> = {
   listening: '🎙 Listening',
   hearing: '🎙 Hearing you',
   paused: '⏸ Paused',
+  held: '⏸ Microphone in use',
   speaking: '🔊 Claude is speaking',
   error: '⚠ Not listening',
 }
@@ -451,6 +480,7 @@ const BAND_HINT: Partial<Record<BandMode, string>> = {
   starting: 'allow the microphone if macOS asks',
   listening: 'talk when ready; a pause sends it',
   paused: 'resume from the menu bar',
+  held: 'another app has it; listening resumes once it lets go',
   error: 'see the menu bar or listen.log',
 }
 

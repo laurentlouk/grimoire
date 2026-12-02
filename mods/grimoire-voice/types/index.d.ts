@@ -26,8 +26,9 @@ export type VoiceStore = {
 }
 
 // What the band above the prompt shows (spec D12): nothing; the listener starting, listening,
-// hearing words, paused from its menu, or failed; or Claude's voice speaking.
-export type BandMode = 'off' | 'starting' | 'listening' | 'hearing' | 'paused' | 'speaking' | 'error'
+// hearing words, paused from its menu, held (another app has the microphone), or failed; or
+// Claude's voice speaking.
+export type BandMode = 'off' | 'starting' | 'listening' | 'hearing' | 'paused' | 'held' | 'speaking' | 'error'
 
 export type Band = {
   mode: BandMode

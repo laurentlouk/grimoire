@@ -1,13 +1,17 @@
 """kokoro-say: read a text aloud with Kokoro (kokoro-onnx), sentence by sentence.
 
-    kokoro-say.py [--home DIR] [--voice af_heart] [--speed 1.0] [--threads 4] [--out reply.wav] [TEXT_FILE]
+    kokoro-say.py [--home DIR] [--voice af_heart] [--speed 1.0] [--threads 4] [--out reply.wav | --queue DIR] [TEXT_FILE]
 
 grimoire-voice's natural voice, ported from the voice prototype. The text comes from TEXT_FILE, or
 from standard input when it is left out or is "-" (the mod passes the reply that way). It makes the
 next sentence while the one before it plays, so the voice starts after the first sentence instead
 of after the whole reply, and plays each with afplay. Stopped (SIGTERM: a typed prompt, a newer
 reply, /talk off), it stops the sentence playing and ends at once. --out writes the reply to a wav
-instead of playing it (tests, comparisons).
+instead of playing it (tests, comparisons). --queue writes it into DIR instead, one wav per sentence
+(0001.wav, 0002.wav, ..., each written under a dot name and then renamed, so a reader never sees
+half a file), then an empty `end`: the listener plays them while listening is on, so that the Mac's
+echo cancellation, which only removes what the listening app plays itself, removes Claude's voice
+from the microphone (spec D5). A DIR removed meanwhile (the voice was cut) ends it quietly.
 
 It runs in the environment engine/setup.mjs made in the voice folder (--home, else
 GRIMOIRE_VOICE_HOME, else ~/.claude/grimoire-voice): kokoro/.venv (Python 3.13), with the model in
@@ -103,6 +107,23 @@ def speak(a, models):
         log(f"  {len(samples) / rate:4.1f}s of speech made in {time.time() - t:.2f}s: {sentence[:60]}")
         return samples, rate
 
+    if a.queue:
+        try:
+            for i, sentence in enumerate(parts, 1):
+                samples, rate = make(sentence)
+                part = os.path.join(a.queue, f".{i:04d}.wav")
+                write_wav(part, np.concatenate([samples, np.zeros(int(rate * GAP), np.float32)]), rate)
+                os.replace(part, os.path.join(a.queue, f"{i:04d}.wav"))
+            with open(os.path.join(a.queue, "end"), "w"):
+                pass
+        except FileNotFoundError:
+            if os.path.isdir(a.queue):
+                raise
+            log("  the queue was removed: the voice was cut")
+            return
+        log(f"  {len(parts)} sentence(s) queued in {time.time() - start:.2f}s")
+        return
+
     if a.out:
         chunks, rate = [], 24000
         for sentence in parts:
@@ -159,7 +180,9 @@ def main():
     ap.add_argument("--voice", default="af_heart")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--out")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--out")
+    group.add_argument("--queue")
     ap.add_argument("file", nargs="?")
     a = ap.parse_args()
     os.umask(0o077)  # its log and files hold what Claude said: readable by the user alone

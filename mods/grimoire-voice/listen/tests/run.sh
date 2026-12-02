@@ -10,7 +10,8 @@
 #   listen/tests/run.sh answer open    only these
 #
 # The cases: selftest, answer (and private, the state folder's mode after it), noun, open, reset,
-# noise, locale, sigterm, talkover. `--selftest` needs no permission and runs first. The others
+# noise, locale, sigterm; and talking over Claude, whose voice the listener plays from a queue:
+# echo, talkover, dropped, echo-noise, hyphen, headphones, stopword. `--selftest` needs no permission and runs first. The others
 # need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
 # once listening has been turned on with /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID
 # names (one already allowed). `--status` checks it first, which asks nothing; when it is not
@@ -39,7 +40,7 @@ fail() {
   echo "FAIL $1: $2"
   failed=$((failed + 1))
   [ -f "$work/$1/out" ] && sed 's/^/    out: /' "$work/$1/out"
-  [ -f "$work/$1/log" ] && grep -E 'hearing|started over|sent:|talked over|voice-listen: [A-Z]' "$work/$1/log" | tail -6 | sed 's/^/    log: /'
+  [ -f "$work/$1/log" ] && grep -E 'hearing|started over|sent:|talked over|voice: |voice-listen: [A-Z]' "$work/$1/log" | tail -10 | sed 's/^/    log: /'
 }
 wanted() { [ -z "$cases" ] || case " $cases " in *" $1 "*) return 0 ;; *) return 1 ;; esac }
 cases=$*
@@ -277,27 +278,226 @@ if wanted sigterm; then
   fi
 fi
 
-# Talk-over, kept from the prototype until the listener plays the voice itself (slice 5), in
-# headphones: while a stand-in for the Mac's voice runs (state/playing.pid, its words in
-# state/last.txt), the microphone hears only the user, who talks over Claude. The stand-in is
-# stopped, and what the user said is the answer. (On speakers the recognizer follows Claude's voice
-# and never writes the user's: that is what slice 5's echo cancellation is for.)
-if wanted talkover; then
-  rec "$user" over "Wait, no. Let's compare a different voice first."
-  long=$(mix talkover silence:2 "$work/over.wav" silence:6)
-  mkdir -p "$work/talkover"
-  printf '%s\n' "I recommend a short practice roast by voice, since it shows what still feels clunky. The other choices are talking over me, or comparing a different voice." >"$work/talkover/last.txt"
-  sleep "$(plus "$long" 10)" &
-  voice=$!
-  echo "$voice" >"$work/talkover/playing.pid"
-  launch talkover 0 --file "$work/talkover.wav"
-  text=$(said talkover)
-  if kill -0 "$voice" 2>/dev/null; then stopped=no; kill "$voice"; else stopped=yes; fi
-  wait "$voice" 2>/dev/null
-  if [ "$stopped" = yes ] && grep -q 'talked over' "$work/talkover/log" && [ "$(ended talkover)" = 0 ] && [ "$(count different "$text")" = 1 ]; then
-    pass talkover "the stand-in voice was stopped, and the answer is the user's: \"$text\""
+# ── Talking over Claude (spec D5) ──
+#
+# The listener plays Claude's voice itself, from the queue the mod writes (state/play/<reply>/), and
+# under --file renders it offline into state/played.wav at the recording's pace: nothing is heard.
+# The recording is what reaches the microphone: the user, and Claude's echo as the Mac's echo
+# cancellation leaves it, at a twentieth of its level (26 dB down; GRIMOIRE_VOICE_TEST_ECHO sets
+# another). Echo cancellers are rated by how much of the echo they remove, commonly 20 to 30 dB. At
+# this level the recognizer still writes the echo's words when it is alone (each echo case shows
+# what it heard), so the echo rule, not silence, keeps them out of the answer. Louder, at a quarter
+# (12 dB down), the recognizer follows the echo and drops the words of a user who starts over it.
+# Where the user talks over Claude, the echo stops some 0.7 s after the user starts, as the voice
+# does once cut.
+echo_gain=${GRIMOIRE_VOICE_TEST_ECHO:-0.05}
+c1="I recommend a short practice roast by voice, since it shows what still feels clunky."
+c2="The other choices are talking over me, or comparing a different voice."
+c3="Tell me which one you want."
+claude_says() { [ -f "$work/$1.wav" ] || rec "$claude" "$1" "$2"; }
+now_ms() { node -e 'process.stdout.write(String(Date.now()).padStart(13, "0"))'; }
+# reply NAME TEXT SENTENCE...: the reply the listener plays in case NAME, laid out as the mod and the
+# voice lay it out (state/play/<ms>-0001/: its words in `text`, its sentences numbered, each written
+# under a dot name and then renamed), the last sentence first: the listener plays them by name.
+reply() {
+  name=$1 text=$2
+  shift 2
+  dir=$work/$name/play/$(now_ms)-0001
+  mkdir -p "$dir"
+  printf '%s\n' "$text" >"$dir/text"
+  i=$#
+  while [ "$i" -gt 0 ]; do
+    eval "f=\${$i}"
+    n=$(printf %04d "$i").${f##*.}
+    cp "$f" "$dir/.$n" && mv "$dir/.$n" "$dir/$n"
+    i=$((i - 1))
+  done
+  echo "$dir"
+}
+# A case's checks on the voice: cut (talked over, its speaking event says so), or never cut.
+is_cut() { grep -q 'talked over' "$work/$1/log" && grep -q '"cut":true' "$work/$1/out"; }
+never_cut() { ! grep -q 'talked over' "$work/$1/log" && grep -q '"on":false' "$work/$1/out" && ! grep -q '"cut":true' "$work/$1/out"; }
+# What the listener took for the user's words when it cut the voice, and how many words that is.
+cut_on() { sed -n 's/.*you talked over the Mac ("\(.*\)").*/\1/p' "$work/$1/log" | head -1; }
+words_in() { printf '%s\n' "$1" | tr 'A-Z' 'a-z' | tr -cs "a-z0-9'" '\n' | grep -c .; }
+# Claude's own words in a text: never part of the user's answer.
+claude_words() { echo $(($(count recommend "$1") + $(count practice "$1") + $(count roast "$1") + $(count clunky "$1"))); }
+# How many of these words a text holds: the user's, of which the recognizer may miss one or two
+# where the user starts over Claude's echo.
+holds() {
+  t=$1
+  shift
+  n=0
+  for w in "$@"; do [ "$(count "$w" "$t")" = 0 ] || n=$((n + 1)); done
+  echo "$n"
+}
+# What the recognizer last heard in a case, echo included: shown with each echo case.
+last_heard() { sed -n 's/.*voice-listen: hearing: \(.*\)$/\1/p' "$work/$1/log" | tail -1 | cut -c1-90; }
+# The voice stopped at once: in played.wav, silence from 20 ms after the render time the cut gives,
+# and sound in the second before it. Prints "ok", or what it found.
+stopped_at_once() {
+  node -e '
+    const [file, at] = process.argv.slice(1)
+    import(require("node:url").pathToFileURL(process.argv[3]).href).then(({ readWav }) => {
+      const s = readWav(file)
+      const x = Math.round(Number(at) * 16000)
+      let after = 0, before = 0
+      for (let i = x + 320; i < s.length; i++) after = Math.max(after, Math.abs(s[i]))
+      for (let i = Math.max(0, x - 16000); i < x; i++) before = Math.max(before, Math.abs(s[i]))
+      const ok = Number(at) > 0 && s.length - x > 16000 && after <= 1 && before > 1000
+      process.stdout.write(ok ? "ok" : `the cut at ${at} s: peak ${before} in the second before, ${after} after, ${((s.length - x) / 16000).toFixed(1)} s rendered after`)
+    }, (err) => process.stdout.write(String(err.message)))
+  ' "$work/$1/played.wav" "$(sed -n 's/.*voice: cut at \([0-9.]*\) s of the render.*/\1/p' "$work/$1/log" | head -1)" "$here/mix.mjs"
+}
+
+# Echo alone, never cut: the reply's three sentences play in name order, the third written while
+# the first plays (as Kokoro writes them), each removed once played; the voice ends, nothing is sent,
+# levels.log has a line per tick, and what the listener wrote is private (0600).
+if wanted echo; then
+  claude_says c1 "$c1"
+  claude_says c2 "$c2"
+  claude_says c3 "$c3"
+  long=$(mix echo silence:0.1 "quiet:$work/c1.wav:$echo_gain" "quiet:$work/c2.wav:$echo_gain" "quiet:$work/c3.wav:$echo_gain" silence:5)
+  dir=$(reply echo "$c1 $c2 $c3" "$work/c1.wav" "$work/c2.wav")
+  (
+    n=0
+    while [ ! -s "$work/echo/pid" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done
+    sleep 1
+    cp "$work/c3.wav" "$dir/.0003.wav" && mv "$dir/.0003.wav" "$dir/0003.wav" && : >"$dir/end"
+  ) &
+  late=$!
+  launch echo "$(plus "$long" 1)" --file "$work/echo.wav"
+  wait "$late"
+  order=$(sed -n 's/.*voice: playing \([0-9]*\)\.wav$/\1/p' "$work/echo/log" | tr '\n' ' ')
+  left=$(find "$dir" -name '*.wav' | wc -l | tr -d ' ')
+  levels=$(grep -cv '^#' "$work/echo/levels.log" 2>/dev/null)
+  modes=$(stat -f '%Lp' "$work/echo/levels.log" "$work/echo/played.wav" 2>&1 | tr '\n' ' ')
+  if [ "$order" = "0001 0002 0003 " ] && never_cut echo && grep -q 'read to its end' "$work/echo/log" && [ -z "$(said echo)" ] && [ "$(ended echo)" = 5 ] && [ "$left" = 0 ] && [ "${levels:-0}" -gt 30 ] && [ "$modes" = "600 600 " ]; then
+    pass echo "played in order ($order), never cut, nothing sent, $levels level lines, files 0600; heard: \"$(last_heard echo)\""
   else
-    fail talkover "wanted the stand-in stopped and the user's words sent (code 0); stopped: $stopped, ended $(ended talkover): \"$text\""
+    fail echo "wanted 0001 0002 0003 played, never cut, nothing sent (code 5), no sentence left, level lines, 0600; played \"$order\", ended $(ended echo), $left left, ${levels:-no} level lines, modes $modes"
+  fi
+fi
+
+# Talk-over: Claude's echo, then the user over it. The voice is cut at once (silence in the render
+# from the cut on), the queue emptied (the reply's folder removed, and a sentence written into it
+# after the cut never played), and only the user's words are sent.
+if wanted talkover; then
+  claude_says c1 "$c1"
+  claude_says c2 "$c2"
+  claude_says c3 "$c3"
+  rec "$user" wait "Wait, no. Let's try the British voice instead."
+  mix talkover-echo silence:0.1 "quiet:$work/c1.wav:$echo_gain:3.1" >/dev/null
+  mix talkover "over:$work/talkover-echo.wav:$work/wait.wav:2.4" silence:6 >/dev/null
+  dir=$(reply talkover "$c1 $c2 $c3" "$work/c1.wav" "$work/c2.wav" "$work/c3.wav")
+  : >"$dir/end"
+  (
+    n=0
+    while ! grep -q 'voice: cut' "$work/talkover/log" 2>/dev/null && [ $n -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
+    if [ -d "$dir" ]; then echo kept; else echo gone; fi >"$work/talkover-after"
+    mkdir -p "$dir" && cp "$work/c3.wav" "$dir/0004.wav"
+  ) &
+  late=$!
+  launch talkover 0 --file "$work/talkover.wav"
+  wait "$late"
+  text=$(said talkover)
+  quiet=$(stopped_at_once talkover)
+  if is_cut talkover && [ "$(ended talkover)" = 0 ] && [ "$(holds "$text" "let's" try british instead)" -ge 3 ] && [ "$(claude_words "$text")" = 0 ] && [ "$(cat "$work/talkover-after")" = gone ] && ! grep -q 'playing 0004' "$work/talkover/log" && [ "$quiet" = ok ]; then
+    pass talkover "cut on \"$(cut_on talkover)\", silent from the cut on, the queue removed and never played again; sent: \"$text\""
+  else
+    fail talkover "wanted a cut, silence after it ($quiet), the folder gone ($(cat "$work/talkover-after")), 0004 never played, and only the user's words sent (code 0); ended $(ended talkover): \"$text\""
+  fi
+fi
+
+# A dropped word: the echo misses a word of Claude's sentence (as the recognizer drops one), and the
+# user talks over it. The echo is still the echo: only the user's words are sent.
+if wanted dropped; then
+  claude_says c1 "$c1"
+  claude_says c2 "$c2"
+  rec "$claude" c1-dropped "I recommend a short roast by voice, since it shows what still feels clunky."
+  rec "$user" second-slice "Actually, let's start with the second slice."
+  mix dropped-echo silence:0.1 "quiet:$work/c1-dropped.wav:$echo_gain:3.1" >/dev/null
+  mix dropped "over:$work/dropped-echo.wav:$work/second-slice.wav:2.4" silence:6 >/dev/null
+  dir=$(reply dropped "$c1 $c2" "$work/c1.wav" "$work/c2.wav")
+  : >"$dir/end"
+  launch dropped 0 --file "$work/dropped.wav"
+  text=$(said dropped)
+  if is_cut dropped && [ "$(ended dropped)" = 0 ] && [ "$(holds "$text" "let's" start second slice)" -ge 3 ] && [ "$(claude_words "$text")" = 0 ]; then
+    pass dropped "cut on \"$(cut_on dropped)\"; sent only the user's words: \"$text\""
+  else
+    fail dropped "wanted a cut and only the user's words sent (code 0); ended $(ended dropped): \"$text\""
+  fi
+fi
+
+# Echo and a fan's hiss: never cut, nothing sent.
+if wanted echo-noise; then
+  claude_says c1 "$c1"
+  claude_says c2 "$c2"
+  long=$(mix echo-noise-voice silence:0.1 "quiet:$work/c1.wav:$echo_gain" "quiet:$work/c2.wav:$echo_gain" silence:5)
+  mix echo-noise-hiss "noise:$long:0.05" >/dev/null
+  mix echo-noise "over:$work/echo-noise-voice.wav:$work/echo-noise-hiss.wav:0" >/dev/null
+  dir=$(reply echo-noise "$c1 $c2" "$work/c1.wav" "$work/c2.wav")
+  : >"$dir/end"
+  launch echo-noise "$(plus "$long" 1)" --file "$work/echo-noise.wav"
+  if never_cut echo-noise && [ -z "$(said echo-noise)" ] && [ "$(ended echo-noise)" = 5 ]; then
+    pass echo-noise "never cut, nothing sent; heard: \"$(last_heard echo-noise)\""
+  else
+    fail echo-noise "wanted the voice never cut and nothing sent (code 5); ended $(ended echo-noise): \"$(said echo-noise)\""
+  fi
+fi
+
+# A hyphenated echo ("ready-built", which the recognizer writes as one word, two or misheard): the
+# words split at the hyphen line up with Claude's, so it is never cut. The reply is the Mac voice's,
+# one AIFF for the whole reply, as `say -o` writes it into the queue (voice.ts, SAY_INTO).
+if wanted hyphen; then
+  ready="It ships as a ready-built app, so you never compile anything yourself."
+  claude_says ready "$ready"
+  say -v "$claude" -o "$work/ready.aiff" "$ready"
+  long=$(mix hyphen silence:0.1 "quiet:$work/ready.wav:$echo_gain" silence:5)
+  dir=$(reply hyphen "$ready" "$work/ready.aiff")
+  : >"$dir/end"
+  launch hyphen "$(plus "$long" 1)" --file "$work/hyphen.wav"
+  if never_cut hyphen && [ -z "$(said hyphen)" ] && [ "$(ended hyphen)" = 5 ]; then
+    pass hyphen "never cut, nothing sent; heard: \"$(last_heard hyphen)\""
+  else
+    fail hyphen "wanted the voice never cut and nothing sent (code 5); ended $(ended hyphen): \"$(said hyphen)\""
+  fi
+fi
+
+# Headphones: the microphone hears the user alone, no echo. Two words of the user's cut the voice.
+if wanted headphones; then
+  claude_says c1 "$c1"
+  claude_says c2 "$c2"
+  rec "$user" compare "Let's compare a different voice first."
+  mix headphones silence:1.5 "$work/compare.wav" silence:6 >/dev/null
+  dir=$(reply headphones "$c1 $c2" "$work/c1.wav" "$work/c2.wav")
+  : >"$dir/end"
+  launch headphones 0 --file "$work/headphones.wav"
+  text=$(said headphones)
+  n=$(words_in "$(cut_on headphones)")
+  if is_cut headphones && [ "$n" -ge 2 ] && [ "$n" -le 3 ] && [ "$(ended headphones)" = 0 ] && [ "$(count compare "$text")" = 1 ]; then
+    pass headphones "cut after $n words (\"$(cut_on headphones)\"); sent: \"$text\""
+  else
+    fail headphones "wanted a cut after two or three words and the answer sent (code 0); cut after $n: \"$(cut_on headphones)\", ended $(ended headphones): \"$text\""
+  fi
+fi
+
+# A stop word that Claude's own sentence says too, with no echo heard: "OK" alone is one word and
+# cuts nothing, "OK, stop" cuts at "stop".
+if wanted stopword; then
+  says="Say stop at any time, and I stop talking at once."
+  claude_says stops "$says"
+  rec "$user" ok-stop "OK, stop."
+  mix stopword silence:1.5 "$work/ok-stop.wav" silence:6 >/dev/null
+  dir=$(reply stopword "$says" "$work/stops.wav")
+  : >"$dir/end"
+  launch stopword 0 --file "$work/stopword.wav"
+  on=$(cut_on stopword)
+  last=$(printf '%s\n' "$on" | tr 'A-Z' 'a-z' | tr -cs "a-z0-9'" '\n' | grep . | tail -1)
+  if is_cut stopword && [ "$last" = stop ] && [ "$(words_in "$on")" -le 2 ] && [ "$(ended stopword)" = 0 ] && [ "$(count stop "$(said stopword)")" = 1 ]; then
+    pass stopword "cut at \"$on\"; sent: \"$(said stopword)\""
+  else
+    fail stopword "wanted the cut at \"stop\" and the answer sent (code 0); cut on \"$on\", ended $(ended stopword): \"$(said stopword)\""
   fi
 fi
 

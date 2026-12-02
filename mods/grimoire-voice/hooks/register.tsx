@@ -24,6 +24,10 @@
 //     while Claude works: any prompt that starts a turn (typed, another session's, a plugin's)
 //     stops it. Without the Command Line Tools, or where it fails, voice stays on, read-only, and
 //     says why.
+//   - Talking over Claude (spec D5): while listening is on, the listener plays the voice itself, from
+//     a queue of sentence files the voice writes into state/play/, so that the Mac's echo cancellation
+//     removes it from the microphone. Speaking over it, or a stop word, cuts it; a listener that ends
+//     first leaves the rest of the reply to the mod, which plays it as read-only does.
 //   - The band above the prompt (spec D12): Starting, Listening, Hearing you, Claude is speaking,
 //     drawn by hooks/meter.tsx where the surface runs Client modules, one line of text elsewhere.
 //     On while voice is on; `/talk band off` hides it for every session.
@@ -54,12 +58,13 @@ import {
   findMac,
   heard,
   installedMarker,
+  isSentence,
   kokoroArgv,
   kokoroFolder,
   kokoroKind,
+  kokoroQueueArgv,
   kokoroVoices,
   lastLine,
-  lastText,
   listenerLines,
   listKokoro,
   listMac,
@@ -71,16 +76,17 @@ import {
   pauseArgs,
   pausesOf,
   pauseText,
-  playingPid,
-  privateArgv,
+  playArgv,
+  playFolder,
   READ_ON,
+  replyId,
   relayArgv,
   sameBand,
   sampleLine,
+  sayIntoArgv,
   SECTION,
   SECTION_ID,
   setupArgv,
-  speakingArgv,
   spoken,
   stateFolder,
   subcommand,
@@ -96,13 +102,23 @@ import {
 const mode = atom({ plugin: 'grimoire-voice', key: 'mode' } as const, 'off')
 const band = atom({ plugin: 'grimoire-voice', key: 'band' } as const, BAND_OFF)
 
-// The reply being spoken, to cut it off. A controller cannot live in $.state; a reload forgets it,
-// and the utterance under way then ends by itself (a Kokoro child dies with the module).
-let speaking: AbortController | null = null
+// The reply being spoken, to cut it off, and while the listener plays it (spec D5), its queue:
+// whether the listener says the voice plays (speaking on) or said it stopped by itself (off), whether
+// every sentence is written, and whether the mod took it over. Neither can live in $.state; a reload
+// forgets them, and what speaks then ends by itself (a child dies with the module, the listener with
+// its relay).
+type Queue = { id: string; dir: string; isHeard: boolean; isSaid: boolean; isWritten: boolean; isTaken: boolean }
+type Voice = { stop: AbortController; queue: Queue | null }
+let speaking: Voice | null = null
 
 function stopVoice(why: string) {
-  speaking?.abort(why)
+  speaking?.stop.abort(why)
   speaking = null
+}
+
+// A voice that ended by itself lets go, unless a newer one has replaced it.
+function voiceDone(voice: Voice) {
+  if (speaking === voice) speaking = null
 }
 
 // The install under way in this session, so a second yes does not start another. Its child dies with
@@ -131,12 +147,11 @@ async function settings($: EngineInterface): Promise<Settings> {
   }
 }
 
-// Kokoro reads one reply: the reply goes in on standard input, the child plays it sentence by
-// sentence, and a cut ends the child (leaving the stream kills it). Resolves null once it has
-// spoken or was cut, or why it could not speak.
-async function kokoro($: EngineInterface, text: string, argv: string[], signal: AbortSignal): Promise<string | null> {
+// One child that speaks or writes a reply (Kokoro, `say -o`, afplay). A cut ends it (leaving the
+// stream kills it). Resolves null once it ended well or was cut, or why it failed.
+async function runChild($: EngineInterface, argv: string[], signal: AbortSignal, input?: string): Promise<string | null> {
   if (signal.aborted) return null
-  const child = $.process.spawn({ argv, input: text })
+  const child = $.process.spawn(input === undefined ? { argv } : { argv, input })
   const cut = () => void child.return(undefined as never).catch(() => {})
   signal.addEventListener('abort', cut, { once: true })
   let errors = ''
@@ -156,57 +171,130 @@ async function kokoro($: EngineInterface, text: string, argv: string[], signal: 
   }
 }
 
-// While the listener runs, the voice is marked for it as the prototype marked it, until the
-// listener plays the voice itself: state/last.txt holds the words said (their echo is not the
-// person's), and state/playing.pid a process alive while they are said. A person who talks over
-// the voice makes the listener end that process (a signal the mod did not send), and the voice is
-// cut. The returned function ends the mark; the newest voice also removes the pid file, so a later
-// process given the same pid is never taken for the voice.
-async function mark($: EngineInterface, vh: string, text: string, stop: AbortController): Promise<(isNewest: boolean) => void> {
-  const made = await $.process.run(privateArgv(vh), { timeoutMs: 5000 })
-  if (made.exitCode !== 0) throw new Error(lastLine(made.stderr) || 'the state folder could not be made private')
-  await $.fs.write(lastText(vh), `${text}\n`)
-  const marker = $.process.spawn({ argv: speakingArgv(vh) })
-  let isEnded = false
-  void (async () => {
-    let step = await marker.next()
-    while (!step.done) step = await marker.next()
-    if (!isEnded && step.value?.signal) stop.abort('talked over')
-  })().catch(() => {})
-  return (isNewest) => {
-    isEnded = true
-    void marker.return(undefined as never).catch(() => {})
-    if (isNewest) void $.fs.remove(playingPid(vh)).catch(() => {})
+function kokoroFailed($: EngineInterface, s: Settings, why: string) {
+  if (told.has('kokoro')) return
+  told.add('kokoro')
+  $.ui.toast(`grimoire-voice: Kokoro could not read a reply (${why.slice(0, 160)}), so the Mac voice does. Its log: ${tilde(`${s.vh}/state/kokoro.log`, s.home)}.`, { timeoutMs: 12000 })
+}
+
+// One voice at a time: a newer reply cuts the one still being spoken. While listening is on, the
+// listener plays it (queue), unless it is still being built; read-only, it plays here (aloud). An
+// utterance cut off rejects; that is the cut, not a failure.
+async function speak($: EngineInterface, text: string) {
+  stopVoice('a newer reply')
+  const voice: Voice = { stop: new AbortController(), queue: null }
+  speaking = voice
+  try {
+    const [s, m] = await Promise.all([settings($), read($, mode)])
+    if (voice.stop.signal.aborted) return
+    if (m === 'talk' && !building && (await queue($, s, text, voice))) return
+    await aloud($, s, text, voice.stop.signal)
+  } catch (err) {
+    if (!voice.stop.signal.aborted) $.ui.toast(`grimoire-voice: the Mac voice could not speak (${message(err)})`)
+  } finally {
+    if (!voice.queue) voiceDone(voice)
   }
 }
 
-// One voice at a time: a newer reply cuts the one still being spoken. An utterance cut off rejects;
-// that is the cut, not a failure. A reply Kokoro cannot make is read by the Mac voice, and the
-// reason is said once.
-async function speak($: EngineInterface, text: string) {
-  stopVoice('a newer reply')
-  const stop = new AbortController()
-  speaking = stop
-  let unmark: ((isNewest: boolean) => void) | null = null
+// Played here: Kokoro plays the reply itself, sentence by sentence (afplay), and the Mac voice
+// ($.audio.speak) reads it before Kokoro, and any reply Kokoro cannot make, the reason said once.
+async function aloud($: EngineInterface, s: Settings, text: string, signal: AbortSignal) {
+  if (s.engine === 'kokoro') {
+    const failed = await runChild($, kokoroArgv($.plugin.root, s.vh, s.voice), signal, text)
+    if (failed === null || signal.aborted) return
+    kokoroFailed($, s, failed)
+  }
+  await $.audio.speak(text, { voice: s.macVoice, signal })
+}
+
+// For the listener to play (spec D5): the reply's folder (voice.ts, PLAY), then its sentences as the
+// voice writes them. A cut empties the queue: the folder goes (a listener stops at once when its
+// reply is removed), and the writer with it. Resolves false when the folder could not be made, and
+// the reply is played here instead. With no listener running or opening, the mod plays it itself.
+let replies = 0
+
+async function queue($: EngineInterface, s: Settings, text: string, voice: Voice): Promise<boolean> {
+  replies += 1
+  const id = replyId(await $.clock.now().catch(() => 0), replies)
+  const made = await $.process.run(playArgv(s.vh, id, text), { timeoutMs: 5000 }).catch(() => null)
+  if (made?.exitCode !== 0) return false
+  const q: Queue = { id, dir: playFolder(s.vh, id), isHeard: false, isSaid: false, isWritten: false, isTaken: false }
+  voice.queue = q
+  const empty = () => void $.process.run(['/bin/rm', '-rf', q.dir], { timeoutMs: 5000 }).catch(() => {})
+  if (voice.stop.signal.aborted) {
+    empty()
+    return true
+  }
+  voice.stop.signal.addEventListener('abort', empty, { once: true })
+  void write($, s, text, voice, q).catch(() => {})
+  if (isUnheard()) void takeOver($, voice)
+  return true
+}
+
+// The voice into the queue: Kokoro, a wav a sentence, or the Mac voice, the whole reply in one file.
+// A reply Kokoro cannot make is written by the Mac voice, and why is said once. A writer that fails
+// because the voice was cut (its folder removed, by the mod or by the listener) has not failed.
+async function write($: EngineInterface, s: Settings, text: string, voice: Voice, q: Queue) {
+  const signal = voice.stop.signal
+  const isCut = async () => signal.aborted || !(await $.fs.exists(q.dir).catch(() => false))
   try {
-    const s = await settings($)
-    if ((await read($, mode)) === 'talk') unmark = await mark($, s.vh, text, stop).catch(() => null)
-    if (stop.signal.aborted) return
     if (s.engine === 'kokoro') {
-      const failed = await kokoro($, text, kokoroArgv($.plugin.root, s.vh, s.voice), stop.signal)
-      if (failed === null || stop.signal.aborted) return
-      if (!told.has('kokoro')) {
-        told.add('kokoro')
-        $.ui.toast(`grimoire-voice: Kokoro could not read a reply (${failed.slice(0, 160)}), so the Mac voice does. Its log: ${tilde(`${s.vh}/state/kokoro.log`, s.home)}.`, { timeoutMs: 12000 })
+      const failed = await runChild($, kokoroQueueArgv($.plugin.root, s.vh, s.voice, q.dir), signal, text)
+      if (failed === null || (await isCut())) return
+      kokoroFailed($, s, failed)
+    }
+    const failed = await runChild($, sayIntoArgv(q.dir, s.macVoice), signal)
+    if (failed !== null && !(await isCut())) $.ui.toast(`grimoire-voice: the Mac voice could not speak (${failed.slice(0, 160)})`)
+  } finally {
+    q.isWritten = true
+    if (q.isSaid) voiceDone(voice)
+  }
+}
+
+// What the listener says of the voice it plays, naming the reply (another reply's is not this
+// voice's): on; off once read to its end, which ends the voice once every sentence is written (a
+// late sentence turns it on again); cut when the person talked over it, the listener having stopped
+// it and removed the queue, so the writer stops too.
+function heardVoice(e: { on: boolean; cut?: boolean; reply?: string }) {
+  const voice = speaking
+  const q = voice?.queue
+  if (!voice || !q || q.isTaken || e.reply !== q.id) return
+  if (e.cut) return stopVoice('talked over')
+  q.isHeard = e.on
+  q.isSaid = !e.on
+  if (q.isSaid && q.isWritten) voiceDone(voice)
+}
+
+// No listener is left to play the reply (it ended before reading it to its end: stopped from its
+// menu, failed, cancelled by a prompt that does not stop the voice, /talk read), or none came: the
+// mod plays the rest itself, as read-only does (afplay), so no reply's voice is lost. `taken` tells
+// a listener still ending not to play it too. Each file played is removed, as the listener does.
+async function takeOver($: EngineInterface, voice: Voice) {
+  const q = voice.queue
+  if (!q || q.isTaken || speaking !== voice) return
+  q.isTaken = true
+  q.isHeard = true
+  const signal = voice.stop.signal
+  const played = new Set<string>()
+  try {
+    await $.process.run(['/usr/bin/touch', `${q.dir}/taken`], { timeoutMs: 5000 })
+    while (!signal.aborted) {
+      const names = (await $.fs.list(q.dir)).map((e) => e.name)
+      const next = names.filter((n) => isSentence(n) && !played.has(n)).sort()[0]
+      if (next) {
+        played.add(next)
+        await runChild($, ['/usr/bin/afplay', `${q.dir}/${next}`], signal)
+        if (!signal.aborted) await $.fs.remove(`${q.dir}/${next}`).catch(() => {})
+      } else if (q.isWritten || names.includes('end')) {
+        return
+      } else {
+        await $.clock.sleep(100)
       }
     }
-    await $.audio.speak(text, { voice: s.macVoice, signal: stop.signal })
-  } catch (err) {
-    if (!stop.signal.aborted) $.ui.toast(`grimoire-voice: the Mac voice could not speak (${message(err)})`)
+  } catch {
+    // the folder went: the voice was cut
   } finally {
-    const isNewest = speaking === stop || speaking === null
-    if (speaking === stop) speaking = null
-    unmark?.(isNewest)
+    voiceDone(voice)
   }
 }
 
@@ -324,6 +412,11 @@ type Relay = ReturnType<EngineInterface['process']['spawn']>
 let listener: { relay: Relay; since: number } | null = null
 let listening = 0
 
+// Listens asked for and not yet running (a build to wait for, the engine's answers): a reply queued
+// meanwhile waits for the listener rather than play here.
+let opening = 0
+const isUnheard = () => listener === null && opening === 0
+
 function stopListening() {
   listening += 1
   const l = listener
@@ -373,38 +466,53 @@ function build($: EngineInterface, s: Settings): Promise<void> {
 
 // One listener for one answer, asked for when the count stood at `asked`: after a build under way,
 // and only if nothing stopped listening or started a turn since. Its JSON lines arrive in pieces on
-// the relay's output; how it ended decides what follows (settle).
+// the relay's output: what it says of the voice is acted on as it comes (heardVoice), while its turn
+// lasts; how it ended decides what follows (settle). Once it has ended, or did not start, a reply it
+// left unread is played by the mod (takeOver), unless another listener is on its way.
 async function listen($: EngineInterface, asked = listening) {
-  if (building) await building.catch(() => {})
-  if (asked !== listening) return
-  stopListening()
-  const turn = listening
-  const [m, s, env, since] = await Promise.all([
-    read($, mode),
-    settings($),
-    $.process.hookEnv().catch(() => ({}) as Record<string, string>),
-    $.clock.now().catch(() => 0),
-  ])
-  if (turn !== listening || m !== 'talk') return
-  const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID) })
-  const me = { relay, since }
-  listener = me
-  const events: ListenerEvent[] = []
-  let rest = ''
-  let failed = ''
-  try {
-    for await (const piece of relay) {
-      if (piece.stream !== 'stdout') continue
-      const lines = listenerLines(rest + piece.text)
-      rest = lines.rest
-      events.push(...lines.events)
-    }
-  } catch (err) {
-    failed = `The listener could not start (${message(err)}).`
-  } finally {
-    if (listener === me) listener = null
+  opening += 1
+  let isOpening = true
+  const opened = () => {
+    if (isOpening) opening -= 1
+    isOpening = false
   }
-  await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events), turn)
+  try {
+    if (building) await building.catch(() => {})
+    if (asked !== listening) return
+    stopListening()
+    const turn = listening
+    const [m, s, env, since] = await Promise.all([
+      read($, mode),
+      settings($),
+      $.process.hookEnv().catch(() => ({}) as Record<string, string>),
+      $.clock.now().catch(() => 0),
+    ])
+    if (turn !== listening || m !== 'talk') return
+    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID) })
+    const me = { relay, since }
+    listener = me
+    opened()
+    const events: ListenerEvent[] = []
+    let rest = ''
+    let failed = ''
+    try {
+      for await (const piece of relay) {
+        if (piece.stream !== 'stdout') continue
+        const lines = listenerLines(rest + piece.text)
+        rest = lines.rest
+        events.push(...lines.events)
+        for (const e of lines.events) if (e.type === 'speaking' && turn === listening) heardVoice(e)
+      }
+    } catch (err) {
+      failed = `The listener could not start (${message(err)}).`
+    } finally {
+      if (listener === me) listener = null
+    }
+    await settle($, s, failed ? { kind: 'failed', why: failed } : heard(events), turn)
+  } finally {
+    opened()
+    if (speaking?.queue && isUnheard()) void takeOver($, speaking)
+  }
 }
 
 // How a listener ended, once it has: nothing follows if listening stopped or a prompt started a turn
@@ -458,7 +566,7 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk')
 
 // What the band shows in this session, worked out again at each poll: while this session's listener
 // runs, what its live state says (state/live.json), Starting until it says; Speaking while the voice
-// reads a reply. Resolves how long to wait before the next poll, quick while the band shows, or
+// reads a reply here, or the listener says it plays it. Resolves how long to wait before the next poll, quick while the band shows, or
 // null once voice is off here or the band is hidden (for every session, /talk band off): the band
 // is then cleared, and the poll ends. A poll that is no longer current (`isCurrent`, a stop came
 // while it read) writes nothing, so it never puts back a band /talk off has just cleared.
@@ -468,7 +576,8 @@ async function pollBand($: EngineInterface, vh: string, isCurrent: () => boolean
   if (m !== 'off' && isHidden !== true) {
     const l = listener
     const live = l ? await $.fs.read(liveFile(vh)).then(String, () => null) : null
-    now = bandOf(live, await $.clock.now(), { listeningSince: l?.since ?? null, isSpeaking: speaking !== null })
+    const voice = speaking
+    now = bandOf(live, await $.clock.now(), { listeningSince: l?.since ?? null, isSpeaking: voice !== null && (voice.queue === null || voice.queue.isHeard) })
   }
   if (!isCurrent()) return null
   if (!sameBand(await read($, band), now)) await update($, band, () => now)
@@ -608,8 +717,9 @@ export const register: Register = (on) => {
 
   // Spoken without waiting: the turn ends now, the voice goes on (and a toast that fails in speak's
   // catch is dropped, never left unhandled). A newer reply cuts the older voice even when it has
-  // nothing to say itself. While listening is on, the answer is listened for at once, the voice
-  // marked for the listener, so the person can talk over it.
+  // nothing to say itself. While listening is on, the answer is listened for at once, and the
+  // listener plays the voice, so the person can talk over it (speak before listen: the reply's queue
+  // then waits for the listener on its way).
   on('turn.complete', async ($, e, next) => {
     const now = e.agentId === undefined && !e.isAborted ? await read($, mode) : 'off'
     if (now !== 'off') {

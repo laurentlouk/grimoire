@@ -10,6 +10,10 @@
 //     over:A.wav:B.wav:SECONDS
 //                         A with B laid over it from SECONDS in (one voice talking over another),
 //                         as long as the longer of the two
+//     quiet:FILE.wav:GAIN[:SECONDS]
+//                         the recording at GAIN of its level (0.25 is 12 dB down), its first
+//                         SECONDS only when given: Claude's voice as the microphone still hears it
+//                         once the Mac's echo cancellation has removed most of it, until it was cut
 //
 // The parts follow one another. Node built-ins only.
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -88,6 +92,12 @@ export function part(spec) {
   const [kind, ...rest] = spec.split(':')
   if (kind === 'silence') return new Int16Array(seconds(rest[0], spec))
   if (kind === 'noise') return noise(seconds(rest[0], spec), rest[1] === undefined ? 0.08 : Number(rest[1]))
+  if (kind === 'quiet') {
+    const gain = Number(rest[1])
+    if (rest.length < 2 || !(gain >= 0 && gain <= 1)) throw new Error(`${spec}: quiet:FILE.wav:GAIN[:SECONDS], GAIN from 0 to 1`)
+    const all = readWav(rest[0])
+    return all.slice(0, rest[2] === undefined ? all.length : seconds(rest[2], spec)).map((v) => Math.round(v * gain))
+  }
   if (kind === 'over') {
     if (rest.length !== 3) throw new Error(`${spec}: over:A.wav:B.wav:SECONDS`)
     return over(readWav(rest[0]), readWav(rest[1]), seconds(rest[2], spec))
@@ -98,7 +108,7 @@ export function part(spec) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [out, ...parts] = process.argv.slice(2)
   if (!out || parts.length === 0) {
-    process.stderr.write('usage: node mix.mjs OUT.wav PART... (FILE.wav, silence:S, noise:S[:GAIN], over:A.wav:B.wav:S)\n')
+    process.stderr.write('usage: node mix.mjs OUT.wav PART... (FILE.wav, silence:S, noise:S[:GAIN], over:A.wav:B.wav:S, quiet:FILE.wav:GAIN[:S])\n')
     process.exit(2)
   }
   try {
