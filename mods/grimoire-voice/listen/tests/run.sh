@@ -11,7 +11,7 @@
 #
 # The cases: selftest, answer (and private, the state folder's mode after it), noun, open, reset, restart,
 # noise, locale, sigterm; and talking over Claude, whose voice the listener plays from a queue:
-# echo, talkover, dropped, echo-noise, hyphen, headphones, stopword; and while Claude works
+# echo, play-own, talkover, dropped, echo-noise, hyphen, headphones, stopword; and while Claude works
 # (--interrupt-only): work-chatter, work-stop, work-hang-on, work-after-chatter, work-word-in-chatter,
 # work-echo. `--selftest` needs no permission and runs first. The others
 # need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
@@ -402,6 +402,29 @@ fi
 # Talk-over: Claude's echo, then the user over it. The voice is cut at once (silence in the render
 # from the cut on), the queue emptied (the reply's folder removed, and a sentence written into it
 # after the cut never played), and only the user's words are sent.
+# Several sessions (spec D7): the listener plays its own session's voice alone (--play), from that
+# session's folder, never a reply in another session's, written later as it is: the other reply's
+# sentence is still there once it has ended, and its own was played and removed.
+if wanted play-own; then
+  claude_says c3 "$c3"
+  long=$(mix play-own silence:0.1 "quiet:$work/c3.wav:$echo_gain" silence:4)
+  # place SESSION: a whole reply in that session's folder; prints the reply's folder
+  place() {
+    made=$(reply play-own "$c3" "$work/c3.wav")
+    mkdir -p "$work/play-own/play/$1" && mv "$made" "$work/play-own/play/$1/" && : >"$work/play-own/play/$1/${made##*/}/end"
+    echo "$work/play-own/play/$1/${made##*/}"
+  }
+  own=$(place sess-a)
+  sleep 0.01
+  other=$(place sess-b)
+  launch play-own "$(plus "$long" 1)" --file "$work/play-own.wav" --play "$work/play-own/play/sess-a"
+  if grep -q "\"reply\":\"${own##*/}\"" "$work/play-own/out" && never_cut play-own && [ ! -f "$own/0001.wav" ] && [ -f "$other/0001.wav" ] && [ -z "$(said play-own)" ] && [ "$(ended play-own)" = 5 ]; then
+    pass play-own "its own session's reply played and removed, the other session's newer one left alone, nothing sent"
+  else
+    fail play-own "wanted sess-a's reply played and removed, sess-b's left, nothing sent (code 5); sess-a's sentence $([ -f "$own/0001.wav" ] && echo left || echo gone), sess-b's $([ -f "$other/0001.wav" ] && echo left || echo gone), ended $(ended play-own)"
+  fi
+fi
+
 if wanted talkover; then
   claude_says c1 "$c1"
   claude_says c2 "$c2"

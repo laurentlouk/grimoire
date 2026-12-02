@@ -1,6 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import {
+  ALWAYS_NOTE,
+  alwaysText,
   argument,
   ASK_NO,
   ASK_YES,
@@ -10,10 +12,12 @@ import {
   buildArgv,
   clip,
   COMMAND,
+  entryOf,
   FALLBACK_CHARS,
   findKokoro,
   findMac,
   heard,
+  isListening,
   isPath,
   isSentence,
   kokoroVoices,
@@ -22,6 +26,10 @@ import {
   listKokoro,
   listMac,
   macVoices,
+  MIC_ELSEWHERE,
+  MIC_POLL_MS,
+  micBlocker,
+  micOf,
   NO_TOOLS,
   OFF_NOTE,
   OPEN_PAUSE_SECONDS,
@@ -30,6 +38,8 @@ import {
   pausesOf,
   plain,
   PLAY,
+  PRIVATE,
+  QUIET_POLL_MS,
   READ_ON,
   RELAY,
   relayArgv,
@@ -47,11 +57,17 @@ import {
   SAY_INTO,
   SECTION,
   SECTION_ID,
+  sessionKey,
+  SILENCE_MS,
+  SPEAKER_MAX_MS,
+  speakerOf,
   spoken,
   TALK_ON,
   TOOL,
   TOOL_NAME,
   usage,
+  voiceEntry,
+  WAIT_MS,
   whyNot,
 } from './voice'
 
@@ -67,7 +83,10 @@ import {
 // the Mac voice writing into the reply's folder (`say -o`) and afplay where the mod plays it itself;
 // the reply folders the play script makes, and their files (the test writes what a writer would);
 // a build the test holds, to act while it runs; and the turns: their starts, and the aborts asked for
-// (each answered, or refused, as the test says)
+// (each answered, or refused, as the test says); and for several sessions (D7), the session's id,
+// its surfaces and turns, the notes it appends, each file's version ($.fs.write and remove with
+// ifVersion land only at it), the files every session shares (mic.json, voice.json, voices/), kept
+// apart from the writes and removals above, and which Claude Code processes have ended (kill -0)
 type Utterance = { text: string; voice?: string; isAborted: boolean; end: () => void }
 type Child = { argv: string[]; input?: string; isAborted: boolean; end: (code?: number, stderr?: string) => void }
 type Relay = { argv: string[]; isAborted: boolean; isEnded: boolean; write: (text: string) => void; say: (...events: object[]) => void; exit: () => void }
@@ -99,6 +118,12 @@ type Seen = {
   builds: (() => void)[]
   // the turns $.turn.abort was asked to abort
   aborts: string[]
+  // each write and removal of a shared file, in order: [path, text], text null for a removal
+  shared: [string, string | null][]
+  // the notes appended to the transcript ($.session.append)
+  appended: string[]
+  // the processes asked about with kill -0
+  asked: number[]
 }
 type World = {
   platform?: string
@@ -129,6 +154,15 @@ type World = {
   listed?: (path: string) => Promise<void> | void
   // how the engine answers $.turn.abort: a refusal's reason, or nothing (aborted); it may act first
   abort?: (turnId: string) => Promise<string | undefined> | string | undefined
+  // this session's id (sess-a), the surfaces it draws on, how many prompts it has had
+  session?: string
+  surfaces?: string[]
+  turns?: number
+  // the Claude Code processes that have ended (kill -0 fails for them); any other runs
+  dead?: number[]
+  // runs before a conditional write or removal of a shared file is checked: what it changes (another
+  // session writing first) is what the check sees
+  racing?: (path: string) => void
 }
 
 const HOME = '/Users/tester'
@@ -145,11 +179,35 @@ const SAY_LIST = [
   'Thomas              fr_FR    # Bonjour, je m\u2019appelle Thomas.',
 ].join('\n')
 const INSTALLED = { [`${VH}/kokoro/installed.json`]: '{}', [`${VH}/kokoro/voices.txt`]: `${KOKORO_VOICES.join('\n')}\n` }
+const MIC = `${VH}/state/mic.json`
+const SPEAKER = `${VH}/state/voice.json`
+const VOICES = `${VH}/state/voices`
+const isShared = (path: string) => path === MIC || path === SPEAKER || path.startsWith(`${VOICES}/`)
+// each file's version, as $.fs answers it: a new one at each write (written here, or by the test,
+// through put), 0 for a missing file
+let versions = new Map<string, number>()
+let version = 0
+const versionOf = (files: Record<string, string>, path: string) => {
+  if (!(path in files)) return 0
+  if (!versions.has(path)) versions.set(path, ++version)
+  return versions.get(path)!
+}
+// another session's write of a shared file (or its removal, text null), as the engine sees it
+const put = (seen: Seen, path: string, text: string | null) => {
+  if (text === null) delete seen.files[path]
+  else {
+    seen.files[path] = text
+    seen.dirs.add(path.slice(0, path.lastIndexOf('/')))
+  }
+  versions.set(path, ++version)
+}
 
 function world(on: any, opts: World = {}): Seen {
   const files = opts.files ?? {}
   const dirs = new Set<string>()
-  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [], aborts: [] }
+  const seen: Seen = { said: [], toasts: [], commands: [], tools: [], asks: [], status: [], logs: [], store: { ...opts.store }, gets: [], setups: [], kokoro: [], macs: [], plays: [], runs: [], writes: [], removed: [], submitted: [], listeners: [], files, dirs, builds: [], aborts: [], shared: [], appended: [], asked: [] }
+  versions = new Map()
+  for (const f of Object.keys(files)) dirs.add(f.slice(0, f.lastIndexOf('/')))
   const drop = (dir: string) => {
     dirs.delete(dir)
     for (const f of Object.keys(files)) if (f.startsWith(`${dir}/`)) delete files[f]
@@ -185,24 +243,68 @@ function world(on: any, opts: World = {}): Seen {
     return { value: names.map((name) => ({ name, kind: 'file', size: 0, mtimeMs: 0, isLink: false })) }
   })
   on('fs.read', (_: unknown, e: any) => (e.path in files ? { value: files[e.path] } : { deny: `ENOENT: ${e.path}` }))
-  on('fs.write', (_: unknown, e: any) => { seen.writes.push([e.path, e.text]); return { value: undefined } })
-  on('fs.remove', (_: unknown, e: any) => { seen.removed.push(e.path); delete files[e.path]; return { value: undefined } })
+  on('fs.stat', (_: unknown, e: any) => {
+    if (dirs.has(e.path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
+    if (!(e.path in files)) return { deny: `ENOENT: ${e.path}` }
+    return { value: { kind: 'file', size: files[e.path]!.length, mtimeMs: 0, isLink: false, version: versionOf(files, e.path) } }
+  })
+  on('fs.write', (_: unknown, e: any) => {
+    if (e.ifVersion !== undefined) {
+      opts.racing?.(e.path)
+      const now = versionOf(files, e.path)
+      if (now !== e.ifVersion) return { value: { isSet: false, version: now } }
+    }
+    if (isShared(e.path)) seen.shared.push([e.path, e.text])
+    else seen.writes.push([e.path, e.text])
+    files[e.path] = e.text
+    dirs.add(e.path.slice(0, e.path.lastIndexOf('/')))
+    versions.set(e.path, ++version)
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version } }
+  })
+  on('fs.remove', (_: unknown, e: any) => {
+    if (e.ifVersion !== undefined) {
+      opts.racing?.(e.path)
+      const now = versionOf(files, e.path)
+      if (now !== e.ifVersion) return { value: { isDeleted: false, version: now } }
+    }
+    if (isShared(e.path)) seen.shared.push([e.path, null])
+    else seen.removed.push(e.path)
+    delete files[e.path]
+    versions.delete(e.path)
+    return { value: e.ifVersion === undefined ? undefined : { isDeleted: true, version: 0 } }
+  })
   on('process.hookEnv', () => ({ value: { CLAUDE_PID: '4242' } }))
+  on('session.id', () => ({ value: opts.session ?? 'sess-a' }))
+  on('session.surfaces', () => ({ value: opts.surfaces ?? [] }))
+  on('session.turns', () => ({ value: opts.turns ?? 0 }))
+  on('session.append', (_: unknown, e: any, next: any) => { seen.appended.push(e.message.content.map((c: any) => c.text).join('')); return next(e) })
   on('session.end', (_: unknown, e: any) => ({ sessionId: e.sessionId }))
+  on('session.attach', (_: unknown, e: any) => ({ clientId: e.clientId }))
   // what the engine draws above the prompt when the mod passes: nothing of the mod's
   on('ui.render', ($: any, e: any) => { const { Text } = $.ui.resolve(e); return <Text>engine</Text> })
   on('process.run', (_: unknown, e: any) => {
     const argv: string[] = [...e.argv]
-    if (argv[0] !== '/usr/bin/say') seen.runs.push(argv)
     const ran = (exitCode: number, stdout = '', stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    // kill -0: whether another session's Claude Code still runs
+    if (argv[0] === '/bin/kill') {
+      seen.asked.push(Number(argv[2]))
+      return ran(opts.dead?.includes(Number(argv[2])) ? 1 : 0)
+    }
+    // the state folder made private, the queue's folder in it
+    if (argv[3] === 'grimoire-voice-private') {
+      dirs.add(argv[4]!)
+      dirs.add(`${argv[4]}/voices`)
+      return ran(0)
+    }
+    if (argv[0] !== '/usr/bin/say') seen.runs.push(argv)
     if (argv.join(' ') === '/usr/bin/say -v ?') return ran(0, SAY_LIST)
-    // the play script: the folders before this one removed, this one made, its words written
+    // the play script: the session's folders before this one removed, this one made, its words written
     if (argv[3] === 'grimoire-voice-play') {
       if (opts.playFails) return ran(1, '', 'mkdir: No space left on device')
-      const dir = `${argv[4]}/play/${argv[5]}`
-      for (const d of [...dirs]) if (d.startsWith(`${argv[4]}/play/`)) drop(d)
+      const dir = `${argv[4]}/play/${argv[5]}/${argv[6]}`
+      for (const d of [...dirs]) if (d.startsWith(`${argv[4]}/play/${argv[5]}/`)) drop(d)
       dirs.add(dir)
-      files[`${dir}/text`] = `${argv[6]}\n`
+      files[`${dir}/text`] = `${argv[7]}\n`
       return ran(0)
     }
     if (argv[0] === '/bin/rm') {
@@ -445,7 +547,8 @@ test(`/${COMMAND} with an argument it does not know says what it does, and what 
   world(on, { store: { kokoroAnswer: 'no' } })
   await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
   expect((await run($, 'what')).text).toBe(
-    `Voice is off in this session. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
+    `Voice is off in this session. Always on is off. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
+      `/${COMMAND} always turns voice on by itself in every new session, and /${COMMAND} always off stops that. ` +
       `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
       `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
       `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "Don't ask again".`,
@@ -673,7 +776,7 @@ const APP = `${VH}/VoiceListen.app`
 const STATE = `${VH}/state`
 const CHECK = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--check', '--out', APP, '--id', LISTEN_ID]
 const BUILD = ['/bin/sh', expect.stringMatching(/\/listen\/build\.sh$/), '--out', APP, '--id', LISTEN_ID]
-const LISTENER = ['/bin/sh', '-c', RELAY, 'grimoire-voice-listen', STATE, APP, '--once', '--pause', '2.5', '--open-pause', '5', '--state', STATE, '--owner', '4242']
+const LISTENER = ['/bin/sh', '-c', RELAY, 'grimoire-voice-listen', STATE, APP, '--once', '--pause', '2.5', '--open-pause', '5', '--state', STATE, '--play', `${STATE}/play/sess-a`, '--owner', '4242']
 // the listener while Claude works: interruption words only (D8)
 const WORK = [...LISTENER.slice(0, 7), '--interrupt-only', ...LISTENER.slice(7)]
 // a turn of the main agent starting, and one ending aborted
@@ -684,8 +787,8 @@ const mode = async ($: any) => (await run($, 'what')).text.replace(/^Voice is (.
 // The replies queued for the listener (the play script's runs), and the last one's id and folder.
 const queued = (seen: Seen) => seen.runs.filter((argv) => argv[3] === 'grimoire-voice-play')
 const lastReply = (seen: Seen) => {
-  const id = queued(seen).at(-1)![5]!
-  return { id, dir: `${STATE}/play/${id}` }
+  const id = queued(seen).at(-1)![6]!
+  return { id, dir: `${STATE}/play/sess-a/${id}` }
 }
 const KOKORO_QUEUE = (dir: string) => [`${VH}/kokoro/.venv/bin/python`, '-I', expect.stringMatching(/\/engine\/kokoro-say\.py$/), '--home', VH, '--voice', 'af_heart', '--queue', dir]
 
@@ -718,8 +821,8 @@ test(`/${COMMAND}: the section, a listener at once, its answer submitted as the 
   await complete($, REPLY)
   await clock.settle()
   expect(seen.said).toEqual([]) // never played here
-  expect(queued(seen)).toEqual([['/bin/sh', '-c', PLAY, 'grimoire-voice-play', STATE, expect.stringMatching(/^\d{13}-\d{4}$/), SAID]])
-  expect(PLAY).toMatch(/^umask 077\n[^]*mkdir -p "\$state\/play" && chmod 700 "\$state" \|\| exit 1\n/)
+  expect(queued(seen)).toEqual([['/bin/sh', '-c', PLAY, 'grimoire-voice-play', STATE, 'sess-a', expect.stringMatching(/^\d{13}-\d{4}$/), SAID]])
+  expect(PLAY).toMatch(/^umask 077\n[^]*mkdir -p "\$dir" && chmod 700 "\$state" \|\| exit 1\n/)
   const { id, dir } = lastReply(seen)
   expect(seen.files[`${dir}/text`]).toBe(`${SAID}\n`)
   expect(seen.macs.map((c) => c.argv)).toEqual([['/bin/sh', '-c', SAY_INTO, 'grimoire-voice-say', dir, '']])
@@ -1386,8 +1489,8 @@ test('the listener\'s lines and how it ended', async () => {
   expect(heard([{ type: 'ready' }])).toEqual({ kind: 'crashed' })
   expect(heard([])).toEqual({ kind: 'crashed' })
   expect([PAUSE_SECONDS, OPEN_PAUSE_SECONDS]).toEqual([2.5, 5])
-  expect(relayArgv(VH, { pause: 2.5, openPause: 5 })).toEqual(LISTENER.slice(0, -2)) // without Claude Code's pid, the relay alone
-  expect(relayArgv(VH, { pause: 2.5, openPause: 5 }, '4242', true)).toEqual(WORK)
+  expect(relayArgv(VH, { pause: 2.5, openPause: 5 })).toEqual(LISTENER.slice(0, -4)) // without Claude Code's pid, the relay alone, nor a session's play folder
+  expect(relayArgv(VH, { pause: 2.5, openPause: 5 }, '4242', true, 'sess-a')).toEqual(WORK)
   expect(buildArgv('/p', VH)).toEqual(['/bin/sh', '/p/listen/build.sh', '--out', APP, '--id', 'local.grimoire-voice.listen'])
   expect(usage('talk')).toMatch(/^Voice is on, speaking and listening in this session\./)
 })
@@ -1444,7 +1547,7 @@ test('the band: Starting while the listener opens, then what it says, on every s
 
   files[LIVE] = live(clock, 'listening')
   await clock.advance(120)
-  expect(await drawn($, 'desktop')).toBe(`meter: 🎙 Listening | ${'▁'.repeat(48)} | talk when ready; a pause sends it`)
+  expect(await drawn($, 'desktop')).toBe(`meter: 🎙 Listening | ${'▁'.repeat(44)} | talk when ready; a pause sends it`)
   expect(await drawn($, 'mobile')).toBe(`🎙 Listening ${'▁'.repeat(20)}`)
 
   files[LIVE] = live(clock, 'hearing', 0.62, 'I think the menu bar')
@@ -1532,7 +1635,7 @@ test(`the band: hidden for every session with /${COMMAND} band off, shown again 
   const files: Record<string, string> = {}
   const seen = world(on, { store: { kokoroAnswer: 'no' }, files })
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
-  expect((await run($, 'band')).text).toBe(`The band above the prompt is shown while voice is on: Starting, Listening, Hearing you, Listening for stop (while Claude works), Claude is speaking. /${COMMAND} band off hides it.`)
+  expect((await run($, 'band')).text).toBe(`The band above the prompt is shown while voice is on: Starting, Listening, Hearing you, Listening for stop (while Claude works), Claude is speaking, Mic in another session. /${COMMAND} band off hides it.`)
   await run($, '')
   await clock.advance(1000)
   files[LIVE] = live(clock, 'listening')
@@ -1909,4 +2012,466 @@ test('voice lists: parsed, grouped and found by short names', async () => {
   expect(sampleLine('am_michael')).toBe("Hi, this is Michael. I'll read my replies to you from now on.")
   expect(sampleLine('Eddy (English (UK))')).toBe("Hi, this is Eddy. I'll read my replies to you from now on.")
   expect(argument('  use   Bad News ')).toBe('Bad News')
+})
+
+// ── several sessions (D7) ──
+//
+// One session runs here (sess-a, Claude Code 4242); the other, sess-b (5151), is what it writes into
+// the files every session shares, put there by the test as its Claude Code would write them.
+
+const B = { session: 'sess-b', pid: 5151 }
+const micNow = (seen: Seen) => (seen.files[MIC] === undefined ? null : JSON.parse(seen.files[MIC]!))
+const bHolds = (seen: Seen, hearing = false, pid = B.pid) => put(seen, MIC, JSON.stringify({ session: B.session, pid, since: NOW - 60_000, hearing }))
+const bPlays = (seen: Seen, pid = B.pid, since = NOW) => put(seen, SPEAKER, JSON.stringify({ session: B.session, pid, since }))
+const bQueued = (at: number, pid = B.pid) => `${VOICES}/${voiceEntry(at, 1, pid, B.session)}`
+const queue = (seen: Seen) => Object.keys(seen.files).filter((f) => f.startsWith(`${VOICES}/`))
+const desktop = { cwd: '/proj', surface: 'desktop', isInteractive: true } as any
+
+test('a finished reply takes the microphone from another session once that one has been quiet a moment, and listens once its listener has stopped', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  bHolds(seen)
+  const r = await run($, '')
+  await clock.advance(1000)
+  // /talk leaves it where it is: no listener here, and the band says where it is
+  expect(r.text).toBe(`${TALK_ON} ${MIC_ELSEWHERE}`)
+  expect([micNow(seen).session, seen.listeners]).toEqual(['sess-b', []])
+  expect(await drawn($, 'vscode')).toBe('🎙 Mic in another session')
+  expect(await drawn($, 'terminal')).toBe("meter: 🎙 Mic in another session | it comes here once this session's next reply is read")
+
+  // the reply finishes while sess-b listens for an answer nobody gives
+  seen.files[LIVE] = live(clock, 'listening')
+  await complete($, REPLY)
+  await clock.advance(SILENCE_MS - WAIT_MS)
+  expect([micNow(seen).session, seen.listeners, queued(seen), seen.said]).toEqual(['sess-b', [], [], []])
+  expect(await drawn($, 'vscode')).toBe('🎙 Mic in another session') // waiting is not speaking
+  seen.files[LIVE] = live(clock, 'listening')
+  await clock.advance(WAIT_MS)
+  // taken, the taker writing session, pid and since; its listener waits for sess-b's to stop
+  expect(micNow(seen)).toEqual({ session: 'sess-a', pid: 4242, since: clock.now(), hearing: false })
+  expect(JSON.parse(seen.files[SPEAKER]!)).toEqual({ session: 'sess-a', pid: 4242, since: clock.now() })
+  expect(seen.listeners).toEqual([])
+  seen.files[LIVE] = live(clock, 'off')
+  await clock.advance(QUIET_POLL_MS)
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER])
+  // its voice, in its own folder, played by its own listener
+  expect(queued(seen).map((argv) => [argv[5], argv[7]])).toEqual([['sess-a', SAID]])
+  expect(seen.said).toEqual([])
+})
+
+test('a finished reply waits while the person answers the session holding the microphone, its voice too, and takes it once the answer is sent', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  bHolds(seen, true)
+  await run($, '')
+  await complete($, REPLY)
+  await clock.advance(10_000)
+  expect([micNow(seen).session, seen.listeners, queued(seen), seen.said, seen.files[SPEAKER]]).toEqual(['sess-b', [], [], [], undefined])
+  bHolds(seen, false) // the answer was sent
+  await clock.advance(SILENCE_MS - WAIT_MS)
+  expect(micNow(seen).session).toBe('sess-b') // a moment of quiet first
+  await clock.advance(2 * WAIT_MS)
+  expect(micNow(seen).session).toBe('sess-a')
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER]) // no live state: no listener left to wait for
+  expect(queued(seen)).toHaveLength(1)
+})
+
+test('the person starting to answer the session holding the microphone just as a finished reply takes its turn: the turn is given back, and the reply waits', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  let isRaced = false
+  const seen: Seen = world(on, {
+    store: { kokoroAnswer: 'no' },
+    racing: (path) => {
+      if (path !== SPEAKER || isRaced) return
+      isRaced = true
+      bHolds(seen, true)
+    },
+  })
+  await $.session.start(desktop)
+  bHolds(seen)
+  await run($, '')
+  await complete($, REPLY)
+  await clock.advance(SILENCE_MS + WAIT_MS)
+  expect([isRaced, micNow(seen), seen.files[SPEAKER], seen.listeners, queued(seen)]).toEqual([true, expect.objectContaining({ session: 'sess-b', hearing: true }), undefined, [], []])
+})
+
+test('voices play one at a time, in the order their replies finished: after another session\'s voice, then after its voice queued before this one', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  await run($, 'read')
+  bPlays(seen)
+  put(seen, bQueued(NOW - 10), '')
+  await complete($, REPLY)
+  await clock.advance(1000)
+  expect(seen.said).toEqual([])
+  put(seen, SPEAKER, null) // its voice ended: the one it queued earlier is next, not this one
+  await clock.advance(1000)
+  expect(seen.said).toEqual([])
+  put(seen, bQueued(NOW - 10), null)
+  bPlays(seen)
+  await clock.advance(1000)
+  expect(seen.said).toEqual([])
+  put(seen, SPEAKER, null)
+  await clock.advance(WAIT_MS)
+  expect(seen.said.map((u) => u.text)).toEqual([SAID])
+  expect(JSON.parse(seen.files[SPEAKER]!)).toMatchObject({ session: 'sess-a', pid: 4242 })
+  expect(queue(seen).map((f) => entryOf(f.slice(VOICES.length + 1)))).toEqual([expect.objectContaining({ pid: 4242, key: 'sess-a' })])
+  // read to its end: out of the queue, and voice.json free for the next
+  seen.said[0]!.end()
+  await clock.settle()
+  expect([queue(seen), seen.files[SPEAKER]]).toEqual([[], undefined])
+})
+
+test('two sessions\' voices taking their turn at once: one plays, the other waits for it', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  let isRaced = false
+  const seen: Seen = world(on, {
+    store: { kokoroAnswer: 'no' },
+    racing: (path) => {
+      if (path !== SPEAKER || isRaced) return
+      isRaced = true
+      bPlays(seen)
+    },
+  })
+  await $.session.start(desktop)
+  await run($, 'read')
+  await complete($, REPLY)
+  await clock.advance(1000)
+  expect([isRaced, JSON.parse(seen.files[SPEAKER]!).session, seen.said]).toEqual([true, 'sess-b', []])
+  put(seen, SPEAKER, null)
+  await clock.advance(WAIT_MS)
+  expect(seen.said.map((u) => u.text)).toEqual([SAID])
+})
+
+test('two sessions taking the microphone at once: one wins, and the other starts no listener', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  let isRacing = true
+  const seen: Seen = world(on, {
+    store: { kokoroAnswer: 'no' },
+    racing: (path) => {
+      if (path !== MIC || !isRacing) return
+      isRacing = false
+      bHolds(seen)
+    },
+  })
+  await $.session.start(desktop)
+  // /talk, as sess-b's reply takes it
+  const r = await run($, '')
+  await clock.settle()
+  expect([isRacing, r.text, micNow(seen).session, seen.listeners]).toEqual([false, `${TALK_ON} ${MIC_ELSEWHERE}`, 'sess-b', []])
+  // a finished reply, as sess-b's own finished reply takes it again: voice.json given back
+  isRacing = true
+  await complete($, REPLY)
+  await clock.advance(SILENCE_MS)
+  expect([isRacing, micNow(seen).session, seen.listeners, seen.files[SPEAKER]]).toEqual([false, 'sess-b', [], undefined])
+  // and it waits on: sess-b's voice plays first
+  bPlays(seen)
+  await clock.advance(10_000)
+  expect([micNow(seen).session, seen.listeners, queued(seen)]).toEqual(['sess-b', [], []])
+})
+
+test(`/${COMMAND} read while a finished reply waits its turn: read aloud when it comes, and no microphone taken`, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  bHolds(seen, true)
+  await run($, '')
+  await complete($, REPLY)
+  await clock.advance(1000)
+  await run($, 'read')
+  bHolds(seen, false)
+  await clock.advance(SILENCE_MS + WAIT_MS)
+  expect([micNow(seen).session, seen.listeners, seen.said.map((u) => u.text)]).toEqual(['sess-b', [], [SAID]])
+})
+
+test('a session gone holds nothing: its microphone is taken at once, and neither its voice nor its queued voices hold anyone back; nor does a voice playing longer than any reply', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' }, dead: [B.pid] })
+  await $.session.start(desktop)
+  bHolds(seen, true) // hearing, but its Claude Code has ended
+  put(seen, bQueued(NOW - 10), '')
+  bPlays(seen, 6161, NOW - SPEAKER_MAX_MS - 1) // a session still running, its voice stuck
+  const r = await run($, '')
+  await clock.settle()
+  expect(r.text).toBe(TALK_ON)
+  expect(micNow(seen)).toEqual({ session: 'sess-a', pid: 4242, since: NOW, hearing: false })
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER])
+  await complete($, REPLY)
+  await clock.settle()
+  expect(queued(seen).map((argv) => argv[7])).toEqual([SAID]) // at once
+  expect(queue(seen)).toHaveLength(1) // sess-b's left voice removed on the way
+  expect(seen.asked).toEqual([B.pid])
+})
+
+test('a turn in a session without the microphone starts no listener: a turn never takes it, so Esc, not the voice, stops that one', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  bHolds(seen)
+  await run($, '')
+  await start($, 't1')
+  await clock.settle()
+  expect([seen.listeners, micNow(seen).session]).toEqual([[], 'sess-b'])
+  put(seen, MIC, null) // let go of: still no one's until a reply finishes
+  await start($, 't2')
+  await clock.settle()
+  expect([seen.listeners, seen.files[MIC]]).toEqual([[], undefined])
+})
+
+test(`/${COMMAND} read, /${COMMAND} off and the session's end let go of the microphone; another session's is never touched`, async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  const holder = async () => {
+    await clock.settle()
+    return micNow(seen)?.session ?? null
+  }
+  await run($, '')
+  expect(await holder()).toBe('sess-a')
+  await run($, 'read')
+  expect(await holder()).toBe(null)
+  await run($, '')
+  expect(await holder()).toBe('sess-a')
+  await run($, 'off')
+  expect(await holder()).toBe(null)
+  await run($, '')
+  expect(await holder()).toBe('sess-a')
+  await $.session.end({ reason: 'clear', sessionId: 'sess-a', resume: { id: 'sess-a' } } as any)
+  expect(await holder()).toBe(null)
+  bHolds(seen)
+  await run($, 'read')
+  await run($, 'off')
+  expect(await holder()).toBe('sess-b')
+})
+
+test('a session that lost the microphone stops its listener at the next look, and words heard before it looked are shown, never sent', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  await run($, '')
+  await clock.settle()
+  bHolds(seen) // another session's finished reply took it
+  seen.listeners[0]!.say({ type: 'utterance', text: 'Yes, go ahead.' }, { type: 'end', code: 0 })
+  seen.listeners[0]!.exit()
+  await clock.settle()
+  expect(seen.submitted).toEqual([])
+  expect(seen.toasts).toEqual(['grimoire-voice: another session took the microphone, so these words were not sent: Yes, go ahead.'])
+
+  put(seen, MIC, null)
+  await run($, 'read')
+  await run($, '')
+  await clock.settle()
+  expect(seen.listeners).toHaveLength(2)
+  bHolds(seen)
+  await clock.advance(MIC_POLL_MS)
+  expect(seen.listeners[1]!.isAborted).toBe(true)
+  await clock.advance(1000)
+  expect(await drawn($, 'vscode')).toBe('🎙 Mic in another session')
+})
+
+test('an interruption heard once another session holds the microphone aborts nothing', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  await run($, '')
+  await clock.settle()
+  await start($, 't1')
+  await clock.settle()
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, WORK])
+  bHolds(seen)
+  seen.listeners[1]!.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  expect(seen.aborts).toEqual([])
+})
+
+test('mic.json says when the person is heard here: an answer from its first word until it is sent, an interruption until its turn has ended', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  await run($, '')
+  await clock.settle()
+  const hearing = async () => {
+    await clock.advance(MIC_POLL_MS)
+    return micNow(seen).hearing
+  }
+  seen.files[LIVE] = live(clock, 'listening')
+  expect(await hearing()).toBe(false)
+  seen.files[LIVE] = live(clock, 'hearing', 0.5, 'Yes')
+  expect(await hearing()).toBe(true)
+  seen.listeners[0]!.say({ type: 'utterance', text: 'Yes.' })
+  seen.files[LIVE] = live(clock, 'off')
+  expect(await hearing()).toBe(true) // heard, not sent yet
+  seen.listeners[0]!.say({ type: 'end', code: 0 })
+  seen.listeners[0]!.exit()
+  await clock.settle()
+  expect(seen.submitted).toEqual([{ text: 'Yes.', asUser: true }])
+  expect(await hearing()).toBe(false)
+
+  // chatter while Claude works never counts; an interruption does, at once, until its turn has ended
+  await start($, 't1')
+  await clock.settle()
+  seen.files[LIVE] = live(clock, 'working', 0.6)
+  expect(await hearing()).toBe(false)
+  seen.listeners.at(-1)!.say({ type: 'interrupt', words: 'stop' })
+  await clock.settle()
+  expect([seen.aborts, micNow(seen).hearing]).toEqual([['t1'], true])
+  await complete($, '', aborted('t1'))
+  await clock.settle()
+  seen.files[LIVE] = live(clock, 'listening')
+  expect(await hearing()).toBe(false) // "stop" alone: nothing left to send
+})
+
+test('a voice talked over lets go of voice.json only once mic.json says the person is heard', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  await run($, '')
+  await complete($, REPLY)
+  await clock.settle()
+  const { id } = lastReply(seen)
+  const l = seen.listeners.at(-1)!
+  l.say({ type: 'speaking', on: true, reply: id })
+  await clock.settle()
+  const before = seen.shared.length
+  l.say({ type: 'speaking', on: false, cut: true, reply: id })
+  await clock.settle()
+  const after = seen.shared.slice(before).filter(([path]) => path === MIC || path === SPEAKER)
+  expect(after.map(([path, text]) => [path, text === null ? null : JSON.parse(text).hearing])).toEqual([[MIC, true], [SPEAKER, null]])
+})
+
+test('the session holding the microphone stops its listener while another session\'s voice plays, unless the person is answering, and listens again after', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  await run($, '')
+  await clock.settle()
+  bPlays(seen)
+  await clock.advance(MIC_POLL_MS)
+  expect(seen.listeners.map((l) => l.isAborted)).toEqual([true])
+  put(seen, SPEAKER, null)
+  await clock.advance(MIC_POLL_MS)
+  expect(seen.listeners.map((l) => [l.argv, l.isAborted])).toEqual([[LISTENER, true], [LISTENER, false]])
+  await clock.advance(MIC_POLL_MS)
+  seen.files[LIVE] = live(clock, 'hearing', 0.5, 'Yes')
+  await clock.advance(MIC_POLL_MS)
+  bPlays(seen)
+  await clock.advance(MIC_POLL_MS)
+  expect(seen.listeners[1]!.isAborted).toBe(false)
+  // a turn starting while another session's voice plays: its listener waits for that voice
+  seen.files[LIVE] = live(clock, 'listening')
+  await start($, 't1')
+  await clock.settle()
+  expect(seen.listeners).toHaveLength(2)
+  put(seen, SPEAKER, null)
+  await clock.advance(MIC_POLL_MS)
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER, LISTENER, WORK])
+})
+
+test('a voice played while another session holds the microphone waits for that session\'s listener to stop for it, and gives way to the person answering', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start(desktop)
+  bHolds(seen)
+  await run($, 'read')
+  await complete($, REPLY)
+  await clock.advance(SILENCE_MS - WAIT_MS)
+  expect(seen.said).toEqual([])
+  seen.files[LIVE] = live(clock, 'listening')
+  await clock.advance(WAIT_MS)
+  // its turn: voice.json taken, and sess-b's listener still on
+  expect([JSON.parse(seen.files[SPEAKER]!).session, seen.said]).toEqual(['sess-a', []])
+  bHolds(seen, true) // the person answers sess-b meanwhile
+  await clock.advance(QUIET_POLL_MS)
+  expect([seen.files[SPEAKER], seen.said]).toEqual([undefined, []])
+  bHolds(seen, false)
+  seen.files[LIVE] = live(clock, 'off')
+  await clock.advance(SILENCE_MS + WAIT_MS)
+  expect(seen.said.map((u) => u.text)).toEqual([SAID])
+})
+
+test('several sessions\' files, as plain functions: who holds what, the queue\'s names, and what holds a reply back', async () => {
+  expect(micOf('{"session":"sess-b","pid":5151,"since":10,"hearing":true}')).toEqual({ session: 'sess-b', pid: 5151, since: 10, hearing: true })
+  for (const text of [null, '', '{"session":"sess-b"', '{"session":"","pid":1,"since":1}', '{"session":"b","pid":-1,"since":1}', '[]']) expect(micOf(text)).toBeNull()
+  expect(speakerOf('{"session":"sess-b","pid":5151,"since":10}')).toEqual({ session: 'sess-b', pid: 5151, since: 10 })
+  expect(sessionKey('3f2a-9c../x y')).toBe('3f2a-9c___x_y')
+  expect(sessionKey('')).toBe('session')
+  const name = voiceEntry(NOW, 2, 5151, 'b9-01_x')
+  expect(name).toBe('0000001000000-0002-5151-b9-01_x')
+  expect(entryOf(name)).toEqual({ name, at: NOW, pid: 5151, key: 'b9-01_x' })
+  expect(entryOf('.tmp')).toBeNull()
+  const mic = { session: 'sess-b', pid: 5151, since: 1, hearing: false }
+  expect(micBlocker('sess-a', { ahead: 0, speaker: null, mic })).toBeNull()
+  expect(micBlocker('sess-a', { ahead: 1, speaker: null, mic })).toBe('queue')
+  expect(micBlocker('sess-a', { ahead: 0, speaker: { session: 'sess-b', pid: 5151, since: 1 }, mic })).toBe('voice')
+  expect(micBlocker('sess-a', { ahead: 0, speaker: { session: 'sess-a', pid: 4242, since: 1 }, mic })).toBeNull()
+  expect(micBlocker('sess-a', { ahead: 0, speaker: null, mic: { ...mic, hearing: true } })).toBe('hearing')
+  expect(micBlocker('sess-b', { ahead: 0, speaker: null, mic: { ...mic, hearing: true } })).toBeNull()
+  expect(isListening(JSON.stringify({ t: NOW - 100, mode: 'listening' }), NOW)).toBe(true)
+  expect(isListening(JSON.stringify({ t: NOW - 100, mode: 'off' }), NOW)).toBe(false)
+  expect(isListening(JSON.stringify({ t: NOW - 3000, mode: 'hearing' }), NOW)).toBe(false)
+  expect(isListening(null, NOW)).toBe(false)
+  expect(PRIVATE).toBe('umask 077\nmkdir -p "$1/voices" && chmod 700 "$1"')
+  expect(bandOf(null, NOW, { listeningSince: null, isSpeaking: false, isElsewhere: true }).mode).toBe('elsewhere')
+  expect(bandOf(null, NOW, { listeningSince: null, isSpeaking: true, isElsewhere: true }).mode).toBe('speaking')
+})
+
+// ── always on (D1) ──
+
+test(`/${COMMAND} always and /${COMMAND} always off: kept for every session, this one left as it is`, async ($, on) => {
+  const seen = world(on, { store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  expect((await run($, 'always')).text).toBe(alwaysText(true, true))
+  expect(seen.store.isAlwaysOn).toBe(true)
+  expect(await mode($)).toBe('off')
+  expect((await run($, 'what')).text).toMatch(/^Voice is off in this session\. Always on is on\. /)
+  await run($, 'read')
+  expect((await run($, 'always on')).text).toBe(alwaysText(true, false))
+  expect((await run($, 'always off')).text).toBe(alwaysText(false, false))
+  expect(seen.store.isAlwaysOn).toBe(false)
+  expect((await run($, 'always maybe')).text).toMatch(/^Voice is on, read-only in this session\. Always on is off\. /)
+  expect(alwaysText(true, true)).toContain(`/${COMMAND} always off stops that. /${COMMAND} turns it on in this session.`)
+})
+
+test('always on, under the REPL: voice on at the start, listening, said in the transcript; once only, so /talk off holds through a reload and a client attaching', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no', isAlwaysOn: true } })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  await clock.settle()
+  expect(await mode($)).toBe('on, speaking and listening')
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER])
+  expect(micNow(seen).session).toBe('sess-a')
+  expect(seen.logs).toEqual([`grimoire-voice: ${ALWAYS_NOTE} ${TALK_ON}`])
+  expect(seen.appended).toEqual([]) // a new session: the section is in its first system prompt
+  expect((await compose($)).sections.map((s: any) => s.id)).toContain(SECTION_ID)
+  await run($, 'off')
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as any)
+  await clock.settle()
+  expect([await mode($), seen.logs.length]).toEqual(['off', 1])
+})
+
+test('always on never opens the microphone in a -p run or the SDK; in the desktop app it turns on once the app attaches, a resumed session told in a note', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no', isAlwaysOn: true }, turns: 3 })
+  await $.session.start({ cwd: '/proj', surface: null, isInteractive: false } as any)
+  await clock.settle()
+  expect([await mode($), seen.listeners, seen.files[MIC]]).toEqual(['off', [], undefined])
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as any)
+  await clock.settle()
+  expect(await mode($)).toBe('on, speaking and listening')
+  expect(seen.listeners).toHaveLength(1)
+  expect(seen.appended).toEqual([SECTION])
+})
+
+test('always on where voice cannot run: off, and why is said once', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const seen = world(on, { store: { kokoroAnswer: 'no', isAlwaysOn: true }, platform: 'linux' })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true } as any)
+  await $.session.attach({ surface: 'mobile', clientId: 'phone' } as any)
+  await clock.settle()
+  expect(seen.logs).toEqual([`grimoire-voice: always on stays off in this session. ${whyNot({ platform: 'linux' })}`])
+  expect([seen.listeners, (await compose($)).sections.map((s: any) => s.id)]).toEqual([[], ['intro', 'env']])
 })

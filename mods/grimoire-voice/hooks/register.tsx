@@ -40,6 +40,16 @@
 //     whether to talk it through: voice on, read-only, not now, or never again (kept for every
 //     session, `/talk ask-on-roast` brings it back). While voice is on, the roast's own prompt asks
 //     for short spoken questions, one per message. Grimoire knows nothing of it.
+//   - Several sessions (spec D7): one microphone for the Mac. It goes to the session whose reply has
+//     finished last, once the person is not answering the one that holds it and no other session's
+//     voice plays; a session without it listens to nothing, even while Claude works there (Esc
+//     still stops it), and its band says where the microphone is. Voices play one at a time, in the
+//     order their replies finished, read-only sessions' too; the session holding the microphone
+//     stops its listener while another session's voice plays, so that voice is never heard as the
+//     person. /talk off, /talk read and the session's end let go of it. The files every session
+//     shares, and who writes what in them: voice.ts, micFile.
+//   - Always on (spec D1): `/talk always` turns voice on by itself, as `/talk` does, at the start of
+//     every session a person is at (never a -p run, the SDK or a subagent); `/talk always off` stops it.
 //
 // A thread keeps the system prompt it started with, so the section reaches the model from the next
 // thread or compaction on. Turning voice on or off mid-thread therefore also leaves the model a note
@@ -47,9 +57,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { VoiceEngine, VoiceMode } from '../types'
+import type { Mic, Speaker, VoiceEngine, VoiceMode } from '../types'
 import type { Heard, ListenerEvent, Pauses } from './voice'
 import {
+  ALIVE_MS,
+  ALWAYS_NOTE,
+  alwaysText,
   argument,
   ASK_NO,
   ASK_YES,
@@ -63,10 +76,13 @@ import {
   buildArgv,
   COMMAND,
   DEFAULT_VOICE,
+  ENTRY_MAX_MS,
+  entryOf,
   findKokoro,
   findMac,
   heard,
   installedMarker,
+  isListening,
   isSentence,
   kokoroArgv,
   kokoroFolder,
@@ -80,6 +96,11 @@ import {
   liveFile,
   macVoices,
   meterProps,
+  MIC_ELSEWHERE,
+  MIC_POLL_MS,
+  micBlocker,
+  micFile,
+  micOf,
   NO_TOOLS,
   OFF_NOTE,
   pauseArgs,
@@ -87,6 +108,9 @@ import {
   pauseText,
   playArgv,
   playFolder,
+  privateArgv,
+  QUIET_MS,
+  QUIET_POLL_MS,
   READ_ON,
   replyId,
   relayArgv,
@@ -103,39 +127,68 @@ import {
   sayIntoArgv,
   SECTION,
   SECTION_ID,
+  sessionKey,
   setupArgv,
+  SILENCE_MS,
+  SPEAKER_MAX_MS,
+  speakerFile,
+  speakerOf,
   spoken,
   stateFolder,
   subcommand,
   TALK_ON,
+  TALK_OVER_MS,
   tilde,
   TOOL_DESCRIPTION,
   usage,
+  voiceEntry,
   voiceHome,
   voicesFile,
+  voicesFolder,
+  WAIT_MS,
   whyNot,
 } from './voice'
 
 const mode = atom({ plugin: 'grimoire-voice', key: 'mode' } as const, 'off')
 const band = atom({ plugin: 'grimoire-voice', key: 'band' } as const, BAND_OFF)
+const isAlwaysChecked = atom({ plugin: 'grimoire-voice', key: 'isAlwaysChecked' } as const, false)
 
 // The reply being spoken, to cut it off, and while the listener plays it (spec D5), its queue:
 // whether the listener says the voice plays (speaking on) or said it stopped by itself (off), whether
 // every sentence is written, and whether the mod took it over. Neither can live in $.state; a reload
 // forgets them, and what speaks then ends by itself (a child dies with the module, the listener with
-// its relay).
+// its relay). With several sessions (spec D7), its place in the queue every session shares (`entry`,
+// in voices/), the version of voice.json it wrote once its turn came (`token`), whether it still
+// waits for that turn, and how it lets go of both (endVoice).
 type Queue = { id: string; dir: string; isHeard: boolean; isSaid: boolean; isWritten: boolean; isTaken: boolean }
-type Voice = { stop: AbortController; queue: Queue | null }
+type Voice = {
+  stop: AbortController
+  queue: Queue | null
+  isWaiting: boolean
+  entry: string | null
+  token: number | null
+  release: (() => void) | null
+}
 let speaking: Voice | null = null
 
 function stopVoice(why: string) {
-  speaking?.stop.abort(why)
+  const voice = speaking
+  voice?.stop.abort(why)
   speaking = null
+  if (voice) endVoice(voice)
 }
 
 // A voice that ended by itself lets go, unless a newer one has replaced it.
 function voiceDone(voice: Voice) {
   if (speaking === voice) speaking = null
+  endVoice(voice)
+}
+
+// A voice that ended or was cut leaves the queue, and gives up voice.json at the version it wrote
+// (a newer writer's is left alone), so the next session's voice can play (waitTurn sets how). Once
+// only.
+function endVoice(voice: Voice) {
+  voice.release?.()
 }
 
 // The install under way in this session, so a second yes does not start another. Its child dies with
@@ -194,17 +247,27 @@ function kokoroFailed($: EngineInterface, s: Settings, why: string) {
   $.ui.toast(`grimoire-voice: Kokoro could not read a reply (${why.slice(0, 160)}), so the Mac voice does. Its log: ${tilde(`${s.vh}/state/kokoro.log`, s.home)}.`, { timeoutMs: 12000 })
 }
 
-// One voice at a time: a newer reply cuts the one still being spoken. While listening is on, the
-// listener plays it (queue), unless it is still being built; read-only, it plays here (aloud). An
+// One voice at a time: a newer reply cuts the one still being spoken. With several sessions, it
+// waits its turn first (waitTurn): after the voices of replies that finished before it, and while
+// the person answers the session holding the microphone. A reply that has finished (`isAnswer`)
+// while listening is on then takes the microphone, and its listener plays it (queue), unless it is
+// still being built; with nothing to say, it only listens. Read-only, it plays here (aloud). An
 // utterance cut off rejects; that is the cut, not a failure.
-async function speak($: EngineInterface, text: string) {
+async function speak($: EngineInterface, text: string, isAnswer = false) {
   stopVoice('a newer reply')
-  const voice: Voice = { stop: new AbortController(), queue: null }
+  const voice: Voice = { stop: new AbortController(), queue: null, isWaiting: true, entry: null, token: null, release: null }
   speaking = voice
   try {
     const [s, m] = await Promise.all([settings($), read($, mode)])
-    if (voice.stop.signal.aborted) return
-    if (m === 'talk' && !building && (await queue($, s, text, voice))) return
+    const isTalk = isAnswer && m === 'talk'
+    if (voice.stop.signal.aborted || (!text && !isTalk)) return
+    if (!(await waitTurn($, s.vh, voice, isTalk)) || voice.stop.signal.aborted) return
+    // as voice is now: /talk read or /talk off may have come while it waited
+    const now = await read($, mode)
+    if (isTalk && now === 'talk') void listen($).catch(() => {})
+    if (!text) return
+    voice.isWaiting = false
+    if (now === 'talk' && !building && (await queue($, s, text, voice))) return
     await aloud($, s, text, voice.stop.signal)
   } catch (err) {
     if (!voice.stop.signal.aborted) $.ui.toast(`grimoire-voice: the Mac voice could not speak (${message(err)})`)
@@ -232,10 +295,11 @@ let replies = 0
 
 async function queue($: EngineInterface, s: Settings, text: string, voice: Voice): Promise<boolean> {
   replies += 1
-  const id = replyId(await $.clock.now().catch(() => 0), replies)
-  const made = await $.process.run(playArgv(s.vh, id, text), { timeoutMs: 5000 }).catch(() => null)
+  const [at, w] = await Promise.all([$.clock.now().catch(() => 0), who($)])
+  const id = replyId(at, replies)
+  const made = await $.process.run(playArgv(s.vh, w.key, id, text), { timeoutMs: 5000 }).catch(() => null)
   if (made?.exitCode !== 0) return false
-  const q: Queue = { id, dir: playFolder(s.vh, id), isHeard: false, isSaid: false, isWritten: false, isTaken: false }
+  const q: Queue = { id, dir: playFolder(s.vh, w.key, id), isHeard: false, isSaid: false, isWritten: false, isTaken: false }
   voice.queue = q
   const empty = () => void $.process.run(['/bin/rm', '-rf', q.dir], { timeoutMs: 5000 }).catch(() => {})
   if (voice.stop.signal.aborted) {
@@ -272,14 +336,22 @@ async function write($: EngineInterface, s: Settings, text: string, voice: Voice
 // voice's): on; off once read to its end, which ends the voice once every sentence is written (a
 // late sentence turns it on again); cut when the person talked over it, the listener having stopped
 // it and removed the queue, so the writer stops too.
-function heardVoice(e: { on: boolean; cut?: boolean; reply?: string }) {
+function heardVoice($: EngineInterface, e: { on: boolean; cut?: boolean; reply?: string }) {
   const voice = speaking
   const q = voice?.queue
   if (!voice || !q || q.isTaken || e.reply !== q.id) return
-  if (e.cut) return stopVoice('talked over')
+  if (e.cut) return void talkedOver($, voice).catch(() => {})
   q.isHeard = e.on
   q.isSaid = !e.on
   if (q.isSaid && q.isWritten) voiceDone(voice)
+}
+
+// Talked over, the person is answering this session: mic.json says so before the voice gives up
+// voice.json, or a session waiting for that could take the microphone in the middle of the answer.
+async function talkedOver($: EngineInterface, voice: Voice) {
+  talkedOverUntil = (await $.clock.now().catch(() => 0)) + TALK_OVER_MS
+  await sayHearing($).catch(() => false)
+  if (speaking === voice) stopVoice('talked over')
 }
 
 // No listener is left to play the reply (it ended before reading it to its end: stopped from its
@@ -448,6 +520,12 @@ let working: string | null = null
 let aborting: { turnId: string; ended: () => void } | null = null
 const ABORT_WAIT_MS = 5000
 
+// What this session's listener hears that will be sent (spec D7, mic.json's `hearing`): the listener
+// (its `listening` count) whose answer has come and is being sent, and until when a voice talked
+// over counts as heard.
+let capturing: number | null = null
+let talkedOverUntil = 0
+
 function stopListening() {
   listening += 1
   const l = listener
@@ -468,10 +546,12 @@ async function listenerState($: EngineInterface, s: Settings): Promise<'ready' |
   return NO_TOOLS
 }
 
-// Listening stops for this session, and says why in the transcript; speaking goes on.
+// Listening stops for this session, and says why in the transcript; speaking goes on, and the
+// microphone is another session's to take.
 async function listeningOff($: EngineInterface, why: string) {
   stopListening()
   if ((await read($, mode)) === 'talk') await update($, mode, () => 'read')
+  await releaseMic($).catch(() => {})
   $.ui.log(`grimoire-voice: ${why} Replies are still read aloud, and /${COMMAND} listens again.`)
 }
 
@@ -497,8 +577,10 @@ function build($: EngineInterface, s: Settings): Promise<void> {
 
 // One listener: while Claude works, for its turn (`working`), else for the answer to a reply. It
 // stops the one before at once, and starts after a build under way, only if nothing stopped
-// listening or started another since, and only while the turn it was asked for still runs (or none
-// does). Its JSON lines arrive in pieces on the relay's output: what it says of the voice
+// listening or started another since, only while the turn it was asked for still runs (or none
+// does), and only in the session holding the microphone (spec D7), once no other session's voice
+// plays (the microphone's poll starts it again after that voice). It plays this session's voice
+// alone (--play). Its JSON lines arrive in pieces on the relay's output: what it says of the voice
 // (heardVoice), and an interruption (interrupt), is acted on as it comes, while its turn lasts; how
 // it ended decides what follows (settle). Once it has ended, or did not start, a reply left unread
 // is played by the mod (takeOver), unless a listener for its answer is on its way.
@@ -514,17 +596,34 @@ async function listen($: EngineInterface) {
   }
   try {
     if (building) await building.catch(() => {})
-    const [m, s, env, since] = await Promise.all([
+    const [m, s, env, since, w] = await Promise.all([
       read($, mode),
       settings($),
       $.process.hookEnv().catch(() => ({}) as Record<string, string>),
       $.clock.now().catch(() => 0),
+      who($),
     ])
     if (turn !== listening || m !== 'talk' || work !== working) return
-    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null) })
+    const [mic, speaker] = await Promise.all([readMic($, s.vh, w, since), readSpeaker($, s.vh, w, since)])
+    if (turn !== listening || work !== working) return
+    if (mic.live?.session !== w.session) {
+      owned = false
+      micElsewhere = mic.live !== null
+      return
+    }
+    owned = true
+    micElsewhere = false
+    startMic($)
+    if (speaker.live && speaker.live.session !== w.session) {
+      pausedForVoice = true
+      return
+    }
+    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null, w.key) })
     const me = { relay, since, work }
     listener = me
     opened()
+    // The band shows it from now, not from its next poll: the checks above take a moment.
+    if (isPolling) startBand($)
     const events: ListenerEvent[] = []
     let interrupted: Promise<boolean> | null = null
     let rest = ''
@@ -537,8 +636,12 @@ async function listen($: EngineInterface) {
         events.push(...lines.events)
         for (const e of lines.events) {
           if (turn !== listening) continue
-          if (e.type === 'speaking') heardVoice(e)
+          if (e.type === 'speaking') heardVoice($, e)
           else if (e.type === 'interrupt' && work !== null && interrupted === null) interrupted = interrupt($, work, turn)
+          else if (e.type === 'utterance') {
+            capturing = turn
+            void sayHearing($).catch(() => false)
+          }
         }
       }
     } catch (err) {
@@ -561,11 +664,26 @@ async function listen($: EngineInterface) {
 // meanwhile (a typed prompt wins). The next turn, or reply, listens again. A stop from the
 // listener's menu, or a failure (a locale this Mac cannot recognize itself, a permission refused),
 // turns listening off with its reason; a listener that ended without a word is said once, and the
-// next reply starts another.
+// next reply starts another. Words are sent only while this session still holds the microphone
+// (spec D7): one that lost it meanwhile shows them, unsent.
 async function settle($: EngineInterface, s: Settings, end: Heard, turn: number, interrupted: Promise<boolean> | null) {
+  try {
+    await settled($, s, end, turn, interrupted)
+  } finally {
+    if (capturing === turn) capturing = null
+  }
+}
+
+async function settled($: EngineInterface, s: Settings, end: Heard, turn: number, interrupted: Promise<boolean> | null) {
   if (turn !== listening) return
   if (end.kind === 'sent') {
     if (interrupted !== null && (!(await interrupted) || turn !== listening)) return
+    const isMine = await holdsMic($)
+    if (turn !== listening) return
+    if (!isMine) {
+      $.ui.toast(`grimoire-voice: another session took the microphone, so these words were not sent: ${end.text.slice(0, 200)}`, { timeoutMs: 12000 })
+      return
+    }
     stopVoice('an answer')
     await $.prompt.submit({ text: end.text, asUser: true }).catch((err: unknown) => {
       $.ui.toast(`grimoire-voice: your spoken answer could not be sent (${message(err)}): ${end.text.slice(0, 200)}`, { timeoutMs: 12000 })
@@ -584,15 +702,21 @@ async function settle($: EngineInterface, s: Settings, end: Heard, turn: number,
 // awaited, so that the words said with the interruption go in only once it has ended. Resolves
 // whether it was aborted. A turn that has ended meanwhile aborts nothing: $.turn.abort names the
 // turn, and rejects for any other, so the next one is never stopped. An abort refused while the
-// turn still runs is said, and a new listener watches the turn.
+// turn still runs is said, and a new listener watches the turn. From the word on, mic.json says the
+// person is heard (spec D7), and nothing is aborted once another session holds the microphone.
 async function interrupt($: EngineInterface, turnId: string, turn: number): Promise<boolean> {
   if (working !== turnId || turn !== listening) return false
-  stopVoice('an interruption')
   let ended = () => {}
   const end = new Promise<void>((resolve) => {
     ended = resolve
   })
   aborting = { turnId, ended }
+  const isMine = await sayHearing($).catch(() => false)
+  if (!isMine || working !== turnId || turn !== listening) {
+    if (aborting?.turnId === turnId) aborting = null
+    return false
+  }
+  stopVoice('an interruption')
   try {
     await $.turn.abort({ turnId })
   } catch (err) {
@@ -613,13 +737,15 @@ async function interrupt($: EngineInterface, turnId: string, turn: number): Prom
 // what to install. Claude is told about voice only when it turns on from off: the section is the same.
 // `isNow` false is the roast's dialog: typed, inside a turn about to run, whose start brings the
 // listener for interruption words; called by Claude (the Skill tool), inside a turn running, which
-// gets it now.
+// gets it now. Listening takes the microphone only when no other session holds it (spec D7): one
+// that does keeps it, and it comes here with this session's next reply. Read-only lets go of it.
 async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk', isNow = true) {
   const fromOff = was === 'off'
   const context = fromOff ? [SECTION] : undefined
   if (want === 'read') {
     stopListening()
     await update($, mode, () => 'read')
+    await releaseMic($).catch(() => {})
     if (!fromOff) return { text: `Listening off: replies are still read aloud. /${COMMAND} listens again; /${COMMAND} off turns voice off.`, isTextDisplayOnly: true as const }
     return { text: `${READ_ON}${await firstTime($)}`, context, isTextDisplayOnly: true as const }
   }
@@ -630,11 +756,371 @@ async function turnOn($: EngineInterface, was: VoiceMode, want: 'read' | 'talk',
     return { text: `${fromOff ? 'Voice on, read-only' : 'Voice stays read-only'}. ${can}${fromOff ? await firstTime($) : ''}`, context, isTextDisplayOnly: true as const }
   }
   await update($, mode, () => 'talk')
+  const isMine = await claimFreeMic($).catch(() => false)
+  startMic($)
   const built = isNow ? ' The listener is built on this Mac first, once; it listens as soon as it is ready.' : ' The listener is built on this Mac first, once.'
-  const text = `${TALK_ON}${can === 'build' ? built : ''}${fromOff ? await firstTime($) : ''}`
+  const text = `${TALK_ON}${can === 'build' ? built : ''}${isMine ? '' : ` ${MIC_ELSEWHERE}`}${fromOff ? await firstTime($) : ''}`
   if (can === 'build') void build($, s).catch(() => {})
-  if (isNow || working !== null) void listen($).catch(() => {})
+  if (isMine && (isNow || working !== null)) void listen($).catch(() => {})
   return { text, context, isTextDisplayOnly: true as const }
+}
+
+// ── several sessions (spec D7) ──
+
+// Who this session is in the files every session shares: its id (its Claude Code's pid when the id
+// cannot be read, so two such sessions still differ), its Claude Code's pid, and its id as a name.
+type Who = { session: string; pid: number; key: string }
+
+async function who($: EngineInterface): Promise<Who> {
+  const [id, env] = await Promise.all([$.session.id().catch(() => ''), $.process.hookEnv().catch(() => ({}) as Record<string, string>)])
+  const pid = Number(env.CLAUDE_PID) || 0
+  const session = id || `pid-${pid}`
+  return { session, pid, key: sessionKey(session) }
+}
+
+const voiceFolder = async ($: EngineInterface) => voiceHome((await $.env.get('HOME').catch(() => undefined)) ?? '')
+const timeNow = ($: EngineInterface) => $.clock.now().catch(() => 0)
+
+// Whether another session's Claude Code still runs (kill -0 answers for a process of this user),
+// each answer kept ALIVE_MS. One that cannot be asked counts as running: nothing is taken from it.
+const lives = new Map<number, { isAlive: boolean; at: number }>()
+
+async function isAlive($: EngineInterface, pid: number, now: number): Promise<boolean> {
+  if (pid <= 0) return false
+  const known = lives.get(pid)
+  if (known && now - known.at < ALIVE_MS) return known.isAlive
+  const ran = await $.process.run(['/bin/kill', '-0', String(pid)], { timeoutMs: 2000 }).catch(() => null)
+  const isAlive = ran === null || ran.exitCode === 0
+  lives.set(pid, { isAlive, at: now })
+  return isAlive
+}
+
+// A shared file as read: what it says (null when missing), whether it was read whole (one being
+// written can read part written, and is then neither free nor held: read again, once), and the
+// version a write or a removal is made at (0 for a missing file: written only while still missing).
+type Shared<T> = { value: T | null; isKnown: boolean; version: number }
+
+async function readShared<T>($: EngineInterface, path: string, of: (text: string | null) => T | null): Promise<Shared<T>> {
+  for (let tries = 0; ; tries += 1) {
+    const stat = await $.fs.stat(path).catch(() => null)
+    if (!stat) return { value: null, isKnown: true, version: 0 }
+    const value = of(await $.fs.read(path).then(String, () => null))
+    if (value !== null || tries > 0) return { value, isKnown: value !== null, version: stat.version ?? -1 }
+    await $.clock.sleep(20)
+  }
+}
+
+// mic.json and voice.json, with `live` the holder unless it has gone (its Claude Code has ended; for
+// voice.json, its voice outlasted any reply). This session's own is live to itself whatever its pid.
+async function readMic($: EngineInterface, vh: string, w: Who, now: number): Promise<Shared<Mic> & { live: Mic | null }> {
+  const r = await readShared($, micFile(vh), micOf)
+  const v = r.value
+  return { ...r, live: v && (v.session === w.session || (await isAlive($, v.pid, now))) ? v : null }
+}
+
+async function readSpeaker($: EngineInterface, vh: string, w: Who, now: number): Promise<Shared<Speaker> & { live: Speaker | null }> {
+  const r = await readShared($, speakerFile(vh), speakerOf)
+  const v = r.value
+  const isLive = v && (v.session === w.session || (now - v.since < SPEAKER_MAX_MS && (await isAlive($, v.pid, now))))
+  return { ...r, live: isLive ? v : null }
+}
+
+// How many voices of other sessions are queued before `entry`. One whose session has gone, or older
+// than any wait, is removed on the way.
+async function aheadOf($: EngineInterface, vh: string, w: Who, entry: string | null, now: number): Promise<number> {
+  const dir = voicesFolder(vh)
+  const names = (await $.fs.list(dir).catch(() => [])).map((e) => e.name)
+  let ahead = 0
+  for (const name of names) {
+    const e = entryOf(name)
+    if (!e || e.key === w.key || (entry !== null && name >= entry)) continue
+    if (now - e.at < ENTRY_MAX_MS && (await isAlive($, e.pid, now))) ahead += 1
+    else void $.fs.remove(`${dir}/${name}`).catch(() => {})
+  }
+  return ahead
+}
+
+// The state folder private (0700) and its queue's folder made, before this session writes there.
+let privateMade: Promise<boolean> | null = null
+
+function makePrivate($: EngineInterface, vh: string): Promise<boolean> {
+  privateMade ??= $.process.run(privateArgv(vh), { timeoutMs: 5000 }).then(
+    (r) => r.exitCode === 0,
+    () => false,
+  )
+  return privateMade.then((isMade) => {
+    if (!isMade) privateMade = null
+    return isMade
+  })
+}
+
+// This session's voice waits its turn: queued in voices/ (named for when its reply finished), it
+// looks every WAIT_MS until nothing holds it back (micBlocker: a voice queued before it, another
+// session's voice playing, the person answering the session holding the microphone), and, while
+// another session holds the microphone, until that has lasted SILENCE_MS. Then it takes voice.json
+// (only while it stands as read: of two voices, one wins and the other waits on), and, for a reply
+// that listens, the microphone (takeMic). Resolves false once the voice is cut.
+async function waitTurn($: EngineInterface, vh: string, voice: Voice, isAnswer: boolean): Promise<boolean> {
+  const signal = voice.stop.signal
+  const w = await who($)
+  voice.release = () => {
+    const { entry, token } = voice
+    voice.entry = null
+    voice.token = null
+    if (entry !== null) void $.fs.remove(`${voicesFolder(vh)}/${entry}`).catch(() => {})
+    if (token !== null) void $.fs.remove(speakerFile(vh), { ifVersion: token }).catch(() => {})
+  }
+  await makePrivate($, vh)
+  if (signal.aborted) return false
+  queued += 1
+  const entry = voiceEntry(await timeNow($), queued, w.pid, w.key)
+  if (await $.fs.write(`${voicesFolder(vh)}/${entry}`, '').then(() => true, () => false)) voice.entry = entry
+  let quietSince: number | null = null
+  while (!signal.aborted) {
+    const now = await timeNow($)
+    const [ahead, speaker, mic] = await Promise.all([aheadOf($, vh, w, voice.entry, now), readSpeaker($, vh, w, now), readMic($, vh, w, now)])
+    if (signal.aborted) break
+    const isFree = micBlocker(w.session, { ahead, speaker: speaker.live, mic: mic.live }) === null && speaker.isKnown && mic.isKnown
+    quietSince = isFree ? (quietSince ?? now) : null
+    const isOthers = mic.live !== null && mic.live.session !== w.session
+    if (isFree && (!isOthers || now - (quietSince ?? now) >= SILENCE_MS) && (await takeTurn($, vh, w, voice, speaker.version, now, isAnswer))) return true
+    if (signal.aborted) break
+    await $.clock.sleep(WAIT_MS)
+  }
+  endVoice(voice)
+  return false
+}
+let queued = 0
+
+// voice.json taken at the version read, then the microphone for a reply that listens (still, if
+// /talk read came while it waited), or, for a voice that only plays, quiet from the session holding
+// it. Either failing gives voice.json back.
+async function takeTurn($: EngineInterface, vh: string, w: Who, voice: Voice, version: number, now: number, isAnswer: boolean): Promise<boolean> {
+  const speaker: Speaker = { session: w.session, pid: w.pid, since: now }
+  const took = await $.fs.write(speakerFile(vh), JSON.stringify(speaker), { ifVersion: version }).catch(() => null)
+  if (!took?.isSet) return false
+  voice.token = took.version
+  if (voice.stop.signal.aborted) {
+    endVoice(voice)
+    return false
+  }
+  const isTalk = isAnswer && (await read($, mode)) === 'talk'
+  if (isTalk ? await takeMic($, vh, w, voice) : await waitQuiet($, vh, w, voice, false)) return true
+  const token = voice.token
+  voice.token = null
+  if (token !== null) await $.fs.remove(speakerFile(vh), { ifVersion: token }).catch(() => {})
+  return false
+}
+
+// A finished reply takes the microphone (spec D7): at once when it is this session's or free, else
+// from the session holding it unless the person has started answering that one, at the version read,
+// so of two sessions taking it at once one wins and the other waits on. The one that held it stops
+// its listener on seeing it gone (pollMic); this one waits for that (waitQuiet), so two listeners
+// never hear at once. The taker writes session, pid and since, and hearing false.
+async function takeMic($: EngineInterface, vh: string, w: Who, voice: Voice): Promise<boolean> {
+  const now = await timeNow($)
+  const mic = await readMic($, vh, w, now)
+  if (mic.live?.session === w.session) return (owned = true)
+  if (mic.live?.hearing || !mic.isKnown || voice.stop.signal.aborted) return false
+  const taken: Mic = { session: w.session, pid: w.pid, since: now, hearing: false }
+  const set = await $.fs.write(micFile(vh), JSON.stringify(taken), { ifVersion: mic.version }).catch(() => null)
+  if (!set?.isSet) return false
+  owned = true
+  micElsewhere = false
+  pausedForVoice = false
+  if (mic.live !== null) await waitQuiet($, vh, w, voice, true)
+  return true
+}
+
+// Until no listener runs (the live state off, or stale), QUIET_MS at most: the session that held the
+// microphone stops its listener on seeing it taken, or this voice playing (pollMic). A voice that
+// does not take the microphone gives way, resolving false, once the person is heard answering the
+// session holding it.
+async function waitQuiet($: EngineInterface, vh: string, w: Who, voice: Voice, isTaken: boolean): Promise<boolean> {
+  const start = await timeNow($)
+  for (;;) {
+    const now = await timeNow($)
+    if (voice.stop.signal.aborted) return false
+    if (!isTaken) {
+      const mic = await readMic($, vh, w, now)
+      if (!mic.live || mic.live.session === w.session) return true
+      if (mic.live.hearing) return false
+    }
+    if (!isListening(await $.fs.read(liveFile(vh)).then(String, () => null), now) || now - start >= QUIET_MS) return true
+    await $.clock.sleep(QUIET_POLL_MS)
+  }
+}
+
+// `/talk` takes the microphone only when no other session holds it: missing, or its holder gone.
+async function claimFreeMic($: EngineInterface): Promise<boolean> {
+  const [vh, w, now] = await Promise.all([voiceFolder($), who($), timeNow($)])
+  await makePrivate($, vh)
+  const mic = await readMic($, vh, w, now)
+  if (mic.live?.session === w.session) return (owned = true)
+  if (mic.live !== null || !mic.isKnown) {
+    micElsewhere = mic.live !== null
+    return (owned = false)
+  }
+  const taken: Mic = { session: w.session, pid: w.pid, since: now, hearing: false }
+  const set = await $.fs.write(micFile(vh), JSON.stringify(taken), { ifVersion: mic.version }).catch(() => null)
+  owned = set?.isSet === true
+  micElsewhere = !owned
+  return owned
+}
+
+// /talk off, /talk read, listening turned off and the session's end let go of the microphone, if
+// this session (or the one that ended) holds it.
+async function releaseMic($: EngineInterface, session?: string) {
+  owned = false
+  pausedForVoice = false
+  micElsewhere = false
+  const [vh, w] = await Promise.all([voiceFolder($), who($)])
+  const mic = await readShared($, micFile(vh), micOf)
+  if (mic.value && mic.value.session === (session ?? w.session)) await $.fs.remove(micFile(vh), { ifVersion: mic.version }).catch(() => {})
+}
+
+// Whether this session holds the microphone now, read from mic.json: a listener acts on what it
+// heard (sends it, aborts a turn) only then.
+async function holdsMic($: EngineInterface): Promise<boolean> {
+  const [vh, w, now] = await Promise.all([voiceFolder($), who($), timeNow($)])
+  return (await readMic($, vh, w, now)).live?.session === w.session
+}
+
+// What this session knows of the microphone, as last read: it holds it, another live session does,
+// or its listener was stopped for another session's voice and starts again once that ends.
+let owned = false
+let micElsewhere = false
+let pausedForVoice = false
+
+// Whether the person is heard here, in words that will be sent (mic.json's hearing): an answer from
+// its first word (the live state's hearing) until sent or dropped (`capturing`), an interruption
+// until its turn has ended (`aborting`), and a voice just talked over.
+async function isHearing($: EngineInterface, vh: string, now: number): Promise<boolean> {
+  if (aborting !== null || (capturing !== null && capturing === listening) || now < talkedOverUntil) return true
+  const l = listener
+  if (!l) return false
+  const live = await $.fs.read(liveFile(vh)).then(String, () => null)
+  return bandOf(live, now, { listeningSince: l.since, isSpeaking: false }).mode === 'hearing'
+}
+
+// hearing written to mic.json when it changed, by this session only while it holds it (one write at
+// a time here). Resolves whether it holds it.
+let saying: Promise<boolean> = Promise.resolve(false)
+
+function sayHearing($: EngineInterface): Promise<boolean> {
+  saying = saying.then(
+    () => writeHearing($),
+    () => writeHearing($),
+  )
+  return saying
+}
+
+async function writeHearing($: EngineInterface): Promise<boolean> {
+  const [vh, w, now] = await Promise.all([voiceFolder($), who($), timeNow($)])
+  const mic = await readMic($, vh, w, now)
+  if (mic.value?.session !== w.session) return false
+  const hearing = await isHearing($, vh, now)
+  if (hearing === mic.value.hearing) return true
+  const set = await $.fs.write(micFile(vh), JSON.stringify({ ...mic.value, hearing } satisfies Mic), { ifVersion: mic.version }).catch(() => null)
+  return set?.isSet === true || (await holdsMic($))
+}
+
+// The microphone's poll, every MIC_POLL_MS while listening is on here: a session that lost the
+// microphone stops its listener at once; the one holding it writes hearing, stops its listener while
+// another session's voice plays, unless the person is answering, and starts it again after. Like
+// the band's, one chain, replaced by each start, ending itself once listening is off.
+let micPolls = 0
+let isMicPolling = false
+
+function stopMic() {
+  micPolls += 1
+  isMicPolling = false
+}
+
+function startMic($: EngineInterface) {
+  if (isMicPolling) return
+  stopMic()
+  isMicPolling = true
+  const me = micPolls
+  const step = async (): Promise<void> => {
+    if (me !== micPolls) return
+    const isOn = await pollMic($, () => me === micPolls).catch(() => true)
+    if (me !== micPolls) return
+    isMicPolling = isOn
+    if (isOn) $.clock.after(MIC_POLL_MS, () => void step().catch(() => {}))
+  }
+  void step().catch(() => {})
+}
+
+async function pollMic($: EngineInterface, isCurrent: () => boolean): Promise<boolean> {
+  if ((await read($, mode)) !== 'talk') return false
+  const [vh, w, now] = await Promise.all([voiceFolder($), who($), timeNow($)])
+  const mic = await readMic($, vh, w, now)
+  if (!isCurrent()) return false
+  if (!mic.isKnown) return true
+  const isMine = mic.live?.session === w.session
+  if (owned && !isMine) {
+    pausedForVoice = false
+    stopListening()
+  }
+  owned = isMine
+  micElsewhere = mic.live !== null && !isMine
+  if (!isMine) return true
+  await sayHearing($)
+  const speaker = await readSpeaker($, vh, w, now)
+  if (!isCurrent()) return false
+  const isOthers = speaker.live !== null && speaker.live.session !== w.session
+  if (isOthers && (listener !== null || opening > 0) && !(await isHearing($, vh, now))) {
+    pausedForVoice = true
+    stopListening()
+  } else if (!isOthers && pausedForVoice && listener === null && opening === 0) {
+    pausedForVoice = false
+    void listen($).catch(() => {})
+  }
+  return true
+}
+
+// What a session left behind when its module reloaded: its voices in the queue and voice.json.
+async function tidy($: EngineInterface) {
+  const [vh, w] = await Promise.all([voiceFolder($), who($)])
+  const names = (await $.fs.list(voicesFolder(vh)).catch(() => [])).map((e) => e.name)
+  for (const name of names) if (entryOf(name)?.key === w.key) await $.fs.remove(`${voicesFolder(vh)}/${name}`).catch(() => {})
+  const speaker = await readShared($, speakerFile(vh), speakerOf)
+  if (speaker.value?.session === w.session) await $.fs.remove(speakerFile(vh), { ifVersion: speaker.version }).catch(() => {})
+}
+
+// ── always on (spec D1) ──
+
+// Once per session, where a person is at it (session.start under the REPL, or the first client
+// attaching, as the desktop app does): voice on, speaking and listening, as `/talk` turns it on,
+// unless voice is already on or cannot run here (said in the transcript). A session already under
+// way (resumed) is told as /talk tells it, in a note. Never again in this session, a reload or a
+// client attaching again included, so /talk off holds.
+let isAlwaysLooking = false
+
+async function alwaysOn($: EngineInterface) {
+  if (isAlwaysLooking || (await read($, isAlwaysChecked))) return
+  isAlwaysLooking = true
+  try {
+    await update($, isAlwaysChecked, () => true)
+    if ((await $.store.get('isAlwaysOn')) !== true || (await read($, mode)) !== 'off') return
+    const why = whyNot(await $.session.info())
+    if (why) return $.ui.log(`grimoire-voice: always on stays off in this session. ${why}`)
+    const turned = await turnOn($, 'off', 'talk')
+    startBand($)
+    if ((await $.session.turns().catch(() => 0)) > 0) await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: SECTION }] } }).catch(() => {})
+    $.ui.log(`grimoire-voice: ${ALWAYS_NOTE} ${turned.text}`)
+  } finally {
+    isAlwaysLooking = false
+  }
+}
+
+// `/talk always` and `/talk always off`: kept for every session from now on.
+async function alwaysCommand($: EngineInterface, args: string, was: VoiceMode): Promise<string> {
+  const want = argument(args).toLowerCase()
+  if (want !== '' && want !== 'on' && want !== 'off') return usage(was, (await $.store.get('isAlwaysOn')) === true)
+  await $.store.set('isAlwaysOn', want !== 'off')
+  return alwaysText(want !== 'off', was === 'off')
 }
 
 // ── the roast offer (spec D13) ──
@@ -680,9 +1166,11 @@ async function roastOfferCommand($: EngineInterface): Promise<string> {
 
 // What the band shows in this session, worked out again at each poll: while this session's listener
 // runs, what its live state says (state/live.json), Starting until it says; Speaking while the voice
-// reads a reply here, or the listener says it plays it. Resolves how long to wait before the next poll, quick while the band shows, or
-// null once voice is off here or the band is hidden (for every session, /talk band off): the band
-// is then cleared, and the poll ends. A poll that is no longer current (`isCurrent`, a stop came
+// reads a reply here (not while it waits its turn), or the listener says it plays it; with no
+// listener here while another session holds the microphone, that (spec D7). Resolves how long to
+// wait before the next poll, quick while the band shows something that moves, or null once voice is
+// off here or the band is hidden (for every session, /talk band off): the band is then cleared, and
+// the poll ends. A poll that is no longer current (`isCurrent`, a stop came
 // while it read) writes nothing, so it never puts back a band /talk off has just cleared.
 async function pollBand($: EngineInterface, vh: string, isCurrent: () => boolean): Promise<number | null> {
   const [m, isHidden] = await Promise.all([read($, mode), $.store.get('isBandHidden')])
@@ -691,12 +1179,13 @@ async function pollBand($: EngineInterface, vh: string, isCurrent: () => boolean
     const l = listener
     const live = l ? await $.fs.read(liveFile(vh)).then(String, () => null) : null
     const voice = speaking
-    now = bandOf(live, await $.clock.now(), { listeningSince: l?.since ?? null, isSpeaking: voice !== null && (voice.queue === null || voice.queue.isHeard) })
+    const isSpeaking = voice !== null && !voice.isWaiting && (voice.queue === null || voice.queue.isHeard)
+    now = bandOf(live, await $.clock.now(), { listeningSince: l?.since ?? null, isSpeaking, isElsewhere: m === 'talk' && l === null && micElsewhere })
   }
   if (!isCurrent()) return null
   if (!sameBand(await read($, band), now)) await update($, band, () => now)
   if (m === 'off' || isHidden === true) return null
-  return now.mode === 'off' ? BAND_SLOW_MS : BAND_FAST_MS
+  return now.mode === 'off' || now.mode === 'elsewhere' ? BAND_SLOW_MS : BAND_FAST_MS
 }
 
 // The band's poll: one chain of waits, and only while the band can show, voice on in this session
@@ -758,7 +1247,7 @@ export const register: Register = (on) => {
   // them against the names Claude Code ships; the tests hold them to the constants. A tool refused
   // here (a policy, a host without tools) leaves the command as it is: only asking in words is lost.
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | voices | use <name> | setup | pause <seconds> | band on|off | ask-on-roast' })
+    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | always [off] | voices | use <name> | setup | pause <seconds> | band on|off | ask-on-roast' })
     try {
       await $.tool.register({
         name: 'talk',
@@ -776,13 +1265,30 @@ export const register: Register = (on) => {
     } catch (err) {
       $.ui.log(`grimoire-voice: Claude cannot pick a voice when asked in words here (${message(err)}); /${COMMAND} use still works.`, { to: 'debug' })
     }
-    // A reload keeps the session's mode: the band is polled again if voice is on.
-    if ((await read($, mode)) !== 'off') startBand($)
+    // A reload keeps the session's mode: the band is polled again if voice is on, and the microphone
+    // if listening is; what the module before left in the queue goes. Always on looks once a person
+    // is at the session: now under the REPL, else when a client attaches (session.attach); a -p
+    // run or the SDK, where nobody is, never opens the microphone.
+    const was = await read($, mode)
+    if (was !== 'off') startBand($)
+    if (was === 'talk') startMic($)
+    void tidy($).catch(() => {})
+    if (e.isInteractive || e.surface !== null || (await $.session.surfaces().catch(() => [])).length > 0) void alwaysOn($).catch(() => {})
     return next(e)
   })
 
-  on('session.end', ($, e, next) => {
+  on('session.attach', ($, e, next) => {
+    void alwaysOn($).catch(() => {})
+    return next(e)
+  })
+
+  // The session's end lets go of the microphone; a /clear goes on as a new session, which takes it
+  // again with its next reply.
+  on('session.end', async ($, e, next) => {
     stopBand()
+    stopMic()
+    stopListening()
+    await releaseMic($, e.sessionId).catch(() => {})
     return next(e)
   })
 
@@ -794,6 +1300,8 @@ export const register: Register = (on) => {
       stopVoice('voice off')
       stopListening()
       stopBand()
+      stopMic()
+      await releaseMic($).catch(() => {})
       await update($, band, () => BAND_OFF)
       if (was === 'off') return { text: 'Voice is already off in this session.', isTextDisplayOnly: true }
       await update($, mode, () => 'off')
@@ -806,7 +1314,8 @@ export const register: Register = (on) => {
     if (sub === 'pause') return { text: await pauseCommand($, e.args), isTextDisplayOnly: true }
     if (sub === 'band') return { text: await bandCommand($, e.args), isTextDisplayOnly: true }
     if (sub === 'ask-on-roast') return { text: await roastOfferCommand($), isTextDisplayOnly: true }
-    if (sub !== '' && sub !== 'read') return { text: usage(was), isTextDisplayOnly: true }
+    if (sub === 'always') return { text: await alwaysCommand($, e.args, was), isTextDisplayOnly: true }
+    if (sub !== '' && sub !== 'read') return { text: usage(was, (await $.store.get('isAlwaysOn')) === true), isTextDisplayOnly: true }
     const want = sub === 'read' ? 'read' : 'talk'
     if (was === want) return { text: want === 'read' ? 'Voice is already on, read-only, in this session.' : 'Voice is already on in this session, listening after each reply.', isTextDisplayOnly: true }
     const turned = await turnOn($, was, want)
@@ -835,8 +1344,8 @@ export const register: Register = (on) => {
   // nothing listens until the next turn. A reply is spoken without waiting: the turn ends now, the
   // voice goes on (and a toast that fails in speak's catch is dropped, never left unhandled). A newer
   // reply cuts the older voice even when it has nothing to say itself. While listening is on, the
-  // answer is listened for at once, and the listener plays the voice, so the person can talk over it
-  // (speak before listen: the reply's queue then waits for the listener on its way).
+  // listener of the turn stops, and the reply takes the microphone once its turn comes (speak, spec
+  // D7): its listener then hears the answer and plays the voice, so the person can talk over it.
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
       const a = aborting
@@ -853,16 +1362,20 @@ export const register: Register = (on) => {
       // The poll stopped at a session's end that left voice on (a /clear): the band follows again.
       if (!isPolling) startBand($)
       stopVoice('a newer reply')
+      if (now === 'talk') {
+        stopListening()
+        startMic($)
+      }
       const text = spoken(e.answer)
-      if (text) void speak($, text).catch(() => {})
-      if (now === 'talk') void listen($).catch(() => {})
+      if (text || now === 'talk') void speak($, text, true).catch(() => {})
     }
     return next(e)
   })
 
   // Claude starts working: a turn of the main agent, whatever started it. While listening is on, a
   // listener hears interruption words only, for this turn (spec D8); it stops the one before. A
-  // subagent's turn is not Claude's to interrupt.
+  // subagent's turn is not Claude's to interrupt, and a session without the microphone starts none
+  // (listen): a turn never takes it from another session.
   on('turn.start', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
     working = e.turnId

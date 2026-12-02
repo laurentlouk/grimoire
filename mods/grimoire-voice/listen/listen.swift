@@ -10,7 +10,9 @@
 //
 // It also plays Claude's voice (spec D5), so that Apple's voice processing, on for the engine that
 // captures, removes the voice's echo from the microphone: it only removes what that same engine
-// plays. The mod writes each reply into state/play/<reply>/, a folder whose name sorts newest last:
+// plays. The mod writes each reply into a folder of its session's (`--play DIR`, state/play/ when
+// not given: with voice on in several sessions, a listener plays its own session's voice and never
+// another's), DIR/<reply>/, whose name sorts newest last:
 // `text` (the words said), the sentences as audio files, played in name order as they appear (each
 // written under a dot name, then renamed), and `end` once every one is written; `taken` when the
 // mod plays it itself instead (this listener ended first). While the voice plays it still listens:
@@ -38,7 +40,7 @@
 // it prints is always {"type":"end","code":N}: 0 sent, 3 Stop or Pause in the menu, 4 permission
 // or recognizer failure (an unsupported locale included), 5 cancelled.
 //
-//   voice-listen [--pause 2.5] [--open-pause 5] [--locale en-US] [--state DIR] [--owner PID]… [--pidfile PATH]
+//   voice-listen [--pause 2.5] [--open-pause 5] [--locale en-US] [--state DIR] [--play DIR] [--owner PID]… [--pidfile PATH]
 //   voice-listen --once ...          one answer, then exit (the plugin starts one per reply)
 //   voice-listen --interrupt-only ...  interruption words only, while Claude works (with --once,
 //                                    one per turn): what follows one is the answer
@@ -72,6 +74,8 @@ struct Options {
     var openPause = 5.0
     var locale = "en-US"
     var stateDir = NSString(string: "~/.claude/grimoire-voice/state").expandingTildeInPath
+    // The folder of reply folders it plays: its session's own (spec D7), stateDir/play when not given.
+    var play: String?
     var fake: [String] = []
     var status = false
     var selftest = false
@@ -98,6 +102,7 @@ func parseOptions() -> Options {
         case "--open-pause": if let v = next(), let d = Double(v), d > 0 { o.openPause = d }
         case "--locale": if let v = next() { o.locale = v }
         case "--state": if let v = next() { o.stateDir = v }
+        case "--play": if let v = next() { o.play = v }
         case "--fake": if let v = next() { o.fake.append(v) }
         case "--status": o.status = true
         case "--selftest": o.selftest = true
@@ -508,7 +513,7 @@ final class Listener: NSObject, NSApplicationDelegate {
 
     // The voice (spec D5): the reply folder it plays, its files on the player and those played, the
     // replies cut (never played again, whatever is still written into them), and whether it is on.
-    var playDir: String { o.stateDir + "/play" }
+    var playDir: String { o.play ?? o.stateDir + "/play" }
     var isPlayerReady = false
     var reply: String?
     var queued: Set<String> = []

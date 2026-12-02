@@ -11,7 +11,7 @@ type State = { trace: number[]; phase: number }
 
 const BLOCKS = '▁▂▃▄▅▆▇█'
 const TICK_MS = 80
-const LABEL_COLUMNS = 22
+const LABEL_COLUMNS = 26
 
 const block = (v: number) => BLOCKS.charAt(Math.max(0, Math.min(7, Math.round(v * 7))))
 

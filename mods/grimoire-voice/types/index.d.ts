@@ -25,12 +25,39 @@ export type VoiceStore = {
   isBandHidden: boolean
   // "Don't ask again" in the roast's dialog: no roast offers voice until /talk ask-on-roast
   isRoastOfferOff: boolean
+  // always on (spec D1): /talk always turns voice on, speaking and listening, at the start of every
+  // session a person is at; /talk always off stops that
+  isAlwaysOn: boolean
+}
+
+// Who holds the microphone, with voice on in several sessions (spec D7): state/mic.json. The session
+// taking it writes session, pid and since, and hearing false; hearing is written by the session it
+// names, and by no other.
+export type Mic = {
+  // the session's id ($.session.id())
+  session: string
+  // Claude Code's process for that session: once it has ended, the microphone is free
+  pid: number
+  // when it was taken, in milliseconds
+  since: number
+  // its listener is capturing words that will be sent: an answer from its first word until it is
+  // sent or dropped, or an interruption until its turn has ended
+  hearing: boolean
+}
+
+// Whose voice plays now, of every session's: state/voice.json, written by the voice that takes it and
+// removed by it once it ends.
+export type Speaker = {
+  session: string
+  pid: number
+  since: number
 }
 
 // What the band above the prompt shows (spec D12): nothing; the listener starting, listening,
 // hearing words, listening for interruption words only while Claude works (spec D8), paused from
-// its menu, held (another app has the microphone), or failed; or Claude's voice speaking.
-export type BandMode = 'off' | 'starting' | 'listening' | 'hearing' | 'working' | 'paused' | 'held' | 'speaking' | 'error'
+// its menu, held (another app has the microphone), or failed; Claude's voice speaking; or, with
+// voice on in several sessions, the microphone in another one (spec D7).
+export type BandMode = 'off' | 'starting' | 'listening' | 'hearing' | 'working' | 'paused' | 'held' | 'speaking' | 'error' | 'elsewhere'
 
 export type Band = {
   mode: BandMode
@@ -56,6 +83,9 @@ declare module 'claude-code' {
       mode: VoiceMode
       // what the band shows in this session, polled from the listener and the voice
       band: Band
+      // always on has been looked at in this session: it turns voice on once, and a reload, or a
+      // client attaching again, never turns it back on after /talk off
+      isAlwaysChecked: boolean
     }
   }
 }
