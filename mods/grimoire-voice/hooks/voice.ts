@@ -186,9 +186,17 @@ export const tilde = (path: string, home: string) => (home && path.startsWith(`$
 // The install, run by Node (the setup uses Node built-ins only), into the voice folder.
 export const setupArgv = (root: string, vh: string) => ['node', `${root}/engine/setup.mjs`, '--home', vh]
 
-// Kokoro for one reply: the environment's Python, isolated (-I: nothing on its path but its own),
-// the reply on standard input.
-export const kokoroArgv = (root: string, vh: string, voice: string) => [`${vh}/kokoro/.venv/bin/python`, '-I', `${root}/engine/kokoro-say.py`, '--home', vh, '--voice', voice]
+// Kokoro for one reply: the environment's Python, the reply on standard input. The script's file
+// comes right after the interpreter, so Claude Code's security mod reads what follows as the
+// script's data. With a flag there (`-I`), it took every argument and the reply for text handed
+// to Python to run, and refused Kokoro whenever one repeated a word of the model's own calls: the
+// voice of a `talk use af_heart` call, so its sample was read by the Mac voice.
+export const kokoroArgv = (root: string, vh: string, voice: string) => [`${vh}/kokoro/.venv/bin/python`, `${root}/engine/kokoro-say.py`, '--home', vh, '--voice', voice]
+
+// What `-I` did, set in Kokoro's environment: nothing on Python's path but its own (not the
+// script's folder, not the user's site, not the host's PYTHONPATH or PYTHONHOME; Python reads an
+// empty variable as unset).
+export const KOKORO_ENV: Readonly<Record<string, string>> = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
 
 // The last line a process wrote, to say why it failed.
 export const lastLine = (text: string) => String(text ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? ''

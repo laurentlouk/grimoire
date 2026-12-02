@@ -85,6 +85,7 @@ import {
   isListening,
   isSentence,
   kokoroArgv,
+  KOKORO_ENV,
   kokoroFolder,
   kokoroKind,
   kokoroQueueArgv,
@@ -220,9 +221,9 @@ async function settings($: EngineInterface): Promise<Settings> {
 
 // One child that speaks or writes a reply (Kokoro, `say -o`, afplay). A cut ends it (leaving the
 // stream kills it). Resolves null once it ended well or was cut, or why it failed.
-async function runChild($: EngineInterface, argv: string[], signal: AbortSignal, input?: string): Promise<string | null> {
+async function runChild($: EngineInterface, argv: string[], signal: AbortSignal, input?: string, env?: Readonly<Record<string, string>>): Promise<string | null> {
   if (signal.aborted) return null
-  const child = $.process.spawn(input === undefined ? { argv } : { argv, input })
+  const child = $.process.spawn({ argv, ...(input === undefined ? {} : { input }), ...(env === undefined ? {} : { env: { ...env } }) })
   const cut = () => void child.return(undefined as never).catch(() => {})
   signal.addEventListener('abort', cut, { once: true })
   let errors = ''
@@ -281,7 +282,7 @@ async function speak($: EngineInterface, text: string, isAnswer = false) {
 // ($.audio.speak) reads it before Kokoro, and any reply Kokoro cannot make, the reason said once.
 async function aloud($: EngineInterface, s: Settings, text: string, signal: AbortSignal) {
   if (s.engine === 'kokoro') {
-    const failed = await runChild($, kokoroArgv($.plugin.root, s.vh, s.voice), signal, text)
+    const failed = await runChild($, kokoroArgv($.plugin.root, s.vh, s.voice), signal, text, KOKORO_ENV)
     if (failed === null || signal.aborted) return
     kokoroFailed($, s, failed)
   }
@@ -321,7 +322,7 @@ async function write($: EngineInterface, s: Settings, text: string, voice: Voice
   const isCut = async () => signal.aborted || !(await $.fs.exists(q.dir).catch(() => false))
   try {
     if (s.engine === 'kokoro') {
-      const failed = await runChild($, kokoroQueueArgv($.plugin.root, s.vh, s.voice, q.dir), signal, text)
+      const failed = await runChild($, kokoroQueueArgv($.plugin.root, s.vh, s.voice, q.dir), signal, text, KOKORO_ENV)
       if (failed === null || (await isCut())) return
       kokoroFailed($, s, failed)
     }
