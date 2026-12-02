@@ -42,7 +42,7 @@
 //       format, the target and every source it was built from, listed, then the sha256 of the file's own
 //       text above the stamp, so a hand edit that keeps the stamp is caught too. --check needs nothing else.
 //  Edit src/, then run `npm run build`; never edit a built file.
-import { readFileSync, writeFileSync, existsSync, statSync, chmodSync, readdirSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, statSync, chmodSync, readdirSync, mkdirSync, mkdtempSync, rmSync, realpathSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { join, dirname, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -160,21 +160,41 @@ export function checkTarget(t, { root = ROOT, generated = generatedPaths(root) }
   return problems
 }
 
-/** Every target checked, and every stamped file in their directories accounted for. */
+/** The last `n` bytes of a file, as text ('' when it cannot be read): where a stamp would be. */
+function tail(file, n = 65536) {
+  let fd
+  try {
+    fd = openSync(file, 'r')
+    const size = fstatSync(fd).size, len = Math.min(size, n), buf = Buffer.alloc(len)
+    readSync(fd, buf, 0, len, size - len)
+    return buf.toString('utf8')
+  } catch { return '' } finally { if (fd !== undefined) closeSync(fd) }
+}
+/** Every .js and .mjs file under `root` that ends with the build's stamp (node_modules and dot-directories skipped). */
+function stampedFiles(root) {
+  const found = []
+  const walk = (dir) => {
+    let entries
+    try { entries = readdirSync(join(root, dir), { withFileTypes: true }) } catch { return }
+    for (const e of entries) {
+      const p = dir ? `${dir}/${e.name}` : e.name
+      if (e.isDirectory()) { if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p) }
+      else if (e.isFile() && /\.m?js$/.test(e.name) && STAMP.test(tail(join(root, p)))) found.push(p)
+    }
+  }
+  walk('')
+  return found
+}
+
+/** Every target checked, and every stamped file in the repository accounted for. */
 export function checkAll({ root = ROOT } = {}) {
   const { targets, problems } = loadTargets({ root })
   const generated = generatedPaths(root)
   for (const t of targets) problems.push(...checkTarget(t, { root, generated }))
+  // Looked for everywhere, not only beside the targets: a built file whose target was removed, or whose
+  // src/targets.json was, is reported, never left unchecked.
   const outs = new Set(targets.map((t) => t.out))
-  for (const dir of new Set(targets.map((t) => dirname(t.out)))) {
-    for (const f of readdirSync(join(root, dir))) {
-      const p = dir === '.' ? f : `${dir}/${f}`
-      if (outs.has(p) || !/\.m?js$/.test(f)) continue
-      let text = ''
-      try { text = readFileSync(join(root, p), 'utf8') } catch { continue }
-      if (STAMP.test(text)) problems.push(`${p} carries the build's stamp but no target in src/targets.json builds it: remove it, or restore its target`)
-    }
-  }
+  for (const p of stampedFiles(root)) if (!outs.has(p)) problems.push(`${p} carries the build's stamp but no target in src/targets.json builds it: remove it, or restore its target`)
   return problems
 }
 

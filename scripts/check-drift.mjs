@@ -52,8 +52,8 @@
 //                stamp: the sources' hash and the file's own, so a hand edit is caught), within its
 //                cap, compiles for its runtime (a Workflow script: an async body that begins with
 //                `export const meta`; a node one: an ES module), has its target's mode, and is
-//                marked linguist-generated; no stamped file outlived its target (build-ts --check,
-//                no TypeScript or parser needed).
+//                marked linguist-generated; no stamped file, anywhere, outlived its target
+//                (build-ts --check, no TypeScript or parser needed).
 // Plain Node, no dependencies.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
