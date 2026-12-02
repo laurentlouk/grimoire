@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.55.3 — a voice Claude picks speaks in Kokoro, not the Mac voice
+
+In a live test, Claude picked `af_heart` through grimoire-voice's `talk` tool, and the sample line was read by the Mac voice. Kokoro never started. grimoire-voice ran it as `python -I kokoro-say.py … --voice af_heart`. Claude Code's built-in security mod (`sec-default`) treats what follows a script's file as that script's data, but with a flag right after the interpreter it found no script file. So it read every argument, and the reply on standard input, as text handed to Python to run. `af_heart` repeated the model's own `talk` call, so it refused the child, and the mod fell back to the Mac voice. Any reply could be refused the same way, whenever its text repeated an argument of a model's call that was still held.
+
+- **grimoire-voice 0.1.3 starts Kokoro with the script right after Python** (`kokoroArgv`, and `kokoroQueueArgv` from it), so the security mod reads the voice, the folders and the reply as the script's data. Python is still isolated, as `-I` did it, by its environment (`KOKORO_ENV`): `PYTHONSAFEPATH=1` (not the script's folder), `PYTHONNOUSERSITE=1` (not the user's site), and the host's `PYTHONPATH` and `PYTHONHOME` set empty (which Python reads as unset). Its path is the standard library and the environment's own packages, as before.
+- **Tests** (`hooks/register.test.tsx`, 110): Kokoro's command and its environment, for a reply played by the mod and one queued for the listener.
+
 ## 0.55.2 — grimoire-voice listens where the microphone and the speakers run at different rates
 
 On a MacBook Pro whose microphone ran at 48 kHz and speakers at 44.1 kHz, `/talk` never listened: "The microphone could not start: … (com.apple.coreaudio.avfaudio error -10875.)" every time, and replies were only read aloud. The engine could start with voice processing alone, and failed once the voice's player was connected. Connecting it made the engine connect its mixer to the output at the speakers' rate, while voice processing runs the microphone and the output at one rate, the microphone's. -10875 is kAudioUnitErr_FailedInitialization. The listener's tests had never started the real engine: they feed recordings and render the voice offline.
