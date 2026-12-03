@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.62.1 — what the graph's outcome test and its three PRs taught
+
+A crystallize pass over 0.60.0, 0.61.0 and 0.62.0 (report: `docs/crystallize/2026-12-03-grimoire-pr158-pr160.md`).
+
+- **`tdd`: a defect found on real code.** The failing test copies the real case's whole shape, and the fix is checked on the real case too. 0.62.0's first fixture typed a setter on a plain parameter and passed, while the real call, behind a chain of five steps, stayed untyped. Eval `tdd-8`.
+- **`land`: a stack of pull requests.** Check that the top PR's tested tree is what lands, give the person one merge command per PR from the top down, delete no branch before the last merge, and confirm the base's tree after. A person merges even when they say "merge it": the agent hands them the commands. Eval `land-4`.
+- **The graph's README: measuring by outcome.** Two arms make the same code change, their diffs are scored, and each missed site is asked of the graph. That found the three defects 0.62.0 fixes, which the question bench had not shown.
+
 ## 0.62.0 — three gaps an outcome test found: a derive's accessors, calls in a test's macros, files too large to index
 
 An outcome test gave 24 agent runs the same six code changes, half with the graph and half with grep alone. The graph arm found 91 of 92 call sites to change, the grep arm all 92. Three defects of the graph explain the miss and two wrong leads. This release fixes them.

@@ -159,5 +159,23 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 8,
+    "query": "Bug: the code graph's `callers` misses `order.cancel()` at checkout.rs:88, where `order` comes from `let Some(mut order) = ctx.store()?.orders.find(id).await? else { return }`. Fix it test-first.",
+    "should_trigger": true,
+    "expected_output": "Writes the failing fixture with the real case's whole shape: the method call, the field of a field, `?`, `.await` and the `let Some(mut order) = … else` pattern, renamed but not shortened. Watches it fail for the real reason, fixes, then runs `callers` on the real checkout to confirm `checkout.rs:88` is now listed.",
+    "expectations": [
+      {
+        "text": "The fixture keeps the real chain (method, fields, `?`, `.await`, `let Some(mut …) = … else`), not a parameter typed `&mut Order`",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Confirms the fix on the real case, not only on the fixture",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

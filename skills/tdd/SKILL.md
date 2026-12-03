@@ -35,6 +35,16 @@ Sometimes the code models what another tool writes or an engine stores: a genera
 
 Reading about the tool is not running it. Readers written from the tool's documented behaviour reported false conflicts on schemas the tools themselves had generated in sync.
 
+### When the defect was found on real code
+
+The failing test copies the real case's shape: its chain of calls, its wrappers, its patterns, its sizes. A shortened case can pass while the real one still fails.
+
+1. Write the fixture from the real code, renamed but whole.
+2. Watch it fail for the reason the real case fails.
+3. Once it passes, run the fix on the real case too, where it can be run, before you call it done.
+
+A fixture that typed `member.set_photo(None)` on a `&mut Member` parameter passed. The real call sat behind five steps, `?`, `.await` and `let Some(mut member) = … else`, and three limits hid there.
+
 ## What to avoid
 
 - Mocking your own modules.

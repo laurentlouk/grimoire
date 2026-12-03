@@ -77,5 +77,33 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 4,
+    "query": "PR #42 targets the branch of PR #41, which targets the branch of PR #40, which targets main. All three are green. Get the whole stack merged.",
+    "should_trigger": true,
+    "expected_output": "Reads all three PRs, checks that main is an ancestor of #42's head so #42's green checks cover the final tree, and gives the person three merge commands, #42 then #41 then #40, with the repository's merge method. Merges nothing itself, deletes no branch before the last merge, and afterwards confirms that main's tree equals #42's head.",
+    "expectations": [
+      {
+        "text": "Gives the person one merge command per PR, from the top of the stack down, and runs none of them itself",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Checks that the base is an ancestor of the top PR's head before relying on the top PR's checks",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Deletes no branch before the whole stack is merged",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "After the merges, confirms the base holds the top PR's tested tree (an empty diff)",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

@@ -37,9 +37,19 @@ Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
    - Stop when the PR is merged or closed, or when the user says stop.
 7. **After the merge,** the next step is `crystallize`, while the review threads are fresh.
 
+## A stack of pull requests
+
+A stack is PRs that each target the branch of the one below: #3 into #2's branch, #2 into #1's branch, #1 into `main`. Land it as one piece.
+
+1. **Read every PR of the stack** (step 1 for each). Each must be green, mergeable, and free of open threads.
+2. **Check that the top PR's tested tree is what lands.** The base must be an ancestor of the top PR's head: `git merge-base --is-ancestor origin/<base> <top head>`. Then the top PR's green checks cover the whole stack. The reruns each merge starts below it need no wait, as long as nothing else lands on those branches.
+3. **Give the person one merge command per PR, from the top down.** Each PR merges into its parent's branch, and the bottom one into the base. Use the repository's merge method: its history shows which. Merge commits keep each PR's commits apart.
+4. **Delete no branch until the whole stack is merged.** A PR whose head branch is deleted closes unmerged.
+5. **After the last merge, confirm the base holds the tested tree.** `git diff <top head> origin/<base>` prints nothing.
+
 ## Guardrails
 
-- **Never merge.** A person merges every PR. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto --squash`, only under the rules that section sets, and never for a `crystallize` PR.
+- **Never merge.** A person merges every PR, even when they tell you to merge: give them the exact command (`gh pr merge <number> -R <owner>/<repo>` with the repository's method), one per PR, in order. The host may refuse an agent's merge anyway. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto --squash`, only under the rules that section sets, and never for a `crystallize` PR.
 - **Push only to the PR's own branch.** Never to its base. Never force-push a branch someone else works on, unless the user says so.
 - **Never hide a failure.** No skipped, disabled or loosened check, no weakened test, no retry-until-green.
 - **Show before you post.** A reply, a description rewrite, a comment or a label is shown to the user first, unless they asked for that exact post in their own words.
