@@ -610,12 +610,14 @@ export const LANGS = {
   // API contracts, read by hand (contracts.mjs): the pinned runtime has no grammar for them
   graphql: { wasm: null, family: 'graphql', exts: ['.graphql', '.gql'], spec: null, hand: true },
   proto: { wasm: null, family: 'proto', exts: ['.proto'], spec: null, hand: true },
+  // Terraform and Terragrunt, read by hand too (hcl.mjs): their definitions by address, linked by directory
+  hcl: { wasm: null, family: 'hcl', exts: ['.tf', '.hcl'], spec: null, hand: true },
   // A data grammar, not a code language: no extension maps to it, so no file is indexed as YAML
   // code; the data model's extractors read YAML through it (lib/data/readers/yaml.mjs).
   yaml: { wasm: 'yaml', family: 'yaml', exts: [], spec: null },
 }
 // Indexed as file nodes only (searchable by path, reachable through imports), no symbols.
-export const FILE_ONLY_EXTS = ['.vue', '.svelte', '.scala', '.dart', '.lua', '.ex', '.exs', '.zig', '.sol', '.ml', '.m', '.mm', '.sh', '.bash', '.sql', '.tf', '.tfvars', '.hcl']
+export const FILE_ONLY_EXTS = ['.vue', '.svelte', '.scala', '.dart', '.lua', '.ex', '.exs', '.zig', '.sol', '.ml', '.m', '.mm', '.sh', '.bash', '.sql', '.tfvars']
 
 // Method names each family's standard library defines on its everyday types (collections,
 // strings, options, results, promises, streams). A call `x.len()` on a receiver whose type the

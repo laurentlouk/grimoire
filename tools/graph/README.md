@@ -20,7 +20,7 @@ A local index of every repository in the project: definitions and how they relat
 | **Edges** | `CALLS`, `IMPORTS`, `EXTENDS`, `IMPLEMENTS`, `REFERENCES`, `ROUTES_TO`, plus co-change pairs from git history ([below](#edges)) |
 | **Routes** | HTTP routes (method + path template → handler) and app navigation screens, each path composed through the routers and mounts the syntax states, and the call sites in code and tests that name each one by URL or screen name ([Routes](#routes-http-and-screens)) |
 | **History** | per-file churn: how many of the last 400 non-merge commits touched the file (commits touching more than 25 indexed files skipped) |
-| **Languages** | TypeScript, TSX, JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift (definitions and relations); GraphQL and protobuf (definitions, read by hand: the pinned runtime has no grammar for them); Vue, Svelte, Scala, Dart, Lua, Elixir, Zig, Solidity, OCaml, Objective-C, shell, SQL, HCL / Terraform, OpenAPI and Swagger documents (file nodes only, searchable by path) |
+| **Languages** | TypeScript, TSX, JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift (definitions and relations); GraphQL and protobuf (definitions, read by hand: the pinned runtime has no grammar for them); Terraform and Terragrunt (definitions and relations, read by hand: [below](#terraform-and-terragrunt-in-the-code-graph)); Vue, Svelte, Scala, Dart, Lua, Elixir, Zig, Solidity, OCaml, Objective-C, shell, SQL, `.tfvars`, OpenAPI and Swagger documents (file nodes only, searchable by path) |
 | **Configuration** | the configuration keys (environment variables, config paths) the code reads, where the project declares them, and the keys one sets from another, names only, never a value ([Configuration keys](#configuration-keys-graph_config)) |
 | **Data models** | the stores the migrations and schema snapshots declare: tables, fields, keys, indexes and foreign keys, each with the `path:line` of every declaration, and where two declarations disagree ([Data models](#data-models)) |
 | **Storage** | one SQLite file, `.grimoire/graph/graph.db` (gitignored with the rest of `.grimoire/`) |
@@ -107,7 +107,12 @@ There is no type checker. A call is linked by name, narrowed by what the syntax 
 - a field of the class: a typed field declaration, a constructor parameter property `constructor(private svc: Svc)`, a Kotlin `val` constructor parameter, a Python class annotation, or a field the constructor sets from a typed parameter (`this.repo = repo` / `self.repo = repo`). This is how dependency injection hands a class its collaborators;
 - a field of a Rust or Go struct, read where its methods are, however far from it: `self.repo.find()` in an `impl` block of another file, `s.repo.Find()` in a Go method of another file of the package. The struct's declaration gives the type (`repo: Arc<dyn Store + Send>` is `Store`);
 - what a call returns: `let repo = make_repo(); repo.find()`, `const c = await loadCart(); c.total()`, `make_repo().fresh().find(1).await?.rename()`. The callee is linked by syntax first (its receiver's type, self, an import, the calling file, its package), never by a name alone, and every candidate must declare the same return type. The value's type is the one that return type names, read in the callee's file;
-- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type.
+- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type;
+- a type alias, followed to the type it names (`type StoreHandle = Arc<Store>` is `Store`);
+- a field read on a call's value (`ctx.hub().store.load()`: the field `store` of what `hub()` returns);
+- a method no definition holds but named like a field of the type (a derived getter, `#[derive(Getters)]`): it returns the field's type;
+- a trait the repository implements for a dependency's type (`impl CtxExt for dep::Ctx`): its methods are linked on a value of that type;
+- a trait the repository implements for a wrapper it looks through (`impl IntoGql for Result<T>`, or for its own `type Result<T> = …`). The value was typed as what the wrapper holds, so a method that type lacks is looked up in that trait. It links the impl's method where the repository names the wrapper itself, the trait's otherwise. A standard-library method name is never looked up this way.
 
 Wrappers (`Option`, `Result`, `Arc`, `Box`, `Promise`, `Future`, `Optional` …) are looked through. A collection is not typed.
 
@@ -116,6 +121,7 @@ And these rules hold:
 - A type the file imports from a dependency (`import { type Logger } from 'pino'`, `new FileSystem.File()` on a dependency's namespace) is never the repository's class of that name.
 - A value whose type the repository does not define at all (a field holding a `Vec`, a call returning an `AtomicUsize`, a `Response`) is a dependency's: a method called on it links nothing, never a name guess at the repository's method of that name.
 - Setting a field (`world.rows = rows`) never changes the variable's type.
+- Rust's `Ok`, `Err` and `Some` are the prelude's, never a repository enum's variant of that name, unless the calling file defines its own.
 - In JavaScript, a type imported from a repository file is the one that file defines (through its barrels).
 - A call on a field whose type is unknown (`this.svc.findAll()`) is never linked to the calling class's own method of that name, nor to the caller itself. A call chain (`self.filter(…).save()`) is the object's own. Where that set one aside, the call is linked to no other class's method by a name guess either: it stays an unlinked call site.
 
@@ -136,6 +142,7 @@ And these rules hold:
 - A runtime function or constructor called bare (`Error(…)`, `new Map()`, `fetch(…)`) is the runtime's, unless the calling file defines the name.
 - A type alias or an interface is never called.
 - A bare call reaches a function defined in the calling file at top level, or nested in a definition enclosing the caller (a closure, a component defined inside `forwardRef(function …)`). A closure shadows the file's own of that name.
+- An import binds a top-level definition (Python's too): never a member of a class or an interface of the same name in that file (`interface NativeAPI { disconnect(): void }` beside `export function disconnect`).
 
 **Name guesses.** `unique-name`, `ambiguous` and `import-guess` are the **name guesses**:
 
@@ -148,6 +155,7 @@ Every other confidence is called *resolved by syntax* here, though `import`, `sa
 **What stays unresolved.**
 
 - A call on a receiver whose type the repository does not define (a `HashMap`, a `Request`), or a name with more than three candidates. Those go to dependencies.
+- A bare call through a local or a parameter (`const disconnect = useStore((s) => s.disconnect)`, then `disconnect()`). It calls the value the local holds. So it is linked only to a definition of that name in the calling file (`const Framed = memo(function Framed() {…})`), or at top level in a file the calling file imports it from (`const { generateMetadata } = await import('./page')`). It is never linked by name to another file's. It stays a possible caller.
 - A standard-library method name (`len`, `get`, `has`, `map`… listed per language in `COMMON_METHODS`, `lib/langs.mjs`) on a receiver whose type the syntax does not state. Without that, the one `len` a repository defines collects every `.len()` in it.
 - Any method on a chain that starts at a type or crate the repository does not define (`Utc::now().timestamp()`, `PutItemOutput::builder().build()`).
 - In JavaScript, any method on a chain that starts at the runtime's own objects (`console`, `window`, `document`, `globalThis`, `process`, `navigator`, `JSON`, `Math`, `Promise`, `Object`, `Array`, `jest` …): `console.error()` is never a repository's `Logger.error`.
@@ -229,6 +237,42 @@ Every config this follows (a tsconfig's `extends`, a workspace's package.json, l
 - A path from the crate itself (`crate::`, `self::`, `super::`) is never a dependency's, even when no file is found: a type it names is looked up in the repository, never taken for a library's.
 - A type's `impl` blocks apart from it (another file, `impl X for Y` in a module of their own) are attached to the struct or trait they name: through the file's `use`, else a glob import, else the one of that name in the same folder.
 
+### Terraform and Terragrunt in the code graph
+
+`lib/hcl.mjs` reads `.tf` and `.hcl` files with the data model's HCL reader (`lib/data/readers/hcl.mjs`: by hand, bounded in size, depth and time). A file the reader refuses is a file node alone.
+
+**Definitions** are named by their Terraform address:
+
+| Block | Kind | Name |
+| --- | --- | --- |
+| `resource "t" "n"` | `resource` | `t.n` |
+| `data "t" "n"` | `data` | `data.t.n` |
+| `module "m"` · `variable "v"` · `output "o"` · `provider "p"` | `module` · `variable` · `output` · `provider` | `module.m` · `var.v` · `output.o` · `provider.p` |
+| each attribute of `locals { … }` | `local` | `local.l` |
+| Terragrunt's `dependency "d"` | `dependency` | `dependency.d` |
+
+**Links** are made by address and directory, since a Terraform module is its directory. A `CALLS` edge (confidence `qualified`) goes from the definition holding a reference to the one it names:
+
+- `var.v`, `local.l`, `data.t.n` and `t.n` to the definition in the same directory;
+- `module.m.o` to the block `module.m` and to the output `o` of its source;
+- a module block's argument to the variable of its source;
+- a key of Terragrunt's `inputs = { … }` to the variable of the unit's `terraform { source }`;
+- `dependency.d.outputs.o` to the block and to the output `o` of the module the unit at `config_path` applies;
+- `include.i.locals.l` to the local of the file the include reads (`find_in_parent_folders("env.hcl")`, the nearest one above).
+
+An `IMPORTS` edge goes from a file to the files it reads: a module's source, a unit's source, a dependency's unit, an included file. A source outside the repository (a registry, `git::`) links nothing; its `//sub/dir` is tried in the repository, as a guess.
+
+Each caller cites every line it names the definition at. These are no reference:
+
+- a variable a `for` expression binds;
+- a `dynamic` block's iterator (`ingress.value`, or its `iterator = x`);
+- a `moved` block's `from`, an address that no longer exists;
+- `each`, `count`, `self` and `path`.
+
+A `terraform test` file (`*.tftest.hcl` in a module's `tests/`) names the module's own definitions.
+
+**No value is stored.** A signature is the block's header, a local's is `l = …`. A source outside the repository keeps only its `//sub/dir`, as `remote//sub/dir`: its URL may carry a credential. A file `.gitignore` excludes (an `env.hcl` holding secrets) is not indexed, so a reference to it stays unlinked.
+
 ### Beyond the edges
 
 Where the edges go blind, `graph_impact` (and `graph_diff` for each contract change) adds what a grep would find, sorted and explained instead of raw (`lib/reach.mjs`).
@@ -269,7 +313,7 @@ As MCP tools. The plugin declares the server in `.mcp.json`; agents see `mcp__pl
 | `graph_index` | build or refresh (incremental); `full: true` rebuilds |
 | `graph_search` | definitions by name or `*` pattern, files by path fragment. Several words (`session refresh`) match definitions holding each in their qualified name or path; a word starting a name segment is ranked first. Then the data model's tables and columns named like it (by name, or the Drizzle variable or key code names them by) |
 | `graph_symbol` | one definition: signature, container, members, caller/callee/reference/subtype counts, and the test files reaching it (by calls, references, routes and a test file's imports, within 6 hops, as `graph_diff` and `graph_overview` find tests) |
-| `graph_callers` · `graph_callees` | call trees, `depth` 1–5. Then, apart, the definitions passing it as a value (or the functions it passes), one level |
+| `graph_callers` · `graph_callees` | call trees, `depth` 1–5 (details below the table). Then, apart, the definitions passing it as a value (or the functions it passes), one level |
 | `graph_impact` | blast radius of a symbol or file, or of a data entity (details below the table) |
 | `graph_diff` | the impact of a change: the working tree against a base ([The impact of a change](#the-impact-of-a-change-graph_diff)), definition by definition (details below the table) |
 | `graph_routes` | the project's routes: every HTTP route and screen with its handler and caller count, filtered by a path fragment, `METHOD /path`, `method` or `kind`. Or one route (its path or `#r<id>`): its handler `path:line`, its middleware where the syntax shows it, its other mount paths, and its callers in code and in tests, each with how it matched |
@@ -280,6 +324,13 @@ As MCP tools. The plugin declares the server in `.mcp.json`; agents see `mcp__pl
 | `graph_changes` | the data model of this branch against its base: added, removed and modified elements (before → after) with `path:line` on each side, and possible renames, never decided. With `delta`: a design's proposed changes, each with its state against the code, then the branch's changes outside them ([Proposals](#proposals-the-delta-beside-a-spec)) |
 | `graph_config` | configuration keys, names only. Every key with its reads, declarations and mappings, then the keys read but declared nowhere and those declared but read nowhere. Or one key: who reads it (the definition, `path:line`), the config path it sets and who reads that, what sets it, where it is declared ([Configuration keys](#configuration-keys-graph_config)) |
 | `graph_sql` | a read-only `SELECT` for anything else |
+
+**`graph_callers`** gives, for each caller, every line it calls the target at (`call at path:line`, up to 10, then a count), under an import's alias too. Then:
+
+- the callers of what the target implements or overrides (`Through Trait.method`): a call typed to the trait may land on it;
+- the possible callers the graph could not link: each call by the name that resolution left unlinked, as in `graph_impact` ([Beyond the edges](#beyond-the-edges)). Read each one.
+
+So a caller the edges miss is still in the answer, as a site to read.
 
 **`graph_overview`** gives:
 

@@ -112,8 +112,10 @@ export function unresolved(g, targets) {
       return related.has(qtype.split('.').pop())
     }
     for (const r of rows) {
-      if (familyOf(r.lang) !== fam || r.src_id === t.id) continue
-      if (r.qtype && t.id > 0 && !typedTo(r.qtype)) continue // (a name no definition holds yet: every site)
+      if (familyOf(r.lang) !== fam || r.src_id === t.id || r.dep) continue // (dep: the resolver gave it to a dependency)
+      // a receiver typed to something else is not a lead; a deferred type (`→[…]`, what a chain returns)
+      // the resolver could not finish is no type at all (a name no definition holds yet: every site)
+      if (r.qtype && !r.qtype.startsWith('→') && t.id > 0 && !typedTo(r.qtype)) continue
       if ((t.id > 0 && callsTarget.get(r.src_id, t.id)) || linkedHere.get(r.src_id, r.name, r.line)) continue
       const k = `${r.file_id}|${r.line}|${r.name}`
       if (seen.has(k)) continue

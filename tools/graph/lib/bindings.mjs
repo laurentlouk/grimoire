@@ -69,6 +69,8 @@ function bound(n) {
 // The wrappers a caller unwraps before using the value (`?`, `.await`, `.unwrap()`, a promise
 // awaited): `fn find() -> Result<Option<User>, E>` returns a User for resolution's purpose.
 const RETURN_WRAPPERS = /^(Result|Promise|PromiseLike|Future|Task|ValueTask|CompletableFuture|Awaitable|Coroutine|Deferred|Observable|Mono)$/
+// a type the typing looks through: a value of it is typed as what it holds
+export const lookedThrough = (name) => WRAPPERS.test(name) || RETURN_WRAPPERS.test(name)
 // Kotlin and Swift name no field for the return type: the type after the parameters.
 const RETURN_CHILD = /^(user_type|nullable_type|optional_type)$/
 const FN_VALUES = /^(arrow_function|function_expression|function|generator_function)$/
@@ -156,6 +158,7 @@ function callType(v, fnNode, c, spec, look, d) {
 
 // The type of a value when a constructor call makes it plain, or (with `look`, the scope's types)
 // the deferred type of a call's value.
+const FIELD_ACCESS = /^(field_expression|member_expression|selector_expression|attribute|field_access|member_access_expression)$/
 export function typeOfValue(v, spec, look = null, d = 0) {
   if (!v || d > 6) return null
   if (/^(unary_expression|await_expression|parenthesized_expression|expression_list|equals_value_clause|reference_expression|try_expression|non_null_expression)$/.test(v.type)) { const inner = field(v, 'operand') || field(v, 'value') || named(v)[0]; return look ? valueType(inner, spec, look, d + 1) : typeOfValue(inner, spec, look, d + 1) }
@@ -163,6 +166,14 @@ export function typeOfValue(v, spec, look = null, d = 0) {
   // so resolution can tell a dependency's namespace from the repository's
   if (v.type === 'new_expression') { const k = field(v, 'constructor'); if (k && k.type === 'member_expression' && field(k, 'object')?.type === 'identifier' && field(k, 'property')) return `${field(k, 'object').text}.${field(k, 'property').text}` }
   if (/^(new_expression|object_creation_expression|composite_literal|struct_expression)$/.test(v.type)) return typeName(field(v, 'constructor') || field(v, 'type') || field(v, 'name') || named(v).find((c) => /name|identifier|type/.test(c.type)))
+  // `ctx.hub().store`: a field of what a call returns (a plain `x.f.g` is fieldOf's)
+  if (look && FIELD_ACCESS.test(v.type)) {
+    const obj = field(v, 'value') || field(v, 'object') || field(v, 'operand') || field(v, 'expression')
+    const f = field(v, 'field') || field(v, 'property') || field(v, 'attribute') || field(v, 'name')
+    if (!obj || !f || !CALLISH.test(obj.type) || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(f.text)) return null
+    const owner = typeOfValue(obj, spec, look, d + 1)
+    return owner ? deferred('F', owner, f.text) : null
+  }
   if (CALLISH.test(v.type)) {
     const call = spec.calls[v.type]
     const fnNode = call && call[0] ? field(v, call[0]) : null
@@ -252,6 +263,8 @@ const patternNames = (n, out = [], d = 0) => {
   return out
 }
 const idents = (n, out = [], d = 0) => { if (!n || d > 4) return out; if (IDENTISH.test(n.type) && n.namedChildCount === 0) out.push(n.text); else if (!TYPE_NODE.test(n.type)) for (const c of named(n)) idents(c, out, d + 1); return out }
+// a call ref's mark (its from_type) for a bare call through a local: see localsOf
+export const LOCAL_CALL = '(local)'
 export function localsOf(n) {
   const t = n.type
   if (!PARAMS.has(t) && !ASSIGN.has(t) && !PARAM_LISTS.has(t) && !LOOPS.has(t) && t !== 'default_parameter' && t !== 'typed_default_parameter') return NONE

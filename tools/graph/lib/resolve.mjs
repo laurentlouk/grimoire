@@ -42,10 +42,11 @@
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { familyOf, COMMON_METHODS } from './langs.mjs'
-import { DEFERRED } from './bindings.mjs'
+import { DEFERRED, LOCAL_CALL, lookedThrough } from './bindings.mjs'
 import { jsModules, platformBase } from './js-modules.mjs'
 import { listPaths, SKIP_DIRS, readRepoText } from './project.mjs'
 import { linkContracts } from './contracts.mjs'
+import { linkHcl } from './hcl.mjs'
 
 const MAX_AMBIGUOUS = 3
 // The confidences that are name guesses: graph_status's share, the overview's "most used" and the
@@ -77,6 +78,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   const nodeById = new Map(nodes.map((n) => [n.id, n]))
 
   db.prepare('DELETE FROM edges WHERE src IN (SELECT n.id FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.repo = ?)').run(repo)
+  db.prepare('UPDATE refs SET dep = 0 WHERE dep != 0 AND file_id IN (SELECT id FROM files WHERE repo = ?)').run(repo)
 
   // ── indexes ──
   const byName = new Map() // family|name → defs
@@ -251,7 +253,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
 
   // ── refs → edges ──
   // Supertypes first: `typed` and `same-class` resolution climb them to find inherited members.
-  const allRefs = db.prepare('SELECT r.file_id, r.src_id, r.kind, r.name, r.qual, r.qtype, r.from_type, r.line FROM refs r JOIN files f ON f.id = r.file_id WHERE f.repo = ?').all(repo)
+  const allRefs = db.prepare('SELECT r.rowid AS rid, r.file_id, r.src_id, r.kind, r.name, r.qual, r.qtype, r.from_type, r.line FROM refs r JOIN files f ON f.id = r.file_id WHERE f.repo = ?').all(repo)
   // a contract hint (code implementing an API contract) and a GraphQL selection are linked apart,
   // once every call is (contracts.mjs linkContracts)
   const contractRefs = allRefs.filter((r) => r.kind === 'contract' || r.kind === 'select')
@@ -263,9 +265,23 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   // method outside its body names `self.f` (a Rust `impl` block, a Go method)
   const fieldTypes = new Map()
   for (const r of allRefs) if (r.kind === 'field' && r.src_id && r.qtype) { if (!fieldTypes.has(r.src_id)) fieldTypes.set(r.src_id, new Map()); fieldTypes.get(r.src_id).set(r.name, r.qtype) }
-  const refs = allRefs.filter((r) => r.kind !== 'contract' && r.kind !== 'select' && r.kind !== 'alias' && r.kind !== 'field')
+  const hclRefs = allRefs.filter((r) => r.kind === 'hcl') // Terraform and Terragrunt, linked by hcl.mjs
+  const refs = allRefs.filter((r) => r.kind !== 'contract' && r.kind !== 'select' && r.kind !== 'alias' && r.kind !== 'field' && r.kind !== 'hcl')
     .sort((a, b) => (a.kind === 'extends' || a.kind === 'implements' ? 0 : 1) - (b.kind === 'extends' || b.kind === 'implements' ? 0 : 1))
   const supers = new Map()
+  const extTraits = new Map() // family|type a dependency defines → the repository traits implemented for it
+  // what gives methods to a wrapper the typing looks through (`Result`, `Option`), per family: the
+  // repository's traits implemented for the dependency's type, and a repository type of that name
+  // (`type Result<T> = std::result::Result<T, Error>`) with its `impl` blocks and supertypes
+  const wrapperOf = new Map()
+  const wrapperTraitsOf = (family) => {
+    if (!wrapperOf.has(family)) {
+      const ext = [...extTraits].filter(([k]) => k.startsWith(`${family}|`) && lookedThrough(k.slice(family.length + 1))).flatMap(([, v]) => v)
+      const own = nodes.filter((n) => (CLASSY.has(n.kind) || n.kind === 'type') && lookedThrough(n.name) && fileById.get(n.file_id)?.family === family)
+      wrapperOf.set(family, [...new Set([...ext, ...own])])
+    }
+    return wrapperOf.get(family)
+  }
   // Members of `types` named like the candidates, else of their supertypes, nearest level first:
   // an override shadows what it overrides.
   const membersUp = (types, cands) => {
@@ -390,6 +406,9 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   // c is a function nested in a definition enclosing `src` (a closure it can reach by its bare name), not a member
   const nestedFor = (src, c) => !!src && !!c.parent_id && within(src, c.parent_id) && !CLASSY.has(nodeById.get(c.parent_id)?.kind)
   // a function of a module or namespace enclosing the caller (Rust's inline `mod tests { … }`): its siblings
+  // what an import can bind: in JavaScript and Python a top-level definition (or one of a module or
+  // namespace), never a member of a class or an interface (`interface NativeAPI { disconnect(): void }`)
+  const importable = (c, family) => !/^(js|python)$/.test(family) || !c.parent_id || /^(module|namespace)$/.test(nodeById.get(c.parent_id)?.kind || '')
   const inModule = (src, c) => !!src && !!c.parent_id && /^(module|namespace)$/.test(nodeById.get(c.parent_id)?.kind || '') && within(src, c.parent_id)
   // the first rule that matches, and nothing on a name alone (a definition's platform variants count once)
   const firstRule = (cands, rules) => pickBy(cands, rules, () => false, variantOf)
@@ -399,7 +418,20 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   // type is not the repository's (imported from a dependency; in JavaScript, imported from a file that
   // defines no type of that name, through its barrels; only test-support code defines it, as a mock
   // does). [] when no type has that name at all.
-  const typesOf = (qtype, from, b, prod) => {
+  // A type alias the index read the target of (`type H = Arc<dyn Handler>`: extract.mjs keeps it in
+  // `returns`) stands for that target, read in the alias's file; an alias of nothing the index holds
+  // stays itself (its members, if any, are a dependency's).
+  const unalias = (types, prod, d) => types.flatMap((t) => {
+    if (t.kind !== 'type' || !t.returns || d > 3) return [t]
+    const af = fileById.get(t.file_id)
+    const to = typesOf(t.returns, af, bind.get(af.id) || EMPTY_B, prod, d + 1)
+    return to && to.length ? to : [t]
+  })
+  const typesOf = (qtype, from, b, prod, d = 0) => {
+    const types = typesNamed(qtype, from, b, prod)
+    return types && types.some((t) => t.kind === 'type' && t.returns) ? unalias(types, prod, d) : types
+  }
+  const typesNamed = (qtype, from, b, prod) => {
     const dot = qtype.indexOf('.')
     if (dot > 0) { // `new FileSystem.File(…)`: a type read from a namespace, a dependency's or one the file imports
       const q = b.quals.get(qtype.slice(0, dot))
@@ -434,6 +466,27 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   const EXTERNAL = Symbol('external')
   const EMPTY_B = { names: new Map(), quals: new Map(), files: new Set(), spaces: new Set() }
   const freeFn = (c, srcNode) => !c.parent_id || /^(module|namespace)$/.test(nodeById.get(c.parent_id)?.kind || '') || nestedFor(srcNode, c)
+  // What field `name` of `owners` (or of their supertypes) holds: the repository's types of that name,
+  // read in the declaring type's file; EXTERNAL for a dependency's; null when unknown or not one field.
+  const fieldType = (owners, name, from, prod) => {
+    const found = new Map() // field type → the class declaring it
+    const seen = new Set()
+    const visit = (t, depth) => {
+      if (!t || seen.has(t.id) || depth > 4) return
+      seen.add(t.id)
+      const ft = fieldTypes.get(t.id)?.get(name)
+      if (ft) { if (!found.has(ft)) found.set(ft, t); return }
+      for (const up of superTypes(t)) visit(up, depth + 1)
+    }
+    for (const o of owners) visit(o, 0)
+    if (found.size !== 1) return null
+    const [[ft, owner]] = [...found]
+    if (ft[0] === DEFERRED || TYPE_PARAM.test(ft)) return null // a generic struct's `inner: T`
+    const of = fileById.get(owner.file_id)
+    const types = typesOf(ft, of, bind.get(of.id) || EMPTY_B, prod)
+    if (types && types.length) return types
+    return (byName.get(`${from.family}|${ft}`) || []).length ? null : EXTERNAL
+  }
   const returned = (qtype, from, b, srcNode, prod, d = 0) => {
     if (d > 3) return null
     let k, qual, name
@@ -443,30 +496,19 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     if (k === 'F') {
       const owners = qual === '' ? [srcNode ? enclosingType(srcNode) : null].filter(Boolean) : qual[0] === DEFERRED ? returned(qual, from, b, srcNode, prod, d + 1) : typesOf(qual, from, b, prod)
       if (!Array.isArray(owners) || !owners.length) return null
-      const found = new Map() // field type → the class declaring it
-      const seen = new Set()
-      const visit = (t, depth) => {
-        if (!t || seen.has(t.id) || depth > 4) return
-        seen.add(t.id)
-        const ft = fieldTypes.get(t.id)?.get(name)
-        if (ft) { if (!found.has(ft)) found.set(ft, t); return }
-        for (const up of superTypes(t)) visit(up, depth + 1)
-      }
-      for (const o of owners) visit(o, 0)
-      if (found.size !== 1) return null
-      const [[ft, owner]] = [...found]
-      if (ft[0] === DEFERRED || TYPE_PARAM.test(ft)) return null // a generic struct's `inner: T`
-      const of = fileById.get(owner.file_id)
-      const types = typesOf(ft, of, bind.get(of.id) || EMPTY_B, prod)
-      if (types && types.length) return types
-      return (byName.get(`${from.family}|${ft}`) || []).length ? null : EXTERNAL
+      return fieldType(owners, name, from, prod)
     }
     const callables = (byName.get(`${from.family}|${name}`) || []).filter((c) => CALLABLE.has(c.kind) && !(prod && isTest(c)))
     let picked = []
     if (k === 'T') {
       const types = qual[0] === DEFERRED ? returned(qual, from, b, srcNode, prod, d + 1) : typesOf(qual, from, b, prod)
-      if (!Array.isArray(types) || !types.length) return null // a dependency's value or an unknown one: what its method returns is not known here
-      picked = membersUp(types, callables)
+      const ext = qual[0] !== DEFERRED && !(Array.isArray(types) && types.length) ? extTraits.get(`${from.family}|${qual}`) : null
+      if (ext) picked = membersUp(ext, callables) // a dependency's type, given methods by a repository trait
+      else if (!Array.isArray(types) || !types.length) return null // a dependency's value or an unknown one: what its method returns is not known here
+      else picked = membersUp(types, callables)
+      // a getter the code does not write (`#[derive(Getters)]`, a macro): `x.orbit()` on a type that
+      // declares no method `orbit` but a field `orbit` returns what the field holds
+      if (!picked.length && !ext) { const ft = fieldType(types, name, from, prod); if (Array.isArray(ft)) return ft }
     } else if (k === 'S' || (k === 'B' && IMPLICIT_SELF.has(from.family))) {
       const st = srcNode ? enclosingType(srcNode) : null
       picked = st ? membersUp([st], callables) : []
@@ -528,7 +570,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     const qual = r.qual || ''
     if (!qual) {
       return firstRule(cands, [
-        ['import', (c) => bound && boundFiles.some((f) => f.id === c.file_id)],
+        ['import', (c) => bound && boundFiles.some((f) => f.id === c.file_id) && importable(c, from.family)],
         // a function of this file: nested in a definition enclosing the one naming it (it shadows the
         // file's own of that name), else top-level
         ['same-file', (c) => c.file_id === from.id && nestedFor(srcNode, c)],
@@ -559,14 +601,26 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     return m.length ? { nodes: m.slice(0, MAX_AMBIGUOUS), conf: m.length === 1 || types.length === 1 ? 'qualified' : 'ambiguous' } : null
   }
 
+  // a call the rules below give to a dependency (its value, its type, a name the language or runtime
+  // owns): marked, so the calls left unlinked are only those nothing decided (reach.mjs unresolved)
+  const depIns = db.prepare('UPDATE refs SET dep = 1 WHERE rowid = ?')
+  const dep = (r) => { if (r.rid) depIns.run(r.rid) }
   for (let r of refs) {
     const from = fileById.get(r.file_id)
     const b = bind.get(from.id) || { names: new Map(), quals: new Map(), files: new Set(), spaces: new Set() }
     if (r.kind === 'extends' || r.kind === 'implements') {
       const src = r.from_type ? (classesNamed(from.family, r.from_type).find((c) => c.file_id === from.id) || classesNamed(from.family, r.from_type)[0]) : nodeById.get(r.src_id)
-      if (!src) continue
       const bound = b.names.get(r.name)
       const name = bound ? bound.orig : r.name
+      // `impl ContextExt for Context<'_>`: a repository trait implemented for a type the repository
+      // does not define (a dependency's): its methods are callable on that type's values
+      if (!src && r.kind === 'implements' && r.from_type) {
+        const tr = classesNamed(from.family, name).filter((c) => c.kind === 'trait' || c.kind === 'interface' || c.kind === 'protocol')
+        const pick = pickBy(tr, [['same-file', (c) => c.file_id === from.id], ['import', (c) => (bound ? bound.files.some((f) => f.id === c.file_id) : b.files.has(c.file_id))]])
+        if (pick) { const k = `${from.family}|${r.from_type}`; extTraits.set(k, [...new Set([...(extTraits.get(k) || []), ...pick.nodes])]) }
+        continue
+      }
+      if (!src) continue
       const cands = classesNamed(from.family, name).filter((c) => c.id !== src.id)
       const pick = pickBy(cands, [
         ['same-file', (c) => c.file_id === from.id],
@@ -598,13 +652,13 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     const srcNode = nodeById.get(r.src_id)
     const prod = !(srcNode ? isTest(srcNode) : from.is_test)
     const bound = !r.qual && b.names.get(r.name)
-    if (bound && bound.external) continue // imported from a dependency
+    if (bound && bound.external) { dep(r); continue } // imported from a dependency
     let name = bound ? bound.orig : r.name
     // a name imported from a file that only passes it on (`export { X } from './x'`, `export * from`,
     // `export const X = Y`): the files it passes on from, and the name they define; a dependency's
     // (`export { Text as Span } from 'react-native'`): no link
     let boundFiles = bound ? bound.files : null
-    if (bound && boundFiles.length) { const at = importedAs(bound, name, from.family); if (!at) continue; boundFiles = at.files; name = at.name }
+    if (bound && boundFiles.length) { const at = importedAs(bound, name, from.family); if (!at) { dep(r); continue } boundFiles = at.files; name = at.name }
     // a TypeScript type or interface is no value: never called, never rendered
     const named_ = (byName.get(`${from.family}|${name}`) || []).filter((c) => !(from.family === 'js' && TYPE_ONLY.has(c.kind)))
     let cands = named_.filter((c) => (r.kind === 'macro' ? c.kind === 'macro' : r.kind === 'new' ? CLASSY.has(c.kind) || c.kind === 'constructor' : CALLABLE.has(c.kind) || CLASSY.has(c.kind)))
@@ -623,36 +677,54 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     // (nor does a bare call link a method no class holds, `window.scrollTo = …`, which still counts)
     const prodGuess = (c) => !(prod && isTest(c))
     let pick = null
+    // a method of a trait the repository implements for a wrapper the typing looks through (`impl
+    // IntoGqlError for Result<…>`): a value typed as what the wrapper holds may still be the wrapper
+    // (`load().await.into_gql()`), so its call is that trait's before it is a dependency's
+    // (never a standard-library name, `map`, `ok`: the dependency's own method far more often)
+    const viaWrapper = () => {
+      if (COMMON_METHODS[from.family]?.has(name)) return null
+      const w = wrapperTraitsOf(from.family), m = w.length ? membersUp(w, withFields) : []
+      return m.length ? { nodes: m.slice(0, MAX_AMBIGUOUS), conf: 'typed' } : null
+    }
+    // a bare call through a local or a parameter calls the value it holds: a definition of this file
+    // (`const Framed = memo(function Framed() {…})`), or a top-level one of a file the caller imports
+    // (`const { load } = await import('./x')`), never one elsewhere by name alone (still a possible caller)
+    if (!qual && r.from_type === LOCAL_CALL && !guess.some((c) => c.file_id === from.id)) {
+      pick = firstRule(guess, [['import', (c) => !c.parent_id && (b.files.has(c.file_id) || !!(boundFiles && boundFiles.some((f) => f.id === c.file_id)))]])
+      if (!pick) continue
+    }
     // a receiver holding what a call returns (bindings.mjs deferred): the types its callee declares
     let rtypes = null
     if (r.qtype && r.qtype[0] === DEFERRED) {
       const t = returned(r.qtype, from, b, srcNode, prod)
-      if (t === EXTERNAL && !SELF.test(qual)) continue // a dependency's value: its methods are the dependency's
+      if (t === EXTERNAL && !SELF.test(qual) && !(pick = viaWrapper())) { dep(r); continue } // a dependency's value: its methods are the dependency's
       rtypes = Array.isArray(t) ? t : null
       r = { ...r, qtype: null }
     }
-    if (rtypes && !SELF.test(qual) && !isSuper(qual, from.family)) {
+    if (!pick && rtypes && !SELF.test(qual) && !isSuper(qual, from.family)) {
       const members = membersUp(rtypes, withFields)
       if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: 'typed' }
       // a method the type does not declare is inherited from a dependency (`is_ok`, `map`), unless a member
       // of that name could not be attached to its type (its `impl` block apart, the type's name shared)
-      else if (rtypes.every((t) => MEMBERED.has(t.kind)) && !withFields.some((c) => !c.parent_id && c.container && rtypes.some((t) => t.name === c.container))) continue
+      else if (!(pick = viaWrapper()) && rtypes.every((t) => MEMBERED.has(t.kind)) && !withFields.some((c) => !c.parent_id && c.container && rtypes.some((t) => t.name === c.container))) { dep(r); continue }
     }
 
     // `super.save()`, `super().save()`: the supertypes' member, or none the repository defines
     if (isSuper(qual, from.family)) {
       const up = superMembers(selfType, withFields)
-      if (!up.length) continue
+      if (!up.length) { dep(r); continue }
       pick = { nodes: up.slice(0, MAX_AMBIGUOUS), conf: 'same-class' }
     }
+    const extended = !pick && r.qtype && !SELF.test(qual) ? extTraits.get(`${from.family}|${r.qtype}`) : null
+    if (extended) { const m = membersUp(extended, withFields); if (m.length) pick = { nodes: m.slice(0, MAX_AMBIGUOUS), conf: 'typed' } }
     if (!pick && r.qtype && !SELF.test(qual)) {
       const types = typesOf(r.qtype, from, b, prod)
-      if (!types) continue // a dependency's type (`Logger` from a logging library, a framework's `File`)
-      if (types.length) {
+      if (!types) { if (!(pick = viaWrapper())) { dep(r); continue } } // a dependency's type (`Logger` from a logging library, a framework's `File`)
+      else if (types.length) {
         const members = membersUp(types, withFields)
-        if (!members.length) continue // a method the repo's own types do not declare: inherited from a dependency
-        pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: 'typed' }
-      } else if (!(byName.get(`${from.family}|${r.qtype}`) || []).length) continue // a dependency's type (HashMap, List, Request …)
+        if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: 'typed' }
+        else if (!(pick = viaWrapper())) { dep(r); continue } // a method the repo's own types do not declare: inherited from a dependency
+      } else if (!(byName.get(`${from.family}|${r.qtype}`) || []).length && !(pick = viaWrapper())) { dep(r); continue } // a dependency's type (HashMap, List, Request …)
     }
     // a bare call inside a class is one of its members only where a method reaches its siblings
     // without `this`/`self` (Java, Kotlin, C#, Swift, C++, Ruby); in Python, JavaScript, PHP or Rust
@@ -665,24 +737,24 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     if (!pick && qual && !SELF.test(qual)) {
       const q = b.quals.get(qHead) || b.quals.get(qual)
       // `console.error`, `window.open`, `JSON.parse(…).x()`: the runtime's own objects are a dependency
-      if (!q && from.family === 'js' && JS_GLOBALS.has(qHead.replace(/[?!\s]+$/, ''))) continue
-      if (!q && from.family === 'rust' && RUST_PRIMITIVES.test(qHead)) continue // `i64::from(x)`: the language's
+      if (!q && from.family === 'js' && JS_GLOBALS.has(qHead.replace(/[?!\s]+$/, ''))) { dep(r); continue }
+      if (!q && from.family === 'rust' && RUST_PRIMITIVES.test(qHead)) { dep(r); continue } // `i64::from(x)`: the language's
       if (q) {
-        if (q.external) continue
+        if (q.external) { dep(r); continue }
         const hit = inFiles(cands, q.files)
         const members = cands.filter((c) => { const p = c.parent_id && nodeById.get(c.parent_id); return p && p.name === qLast && q.files.some((f) => f.id === p.file_id) })
         if (members.length) pick = { nodes: members, conf: 'qualified' }
         else if (hit.length) pick = { nodes: hit.slice(0, MAX_AMBIGUOUS), conf: 'import' }
       }
-      else if (startsInDependency(qual, from.family)) continue
+      else if (startsInDependency(qual, from.family)) { dep(r); continue }
       if (!pick) {
         const types = classesNamed(from.family, qLast)
         const members = types.length ? membersUp(types, withFields) : []
         if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: members.length === 1 || types.length === 1 ? 'qualified' : 'ambiguous' }
-        else if (/^[A-Z]/.test(qLast) && !types.length && !/[.(]/.test(qual)) continue // a type the repo does not define: a dependency
+        else if (/^[A-Z]/.test(qLast) && !types.length && !/[.(]/.test(qual)) { dep(r); continue } // a type the repo does not define: a dependency
         // `Story.where(…)`, `Hat.active`: a repository type that declares no such member, itself or up
         // its supertypes, inherits it from a framework; another type's member of that name is not it
-        else if (types.length && /^\p{Lu}/u.test(qLast) && !/[(\[]/.test(qual)) continue
+        else if (types.length && /^\p{Lu}/u.test(qLast) && !/[(\[]/.test(qual)) continue // (a judgment, not a dependency: still a possible caller)
       }
       if (!pick) {
         // `x.len()`, `seen.has(k)`: an untyped receiver calling a standard-library name is that library's
@@ -692,7 +764,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
           const own = SELF_CLASS.test(qual) && selfType ? membersUp([selfType], cands) : []
           const t = own.length ? null : constructedType(qual, from.family)
           const members = own.length ? own : t ? membersUp(classesNamed(from.family, t), cands) : []
-          if (!members.length) continue
+          if (!members.length) continue // (likely, not known: still a possible caller)
           pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: own.length ? 'same-class' : 'typed' }
         }
       }
@@ -715,9 +787,10 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       // where it defines nothing callable by the name, the call stays unlinked, never a guess elsewhere
       const imported = from.family === 'js' && bound && bound.files.length > 0
       // `Error(…)`, `Promise(…)`, `fetch(…)`: the runtime's, unless the file defines one of the name
-      const builtin = from.family === 'js' && !bound && JS_BUILTINS.has(name)
+      // (Rust: `Ok(x)`, `Err(e)`, `Some(v)` are the prelude's variants, unless the file defines its own)
+      const builtin = !bound && ((from.family === 'js' && JS_BUILTINS.has(name)) || (from.family === 'rust' && /^(Ok|Err|Some)$/.test(name)))
       pick = pickBy(guess, [
-        ['import', (c) => boundFiles && boundFiles.some((f) => f.id === c.file_id)],
+        ['import', (c) => boundFiles && boundFiles.some((f) => f.id === c.file_id) && importable(c, from.family)],
         ...(builtin ? [['same-file', (c) => c.file_id === from.id && nestedFor(srcNode, c)], ['same-file', (c) => c.file_id === from.id && !c.parent_id]] : []),
         ...(imported || builtin ? [] : [
           // a function of this file: a closure of a definition enclosing the caller (it shadows the
@@ -736,6 +809,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     for (const c of pick.nodes) emit(src, c.id, 'CALLS', pick.conf, r.line)
   }
   if (contractRefs.length) { const sig = db.prepare('SELECT signature FROM nodes WHERE id = ?'); const sel = linkContracts({ refs: contractRefs, nodes, nodeById, byName, fileById, bindOf: (fid) => bind.get(fid), emit, signatureOf: (id) => sig.get(id)?.signature || '' }); if (sel) { stats.calls += sel.calls; stats.resolved += sel.resolved } }
+  if (hclRefs.length) { const h = linkHcl({ refs: hclRefs, nodes, fileById, emit }); stats.calls += h.calls; stats.resolved += h.resolved }
   db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)").run(`calls:${repo}`, JSON.stringify(stats))
 }
 

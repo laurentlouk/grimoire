@@ -298,7 +298,7 @@ const writerOf = (db) => {
     file: db.prepare('INSERT INTO files(repo, path, lang, size, mtime, hash, is_test) VALUES(?, ?, ?, ?, ?, ?, ?)'),
     node: db.prepare('INSERT INTO nodes(file_id, kind, name, qualname, parent_id, container, line, end_line, signature, is_test, via, returns) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     fileNode: db.prepare('UPDATE files SET node_id = ? WHERE id = ?'),
-    ref: db.prepare('INSERT INTO refs(file_id, src_id, kind, name, qual, qtype, from_type, line) VALUES(?, ?, ?, ?, ?, ?, ?, ?)'),
+    ref: db.prepare('INSERT INTO refs(file_id, src_id, kind, name, qual, qtype, from_type, line, more) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     imp: db.prepare('INSERT INTO imports(file_id, source, names, alias, flags, line) VALUES(?, ?, ?, ?, ?, ?)'),
     cfg: db.prepare('INSERT INTO config(repo, path, file_id, node_id, key, kind, role, src_key, via, line) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   })
@@ -318,7 +318,7 @@ function writeFile(db, repo, f) {
   }
   writeRoutes(db, fileId, fileNode, ids, f.result.routes || null)
   const insRef = w.ref
-  for (const r of f.result.refs) insRef.run(fileId, r.src >= 0 ? ids[r.src] : fileNode, r.kind, r.name, r.qual || '', r.qtype || null, r.fromType || null, r.line)
+  for (const r of f.result.refs) insRef.run(fileId, r.src >= 0 ? ids[r.src] : fileNode, r.kind, r.name, r.qual || '', r.qtype || null, r.fromType || null, r.line, r.more ? r.more.join(',') : null)
   const insImp = w.imp
   for (const i of f.result.imports) {
     const { source, names, alias, line, ...flags } = i

@@ -3,6 +3,7 @@
 // The graph is a map for research (what relates to what, how far a change reaches). It is never
 // the source of truth for what code does: that is read in the code, at the path:line given here.
 import { langOf, isContract } from './langs.mjs'
+import { hclAddresses } from './hcl.mjs'
 import { reconcile, elementsOf, storeSummary, schemaDrift, SCHEMA_DRIFT, isClient } from './data/reconcile.mjs'
 import { bindingHow } from './data/binding.mjs'
 import { byFunction, siteHow, isRead, isWrite, isUnknown, capList, CAP, LABELS, FANOUT } from './data/access.mjs'
@@ -45,6 +46,8 @@ export function clean(x, seen = new Map()) {
 }
 
 // How a data model change reads, shared by graph_changes and the page (render.mjs packs the same words).
+// the call lines cited per caller (callSites); the rest are counted
+const MAX_SITES = 10
 const plural = (k, one, many = `${one}s`) => `${k} ${k === 1 ? one : many}`
 export const changeVal = (attr, v, at = (p) => p) => (Array.isArray(v) ? v.map(at).join(', ') : attr === 'nullable' ? (v ? 'nullable' : 'not null') : attr === 'unique' ? (v ? 'unique' : 'not unique') : attr === 'partial' ? (v ? 'partial' : 'whole') : attr === 'enabled' ? (v === true ? 'on' : v === false ? 'off' : 'not said') : v === null || v === undefined || v === '' ? 'none' : String(v))
 export const CHANGE_KIND = { field: 'column', key: 'key', index: 'index', relation: 'foreign key' }
@@ -184,6 +187,31 @@ export class Graph {
     }
     return seen
   }
+  // Where `src` calls `dst`: the CALLS edge keeps one line per pair (the first call), so the caller's
+  // other calls by that name are added, but for a line an edge gives to another definition of it.
+  // Every line where src calls dst: the edge's own (the first), and the other calls of the name the
+  // caller makes (under an import's alias too: `import { disconnect as grpcDisconnect }`), but a call
+  // the graph linked to another definition of that name
+  callSites(src, dst, line) {
+    if (!src || src.kind === 'file' && !line) return ''
+    const names = [dst.name]
+    for (const r of this.q('SELECT i.names FROM imports i JOIN files f ON f.id = i.file_id WHERE f.repo = ? AND f.path = ?', src.repo, src.path)) {
+      let ns = []
+      try { ns = JSON.parse(r.names || '[]') } catch { ns = [] }
+      for (const n of ns) { const eq = String(n).indexOf('='); if (eq > 0 && String(n).slice(eq + 1) === dst.name) names.push(String(n).slice(0, eq)) }
+    }
+    const other = new Set(this.q(`SELECT e.line FROM edges e JOIN nodes d ON d.id = e.dst WHERE e.src = ? AND e.kind = 'CALLS' AND d.name IN (${names.map(() => '?').join(',')}) AND e.dst != ?`, src.id, ...names, dst.id).map((r) => r.line))
+    // Terraform: the refs naming the definition's address (`var.v`, `dependency.d.outputs.o` …)
+    const refs = dst.lang === 'hcl'
+      ? this.q("SELECT line, more, name, qual FROM refs WHERE src_id = ? AND kind = 'hcl' AND name IN ('ref', 'input')", src.id).filter((r) => hclAddresses(r.name, r.qual).includes(dst.qualname))
+      : this.q(`SELECT line, more FROM refs WHERE src_id = ? AND name IN (${names.map(() => '?').join(',')}) AND kind IN ('call','new','macro')`, src.id, ...names)
+    const lines = [line]
+    for (const r of refs) if (!(other.has(r.line) && r.line !== line)) lines.push(r.line, ...(r.more ? r.more.split(',').map(Number) : []))
+    const all = [...new Set(lines.filter(Boolean))].sort((a, b) => a - b)
+    const at = (l) => this.loc({ repo: src.repo, path: src.path, kind: 'x', line: l })
+    return all.slice(0, MAX_SITES).map(at).join(', ') + (all.length > MAX_SITES ? `, … ${all.length - MAX_SITES} more` : '')
+  }
+
   tree(start, kinds, dir, depth, strict = false, limit = 80) {
     const K = kinds.map((k) => `'${k}'`).join(',') + ')' + (strict ? ` AND confidence NOT IN ${guessSql(HIDDEN_GUESSES)}` : '')
     const order = `ORDER BY confidence IN ${guessSql(HIDDEN_GUESSES)}, line`
@@ -193,11 +221,14 @@ export class Graph {
     let count = 0
     const rec = (id, d) => {
       if (d > depth) return
+      const from = this.node(id)
       for (const e of st.all(id)) {
         if (count >= limit) return
         const n = this.node(e.id)
         const again = seen.has(e.id)
-        out.push(`${'  '.repeat(d)}${this.row(n, `[${e.confidence}]${again ? ' ↺' : ''}`)}`)
+        // a call is cited where it is, not where its caller starts
+        const site = e.kind === 'CALLS' ? (dir === 'in' ? this.callSites(n, from, e.line) : this.callSites(from, n, e.line)) : ''
+        out.push(`${'  '.repeat(d)}${this.row(n, `[${e.confidence}]${again ? ' ↺' : ''}${site ? `  call at ${site}` : ''}`)}`)
         count++
         if (!again) { seen.add(e.id); rec(e.id, d + 1) }
       }
@@ -359,6 +390,18 @@ export class Graph {
       if (refs.length) {
         out.push(dir === 'in' ? `Passed or stored as a value by (by reference: it may be called through them, the graph does not see where):` : `Functions it passes or stores as a value (by reference):`)
         for (const e of refs) out.push(`  ${this.row(e.node, `[${e.confidence}]`)}`)
+      }
+      // what the edges miss, so the answer does not stop at them: the callers of the declarations it
+      // implements or overrides (a call typed to the trait lands here), then the calls by its name whose
+      // receiver the graph could not type, which only reading can settle
+      if (dir === 'in') {
+        const node = this.node(n.id)
+        const ups = dispatchStarts(this, [node]).info.flatMap((x) => x.up)
+        for (const u of ups) {
+          const via = this.tree(u.node, ['CALLS'], 'in', 1, !!strict)
+          out.push(`Through ${this.row(u.node)} (${u.type.kind} ${u.type.qualname}, which it implements or overrides): a call typed to it may land here${via.lines.length ? '' : '; none linked'}`, ...via.lines)
+        }
+        out.push(...unresolvedLines(this, unresolved(this, [node, ...ups.map((u) => u.node)])))
       }
     }
     return out.join('\n')
