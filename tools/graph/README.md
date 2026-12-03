@@ -2907,6 +2907,17 @@ Does the graph make an agent's research better or cheaper on this project? `benc
 
 Recall measures what the answer found, not whether its prose is right: read the answers of the runs that differ. Read a broken rule in the transcript too: a call the permission layer denied returned nothing.
 
+### By outcome: a change, not an answer
+
+The question bench scores what an agent found. It does not show what the agent then changed. To see that, give both arms the same code change, and score their diffs. No script does this yet.
+
+1. **Pick changes whose sites the team can list**: a signature change, a rename, a removed parameter. Write each change's sites as code locations, checked against the code like a question's answer.
+2. **Give each arm its own checkout of the same commit**, and the same brief apart from the rule on the graph. Run each pair at least twice.
+3. **Score each diff**: the listed sites it changed, and its tokens weighted as above.
+4. **Ask the graph what the agent should have asked**, for every site an arm missed and every wrong lead it followed: `callers` or `impact`, on the base checkout. A wrong or missing answer there is a defect of the graph. Fix it with a fixture of the real case's whole shape, then check it on that checkout.
+
+Measured before 0.62.0: 6 past changes in Rust and TypeScript, 2 arms, 2 rounds, 24 runs. The graph arm changed 91 of 92 sites and the grep arm 92, with 9% more tokens for the graph arm. Each graph run called the graph only once or twice. Step 4 found the three defects that 0.62.0 fixes (CHANGELOG): none had shown in the question bench.
+
 ## Freshness
 
 `graph_index` re-parses only files whose size or mtime moved and whose content hash changed. It drops deleted files, and re-resolves the edges of a repository that changed.
