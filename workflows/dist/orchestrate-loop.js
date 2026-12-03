@@ -2292,17 +2292,23 @@ NAPS=1; sleep 0.01 2>/dev/null && NAPS=20; I=0; CLK=1; [ "$(now)" = 0 ] && CLK=0
 nap() { I=$((I + 1)); sleep 0.05 2>/dev/null || sleep 1; }
 tick() { if [ "$CLK" = 1 ]; then now; else echo $((I / NAPS)); fi; } # seconds: the clock, or the naps taken where date +%s does not work
 brk() { mkdir "$B" 2>/dev/null || return 1; echo $$ > "$B/pid"; }
+relb() { [ "$(cat "$B/pid" 2>/dev/null)" = $$ ] && mv "$B" "$B.$$" 2>/dev/null && rm -rf "$B.$$"; }
 staleb() { _q=$(cat "$B/pid" 2>/dev/null)
-  if [ -n "$_q" ]; then BT=; kill -0 "$_q" 2>/dev/null || { [ "$(cat "$B/pid" 2>/dev/null)" = "$_q" ] && rm -rf "$B"; }
-  else _n=$(tick); if [ -z "$BT" ]; then BT=$_n; elif [ $((_n - BT)) -ge 5 ]; then nap; [ -z "$(cat "$B/pid" 2>/dev/null)" ] && rm -rf "$B"; BT=; fi; fi; }
+  if [ -n "$_q" ]; then BT=; [ "$_q" = $$ ] && return 0; kill -0 "$_q" 2>/dev/null && return 1
+    mv "$B/pid" "$B/d.$$" 2>/dev/null || return 1
+    [ "$(cat "$B/d.$$" 2>/dev/null)" = "$_q" ] || { ln "$B/d.$$" "$B/pid" 2>/dev/null; return 1; }
+    { echo $$ > "$B/w.$$"; } 2>/dev/null
+  else [ -f "$B/w.$$" ] || { BT=; { echo $$ > "$B/w.$$"; } 2>/dev/null; }; _n=$(tick)
+    [ -n "$BT" ] || { BT=$_n; return 1; }; [ $((_n - BT)) -ge 5 ] || return 1; BT=; fi
+  ln "$B/w.$$" "$B/pid" 2>/dev/null; }
 unlock() { [ "$HELD" = 1 ] || return 0; HELD=0; _g=0; _u=$(tick)
-  while :; do if brk; then _g=1; break; fi; staleb; [ $(($(tick) - _u)) -ge 5 ] && break; nap; done
-  [ "$(cat "$L/pid" 2>/dev/null)" = "$$" ] && rm -rf "$L"; [ "$_g" = 1 ] && rm -rf "$B"; return 0; }
+  while :; do if brk || staleb; then _g=1; break; fi; [ $(($(tick) - _u)) -ge 5 ] && break; nap; done
+  [ "$(cat "$L/pid" 2>/dev/null)" = "$$" ] && rm -rf "$L"; [ "$_g" = 1 ] && relb; return 0; }
 trap unlock EXIT
 T0=$(tick); TS=$T0; LN=$T0; SEEN=-; BT=
 while :; do
   N=$(tick); [ $((N - LN)) -gt 5 ] && { TS=$((TS + N - LN)); T0=$((T0 + N - LN)); }; LN=$N
-  if brk; then
+  if brk || staleb; then
     BT=
     if [ -d "$L" ]; then
       P=$(cat "$L/pid" 2>/dev/null)
@@ -2310,9 +2316,8 @@ while :; do
       if { [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null; } || [ $((N - TS)) -ge "$LS" ]; then [ "$(cat "$L/pid" 2>/dev/null)" = "$P" ] && rm -rf "$L"; fi
     fi
     mkdir "$L" 2>/dev/null && { echo $$ > "$L/pid"; HELD=1; }
-    rm -rf "$B"
+    relb
     [ "$HELD" = 1 ] && break
-  else staleb
   fi
   N=$(tick); [ $((N - T0)) -ge $((LS * 2)) ] && break
   [ "$I" -ge $((LS * 6 * NAPS)) ] && break
@@ -7125,4 +7130,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 20a75553675ab5da421792b87bb01d83812e9fd1be6f15717913a96775576a28 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 71a8a41ad85a836a01903f09f1a22e258f0290de859024490bdbb1f97f8cf285 · do not edit: scripts/build-engine.mjs
