@@ -159,38 +159,38 @@ export function oversized(g, project) {
 const UNINDEXED_READ = 16 << 20
 // The calls by a target's name in the oversized source files of its language family: a line holding
 // the name, in code (not a comment, not a string), followed by `(` (by `!(` for a Rust macro), and
-// not declaring it. [{ repo, path, line, name, target }], in file and line order.
+// not declaring it. [{ repo, path, line, name, target }], in file and line order. Each file is read
+// once, and its lines scanned once for every name of the family.
 export function unindexed(g, project, targets) {
-  const out = [], seen = new Set()
+  const out = []
   const files = oversized(g, project)
   if (!files.length) return out
-  const texts = new Map()
-  const read = (f) => {
-    const k = `${f.abs}|${f.path}`
-    if (!texts.has(k)) { let t = null; try { if (statSync(path.join(f.abs, f.path)).size <= UNINDEXED_READ) t = readFileSync(path.join(f.abs, f.path), 'utf8') } catch {} texts.set(k, t && !t.includes('\u0000') ? t.split('\n') : null) }
-    return texts.get(k)
-  }
+  const byFamily = new Map() // family → name → its first target
   for (const t of targets) {
     if (!t || t.kind === 'file' || !t.name || t.name.length < 2) continue
     const fam = familyOf(t.lang)
-    const re = new RegExp(`(^|[^\\p{L}\\p{N}_$])(${esc(t.name)})(?=\\s*!?\\s*\\()`, 'gu')
-    for (const f of files) {
-      if (familyOf(f.lang) !== fam) continue
-      const lines = read(f)
-      if (!lines) continue
-      lines.forEach((text, i) => {
-        if (text.length > MAX_LINE || !text.includes(t.name)) return
-        re.lastIndex = 0
-        let m
-        while ((m = re.exec(text))) {
-          const at = m.index + m[1].length
-          if (classify(text, at, f.lang) !== 'reference' || DECL_BEFORE.test(text.slice(0, at))) continue
-          const k = `${f.repo}|${f.path}|${i + 1}|${t.name}`
-          if (!seen.has(k)) { seen.add(k); out.push({ repo: f.repo, path: f.path, line: i + 1, name: t.name, target: t }) }
-          break
-        }
-      })
-    }
+    if (!byFamily.has(fam)) byFamily.set(fam, new Map())
+    if (!byFamily.get(fam).has(t.name)) byFamily.get(fam).set(t.name, t)
+  }
+  for (const f of files) {
+    const names = byFamily.get(familyOf(f.lang))
+    if (!names) continue
+    let text = null
+    try { if (statSync(path.join(f.abs, f.path)).size <= UNINDEXED_READ) text = readFileSync(path.join(f.abs, f.path), 'utf8') } catch {}
+    if (!text || text.includes('\u0000')) continue
+    const list = [...names.keys()]
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}_$])(${list.map(esc).join('|')})(?=\\s*!?\\s*\\()`, 'gu')
+    text.split('\n').forEach((line, i) => {
+      if (line.length > MAX_LINE || !list.some((n) => line.includes(n))) return
+      const found = new Set()
+      re.lastIndex = 0
+      for (let m; (m = re.exec(line));) {
+        const at = m.index + m[1].length
+        if (found.has(m[2]) || classify(line, at, f.lang) !== 'reference' || DECL_BEFORE.test(line.slice(0, at))) continue
+        found.add(m[2])
+        out.push({ repo: f.repo, path: f.path, line: i + 1, name: m[2], target: names.get(m[2]) })
+      }
+    })
   }
   return out
 }

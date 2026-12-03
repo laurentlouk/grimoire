@@ -107,15 +107,20 @@ There is no type checker. A call is linked by name, narrowed by what the syntax 
 - a field of the class: a typed field declaration, a constructor parameter property `constructor(private svc: Svc)`, a Kotlin `val` constructor parameter, a Python class annotation, or a field the constructor sets from a typed parameter (`this.repo = repo` / `self.repo = repo`). This is how dependency injection hands a class its collaborators;
 - a field of a Rust or Go struct, read where its methods are, however far from it: `self.repo.find()` in an `impl` block of another file, `s.repo.Find()` in a Go method of another file of the package. The struct's declaration gives the type (`repo: Arc<dyn Store + Send>` is `Store`);
 - what a call returns: `let repo = make_repo(); repo.find()`, `const c = await loadCart(); c.total()`, `make_repo().fresh().find(1).await?.rename()`. The callee is linked by syntax first (its receiver's type, self, an import, the calling file, its package), never by a name alone, and every candidate must declare the same return type. The value's type is the one that return type names, read in the callee's file;
-- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type;
+- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `let Some(mut m) = m else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type. Rust's `map_err`, `ok`, `ok_or`, `ok_or_else`, `or_else`, `unwrap_or_else`, `inspect` and `context` keep what the `Result` or the `Option` holds;
 - a type alias, followed to the type it names (`type StoreHandle = Arc<Store>` is `Store`);
-- a field read on a call's value (`ctx.hub().store.load()`: the field `store` of what `hub()` returns);
-- the accessors a Rust derive generates (`#[derive(Getters, CopyGetters, MutGetters, Setters)]`): `photo()`, `photo_mut()` and `set_photo(…)` are methods of the struct, each at its field's line, with the signature `#[derive] …`. A typed receiver links them, and a getter returns its field's type. A name alone never links them, and they keep a call on a receiver of unknown type from being guessed as another type's method of that name. They are no definition of the code in `graph_overview`;
+- a field read on a call's value (`ctx.hub().store.load()`: the field `store` of what `hub()` returns), after `?` or `.await` too, and a field of that field. A chain of five steps types its end: `portal.app()?.stores.members.get_member(id).await.into_api_err()?`;
+- the accessors a Rust derive generates (`#[derive(Getters, CopyGetters, MutGetters, Setters)]`): `photo()`, `photo_mut()` and `set_photo(…)` are methods of the struct, each at its field's line, with the signature `#[derive] …`. A typed receiver links them, and a getter returns its field's type. A name alone never links them, and they keep a call on a receiver of unknown type from being guessed as another type's method of that name. They are no definition of the code in `graph_overview`. The attributes are read as the crates read them:
+  - `#[getset(get, set, get_mut)]` on the struct or a field: only the accessors it asks for, on the fields it reaches;
+  - `#[getset(skip)]`, `#[getter(skip)]`, `#[setters(skip)]`, `#[skip_getter]`, `#[skip_setter]`: none for that field;
+  - `with_prefix` names the getter `get_<field>`, and `#[getter(rename = "…")]` or `#[setter(rename = "…")]` names it outright;
+  - `#[setters(prefix = "…")]` sets the setter's prefix, and a file that uses `derive_setters` has none;
+  - a derive under `cfg_attr` (`#[cfg_attr(feature = "x", derive(Getters))]`) counts;
 - a method no definition holds but named like a field of the type (a getter generated another way): it returns the field's type;
 - an enum's variant (`RetentionClass::Serious.deadline(…)`): the enum's method;
 - a call in a Rust macro's arguments (`assert_eq!(RetentionClass::Ordinary.deadline(0), …)`), which the grammar leaves as unparsed tokens: read with its whole receiver path, and cited at the called name's line;
 - a trait the repository implements for a dependency's type (`impl CtxExt for dep::Ctx`): its methods are linked on a value of that type;
-- a trait the repository implements for a wrapper it looks through (`impl IntoGql for Result<T>`, or for its own `type Result<T> = …`). The value was typed as what the wrapper holds, so a method that type lacks is looked up in that trait. It links the impl's method where the repository names the wrapper itself, the trait's otherwise. A standard-library method name is never looked up this way.
+- a trait the repository implements for a wrapper it looks through (`impl IntoGql for Result<T>`, or for its own `type Result<T> = …`). The value was typed as what the wrapper holds, so a method that type lacks is looked up in that trait. It links the impl's method where the repository names the wrapper itself, the trait's otherwise. A method of that trait that returns its own type parameter (`fn into_api_err(self) -> Result<T, String>`) hands back what the value held, so the chain goes on. A standard-library method name is never looked up this way.
 
 Wrappers (`Option`, `Result`, `Arc`, `Box`, `Promise`, `Future`, `Optional` …) are looked through. A collection is not typed.
 
@@ -235,6 +240,7 @@ Every config this follows (a tsconfig's `extends`, a workspace's package.json, l
 ### How a Rust `use` is resolved
 
 - `crate::a::b` from the crate's root (`lib.rs`, `main.rs`); `self::` from the module's own folder; each `super::` one module up.
+- `<name>::a::b`, the crate's own name, from the library's root: a binary of the crate (`src/bin/tool.rs`, `main.rs`) imports its library that way. The name is `[lib] name` or `[package] name` in `Cargo.toml` (a `-` read as `_`), and the root `[lib] path` or `src/lib.rs`.
 - A module's folder is its file's for `mod.rs`, `lib.rs` and `main.rs`, and `x/` for any other `x.rs`: `use super::X` in `wallet/grant.rs` names `wallet.rs` or `wallet/mod.rs`.
 - A path that names a module and no item in it (`use super::*`, `use super::CommandService` where the type is in `mod.rs`) is that module's file.
 - A path from the crate itself (`crate::`, `self::`, `super::`) is never a dependency's, even when no file is found: a type it names is looked up in the repository, never taken for a library's.

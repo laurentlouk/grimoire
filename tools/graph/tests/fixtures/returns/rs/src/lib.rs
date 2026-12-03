@@ -1,5 +1,6 @@
+mod chain;
 mod db;
-mod derive;
+pub mod derive;
 mod far;
 mod orbit;
 mod purge;

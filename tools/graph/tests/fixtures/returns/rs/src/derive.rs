@@ -41,3 +41,33 @@ pub fn shrink_in_place(member: &mut Member) {
 pub fn retitle(album: &mut Album) {
     album.set_photo(None);
 }
+
+// getset generates only what an attribute asks for: on the struct, every field; on a field, that one.
+#[derive(Getters, MutGetters, Setters)]
+#[getset(get = "pub")]
+pub struct Room {
+    #[getset(set = "pub")]
+    size: u32,
+    #[getset(skip)]
+    secret: u32,
+    #[getset(get_mut = "pub")]
+    label: String,
+}
+
+#[derive(Getters)]
+pub struct Door {
+    #[getset(get = "pub with_prefix")]
+    width: u32,
+    height: u32,
+}
+
+// A derive under `cfg_attr`; a field the setters skip; a getter renamed.
+#[cfg_attr(feature = "full", derive(Debug, Getters))]
+#[derive(Setters)]
+pub struct Profile {
+    bio: String,
+    #[skip_setter]
+    id: u32,
+    #[getter(rename = "display")]
+    nick: String,
+}

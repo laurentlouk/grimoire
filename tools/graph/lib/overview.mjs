@@ -89,13 +89,13 @@ export function overview(g, { repo = null, limit = 12 } = {}) {
 
   // ── most used ──
   const used = g.q(`SELECT n.*, f.repo, f.path, count(DISTINCT e.src) AS callers FROM edges e JOIN nodes n ON n.id = e.dst JOIN files f ON f.id = n.file_id
-    WHERE e.kind = 'CALLS' AND e.confidence NOT IN ${GUESSES} AND n.is_test = 0${R} GROUP BY n.id ORDER BY callers DESC, f.path LIMIT ?`, ...ra, limit)
+    WHERE e.kind = 'CALLS' AND e.confidence NOT IN ${GUESSES} AND n.is_test = 0 AND ${NOT_DERIVED}${R} GROUP BY n.id ORDER BY callers DESC, f.path LIMIT ?`, ...ra, limit)
   out.push('Most used (callers resolved by syntax): change these with graph_impact first')
   for (const n of used) out.push(`  ${g.row(n, `${n.callers} callers`)}`)
 
   // ── hotspots ──
   const hot = g.q(`SELECT f.repo, f.path, c.n AS commits, (SELECT count(*) FROM nodes n WHERE n.file_id = f.id AND n.kind != 'file' AND ${NOT_DERIVED}) AS defs
-    FROM churn c JOIN files f ON f.repo = c.repo AND f.path = c.path WHERE f.is_test = 0${R} ORDER BY c.n * (1 + (SELECT count(*) FROM nodes n WHERE n.file_id = f.id AND n.kind != 'file')) DESC, f.repo, f.path LIMIT ?`, ...ra, limit)
+    FROM churn c JOIN files f ON f.repo = c.repo AND f.path = c.path WHERE f.is_test = 0${R} ORDER BY c.n * (1 + (SELECT count(*) FROM nodes n WHERE n.file_id = f.id AND n.kind != 'file' AND ${NOT_DERIVED})) DESC, f.repo, f.path LIMIT ?`, ...ra, limit)
   if (hot.length) {
     out.push('Hotspots (often changed × many definitions, last 400 commits):')
     for (const h of hot) out.push(`  ${g.loc({ ...h, kind: 'file' })}  ${h.commits} commits · ${h.defs} definitions`)

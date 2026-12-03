@@ -1406,6 +1406,11 @@ console.log('\n6i · returns (fixtures/returns): a local holding what a call ret
   // one `set_photo` the code writes by its name alone (rs/src/derive.rs)
   const acc = await rows("SELECT n.qualname || ' :' || n.line || ' ' || n.via FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.path = 'src/derive.rs' AND n.via = 'derive' ORDER BY n.line, n.name")
   ok(['Member.photo :7 derive', 'Member.photo_mut :7 derive', 'Member.set_photo :7 derive', 'Member.set_name :8 derive'].every((x) => acc.includes(x)), `Rust: a derive's accessors are methods at their field's line (${acc.join(' · ')})`)
+  const names = acc.map((x) => x.split(' ')[0])
+  const only = (type, want) => JSON.stringify(names.filter((x) => x.startsWith(`${type}.`)).sort()) === JSON.stringify(want.map((w) => `${type}.${w}`).sort())
+  ok(only('Room', ['size', 'set_size', 'label', 'label_mut']), `Rust, getset: what \`#[getset(get)]\` on the struct and \`set\` or \`get_mut\` on a field ask for, never a field it skips (${names.filter((x) => x.startsWith('Room.')).join(', ')})`)
+  ok(only('Door', ['get_width']), `Rust, getset: \`with_prefix\` names the getter get_<field>, and a field with no attribute gets none (${names.filter((x) => x.startsWith('Door.')).join(', ')})`)
+  ok(only('Profile', ['bio', 'set_bio', 'id', 'display', 'set_nick']), `Rust: a derive under \`cfg_attr\`, \`#[skip_setter]\`, \`#[getter(rename)]\` (${names.filter((x) => x.startsWith('Profile.')).join(', ')})`)
   ok((await linksTo('clear_photo', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`member.set_photo(None)\` on a \`&mut Member\` is the derived setter (${(await edgesFrom('clear_photo')).join(' · ')})`)
   ok(!(await linksTo('clear_loaded', 'set_photo')).length, `Rust: \`m.set_photo(None)\` on a dependency's value never links Album's \`set_photo\` by its name (${(await edgesFrom('clear_loaded')).join(' · ')})`)
   ok((await linksTo('retitle', 'set_photo')).join(',') === 'typed src/derive.rs:Album.set_photo', `Rust: … while \`album.set_photo(None)\` on an Album is Album's (${(await edgesFrom('retitle')).join(' · ')})`)
@@ -1414,6 +1419,16 @@ console.log('\n6i · returns (fixtures/returns): a local holding what a call ret
   const al = await rq('callers', { symbol: 'Album.set_photo' })
   ok(/retitle .*call at \S*derive\.rs:42/.test(al) && /could not link[^\n]*\n  \S*derive\.rs:30  in clear_loaded  m\.set_photo/.test(al), `callers: Album's setter lists its typed caller, and the untyped call as a lead to read (${al})`)
   ok(!/Member\.(photo|set_photo|name)\b/.test(await rq('overview')), 'overview: a derived accessor is no definition of the code (counted, listed or ranked)')
+  // Rust: the receiver typed through a chain of five steps (a method, two fields, a method, a trait the
+  // repository implements for `Result`), `?`, `.await`, `let Some(mut m) = … else`, and through
+  // `map_err` and `ok_or_else`, which keep what they hold (rs/src/chain.rs)
+  ok((await linksTo('clear_member_photo', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`portal.app()?.stores.members.get_member(id).await.into_api_err()?\` then \`let Some(mut member)\` types the setter's receiver (${(await edgesFrom('clear_member_photo')).join(' · ')})`)
+  ok((await linksTo('clear_member_photo', 'into_api_err')).join(',') === 'typed src/chain.rs:Result.into_api_err', `Rust: a trait method on \`Result<T, _>\` hands back what the Result held (${(await edgesFrom('clear_member_photo')).join(' · ')})`)
+  ok((await linksTo('clear_mapped', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`.map_err(…)?.ok_or_else(…)?\` keeps the member's type (${(await edgesFrom('clear_mapped')).join(' · ')})`)
+  // a binary of the crate imports the library by the crate's name (`use returns::derive::Member`)
+  ok((await linksTo('reset', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: a binary's \`use <crate>::…\` resolves into the library, and its parameter's type with it (${(await edgesFrom('reset')).join(' · ')})`)
+  const binImp = await rows("SELECT i.source || ' ' || i.resolved FROM imports i JOIN files f ON f.id = i.file_id WHERE f.path = 'src/bin/tool.rs'")
+  ok(binImp.join(',') === 'returns::derive 1', `Rust: \`use returns::derive::Member\` in src/bin is resolved by the crate's name (${binImp.join(', ')})`)
   // Rust: a call in a macro's arguments (\`assert_eq!(RetentionClass::Ordinary.deadline(0), …)\`), in a
   // closure, on an enum variant, in a \`mod tests\` reading its parent by \`use super::*\`, cited at its
   // line; another \`deadline\` in the file does not make it a guess (rs/src/retention.rs)

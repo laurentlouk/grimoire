@@ -359,7 +359,102 @@ const rustUse = (n, prefix, out) => {
     default: { const full = [prefix, n.text].filter(Boolean).join('::'); const i = full.lastIndexOf('::'); out.push(i < 0 ? { source: full, names: [], alias: full } : { source: full.slice(0, i), names: [full.slice(i + 2)] }) }
   }
 }
+// ── Rust: the accessors a derive generates ──
+// `Getters` and `CopyGetters` give `<field>()`, `MutGetters` `<field>_mut()`, `Setters` `set_<field>()`.
+// Which fields get them:
+//   - getset: only what a `#[getset(get, set, get_mut, get_copy)]` (or `#[get]`, `#[set = "pub"]` …)
+//     asks for, on the struct (every field) or on a field; `with_prefix` names a getter `get_<field>`;
+//     `#[getset(skip)]` leaves a field out;
+//   - with no such attribute anywhere (derive-getters, derive_setters, a repository's own proc macro):
+//     every named field. `#[getter(skip)]`, `#[setters(skip)]`, `#[skip_getter]`, `#[skip_setter]` leave
+//     one out, `#[getter(rename = "x")]` renames it, `#[setters(prefix = "with_")]` sets the setters'
+//     prefix, and derive_setters names a setter after its field when the file uses that crate.
+// A tuple struct gets none: none of these derives takes one.
+// `derive(…)` lists in an attribute's text, `cfg_attr(…, derive(…))` too: the names, their path dropped
+function deriveNames(text) {
+  const out = []
+  for (const m of text.matchAll(/\bderive\s*\(/g)) {
+    let depth = 1, i = m.index + m[0].length, from = i
+    const parts = []
+    for (; i < text.length && depth; i++) {
+      const c = text[i]
+      if (c === '(') depth++
+      else if (c === ')') { if (--depth === 0) parts.push(text.slice(from, i)) }
+      else if (c === ',' && depth === 1) { parts.push(text.slice(from, i)); from = i + 1 }
+    }
+    for (const p of parts) { const name = p.trim().split('::').pop(); if (name) out.push(name) }
+  }
+  return out
+}
+// An attribute's path and arguments: `#[getset(get = "pub")]` → { head: 'getset', args: 'get = "pub"' };
+// `#[set = "pub"]` → { head: 'set', args: '"pub"' }; `#[get]` → { head: 'get', args: '' }
+function attrOf(text) {
+  const m = text.replace(/^#!?\[\s*/, '').replace(/\]\s*$/, '').trim().match(/^([\w:]+)\s*(?:\(([\s\S]*)\)|=\s*([\s\S]*))?$/)
+  return m ? { head: m[1].split('::').pop(), args: (m[2] ?? m[3] ?? '').trim() } : null
+}
+// `key = "value"` or `key` items of an attribute's arguments (value undefined for a bare key)
+const attrItems = (args) => [...args.matchAll(/(\w+)\s*(?:=\s*"([^"]*)")?/g)].map((m) => ({ key: m[1], value: m[2] }))
+// the getset kinds an attribute list asks for: Map kind → its value (`pub with_prefix`); 'skip' too
+function getsetKinds(attrs) {
+  const k = new Map()
+  for (const a of attrs) {
+    if (a.head === 'getset') for (const it of attrItems(a.args)) k.set(it.key, it.value ?? '')
+    else if (/^(get|set|get_mut|get_copy)$/.test(a.head)) k.set(a.head, a.args.replace(/"/g, ''))
+  }
+  return k
+}
+// an option of the attributes named `heads`: its string value, true for a bare key, null when absent
+const optionOf = (attrs, heads, key) => { for (const a of attrs) if (heads.includes(a.head)) for (const it of attrItems(a.args)) if (it.key === key) return it.value ?? true; return null }
+function rustAccessors(n) {
+  const outer = []
+  for (let p = prevSibling(n); p && (p.type === 'attribute_item' || /comment/.test(p.type)); p = prevSibling(p)) if (p.type === 'attribute_item') outer.push(p.text)
+  const derives = new Set(outer.flatMap(deriveNames))
+  const getter = derives.has('Getters') || derives.has('CopyGetters'), mut = derives.has('MutGetters'), setter = derives.has('Setters')
+  const body = field(n, 'body')
+  if (!(getter || mut || setter) || !body || body.type !== 'field_declaration_list') return []
+  const structAttrs = outer.map(attrOf).filter(Boolean)
+  const fields = []
+  let pending = []
+  for (const c of named(body)) {
+    if (c.type === 'attribute_item') { const a = attrOf(c.text); if (a) pending.push(a); continue }
+    if (c.type !== 'field_declaration') { if (!/comment/.test(c.type)) pending = []; continue }
+    const id = field(c, 'name')
+    if (id) fields.push({ name: id.text, line: id.startPosition.row + 1, attrs: pending })
+    pending = []
+  }
+  const onStruct = getsetKinds(structAttrs)
+  const gated = onStruct.size > 0 || fields.some((f) => getsetKinds(f.attrs).size > 0)
+  let prefix = optionOf(structAttrs, ['setters', 'setter'], 'prefix')
+  if (typeof prefix !== 'string') {
+    if (gated) prefix = 'set_'
+    else { let root = n; while (root.parent) root = root.parent; prefix = /\bderive_setters\b/.test(root.text) ? '' : 'set_' }
+  }
+  const out = []
+  for (const f of fields) {
+    const own = getsetKinds(f.attrs)
+    const has = (k) => own.has(k) || onStruct.has(k)
+    const value = (k) => (own.has(k) ? own.get(k) : onStruct.get(k)) || ''
+    const heads = new Set(f.attrs.map((a) => a.head))
+    const skip = own.has('skip')
+    const skipGet = skip || heads.has('skip_getter') || optionOf(f.attrs, ['getter', 'getters'], 'skip') !== null
+    const skipSet = skip || heads.has('skip_setter') || optionOf(f.attrs, ['setter', 'setters'], 'skip') !== null
+    const at = (name) => out.push({ name, line: f.line })
+    if (getter && !skipGet && (!gated || has('get') || has('get_copy'))) {
+      const rename = optionOf(f.attrs, ['getter', 'getters'], 'rename')
+      at(typeof rename === 'string' ? rename : /\bwith_prefix\b/.test(value('get') || value('get_copy')) ? `get_${f.name}` : f.name)
+    }
+    if (mut && !skipGet && (!gated || has('get_mut'))) at(`${f.name}_mut`)
+    if (setter && !skipSet && (!gated || has('set'))) {
+      const rename = optionOf(f.attrs, ['setter', 'setters'], 'rename')
+      at(typeof rename === 'string' ? rename : `${prefix}${f.name}`)
+    }
+  }
+  return out
+}
+
 const rust = {
+  // what a `Result` or an `Option` holds, kept by these (bindings.mjs IDENTITY): the typing looks through both
+  keepsValue: /^(map_err|ok|ok_or|ok_or_else|or|or_else|unwrap_or|unwrap_or_else|copied|inspect|inspect_err|context|with_context)$/,
   defs: {
     function_item: 'function', function_signature_item: 'function', struct_item: 'struct', enum_item: 'enum', union_item: 'struct',
     trait_item: 'trait', type_item: 'type', macro_definition: 'macro',
@@ -396,28 +491,8 @@ const rust = {
   supers: (n) => (n.type === 'trait_item' && field(n, 'bounds') ? named(field(n, 'bounds')).map((c) => ({ name: lastSegment(c), kind: 'extends' })) : []),
   isTest: (n) => { const p = prevSibling(n); return n.type === 'function_item' && !!p && p.type === 'attribute_item' && /\btest\b/.test(p.text) },
   // `#[derive(Getters, Setters)]` (a crate's or the repository's own macro): the accessors it generates
-  // for each field, which no source declares. `Getters` and `CopyGetters` give `<field>()`, `MutGetters`
-  // `<field>_mut()`, `Setters` `set_<field>()`.
-  accessors: (n) => {
-    if (n.type !== 'struct_item') return []
-    const derives = new Set()
-    for (let p = prevSibling(n); p && (p.type === 'attribute_item' || /comment/.test(p.type)); p = prevSibling(p)) {
-      const m = p.type === 'attribute_item' && p.text.match(/\bderive\s*\(([^)]*)\)/)
-      if (m) for (const d of m[1].split(',')) derives.add(d.trim().split('::').pop())
-    }
-    const body = field(n, 'body')
-    if (!derives.size || !body || body.type !== 'field_declaration_list') return []
-    const out = []
-    for (const d of named(body)) {
-      const id = d.type === 'field_declaration' ? field(d, 'name') : null
-      if (!id) continue
-      const f = id.text, line = id.startPosition.row + 1
-      if (derives.has('Getters') || derives.has('CopyGetters')) out.push({ name: f, line })
-      if (derives.has('MutGetters')) out.push({ name: `${f}_mut`, line })
-      if (derives.has('Setters')) out.push({ name: `set_${f}`, line })
-    }
-    return out
-  },
+  // for each named field, which no source declares ({ name, line }: the field's line). See rustAccessors.
+  accessors: (n) => (n.type === 'struct_item' ? rustAccessors(n) : []),
 }
 
 // ───────────────────────── Go ─────────────────────────
