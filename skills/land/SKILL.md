@@ -43,9 +43,9 @@ A stack is PRs that each target the branch of the one below: #3 into #2's branch
 
 1. **Read every PR of the stack** (step 1 for each). Each must be green, mergeable, and free of open threads.
 2. **Check that the top PR's tested tree is what lands.** The base must be an ancestor of the top PR's head: `git merge-base --is-ancestor origin/<base> <top head>`. Then the top PR's green checks cover the whole stack. The reruns each merge starts below it need no wait, as long as nothing else lands on those branches.
-3. **Give the person one merge command per PR, from the top down.** Each PR merges into its parent's branch, and the bottom one into the base. Use the repository's merge method: its history shows which. Merge commits keep each PR's commits apart.
-4. **Delete no branch until the whole stack is merged.** A PR whose head branch is deleted closes unmerged.
-5. **After the last merge, confirm the base holds the tested tree.** `git diff <top head> origin/<base>` prints nothing.
+3. **Give the person one merge command per PR, from the top down.** Each PR merges into its parent's branch, and the bottom one into the base. Use the repository's merge method: its history shows which. A merge commit or a squash lands the same tree.
+4. **Delete no branch until the whole stack is merged.** An open PR closes unmerged when its head branch is deleted, and can close when its base branch is.
+5. **After the last merge, confirm the base holds the tested tree.** When nothing else landed on the base meanwhile, `git diff <top head> origin/<base>` prints nothing.
 
 ## Guardrails
 

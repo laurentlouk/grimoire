@@ -43,7 +43,7 @@ The failing test copies the real case's shape: its chain of calls, its wrappers,
 2. Watch it fail for the reason the real case fails.
 3. Once it passes, run the fix on the real case too, where it can be run, before you call it done.
 
-A fixture that typed `member.set_photo(None)` on a `&mut Member` parameter passed. The real call sat behind five steps, `?`, `.await` and `let Some(mut member) = … else`, and three limits hid there.
+A fixture that typed `user.set_photo(None)` on a `&mut User` parameter passed. The real call sat behind five steps, `?`, `.await` and `let Some(mut user) = … else`, and three limits hid there.
 
 ## What to avoid
 

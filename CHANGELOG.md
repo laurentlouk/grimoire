@@ -6,7 +6,7 @@ A crystallize pass over 0.60.0, 0.61.0 and 0.62.0 (report: `docs/crystallize/202
 
 - **`tdd`: a defect found on real code.** The failing test copies the real case's whole shape, and the fix is checked on the real case too. 0.62.0's first fixture typed a setter on a plain parameter and passed, while the real call, behind a chain of five steps, stayed untyped. Eval `tdd-8`.
 - **`land`: a stack of pull requests.** Check that the top PR's tested tree is what lands, give the person one merge command per PR from the top down, delete no branch before the last merge, and confirm the base's tree after. A person merges even when they say "merge it": the agent hands them the commands. Eval `land-4`.
-- **The graph's README: measuring by outcome.** Two arms make the same code change, their diffs are scored, and each missed site is asked of the graph. That found the three defects 0.62.0 fixes, which the question bench had not shown.
+- **The graph's README: measuring by outcome.** Two arms make the same code change, their diffs are scored, and each missed site is asked of the graph. That found the three defects 0.62.0 fixes, which the question bench had not shown. The outcome test's other figures: the graph arm spent 2.32M weighted tokens against 2.13M (9% more), took 122 s per run against 99 s, and called the graph once or twice per run.
 
 ## 0.62.0 — three gaps an outcome test found: a derive's accessors, calls in a test's macros, files too large to index
 
