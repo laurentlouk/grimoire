@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { familyOf } from './langs.mjs'
 import { secretValue } from './data/readers/code.mjs'
+import { navGuard } from './navguard.mjs'
 
 export const UNKNOWN = '{…}'
 const MAX_REFS = 2000, MAX_ROUTES = 2000
@@ -75,8 +76,9 @@ function concat(n) {
 // ── a URL path as code names it → hashed tokens ──
 // text: the literal's content, \0 for each part code fills in. inCall: the string is a client call's
 // URL argument (a path without a leading slash is then relative to a base: an unknown prefix).
+const GROUP = /^\([\w.,-]+\)$/
 const URL_CHARS = /^[A-Za-z0-9\-._~!$&'()*+,;=:@%[\]{}\0/]*$/
-export function urlPattern(text, { inCall = false } = {}) {
+export function urlPattern(text, { inCall = false, nav = false } = {}) {
   if (!text || text.length > 400) return null
   let s = text
   const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]*/.exec(s)
@@ -91,7 +93,13 @@ export function urlPattern(text, { inCall = false } = {}) {
     lead = true
   }
   if (!URL_CHARS.test(s) || s.includes('//') || s.includes('..') || s.startsWith('/*')) return null
-  const segs = s.split('/').filter(Boolean)
+  // a group (`(tabs)`, `(a,b)`) names a folder, never a segment of the URL: Expo Router and the App
+  // Router accept it in a path and drop it, as a screen's own path does (fileSegs)
+  const all = s.split('/').filter(Boolean), segs = all.filter((g) => !GROUP.test(g))
+  // the groups it names pick among screens of one path (`/(people)/[id]`, `/(places)/[id]`): hashed apart
+  const groups = all.filter((g) => GROUP.test(g)).map(hashSeg)
+  // a path of groups alone (`/(app)/(tabs)`) is the root screen of that group: no segment to hash
+  if (!segs.length && all.length && all.length <= 16) return { toks: [], lead, groups }
   if (!segs.length || segs.length > 16) return null
   const toks = []
   let lits = 0
@@ -100,8 +108,9 @@ export function urlPattern(text, { inCall = false } = {}) {
     if (g.includes('\0') || /^(:[\w-]+\??|\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\*)$/.test(g) || /%[a-zA-Z]/.test(g)) toks.push('*')
     else { if (/\p{L}/u.test(g)) lits++; toks.push(hashSeg(g)) }
   }
-  if (!lits) return null
-  return { toks, lead }
+  // a path of parameters alone (`/${lng}`) is too vague for a URL, never for a navigation: up to 3 segments
+  if (!lits && !(nav && toks.length <= 3)) return null
+  return { toks, lead, groups }
 }
 // A screen's name given to navigation (React Navigation): `Profile`, `user-detail`
 const SCREEN_NAME = /^[A-Za-z][\w-]{0,80}$/
@@ -520,6 +529,28 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
     if (/(^|\.)Screen$/.test(nm) && at.get('name') && lit(at.get('name')) !== null) {
       const name = lit(at.get('name'))
       consumed.add(at.get('name').id)
+      // a screen renders something: a component, getComponent, or a render function as its child. A
+      // file-based router's layout (`<Stack.Screen name="chat" options={…} />`) only sets options for a
+      // screen its file declares
+      const body = n.type === 'jsx_opening_element' && named(n.parent).some((c) => c.type === 'jsx_expression')
+      const own = at.has('component') || at.has('getComponent') || body
+      // a tab or a drawer item is a way the user goes: a press from the screens beside it (those under its
+      // layout, or its navigator's), unless its options hide its button
+      const bar = /(^|\.)(Tabs?|BottomTabs?|TopTabs?|Drawer)\.Screen$/.exec(nm)
+      const opts = at.get('options')
+      if (bar && !(opts && /\bhref\s*:\s*null\b|display\s*:\s*['"]none['"]|tabBar(Button|ItemButton)\s*:\s*\(\s*\)\s*=>\s*null/.test(opts.text))) {
+        const shown = (opts && opts.type === 'object' && ['title', 'tabBarLabel', 'drawerLabel'].map((k) => lit(pairVal(opts, k))).find((x) => x)) || name
+        const g = navGuard(at.get('name'))
+        const guard = { when: g ? g.when : [], on: `press of <${/Drawer/.test(bar[2]) ? 'Drawer' : 'Tab'} "${String(shown).slice(0, 40)}">`, by: 'user' }
+        const fr = /^(?:(.*?)\/)?app\/(.+)$/.exec(relPath)
+        if (own) addRef({ kind: 'screen', named: 1, toks: [hashSeg(name)], lead: false, method: null, line: line(n), src: srcAt(line(n)), guard })
+        else if (fr && fileBase === '_layout') {
+          const text = '/' + [...fr[2].split('/').slice(0, -1), ...name.split('/').filter((x) => x !== 'index')].join('/')
+          const u = text === '/' ? { toks: [], groups: [] } : urlPattern(text, { nav: true })
+          if (u) addRef({ kind: 'screen', named: 0, toks: u.toks, lead: false, groups: u.groups || [], method: null, line: line(n), src: srcAt(line(n)), guard })
+        }
+      }
+      if (!own) return
       addRoute({ kind: 'screen', method: null, path: name, framework: 'react-navigation', handler: screenComponent(at.get('component')) || screenComponent(at.get('getComponent')), line: line(n), router: 'nav' })
     }
   }
@@ -786,7 +817,7 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
       if (p.type === 'jsx_expression' || p.type === 'parenthesized_expression') { x = p; continue }
       if (p.type === 'jsx_attribute') {
         const attr = p.namedChild(0)?.text, el = p.parent && field(p.parent, 'name')?.text
-        return { kind: attr === 'href' && /^(Link|Redirect)$|\.Link$/.test(el || '') ? 'screen' : 'any' }
+        return attr === 'href' && /^(Link|Redirect)$|\.Link$/.test(el || '') ? { kind: 'screen', nav: true } : { kind: 'any' }
       }
       if (p.type === 'arguments' || p.type === 'argument_list') {
         const call = p.parent, c = callee(call)
@@ -796,7 +827,9 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
         if (!key && /^(Sprintf|sprintf|format|Format)$/.test(c.name) && argsOf(call)[0]?.id === x.id) { x = call; continue }
         const verb = VERB_OF(c.name)
         if (verb && !key) return { kind: 'http', method: verb, inCall: true }
-        if (/^redirect(_to)?$/.test(c.name) && !key) return { kind: 'http', method: 'GET', inCall: false } // a redirect is followed with a GET
+        // Next's `redirect('/x')` (no receiver) lands on a page or a GET route: either; any other redirect is followed with a GET
+        if (/^(redirect|permanentRedirect)$/.test(c.name) && !c.recv && family === 'js' && !key) return { kind: 'any', method: 'GET', inCall: false, nav: true }
+        if (/^redirect(_to)?$/.test(c.name) && !key) return { kind: 'http', method: 'GET', inCall: false }
         // a generated client's `client.get<…>({ url: '/x' })`: one request object, the verb its callee
         if (verb && /^(url|path|uri)$/.test(key) && argsOf(call).length === 1) return { kind: 'http', method: objMethod || verb, inCall: true }
         if (/^(get|post|put|patch|delete)For(Object|Entity|Location)$/.test(c.name)) return { kind: 'http', method: c.name.replace(/For.*$/, '').toUpperCase(), inCall: true }
@@ -807,7 +840,7 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
           return { kind: 'http', method, inCall: true }
         }
         if ((c.name === 'uri' || c.name === 'url') && c.recv && /^(call_expression|method_invocation)$/.test(c.recv.type)) { const v = VERB_OF(callee(c.recv)?.name); return { kind: 'http', method: v, inCall: true } }
-        if (NAV_CALLS.has(c.name) && (NAV_RECV.test(recvText) || c.name === 'navigate')) return { kind: 'screen', inCall: false }
+        if (NAV_CALLS.has(c.name) && (NAV_RECV.test(recvText) || c.name === 'navigate')) return { kind: 'screen', inCall: false, nav: true }
         if (BROWSER_NAV(c.name, recvText)) return { kind: 'screen', inCall: false }
         return { kind: objMethod ? 'http' : 'any', method: objMethod, inCall: false }
       }
@@ -838,13 +871,13 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
           const s = lit(v)
           if (!SCREEN_NAME.test(s)) continue
           consumed.add(v.id)
-          addRef({ kind: 'screen', named: 1, toks: [hashSeg(s)], lead: false, method: null, line: line(v), src: srcAt(line(v)) })
+          addRef({ kind: 'screen', named: 1, toks: [hashSeg(s)], lead: false, method: null, line: line(v), src: srcAt(line(v)), guard: family === 'js' ? navGuard(v) : null })
         }
       }
     }
     if (family === 'js' && (t === 'jsx_self_closing_element' || t === 'jsx_opening_element')) {
       const at = attrs(n), sc = at.get('screen')
-      if (sc && lit(sc) !== null && SCREEN_NAME.test(lit(sc))) { consumed.add(sc.id); addRef({ kind: 'screen', named: 1, toks: [hashSeg(lit(sc))], lead: false, method: null, line: line(sc), src: srcAt(line(sc)) }) }
+      if (sc && lit(sc) !== null && SCREEN_NAME.test(lit(sc))) { consumed.add(sc.id); addRef({ kind: 'screen', named: 1, toks: [hashSeg(lit(sc))], lead: false, method: null, line: line(sc), src: srcAt(line(sc)), guard: family === 'js' ? navGuard(sc) : null }) }
     }
     const parts = t === 'binary_expression' || t === 'binary_operator' ? concat(n) : null
     if (parts) {
@@ -860,14 +893,20 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
     return false
   }
   const emit = (n, text) => {
-    if (routeTree || !text.includes('/') || !urlPattern(text, { inCall: true })) return // climb only for what may be a URL
-    const ctx = pairedMethod.has(n.id) ? { kind: 'http', method: pairedMethod.get(n.id), inCall: true } : ctxOf(n)
-    const u = urlPattern(text, { inCall: !!ctx.inCall })
+    // `/` alone is the root screen where the code navigates (`<Link href="/">`, `router.push('/')`), and nothing elsewhere
+    const root = /^\/(?:[?#].*)?$/.test(text)
+    // a screen's path built where it is not navigated to (a helper returns it, a table holds it): the
+    // value of a `pathname`, the href object a router takes, or a path naming a group, which no URL does
+    const screenish = family === 'js' && (text.split(/[/?#]/).some((g) => GROUP.test(g)) || (n.parent?.type === 'pair' && field(n.parent, 'key')?.text === 'pathname'))
+    if (routeTree || !text.includes('/') || (!root && !urlPattern(text, { inCall: true, nav: screenish }))) return // climb only for what may be a URL
+    let ctx = pairedMethod.has(n.id) ? { kind: 'http', method: pairedMethod.get(n.id), inCall: true } : ctxOf(n)
+    if (screenish && ctx.kind === 'any' && !ctx.method) ctx = { kind: 'screen', inCall: false, nav: true }
+    const u = root ? (ctx.kind === 'screen' ? { toks: [], lead: false } : null) : urlPattern(text, { inCall: !!ctx.inCall, nav: !!ctx.nav })
     if (!u) return
     const k = `${line(n)}|${u.toks.join('/')}`
     if (seenRef.has(k)) return
     seenRef.add(k)
-    addRef({ kind: ctx.kind, named: 0, toks: u.toks, lead: u.lead, method: ctx.method || null, line: line(n), src: srcAt(line(n)) })
+    addRef({ kind: ctx.kind, named: 0, toks: u.toks, lead: u.lead, groups: u.groups || [], method: ctx.method || null, line: line(n), src: srcAt(line(n)), guard: ctx.nav && family === 'js' ? navGuard(n) : null })
   }
   walk(tree.rootNode, root)
   out.refs = refs
@@ -961,6 +1000,16 @@ function fileRoutes(tree, lang, rel, out, addRoute) {
       for (const v of ex.verbs) addRoute({ method: v.verb, path: p, framework: 'nextjs', handler: { name: v.name, qual: '' }, handlerLine: v.line, line: v.line, router: 'file' })
       return
     }
+    if (file === 'page') { // Next.js App Router: a page is a screen, served where the package uses Next (resolveRoutes)
+      const ex = exportsOf(tree)
+      if (ex.default) addRoute({ kind: 'screen', method: null, path: '/' + fileSegs(under).join('/'), framework: 'nextjs', handler: ex.default.name ? { name: ex.default.name, qual: '' } : null, handlerLine: ex.default.line, line: ex.default.line || 1, router: 'file', appRoot: root })
+      return
+    }
+    if (file === 'not-found') { // Next.js: what a URL with no page shows, a screen at <folder>/+not-found
+      const ex = exportsOf(tree)
+      if (ex.default) addRoute({ kind: 'screen', method: null, path: '/' + [...fileSegs(under), '+not-found'].join('/'), framework: 'nextjs', handler: ex.default.name ? { name: ex.default.name, qual: '' } : null, handlerLine: ex.default.line, line: ex.default.line || 1, router: 'file', appRoot: root })
+      return
+    }
     if (NEXT_FILES.test(file)) return
     const base = file.replace(SCREEN_PLATFORM, '')
     if (base.endsWith('+api')) { // Expo API routes
@@ -969,7 +1018,8 @@ function fileRoutes(tree, lang, rel, out, addRoute) {
       for (const v of ex.verbs) addRoute({ method: v.verb, path: p, framework: 'expo-router', handler: { name: v.name, qual: '' }, handlerLine: v.line, line: v.line, router: 'file', appRoot: root })
       return
     }
-    if (base.startsWith('_') || base.startsWith('+')) return // a layout, +not-found, +html, +native-intent
+    // a layout, +html, +native-intent; +not-found is what a link with no screen shows, a screen
+    if (base.startsWith('_') || (base.startsWith('+') && base !== '+not-found')) return
     if (!/\.(tsx|ts|jsx|js)$/.test(rel)) return // Expo Router reads no other extension as a screen
     const ex = exportsOf(tree)
     if (!ex.default || !ex.default.comp) return
@@ -985,6 +1035,18 @@ function fileRoutes(tree, lang, rel, out, addRoute) {
     const segs = pa[1].replace(/\.(tsx|ts|jsx|js|mjs)$/, '').split('/')
     if (segs[segs.length - 1] === 'index') segs.pop()
     addRoute({ method: 'ANY', path: '/' + ['api', ...segs].join('/'), framework: 'nextjs', handler: ex.default.name ? { name: ex.default.name, qual: '' } : null, handlerLine: ex.default.line, line: ex.default.line || 1, router: 'file' })
+    return
+  }
+  // Next.js Pages Router: a component under pages/ is a screen (not _app, _document, _error), served
+  // where the package uses Next (resolveRoutes): a test's page objects under e2e/pages/ never are
+  const pg = /^(?:(.*?)\/)?pages\/(.+)\.(tsx|jsx|js|ts)$/.exec(rel)
+  if (pg) {
+    const segs = pg[2].split('/')
+    if (segs.some((g) => g.startsWith('_') || g === 'node_modules')) return
+    const ex = exportsOf(tree)
+    if (!ex.default || !ex.default.comp) return
+    if (segs[segs.length - 1] === 'index') segs.pop()
+    addRoute({ kind: 'screen', method: null, path: '/' + segs.join('/'), framework: 'nextjs', handler: ex.default.name ? { name: ex.default.name, qual: '' } : null, handlerLine: ex.default.line, line: ex.default.line || 1, router: 'file', appRoot: pg[1] ? `${pg[1]}/pages` : 'pages' })
   }
 }
 

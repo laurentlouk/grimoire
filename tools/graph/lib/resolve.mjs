@@ -129,6 +129,27 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       const m = /^module\s+(\S+)/m.exec(readRepoText(repoAbs, path.posix.join(d, 'go.mod'), { root: repoReal() }) || ''); if (m) goModules.push({ dir: d, module: m[1] })
     }
   }
+  // Cargo.toml is not indexed either: each crate's manifest, read once ({ dir, toml }). crateRoots: a
+  // crate by the name code uses for it (`[package]` or `[lib]` name, `-` read as `_`) → the folder of
+  // its library's root file (`src/lib.rs`, or `[lib] path`): `use my_crate::a::b` from its own binary or
+  // its integration tests, or from another crate of the workspace, is `a/b` there
+  const cargo = []
+  const crateRoots = new Map()
+  if (files.some((f) => f.lang === 'rust')) {
+    const dirs = new Set([...fileById.values()].filter((f) => f.family === 'rust').flatMap((f) => { const up = []; for (let x = f.dir; ; x = path.posix.dirname(x)) { up.push(x); if (x === '.' || x === '/') break } return up }))
+    for (const d of dirs) {
+      const toml = readRepoText(repoAbs, path.posix.join(d, 'Cargo.toml'), { root: repoReal() })
+      if (toml === null) continue
+      cargo.push({ dir: d, toml })
+      const tables = toml.split(/^[ \t]*\[/m) // each table up to the next header
+      const nameIn = (t) => (t ? (/^\s*name\s*=\s*"([^"]+)"/m.exec(t) || [])[1] : null)
+      const pkg = tables.find((t) => /^package\]/.test(t)), lib = tables.find((t) => /^lib\]/.test(t))
+      const libPath = (lib && (/^\s*path\s*=\s*"([^"]+)"/m.exec(lib) || [])[1]) || 'src/lib.rs'
+      const libFile = path.posix.normalize(path.posix.join(d, libPath))
+      if (![...fileById.values()].some((f) => f.path === libFile)) continue // a binary alone: no library to name
+      for (const n of [nameIn(pkg), nameIn(lib)]) if (n && !crateRoots.has(n.replace(/-/g, '_'))) crateRoots.set(n.replace(/-/g, '_'), path.posix.dirname(libFile))
+    }
+  }
   const namespaces = new Map()
   for (const n of nodes) if (n.kind === 'namespace') add(namespaces, n.name, fileById.get(n.file_id))
   // JavaScript and TypeScript: the bundler's view (js-modules.mjs), from every file of the repository
@@ -174,6 +195,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
         const own = path.posix.basename(noExt(from.path))
         const modDir = /^(mod|lib|main)$/.test(own) ? from.dir : path.posix.join(from.dir, own)
         if (segs[0] === 'crate') segs = segs.slice(1)
+        else if (crateRoots.has(segs[0]) && segs.length > 1) { base = crateRoots.get(segs[0]); segs = segs.slice(1) } // a crate of the repository, by its name
         else if (segs[0] === 'self') { base = modDir; segs = segs.slice(1) }
         else if (segs[0] === 'super') { base = modDir; while (segs[0] === 'super') { base = path.posix.dirname(base); segs = segs.slice(1) } }
         if (flags.mod) base = modDir
@@ -351,11 +373,8 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   // property path with no call (`Api.users`, `App\Models\User`) is left to the rules below.
   const moduleNames = new Set([...fileById.values()].flatMap((f) => [path.posix.basename(noExt(f.path)), ...f.dir.split('/')]).flatMap((m) => [m, m.replace(/-/g, '_')]))
   for (const n of nodes) if (n.kind === 'module') moduleNames.add(n.name)
-  if (files.some((f) => f.lang === 'rust')) { // a crate is named by its Cargo.toml, not its folder (`lib/` → `my_lib`)
-    const dirs = new Set([...fileById.values()].filter((f) => f.family === 'rust').flatMap((f) => { const up = []; for (let x = f.dir; ; x = path.posix.dirname(x)) { up.push(x); if (x === '.' || x === '/') break } return up }))
-    for (const d of dirs) {
-      const toml = readRepoText(repoAbs, path.posix.join(d, 'Cargo.toml'), { root: repoReal() })
-      if (toml === null) continue
+  { // a crate is named by its Cargo.toml, not its folder (`lib/` → `my_lib`)
+    for (const { toml } of cargo) {
       const tables = toml.split(/^[ \t]*\[/m) // each table up to the next header
       for (const t of tables.filter((sec) => /^(package|lib)\]/.test(sec))) { const m = /^\s*name\s*=\s*"([^"]+)"/m.exec(t); if (m) moduleNames.add(m[1].replace(/-/g, '_')) }
       for (const t of tables.filter((sec) => /^(dev-|build-)?dependencies\]/.test(sec))) for (const m of t.matchAll(/^\s*([\w-]+)\s*=\s*\{[^}\n]*\bpath\s*=/gm)) moduleNames.add(m[1].replace(/-/g, '_')) // a local path crate
@@ -488,9 +507,12 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     return (byName.get(`${from.family}|${ft}`) || []).length ? null : EXTERNAL
   }
   const returned = (qtype, from, b, srcNode, prod, d = 0) => {
-    if (d > 3) return null
+    // a chain is as deep as the code writes it (`ctx.app()?.repository.user.get_user(id).await.into_gql()?`:
+    // five steps); the extractor's 400-character cap on a deferred type bounds it (bindings.mjs)
+    if (d > 7) return null
     let k, qual, name
     try { [k, qual, name] = JSON.parse(qtype.slice(DEFERRED.length)) } catch { return null }
+    if (Array.isArray(qual)) qual = DEFERRED + JSON.stringify(qual) // a nested step (bindings.mjs deferred)
     if (typeof name !== 'string' || typeof qual !== 'string') return null
     // `self.repo`, `s.repo`: the type of the field, as the class declares it, read in the class's file
     if (k === 'F') {
@@ -507,8 +529,22 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       else if (!Array.isArray(types) || !types.length) return null // a dependency's value or an unknown one: what its method returns is not known here
       else picked = membersUp(types, callables)
       // a getter the code does not write (`#[derive(Getters)]`, a macro): `x.orbit()` on a type that
-      // declares no method `orbit` but a field `orbit` returns what the field holds
-      if (!picked.length && !ext) { const ft = fieldType(types, name, from, prod); if (Array.isArray(ft)) return ft }
+      // declares no method `orbit` but a field `orbit` (or one only a derive generates, extract.mjs)
+      // returns what the field holds; `orbit_mut()` too
+      if (!ext && !picked.some((c) => c.via !== 'derive')) {
+        const ft = fieldType(types, name, from, prod) || (name.endsWith('_mut') ? fieldType(types, name.slice(0, -4), from, prod) : null)
+        if (Array.isArray(ft)) return ft
+        if (picked.length) return null
+      }
+      // a trait the repository implements for a wrapper the typing looks through (`impl IntoGql for
+      // Result<T>`): the value was typed as what the wrapper holds, so a method its type lacks may be
+      // that trait's (never a standard-library name). One returning the wrapper's parameter
+      // (`into_gql(self) -> Result<T, GqlError>`, read through as `T`) hands that value back
+      if (!ext && !picked.length && !COMMON_METHODS[from.family]?.has(name)) {
+        const w = wrapperTraitsOf(from.family), via = w.length ? membersUp(w, callables) : []
+        if (via.length && via.every((c) => c.returns && TYPE_PARAM.test(c.returns))) return types
+        picked = via
+      }
     } else if (k === 'S' || (k === 'B' && IMPLICIT_SELF.has(from.family))) {
       const st = srcNode ? enclosingType(srcNode) : null
       picked = st ? membersUp([st], callables) : []
@@ -602,9 +638,11 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   }
 
   // a call the rules below give to a dependency (its value, its type, a name the language or runtime
-  // owns): marked, so the calls left unlinked are only those nothing decided (reach.mjs unresolved)
-  const depIns = db.prepare('UPDATE refs SET dep = 1 WHERE rowid = ?')
-  const dep = (r) => { if (r.rid) depIns.run(r.rid) }
+  // owns): marked 1, so the calls left unlinked are only those nothing decided (reach.mjs unresolved).
+  // A call linked is marked 2: its edge may cite another line, since an edge is kept once per caller
+  // and callee (the second `RetentionClass::Serious.deadline(…)` of a test is no lead for another `deadline`)
+  const depIns = db.prepare('UPDATE refs SET dep = ? WHERE rowid = ?')
+  const dep = (r) => { if (r.rid) depIns.run(1, r.rid) }
   for (let r of refs) {
     const from = fileById.get(r.file_id)
     const b = bind.get(from.id) || { names: new Map(), quals: new Map(), files: new Set(), spaces: new Set() }
@@ -750,7 +788,13 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       if (!pick) {
         const types = classesNamed(from.family, qLast)
         const members = types.length ? membersUp(types, withFields) : []
-        if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: members.length === 1 || types.length === 1 ? 'qualified' : 'ambiguous' }
+        // `RetentionClass::Serious.deadline()`, `Color.RED.rgb()`: a variant or a constant of a repository
+        // enum is a value of that enum (no type of the repository is named like the variant)
+        const segs = qual.split(/::|\./)
+        const enums = !types.length && segs.length > 1 && /^\p{Lu}/u.test(qLast) && !/[(\[]/.test(qual) ? classesNamed(from.family, segs[segs.length - 2]).filter((t) => t.kind === 'enum') : []
+        const ofEnum = enums.length ? membersUp(enums, withFields) : []
+        if (ofEnum.length) pick = { nodes: ofEnum.slice(0, MAX_AMBIGUOUS), conf: enums.length === 1 ? 'typed' : 'ambiguous' }
+        else if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: members.length === 1 || types.length === 1 ? 'qualified' : 'ambiguous' }
         else if (/^[A-Z]/.test(qLast) && !types.length && !/[.(]/.test(qual)) { dep(r); continue } // a type the repo does not define: a dependency
         // `Story.where(…)`, `Hat.active`: a repository type that declares no such member, itself or up
         // its supertypes, inherits it from a framework; another type's member of that name is not it
@@ -776,6 +820,9 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
         // never the caller itself (Nest, Spring and Django delegation would read as self-recursion and
         // hide the real callee's callers). Where that guard removed a candidate, the name decides
         // nothing: the call stays an unlinked site rather than a guess at another class's method.
+        // a name a derive also generates (`#[derive(Setters)]` gives `set_photo`): which type's method it
+        // calls, only the receiver's type says (still a possible caller)
+        if (cands.some((c) => c.via === 'derive')) continue
         const ownField = /^(this|self|@)[.>-]*[\p{L}_$][\p{L}\p{N}_$]*$/u.test(qual) || (/^(this|self)\??\.[\p{L}_$]/u.test(qual) && !qual.includes('('))
         const methods = guess.filter((c) => c.kind === 'method' || c.kind === 'constructor' || (c.parent_id && CLASSY.has(nodeById.get(c.parent_id)?.kind)))
         const kept = methods.filter((c) => !(srcNode && c.id === srcNode.id) && !(ownField && selfType && c.parent_id === selfType.id))
@@ -807,6 +854,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     stats.resolved++
     const src = srcNode ? srcNode.id : from.node_id
     for (const c of pick.nodes) emit(src, c.id, 'CALLS', pick.conf, r.line)
+    if (r.rid) depIns.run(2, r.rid)
   }
   if (contractRefs.length) { const sig = db.prepare('SELECT signature FROM nodes WHERE id = ?'); const sel = linkContracts({ refs: contractRefs, nodes, nodeById, byName, fileById, bindOf: (fid) => bind.get(fid), emit, signatureOf: (id) => sig.get(id)?.signature || '' }); if (sel) { stats.calls += sel.calls; stats.resolved += sel.resolved } }
   if (hclRefs.length) { const h = linkHcl({ refs: hclRefs, nodes, fileById, emit }); stats.calls += h.calls; stats.resolved += h.resolved }

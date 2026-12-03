@@ -160,7 +160,7 @@ export function extract(tree, lang, isTestFile, file = null) {
       else if (c && c.qual && spec.bareValues === false && /^[\p{Ll}_][\p{L}\p{N}_]*[!?]?$/u.test(c.qual) && !SELFISH.test(c.qual) && !local(ctx, c.qual)) ref({ kind: 'call', name: c.qual, qual: '', qtype: null, line, src: ctx.fn })
     }
     if (!found.length && (call || VALUE_ANY.has(t))) for (const v of valueSlots(node, !!call, t)) for (const c of valueNames(v, spec)) value(c, ctx, line)
-    if (spec.tokenCalls && spec.tokenCalls[t]) for (const c of spec.tokenCalls[t](node, anc)) if (IDENT.test(c.name)) ref({ kind: 'call', name: c.name, qual: c.qual, qtype: typed(c.qual, ctx), line, src: ctx.fn })
+    if (spec.tokenCalls && spec.tokenCalls[t]) for (const c of spec.tokenCalls[t](node, anc)) if (IDENT.test(c.name)) ref({ kind: 'call', name: c.name, qual: c.qual, qtype: typed(c.qual, ctx), line: c.line || line, src: ctx.fn })
 
     const d = spec.defs[t]
     let kind = typeof d === 'function' ? d(node) : d || null
@@ -207,6 +207,17 @@ export function extract(tree, lang, isTestFile, file = null) {
           // each typed field is also kept as a `field` ref of its class: a method outside the class's
           // body (a Rust `impl` block, a Go method, often in another file) reads it at resolution
           for (const [f, t] of fieldBindings(node, spec)) { for (const pre of ['this.', 'self.', 'this->']) types.set(`${pre}${f}`, t); if (IMPLICIT_THIS.has(lang)) types.set(f, t); ref({ kind: 'field', name: f, qual: '', qtype: t, line, src: idx }) }
+          // the accessors a derive generates (langs.mjs accessors): methods of the type no source
+          // declares, each at its field's line, which only a typed receiver links; a name guess never
+          // does (resolve.mjs)
+          if (spec.accessors) {
+            const own = symbols[idx], seen = new Set()
+            for (const m of spec.accessors(node)) {
+              if (!IDENT.test(m.name) || seen.has(m.name)) continue
+              seen.add(m.name)
+              symbols.push({ kind: 'method', name: m.name, qualname: `${own.qualname}.${m.name}`, parent: idx, container: null, line: m.line, endLine: m.line, signature: `#[derive] ${m.name}`, isTest: own.isTest, via: 'derive' })
+            }
+          }
         }
         const locals = CALLABLE.has(kind) ? scope(ctx.locals) : ctx.locals
         next = { parent: idx, fn: CALLABLE.has(kind) ? idx : ctx.fn >= 0 ? ctx.fn : idx, scopeType: null, scopeOwner: -2, types, locals }

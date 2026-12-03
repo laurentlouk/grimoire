@@ -170,6 +170,44 @@ console.log('\n1b · declarations, file by file')
   }
   ok(files > 100 && skippedN > 0 && !differ.length, `the walk's pre-check: ${skippedN} of ${files} fixture files skipped, none reading differently${differ.length ? ` (${differ.slice(0, 5).join(', ')})` : ''}`)
   ok(!mayHoldRoutes('typescript', 'src/a.ts', "import { x } from './a/b'\nexport const y = x(1)\n") && mayHoldRoutes('typescript', 'src/a.ts', "export const u = '/api/' + id\n") && mayHoldRoutes('typescript', 'src/a.ts', 'navigation.navigate(name)\n') && mayHoldRoutes('python', 'blog/urls.py', 'urlpatterns = []\n'), 'the pre-check: an import\'s path is no URL; a string with a slash, a navigation call, a urls.py are walked')
+  // what guards a navigation: the conditions around it, before it, and what sets it off (navguard.mjs)
+  const g = await read('tsx', 'app/x.tsx', [
+    "import { router, Link } from 'expo-router'",
+    'export default function X({ user, role, list, token }) {',
+    '  if (!user) return <Link href="/sign-in">Sign in</Link>',
+    "  const go = () => { try { router.push('/a') } catch (e) { router.replace('/oops') } }",
+    "  switch (role) { case 'admin': router.push('/admin'); break; default: router.push('/home') }",
+    "  if (token === 'https://h.example/x?k=canary-guard-1') router.push('/b')",
+    '  return <View>{list.length > 0 ? <Link href="/list">See all</Link> : <Link href="/empty">Nothing</Link>}{user.isPro && <Link href="/pro">Pro</Link>}<Button title="Go" onPress={go} /></View>',
+    '}',
+  ].join('\n'))
+  const gl = (ln, i = 0) => g.refs.filter((r) => r.line === ln && r.guard)[i]?.guard
+  const eq = (got, want, msg) => ok(JSON.stringify(got) === JSON.stringify(want), `${msg} (${JSON.stringify(got)})`)
+  eq(gl(3), { when: ['!user'], on: 'press of <Link "Sign in">', by: 'user' }, 'guard: an `if` around a link, the link\'s text the trigger')
+  eq(gl(4, 0), { when: ['user'], on: 'onPress of <Button "Go">', by: 'user' }, 'guard: an early exit before it (`if (!user) return` → user), and the button whose handler holds it (`onPress={go}`)')
+  eq(gl(4, 1)?.when, ['user', 'on error'], 'guard: in a catch, on error')
+  eq([gl(5, 0)?.when, gl(5, 1)?.when], [['user', "role is 'admin'"], ['user', 'role is none of its cases']], 'guard: a switch case, and its default')
+  eq(gl(6)?.when, ['user', "token === '…'"], 'guard: a string literal that is no short word (a URL, a token) is never kept')
+  // a tab bar: each tab a press from the screens under its layout, unless its options hide its button
+  const tb = await read('tsx', 'app/(app)/(tabs)/_layout.tsx', [
+    "import { Tabs } from 'expo-router'",
+    'export default function TabLayout({ admin }) {',
+    '  return (',
+    '    <Tabs>',
+    "      <Tabs.Screen name=\"index\" options={{ title: 'Discover' }} />",
+    '      {admin && <Tabs.Screen name="admin" />}',
+    "      <Tabs.Screen name=\"search\" options={{ tabBarItemStyle: { display: 'none' } }} />",
+    '      <Tabs.Screen name="hidden" options={{ href: null }} />',
+    '    </Tabs>',
+    '  )',
+    '}',
+  ].join('\n'))
+  const tab = (ln) => tb.refs.filter((r) => r.line === ln)
+  eq(tab(5).map((r) => [r.toks.length, r.groups.length, r.guard]), [[0, 2, { when: [], on: 'press of <Tab "Discover">', by: 'user' }]], 'a tab: a press of its title, to its group\'s screen (`index` is the root of `(app)/(tabs)`)')
+  eq(tab(6).map((r) => r.guard), [{ when: ['admin'], on: 'press of <Tab "admin">', by: 'user' }], 'a tab shown only under a condition keeps it')
+  eq([tab(7).length, tab(8).length, tb.routes.length], [0, 0, 0], 'a tab its options hide (`href: null`, an item styled `display: none`) is no way the user goes; a layout\'s tab is no screen')
+  eq([gl(7, 0)?.when, gl(7, 1)?.when, gl(7, 2)?.when], [['user', 'list.length > 0'], ['user', '!(list.length > 0)'], ['user', 'user.isPro']], 'guard: a ternary\'s branches, and `cond && <Link/>`')
+  ok(!JSON.stringify(g.refs).includes('canary-guard'), 'guard: no literal of a condition reaches the index')
 }
 
 // ── 2 · the fixtures ──
@@ -185,8 +223,8 @@ const q = (tool, args = {}) => call(`graph_${tool}`, args, { root: P })
 const answers = []
 const ask = async (tool, args) => { const a = await q(tool, args); answers.push(a); return a }
 await q('index')
-const all = await ask('routes')
-has(all, 'Routes (53: 44 http, 9 screen)', 'graph_routes: every route, by kind')
+const all = await ask('routes', { limit: 200 })
+has(all, 'Routes (63: 44 http, 19 screen)', 'graph_routes: every route, by kind')
 
 // Express: a mounted router, a `.route()` chain, middleware, a test and a client by URL
 has(all, 'GET /api/books/  → listBooks  express/src/controllers/books.js:3', 'express: a router mounted at a prefix (`app.use(\'/api/books\', router)`, the router from another file), its handler imported')
@@ -255,18 +293,39 @@ has(all, '* /blog/<int:pk>/  → PostDetail  django/blog/views.py:5', 'django: i
 has(await ask('routes', { query: '/blog/<int:pk>/' }), 'django/blog/test_views.py:2  in test_detail  (template)  test', 'django: a test client\'s URL')
 has(all, 'GET /api/users  → GET  next/app/api/users/route.ts:1', 'next: an App Router route file\'s exported GET')
 has(all, '* /api/hello  → handler  next/pages/api/hello.ts:1', 'next: pages/api, its default export')
-lacks(all, 'next/app/page.tsx', 'next: a page is no route of this model, and no screen (no expo-router in that package)')
+has(all, 'SCREEN /  → Home  next/app/page.tsx:1', 'next: an App Router page is a screen, in a package that uses Next')
+has(all, 'SCREEN /about  → About  next/pages/about.tsx:3', 'next: a Pages Router page is a screen')
+const lngBlog = await ask('routes', { query: '/[lng]/blog', repo: 'next' })
+has(lngBlog, 'next/app/[lng]/welcome/page.tsx:4  in Welcome  (template)', "next: `redirect(`/${lng}/blog`)` (next/navigation) lands on the page")
+has(lngBlog, 'next/pages/about.tsx:8  in BlogLink  (prefix unknown)', 'next: `<Link href="/blog">` lands on `/[lng]/blog`, a leading parameter the path leaves out (a locale a proxy adds)')
+const locHome = await ask('impact', { target: 'nexti18n/src/app/[lng]/page.tsx' })
+has(locHome, 'nexti18n/src/components/nav.tsx:4  in Nav  (prefix unknown)', 'next: `<Link href="/">` where the only home is `/[lng]` lands there (a locale a proxy adds)')
+lacks(await ask('impact', { target: 'expo/app/(tabs)/index.tsx' }), 'nexti18n/', "a root link never reaches another repository's home")
+lacks(all, 'e2e/pages', "a component under pages/ in a package that does not use Next (a test's page objects) is no screen")
+has(await ask('impact', { target: 'next/app/page.tsx' }), 'next/pages/about.tsx:4  in About  (exact)', 'next: `<Link href="/">` is the root screen, the caller\'s own package\'s')
 has(await ask('routes', { query: 'POST /api/users', repo: 'next' }), 'next/src/users.ts:7  in addUser  (exact)', 'next: fetch with { method: \'POST\' } reaches the POST route only')
 
 // Expo Router: files are screens; groups, index, layouts, +not-found; API routes
 has(all, 'SCREEN /  → Home  expo/app/(tabs)/index.tsx:3', 'expo: (tabs)/index.tsx is /')
 has(all, 'SCREEN /post/[id]  → PostScreen  expo/app/post/[id].tsx:3', 'expo: [id] is a parameter, the default export the screen')
 lacks(all, 'RootLayout', 'expo: _layout is a layout, not a route')
-lacks(all, 'NotFound', 'expo: +not-found is no route')
+has(all, 'SCREEN /+not-found  → NotFound  expo/app/+not-found.tsx:3', 'expo: +not-found is the screen a link with no screen shows')
+has(await ask('impact', { target: 'expo/app/(tabs)/settings.tsx' }), 'expo/app/(tabs)/_layout.tsx:7  in TabLayout', 'expo: a tab of the tab bar is a way to its screen')
+lacks(all, 'SCREEN (tabs)', 'expo: a layout\'s <Stack.Screen name options> sets options for a file\'s screen, and is none itself')
+has(await ask('impact', { target: 'expo/app/(tabs)/index.tsx' }), 'expo/app/+not-found.tsx:4  in NotFound  (exact)', 'expo: the not-found screen links home')
+const person = await ask('impact', { target: 'expo/app/(people)/[id].tsx' }), place = await ask('impact', { target: 'expo/app/(places)/[id].tsx' })
+has(person, 'expo/lib/links.ts:2  in personRoute', "expo: a helper's `{ pathname: '/(people)/[id]' }` is a navigation, wherever it is built")
+lacks(person, 'expo/lib/links.ts:5', 'expo: two screens of one URL: the group a navigation names picks one (not this)')
+has(place, 'expo/lib/links.ts:5  in placePath', 'expo: a path naming a group (`/(places)/${id}`) is a navigation, and its group picks the screen')
+lacks(place, 'expo/lib/links.ts:2', 'expo: two screens of one URL: the group a navigation names picks one (not that)')
 const post = await ask('routes', { query: '/post/[id]' })
 has(post, 'expo/app/(tabs)/index.tsx:5  in Home  (template)', 'expo: <Link href={{ pathname: \'/post/[id]\' }}>')
 has(post, 'expo/__tests__/home.test.tsx:4  at file level  (template)  test', 'expo: router.push(\'/post/42\') in a test')
 has(await ask('routes', { query: '/profile/[user]' }), 'in openProfile  (template)', 'expo: router.push(`/profile/${user}`)')
+has(await ask('routes', { query: '/settings', repo: 'expo' }), 'expo/app/(tabs)/index.tsx:14  in openSettings  (exact)', "expo: a path naming its groups (`router.push('/(tabs)/settings')`) is the screen's, as a screen's own path drops them")
+const home = await ask('impact', { target: 'expo/app/(tabs)/index.tsx' })
+has(home, 'expo/app/(tabs)/settings.tsx:4  in Settings.goHome  (exact)', "expo: a path of groups alone (`router.replace('/(tabs)')`) is the root screen")
+lacks(home, 'expo2/', "expo: … the caller's own package's root, never another's")
 const hello = await ask('routes', { query: '/api/hello', repo: 'expo' })
 has(hello, 'GET /api/hello  (http, expo-router)', 'expo: an +api file is an HTTP route')
 has(hello, 'expo/components/HelloButton.tsx:2  in HelloButton.load', 'expo: fetch(\'/api/hello\') reaches it')
@@ -274,6 +333,7 @@ lacks(await ask('routes', { query: '/api/hello', repo: 'next' }), 'HelloButton',
 
 // React Navigation: screens by name, callers by name
 has(all, 'SCREEN Demo  → DemoScreen  rnav/screens/DemoScreen.tsx:3', 'react-navigation: <Stack.Screen name component>')
+has(all, 'SCREEN Help', 'react-navigation: a screen rendered by its child function')
 has(all, 'SCREEN Settings  → SettingsScreen', 'react-navigation: a static config\'s screens')
 const demo = await ask('routes', { query: 'Demo', kind: 'screen' })
 has(demo, 'rnav/screens/WelcomeScreen.tsx:3  in WelcomeScreen.goNext  (name)', 'react-navigation: navigation.navigate(\'Demo\')')

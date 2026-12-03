@@ -77,7 +77,7 @@ export const TOOLS = [
     description: 'Who calls this symbol, as a tree up to `depth` hops. Each edge says how its name was resolved (same-class, typed, qualified, import, same-file, same-package; the name guesses unique-name, ambiguous and import-guess, a method on a receiver of unknown type picked because its file is imported).',
     params: { symbol: symbolParam, depth: depthParam(1, 5), strict: strictParam, repo: repoParam },
     required: ['symbol'],
-    run: (g, a) => g.calls(a, 'in'),
+    run: (g, a, ctx) => g.calls(a, 'in', ctx?.project),
   },
   {
     name: 'graph_callees',

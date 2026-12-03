@@ -107,12 +107,20 @@ There is no type checker. A call is linked by name, narrowed by what the syntax 
 - a field of the class: a typed field declaration, a constructor parameter property `constructor(private svc: Svc)`, a Kotlin `val` constructor parameter, a Python class annotation, or a field the constructor sets from a typed parameter (`this.repo = repo` / `self.repo = repo`). This is how dependency injection hands a class its collaborators;
 - a field of a Rust or Go struct, read where its methods are, however far from it: `self.repo.find()` in an `impl` block of another file, `s.repo.Find()` in a Go method of another file of the package. The struct's declaration gives the type (`repo: Arc<dyn Store + Send>` is `Store`);
 - what a call returns: `let repo = make_repo(); repo.find()`, `const c = await loadCart(); c.total()`, `make_repo().fresh().find(1).await?.rename()`. The callee is linked by syntax first (its receiver's type, self, an import, the calling file, its package), never by a name alone, and every candidate must declare the same return type. The value's type is the one that return type names, read in the callee's file;
-- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type;
+- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `let Some(mut m) = m else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type. Rust's `map_err`, `ok`, `ok_or`, `ok_or_else`, `or_else`, `unwrap_or_else`, `inspect` and `context` keep what the `Result` or the `Option` holds;
 - a type alias, followed to the type it names (`type StoreHandle = Arc<Store>` is `Store`);
-- a field read on a call's value (`ctx.hub().store.load()`: the field `store` of what `hub()` returns);
-- a method no definition holds but named like a field of the type (a derived getter, `#[derive(Getters)]`): it returns the field's type;
+- a field read on a call's value (`ctx.hub().store.load()`: the field `store` of what `hub()` returns), after `?` or `.await` too, and a field of that field. A chain of five steps types its end: `portal.app()?.stores.members.get_member(id).await.into_api_err()?`;
+- the accessors a Rust derive generates (`#[derive(Getters, CopyGetters, MutGetters, Setters)]`): `photo()`, `photo_mut()` and `set_photo(…)` are methods of the struct, each at its field's line, with the signature `#[derive] …`. A typed receiver links them, and a getter returns its field's type. A name alone never links them, and they keep a call on a receiver of unknown type from being guessed as another type's method of that name. They are no definition of the code in `graph_overview`. The attributes are read as the crates read them:
+  - `#[getset(get, set, get_mut)]` on the struct or a field: only the accessors it asks for, on the fields it reaches;
+  - `#[getset(skip)]`, `#[getter(skip)]`, `#[setters(skip)]`, `#[skip_getter]`, `#[skip_setter]`: none for that field;
+  - `with_prefix` names the getter `get_<field>`, and `#[getter(rename = "…")]` or `#[setter(rename = "…")]` names it outright;
+  - `#[setters(prefix = "…")]` sets the setter's prefix, and a file that uses `derive_setters` has none;
+  - a derive under `cfg_attr` (`#[cfg_attr(feature = "x", derive(Getters))]`) counts;
+- a method no definition holds but named like a field of the type (a getter generated another way): it returns the field's type;
+- an enum's variant (`RetentionClass::Serious.deadline(…)`): the enum's method;
+- a call in a Rust macro's arguments (`assert_eq!(RetentionClass::Ordinary.deadline(0), …)`), which the grammar leaves as unparsed tokens: read with its whole receiver path, and cited at the called name's line;
 - a trait the repository implements for a dependency's type (`impl CtxExt for dep::Ctx`): its methods are linked on a value of that type;
-- a trait the repository implements for a wrapper it looks through (`impl IntoGql for Result<T>`, or for its own `type Result<T> = …`). The value was typed as what the wrapper holds, so a method that type lacks is looked up in that trait. It links the impl's method where the repository names the wrapper itself, the trait's otherwise. A standard-library method name is never looked up this way.
+- a trait the repository implements for a wrapper it looks through (`impl IntoGql for Result<T>`, or for its own `type Result<T> = …`). The value was typed as what the wrapper holds, so a method that type lacks is looked up in that trait. It links the impl's method where the repository names the wrapper itself, the trait's otherwise. A method of that trait that returns its own type parameter (`fn into_api_err(self) -> Result<T, String>`) hands back what the value held, so the chain goes on. A standard-library method name is never looked up this way.
 
 Wrappers (`Option`, `Result`, `Arc`, `Box`, `Promise`, `Future`, `Optional` …) are looked through. A collection is not typed.
 
@@ -232,6 +240,7 @@ Every config this follows (a tsconfig's `extends`, a workspace's package.json, l
 ### How a Rust `use` is resolved
 
 - `crate::a::b` from the crate's root (`lib.rs`, `main.rs`); `self::` from the module's own folder; each `super::` one module up.
+- `<name>::a::b`, the crate's own name, from the library's root: a binary of the crate (`src/bin/tool.rs`, `main.rs`) imports its library that way. The name is `[lib] name` or `[package] name` in `Cargo.toml` (a `-` read as `_`), and the root `[lib] path` or `src/lib.rs`.
 - A module's folder is its file's for `mod.rs`, `lib.rs` and `main.rs`, and `x/` for any other `x.rs`: `use super::X` in `wallet/grant.rs` names `wallet.rs` or `wallet/mod.rs`.
 - A path that names a module and no item in it (`use super::*`, `use super::CommandService` where the type is in `mod.rs`) is that module's file.
 - A path from the crate itself (`crate::`, `self::`, `super::`) is never a dependency's, even when no file is found: a type it names is looked up in the repository, never taken for a library's.
@@ -283,7 +292,7 @@ Where the edges go blind, `graph_impact` (and `graph_diff` for each contract cha
   - A site whose very line is linked to another same-named definition is that definition's, and is not listed.
   - A site whose receiver's type the syntax states is listed only when that type is the target's owner, or one of its supertypes or subtypes. `this.userRepository.findOne()` on a `Repository<User>` is no caller of `UserService.findOne`.
 - **Mentions.** Every other line of every file of the project naming it as a whole word: a function passed as a value, an import the resolver could not follow, a string key, an object key, a property, config, markup, scripts, docs, comments.
-  - *How it searches.* `git grep`, with `.gitignore` honoured, the graph's skips and excludes applied, and files over `maxFileKB` (an API contract file: `maxContractKB`) left out. Outside git, a directory walk.
+  - *How it searches.* `git grep`, with `.gitignore` honoured, the graph's skips and excludes applied, and files over `maxFileKB` (an API contract file: `maxContractKB`) left out. A source file over the cap is the exception. No edge starts in it, so its lines are read as text, and its hits say `(too large to index: read as text)`. Outside git, a directory walk.
   - *Never searched.* Files that may hold credentials: `.env*`, `*.env`, `.envrc`, keys and certificates, `id_rsa*` and the like, `credentials*`, `.npmrc*`, `.pypirc*`, `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `*.tfstate*`, `.docker/config.json`. They are excluded from `git grep` and skipped by the walk before any read.
   - *Already explained, so dropped.* A line already explained is dropped:
     - the target's own definition;
@@ -328,7 +337,8 @@ As MCP tools. The plugin declares the server in `.mcp.json`; agents see `mcp__pl
 **`graph_callers`** gives, for each caller, every line it calls the target at (`call at path:line`, up to 10, then a count), under an import's alias too. Then:
 
 - the callers of what the target implements or overrides (`Through Trait.method`): a call typed to the trait may land on it;
-- the possible callers the graph could not link: each call by the name that resolution left unlinked, as in `graph_impact` ([Beyond the edges](#beyond-the-edges)). Read each one.
+- the possible callers the graph could not link: each call by the name that resolution left unlinked, as in `graph_impact` ([Beyond the edges](#beyond-the-edges)). Read each one;
+- the calls by its name in the source files too large to index (over `maxFileKB`, in the target's language family): read as text, so the receiver is not checked. A call is the name followed by `(`, in code: never in a comment, a string or the file's import. Read each one.
 
 So a caller the edges miss is still in the answer, as a site to read.
 
@@ -488,7 +498,7 @@ The SQL and the query-builder calls code sends, and the access patterns, are nev
     - A router's own `use(mw)` is its middleware.
     - A call is a declaration only when its last argument is a handler (a name, a function, a call) and its receiver is a router: one the file creates, any in a file importing a server framework, or a receiver named `app`, `router`, `server`, `fastify` or `routes`. `api.post('/x', data)` in a client is a call site.
   - *NestJS*: `@Controller('users')` (or `{ path }`) on the class, and `@Get(':id')`, `@Post()`, `@All()`… on each method. The decorated method is its handler. `@UseGuards` / `@UseInterceptors` / `@UsePipes` / `@UseFilters` (class and method) are its middleware. `app.setGlobalPrefix('api')` anywhere in the repository prefixes them all.
-  - *Next.js*: an App Router `app/**/route.ts` (`.js`, `.tsx`…) exporting `GET`, `POST`… (route groups `(x)` and slots `@x` dropped, `_private` folders skipped). And `pages/api/**`: its default export, any method. A page is no route of this model.
+  - *Next.js*: an App Router `app/**/route.ts` (`.js`, `.tsx`…) exporting `GET`, `POST`… (route groups `(x)` and slots `@x` dropped, `_private` folders skipped). And `pages/api/**`: its default export, any method. A page is a screen (below).
   - *Python*:
     - FastAPI and Flask decorators: `@app.get('/x')`, `@router.post`, `@bp.route('/x', methods=[…])` (a list, a tuple, a set or one string), `@app.api_route`.
     - Also `APIRouter(prefix=…)`, `Blueprint(url_prefix=…)`, `include_router(x.router, prefix=…)`, `register_blueprint(bp, url_prefix=…)`, `add_url_rule`, `add_api_route`.
@@ -515,8 +525,13 @@ The SQL and the query-builder calls code sends, and the access patterns, are nev
     - It is served when the package's `package.json` starts at `expo-router/entry`, or when the package imports `expo-router` and that root holds a `_layout`.
     - Paths: `(group)` folders dropped, `index` the folder's own, `[id]` a parameter, `[...rest]` the rest, `.web` / `.ios`… suffixes dropped.
     - Its default export is the screen when it may be a component (a function, a class, a call, an imported name). An object, an array or a literal (a config or a translation table) is no screen.
-    - `_layout`, `+not-found`, `+html` and `+native-intent` are not routes. An `+api` file is an HTTP route (its exported `GET`, `POST`…).
-  - *React Navigation*: `<Stack.Screen name="Profile" component={ProfileScreen} />` or `getComponent={() => ProfileScreen}` (any `*.Screen`); a static `create*Navigator({ screens: { Profile: ProfileScreen } })` (or `{ screen: X }`, `{ getComponent: () => require('./Profile').default }`: that file); and the older `createStackNavigator({ Profile: … })`. The screen's path is its name.
+    - `+not-found` is the screen a link with no screen shows, at `<folder>/+not-found`. `_layout`, `+html` and `+native-intent` are not routes. An `+api` file is an HTTP route (its exported `GET`, `POST`…).
+    - A layout's `<Stack.Screen name="chat" options={…} />` only sets options for a screen a file declares: no screen. A `<Tabs.Screen name>` (or a drawer's) is a tab, a way to its screen (below).
+  - *Next.js*: an App Router `app/**/page.tsx` (`.js`, `.jsx`, `.ts`), its default export; a Pages Router `pages/**` component (not `_app`, `_document`, `_error`, `api/`).
+    - Paths as the route files': `(group)` and `@slot` dropped, `[lng]` a parameter, `[[...slug]]` the rest.
+    - It is served when its package uses Next: `next` among its `package.json` dependencies, a `next.config.*`, or an import of `next`. A test's page objects under `e2e/pages/` never are.
+    - A `not-found.tsx` is the screen a URL with no page shows, at `<folder>/+not-found`.
+  - *React Navigation*: `<Stack.Screen name="Profile" component={ProfileScreen} />`, `getComponent={() => ProfileScreen}` or a render function as its child (any `*.Screen`; one with none of the three only sets options); a static `create*Navigator({ screens: { Profile: ProfileScreen } })` (or `{ screen: X }`, `{ getComponent: () => require('./Profile').default }`: that file); and the older `createStackNavigator({ Profile: … })`. The screen's path is its name.
 
 **Composition.** Each file's routers, groups and mounts are stored with its routes (`route_facts`). Per repository, a route's paths are its router's prefixes, each joined to its own:
 
@@ -552,6 +567,12 @@ What the call states narrows it:
   - a redirect (`redirect_to "/login"`, `redirect('/x')`: a GET);
   - a Go table-driven test case stating a method and a URL side by side (by key, `{Method: "GET", URL: "/x"}`, or by position under the struct's `url` and `method` fields). A URL `fmt.Sprintf` builds is read as what the `Sprintf` is given to.
 - **That it is a screen**: `router.push`, `router.replace`, `navigation.navigate`, `<Link href>`, `<Redirect href>`, a browser test's `page.goto` (Playwright) and `cy.visit` (Cypress).
+  - A group in its path (`router.push('/(app)/(tabs)/chat')`) is dropped from its segments, as a screen's own path drops it. It is kept apart, hashed, to pick among screens of one path (below).
+  - A `pathname` value, or a path naming a group, wherever it is built (a helper returns `{ pathname: '/(app)/(member-profile)/[id]' }`, a deep link's rewrite returns `` `/(people)/${id}` ``): no URL names a group.
+  - A tab or a drawer item: `<Tabs.Screen name="chat">` in a layout (the path from its folder), `<Tab.Screen name="Feed" component={…}>` (the name). Its press moves the user from the screens beside it. One its options hide is not: `href: null`, an item styled `display: 'none'`, a button `() => null`.
+  - `/` alone, or a path of groups alone (`/(app)`), is the root screen.
+  - A path of parameters alone (`` redirect(`/${lng}`) ``) is read here, never as a URL elsewhere.
+- **That it may be either**: Next's `redirect('/x')` and `permanentRedirect` (no receiver): a page or a GET route.
 - A string anywhere else may be either.
 - A screen's name given to navigation (`navigation.navigate('Profile')`, `push`, `replace`, `jumpTo`, a nested `{ screen: 'X' }` or `{ name: 'X' }`, `<Link screen="X">`) names a React Navigation screen.
 
@@ -574,6 +595,21 @@ Not call sites:
 - the kinds and the methods agreeing.
 
 At least one literal segment must agree. The most specific routes win: most literal segments, then fewest parameters and wildcards, then a method both state, then the caller's own repository. At most 5 ties.
+
+A navigation has four more ways in:
+
+- A path of parameters alone matches the screens of its own repository.
+- The root matches its own repository's root screen, else one of parameters alone (`/[lng]`). It never matches another repository's.
+- A path matching no screen as written may land on one whose leading segments are parameters it leaves out: `<Link href="/blog">` reaches `/[lng]/blog`, the locale a proxy adds. It says *prefix unknown*.
+- Screens of one path (`/[id]` under `(people)` and under `(places)`): the groups the navigation names keep the screens whose folders hold them all.
+
+**What guards a navigation** (`lib/navguard.mjs`, JavaScript and TypeScript). Each navigation site keeps, with its row (`route_refs.guard`):
+
+- `when`: the conditions the code checks before it, outermost first. That is an `if` around it (`!cond` in its `else`), a ternary's branch, `cond && <Link/>`, `a || go()` (`!a`), a `switch` case, a `catch` ("on error"), and each early exit before it in its block (`if (!user) return` gives `user`).
+- `on`: what sets it off. A JSX event (`onPress of <Button "Pay">`), found through the handler it names when the site sits in that handler (`onPress={pay}`). A link's press (`press of <Link "Cart">`), a `<Redirect>` rendering, an effect ("the screen loads"), a timer, a listener; else the function holding it.
+- `by`: `user` for an event the user makes, `app` for the rest.
+
+The text is code, on one line and cut. A string is kept only when it is a short word (`'admin'`); a URL, a message or a token reads `'…'`. A condition held in a value passed elsewhere (`ListEmptyComponent={!isLoading ? render : undefined}`) is not read.
 
 Each match is a `route_links` row and an edge `ROUTES_TO` from the call site's innermost definition (or its file) to the handler. So `graph_impact`, `graph_diff`, `graph_symbol` and test reach follow it like a call: a test calling a route is a test on its handler's path.
 
@@ -1117,19 +1153,33 @@ A user flows map is `docs/architecture/<name>.flows.json` (the same folder as th
 The format, grimoire's own, is documented at the top of `lib/flows.mjs`. `/grimoire:user-flows` writes and refines one.
 
 ```sh
-node tools/graph/graph.mjs flows draft [--out <file>] [--title t] [--force]   # a draft from the screens the graph found
+node tools/graph/graph.mjs flows draft [--repo r] [--out <file>] [--title t] [--force]   # a draft per app from the screens the graph found
 node tools/graph/graph.mjs flows check [<file>…]                              # check the maps; exit 1 on an error or a broken rule
 node tools/graph/graph.mjs flows touched --base <ref> [--ref <ref>] | --files a,b [--json]   # what a change touches, the paths to walk
 ```
 
 - **The check**, no model call:
   - the shape: a start, every state reached from one, no dead end, labels in the user's words, about 20 steps at most;
-  - the code: a `screen` the index has no screen for is an error, with the nearest names. With screens in the map, a screen in no state and a navigation from one drawn screen's file to another drawn screen that no step draws are warnings. The steps the code confirms are counted;
+  - the code: a `screen` the index has no screen for is an error, with the nearest names. With screens in the map, four things are warnings:
+    - a screen of the apps it draws that no map of the folder draws;
+    - a navigation from one drawn screen to another that no step draws (a layout's: from one of the screens under it);
+    - a navigation the code guards whose step states no `when`;
+    - a navigation no screen reaches (a deep link's rewrite) with no way in drawn: a step from a state outside the screens, or a start.
+
+    The steps the code confirms are counted;
   - every source with its lines, and every feature id;
   - each rule, holding or broken, with the **shortest** path of steps from a start that breaks it, in the user's words.
 
   A state only a `never` rule names is the forbidden outcome, drawn so the rule can name it: out of reach is the rule holding.
-- **The draft** (`lib/flows.mjs` draftFlows): one state per screen, the root as its start, one step per navigation the code shows between two screens, an end where nothing leaves. Every label is a guess named from the path.
+- **The draft** (`lib/flows.mjs` draftFlows): one map per app, `app.flows.json` when one repository has screens, else `<repo>.flows.json` each (`--repo` drafts one). Every screen of the app is a state, the root its start, an end where nothing leaves. One step per navigation the code shows between two screens, and per condition.
+  - States are grouped by the folder they sit in (`admin`, `(menu)`, `auth`), looking through a group or a parameter folder holding most of them. Sections of one screen join *Main*.
+  - Screens of one path (`/[id]` in two groups) are named by their file in `screen`, and labelled from their nearest group (*Member profile › id*).
+  - A navigation moves the user from each screen that reaches it: its own file's, those rendering the component or calling the hook or helper holding it (up to 8 callers or importers away, never through a test or a story), and, for a layout's, the screens under it (one step from the shallowest, its note saying how many it applies to).
+  - A navigation no screen reaches in the app's own code (a deep link's rewrite, a notification's handler) and the not-found screen are steps from an *Outside the app* state, a start. A URL another repository names (a backend's email, an API client) is no step.
+  - Tests' navigations (`expect(router.push).toHaveBeenCalledWith(…)`) are left out.
+  - A step keeps the code's condition in `when`, as code: the check warns until it is said in the user's words.
+  - Its label is the trigger: `you tap "Pay"` for a press, else `you go to …`; `by: app` when the app moves the user.
+  - Every label is a guess.
 - **What a change touches**: the states and steps whose sources, screen file or feature paths the diff names, each with the path from a start that reaches it; and each rule (to try to break, or its broken path to replay). This is what the runtime verifier and `explore` walk.
 - **The page**: the **User flows** tab draws each map (a column per step from the starts, a step back an arc, labels kept clear of the boxes and of each other), its check, a state's passport (screen, feature, code, steps in and out) and, for a chosen rule, the path that breaks it.
 - **Changes** (`lib/flows-change.mjs`): `graph_changes` ends with a *User flows* part when a map changed against the base, or the delta has a `flows` list.
@@ -2920,7 +2970,7 @@ All optional, and read as every checkout sees it: a linked worktree without its 
 | `enabled` | `enabled: false` turns every tool into a pointer back to grep |
 | `repos` | defaults to every entry of the top-level `repos[]` |
 | `exclude` | adds to the built-in skips (dependencies, build output, caches, minified and generated files, `.d.ts`) |
-| `maxFileKB` | caps the files indexed and searched for mentions |
+| `maxFileKB` | caps the files indexed and searched for mentions. A source file over it is not indexed: `graph_status` names it, and `graph_callers`, `graph_impact` and `graph_diff` read it as text |
 | `maxContractKB` | (default 4096) does the same for API contract files (`.graphql`, `.gql`, `.proto`, `openapi*` / `swagger*` `.yaml` / `.json`), which a generated schema easily takes past `maxFileKB` |
 | `data.migrations` | states a migration folder's dialect (`sqlite`, `postgres` or `mysql`) when no config of its tool says it and its SQL carries no marker. `path` is the folder, relative to its repository, prefixed with `repo:` in a project of several. It wins over every other source of the dialect |
 

@@ -18,7 +18,7 @@ import { modelLinks, LEAD_SAYS, lackText } from './data/links.mjs'
 import { docRoots } from './docs.mjs'
 import { GUESSES, guessSql, HIDDEN_GUESSES } from './resolve.mjs'
 import { keyAnswer, readsOf, readsLines, explainedLines } from './config.mjs'
-import { dispatchStarts, dispatchLines, unresolved, unresolvedLines, mentions, mentionLines, TEST_EDGES, TEST_DEPTH } from './reach.mjs'
+import { dispatchStarts, dispatchLines, unresolved, unresolvedLines, unindexed, unindexedLines, mentions, mentionLines, TEST_EDGES, TEST_DEPTH } from './reach.mjs'
 import { routesServedBy, routeLines, routeTitle } from './route-graph.mjs'
 
 export const FOOTER = 'Leads, not facts: edges are resolved by name from syntax. Open path:line before relying on any of it.'
@@ -251,6 +251,8 @@ export class Graph {
       const conf = byConf.map((e) => `${e.confidence} ${e.c}`).join(', ')
       lines.push(`${r.name}  (${r.root})  indexed ${r.indexed_at}${r.head ? ` at ${r.head.slice(0, 10)}` : ''}${fresh && fresh[r.name] ? `  ${fresh[r.name]}` : ''}`)
       lines.push(`  files: ${langs}`)
+      const over = JSON.parse(this.one('SELECT value FROM meta WHERE key = ?', `oversized:${r.name}`)?.value || '[]')
+      if (over.length) lines.push(`  not indexed, over the size cap (graph.maxFileKB): ${over.slice(0, 5).map((o) => `${o.path} (${Math.round(o.size / 1024)} KB)`).join(', ')}${over.length > 5 ? `, … ${over.length - 5} more` : ''}: callers, impact and diff read them as text`)
       lines.push(`  symbols: ${counts}   edges: ${edges || 'none'}`)
       lines.push(`  call sites resolved: ${calls.resolved}/${calls.calls}${conf ? ` (${conf})` : ''}`)
       const n = byConf.reduce((a, e) => a + e.c, 0), guessed = byConf.filter((e) => GUESSES.includes(e.confidence)).reduce((a, e) => a + e.c, 0)
@@ -374,7 +376,8 @@ export class Graph {
     })].filter(Boolean).join('\n\n')
   }
 
-  calls({ symbol, repo, depth = 1, strict = false }, dir) {
+  // project: when given, a caller's answer also reads the files too large to index (reach.mjs unindexed)
+  calls({ symbol, repo, depth = 1, strict = false }, dir, project = null) {
     const t = this.targets(symbol, { repo })
     if (t.error) return t.error
     const d = Math.max(1, Math.min(Number(depth) || 1, 5))
@@ -402,6 +405,7 @@ export class Graph {
           out.push(`Through ${this.row(u.node)} (${u.type.kind} ${u.type.qualname}, which it implements or overrides): a call typed to it may land here${via.lines.length ? '' : '; none linked'}`, ...via.lines)
         }
         out.push(...unresolvedLines(this, unresolved(this, [node, ...ups.map((u) => u.node)])))
+        if (project) out.push(...unindexedLines(this, unindexed(this, project, [node, ...ups.map((u) => u.node)])))
       }
     }
     return out.join('\n')

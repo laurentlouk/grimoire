@@ -65,7 +65,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 
-export const SCHEMA_VERSION = '28'
+export const SCHEMA_VERSION = '30'
 
 let sqlite = null
 // node:sqlite, loaded once: the index's store, and the in-memory databases data/readers/sqlite-replay.mjs replays migrations into.
@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS routes(id INTEGER PRIMARY KEY, file_id INTEGER, line 
 CREATE INDEX IF NOT EXISTS routes_file ON routes(file_id);
 CREATE INDEX IF NOT EXISTS routes_handler ON routes(handler_id);
 CREATE TABLE IF NOT EXISTS route_facts(file_id INTEGER PRIMARY KEY, facts TEXT);
-CREATE TABLE IF NOT EXISTS route_refs(id INTEGER PRIMARY KEY, file_id INTEGER, src_id INTEGER, line INTEGER, kind TEXT, method TEXT, toks TEXT, lead INTEGER, named INTEGER);
+CREATE TABLE IF NOT EXISTS route_refs(id INTEGER PRIMARY KEY, file_id INTEGER, src_id INTEGER, line INTEGER, kind TEXT, method TEXT, toks TEXT, lead INTEGER, named INTEGER, guard TEXT, groups TEXT);
 CREATE INDEX IF NOT EXISTS route_refs_file ON route_refs(file_id);
 CREATE TABLE IF NOT EXISTS route_links(ref_id INTEGER, route_id INTEGER, how TEXT);
 CREATE INDEX IF NOT EXISTS route_links_route ON route_links(route_id);

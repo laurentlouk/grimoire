@@ -137,15 +137,17 @@ export function listPaths(abs) {
   return rels
 }
 
-// Every indexable file of a repository (rels: its file list, when the caller has it already).
-export function scanRepo(repo, project, rels = listPaths(repo.abs)) {
+// Every indexable file of a repository (rels: its file list, when the caller has it already). over:
+// an array that receives the source files left out for their size ({ path, lang, size })
+export function scanRepo(repo, project, rels = listPaths(repo.abs), over = null) {
   const out = []
   for (const rel of rels) {
     const lang = langOf(rel)
     if (!lang || skipped(rel, project)) continue
     let st
     try { st = statSync(path.join(repo.abs, rel)) } catch { continue }
-    if (!st.isFile() || st.size > maxBytesOf(project, rel)) continue
+    if (!st.isFile()) continue
+    if (st.size > maxBytesOf(project, rel)) { if (over && lang !== 'other') over.push({ path: rel, lang, size: st.size }); continue }
     out.push({ path: rel, lang, size: st.size, mtime: Math.floor(st.mtimeMs) })
   }
   return out

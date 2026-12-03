@@ -1,3 +1,5 @@
+import { Link } from 'expo-router'
+
 export default function NotFound() {
-  return null
+  return <Link href="/">Go home</Link>
 }

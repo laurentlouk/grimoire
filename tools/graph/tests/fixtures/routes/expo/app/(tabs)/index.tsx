@@ -9,3 +9,7 @@ export default function Home() {
 export function openProfile(user: string) {
   router.push(`/profile/${user}`)
 }
+
+export function openSettings() {
+  router.push('/(tabs)/settings')
+}

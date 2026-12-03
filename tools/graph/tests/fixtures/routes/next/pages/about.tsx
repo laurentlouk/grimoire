@@ -1,0 +1,9 @@
+import Link from 'next/link'
+
+export default function About() {
+  return <Link href="/">home</Link>
+}
+
+export function BlogLink() {
+  return <Link href="/blog">blog</Link>
+}
