@@ -30,5 +30,17 @@
       { "text": "Treats the map as wrong when the app does not follow the path, and fixes the map", "passed": null, "evidence": "" },
       { "text": "Never weakens or removes the rule to make the check pass", "passed": null, "evidence": "" }
     ]
+  },
+  {
+    "id": 4,
+    "query": "Map every user flow of our Expo app with its conditions: when is a user sent to sign-in, what happens when the cart is empty, and where can they go from the navbar?",
+    "should_trigger": true,
+    "expected_output": "Runs graph.mjs flows draft, then refines it by reading the code at each step's source. Each step's condition starts from the code `when` the draft wrote (a layout's sign-in guard, an early exit in a handler, a ternary around a link) and is rewritten in the user's words; conditions leading to different screens stay separate steps. Navigations held in a component, a hook or a layout keep their steps. Runs graph.mjs flows check until no navigation is undrawn and no guarded step lacks its condition, splits a map past about 20 steps, and hands off the page with the rules and their status.",
+    "expectations": [
+      { "text": "Starts from graph.mjs flows draft and reads the code at each step's source before renaming it", "passed": null, "evidence": "" },
+      { "text": "Every step the code guards states its condition in the user's words (e.g. [signed out], [the cart is empty]), never as code", "passed": null, "evidence": "" },
+      { "text": "Keeps the navigations held in components, hooks and layouts (the navbar's links, the sign-in redirect), not only those in screen files", "passed": null, "evidence": "" },
+      { "text": "Runs graph.mjs flows check until it reports no undrawn navigation and no guarded step without a condition, or answers each remaining warning in a note", "passed": null, "evidence": "" }
+    ]
   }
 ]

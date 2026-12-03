@@ -19,20 +19,25 @@
 //              | { id, says, after: { state, requires: [state…] } }]   this state only after one of those
 //     hidden?: [string] }                                 the steps the drawing leaves out, in words
 // `label` is what the user sees or does, never a variable or function name; `when` is the condition, in
-// the user's words, shown in brackets. `screen` names a screen route as graph_routes lists it (an Expo
-// path, a React Navigation name); `feature` an id of a feature map (docs/features.json, scripts/
-// features.mjs); `sources` the code, as an architecture component's. A state with `end` is one the
-// user may stop in; any other state with no step out is a dead end.
+// the user's words, shown in brackets. `screen` names a screen route as graph_routes lists it (a file
+// router's path, a React Navigation name), or the screen's file when screens share a path (`/[id]` in
+// two route groups); `feature` an id of a feature map (docs/features.json, scripts/features.mjs);
+// `sources` the code, as an architecture component's. A state with `end` is one the user may stop in;
+// any other state with no step out is a dead end. A state with no `screen` and steps out of it ("Outside
+// the app") is where a link, a notification or the system brings the user in.
 //
 // Checked (analyze), with no model call:
 //   the shape   ids, references, at least one start; every state reached from a start; no dead end;
 //               labels in the user's words; about 20 steps at most (more is hard to read: coarsen the
 //               states, split the map, or list what is left out in `hidden`)
-//   the code    every `screen` is a screen the graph found; with screens in the map, every screen the
-//               graph found is in a state, and every navigation the code shows between two drawn
-//               screens has a step (a step the code does not show is counted, never an error: it may
-//               go through a component the screen renders, or a link the graph cannot read); every
-//               source exists with its lines; every `feature` is in a feature map
+//   the code    every `screen` is a screen the graph found; with screens in the map, every screen of
+//               the apps it draws is in a state of some map of the folder, every navigation the code
+//               shows between two drawn screens has a step (from each screen reaching it: its file, a
+//               component or hook it uses; from one of the screens under a layout holding it), a step
+//               the code guards states its condition (`when`), and a navigation no screen reaches (a
+//               deep link's rewrite) has a way in (a step from a state outside the screens, or a start);
+//               a step the code does not show is counted, never an error (a link the graph cannot read);
+//               every source exists with its lines; every `feature` is in a feature map
 //   the rules   each one holds, or is broken with the shortest path from a start that breaks it
 // Pure apart from the loaders at the bottom and checkSources (arch.mjs: reads the files a source names).
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
@@ -198,37 +203,75 @@ export function checkRules(doc) {
 }
 
 // ── against the code ─────────────────────────────────────────────────────────────────────────
-// idx: { screens: [{ id, repo, file, fileId, line, test, paths: [string] }], nav: [{ fileId, line, route }] }
-// (loadFlowIndex). → { screenOf: Map(state id → [screen]), unknown: [state], uncovered: [screen],
-//   undrawn: [{ from, to, a, b, at }], seen, between }
-export function bindScreens(doc, idx) {
+// idx: { screens: [{ id, repo, file, fileId, line, root, test, paths: [string] }], nav: [{ fileId, line,
+// route, from: [screen id], via, guard }] } (loadFlowIndex); maps: every map of the folder, so a screen
+// another map draws is covered. → { screenOf: Map(state id → [screen]), unknown: [state], uncovered:
+// [screen], undrawn: [{ from, to, a, b, at }], unconditioned: [{ from, to, a, b, at, when }], entries:
+// [{ to, b, at }], seen, between }
+export function bindScreens(doc, idx, maps = []) {
   const screens = (idx.screens || []).filter((s) => !s.test)
+  // a state names its screen by path, or by its file when screens share a path (`/[id]` in two groups)
   const byPath = new Map()
-  for (const s of screens) for (const p of s.paths) { if (!byPath.has(p)) byPath.set(p, []); byPath.get(p).push(s) }
+  const put = (k, s) => { if (!byPath.has(k)) byPath.set(k, []); if (!byPath.get(k).includes(s)) byPath.get(k).push(s) }
+  for (const s of screens) { for (const p of s.paths) put(p, s); put(s.file, s); put(`${s.repo}:${s.file}`, s) }
   const screenOf = new Map(), unknown = []
   for (const st of doc.states) if (st.screen) { const m = byPath.get(st.screen) || []; if (m.length) screenOf.set(st.id, m); else unknown.push(st) }
   const drawn = new Set([...screenOf.values()].flat().map((s) => s.id))
-  const uncovered = screenOf.size ? screens.filter((s) => !drawn.has(s.id)) : []
+  for (const o of maps || []) if (o && o !== doc && Array.isArray(o.states)) for (const st of o.states) if (isObj(st) && str(st.screen)) for (const s of byPath.get(st.screen) || []) drawn.add(s.id)
+  // the screens of the apps this map draws that no map draws
+  const repos = new Set([...screenOf.values()].flat().map((s) => s.repo))
+  const uncovered = screenOf.size ? screens.filter((s) => repos.has(s.repo) && !drawn.has(s.id)) : []
   // the navigation the code shows from one drawn screen's file to another drawn screen
   const statesOn = new Map() // screen id → [state ids]
   for (const [id, ms] of screenOf) for (const s of ms) { if (!statesOn.has(s.id)) statesOn.set(s.id, []); statesOn.get(s.id).push(id) }
-  const byFile = new Map()
-  for (const s of screens) if (statesOn.has(s.id)) { if (!byFile.has(s.fileId)) byFile.set(s.fileId, []); byFile.get(s.fileId).push(s) }
-  const shown = new Set((doc.steps || []).map((s) => `${s.from}>${s.to}`))
-  const pairs = new Map()
+  const byId = new Map(screens.map((s) => [s.id, s]))
+  const stepsOf = new Map()
+  for (const s of doc.steps || []) (stepsOf.get(`${s.from}>${s.to}`) || stepsOf.set(`${s.from}>${s.to}`, []).get(`${s.from}>${s.to}`)).push(s)
+  // each pair of drawn screens a navigation joins; a layout's navigation (a guard over every screen
+  // under it) is one site, drawn by one step from any of its screens, as the draft draws it
+  const pairs = new Map(), sites = [], known = new Set()
   for (const n of idx.nav || []) {
-    const to = screens.find((s) => s.id === n.route)
+    const to = byId.get(n.route)
     if (!to || !statesOn.has(to.id)) continue
-    for (const from of byFile.get(n.fileId) || []) {
-      if (from.id === to.id) continue
-      const key = `${from.id}>${to.id}`
-      if (!pairs.has(key)) pairs.set(key, { a: from, b: to, at: `${from.repo}:${from.file}:${n.line}` })
+    const from = fromOf(n, screens).map((fid) => byId.get(fid)).filter((f) => f && f.id !== to.id && statesOn.has(f.id))
+    if (!from.length) continue
+    const at = `${n.repo || from[0].repo}:${n.file || from[0].file}:${n.line}`
+    const when = n.guard && n.guard.when && n.guard.when.length ? n.guard.when : null
+    for (const f of from) known.add(`${f.id}>${to.id}`)
+    if (n.via === 'layout') { sites.push({ from: from.slice().sort((x, y) => x.paths[0].length - y.paths[0].length), b: to, at, when }); continue }
+    for (const f of from) {
+      const key = `${f.id}>${to.id}`
+      if (!pairs.has(key)) pairs.set(key, { a: f, b: to, at, guarded: [] })
+      if (when) pairs.get(key).guarded.push({ at, when })
     }
   }
-  const undrawn = []
-  for (const { a, b, at } of pairs.values()) {
-    const drawnStep = statesOn.get(a.id).some((x) => statesOn.get(b.id).some((y) => shown.has(`${x}>${y}`)))
-    if (!drawnStep) undrawn.push({ from: statesOn.get(a.id)[0], to: statesOn.get(b.id)[0], a: a.paths[0], b: b.paths[0], at })
+  const stepsBetween = (a, b) => statesOn.get(a.id).flatMap((x) => statesOn.get(b.id).flatMap((y) => stepsOf.get(`${x}>${y}`) || []))
+  const undrawn = [], unconditioned = []
+  for (const { a, b, at, guarded } of pairs.values()) {
+    const drawn = stepsBetween(a, b)
+    if (!drawn.length) { undrawn.push({ from: statesOn.get(a.id)[0], to: statesOn.get(b.id)[0], a: a.paths[0], b: b.paths[0], at }); continue }
+    // the code moves the user only under a condition, and every step drawn for it says none
+    if (guarded.length && drawn.every((s) => !s.when)) unconditioned.push({ from: drawn[0].from, to: drawn[0].to, a: a.paths[0], b: b.paths[0], at: guarded[0].at, when: guarded[0].when })
+  }
+  for (const { from, b, at, when } of sites) {
+    const drawn = from.flatMap((a) => stepsBetween(a, b))
+    const a = from[0]
+    if (!drawn.length) { undrawn.push({ from: statesOn.get(a.id)[0], to: statesOn.get(b.id)[0], a: a.paths[0], b: b.paths[0], at, layout: from.length }); continue }
+    if (when && drawn.every((s) => !s.when)) unconditioned.push({ from: drawn[0].from, to: drawn[0].to, a: a.paths[0], b: b.paths[0], at, when, layout: from.length })
+  }
+  // a navigation no screen reaches: a link, a notification or the system brings the user in, or a caller
+  // the graph cannot see. Drawn by a step into its state from a state outside the screens (no `screen`),
+  // or by that state being a start
+  const starts = new Set(doc.states.filter((st) => st.start === true).map((st) => st.id))
+  const outside = new Set(doc.states.filter((st) => !st.screen).map((st) => st.id))
+  const entries = [], entered = new Set()
+  for (const n of idx.nav || []) {
+    const to = byId.get(n.route)
+    if (!to || !statesOn.has(to.id) || fromOf(n, screens).length || entered.has(to.id) || (n.repo && n.repo !== to.repo)) continue
+    entered.add(to.id)
+    const ins = statesOn.get(to.id)
+    if (ins.some((y) => starts.has(y)) || (doc.steps || []).some((x) => ins.includes(x.to) && outside.has(x.from))) continue
+    entries.push({ to: ins[0], b: to.paths[0], at: `${n.repo || to.repo}:${n.file || to.file}:${n.line}` })
   }
   // the steps between two drawn screens the code shows a navigation for
   let between = 0, seen = 0
@@ -236,9 +279,14 @@ export function bindScreens(doc, idx) {
     const A = screenOf.get(s.from), B = screenOf.get(s.to)
     if (!A || !B || s.from === s.to || A.some((x) => B.some((y) => x.id === y.id))) continue
     between++
-    if (A.some((x) => B.some((y) => pairs.has(`${x.id}>${y.id}`)))) seen++
+    if (A.some((x) => B.some((y) => known.has(`${x.id}>${y.id}`)))) seen++
   }
-  return { screenOf, unknown, uncovered, undrawn, seen, between }
+  return { screenOf, unknown, uncovered, undrawn, unconditioned, entries, seen, between }
+}
+
+// the screens a navigation site moves the user from: the index's `from`, else its own file's screens
+export function fromOf(n, screens) {
+  return n.from || screens.filter((s) => s.fileId === n.fileId).map((s) => s.id)
 }
 
 // The feature ids of every feature map the project's repositories hold: Set | null when there is none.
@@ -253,22 +301,28 @@ export function featureIds(roots) {
   return any ? ids : null
 }
 
-// The whole check. roots (docRoots) lets it read sources and feature maps; null skips both.
+// The whole check. roots (docRoots) lets it read sources and feature maps; null skips both. maps: every
+// map of the folder (readFlows), so a screen another map draws is not reported here.
 // → { errors, warnings, info, rules, layout, code }
-export function analyze(doc, idx, roots = null) {
+export function analyze(doc, idx, roots = null, { maps = [] } = {}) {
   const { errors, warnings } = validate(doc)
   const info = []
   if (errors.length) return { errors, warnings, info, rules: [] }
-  const code = bindScreens(doc, idx || {})
+  const code = bindScreens(doc, idx || {}, maps)
   for (const s of code.unknown) {
     const last = s.screen.split('/').filter(Boolean).pop() || s.screen
     const near = (idx.screens || []).filter((x) => !x.test).flatMap((x) => x.paths).filter((p) => p.includes(last)).slice(0, 3)
     errors.push(`${s.id}: screen "${s.screen}" is no screen the graph found${near.length ? ` (did you mean ${near.map((p) => `"${p}"`).join(', ')}?)` : ''}`)
   }
-  for (const s of code.uncovered.slice(0, 10)) warnings.push(`screen "${s.paths[0]}" (${s.repo}:${s.file}) is in no state`)
-  if (code.uncovered.length > 10) warnings.push(`…and ${code.uncovered.length - 10} more screens in no state`)
-  for (const u of code.undrawn.slice(0, 10)) warnings.push(`the code goes from "${u.a}" to "${u.b}" (${u.at}), and no step draws it (${u.from} → ${u.to})`)
+  for (const s of code.uncovered.slice(0, 10)) warnings.push(`screen "${s.paths[0]}" (${s.repo}:${s.file}) is in no state of any map`)
+  if (code.uncovered.length > 10) warnings.push(`…and ${code.uncovered.length - 10} more screens in no state of any map`)
+  const fromText = (u) => (u.layout > 1 ? `the ${u.layout} screens under a layout ("${u.a}" …)` : `"${u.a}"`)
+  for (const u of code.undrawn.slice(0, 10)) warnings.push(`the code goes from ${fromText(u)} to "${u.b}" (${u.at}), and no step draws it (${u.from} → ${u.to})`)
   if (code.undrawn.length > 10) warnings.push(`…and ${code.undrawn.length - 10} more navigations no step draws`)
+  for (const u of code.unconditioned.slice(0, 10)) warnings.push(`the code goes from ${fromText(u)} to "${u.b}" only when ${u.when.join(' and ')} (${u.at}), and the step ${u.from} → ${u.to} states no condition: say when, in the user's words`)
+  if (code.unconditioned.length > 10) warnings.push(`…and ${code.unconditioned.length - 10} more guarded navigations whose step states no condition`)
+  for (const u of code.entries.slice(0, 10)) warnings.push(`the code sends the user to "${u.b}" from no screen (${u.at}): a link, a notification or the system brings them in, or a caller the graph cannot see. Draw the way in (a step into ${u.to} from a state outside the screens), or make ${u.to} a start`)
+  if (code.entries.length > 10) warnings.push(`…and ${code.entries.length - 10} more ways in from outside the screens that no step draws`)
   if (code.between) info.push(`${code.seen} of ${code.between} steps between two screens seen in the code`)
   if (roots) {
     const pseudo = { components: [...doc.states.map((s) => ({ id: s.id, sources: s.sources })), ...(doc.steps || []).map((s) => ({ id: `${s.from} → ${s.to}`, sources: s.sources }))] }
@@ -364,37 +418,132 @@ export function layoutFlows(doc) {
 export const LABEL_W = 260, LABEL_CHARS = 40 // a step's label on the drawing: its width at most, and its text cut there
 
 // ── a draft from the graph ───────────────────────────────────────────────────────────────────
-// One state per screen the graph found, one step per navigation between two of them. Every label is
-// a guess, named from the screen's path: an agent renames them for what the user sees.
-export function draftFlows(idx, { title = 'User flows', max = 30 } = {}) {
-  const screens = (idx.screens || []).filter((s) => !s.test && s.paths.length).sort((a, b) => a.paths[0].length - b.paths[0].length || (a.paths[0] < b.paths[0] ? -1 : 1)).slice(0, max)
+// One map per app (a repository with screens), every screen of it a state, grouped by the folder it sits
+// in (`admin`, `(menu)`, `auth`; a group or a parameter folder holding most of the screens is looked
+// through). One step per navigation between two screens: from each screen that reaches the site (its
+// file, a component or hook it renders, a layout above it). A step keeps what the code checks before it
+// moves the user (`when`, as code: the check warns until it is said in the user's words) and what sets
+// it off (`label`: "you tap …" for a press, `by: app` for the rest). A site in a layout guards every
+// screen under it: one step, from the shallowest of them, its note saying how many it guards. A site no
+// screen reaches (a deep link's rewrite, a notification's handler) and the not-found screen are drawn
+// from an "Outside the app" state. Every label is a guess: an agent renames them for what the user sees.
+
+// the apps to draft: the repositories with screens, most screens first
+export function draftRepos(idx) {
+  const n = new Map()
+  for (const s of idx.screens || []) if (!s.test && s.paths.length) n.set(s.repo, (n.get(s.repo) || 0) + 1)
+  return [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([r]) => r)
+}
+
+const FOLDER_WRAP = /^(\(.*\)|\[.*\])$/
+// the folders a screen sits in under its app root (`app/(app)/admin/users.tsx` → (app), admin); a
+// screen a navigator declares (no app root) sits in its navigator's file
+function foldersOf(s) {
+  if (!s.root) return [path.posix.basename(s.file).replace(/\.[^.]+$/, '')]
+  const rel = s.file.startsWith(`${s.root}/`) ? s.file.slice(s.root.length + 1) : s.file
+  return rel.split('/').slice(0, -1)
+}
+// the section of each screen: its first folder, looking through a group or a parameter holding most of
+// them; a section of one screen joins "main"
+function sectionsOf(screens) {
+  const at = new Map(screens.map((s) => [s.id, { dirs: foldersOf(s), depth: 0 }]))
+  for (let round = 0; round < 3; round++) {
+    const count = new Map()
+    for (const k of at.values()) { const d = k.dirs[k.depth] || ''; count.set(d, (count.get(d) || 0) + 1) }
+    const wrap = [...count].find(([d, c]) => FOLDER_WRAP.test(d) && c > screens.length / 2)
+    if (!wrap) break
+    for (const k of at.values()) if ((k.dirs[k.depth] || '') === wrap[0]) k.depth++
+  }
+  const sec = new Map(screens.map((s) => { const k = at.get(s.id); return [s.id, k.dirs[k.depth] || ''] }))
+  const size = new Map()
+  for (const v of sec.values()) size.set(v, (size.get(v) || 0) + 1)
+  for (const [id, v] of sec) if (size.get(v) < 2) sec.set(id, '')
+  return sec
+}
+
+export function draftFlows(idx, { title = 'User flows', repo = null } = {}) {
+  const app = repo || draftRepos(idx)[0]
+  const screens = (idx.screens || []).filter((s) => !s.test && s.paths.length && s.repo === app).sort((a, b) => a.paths[0].length - b.paths[0].length || (a.paths[0] < b.paths[0] ? -1 : 1) || (a.file < b.file ? -1 : 1))
   const idOf = new Map()
   const used = new Set()
   const human = (p) => {
-    const parts = p.split('/').filter(Boolean).map((x) => x.replace(/^[[{:(]+|[\]})]+$/g, '').replace(/^\.\.\./, '').replace(/[-_]+/g, ' ')).filter(Boolean)
+    const parts = p.split('/').filter(Boolean).map((x) => x.replace(/^[[{:(+]+|[\]})]+$/g, '').replace(/^\.\.\./, '').replace(/[-_]+/g, ' ')).filter(Boolean)
     if (!parts.length) return 'Home'
     const t = parts.join(' › ')
     return t.charAt(0).toUpperCase() + t.slice(1)
   }
-  for (const s of screens) {
-    let id = (s.paths[0].split('/').filter(Boolean).join('-').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[^a-z0-9]+|-+$/g, '') || 'home').slice(0, 56)
-    for (let k = 2; used.has(id); k++) id = `${id.replace(/-\d+$/, '')}-${k}`
-    used.add(id)
-    idOf.set(s.id, id)
+  const slug = (t, fallback) => (t.toLowerCase().replace(/\.{2,}/g, '').replace(/[^a-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[^a-z0-9]+|-+$/g, '') || fallback).slice(0, 56)
+  const unique = (id) => { for (let k = 2; used.has(id); k++) id = `${id.replace(/-\d+$/, '')}-${k}`; used.add(id); return id }
+  // screens sharing a path (`/[id]` in two groups) are told apart by their folders, and named by their file
+  const perPath = new Map()
+  for (const s of screens) perPath.set(s.paths[0], (perPath.get(s.paths[0]) || 0) + 1)
+  const shared = (s) => perPath.get(s.paths[0]) > 1
+  // from the nearest group folder: `(app)/(member-profile)/[id].tsx` → (member-profile)/[id]
+  const nameOf = (s) => {
+    if (!shared(s)) return s.paths[0]
+    const dirs = foldersOf(s), g = dirs.map((d) => /^\(.*\)$/.test(d)).lastIndexOf(true)
+    return `/${[...dirs.slice(Math.max(0, g)), path.posix.basename(s.file).replace(/\.[^.]+$/, '')].filter((x) => x !== 'index' && x !== 'page').join('/')}`
   }
+  for (const s of screens) idOf.set(s.id, unique(slug(nameOf(s).split('/').filter(Boolean).join('-'), 'home')))
+  const sec = sectionsOf(screens)
+  const names = [...new Set(screens.map((s) => sec.get(s.id)))].filter(Boolean).sort()
+  const groups = names.length ? [...names.map((n, k) => ({ id: slug(n, 'section'), label: human(n), color: COLORS[k % (COLORS.length - 1)] })), ...(screens.some((s) => !sec.get(s.id)) ? [{ id: 'main', label: 'Main', color: 'slate' }] : [])] : []
+  const groupOf = (s) => (groups.length ? (sec.get(s.id) ? slug(sec.get(s.id), 'section') : 'main') : null)
   const start = screens.find((s) => ['/', 'index', '/index'].includes(s.paths[0])) || screens[0]
-  const states = screens.map((s) => ({ id: idOf.get(s.id), label: human(s.paths[0]), screen: s.paths[0], sources: [`${s.repo}:${s.file}:${s.line}`], ...(s === start ? { start: true } : {}) }))
+  const states = screens.map((s) => ({ id: idOf.get(s.id), label: human(nameOf(s)), ...(groupOf(s) ? { group: groupOf(s) } : {}), screen: shared(s) ? s.file : s.paths[0], sources: [`${s.repo}:${s.file}:${s.line}`], ...(s === start ? { start: true } : {}) }))
   const steps = []
   const seen = new Set()
+  const byId = new Map(screens.map((s) => [s.id, s]))
+  const tapped = (on) => { const m = /^(?:on\w+|press) of <\w[\w.]*(?: "([^"]+)"| ([^>]+))?>$/.exec(on || ''); return m ? (m[1] ? `you tap "${m[1]}"` : m[2] ? `you tap ${m[2]}` : null) : null }
+  // the ways in from outside the screens: navigations no screen reaches, and the not-found screen
+  const OUT = 'outside'
+  let outId = null
+  const outside = () => {
+    if (!outId) { outId = unique(OUT); states.unshift({ id: outId, label: 'Outside the app', start: true, note: 'a link, a notification or the system opens the app: say which for each step out of here' }) }
+    return outId
+  }
   for (const n of idx.nav || []) {
-    const to = screens.find((s) => s.id === n.route)
+    const to = byId.get(n.route)
     if (!to) continue
-    for (const from of screens.filter((s) => s.fileId === n.fileId && s.id !== to.id)) {
-      const k = `${from.id}>${to.id}`
+    const g = n.guard || {}
+    const when = g.when && g.when.length ? g.when.join(' and ') : null
+    const reached = fromOf(n, screens)
+    if (!reached.length) {
+      // a way in is the app's own code (a deep link's rewrite, a notification's handler): a URL another
+      // repository names (a backend's email, a client of some API) is a link, never drawn as a step
+      if (n.repo && n.repo !== to.repo) continue
+      const k = `${OUT}>${to.id}>${when || ''}`
       if (seen.has(k)) continue
       seen.add(k)
-      steps.push({ from: idOf.get(from.id), to: idOf.get(to.id), label: `you go to ${human(to.paths[0]).toLowerCase()}`, sources: [`${from.repo}:${from.file}:${n.line}`] })
+      const step = { from: outside(), to: idOf.get(to.id), label: `you open a link to ${human(nameOf(to)).toLowerCase()}` }
+      if (when) step.when = when
+      step.sources = [`${n.repo || to.repo}:${n.file || to.file}:${n.line}`]
+      step.note = `no screen reaches this navigation in the graph${g.on ? ` (code: on ${g.on})` : ''}: a link, a notification or the system brings the user here, or a caller the graph cannot see; read the code and say which`
+      steps.push(step)
+      continue
     }
+    let from = reached.map((id) => byId.get(id)).filter((s) => s && s.id !== to.id)
+    const guards = n.via === 'layout' ? from.length : 0
+    if (n.via === 'layout') from = from.slice().sort((a, b) => a.paths[0].length - b.paths[0].length).slice(0, 1)
+    for (const f of from) {
+      const k = `${f.id}>${to.id}>${when || ''}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      const step = { from: idOf.get(f.id), to: idOf.get(to.id), label: tapped(g.on) || `you go to ${human(nameOf(to)).toLowerCase()}` }
+      if (when) step.when = when
+      if (g.by === 'app' && !tapped(g.on)) step.by = 'app'
+      step.sources = [`${n.repo || f.repo}:${n.file || f.file}:${n.line}`]
+      const notes = []
+      if (g.on) notes.push(`code: on ${g.on}`)
+      if (guards > 1) notes.push(`in a layout: it applies to the ${guards} screens under it, drawn once`)
+      else if (n.via === 'caller') notes.push('reached through a component or a function this screen uses')
+      if (notes.length) step.note = notes.join('; ')
+      steps.push(step)
+    }
+  }
+  for (const s of screens) {
+    if (!/(^|\/)\+not-found$/.test(s.paths[0]) || steps.some((x) => x.to === idOf.get(s.id))) continue
+    steps.push({ from: outside(), to: idOf.get(s.id), label: 'you open a link the app has no screen for', sources: [`${s.repo}:${s.file}:${s.line}`] })
   }
   // in the order of the states, so a draft reads the same on every index
   const order = new Map(states.map((s, i) => [s.id, i]))
@@ -403,7 +552,8 @@ export function draftFlows(idx, { title = 'User flows', max = 30 } = {}) {
   for (const s of states) if (!steps.some((x) => x.from === s.id)) s.end = true
   return {
     schema: 1, title,
-    summary: 'Drafted from the code graph: one state per screen, one step per navigation the code shows. Every label is a guess: rename each state for what the user sees and each step for what they do, merge screens that behave alike, add the outcomes no screen shows (an error, a message), and write the rules the team agrees to.',
+    summary: 'Drafted from the code graph: every screen of the app a state, grouped by its folder, and one step per navigation the code shows, with the condition the code checks (`when`) and what sets it off. Every label is a guess: rename each state for what the user sees and each step for what they do, say each condition in the user\'s words, merge screens that behave alike, split the map by journey, add the outcomes no screen shows (an error, a message), and write the rules the team agrees to.',
+    ...(groups.length ? { groups } : {}),
     states, steps, rules: [],
   }
 }
@@ -442,17 +592,65 @@ export function touchedFlows(doc, changed, { screenOf = new Map(), features = ne
 
 // ── loading ──────────────────────────────────────────────────────────────────────────────────
 // The screens the graph found and the navigation sites naming them. An index without route tables
-// (built before they existed) has none.
+// (built before they existed) has none. Each site says the screens it moves the user from (`from`):
+//   file     the screens of its own file
+//   layout   every screen under the layout holding it (`_layout.tsx`, Next's `layout.tsx`): a guard
+//   caller   the screens that reach it through the code: the component, hook or helper holding it,
+//            up to MAX_HOPS callers or importers away (`<Navbar />` on five pages: the five), never
+//            through a test or a story, and at most MAX_FROM of them (`capped` says it stopped there)
+// and what guards it (`guard`: navguard.mjs), when the index read one.
+export const MAX_HOPS = 8, MAX_FROM = 40
+const STORY = /\.stories\.[cm]?[jt]sx?$|(^|\/)\.storybook\//
+const LAYOUT = /(^|\/)(_layout|layout)\.(tsx|ts|jsx|js|mjs)$/
 export function loadFlowIndex(db) {
   try {
-    const screens = db.prepare("SELECT r.id, r.path, r.full, r.line, f.id AS file_id, f.repo, f.path AS file, f.is_test FROM routes r JOIN files f ON f.id = r.file_id WHERE r.kind = 'screen'").all()
+    const screens = db.prepare("SELECT r.id, r.path, r.full, r.line, r.app_root, f.id AS file_id, f.repo, f.path AS file, f.is_test FROM routes r JOIN files f ON f.id = r.file_id WHERE r.kind = 'screen' AND r.full IS NOT NULL").all()
       .map((r) => {
         let paths = [r.path]
         try { if (r.full) paths = JSON.parse(r.full).filter((x) => !x.test).map((x) => x.p) } catch {}
-        return { id: r.id, repo: r.repo, file: r.file, fileId: r.file_id, line: r.line, test: !!r.is_test, paths: paths.length ? paths : [r.path] }
+        return { id: r.id, repo: r.repo, file: r.file, fileId: r.file_id, line: r.line, root: r.app_root || null, test: !!r.is_test, paths: paths.length ? paths : [r.path] }
       })
-    const nav = db.prepare("SELECT rr.file_id, rr.line, rl.route_id FROM route_links rl JOIN route_refs rr ON rr.id = rl.ref_id JOIN routes r ON r.id = rl.route_id WHERE r.kind = 'screen'").all()
-      .map((n) => ({ fileId: n.file_id, line: n.line, route: n.route_id }))
+    const live = screens.filter((s) => !s.test)
+    const onFile = new Map()
+    for (const s of live) (onFile.get(s.fileId) || onFile.set(s.fileId, []).get(s.fileId)).push(s.id)
+    const hasGuard = db.prepare("SELECT 1 FROM pragma_table_info('route_refs') WHERE name = 'guard'").get()
+    const rows = db.prepare(`SELECT rr.file_id, rr.line, rr.src_id, ${hasGuard ? 'rr.guard' : 'NULL AS guard'}, rl.route_id, f.repo, f.path, f.is_test FROM route_links rl JOIN route_refs rr ON rr.id = rl.ref_id JOIN routes r ON r.id = rl.route_id JOIN files f ON f.id = rr.file_id WHERE r.kind = 'screen'`).all()
+    const nodeQ = db.prepare('SELECT n.id, n.kind, n.file_id, f.repo, f.path, f.is_test FROM nodes n JOIN files f ON f.id = n.file_id WHERE n.id = ?')
+    const callersQ = db.prepare("SELECT src FROM edges WHERE dst = ? AND kind IN ('CALLS', 'REFERENCES')")
+    const importersQ = db.prepare("SELECT e.src FROM edges e JOIN nodes n ON n.id = e.dst WHERE n.file_id = ? AND e.kind = 'IMPORTS'")
+    // the screens under a layout: its folder and below, in its repository
+    const under = (repo, file) => { const dir = path.posix.dirname(file); return live.filter((s) => s.repo === repo && (dir === '.' || s.file.startsWith(`${dir}/`))).map((s) => s.id) }
+    const memo = new Map()
+    const reach = (start) => {
+      if (memo.has(start)) return memo.get(start)
+      const found = new Set(), seen = new Set([start])
+      let frontier = [start]
+      for (let hop = 0; hop <= MAX_HOPS && frontier.length && found.size < MAX_FROM; hop++) {
+        const next = []
+        for (const id of frontier) {
+          const n = nodeQ.get(id)
+          if (!n || (hop && (n.is_test || STORY.test(n.path)))) continue
+          if (hop && onFile.has(n.file_id)) { for (const s of onFile.get(n.file_id)) found.add(s); continue }
+          if (hop && LAYOUT.test(n.path)) { for (const s of under(n.repo, n.path)) found.add(s); continue }
+          const up = n.kind === 'file' ? importersQ.all(n.file_id) : callersQ.all(id)
+          for (const { src } of up) if (!seen.has(src)) { seen.add(src); next.push(src) }
+        }
+        frontier = next
+      }
+      const out = [...found].slice(0, MAX_FROM)
+      memo.set(start, out)
+      return out
+    }
+    // a test's navigation (`expect(router.push).toHaveBeenCalledWith('/x')`) is no way a user goes
+    const nav = rows.filter((n) => !n.is_test).map((n) => {
+      let from = [], via = 'file'
+      if (onFile.has(n.file_id)) from = onFile.get(n.file_id)
+      else if (LAYOUT.test(n.path)) { from = under(n.repo, n.path); via = 'layout' }
+      else if (n.src_id) { from = reach(n.src_id); via = 'caller' }
+      let guard = null
+      try { guard = n.guard ? JSON.parse(n.guard) : null } catch {}
+      return { fileId: n.file_id, line: n.line, route: n.route_id, from, via, guard, file: n.path, repo: n.repo }
+    })
     return { screens, nav }
   } catch { return { screens: [], nav: [] } }
 }

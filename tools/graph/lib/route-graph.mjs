@@ -5,10 +5,11 @@
 //                 written, its router, its handler as named, and, once composed (resolveRoutes),
 //                 `full` (JSON: each path it serves under, `{p, test}`, test when only a test mounts
 //                 it) and handler_id (the definition). `full` NULL: not served (an Expo screen in
-//                 a package that does not use expo-router).
+//                 a package that does not use expo-router, a Next page in one that does not use Next).
 //   route_facts   per file, its routers, mounts and notes (JSON), for the composition
 //   route_refs    the places code names a route: hashed literal segments (`toks`), an unknown prefix
-//                 (`lead`), the method or kind a client call states
+//                 (`lead`), the method or kind a client call states; for a navigation, what guards it
+//                 (`guard`, JSON: navguard.mjs)
 //   route_links   ref → route, with how it matched (exact, template, prefix unknown, name)
 // Every link is also an edge ROUTES_TO from the definition holding the ref to the handler, so the
 // walks that find callers and tests (graph_impact, graph_diff, graph_symbol, test reach) follow it.
@@ -22,6 +23,7 @@ import { UNKNOWN, hashSeg, joinPath } from './routes.mjs'
 const CALLABLE = new Set(['function', 'method', 'constructor'])
 const CLASSY = new Set(['class', 'struct', 'interface', 'module', 'object'])
 const MAX_VARIANTS = 8, MAX_DEPTH = 8, MAX_TIES = 5
+const GROUP = /^\([\w.,-]+\)$/
 
 // ── writing a file's routes ──
 export function writeRoutes(db, fileId, fileNode, ids, facts) {
@@ -31,8 +33,8 @@ export function writeRoutes(db, fileId, fileNode, ids, facts) {
   for (const r of facts.routes) insR.run(fileId, r.line, r.kind, r.method || null, r.path, r.framework, r.router || null, r.handler ? JSON.stringify(r.handler) : null, r.handlerLine || null, JSON.stringify(r.middleware || []), r.appRoot || null)
   const insF = db.prepare('INSERT OR REPLACE INTO route_facts(file_id, facts) VALUES(?, ?)')
   insF.run(fileId, JSON.stringify({ scopes: facts.scopes, mounts: facts.mounts.map((m) => (m.child.call ? { ...m, child: { ...m.child, src: nodeOf(m.child.src) } } : m)), meta: facts.meta }))
-  const insX = db.prepare('INSERT INTO route_refs(file_id, src_id, line, kind, method, toks, lead, named) VALUES(?, ?, ?, ?, ?, ?, ?, ?)')
-  for (const x of facts.refs) insX.run(fileId, nodeOf(x.src), x.line, x.kind, x.method || null, x.toks.join('/'), x.lead ? 1 : 0, x.named ? 1 : 0)
+  const insX = db.prepare('INSERT INTO route_refs(file_id, src_id, line, kind, method, toks, lead, named, guard, groups) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  for (const x of facts.refs) insX.run(fileId, nodeOf(x.src), x.line, x.kind, x.method || null, x.toks.join('/'), x.lead ? 1 : 0, x.named ? 1 : 0, x.guard ? JSON.stringify(x.guard) : null, x.groups && x.groups.length ? x.groups.join('/') : null)
 }
 export function removeRoutes(db, fileId) {
   db.prepare('DELETE FROM route_links WHERE ref_id IN (SELECT id FROM route_refs WHERE file_id = ?) OR route_id IN (SELECT id FROM routes WHERE file_id = ?)').run(fileId, fileId)
@@ -210,10 +212,25 @@ export function resolveRoutes(db, repo, abs = null) {
     usesExpo.set(root, on)
     return on
   }
+  // Next.js: a page is served where its package uses Next (a dependency, a next.config, an import)
+  const usesNext = new Map()
+  const nextIn = (root) => {
+    if (usesNext.has(root)) return usesNext.get(root)
+    const pkg = root.replace(/(^|\/)(src\/)?(app|pages)$/, '')
+    const at = (f) => `${pkg ? `${pkg}/` : ''}${f}`
+    let dep = false
+    if (abs) { try { const j = JSON.parse(readFileSync(path.join(abs, pkg, 'package.json'), 'utf8')); dep = !!{ ...j.dependencies, ...j.devDependencies }.next } catch { dep = false } }
+    const config = ['js', 'mjs', 'cjs', 'ts', 'mts'].some((e) => byPath.has(at(`next.config.${e}`)))
+    const imports = () => !!db.prepare("SELECT 1 FROM imports i JOIN files f ON f.id = i.file_id WHERE f.repo = ? AND (i.source = 'next' OR i.source LIKE 'next/%') AND (? = '' OR f.path LIKE ? || '/%') LIMIT 1").get(repo, pkg, pkg)
+    const on = dep || config || imports()
+    usesNext.set(root, on)
+    return on
+  }
   const globalPrefix = [...facts.values()].map((f) => f.meta?.globalPrefix).find((x) => x !== undefined)
   const upd = db.prepare('UPDATE routes SET full = ?, handler_id = ? WHERE id = ?')
   for (const r of routes) {
     if (r.framework === 'expo-router' && !expoIn(r.app_root || 'app')) { upd.run(null, null, r.id); continue }
+    if (r.framework === 'nextjs' && r.kind === 'screen' && !nextIn(r.app_root || 'app')) { upd.run(null, null, r.id); continue }
     let full
     if (r.router && /^(v|p|i|g|a):/.test(r.router)) full = prefixes(`${r.file_id}|${r.router}`).map((b) => ({ p: joinPath(b.p, r.path), test: b.test }))
     else if (r.router === 'django') full = prefixes(`${r.file_id}|django`).map((b) => ({ p: joinPath(b.p, r.path), test: b.test }))
@@ -273,16 +290,25 @@ const methodsOf = (m) => (!m || m === 'ANY' ? null : m.split(','))
 export function linkRoutes(db) {
   db.prepare("DELETE FROM edges WHERE kind = 'ROUTES_TO'").run()
   db.prepare('DELETE FROM route_links').run()
-  const routes = db.prepare('SELECT r.id, r.kind, r.method, r.path, r.full, r.handler_id, f.repo FROM routes r JOIN files f ON f.id = r.file_id WHERE r.full IS NOT NULL').all()
+  const routes = db.prepare('SELECT r.id, r.kind, r.method, r.path, r.full, r.handler_id, f.repo, f.path AS fpath FROM routes r JOIN files f ON f.id = r.file_id WHERE r.full IS NOT NULL').all()
   if (!routes.length) return
   const lits = new Map(), names = new Map()
+  // the groups a screen's folders name (`(a,b)` is both a and b): a navigation naming groups lands on
+  // a screen in all of them
+  const groupsOf = (file) => new Set(file.split('/').slice(0, -1).filter((g) => GROUP.test(g)).flatMap((g) => [g, ...g.slice(1, -1).split(',').map((x) => `(${x})`)]).map(hashSeg))
   const prepared = routes.map((r, idx) => {
     const full = JSON.parse(r.full)
     if (r.kind === 'screen' && !r.path.startsWith('/')) { const h = hashSeg(r.path); (names.get(h) || names.set(h, []).get(h)).push(r); return { ...r, variants: [] } }
     const variants = full.map((v) => templateSegs(v.p))
     for (const segs of variants) for (const s of segs) if (s.t === 'L') { const a = lits.get(s.h) || lits.set(s.h, new Set()).get(s.h); a.add(idx) }
-    return { ...r, variants }
+    return { ...r, variants, groups: r.kind === 'screen' ? groupsOf(r.fpath) : null }
   })
+  const inGroups = (ref, picks) => {
+    if (!ref.groups) return picks
+    const want = ref.groups.split('/')
+    const hit = picks.filter((p) => p.r.groups && want.every((h) => p.r.groups.has(h)))
+    return hit.length ? hit : picks
+  }
   const insL = db.prepare('INSERT INTO route_links(ref_id, route_id, how) VALUES(?, ?, ?)')
   const insE = db.prepare("INSERT INTO edges(src, dst, kind, confidence, line) VALUES(?, ?, 'ROUTES_TO', 'route', ?)")
   const edges = new Set()
@@ -294,22 +320,47 @@ export function linkRoutes(db) {
       const top = Math.max(-Infinity, ...picks.map((p) => p.score))
       picks = picks.filter((p) => p.score === top)
     }
+    else if (ref.toks === '') {
+      // the root (`/`, or a path of groups alone: `/(app)`): the root screen of the caller's own repository,
+      // else one of parameters alone there (`/[lng]`, a locale a proxy adds); never another repository's
+      if (ref.kind === 'http') continue
+      const own = prepared.filter((r) => r.kind === 'screen' && r.repo === ref.repo)
+      picks = inGroups(ref, own.filter((r) => r.variants.some((v) => !v.length)).map((r) => ({ r, how: 'exact' })))
+      if (!picks.length) picks = inGroups(ref, own.filter((r) => r.variants.some((v) => v.length && v.every((x) => x.t === 'P'))).map((r) => ({ r, how: 'prefix unknown' })))
+    }
     else {
       const cand = new Set()
-      for (const t of toks) for (const i of lits.get(t) || []) cand.add(i)
-      for (const i of cand) {
-        const r = prepared[i]
-        if ((ref.kind === 'http' && r.kind !== 'http') || (ref.kind === 'screen' && r.kind !== 'screen')) continue
-        const ms = methodsOf(r.method)
-        if (ref.method && ms && !ms.includes(ref.method)) continue
-        let best = null
-        for (const segs of r.variants) { const m = matchSegs(segs, toks, !!ref.lead); if (m && m.lits && (!best || m.lits * 10 - m.params - 2 * m.wild > best.lits * 10 - best.params - 2 * best.wild)) best = m }
-        if (!best) continue
-        // a method the call states and the route names, then the call's own repository, break a tie
-        const score = best.lits * 10 - best.params - 2 * best.wild + (ref.method && ms ? 1 : 0) + (r.repo === ref.repo ? 0.5 : 0)
-        // a call's own unknown prefix, or a part either side computes, is never `exact`
-        picks.push({ r, score, how: best.wild || ref.lead ? 'prefix unknown' : best.params ? 'template' : 'exact' })
+      // a navigation of parameters alone (`/${lng}`): the screens of its own repository
+      const literal = toks.some((t) => t !== '*')
+      if (literal) for (const t of toks) for (const i of lits.get(t) || []) cand.add(i)
+      else if (ref.kind !== 'http') prepared.forEach((r, i) => { if (r.kind === 'screen' && r.repo === ref.repo) cand.add(i) })
+      const val = (m) => m.lits * 10 - m.params - 2 * m.wild
+      // `ahead`: the route's leading parameters the call leaves out (a locale a proxy adds: `/blog` lands
+      // on `/[lng]/blog`), tried only for a screen when nothing matches as written
+      const scan = (ahead) => {
+        for (const i of cand) {
+          const r = prepared[i]
+          if ((ref.kind === 'http' && r.kind !== 'http') || (ref.kind === 'screen' && r.kind !== 'screen')) continue
+          if (ahead && r.kind !== 'screen') continue
+          const ms = methodsOf(r.method)
+          if (ref.method && ms && !ms.includes(ref.method)) continue
+          let best = null
+          for (const segs0 of r.variants) {
+            const cuts = []
+            if (!ahead) cuts.push(segs0)
+            else for (let k = 0; k < segs0.length && segs0[k].t === 'P'; k++) cuts.push(segs0.slice(k + 1))
+            for (const segs of cuts) { const m0 = matchSegs(segs, toks, !!ref.lead); if (!m0 || (literal && !m0.lits)) continue; const m = ahead ? { ...m0, wild: m0.wild + 1 } : m0; if (!best || val(m) > val(best)) best = m }
+          }
+          if (!best) continue
+          // a method the call states and the route names, then the call's own repository, break a tie
+          const score = val(best) + (ref.method && ms ? 1 : 0) + (r.repo === ref.repo ? 0.5 : 0)
+          // a call's own unknown prefix, or a part either side computes, is never `exact`
+          picks.push({ r, score, how: best.wild || ref.lead ? 'prefix unknown' : best.params ? 'template' : 'exact' })
+        }
       }
+      scan(false)
+      if (!picks.length && ref.kind !== 'http') scan(true)
+      picks = inGroups(ref, picks)
       const top = Math.max(-Infinity, ...picks.map((p) => p.score))
       picks = picks.filter((p) => p.score === top)
       // the call states no method and routes of several methods tie: each is linked, and said so
