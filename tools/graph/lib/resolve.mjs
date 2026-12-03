@@ -507,8 +507,13 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       else if (!Array.isArray(types) || !types.length) return null // a dependency's value or an unknown one: what its method returns is not known here
       else picked = membersUp(types, callables)
       // a getter the code does not write (`#[derive(Getters)]`, a macro): `x.orbit()` on a type that
-      // declares no method `orbit` but a field `orbit` returns what the field holds
-      if (!picked.length && !ext) { const ft = fieldType(types, name, from, prod); if (Array.isArray(ft)) return ft }
+      // declares no method `orbit` but a field `orbit` (or one only a derive generates, extract.mjs)
+      // returns what the field holds; `orbit_mut()` too
+      if (!ext && !picked.some((c) => c.via !== 'derive')) {
+        const ft = fieldType(types, name, from, prod) || (name.endsWith('_mut') ? fieldType(types, name.slice(0, -4), from, prod) : null)
+        if (Array.isArray(ft)) return ft
+        if (picked.length) return null
+      }
     } else if (k === 'S' || (k === 'B' && IMPLICIT_SELF.has(from.family))) {
       const st = srcNode ? enclosingType(srcNode) : null
       picked = st ? membersUp([st], callables) : []
@@ -602,9 +607,11 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
   }
 
   // a call the rules below give to a dependency (its value, its type, a name the language or runtime
-  // owns): marked, so the calls left unlinked are only those nothing decided (reach.mjs unresolved)
-  const depIns = db.prepare('UPDATE refs SET dep = 1 WHERE rowid = ?')
-  const dep = (r) => { if (r.rid) depIns.run(r.rid) }
+  // owns): marked 1, so the calls left unlinked are only those nothing decided (reach.mjs unresolved).
+  // A call linked is marked 2: its edge may cite another line, since an edge is kept once per caller
+  // and callee (the second `RetentionClass::Serious.deadline(…)` of a test is no lead for another `deadline`)
+  const depIns = db.prepare('UPDATE refs SET dep = ? WHERE rowid = ?')
+  const dep = (r) => { if (r.rid) depIns.run(1, r.rid) }
   for (let r of refs) {
     const from = fileById.get(r.file_id)
     const b = bind.get(from.id) || { names: new Map(), quals: new Map(), files: new Set(), spaces: new Set() }
@@ -750,7 +757,13 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       if (!pick) {
         const types = classesNamed(from.family, qLast)
         const members = types.length ? membersUp(types, withFields) : []
-        if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: members.length === 1 || types.length === 1 ? 'qualified' : 'ambiguous' }
+        // `RetentionClass::Serious.deadline()`, `Color.RED.rgb()`: a variant or a constant of a repository
+        // enum is a value of that enum (no type of the repository is named like the variant)
+        const segs = qual.split(/::|\./)
+        const enums = !types.length && segs.length > 1 && /^\p{Lu}/u.test(qLast) && !/[(\[]/.test(qual) ? classesNamed(from.family, segs[segs.length - 2]).filter((t) => t.kind === 'enum') : []
+        const ofEnum = enums.length ? membersUp(enums, withFields) : []
+        if (ofEnum.length) pick = { nodes: ofEnum.slice(0, MAX_AMBIGUOUS), conf: enums.length === 1 ? 'typed' : 'ambiguous' }
+        else if (members.length) pick = { nodes: members.slice(0, MAX_AMBIGUOUS), conf: members.length === 1 || types.length === 1 ? 'qualified' : 'ambiguous' }
         else if (/^[A-Z]/.test(qLast) && !types.length && !/[.(]/.test(qual)) { dep(r); continue } // a type the repo does not define: a dependency
         // `Story.where(…)`, `Hat.active`: a repository type that declares no such member, itself or up
         // its supertypes, inherits it from a framework; another type's member of that name is not it
@@ -776,6 +789,9 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
         // never the caller itself (Nest, Spring and Django delegation would read as self-recursion and
         // hide the real callee's callers). Where that guard removed a candidate, the name decides
         // nothing: the call stays an unlinked site rather than a guess at another class's method.
+        // a name a derive also generates (`#[derive(Setters)]` gives `set_photo`): which type's method it
+        // calls, only the receiver's type says (still a possible caller)
+        if (cands.some((c) => c.via === 'derive')) continue
         const ownField = /^(this|self|@)[.>-]*[\p{L}_$][\p{L}\p{N}_$]*$/u.test(qual) || (/^(this|self)\??\.[\p{L}_$]/u.test(qual) && !qual.includes('('))
         const methods = guess.filter((c) => c.kind === 'method' || c.kind === 'constructor' || (c.parent_id && CLASSY.has(nodeById.get(c.parent_id)?.kind)))
         const kept = methods.filter((c) => !(srcNode && c.id === srcNode.id) && !(ownField && selfType && c.parent_id === selfType.id))
@@ -807,6 +823,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     stats.resolved++
     const src = srcNode ? srcNode.id : from.node_id
     for (const c of pick.nodes) emit(src, c.id, 'CALLS', pick.conf, r.line)
+    if (r.rid) depIns.run(2, r.rid)
   }
   if (contractRefs.length) { const sig = db.prepare('SELECT signature FROM nodes WHERE id = ?'); const sel = linkContracts({ refs: contractRefs, nodes, nodeById, byName, fileById, bindOf: (fid) => bind.get(fid), emit, signatureOf: (id) => sig.get(id)?.signature || '' }); if (sel) { stats.calls += sel.calls; stats.resolved += sel.resolved } }
   if (hclRefs.length) { const h = linkHcl({ refs: hclRefs, nodes, fileById, emit }); stats.calls += h.calls; stats.resolved += h.resolved }

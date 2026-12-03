@@ -606,7 +606,7 @@ export function changeImpact(g, project, base, { repo = null, depth = 2, text = 
       for (const x of sites.slice(0, 10)) out.push(`    call    ${g.loc({ repo: x.ref.repo, path: x.ref.path, kind: 'x', line: x.ref.line })}  ${x.src && x.src.kind !== 'file' ? `in ${x.src.qualname}` : 'at file level'}  ${siteText(x.ref)}${tag(lineChanged(x.ref.repo, x.ref.path, x.ref.line))}`)
       for (const im of imps.slice(0, 10)) out.push(`    import  ${g.loc({ repo: im.repo, path: im.path, kind: 'x', line: im.line })}${tag(lineChanged(im.repo, im.path, im.line))}`)
       if (hits.length > uses.length) out.push(`    (${hits.length - uses.length} more in text, docs and comments: graph_impact lists them)`)
-      for (const h of uses.slice(0, 10)) out.push(`    ${h.kind.padEnd(7)} ${g.loc({ repo: h.repo, path: h.path, kind: 'x', line: h.line })}${h.where ? `  in ${h.where}` : ''}${tag(lineChanged(h.repo, h.path, h.line))}`)
+      for (const h of uses.slice(0, 10)) out.push(`    ${h.kind.padEnd(7)} ${g.loc({ repo: h.repo, path: h.path, kind: 'x', line: h.line })}${h.where ? `  in ${h.where}` : ''}${h.big ? '  (too large to index: read as text)' : ''}${tag(lineChanged(h.repo, h.path, h.line))}`)
     })
     if (subjects.length > 20) out.push(`  … ${subjects.length - 20} more (each counted in the risk)`)
     for (const cm of ment ? ment.common : []) out.push(`  "${cm.term}" appears on ${cm.n} lines of ${cm.repo}: too common to sort`)

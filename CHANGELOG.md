@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.62.0 — three gaps an outcome test found: a derive's accessors, calls in a test's macros, files too large to index
+
+An outcome test gave 24 agent runs the same six code changes, half with the graph and half with grep alone. The graph arm found 91 of 92 call sites to change, the grep arm all 92. Three defects of the graph explain the miss and two wrong leads. This release fixes them.
+
+- **A derive's accessors are methods.** `#[derive(Getters, CopyGetters, MutGetters, Setters)]` on a Rust struct gives it `photo()`, `photo_mut()` and `set_photo(…)`, each at its field's line (`nodes.via = 'derive'`). A typed receiver links them, and a getter returns its field's type. A name alone never links them. `user.set_photo(None)` on a receiver of unknown type was linked by its name to `Orbit.set_photo`, the only `set_photo` the code writes. It is now a possible caller of both, to read. A derived accessor is no definition in `graph_overview`.
+- **Calls in a test's macros.** A call in a macro's arguments (`assert_eq!(RetentionClass::Ordinary.deadline(t), …)`) keeps its whole receiver path and the line of the called name. An enum variant as a receiver (`RetentionClass::Serious.deadline(…)`) is typed to its enum, where a capitalized path was taken for a dependency's. A test's calls inside `defaults(|| { … })` in a `mod tests` are now typed callers.
+- **A linked call is never a lead.** An edge is kept once per caller and callee, at its first line. A second call it covers was listed as a possible caller of every other definition of the name. The resolver now marks each call it links (`refs.dep = 2`).
+- **A source file over the size cap** (`graph.maxFileKB`, 512 KB by default) is still not indexed, but it is no longer invisible. `graph_status` names it. `graph_callers` lists the calls by the target's name in it: the name followed by `(`, in code, read as text. The mentions of `graph_impact` and `graph_diff` read its lines, each marked `too large to index: read as text`. A data file over the cap is still left out. A 685 KB screenshot script called `stageFit` three times, and no answer showed one of them.
+- **A lead cites each line.** A possible caller that makes the call twice in one definition lists its other lines (`mutations.rs:604 (also :616)`).
+- **Checked on the outcome test's checkouts.** `callers set_photo` links no call by its name alone. `callers RetentionClass.deadline` gives the test's lines 276, 280 and 284 as typed. `callers stageFit` lists the script's lines 16315, 16690 and 17113. The index schema is 30: an older index is rebuilt.
+- **Tests**: `tools/graph/tests/graph.test.mjs`, section 6i (a derive's accessors, an enum variant in macros and a closure, a linked call kept out of another definition's leads) and section 6k (a source file over the cap, in status, callers, impact and diff).
+
 ## 0.61.0 — user flows from the code: every screen, every navigation, its condition and its trigger
 
 Asked to map every user flow with its conditions, the draft held 30 of a React Native app's 115 screens, and 62 of those were not screens. It drew 17 navigations, none with a condition, and none at all on the project's Next.js site. This release reads every navigation the code makes, keeps what guards it and what sets it off, and drafts every screen of each app.

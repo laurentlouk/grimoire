@@ -17,6 +17,8 @@ import { TEST_EDGES, TEST_DEPTH } from './reach.mjs'
 
 const GUESSES = guessSql()
 const CALLABLE = "('function','method','constructor')"
+// the accessors a derive generates (extract.mjs) are no definitions anyone wrote: never counted
+const NOT_DERIVED = "(n.via IS NULL OR n.via != 'derive')"
 
 export function overview(g, { repo = null, limit = 12 } = {}) {
   const R = repo ? ' AND f.repo = ?' : ''
@@ -26,7 +28,7 @@ export function overview(g, { repo = null, limit = 12 } = {}) {
   const out = []
   for (const r of repos) {
     const langs = g.q('SELECT lang, count(*) c FROM files WHERE repo = ? GROUP BY lang ORDER BY c DESC', r.name).map((l) => `${l.lang} ${l.c}`).join(', ')
-    const defs = g.one("SELECT count(*) c FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.repo = ? AND n.kind != 'file' AND n.is_test = 0", r.name).c
+    const defs = g.one(`SELECT count(*) c FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.repo = ? AND n.kind != 'file' AND n.is_test = 0 AND ${NOT_DERIVED}`, r.name).c
     const tests = g.one('SELECT count(*) c FROM files WHERE repo = ? AND is_test = 1', r.name).c
     out.push(`${r.name}  (${r.root})  files: ${langs} · ${defs} production definitions · ${tests} test file(s)`)
     const rs = routeSummary(g, r.name)
@@ -46,7 +48,7 @@ export function overview(g, { repo = null, limit = 12 } = {}) {
   // a test reaching a handler through its route (by URL, by navigation) reaches it too
   const fileTests = g.q(`SELECT f.node_id AS id FROM files f WHERE f.is_test = 1${R}`, ...ra).map((x) => x.id)
   const reached = testIds.length || fileTests.length ? g.walk([...testIds, ...fileTests], TEST_EDGES, 'out', TEST_DEPTH) : new Map()
-  const callables = g.q(`SELECT n.id, n.file_id FROM nodes n JOIN files f ON f.id = n.file_id WHERE n.kind IN ${CALLABLE} AND n.is_test = 0${R}`, ...ra)
+  const callables = g.q(`SELECT n.id, n.file_id FROM nodes n JOIN files f ON f.id = n.file_id WHERE n.kind IN ${CALLABLE} AND n.is_test = 0 AND ${NOT_DERIVED}${R}`, ...ra)
   const modOfFile = new Map(sys.fileModule)
   const reach = new Map()
   for (const c of callables) {
@@ -92,7 +94,7 @@ export function overview(g, { repo = null, limit = 12 } = {}) {
   for (const n of used) out.push(`  ${g.row(n, `${n.callers} callers`)}`)
 
   // ── hotspots ──
-  const hot = g.q(`SELECT f.repo, f.path, c.n AS commits, (SELECT count(*) FROM nodes n WHERE n.file_id = f.id AND n.kind != 'file') AS defs
+  const hot = g.q(`SELECT f.repo, f.path, c.n AS commits, (SELECT count(*) FROM nodes n WHERE n.file_id = f.id AND n.kind != 'file' AND ${NOT_DERIVED}) AS defs
     FROM churn c JOIN files f ON f.repo = c.repo AND f.path = c.path WHERE f.is_test = 0${R} ORDER BY c.n * (1 + (SELECT count(*) FROM nodes n WHERE n.file_id = f.id AND n.kind != 'file')) DESC, f.repo, f.path LIMIT ?`, ...ra, limit)
   if (hot.length) {
     out.push('Hotspots (often changed × many definitions, last 400 commits):')

@@ -15,6 +15,8 @@
 //                       left is what the graph cannot see. A hit is classified (string, comment,
 //                       reference; config, docs, script, markup), never quoted: a line may hold a
 //                       literal, and no answer of the graph carries a literal's value.
+//   unindexed(…)        the calls by a target's name in the source files too large to index
+//                       (graph.maxFileKB): no edge starts there, so they are read as text.
 import { spawnSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -112,7 +114,7 @@ export function unresolved(g, targets) {
       return related.has(qtype.split('.').pop())
     }
     for (const r of rows) {
-      if (familyOf(r.lang) !== fam || r.src_id === t.id || r.dep) continue // (dep: the resolver gave it to a dependency)
+      if (familyOf(r.lang) !== fam || r.src_id === t.id || r.dep) continue // (dep: the resolver gave it to a dependency, or linked it: resolve.mjs)
       // a receiver typed to something else is not a lead; a deferred type (`→[…]`, what a chain returns)
       // the resolver could not finish is no type at all (a name no definition holds yet: every site)
       if (r.qtype && !r.qtype.startsWith('→') && t.id > 0 && !typedTo(r.qtype)) continue
@@ -133,8 +135,70 @@ export function unresolvedLines(g, sites) {
   const out = [`Possible callers the graph could not link (a call by this name on a receiver of unknown type, or a name with many definitions; ${sites.length}${tests ? `, ${tests} in tests` : ''}): read each`]
   for (const s of sites.slice(0, LISTED_SITES)) {
     const where = s.src && s.src.kind !== 'file' ? `in ${s.src.qualname}` : 'at file level'
-    out.push(`  ${g.loc({ repo: s.ref.repo, path: s.ref.path, kind: 'x', line: s.ref.line })}  ${where}  ${siteText(s.ref)}${s.src?.is_test ? '  test' : ''}`)
+    // the same call made again in that definition (refs.more): its other lines
+    const also = s.ref.more ? String(s.ref.more).split(',').filter(Boolean) : []
+    out.push(`  ${g.loc({ repo: s.ref.repo, path: s.ref.path, kind: 'x', line: s.ref.line })}${also.length ? ` (also :${also.slice(0, 9).join(', :')}${also.length > 9 ? ', …' : ''})` : ''}  ${where}  ${siteText(s.ref)}${s.src?.is_test ? '  test' : ''}`)
   }
+  if (sites.length > LISTED_SITES) out.push(`  … ${sites.length - LISTED_SITES} more`)
+  return out
+}
+
+// The source files each repository's last index left out for their size (indexer.mjs, meta
+// `oversized:<repo>`): [{ repo, abs, path, lang, size }]. No definition, call or import of theirs is
+// in the graph.
+export function oversized(g, project) {
+  const out = []
+  for (const repo of project?.repos || []) {
+    let list = []
+    try { list = JSON.parse(g.db.prepare('SELECT value FROM meta WHERE key = ?').get(`oversized:${repo.name}`)?.value || '[]') } catch {}
+    for (const o of list) if (o && typeof o.path === 'string' && !SECRETISH.test(o.path)) out.push({ repo: repo.name, abs: repo.abs, path: o.path, lang: o.lang, size: o.size })
+  }
+  return out
+}
+// a file read as text past the size cap, at most this large (a generated file past it is not read)
+const UNINDEXED_READ = 16 << 20
+// The calls by a target's name in the oversized source files of its language family: a line holding
+// the name, in code (not a comment, not a string), followed by `(` (by `!(` for a Rust macro), and
+// not declaring it. [{ repo, path, line, name, target }], in file and line order.
+export function unindexed(g, project, targets) {
+  const out = [], seen = new Set()
+  const files = oversized(g, project)
+  if (!files.length) return out
+  const texts = new Map()
+  const read = (f) => {
+    const k = `${f.abs}|${f.path}`
+    if (!texts.has(k)) { let t = null; try { if (statSync(path.join(f.abs, f.path)).size <= UNINDEXED_READ) t = readFileSync(path.join(f.abs, f.path), 'utf8') } catch {} texts.set(k, t && !t.includes('\u0000') ? t.split('\n') : null) }
+    return texts.get(k)
+  }
+  for (const t of targets) {
+    if (!t || t.kind === 'file' || !t.name || t.name.length < 2) continue
+    const fam = familyOf(t.lang)
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}_$])(${esc(t.name)})(?=\\s*!?\\s*\\()`, 'gu')
+    for (const f of files) {
+      if (familyOf(f.lang) !== fam) continue
+      const lines = read(f)
+      if (!lines) continue
+      lines.forEach((text, i) => {
+        if (text.length > MAX_LINE || !text.includes(t.name)) return
+        re.lastIndex = 0
+        let m
+        while ((m = re.exec(text))) {
+          const at = m.index + m[1].length
+          if (classify(text, at, f.lang) !== 'reference' || DECL_BEFORE.test(text.slice(0, at))) continue
+          const k = `${f.repo}|${f.path}|${i + 1}|${t.name}`
+          if (!seen.has(k)) { seen.add(k); out.push({ repo: f.repo, path: f.path, line: i + 1, name: t.name, target: t }) }
+          break
+        }
+      })
+    }
+  }
+  return out
+}
+export function unindexedLines(g, sites) {
+  if (!sites.length) return []
+  const files = new Set(sites.map((s) => `${s.repo}|${s.path}`))
+  const out = [`Calls by this name in ${files.size} file(s) too large to index (over graph.maxFileKB: read as text, so the receiver is not checked; ${sites.length}): read each`]
+  for (const s of sites.slice(0, LISTED_SITES)) out.push(`  ${g.loc({ repo: s.repo, path: s.path, kind: 'x', line: s.line })}  ${s.name}(…)`)
   if (sites.length > LISTED_SITES) out.push(`  … ${sites.length - LISTED_SITES} more`)
   return out
 }
@@ -147,6 +211,8 @@ const KIND_BY_EXT = [
   [/\.(sh|bash|zsh|fish|ps1|bat|cmd|sql|graphql|gql|proto)$/i, 'script'],
 ]
 export const kindOfPath = (p) => (KIND_BY_EXT.find(([re]) => re.test(p)) || [null, 'other'])[1]
+// a path the indexer would parse as code (langs.mjs), whatever its size
+const isCode = (p) => { const l = langOf(p); return !!l && l !== 'other' }
 const HASH_COMMENT = new Set(['python', 'ruby', 'php', 'graphql'])
 // API contracts read by hand (contracts.mjs): a line is a reference, a comment or a description
 const CONTRACT_FAMILIES = new Set(['graphql', 'proto'])
@@ -313,7 +379,10 @@ export function mentions(g, project, terms, { sites = [], explained = null } = {
     const tooMany = new Set([...perTerm].filter(([, n]) => n > MAX_HITS).map(([t]) => t))
     for (const t of tooMany) res.common.push({ repo: repo.name, term: t, n: perTerm.get(t) })
     for (const h of hits) {
-      if (SECRETISH.test(h.path) || skipped(h.path, project) || tooBig(repo.abs, h.path) || cfgLines.has(`${repo.name}|${h.path}|${h.line}`)) continue
+      // a file past the size cap is skipped (data, a dump), unless it is source code: then it is read
+      // as text, since no edge of the graph starts in it
+      const big = tooBig(repo.abs, h.path)
+      if (SECRETISH.test(h.path) || skipped(h.path, project) || (big && !isCode(h.path)) || cfgLines.has(`${repo.name}|${h.path}|${h.line}`)) continue
       const terms = usable.filter((t) => !tooMany.has(t.term))
       let kind = null, term = null
       const f = fileRow.get(repo.name, h.path)
@@ -321,7 +390,7 @@ export function mentions(g, project, terms, { sites = [], explained = null } = {
       const codeLang = f ? (f.lang === 'other' ? null : f.lang) : langOf(h.path) === 'other' ? null : langOf(h.path)
       if (h.text.length > MAX_LINE) { // minified code or data: its file says what it is, its line is not read
         const t = terms.find((x) => h.text.includes(x.term))
-        if (t) res.hits.push({ repo: repo.name, path: h.path, line: h.line, kind: codeLang ? 'other' : kindOfPath(h.path), term: t.term, where: nodes[0] ? nodes[0].qualname : null, scope: null, test: f ? !!f.is_test : false })
+        if (t) res.hits.push({ repo: repo.name, path: h.path, line: h.line, kind: codeLang ? 'other' : kindOfPath(h.path), term: t.term, where: nodes[0] ? nodes[0].qualname : null, scope: null, test: f ? !!f.is_test : false, big })
         continue
       }
       for (const t of terms) {
@@ -356,7 +425,7 @@ export function mentions(g, project, terms, { sites = [], explained = null } = {
       }
       if (kind === null) continue
       const inner = nodes[0]
-      res.hits.push({ repo: repo.name, path: h.path, line: h.line, kind, term, where: inner ? inner.qualname : null, scope: f && inner ? `${f.id}|${inner.id}|${term}` : null, test: f ? !!f.is_test : /(^|\/)(tests?|__tests__|spec)\//.test(h.path) })
+      res.hits.push({ repo: repo.name, path: h.path, line: h.line, kind, term, where: inner ? inner.qualname : null, scope: f && inner ? `${f.id}|${inner.id}|${term}` : null, test: f ? !!f.is_test : /(^|\/)(tests?|__tests__|spec)\//.test(h.path), big })
     }
   }
   // a local binding of the name shadows it in its whole definition: its other hits there are that local
@@ -377,7 +446,7 @@ export function mentionLines(g, res, { ambiguous = [] } = {}) {
     for (const list of [...files.values()].slice(0, LISTED_FILES)) {
       const h0 = list[0]
       const shown = list.slice(0, PER_FILE).map((h) => `:${h.line} ${h.kind}${h.where ? ` in ${h.where}` : ''}`).join(' · ')
-      out.push(`  ${g.loc({ repo: h0.repo, path: h0.path, kind: 'file' })}${h0.test ? ' (test)' : ''}  ${shown}${list.length > PER_FILE ? ` · … ${list.length - PER_FILE} more` : ''}`)
+      out.push(`  ${g.loc({ repo: h0.repo, path: h0.path, kind: 'file' })}${h0.test ? ' (test)' : ''}${h0.big ? ' (too large to index: read as text)' : ''}  ${shown}${list.length > PER_FILE ? ` · … ${list.length - PER_FILE} more` : ''}`)
     }
     if (files.size > LISTED_FILES) out.push(`  … ${files.size - LISTED_FILES} more file(s)`)
   } else if (res.searched.length) out.push(`Mentions the graph has no link for: none (searched every file of the project for ${res.searched.map((t) => `"${t}"`).join(', ')})`)

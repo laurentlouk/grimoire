@@ -367,16 +367,24 @@ const rust = {
   },
   scopes: { impl_item: (n) => ({ type: lastSegment(field(n, 'type')), super: field(n, 'trait') ? lastSegment(field(n, 'trait')) : null }) },
   calls: { call_expression: ['function', 'call'], macro_invocation: ['macro', 'macro'] },
-  // Macro arguments are unparsed token trees: `assert!(run() > 0)` still calls run.
+  // Macro arguments are unparsed token trees: `assert!(run() > 0)` still calls run. The receiver is the
+  // whole path before the name (`RetentionClass::Ordinary.deadline(…)`, `self.repo.find(…)`), and the
+  // line is the name's, not the macro's.
   tokenCalls: {
     token_tree: (n) => {
       const out = [], ch = named(n)
+      const gap = (a, b) => n.text.slice(a.endIndex - n.startIndex, b.startIndex - n.startIndex).trim()
+      const PATHY = /^(identifier|self|super|crate)$/
       for (let i = 0; i + 1 < ch.length; i++) {
         if (ch[i].type !== 'identifier' || ch[i + 1].type !== 'token_tree' || !ch[i + 1].text.startsWith('(')) continue
-        const between = n.text.slice(ch[i].endIndex - n.startIndex, ch[i + 1].startIndex - n.startIndex)
-        if (between.trim()) continue
-        const before = i > 0 ? n.text.slice(ch[i - 1].endIndex - n.startIndex, ch[i].startIndex - n.startIndex).trim() : ''
-        out.push({ name: ch[i].text, qual: before === '::' || before === '.' ? bare(ch[i - 1]) : '' })
+        if (gap(ch[i], ch[i + 1])) continue
+        const before = i > 0 ? gap(ch[i - 1], ch[i]) : ''
+        let qual = ''
+        if (before === '::' || before === '.') {
+          qual = bare(ch[i - 1])
+          if (PATHY.test(ch[i - 1].type)) for (let j = i - 1; j > 0 && PATHY.test(ch[j - 1].type); j--) { const s = gap(ch[j - 1], ch[j]); if (s !== '::' && s !== '.') break; qual = `${ch[j - 1].text}${s}${qual}` }
+        }
+        out.push({ name: ch[i].text, qual, line: ch[i].startPosition.row + 1 })
       }
       return out
     },
@@ -387,6 +395,29 @@ const rust = {
   },
   supers: (n) => (n.type === 'trait_item' && field(n, 'bounds') ? named(field(n, 'bounds')).map((c) => ({ name: lastSegment(c), kind: 'extends' })) : []),
   isTest: (n) => { const p = prevSibling(n); return n.type === 'function_item' && !!p && p.type === 'attribute_item' && /\btest\b/.test(p.text) },
+  // `#[derive(Getters, Setters)]` (a crate's or the repository's own macro): the accessors it generates
+  // for each field, which no source declares. `Getters` and `CopyGetters` give `<field>()`, `MutGetters`
+  // `<field>_mut()`, `Setters` `set_<field>()`.
+  accessors: (n) => {
+    if (n.type !== 'struct_item') return []
+    const derives = new Set()
+    for (let p = prevSibling(n); p && (p.type === 'attribute_item' || /comment/.test(p.type)); p = prevSibling(p)) {
+      const m = p.type === 'attribute_item' && p.text.match(/\bderive\s*\(([^)]*)\)/)
+      if (m) for (const d of m[1].split(',')) derives.add(d.trim().split('::').pop())
+    }
+    const body = field(n, 'body')
+    if (!derives.size || !body || body.type !== 'field_declaration_list') return []
+    const out = []
+    for (const d of named(body)) {
+      const id = d.type === 'field_declaration' ? field(d, 'name') : null
+      if (!id) continue
+      const f = id.text, line = id.startPosition.row + 1
+      if (derives.has('Getters') || derives.has('CopyGetters')) out.push({ name: f, line })
+      if (derives.has('MutGetters')) out.push({ name: `${f}_mut`, line })
+      if (derives.has('Setters')) out.push({ name: `set_${f}`, line })
+    }
+    return out
+  },
 }
 
 // ───────────────────────── Go ─────────────────────────

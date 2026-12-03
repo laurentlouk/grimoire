@@ -110,7 +110,10 @@ There is no type checker. A call is linked by name, narrowed by what the syntax 
 - a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type;
 - a type alias, followed to the type it names (`type StoreHandle = Arc<Store>` is `Store`);
 - a field read on a call's value (`ctx.hub().store.load()`: the field `store` of what `hub()` returns);
-- a method no definition holds but named like a field of the type (a derived getter, `#[derive(Getters)]`): it returns the field's type;
+- the accessors a Rust derive generates (`#[derive(Getters, CopyGetters, MutGetters, Setters)]`): `photo()`, `photo_mut()` and `set_photo(…)` are methods of the struct, each at its field's line, with the signature `#[derive] …`. A typed receiver links them, and a getter returns its field's type. A name alone never links them, and they keep a call on a receiver of unknown type from being guessed as another type's method of that name. They are no definition of the code in `graph_overview`;
+- a method no definition holds but named like a field of the type (a getter generated another way): it returns the field's type;
+- an enum's variant (`RetentionClass::Serious.deadline(…)`): the enum's method;
+- a call in a Rust macro's arguments (`assert_eq!(RetentionClass::Ordinary.deadline(0), …)`), which the grammar leaves as unparsed tokens: read with its whole receiver path, and cited at the called name's line;
 - a trait the repository implements for a dependency's type (`impl CtxExt for dep::Ctx`): its methods are linked on a value of that type;
 - a trait the repository implements for a wrapper it looks through (`impl IntoGql for Result<T>`, or for its own `type Result<T> = …`). The value was typed as what the wrapper holds, so a method that type lacks is looked up in that trait. It links the impl's method where the repository names the wrapper itself, the trait's otherwise. A standard-library method name is never looked up this way.
 
@@ -283,7 +286,7 @@ Where the edges go blind, `graph_impact` (and `graph_diff` for each contract cha
   - A site whose very line is linked to another same-named definition is that definition's, and is not listed.
   - A site whose receiver's type the syntax states is listed only when that type is the target's owner, or one of its supertypes or subtypes. `this.userRepository.findOne()` on a `Repository<User>` is no caller of `UserService.findOne`.
 - **Mentions.** Every other line of every file of the project naming it as a whole word: a function passed as a value, an import the resolver could not follow, a string key, an object key, a property, config, markup, scripts, docs, comments.
-  - *How it searches.* `git grep`, with `.gitignore` honoured, the graph's skips and excludes applied, and files over `maxFileKB` (an API contract file: `maxContractKB`) left out. Outside git, a directory walk.
+  - *How it searches.* `git grep`, with `.gitignore` honoured, the graph's skips and excludes applied, and files over `maxFileKB` (an API contract file: `maxContractKB`) left out. A source file over the cap is the exception. No edge starts in it, so its lines are read as text, and its hits say `(too large to index: read as text)`. Outside git, a directory walk.
   - *Never searched.* Files that may hold credentials: `.env*`, `*.env`, `.envrc`, keys and certificates, `id_rsa*` and the like, `credentials*`, `.npmrc*`, `.pypirc*`, `.netrc`, `.git-credentials`, `.pgpass`, `.htpasswd`, `*.tfstate*`, `.docker/config.json`. They are excluded from `git grep` and skipped by the walk before any read.
   - *Already explained, so dropped.* A line already explained is dropped:
     - the target's own definition;
@@ -328,7 +331,8 @@ As MCP tools. The plugin declares the server in `.mcp.json`; agents see `mcp__pl
 **`graph_callers`** gives, for each caller, every line it calls the target at (`call at path:line`, up to 10, then a count), under an import's alias too. Then:
 
 - the callers of what the target implements or overrides (`Through Trait.method`): a call typed to the trait may land on it;
-- the possible callers the graph could not link: each call by the name that resolution left unlinked, as in `graph_impact` ([Beyond the edges](#beyond-the-edges)). Read each one.
+- the possible callers the graph could not link: each call by the name that resolution left unlinked, as in `graph_impact` ([Beyond the edges](#beyond-the-edges)). Read each one;
+- the calls by its name in the source files too large to index (over `maxFileKB`, in the target's language family): read as text, so the receiver is not checked. A call is the name followed by `(`, in code: never in a comment, a string or the file's import. Read each one.
 
 So a caller the edges miss is still in the answer, as a site to read.
 
@@ -2960,7 +2964,7 @@ All optional, and read as every checkout sees it: a linked worktree without its 
 | `enabled` | `enabled: false` turns every tool into a pointer back to grep |
 | `repos` | defaults to every entry of the top-level `repos[]` |
 | `exclude` | adds to the built-in skips (dependencies, build output, caches, minified and generated files, `.d.ts`) |
-| `maxFileKB` | caps the files indexed and searched for mentions |
+| `maxFileKB` | caps the files indexed and searched for mentions. A source file over it is not indexed: `graph_status` names it, and `graph_callers`, `graph_impact` and `graph_diff` read it as text |
 | `maxContractKB` | (default 4096) does the same for API contract files (`.graphql`, `.gql`, `.proto`, `openapi*` / `swagger*` `.yaml` / `.json`), which a generated schema easily takes past `maxFileKB` |
 | `data.migrations` | states a migration folder's dialect (`sqlite`, `postgres` or `mysql`) when no config of its tool says it and its SQL carries no marker. `path` is the folder, relative to its repository, prefixed with `repo:` in a project of several. It wins over every other source of the dialect |
 
