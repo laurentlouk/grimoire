@@ -50,7 +50,10 @@ import { readDelta } from './lib/docs.mjs'
 import { Graph, clean } from './lib/query.mjs'
 import { readRefine, readRefines, refineCheck } from './lib/data/check.mjs'
 
-const argv = process.argv.slice(2)
+// `--root=/p`, and `--root /p` passed as one word, are two arguments: zsh does not split an unquoted
+// variable (`R="--root /p"; graph.mjs search x $R`), and a lone word would leave --root unset, so the
+// command would answer quietly from the working directory's project instead.
+const argv = process.argv.slice(2).flatMap((a) => { const m = /^(--[a-z][a-z-]*)(?:=|\s+)(\S[\s\S]*)$/.exec(a); return m ? [m[1], m[2]] : [a] })
 const cmd = argv.shift()
 if (cmd === 'render') {
   const opt = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null }

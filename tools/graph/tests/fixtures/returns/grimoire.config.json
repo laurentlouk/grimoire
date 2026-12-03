@@ -1,0 +1,25 @@
+{
+  "repos": [
+    {
+      "name": "rs",
+      "path": "rs"
+    },
+    {
+      "name": "ts",
+      "path": "ts"
+    },
+    {
+      "name": "py",
+      "path": "py"
+    },
+    {
+      "name": "java",
+      "path": "java"
+    },
+    {
+      "name": "go",
+      "path": "go"
+    }
+  ],
+  "graph": {}
+}

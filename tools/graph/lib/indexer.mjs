@@ -296,7 +296,7 @@ const writers = new WeakMap()
 const writerOf = (db) => {
   if (!writers.has(db)) writers.set(db, {
     file: db.prepare('INSERT INTO files(repo, path, lang, size, mtime, hash, is_test) VALUES(?, ?, ?, ?, ?, ?, ?)'),
-    node: db.prepare('INSERT INTO nodes(file_id, kind, name, qualname, parent_id, container, line, end_line, signature, is_test, via) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    node: db.prepare('INSERT INTO nodes(file_id, kind, name, qualname, parent_id, container, line, end_line, signature, is_test, via, returns) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     fileNode: db.prepare('UPDATE files SET node_id = ? WHERE id = ?'),
     ref: db.prepare('INSERT INTO refs(file_id, src_id, kind, name, qual, qtype, from_type, line) VALUES(?, ?, ?, ?, ?, ?, ?, ?)'),
     imp: db.prepare('INSERT INTO imports(file_id, source, names, alias, flags, line) VALUES(?, ?, ?, ?, ?, ?)'),
@@ -310,11 +310,11 @@ function writeFile(db, repo, f) {
   const isTest = TEST_PATH.test(f.path) ? 1 : 0
   const fileId = Number(w.file.run(repo, f.path, f.lang, f.size, f.mtime, f.hash, isTest).lastInsertRowid)
   const insNode = w.node
-  const fileNode = Number(insNode.run(fileId, 'file', path.basename(f.path), f.path, null, null, 1, 1, null, isTest, null).lastInsertRowid)
+  const fileNode = Number(insNode.run(fileId, 'file', path.basename(f.path), f.path, null, null, 1, 1, null, isTest, null, null).lastInsertRowid)
   w.fileNode.run(fileNode, fileId)
   const ids = []
   for (const s of f.result.symbols) {
-    ids.push(Number(insNode.run(fileId, s.kind, s.name, s.qualname, s.parent >= 0 ? ids[s.parent] : null, s.container, s.line, s.endLine, s.signature, s.isTest ? 1 : 0, s.via || null).lastInsertRowid))
+    ids.push(Number(insNode.run(fileId, s.kind, s.name, s.qualname, s.parent >= 0 ? ids[s.parent] : null, s.container, s.line, s.endLine, s.signature, s.isTest ? 1 : 0, s.via || null, s.returns || null).lastInsertRowid))
   }
   writeRoutes(db, fileId, fileNode, ids, f.result.routes || null)
   const insRef = w.ref

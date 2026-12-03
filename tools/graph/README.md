@@ -96,6 +96,7 @@ There is no type checker. A call is linked by name, narrowed by what the syntax 
 **`same-class` in detail.**
 
 - A bare call reaches a sibling in Java, Kotlin, C#, Swift, C++ and Ruby. Never in Python, JavaScript, PHP or Rust, where a bare name is a function.
+- In Rust, a bare call reaches a function of an inline module enclosing the caller (`mod tests { … }`) as `same-file`: a test's helper beside it.
 - A `super` call to a supertype the repository does not define (a framework's base class) leaves the call unlinked.
 
 **`typed` in detail.** The syntax states x's type through:
@@ -103,11 +104,18 @@ There is no type checker. A call is linked by name, narrowed by what the syntax 
 - a typed parameter;
 - `x = new T()` or `T::new()`;
 - a Go receiver;
-- a field of the class: a typed field declaration, a constructor parameter property `constructor(private svc: Svc)`, a Kotlin `val` constructor parameter, a Python class annotation, or a field the constructor sets from a typed parameter (`this.repo = repo` / `self.repo = repo`). This is how dependency injection hands a class its collaborators.
+- a field of the class: a typed field declaration, a constructor parameter property `constructor(private svc: Svc)`, a Kotlin `val` constructor parameter, a Python class annotation, or a field the constructor sets from a typed parameter (`this.repo = repo` / `self.repo = repo`). This is how dependency injection hands a class its collaborators;
+- a field of a Rust or Go struct, read where its methods are, however far from it: `self.repo.find()` in an `impl` block of another file, `s.repo.Find()` in a Go method of another file of the package. The struct's declaration gives the type (`repo: Arc<dyn Store + Send>` is `Store`);
+- what a call returns: `let repo = make_repo(); repo.find()`, `const c = await loadCart(); c.total()`, `make_repo().fresh().find(1).await?.rename()`. The callee is linked by syntax first (its receiver's type, self, an import, the calling file, its package), never by a name alone, and every candidate must declare the same return type. The value's type is the one that return type names, read in the callee's file;
+- a value unwrapped: `if let Some(c) = &self.cache`, `let Ok(v) = load() else { … }`, `Arc::new(x)`, `Box::new(x)`, `x.clone()`, `x.unwrap()`, `x?`, `await x`, `x!` are x's type.
+
+Wrappers (`Option`, `Result`, `Arc`, `Box`, `Promise`, `Future`, `Optional` …) are looked through. A collection is not typed.
 
 And these rules hold:
 
 - A type the file imports from a dependency (`import { type Logger } from 'pino'`, `new FileSystem.File()` on a dependency's namespace) is never the repository's class of that name.
+- A value whose type the repository does not define at all (a field holding a `Vec`, a call returning an `AtomicUsize`, a `Response`) is a dependency's: a method called on it links nothing, never a name guess at the repository's method of that name.
+- Setting a field (`world.rows = rows`) never changes the variable's type.
 - In JavaScript, a type imported from a repository file is the one that file defines (through its barrels).
 - A call on a field whose type is unknown (`this.svc.findAll()`) is never linked to the calling class's own method of that name, nor to the caller itself. A call chain (`self.filter(…).save()`) is the object's own. Where that set one aside, the call is linked to no other class's method by a name guess either: it stays an unlinked call site.
 
@@ -212,6 +220,14 @@ Every config this follows (a tsconfig's `extends`, a workspace's package.json, l
 - never through a link whose real path leaves the repository;
 - never anything but a regular file (a link to `/dev/zero`);
 - at most 1 MB.
+
+### How a Rust `use` is resolved
+
+- `crate::a::b` from the crate's root (`lib.rs`, `main.rs`); `self::` from the module's own folder; each `super::` one module up.
+- A module's folder is its file's for `mod.rs`, `lib.rs` and `main.rs`, and `x/` for any other `x.rs`: `use super::X` in `wallet/grant.rs` names `wallet.rs` or `wallet/mod.rs`.
+- A path that names a module and no item in it (`use super::*`, `use super::CommandService` where the type is in `mod.rs`) is that module's file.
+- A path from the crate itself (`crate::`, `self::`, `super::`) is never a dependency's, even when no file is found: a type it names is looked up in the repository, never taken for a library's.
+- A type's `impl` blocks apart from it (another file, `impl X for Y` in a module of their own) are attached to the struct or trait they name: through the file's `use`, else a glob import, else the one of that name in the same folder.
 
 ### Beyond the edges
 
@@ -2779,6 +2795,17 @@ A name or value from a file that holds a line break or another control character
 
 Like the rest of the graph, these are leads: open the `path:line` before relying on them.
 
+## Measuring the graph
+
+Does the graph make an agent's research better or cheaper on this project? `bench.mjs` measures it with the project's own questions. It makes no model call: the session that runs the bench dispatches the scouts.
+
+1. **Write the questions** in a JSON file (keep it local, e.g. `.grimoire/bench/graph-questions.json`). Each question has an `id`, an `ask`, and its answer as code locations: `{ "path", "line", "has" }`, the path relative to `root` and `has` a text that must be at that line. Pick questions the team really asks: who calls this, what implements that, how does a request reach the database.
+2. **Check them against the code**: `node tools/graph/bench.mjs check <file>`. The code is the truth: a location in Markdown or under `docs/` is refused, and one whose text moved is reported with the line it is at now. Run it again right before scoring.
+3. **Dispatch one scout per question and arm**: `node tools/graph/bench.mjs brief <file> --id <id> --arm graph|grep` prints the brief. The two arms' briefs differ only in the rule on the graph: the `graph` arm starts with it, the `grep` arm may not use it. Each brief carries a tag (`[bench <id> <arm>]`) so its transcript is found again. Run each pair at least twice: one run is noise.
+4. **Score the transcripts**: `node tools/graph/bench.mjs score <file> <transcript.jsonl | dir>…` (a session's `subagents/` directory works). Per run: recall of the expected locations in the final answer, within `tolerance` lines (default 5); tokens weighted as they are paid (a cache write 1.25, a cache read 0.1, an output token 5, in input-token units); tool calls by kind; and whether the arm kept its rule. A location cited in documentation never counts. `--json` gives the raw scores. A dispatched agent's hand-back is its answer, even when it writes a note after it.
+
+Recall measures what the answer found, not whether its prose is right: read the answers of the runs that differ. Read a broken rule in the transcript too: a call the permission layer denied returned nothing.
+
 ## Freshness
 
 `graph_index` re-parses only files whose size or mtime moved and whose content hash changed. It drops deleted files, and re-resolves the edges of a repository that changed.
@@ -2872,8 +2899,9 @@ Indexing always runs in a child process with V8's Liftoff-only WASM tier. Some g
 tools/graph/
   mcp.mjs · graph.mjs          MCP server (stdio JSON-RPC) · CLI, over lib/commands.mjs
   delta-append.mjs             the loop's ship step: kept unplanned changes appended to a delta, under a lock
+  bench.mjs · lib/bench.mjs    measuring the graph: questions checked against the code, briefs per arm, transcripts scored
   lib/langs.mjs                per-language specs: definitions, calls, imports, supertypes, tests
-  lib/bindings.mjs             variable → type, where the syntax states it
+  lib/bindings.mjs             variable → type, where the syntax states it; a call's value and a struct field's, deferred to resolution
   lib/extract.mjs              one syntax tree → symbols, refs, imports
   lib/resolve.mjs              names → edges, per repository, with confidence
   lib/js-modules.mjs           JavaScript and TypeScript specifiers → files: tsconfig paths, babel aliases, workspace packages, platform variants

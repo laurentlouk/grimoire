@@ -392,6 +392,7 @@ const rust = {
 // ───────────────────────── Go ─────────────────────────
 const goRecvType = (n) => { const r = field(n, 'receiver'); const t = r && deep(r, ['type_identifier'])[0]; return t ? t.text : null }
 const go = {
+  capitalFunctions: true, // `Mk()` is a function (exported by its capital), never a type's constructor: bindings.mjs types it by its return
   defs: {
     function_declaration: 'function', method_declaration: 'method', method_spec: 'method', method_elem: 'method',
     type_spec: (n) => { const t = field(n, 'type'); return t && t.type === 'struct_type' ? 'struct' : t && t.type === 'interface_type' ? 'interface' : 'type' },
@@ -461,6 +462,7 @@ const cpp = {
 
 // ───────────────────────── C# ─────────────────────────
 const csharp = {
+  capitalFunctions: true, // `Load()` is a method (C# capitalizes them), never a type's constructor: bindings.mjs types it by its return
   defs: {
     class_declaration: 'class', struct_declaration: 'struct', record_declaration: 'class', record_struct_declaration: 'struct', interface_declaration: 'interface', enum_declaration: 'enum',
     method_declaration: 'method', constructor_declaration: 'constructor', local_function_statement: 'function', delegate_declaration: 'type',

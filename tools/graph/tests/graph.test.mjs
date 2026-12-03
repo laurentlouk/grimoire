@@ -266,9 +266,10 @@ has(st, 'files: typescript 5', 'status: languages per repo')
 has(st, 'EXTENDS 1, IMPLEMENTS 1', 'status: edge counts per kind')
 // shop (Go): New → Cart (`&Cart{}`) [same-file], Cart.Total → pricing.Sum [import], TestTotal → New
 // [same-package], NewBuilder → Builder (`&Builder{}`), Build → NewBuilder and Build → BuildThing
-// (`NewBuilder().BuildThing()`) [same-file], and `c.Total()` on `c := New()`, whose type the syntax
-// does not state: the one name guess of its 7 call links.
-has(st, 'name guesses: 14% of 7 call links (unique-name + ambiguous + import-guess)', 'status: the share of call links that are name guesses, per repo')
+// (`NewBuilder().BuildThing()`) [same-file], and `c.Total()` on `c := New()`, typed by what `New`
+// declares it returns (`*Cart`): none of its 7 call links is a name guess.
+has(st, 'name guesses: 0% of 7 call links (unique-name + ambiguous + import-guess)', 'status: the share of call links that are name guesses, per repo')
+has(await q('callers', { symbol: 'Cart.Total' }), 'TestTotal  function test  shop/cart/cart_test.go:5  [typed]', 'Go: `c := New(); c.Total()` is typed by `func New() *Cart`')
 
 let r = await q('callers', { symbol: 'square', repo: 'web', depth: 3 })
 has(r, 'Circle.area  method  web/src/geo/circle.ts:8  [import]', 'TS: a named import resolves the call to the imported file')
@@ -1339,6 +1340,60 @@ console.log('\n6h · resolution (fixtures/resolve): call chains, the self-call g
   // 13 · an unlinked site typed to an unrelated type is no possible caller
   const imp = await rq('impact', { target: 'UserService.findOne', mentions: false })
   lacks(imp, 'this.userRepository.findOne', 'impact: `this.userRepository.findOne()` on a `Repository<…>` is not listed as a possible caller of UserService.findOne')
+}
+
+console.log('\n6i · returns (fixtures/returns): a local holding what a call returns, typed by the callee\'s declared return type')
+{
+  const RT = path.join(SANDBOX, 'returns')
+  cpSync(path.join(HERE, 'fixtures', 'returns'), RT, { recursive: true, filter: (src) => !src.split(path.sep).includes('.grimoire') })
+  const rq = (tool, args = {}) => call(`graph_${tool}`, args, { root: RT })
+  const rows = async (s) => (await rq('sql', { sql: s })).split('\n').slice(1).filter((l) => l && !l.startsWith('Leads')).map((l) => l.trim().replace(/\s+/g, ' '))
+  const edgesFrom = (src) => rows(`SELECT e.confidence || ' ' || fd.path || ':' || d.qualname AS e FROM edges e JOIN nodes s ON s.id = e.src JOIN nodes d ON d.id = e.dst JOIN files fd ON fd.id = d.file_id WHERE e.kind = 'CALLS' AND s.qualname = '${src}' ORDER BY 1`)
+  // the links of one method name from `src` (the callee it holds the value of is a call too)
+  const linksTo = async (src, name) => (await edgesFrom(src)).filter((e) => e.endsWith(`.${name}`))
+  await rq('index')
+  const ret = await rows("SELECT n.qualname || ' ' || n.returns FROM nodes n WHERE n.returns IS NOT NULL ORDER BY 1")
+  for (const r of ['Repo.find User', 'Repo.fresh Self', 'make_repo Repo', 'loadCart Cart', 'maybeCart Cart', 'make_ledger Ledger', 'maybe_ledger Ledger', 'Svc.repo Repo']) ok(ret.includes(r), `returns: ${r} (Result<Option<T>>, Self, Promise<T>, T | null, Optional[T] read through) (${ret.join(' · ')})`)
+  // Rust: through a function the file imports, `.await`, `.unwrap()`, `Self`, `.clone()`
+  ok((await edgesFrom('rename_found')).includes('typed src/db.rs:User.rename'), `Rust: \`let repo = make_repo(); let u = repo.find(1).await.unwrap().unwrap(); u.rename()\` is User's (${(await edgesFrom('rename_found')).join(' · ')})`)
+  ok(!(await edgesFrom('rename_found')).some((e) => e.includes('Account')), '… never the other `rename`')
+  ok((await edgesFrom('rename_chained')).includes('typed src/db.rs:User.rename'), `Rust: a chain \`make_repo().fresh().find(2).await…rename()\` through \`-> Self\` (${(await edgesFrom('rename_chained')).join(' · ')})`)
+  ok((await edgesFrom('rename_copy')).join(',') === 'typed src/db.rs:User.rename', `Rust: \`let v = u.clone(); v.rename()\` keeps u's type (${(await edgesFrom('rename_copy')).join(' · ')})`)
+  // Rust: a callee returning a dependency's type: its value's methods are the dependency's
+  ok((await linksTo('refill', 'fresh')).join(',') === 'typed src/db.rs:Repo.fresh', `Rust: \`repo.rows = rows\` sets a field, never retypes \`repo\` (${(await edgesFrom('refill')).join(' · ')})`)
+  ok(!(await edgesFrom('peak')).some((e) => /load$/.test(e)), `Rust: \`let p = counter(); p.load(…)\` on an AtomicUsize links no repository \`load\` (${(await edgesFrom('peak')).join(' · ')})`)
+  ok(!(await edgesFrom('sizes')).some((e) => /load$/.test(e)), `Rust: a \`Vec\` returned links no repository \`load\` (${(await edgesFrom('sizes')).join(' · ')})`)
+  // Rust: an `impl CommandService` apart from its struct, one CommandService per module: the one the file imports
+  ok((await rows("SELECT p.qualname || ' ' || fp.path FROM nodes n JOIN nodes p ON p.id = n.parent_id JOIN files fp ON fp.id = p.file_id WHERE n.qualname = 'CommandService.grant' ORDER BY 1")).join(',') === 'CommandService src/orbit/mod.rs,CommandService src/wallet/mod.rs', 'Rust: `impl CommandService` in wallet/grant.rs is attached to the CommandService `use super::CommandService` names')
+  ok((await linksTo('tests.grants', 'grant')).join(',') === 'typed src/wallet/grant.rs:CommandService.grant', `Rust: \`command_service().grant()\` is the wallet's, never the orbit's (${(await edgesFrom('tests.grants')).join(' · ')})`)
+  ok((await linksTo('tests.grants', 'command_service')).join(',') === 'same-file src/wallet/grant.rs:tests.command_service', `Rust: a test calls its sibling in the inline \`mod tests\` (${(await edgesFrom('tests.grants')).join(' · ')})`)
+  ok(!(await edgesFrom('widen')).length, `Rust: \`i64::from(x)\` is the language's, never a repository's \`from\` (${(await edgesFrom('widen')).join(' · ')})`)
+  // Rust: a struct's fields, read by an `impl` block in another file
+  ok((await linksTo('Svc.run', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: \`self.repo.load()\` with \`repo: Arc<dyn Store + Send + Sync>\` declared in another file (${(await edgesFrom('Svc.run')).join(' · ')})`)
+  ok((await linksTo('Svc.run', 'drop_all')).join(',') === 'typed src/svc/mod.rs:Cache.drop_all', `Rust: \`if let Some(c) = &self.cache { c.drop_all() }\` (${(await edgesFrom('Svc.run')).join(' · ')})`)
+  ok(!(await linksTo('Svc.run', 'push')).length, `Rust: \`self.items.push(1)\` on a Vec field links no repository \`push\` (${(await edgesFrom('Svc.run')).join(' · ')})`)
+  ok((await linksTo('Svc.run_else', 'drop_all')).join(',') === 'typed src/svc/mod.rs:Cache.drop_all', `Rust: \`let Some(k) = self.cache.as_ref() else { … }\` (${(await edgesFrom('Svc.run_else')).join(' · ')})`)
+  ok((await linksTo('Svc.deep', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: \`self.repos.main.load()\`, a field of a field (${(await edgesFrom('Svc.deep')).join(' · ')})`)
+  ok((await linksTo('Svc.deep_lines', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: the same chain split over lines (${(await edgesFrom('Svc.deep_lines')).join(' · ')})`)
+  ok((await linksTo('Svc.shared', 'push')).join(',') === 'typed src/svc/mod.rs:Bin.push', `Rust: \`let t = Arc::new(Bin::new()).clone(); t.push(2)\` is Bin's (${(await edgesFrom('Svc.shared')).join(' · ')})`)
+  // Go: a struct's fields, read by a method in another file of its package
+  ok((await linksTo('Service.Run', 'Find')).join(',') === 'typed svc/types.go:Repo.Find', `Go: \`s.repo.Find()\` (${(await edgesFrom('Service.Run')).join(' · ')})`)
+  ok((await linksTo('Service.Pair', 'Find')).join(',') === 'typed svc/types.go:Other.Find', `Go: \`s.b.Find()\` with \`a, b Other\` (${(await edgesFrom('Service.Pair')).join(' · ')})`)
+  // TypeScript: a promise awaited, a non-null assertion, a runtime type
+  ok((await linksTo('sum', 'total')).join(',') === 'typed src/store.ts:Cart.total', `TypeScript: \`const c = await loadCart(); c.total()\` is Cart's, not Basket's (${(await edgesFrom('sum')).join(' · ')})`)
+  ok((await linksTo('sumMaybe', 'total')).join(',') === 'typed src/store.ts:Cart.total', `TypeScript: \`maybeCart()!\` with \`Cart | null\` (${(await edgesFrom('sumMaybe')).join(' · ')})`)
+  ok(!(await linksTo('sumResponse', 'total')).length, `TypeScript: a \`Response\` returned is the runtime's: no repository \`total\` (${(await edgesFrom('sumResponse')).join(' · ')})`)
+  // Python: an annotated return, through Optional
+  ok((await linksTo('run', 'save_all')).join(',') === 'typed app/models.py:Ledger.save_all', `Python: \`ledger = make_ledger(); ledger.save_all()\` (${(await edgesFrom('run')).join(' · ')})`)
+  ok((await linksTo('run_maybe', 'save_all')).join(',') === 'typed app/models.py:Ledger.save_all', `Python: \`-> Optional[Ledger]\` (${(await edgesFrom('run_maybe')).join(' · ')})`)
+  // Java: a bare call reaching a sibling method, then its return
+  ok((await edgesFrom('Svc.go')).includes('typed src/Svc.java:User.rename') && !(await edgesFrom('Svc.go')).some((e) => e.includes('Other')), `Java: \`var u = repo().find(); u.rename()\` (${(await edgesFrom('Svc.go')).join(' · ')})`)
+  // the CLI: `--root /p` in one word (zsh does not split `$R`) and `--root=/p` name the project
+  const cliIn = (...a) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'graph.mjs'), ...a], { encoding: 'utf8', cwd: SANDBOX, env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0' } })
+  for (const form of [[`--root ${RT}`], [`--root=${RT}`]]) {
+    const r = cliIn('search', 'make_ledger', ...form)
+    ok(r.status === 0 && r.stdout.includes('make_ledger'), `CLI: ${form[0].replace(RT, '<dir>')} as one word answers from that project (${(r.stdout + r.stderr).trim().split('\n')[0]})`)
+  }
 }
 
 rmSync(SANDBOX, { recursive: true, force: true })
