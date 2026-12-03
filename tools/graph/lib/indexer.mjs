@@ -50,7 +50,10 @@ export async function indexProject(project, { full = false, only = null, log = (
     if (full) dropRepo(db, repo.name)
     const prev = new Map(db.prepare('SELECT id, path, size, mtime, hash FROM files WHERE repo = ?').all(repo.name).map((f) => [f.path, f]))
     const rels = listPaths(repo.abs)
-    const scanned = scanRepo(repo, project, rels)
+    // the source files too large to index: their calls are in no edge, so the answers name them (reach.mjs)
+    const over = []
+    const scanned = scanRepo(repo, project, rels, over)
+    db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)').run(`oversized:${repo.name}`, JSON.stringify(over))
     rs.files = scanned.length
     const todo = []
     for (const f of scanned) {
@@ -345,6 +348,7 @@ function dropRepo(db, repo) {
     db.prepare('DELETE FROM config WHERE repo = ?').run(repo)
     db.prepare('DELETE FROM config_inputs WHERE repo = ?').run(repo)
     db.prepare('DELETE FROM resolve_inputs WHERE repo = ?').run(repo)
+    db.prepare('DELETE FROM meta WHERE key = ?').run(`oversized:${repo}`)
     db.prepare('DELETE FROM repos WHERE name = ?').run(repo)
   })
 }

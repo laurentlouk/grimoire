@@ -1401,6 +1401,40 @@ console.log('\n6i · returns (fixtures/returns): a local holding what a call ret
   ok((await linksTo('Svc.deep', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: \`self.repos.main.load()\`, a field of a field (${(await edgesFrom('Svc.deep')).join(' · ')})`)
   ok((await linksTo('Svc.deep_lines', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: the same chain split over lines (${(await edgesFrom('Svc.deep_lines')).join(' · ')})`)
   ok((await linksTo('Svc.shared', 'push')).join(',') === 'typed src/svc/mod.rs:Bin.push', `Rust: \`let t = Arc::new(Bin::new()).clone(); t.push(2)\` is Bin's (${(await edgesFrom('Svc.shared')).join(' · ')})`)
+  // Rust: the accessors a `#[derive(Getters, MutGetters, Setters)]` generates are the struct's methods,
+  // at their field's line, linked through a typed receiver; a receiver of unknown type never links the
+  // one `set_photo` the code writes by its name alone (rs/src/derive.rs)
+  const acc = await rows("SELECT n.qualname || ' :' || n.line || ' ' || n.via FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.path = 'src/derive.rs' AND n.via = 'derive' ORDER BY n.line, n.name")
+  ok(['Member.photo :7 derive', 'Member.photo_mut :7 derive', 'Member.set_photo :7 derive', 'Member.set_name :8 derive'].every((x) => acc.includes(x)), `Rust: a derive's accessors are methods at their field's line (${acc.join(' · ')})`)
+  const names = acc.map((x) => x.split(' ')[0])
+  const only = (type, want) => JSON.stringify(names.filter((x) => x.startsWith(`${type}.`)).sort()) === JSON.stringify(want.map((w) => `${type}.${w}`).sort())
+  ok(only('Room', ['size', 'set_size', 'label', 'label_mut']), `Rust, getset: what \`#[getset(get)]\` on the struct and \`set\` or \`get_mut\` on a field ask for, never a field it skips (${names.filter((x) => x.startsWith('Room.')).join(', ')})`)
+  ok(only('Door', ['get_width']), `Rust, getset: \`with_prefix\` names the getter get_<field>, and a field with no attribute gets none (${names.filter((x) => x.startsWith('Door.')).join(', ')})`)
+  ok(only('Profile', ['bio', 'set_bio', 'id', 'display', 'set_nick']), `Rust: a derive under \`cfg_attr\`, \`#[skip_setter]\`, \`#[getter(rename)]\` (${names.filter((x) => x.startsWith('Profile.')).join(', ')})`)
+  ok((await linksTo('clear_photo', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`member.set_photo(None)\` on a \`&mut Member\` is the derived setter (${(await edgesFrom('clear_photo')).join(' · ')})`)
+  ok(!(await linksTo('clear_loaded', 'set_photo')).length, `Rust: \`m.set_photo(None)\` on a dependency's value never links Album's \`set_photo\` by its name (${(await edgesFrom('clear_loaded')).join(' · ')})`)
+  ok((await linksTo('retitle', 'set_photo')).join(',') === 'typed src/derive.rs:Album.set_photo', `Rust: … while \`album.set_photo(None)\` on an Album is Album's (${(await edgesFrom('retitle')).join(' · ')})`)
+  ok((await linksTo('shrink_photo', 'shrink')).join(',') === 'typed src/derive.rs:Photo.shrink', `Rust: \`member.photo()\` returns its field's type: \`.as_ref().unwrap().shrink()\` is Photo's (${(await edgesFrom('shrink_photo')).join(' · ')})`)
+  ok((await linksTo('shrink_in_place', 'shrink')).join(',') === 'typed src/derive.rs:Photo.shrink', `Rust: … and \`photo_mut()\` too (${(await edgesFrom('shrink_in_place')).join(' · ')})`)
+  const al = await rq('callers', { symbol: 'Album.set_photo' })
+  ok(/retitle .*call at \S*derive\.rs:42/.test(al) && /could not link[^\n]*\n  \S*derive\.rs:30  in clear_loaded  m\.set_photo/.test(al), `callers: Album's setter lists its typed caller, and the untyped call as a lead to read (${al})`)
+  ok(!/Member\.(photo|set_photo|name)\b/.test(await rq('overview')), 'overview: a derived accessor is no definition of the code (counted, listed or ranked)')
+  // Rust: the receiver typed through a chain of five steps (a method, two fields, a method, a trait the
+  // repository implements for `Result`), `?`, `.await`, `let Some(mut m) = … else`, and through
+  // `map_err` and `ok_or_else`, which keep what they hold (rs/src/chain.rs)
+  ok((await linksTo('clear_member_photo', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`portal.app()?.stores.members.get_member(id).await.into_api_err()?\` then \`let Some(mut member)\` types the setter's receiver (${(await edgesFrom('clear_member_photo')).join(' · ')})`)
+  ok((await linksTo('clear_member_photo', 'into_api_err')).join(',') === 'typed src/chain.rs:Result.into_api_err', `Rust: a trait method on \`Result<T, _>\` hands back what the Result held (${(await edgesFrom('clear_member_photo')).join(' · ')})`)
+  ok((await linksTo('clear_mapped', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`.map_err(…)?.ok_or_else(…)?\` keeps the member's type (${(await edgesFrom('clear_mapped')).join(' · ')})`)
+  // a binary of the crate imports the library by the crate's name (`use returns::derive::Member`)
+  ok((await linksTo('reset', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: a binary's \`use <crate>::…\` resolves into the library, and its parameter's type with it (${(await edgesFrom('reset')).join(' · ')})`)
+  const binImp = await rows("SELECT i.source || ' ' || i.resolved FROM imports i JOIN files f ON f.id = i.file_id WHERE f.path = 'src/bin/tool.rs'")
+  ok(binImp.join(',') === 'returns::derive 1', `Rust: \`use returns::derive::Member\` in src/bin is resolved by the crate's name (${binImp.join(', ')})`)
+  // Rust: a call in a macro's arguments (\`assert_eq!(RetentionClass::Ordinary.deadline(0), …)\`), in a
+  // closure, on an enum variant, in a \`mod tests\` reading its parent by \`use super::*\`, cited at its
+  // line; another \`deadline\` in the file does not make it a guess (rs/src/retention.rs)
+  const dl = await rq('callers', { symbol: 'RetentionClass.deadline' })
+  ok(/tests\.a_class_counts_its_days_from_the_anchor .*\[typed\]  call at \S*retention\.rs:41, \S*retention\.rs:44, \S*retention\.rs:45\b/.test(dl), `callers: an enum variant's method, called in assert_eq! over lines, in one line, and in a let, inside a closure (${dl})`)
+  lacks(await rq('callers', { symbol: 'Ticket.deadline' }), 'a_class_counts', '… never the other `deadline`')
   // Go: a struct's fields, read by a method in another file of its package
   ok((await linksTo('Service.Run', 'Find')).join(',') === 'typed svc/types.go:Repo.Find', `Go: \`s.repo.Find()\` (${(await edgesFrom('Service.Run')).join(' · ')})`)
   ok((await linksTo('Service.Pair', 'Find')).join(',') === 'typed svc/types.go:Other.Find', `Go: \`s.b.Find()\` with \`a, b Other\` (${(await edgesFrom('Service.Pair')).join(' · ')})`)
@@ -1463,6 +1497,38 @@ console.log('\n6j · Terraform and Terragrunt (fixtures/hcl), read by hand: defi
   lacks(odd, 'old_name', '… and a `moved` block\'s `from` names an address that no longer exists')
   const stored = readdirSync(path.join(HT, '.grimoire', 'graph')).map((f) => readFileSync(path.join(HT, '.grimoire', 'graph', f)).toString('latin1'))
   ok(stored.length && stored.every((t) => !t.includes(cred) && !t.includes('"acme"')), 'nothing of a value is stored: not the credential of a source\'s URL, not a local\'s value')
+}
+
+console.log('\n6k · a source file over the size cap (graph.maxFileKB): not indexed, read as text by callers, impact and status')
+{
+  const BT = path.join(SANDBOX, 'big')
+  mkdirSync(path.join(BT, 'src'), { recursive: true }); mkdirSync(path.join(BT, 'scripts')); mkdirSync(path.join(BT, 'data'))
+  writeFileSync(path.join(BT, 'grimoire.config.json'), JSON.stringify({ graph: { maxFileKB: 2 } }))
+  writeFileSync(path.join(BT, '.gitignore'), '.grimoire/\n')
+  writeFileSync(path.join(BT, 'src/fit.ts'), 'export function stageFit(v: number): number {\n  return v * 2\n}\n')
+  writeFileSync(path.join(BT, 'src/use.ts'), "import { stageFit } from './fit'\n\nexport const half = () => stageFit(1)\n")
+  // a script past 2 KB: an import, a doc comment, a string and three calls naming it
+  const pad = Array.from({ length: 60 }, (_, i) => `const pad${i} = ${i} // padding so the file is past the cap`)
+  const shots = ["import { stageFit } from '../src/fit.ts'", ...pad, '/**', ' * stageFit places the film', ' */', 'export function shoot(width) {', '  const fit = stageFit(width)', "  const label = 'stageFit'", '  return fit + stageFit (width + 1)', '}', 'export const again = () => stageFit(3)', '']
+  writeFileSync(path.join(BT, 'scripts/shots.mjs'), shots.join('\n'))
+  const at = (needle) => shots.findIndex((l) => l.includes(needle)) + 1
+  // data past the cap naming it: still left out (a dump is not read line by line)
+  writeFileSync(path.join(BT, 'data/dump.json'), JSON.stringify({ rows: Array.from({ length: 200 }, (_, i) => ({ fn: 'stageFit', i })) }))
+  git(BT, 'init', '-q', '-b', 'main'); git(BT, 'add', '-A'); git(BT, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init')
+  const bq = (tool, args = {}) => call(`graph_${tool}`, args, { root: BT })
+  await bq('index')
+  const st = await bq('status')
+  ok(/not indexed, over the size cap \(graph\.maxFileKB\): scripts\/shots\.mjs \(\d+ KB\)/.test(st) && !st.includes('dump.json'), `status: the source file left out for its size is named, never a data file (${st.split('\n').find((l) => l.includes('size cap')) || st})`)
+  const cr = await bq('callers', { symbol: 'stageFit' })
+  has(cr, 'half  function  src/use.ts:3', 'callers: the indexed caller is linked')
+  ok(new RegExp(`Calls by this name in 1 file\\(s\\) too large to index[^\\n]*3\\): read each\\n  \\S*scripts/shots\\.mjs:${at('const fit')}  stageFit\\(…\\)\\n  \\S*scripts/shots\\.mjs:${at('return fit')}  stageFit\\(…\\)\\n  \\S*scripts/shots\\.mjs:${at('again')}  stageFit\\(…\\)`).test(cr), `callers: the three calls in the file too large to index, at their lines; not its import, its comment or its string (${cr})`)
+  const im = await bq('impact', { target: 'stageFit' })
+  ok(new RegExp(`scripts/shots\\.mjs \\(too large to index: read as text\\)  :${at('import')} reference`).test(im), `impact: the mentions read the file too large to index (${im.split('\n').find((l) => l.includes('shots.mjs')) || im})`)
+  lacks(im, 'dump.json', 'impact: … never a data file past the cap')
+  // a change to its signature: the diff's mentions read the file too large to index too
+  writeFileSync(path.join(BT, 'src/fit.ts'), 'export function stageFit(v: number, k = 1): number {\n  return v * 2 * k\n}\n')
+  const df = await bq('diff', { base: 'HEAD' })
+  ok(new RegExp(`reference scripts/shots\\.mjs:${at('const fit')}  \\(too large to index: read as text\\)`).test(df), `diff: a changed definition's mentions read the file too large to index, each marked (${df.split('\n').filter((l) => l.includes('shots.mjs')).join(' | ') || df})`)
 }
 
 rmSync(SANDBOX, { recursive: true, force: true })

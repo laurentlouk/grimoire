@@ -113,8 +113,14 @@ export function returnTypeOf(def) {
 // the callee is linked. kind B: a bare call (`make_repo()`); S: on self (`self.load()`); T: on a value
 // of a known type, the qualifier being that type's name or itself a deferred type (`repo.find()`);
 // Q: qualified by a name that may be a module the file imports (`db::make()`, `api.client()`).
+// A deferred qualifier is nested as an array (`→["T",["F",["T","Ctx","app"],"repos"],"find"]`), never
+// as a string escaped in the string: a chain's size grows with its length, not twice per step.
 export const DEFERRED = '→'
-const deferred = (kind, qual, name) => { const s = DEFERRED + JSON.stringify([kind, qual, name]); return s.length <= 400 ? s : null }
+const deferred = (kind, qual, name) => {
+  const q = typeof qual === 'string' && qual[0] === DEFERRED ? JSON.parse(qual.slice(DEFERRED.length)) : qual
+  const s = DEFERRED + JSON.stringify([kind, q, name])
+  return s.length <= 400 ? s : null
+}
 export const concreteType = (t) => (t && t[0] !== DEFERRED ? t : null)
 // `self.repo`, `this.repo`, `s.repo` (s typed), `self.repos.orbit` (a field of a field, up to three):
 // the field of self's type or of s's, deferred for resolve.mjs to read off the type's declaration
@@ -129,6 +135,8 @@ export function fieldOf(text, look) {
   return owner
 }
 // Calls whose value is their receiver's own, for resolution's purpose: a copy, an unwrap, a lock's guard.
+// A language adds its own (spec.keepsValue: Rust's `map_err`, `ok_or`, `context` keep what a `Result`
+// or an `Option` holds, which the typing looks through).
 const IDENTITY = /^(clone|cloned|to_owned|unwrap|expect|unwrap_or_default|as_ref|as_mut|borrow|borrow_mut|lock)$/
 const RECEIVER_FIELDS = ['value', 'object', 'operand', 'expression', 'receiver']
 // The receiver of a call (`repo` in `repo.find()`, the inner call in `a.b().c()`), or null.
@@ -146,7 +154,7 @@ const PATH_TEXT = /^[\p{L}_$][\p{L}\p{N}_$]*(\.[\p{L}_$][\p{L}\p{N}_$]*)*$/u
 const valueType = (n, spec, look, d) => (n ? typeOfValue(n, spec, look, d) || (look && PATH_TEXT.test(n.text) ? look(varName(n.text)) || fieldOf(n.text, look) : null) : null)
 function callType(v, fnNode, c, spec, look, d) {
   const recv = c.qual ? receiverOf(v, fnNode) : null
-  if (IDENTITY.test(c.name) && recv) return valueType(recv, spec, look, d + 1)
+  if ((IDENTITY.test(c.name) || (spec.keepsValue && spec.keepsValue.test(c.name))) && recv) return valueType(recv, spec, look, d + 1)
   if (!c.qual) return deferred('B', '', c.name)
   if (/^(self|this|Self|\$this)$/.test(c.qual)) return deferred('S', '', c.name)
   // the receiver's type: a typed local or field (`repo`, `self.repo`), else the value of a call it is (a chain)
@@ -159,18 +167,21 @@ function callType(v, fnNode, c, spec, look, d) {
 // The type of a value when a constructor call makes it plain, or (with `look`, the scope's types)
 // the deferred type of a call's value.
 const FIELD_ACCESS = /^(field_expression|member_expression|selector_expression|attribute|field_access|member_access_expression)$/
+const UNWRAPPED = /^(try_expression|await_expression|parenthesized_expression|non_null_expression)$/
+// (d: a chain's depth so far; a step costs two or three, the size cap of a deferred type bounds it too)
 export function typeOfValue(v, spec, look = null, d = 0) {
-  if (!v || d > 6) return null
+  if (!v || d > 16) return null
   if (/^(unary_expression|await_expression|parenthesized_expression|expression_list|equals_value_clause|reference_expression|try_expression|non_null_expression)$/.test(v.type)) { const inner = field(v, 'operand') || field(v, 'value') || named(v)[0]; return look ? valueType(inner, spec, look, d + 1) : typeOfValue(inner, spec, look, d + 1) }
   // `new FileSystem.File(…)` (JavaScript): the type with the namespace it is read from, `FileSystem.File`,
   // so resolution can tell a dependency's namespace from the repository's
   if (v.type === 'new_expression') { const k = field(v, 'constructor'); if (k && k.type === 'member_expression' && field(k, 'object')?.type === 'identifier' && field(k, 'property')) return `${field(k, 'object').text}.${field(k, 'property').text}` }
   if (/^(new_expression|object_creation_expression|composite_literal|struct_expression)$/.test(v.type)) return typeName(field(v, 'constructor') || field(v, 'type') || field(v, 'name') || named(v).find((c) => /name|identifier|type/.test(c.type)))
-  // `ctx.hub().store`: a field of what a call returns (a plain `x.f.g` is fieldOf's)
+  // `ctx.hub().store`: a field of what a call returns, unwrapped or not (`ctx.app()?.repos`), and a field
+  // of that field (`ctx.app()?.repos.users`). A plain `x.f.g` is fieldOf's: its root is no call
   if (look && FIELD_ACCESS.test(v.type)) {
     const obj = field(v, 'value') || field(v, 'object') || field(v, 'operand') || field(v, 'expression')
     const f = field(v, 'field') || field(v, 'property') || field(v, 'attribute') || field(v, 'name')
-    if (!obj || !f || !CALLISH.test(obj.type) || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(f.text)) return null
+    if (!obj || !f || !(CALLISH.test(obj.type) || FIELD_ACCESS.test(obj.type) || UNWRAPPED.test(obj.type)) || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(f.text)) return null
     const owner = typeOfValue(obj, spec, look, d + 1)
     return owner ? deferred('F', owner, f.text) : null
   }
@@ -234,9 +245,12 @@ export function bindingsOf(n, spec, look = null) {
   if (target && target.type === 'tuple_struct_pattern') {
     const ctor = field(target, 'type')
     const inner = named(target).filter((c) => !ctor || c.startIndex !== ctor.startIndex)
-    if (!/^(Some|Ok)$/.test(ctor?.text || '') || inner.length !== 1 || !IDENTISH.test(inner[0].type)) return out
+    // `Some(mut m)`, `Some(ref m)`: the name inside the binding mode
+    let one = inner.length === 1 ? inner[0] : null
+    if (one && /^(mut_pattern|ref_pattern)$/.test(one.type)) one = named(one).find((c) => IDENTISH.test(c.type)) || null
+    if (!/^(Some|Ok)$/.test(ctor?.text || '') || !one || !IDENTISH.test(one.type)) return out
     const value = field(n, 'value')
-    put(inner[0].text, value ? valueType(value, spec, look, 0) : null)
+    put(one.text, value ? valueType(value, spec, look, 0) : null)
     return out
   }
   const declared = typeName(field(n, 'type') || (target && target.type === 'variable_declaration' ? named(target).find((c) => TYPE_NODE.test(c.type)) : null) || named(n).find((c) => c.type === 'type_annotation'))
