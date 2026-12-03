@@ -153,7 +153,7 @@ console.log('\n3 · against the code: screens and navigation')
   }
   const a = F.analyze(doc, idx)
   eq(a.errors, ['lost: screen "/profile" is no screen the graph found (did you mean "/settings/profile"?)'], 'a screen the graph never found: an error with the nearest names')
-  eq(a.warnings, ['screen "/settings/profile" (app:app/settings/profile.tsx) is in no state', 'the code goes from "/cart" to "/" (app:app/cart.tsx:9), and no step draws it (cart-empty → home)'], 'a screen in no state, and a navigation no step draws, with where the code does it')
+  eq(a.warnings, ['screen "/settings/profile" (app:app/settings/profile.tsx) is in no state of any map', 'the code goes from "/cart" to "/" (app:app/cart.tsx:9), and no step draws it (cart-empty → home)'], 'a screen in no state, and a navigation no step draws, with where the code does it')
   ok(a.info.includes('2 of 2 steps between two screens seen in the code'), `the steps between screens the code confirms are counted (${a.info.join(' | ')})`)
   const noScreens = F.analyze(MAP(), idx)
   eq([noScreens.errors, noScreens.warnings], [[], []], 'a map that names no screen is not held to the app\'s screens (a CLI)')
@@ -221,10 +221,13 @@ console.log('\n7 · the CLI on an Expo app')
     try {
       const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: true }); writeFileSync(path.join(P, p), s) }
       put('package.json', JSON.stringify({ name: 'shop', main: 'expo-router/entry', dependencies: { 'expo-router': '*' } }))
-      put('app/_layout.tsx', "import { Stack } from 'expo-router'\nexport default function Layout() { return <Stack /> }\n")
+      put('app/_layout.tsx', "import { Stack, Redirect } from 'expo-router'\nimport { useSession } from '../session'\nexport default function Layout() {\n  const { signedIn } = useSession()\n  if (!signedIn) return <Redirect href=\"/sign-in\" />\n  return <Stack />\n}\n")
+      put('session.ts', "export function useSession() { return { signedIn: true } }\n")
+      put('app/sign-in.tsx', 'export default function SignIn() { return null }\n')
+      put('components/BackHome.tsx', "import { Link } from 'expo-router'\nexport function BackHome() {\n  return <Link href=\"/\">Back</Link>\n}\n")
       put('app/index.tsx', "import { Link } from 'expo-router'\nexport default function Home() {\n  return <Link href=\"/cart\">Cart</Link>\n}\n")
-      put('app/cart.tsx', "import { router } from 'expo-router'\nexport default function Cart() {\n  const pay = () => router.push('/checkout')\n  return null\n}\n")
-      put('app/checkout.tsx', 'export default function Checkout() { return null }\n')
+      put('app/cart.tsx', "import { router } from 'expo-router'\nexport default function Cart({ total }) {\n  const pay = () => {\n    if (!total) return\n    router.push('/checkout')\n  }\n  return <Button title=\"Pay\" onPress={pay} />\n}\n")
+      put('app/checkout.tsx', "import { BackHome } from '../components/BackHome'\nexport default function Checkout() { return <BackHome /> }\n")
       const git = (...a) => spawnSync('git', ['-C', P, ...a], { encoding: 'utf8' })
       git('init', '-q', '-b', 'main'); git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init')
       const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', '--liftoff-only', path.join(ROOT, 'graph.mjs'), ...a, '--root', P], { encoding: 'utf8', env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0' } })
@@ -234,16 +237,89 @@ console.log('\n7 · the CLI on an Expo app')
       const file = path.join(P, 'docs/architecture/app.flows.json')
       ok(dr.status === 0 && dr.stdout.includes('passes'), `draft: written and checked (${dr.stdout.trim().slice(0, 300)})`)
       const doc = JSON.parse(readFileSync(file, 'utf8'))
-      eq([doc.states.map((s) => s.screen), doc.steps.map((s) => `${s.from}>${s.to}`)], [['/', '/cart', '/checkout'], ['home>cart', 'cart>checkout']], 'the draft holds the app\'s three screens and the two navigations its code shows')
+      eq(doc.states.map((s) => s.screen), ['/', '/cart', '/sign-in', '/checkout'], 'the draft holds the app\'s four screens')
+      eq(doc.steps.map((s) => [s.from, s.to, s.label, s.when || '', s.by || 'user']), [
+        ['home', 'cart', 'you tap "Cart"', '', 'user'],
+        ['home', 'sign-in', 'you go to sign in', '!signedIn', 'app'],
+        ['cart', 'checkout', 'you tap "Pay"', 'total', 'user'],
+        ['checkout', 'home', 'you tap "Back"', '', 'user'],
+      ], 'a step per navigation: a link\'s text, a handler\'s button (`onPress={pay}`), its condition (`if (!total) return`), a layout\'s guard (the app\'s), a link in a component the screen renders')
+      ok(/applies to the 3 screens under it/.test(doc.steps[1].note || ''), `a layout's guard says how many screens it guards (${doc.steps[1].note})`)
+      ok(/components\/BackHome\.tsx:3$/.test(doc.steps[3].sources[0]) && /component or a function/.test(doc.steps[3].note || ''), `a navigation in a component: its source, and how the screen reaches it (${doc.steps[3].sources[0]})`)
       ok(cli('flows', 'draft').status === 1, 'draft never overwrites without --force')
       doc.states.find((s) => s.id === 'checkout').label = 'Order confirmed'
       doc.rules = [{ id: 'no-pay', says: 'Nobody reaches the order confirmation (a test rule)', never: ['checkout'] }]
       writeFileSync(file, JSON.stringify(doc, null, 2))
       const broke = cli('flows', 'check')
-      ok(broke.status === 1 && broke.stdout.includes('error: rule no-pay breaks: "Nobody reaches the order confirmation (a test rule)": the user reaches checkout: Home → you go to cart → Cart → you go to checkout → Order confirmed'), `check: a broken rule exits 1 with its path (${broke.stdout.trim().slice(0, 400)})`)
+      ok(broke.status === 1 && broke.stdout.includes('error: rule no-pay breaks: "Nobody reaches the order confirmation (a test rule)": the user reaches checkout: Home → you tap "Cart" → Cart → you tap "Pay" [total] → Order confirmed'), `check: a broken rule exits 1 with its path (${broke.stdout.trim().slice(0, 400)})`)
       const tc = cli('flows', 'touched', '--files', 'app/cart.tsx')
-      ok(tc.status === 0 && tc.stdout.includes('- state "Cart": walk Home → you go to cart → Cart') && tc.stdout.includes('rule no-pay breaks on the map'), `touched: the state whose screen changed, with its path, and the rule to replay (${tc.stdout.trim().slice(0, 400)})`)
+      ok(tc.status === 0 && tc.stdout.includes('- state "Cart": walk Home → you tap "Cart" → Cart') && tc.stdout.includes('rule no-pay breaks on the map'), `touched: the state whose screen changed, with its path, and the rule to replay (${tc.stdout.trim().slice(0, 400)})`)
       ok(cli('flows', 'touched', '--base', '--evil').status === 2, 'touched: a ref that git would read as an option is refused')
+      delete doc.steps.find((s) => s.to === 'checkout').when
+      writeFileSync(file, JSON.stringify(doc, null, 2))
+      const bare = cli('flows', 'check')
+      ok(bare.stdout.includes('warning: the code goes from "/cart" to "/checkout" only when total (') && bare.stdout.includes('and the step cart → checkout states no condition'), `check: a step the code guards and the map states no condition for (${bare.stdout.trim().slice(0, 500)})`)
+    } finally { rmSync(P, { recursive: true, force: true }) }
+  }
+}
+
+console.log('\n8 · the CLI on two apps: tabs, groups, the ways in from outside, coverage across maps')
+{
+  const { findDeps } = await import('../lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-flows2-')))
+    try {
+      const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: true }); writeFileSync(path.join(P, p), s) }
+      put('grimoire.config.json', JSON.stringify({ repos: [{ name: 'mobile', path: 'mobile' }, { name: 'web', path: 'web' }, { name: 'api', path: 'api' }] }))
+      put('mobile/package.json', JSON.stringify({ name: 'mobile', main: 'expo-router/entry', dependencies: { 'expo-router': '*' } }))
+      put('mobile/app/_layout.tsx', "import { Stack } from 'expo-router'\nexport default function Root() {\n  return <Stack><Stack.Screen name=\"(tabs)\" options={{ headerShown: false }} /></Stack>\n}\n")
+      put('mobile/app/(tabs)/_layout.tsx', "import { Tabs } from 'expo-router'\nexport default function TabLayout() {\n  return (\n    <Tabs>\n      <Tabs.Screen name=\"index\" options={{ title: 'Home' }} />\n      <Tabs.Screen name=\"cart\" />\n    </Tabs>\n  )\n}\n")
+      put('mobile/app/(tabs)/index.tsx', "import { Link } from 'expo-router'\nexport default function Home() {\n  return <Link href={{ pathname: '/(places)/[id]', params: { id: '1' } }}>Place</Link>\n}\n")
+      put('mobile/app/(tabs)/cart.tsx', 'export default function Cart() { return null }\n')
+      put('mobile/app/(people)/[id].tsx', 'export default function Person() { return null }\n')
+      put('mobile/app/(places)/[id].tsx', 'export default function Place() { return null }\n')
+      put('mobile/app/+not-found.tsx', "import { Link } from 'expo-router'\nexport default function NotFound() {\n  return <Link href=\"/\">Go home</Link>\n}\n")
+      put('mobile/lib/deeplink.ts', "export function rewrite(p: string) {\n  return p.startsWith('/u/') ? `/(people)/${p.slice(3)}` : p\n}\n")
+      put('web/package.json', JSON.stringify({ name: 'web', dependencies: { next: '*' } }))
+      put('web/app/page.tsx', "import Link from 'next/link'\nexport default function Home() {\n  return <Link href=\"/about\">About</Link>\n}\n")
+      put('web/app/about/page.tsx', 'export default function About() { return null }\n')
+      put('api/mail.ts', "export const cartLink = (base: string) => fetch(base + '/cart')\n")
+      for (const r of ['mobile', 'web', 'api']) {
+        const git = (...a) => spawnSync('git', ['-C', path.join(P, r), ...a], { encoding: 'utf8' })
+        git('init', '-q', '-b', 'main'); git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init')
+      }
+      const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', '--liftoff-only', path.join(ROOT, 'graph.mjs'), ...a, '--root', P], { encoding: 'utf8', env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0' } })
+      const ix = cli('index')
+      ok(ix.status === 0, `the apps index (${ix.stderr.trim().slice(-200)})`)
+      ok(cli('flows', 'draft', '--out', path.join(P, 'one.flows.json')).status === 1, 'draft: --out with several apps and no --repo is refused')
+      const dr = cli('flows', 'draft')
+      const read = (f) => JSON.parse(readFileSync(path.join(P, 'docs/architecture', f), 'utf8'))
+      ok(dr.status === 0 && dr.stdout.includes('mobile.flows.json') && dr.stdout.includes('web.flows.json'), `draft: one map per app (${dr.stdout.trim().slice(0, 300)})`)
+      const m = read('mobile.flows.json'), w = read('web.flows.json')
+      eq(m.states.map((s) => [s.id, s.screen || null, s.group || null]), [['outside', null, null], ['home', '/', 'tabs'], ['people-id', 'app/(people)/[id].tsx', 'main'], ['places-id', 'app/(places)/[id].tsx', 'main'], ['cart', '/cart', 'tabs'], ['not-found', '/+not-found', 'main']],
+        'every screen a state, grouped by its folder; two screens of one path named by their file; the not-found screen; a state outside the app')
+      eq(m.states.filter((s) => s.start).map((s) => s.id), ['outside', 'home'], 'the root and the outside are where the user comes in')
+      eq(m.steps.map((s) => [s.from, s.to, s.label, s.when || '']), [
+        ['outside', 'people-id', 'you open a link to people › id', "p.startsWith('/u/')"],
+        ['outside', 'not-found', 'you open a link the app has no screen for', ''],
+        ['home', 'places-id', 'you tap "Place"', ''],
+        ['home', 'cart', 'you tap "cart"', ''],
+        ['cart', 'home', 'you tap "Home"', ''],
+        ['not-found', 'home', 'you tap "Go home"', ''],
+      ], "a tab is a tap from the screens beside it; a helper's path naming a group is a way in from outside, and the group picks its screen; another repository's URL is no step")
+      eq(w.states.map((s) => s.screen), ['/', '/about'], "the web app's map holds its own screens only")
+      const ck = cli('flows', 'check')
+      ok(ck.status === 0 && !/web\.flows\.json[^]*mobile:app\//.test(ck.stdout) && !ck.stdout.includes('in no state'), `check: each app's map passes, and no screen of another app is reported (${ck.stdout.trim().slice(0, 300)})`)
+      // the cart moved to a map of its own: still covered; the way in dropped: reported
+      const cart = { schema: 1, title: 'Cart', states: [{ id: 'cart', label: 'Cart', screen: '/cart', start: true, end: true }], steps: [] }
+      writeFileSync(path.join(P, 'docs/architecture/cart.flows.json'), JSON.stringify(cart, null, 2))
+      m.states = m.states.filter((s) => s.id !== 'cart')
+      m.steps = m.steps.filter((s) => s.from !== 'cart' && s.to !== 'cart' && s.to !== 'people-id')
+      writeFileSync(path.join(P, 'docs/architecture/mobile.flows.json'), JSON.stringify(m, null, 2))
+      const ck2 = cli('flows', 'check', path.join(P, 'docs/architecture/mobile.flows.json'))
+      ok(!ck2.stdout.includes('"/cart" (mobile:app/(tabs)/cart.tsx) is in no state'), `check: a screen another map of the folder draws is covered (${ck2.stdout.trim().slice(0, 300)})`)
+      ok(ck2.stdout.includes('warning: the code sends the user to "/[id]" from no screen (mobile:lib/deeplink.ts:2)'), `check: a way in from outside that no step draws (${ck2.stdout.trim().slice(0, 600)})`)
     } finally { rmSync(P, { recursive: true, force: true }) }
   }
 }

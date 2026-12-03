@@ -60,7 +60,7 @@ More is unreadable:
 
 | What you map | How |
 | --- | --- |
-| **An app with screens** (Expo Router, React Navigation, routes the graph finds) | `node <plugin root>/tools/graph/graph.mjs flows draft` writes `docs/architecture/app.flows.json`: one state per screen, one step per navigation the code shows, every label a guess named from the path. Refine it (step 2). |
+| **An app with screens** (Expo Router, React Navigation, Next.js pages, routes the graph finds) | `node <plugin root>/tools/graph/graph.mjs flows draft` writes one map per app (`app.flows.json`, or `<repo>.flows.json` each). Every screen is a state, grouped by its folder. There is one step per navigation the code shows and per condition, tabs included. A step comes from each screen that reaches the navigation: its file, a component or hook it uses, a layout above it. A way in no screen reaches (a deep link, the not-found screen) comes from an *Outside the app* state. A step's `when` is the code's condition and its label the trigger (`you tap "Pay"`). Every label is a guess. Refine it (step 2). |
 | **A CLI, an API, or an app the graph finds no screen in** | Write the map yourself from the spec, the README and the feature map. The states are its outcomes: every output and exit code the spec allows, and the errors it names. |
 
 Explore before asking; don't guess. What the user sees comes from the code at the `path:line` you cite and from the spec, never from a name.
@@ -70,8 +70,11 @@ Explore before asking; don't guess. What the user sees comes from the code at th
 For each state and step, open the code that produces it: the screen's component, the CLI's exit paths, the handler that answers. Then:
 
 - Rename it for what the user sees.
+- Say each step's condition in the user's words ("[signed out]", "[the cart is empty]"), from the code's `when`. Keep every condition: two conditions that lead to different screens are two steps.
 - Add what no screen shows: an error message, an empty state, a confirmation.
 - Merge screens that are one state to the user. Split one screen that shows two (a cart empty and with items).
+- For each step out of *Outside the app*, say what brings the user in (a link in an email, a notification, a universal link), from the code at its source.
+- Split a large draft by journey; its groups are a start. Each map keeps the screens it draws, and the check counts a screen drawn in any map of the folder.
 - Tie each state to its screen, feature or source.
 
 Then write the rules the spec and the team already state ("exit codes 0, 2, 64, 66 only", "a paid order never shows Pay again"). Ask the user only for a rule nobody wrote down.
@@ -81,7 +84,7 @@ Then write the rules the spec and the team already state ("exit codes 0, 2, 64, 
 `node <plugin root>/tools/graph/graph.mjs flows check` (exit 1 on an error). It reports:
 
 - **the shape**: ids and references, a start, every state reached from one, no dead end, labels in the user's words, the step count;
-- **the code**: a `screen` the graph never found (with the nearest names), a screen in no state, a navigation the code shows that no step draws, a source or a feature that does not exist; and how many steps between screens the code confirms;
+- **the code**: a `screen` the graph never found (with the nearest names), a screen no map draws, a source or a feature that does not exist. Then what the code does that the map leaves out: a navigation no step draws, a step the code guards that states no condition, a way in from outside the screens that no step draws. And how many steps between screens the code confirms;
 - **the rules**: each holds, or breaks with the shortest path of steps from a start, in the user's words.
 
 Fix every error. A warning is fixed or answered in a `note`.

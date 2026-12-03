@@ -10,14 +10,17 @@
 //            class's annotated attribute (Python) or class field (TypeScript, JavaScript), its
 //            signature up to its value; a framework's declaration in a class body (Ruby `scope`,
 //            `has_many`, `delegate`, `attr_reader`, `define_method`) is a method of that class, its
-//            via 'framework' (NULL for every definition the language's own syntax makes)
+//            via 'framework' (NULL for every definition the language's own syntax makes); returns =
+//            the type a callable declares it returns, through Result/Option/Promise (bindings.mjs
+//            returnTypeOf; `Self` for its own type; NULL when it states none)
 //   edges    src → dst, kind: CALLS | IMPORTS | EXTENDS | IMPLEMENTS | REFERENCES (a function or
 //            method named as a value: an argument, a property value, an assignment, a return, a
 //            `task.delay()`); confidence: how the name was resolved (same-class, typed, qualified,
 //            import, same-file, same-package, unique-name, ambiguous, path; REFERENCES never by a
 //            name alone)
 //   refs     unresolved names as extracted (kind call | new | macro: call sites with the receiver's
-//            text, literals as `…`, and its stated type when the syntax gives it; extends | implements:
+//            text, literals as `…`, and its stated type when the syntax gives it, or the deferred
+//            type of the call's value it holds, `→[kind, qual, name]` (bindings.mjs); extends | implements:
 //            supertypes; ref: a name in a value position, its qualifier's text; alias: `export const X = Y`,
 //            name X, qual Y); imports: import
 //            statements, resolved = the files linked, 0 none (external), -1 a file of the repository
@@ -62,7 +65,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 
-export const SCHEMA_VERSION = '26'
+export const SCHEMA_VERSION = '30'
 
 let sqlite = null
 // node:sqlite, loaded once: the index's store, and the in-memory databases data/readers/sqlite-replay.mjs replays migrations into.
@@ -81,11 +84,11 @@ const DDL = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS repos(name TEXT PRIMARY KEY, root TEXT, head TEXT, indexed_at TEXT, cochange_head TEXT);
 CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, repo TEXT, path TEXT, lang TEXT, size INTEGER, mtime INTEGER, hash TEXT, is_test INTEGER, node_id INTEGER, UNIQUE(repo, path));
-CREATE TABLE IF NOT EXISTS nodes(id INTEGER PRIMARY KEY, file_id INTEGER, kind TEXT, name TEXT, qualname TEXT, parent_id INTEGER, container TEXT, line INTEGER, end_line INTEGER, signature TEXT, is_test INTEGER, via TEXT);
+CREATE TABLE IF NOT EXISTS nodes(id INTEGER PRIMARY KEY, file_id INTEGER, kind TEXT, name TEXT, qualname TEXT, parent_id INTEGER, container TEXT, line INTEGER, end_line INTEGER, signature TEXT, is_test INTEGER, via TEXT, returns TEXT);
 CREATE INDEX IF NOT EXISTS nodes_name ON nodes(name);
 CREATE INDEX IF NOT EXISTS nodes_file ON nodes(file_id);
 CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parent_id);
-CREATE TABLE IF NOT EXISTS refs(file_id INTEGER, src_id INTEGER, kind TEXT, name TEXT, qual TEXT, qtype TEXT, from_type TEXT, line INTEGER);
+CREATE TABLE IF NOT EXISTS refs(file_id INTEGER, src_id INTEGER, kind TEXT, name TEXT, qual TEXT, qtype TEXT, from_type TEXT, line INTEGER, dep INTEGER DEFAULT 0, more TEXT);
 CREATE INDEX IF NOT EXISTS refs_file ON refs(file_id);
 CREATE TABLE IF NOT EXISTS imports(id INTEGER PRIMARY KEY, file_id INTEGER, source TEXT, names TEXT, alias TEXT, flags TEXT, line INTEGER, resolved INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS imports_file ON imports(file_id);
@@ -102,7 +105,7 @@ CREATE TABLE IF NOT EXISTS routes(id INTEGER PRIMARY KEY, file_id INTEGER, line 
 CREATE INDEX IF NOT EXISTS routes_file ON routes(file_id);
 CREATE INDEX IF NOT EXISTS routes_handler ON routes(handler_id);
 CREATE TABLE IF NOT EXISTS route_facts(file_id INTEGER PRIMARY KEY, facts TEXT);
-CREATE TABLE IF NOT EXISTS route_refs(id INTEGER PRIMARY KEY, file_id INTEGER, src_id INTEGER, line INTEGER, kind TEXT, method TEXT, toks TEXT, lead INTEGER, named INTEGER);
+CREATE TABLE IF NOT EXISTS route_refs(id INTEGER PRIMARY KEY, file_id INTEGER, src_id INTEGER, line INTEGER, kind TEXT, method TEXT, toks TEXT, lead INTEGER, named INTEGER, guard TEXT, groups TEXT);
 CREATE INDEX IF NOT EXISTS route_refs_file ON route_refs(file_id);
 CREATE TABLE IF NOT EXISTS route_links(ref_id INTEGER, route_id INTEGER, how TEXT);
 CREATE INDEX IF NOT EXISTS route_links_route ON route_links(route_id);

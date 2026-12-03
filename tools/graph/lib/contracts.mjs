@@ -32,6 +32,7 @@
 //            implements the service (`contract`), and its methods named like an rpc (or its lower
 //            camel case) implement that rpc
 import { masked, lineAt, closing, objectEntries, camel } from './lex.mjs'
+import { parseHcl } from './hcl.mjs'
 
 const MAX_SYMBOLS = 50_000
 const MAX_SELECTS = 20_000
@@ -291,7 +292,8 @@ function sourceOf(src, line) {
   return m ? m[1] : null
 }
 
-export const HAND_PARSED = { graphql, proto }
+// (Terraform and Terragrunt are no API contract, but are read by hand the same way: hcl.mjs)
+export const HAND_PARSED = { graphql, proto, hcl: parseHcl }
 export function parseContract(lang, src, isTest = false) { return HAND_PARSED[lang](src, isTest) }
 
 // ── hints: code that implements a contract (refs of kind `contract`) ──

@@ -13,6 +13,7 @@ export function AppNavigator() {
         <Stack.Screen name="Welcome" component={WelcomeScreen} />
         <Stack.Screen name="Demo" component={DemoScreen} />
         <Stack.Screen name="Profile" getComponent={() => ProfileScreen} />
+        <Stack.Screen name="Help">{(props) => <DemoScreen {...props} />}</Stack.Screen>
       </Stack.Navigator>
     </NavigationContainer>
   )

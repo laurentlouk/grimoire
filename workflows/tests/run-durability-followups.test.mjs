@@ -10,7 +10,8 @@
 //        a marker of another wording was taken without a word
 //   U-6  the journal's mutex was broken on a 5-s timer alone (live holders too); GRIMOIRE_LOCK_STALE=0
 //        broke live locks at once; without `date +%s` the wait never ended; a run directory with a
-//        backslash in its path lost landed.jsonl's dedupe (`awk -v`)
+//        backslash in its path lost landed.jsonl's dedupe (`awk -v`); waiters that removed a stale
+//        mutex at once let two writers in around a dead lock (the late remove took a fresh mutex)
 //   U-7  a task a replan invented was absorbed from the checkpoint only: another machine redid it
 //   U-8  a local checkpoint behind a newer marker kept its counters, with no way to take the marker's
 //   U-9  the final flush carried at most 8 landed details: the rest never reached landed.jsonl
@@ -296,6 +297,29 @@ const PAST_GIVE_UP = 300000
     for (const p of [...withLanded, ...withLanded]) await runAsync(SH[shell], retarget(p, D)) // in order: the second pass is the one deduped
     return [shell, readFileSync(join(D, 'landed.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id)]
   }))
+  // U-6f makes the window of a late remover certain, so it needs no load either: an `rm` that holds,
+  // of two removals of the same lock (.lock or .lock.brk), the first until the second starts and the
+  // second until that lock stands again, made by another (5 s at most each). Two writers per shell, a
+  // dead lock and a mutex with no pid: when both waiters remove the stale mutex, the late one removes
+  // the fresh one, both holders break the dead lock, and the late break removes the new lock.
+  const HELDRM = fresh('heldrm')
+  writeFileSync(join(HELDRM, 'rm'), `#!/bin/sh
+for a in "$@"; do case "$a" in */.lock|*/.lock.brk)
+  n=\${a##*/}; i=0
+  if mkdir "$RMT/$n.1" 2>/dev/null; then while [ ! -d "$RMT/$n.2" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  elif mkdir "$RMT/$n.2" 2>/dev/null; then while [ $i -lt 100 ]; do p=$(cat "$a/pid" 2>/dev/null); [ -n "$p" ] && [ "$p" != 99999 ] && break; sleep 0.05; i=$((i + 1)); done
+  fi ;; esac; done
+exec ${which('rm')} "$@"
+`)
+  chmodSync(join(HELDRM, 'rm'), 0o755)
+  const u6f = Promise.all(SHELLS.map(async (shell) => {
+    const D = fresh('mx'), LOG = join(D, 'cs.log'), RMT = fresh('rmt')
+    mkdirSync(join(D, '.lock')); writeFileSync(join(D, '.lock', 'pid'), '99999\n'); mkdirSync(join(D, '.lock.brk'))
+    const s = instr(D, LOG).replace('; sleep 0.05; ', '; sleep 2; ') // inside long enough for the late one to come in
+    await Promise.all([0, 1].map(() => runAsync(SH[shell], s, { ...UNHURRIED, RMT, PATH: `${HELDRM}:${process.env.PATH}` })))
+    const entered = (existsSync(LOG) ? readFileSync(LOG, 'utf8') : '').split('\n').filter((l) => l.startsWith('in')).length
+    return [shell, { depth: depth(LOG), entered, held: existsSync(join(RMT, '.lock.1')), left: existsSync(join(D, '.lock')) || existsSync(join(D, '.lock.brk')) }]
+  }))
   // The two kinds of trial run side by side, each kind one trial after another, each trial in a directory
   // of its own: never more than two trials at once, and never the two no-pid trials together (all 16 of
   // their writers poll the mutex through the writer's 5-s age, which loads the CPU)
@@ -344,6 +368,8 @@ const PAST_GIVE_UP = 300000
   for (const [shell, { ok: good, n }] of await u6d) ok(good, `${shell}: the live holder's lock broken after ${n} counted naps (it waited forever), written, nothing left`)
   section('U-6e · a run directory with a backslash in its path: landed.jsonl still holds each task once')
   for (const [shell, ids] of await u6e) ok(ids.length === 3 && new Set(ids).size === 3, `${shell}: ${ids.length} lines for 3 tasks, each once (awk reads the path from ENVIRON, not -v)`)
+  section('U-6f · a stale mutex is taken over by one waiter, never removed by two: a late remove cannot let two writers in around a dead lock')
+  for (const [shell, { depth: d, entered, held, left }] of await u6f) ok(d === 1 && entered === 2 && held && !left, `${shell}: ${d} inside at most, ${entered}/2 got in, the dead lock broken through the held rm (${held}), nothing left (${!left})`)
 }
 
 // ══════════════ U-7 · a task a replan invented, from the marker ══════════════

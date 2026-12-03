@@ -155,7 +155,7 @@ ok(facts['a.rs'].defs.includes('function test_run') && facts['a.rs'].defs.every(
   const prod = ['src/components/Button.tsx', 'src/mockup/view.ts', 'lib/src/fixture_loader.rs', 'src/stories.ts', 'lib/src/application/mod.rs']
   const wrong = [...support.filter((p) => !TEST_PATH.test(p)).map((p) => `${p} should be test code`), ...prod.filter((p) => TEST_PATH.test(p)).map((p) => `${p} should be production code`)]
   ok(!wrong.length, `stories, mocks and fixtures are test code; look-alike production paths are not${wrong.length ? ': ' + wrong.join(' · ') : ''}`)
-  ok(['infra/prod/eks/terragrunt.hcl', 'modules/vpc/main.tf', 'env/prod.tfvars'].every((p) => langOf(p) === 'other'), 'Terraform and Terragrunt files are indexed by name')
+  ok(['infra/prod/eks/terragrunt.hcl', 'modules/vpc/main.tf'].every((p) => langOf(p) === 'hcl') && langOf('env/prod.tfvars') === 'other', 'Terraform and Terragrunt files are read (hcl.mjs); a tfvars file, values only, is indexed by name')
   const TF = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-tf-')))
   for (const rel of ['main.tf', 'infra/prod/eks/terragrunt.hcl', 'env/prod.tfvars', '.terraform/modules/vpc/main.tf', 'infra/prod/eks/.terragrunt-cache/abc/main.tf', '.terraform.lock.hcl', 'infra/prod/eks/.terraform.lock.hcl']) { mkdirSync(path.dirname(path.join(TF, rel)), { recursive: true }); writeFileSync(path.join(TF, rel), 'locals {}\n') }
   spawnSync('git', ['-C', TF, 'init', '-q'])
@@ -266,9 +266,10 @@ has(st, 'files: typescript 5', 'status: languages per repo')
 has(st, 'EXTENDS 1, IMPLEMENTS 1', 'status: edge counts per kind')
 // shop (Go): New → Cart (`&Cart{}`) [same-file], Cart.Total → pricing.Sum [import], TestTotal → New
 // [same-package], NewBuilder → Builder (`&Builder{}`), Build → NewBuilder and Build → BuildThing
-// (`NewBuilder().BuildThing()`) [same-file], and `c.Total()` on `c := New()`, whose type the syntax
-// does not state: the one name guess of its 7 call links.
-has(st, 'name guesses: 14% of 7 call links (unique-name + ambiguous + import-guess)', 'status: the share of call links that are name guesses, per repo')
+// (`NewBuilder().BuildThing()`) [same-file], and `c.Total()` on `c := New()`, typed by what `New`
+// declares it returns (`*Cart`): none of its 7 call links is a name guess.
+has(st, 'name guesses: 0% of 7 call links (unique-name + ambiguous + import-guess)', 'status: the share of call links that are name guesses, per repo')
+has(await q('callers', { symbol: 'Cart.Total' }), 'TestTotal  function test  shop/cart/cart_test.go:5  [typed]', 'Go: `c := New(); c.Total()` is typed by `func New() *Cart`')
 
 let r = await q('callers', { symbol: 'square', repo: 'web', depth: 3 })
 has(r, 'Circle.area  method  web/src/geo/circle.ts:8  [import]', 'TS: a named import resolves the call to the imported file')
@@ -1062,7 +1063,8 @@ console.log('\n6d · framework members (scopes, associations, annotated fields) 
   const ca = await ask('callers', { symbol: 'Story.active' })
   has(ca, 'HomeController.active  method  rails/app/controllers/home_controller.rb:2  [qualified]', 'Ruby: `Story.active` resolves to the scope, qualified')
   has(ca, 'Story.recent  method  rails/app/models/story.rb:5  [same-class]', 'Ruby: a bare receiver in a scope\'s lambda (`active.order`) is a call on self')
-  lacks(ca, 'HatsController', 'Ruby: `Hat.active` is not a caller of another class\'s scope')
+  lacks(ca.split('Possible callers')[0], 'HatsController', 'Ruby: `Hat.active` is not a linked caller of another class\'s scope')
+  has(ca, 'rails/app/controllers/hats_controller.rb:3  in HatsController.index  Hat.active', '… it is listed with the calls the graph could not link, to read')
   has(await ask('callers', { symbol: 'HomeController.active' }), 'none found', 'Ruby: `Story.active` no longer resolves to a controller\'s action of that name')
   const hw = await ask('sql', { sql: "SELECT count(*) AS n FROM edges e JOIN nodes s ON s.id = e.src WHERE s.qualname = 'HatsController.index' AND e.kind = 'CALLS'" })
   ok(/\n0\b/.test(hw), `Ruby: a call qualified by a repository type that declares no such member (\`Hat.active\`, \`Hat.where\`) links to nothing (${hw.split('\n').pop()})`)
@@ -1193,6 +1195,14 @@ console.log('\n6e · a React Native workspace (fixtures/rn): JSX renders, aliase
   const span = await sql("SELECT count(*) AS n FROM edges e JOIN nodes d ON d.id = e.dst WHERE e.kind = 'CALLS' AND d.name = 'Span'")
   ok(span[0] === '0', `a barrel passing on a dependency's component (\`export { Text as Span } from 'react-native'\`) links nothing, never the repository's \`type Span\` (${span.join(',')})`)
   has(await nq('callers', { symbol: 'Home' }), 'Framed  function test', 'a component wrapped by `memo(…)` inside a test is a definition: it renders Home')
+  const dc = await nq('callers', { symbol: 'disconnect' })
+  lacks(dc.split('Possible callers')[0], 'Debug', 'a bare call through a local (`const disconnect = useStore(…)`) is never linked to another file\'s function by name')
+  lacks(dc.split('Possible callers')[0], 'retry', '… nor one through a parameter')
+  has(dc, 'apps/mobile/src/screens/Debug.tsx:5  in Debug  disconnect', '… and each stays a possible caller to read')
+  const dl = await nq('callers', { symbol: 'apps/mobile/src/session.ts:1' })
+  has(dl, 'leave  function  apps/mobile/src/screens/Leave.tsx:3  [import]  call at apps/mobile/src/screens/Leave.tsx:4, apps/mobile/src/screens/Leave.tsx:6', 'an import under an alias (`disconnect as end`) links the function, every line it is called at cited')
+  has(dl, 'lazy  function  apps/mobile/src/screens/Lazy.tsx:1  [import]  call at apps/mobile/src/screens/Lazy.tsx:3', '… and a local destructured from a file the caller imports (`const { disconnect } = await import(…)`) is that file\'s')
+  lacks(await nq('callers', { symbol: 'NativeAPI.disconnect' }), 'leave', '… never an interface\'s member of the name: an import binds a top-level definition')
   const intrinsic = await sql("SELECT count(*) AS n FROM refs WHERE name IN ('div', 'button')")
   ok(intrinsic[0] === '0', `JSX: a lowercase tag is never a call (${intrinsic.join(',')})`)
   const ih = await nq('impact', { target: 'Home', mentions: false })
@@ -1339,6 +1349,186 @@ console.log('\n6h · resolution (fixtures/resolve): call chains, the self-call g
   // 13 · an unlinked site typed to an unrelated type is no possible caller
   const imp = await rq('impact', { target: 'UserService.findOne', mentions: false })
   lacks(imp, 'this.userRepository.findOne', 'impact: `this.userRepository.findOne()` on a `Repository<…>` is not listed as a possible caller of UserService.findOne')
+}
+
+console.log('\n6i · returns (fixtures/returns): a local holding what a call returns, typed by the callee\'s declared return type')
+{
+  const RT = path.join(SANDBOX, 'returns')
+  cpSync(path.join(HERE, 'fixtures', 'returns'), RT, { recursive: true, filter: (src) => !src.split(path.sep).includes('.grimoire') })
+  const rq = (tool, args = {}) => call(`graph_${tool}`, args, { root: RT })
+  const rows = async (s) => (await rq('sql', { sql: s })).split('\n').slice(1).filter((l) => l && !l.startsWith('Leads')).map((l) => l.trim().replace(/\s+/g, ' '))
+  const edgesFrom = (src) => rows(`SELECT e.confidence || ' ' || fd.path || ':' || d.qualname AS e FROM edges e JOIN nodes s ON s.id = e.src JOIN nodes d ON d.id = e.dst JOIN files fd ON fd.id = d.file_id WHERE e.kind = 'CALLS' AND s.qualname = '${src}' ORDER BY 1`)
+  // the links of one method name from `src` (the callee it holds the value of is a call too)
+  const linksTo = async (src, name) => (await edgesFrom(src)).filter((e) => e.endsWith(`.${name}`))
+  await rq('index')
+  const ret = await rows("SELECT n.qualname || ' ' || n.returns FROM nodes n WHERE n.returns IS NOT NULL ORDER BY 1")
+  for (const r of ['Repo.find User', 'Repo.fresh Self', 'make_repo Repo', 'loadCart Cart', 'maybeCart Cart', 'make_ledger Ledger', 'maybe_ledger Ledger', 'Svc.repo Repo']) ok(ret.includes(r), `returns: ${r} (Result<Option<T>>, Self, Promise<T>, T | null, Optional[T] read through) (${ret.join(' · ')})`)
+  // Rust: through a function the file imports, `.await`, `.unwrap()`, `Self`, `.clone()`
+  ok((await edgesFrom('rename_found')).includes('typed src/db.rs:User.rename'), `Rust: \`let repo = make_repo(); let u = repo.find(1).await.unwrap().unwrap(); u.rename()\` is User's (${(await edgesFrom('rename_found')).join(' · ')})`)
+  ok(!(await edgesFrom('rename_found')).some((e) => e.includes('Account')), '… never the other `rename`')
+  ok((await edgesFrom('rename_chained')).includes('typed src/db.rs:User.rename'), `Rust: a chain \`make_repo().fresh().find(2).await…rename()\` through \`-> Self\` (${(await edgesFrom('rename_chained')).join(' · ')})`)
+  ok((await edgesFrom('rename_copy')).join(',') === 'typed src/db.rs:User.rename', `Rust: \`let v = u.clone(); v.rename()\` keeps u's type (${(await edgesFrom('rename_copy')).join(' · ')})`)
+  // Rust: a callee returning a dependency's type: its value's methods are the dependency's
+  ok((await linksTo('refill', 'fresh')).join(',') === 'typed src/db.rs:Repo.fresh', `Rust: \`repo.rows = rows\` sets a field, never retypes \`repo\` (${(await edgesFrom('refill')).join(' · ')})`)
+  ok(!(await edgesFrom('peak')).some((e) => /load$/.test(e)), `Rust: \`let p = counter(); p.load(…)\` on an AtomicUsize links no repository \`load\` (${(await edgesFrom('peak')).join(' · ')})`)
+  ok(!(await edgesFrom('sizes')).some((e) => /load$/.test(e)), `Rust: a \`Vec\` returned links no repository \`load\` (${(await edgesFrom('sizes')).join(' · ')})`)
+  // Rust: an `impl CommandService` apart from its struct, one CommandService per module: the one the file imports
+  ok((await rows("SELECT p.qualname || ' ' || fp.path FROM nodes n JOIN nodes p ON p.id = n.parent_id JOIN files fp ON fp.id = p.file_id WHERE n.qualname = 'CommandService.grant' ORDER BY 1")).join(',') === 'CommandService src/orbit/mod.rs,CommandService src/wallet/mod.rs', 'Rust: `impl CommandService` in wallet/grant.rs is attached to the CommandService `use super::CommandService` names')
+  ok((await linksTo('tests.grants', 'grant')).join(',') === 'typed src/wallet/grant.rs:CommandService.grant', `Rust: \`command_service().grant()\` is the wallet's, never the orbit's (${(await edgesFrom('tests.grants')).join(' · ')})`)
+  ok((await linksTo('tests.grants', 'command_service')).join(',') === 'same-file src/wallet/grant.rs:tests.command_service', `Rust: a test calls its sibling in the inline \`mod tests\` (${(await edgesFrom('tests.grants')).join(' · ')})`)
+  ok(!(await edgesFrom('widen')).length, `Rust: \`i64::from(x)\` is the language's, never a repository's \`from\` (${(await edgesFrom('widen')).join(' · ')})`)
+  // a call is cited where it is, and the callers do not stop at the edges (rs/src/purge.rs)
+  const ce = await rq('callees', { symbol: 'Purger.purge' })
+  ok(/Repo\.find .*\[typed\]  call at \S*purge\.rs:15\b/.test(ce), `callees: a chain over lines (\`self\\n.repo\\n.find(id)\`) is cited at the line of the name it calls (${ce.split('\n').find((l) => l.includes('Repo.find'))})`)
+  const cr = await rq('callers', { symbol: 'Purger.purge' })
+  ok(/Through Purge\.purge .*trait Purge/.test(cr) && /purge_typed .*call at \S*purge\.rs:22\b/.test(cr), `callers: a call typed to the trait it implements is listed through it, at its line (${cr})`)
+  ok(/Possible callers the graph could not link[^\n]*\n  \S*far\.rs:3  in purge_far  hs\.purger\(\)\.purge/.test(cr), `callers: a call on a value the graph could not type, its name defined too often to guess, is listed to read, at the line of the name (${cr})`)
+  ok(!/in tick/.test(cr), 'callers: … but not a call on a dependency\'s value (`stamp()` returns an `Instant`)')
+  ok(!(await edgesFrom('settle')).length, `Rust: \`Ok(1)\`, \`Err(…)\` are the prelude's, never a repository enum's variant named \`Err\` (${(await edgesFrom('settle')).join(' · ')})`)
+  // a type alias stands for what it names; a getter the code does not write returns its field; a trait
+  // implemented for a dependency's type gives that type's values its methods (rs/src/svc/alias.rs)
+  ok((await linksTo('hub_load', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: a field of an alias type (\`type StoreHandle = Arc<dyn Store + Send + Sync>\`) calls the trait it names (${(await edgesFrom('hub_load')).join(' · ')})`)
+  ok((await linksTo('wired_load', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: \`w.store()\` with no method \`store\` (a derived getter) returns the field \`store\` (${(await edgesFrom('wired_load')).join(' · ')})`)
+  const cl = await edgesFrom('ctx_load')
+  ok(cl.includes('typed src/svc/alias.rs:CtxExt.hub') && cl.includes('typed src/svc/mod.rs:Store.load'), `Rust: \`impl CtxExt for Ctx\` (a dependency's type): \`ctx.hub()\` is the trait's, and what it returns is typed (${cl.join(' · ')})`)
+  ok((await linksTo('read_api', 'into_api')).join(',') === 'typed src/wrap.rs:IntoApi.into_api', `Rust: \`impl IntoApi for Option<T>\` (no repository type of that name): \`m.read().into_api()\` on the \`Option\` the typing looks through is the trait's (${(await edgesFrom('read_api')).join(' · ')})`)
+  ok((await linksTo('read_gql', 'into_gql')).join(',') === 'typed src/gql.rs:Result.into_gql', `Rust: \`impl IntoGql for Result<T>\` on the repository's own \`type Result<T>\`: \`g.level().into_gql()\` is the impl's method (${(await edgesFrom('read_gql')).join(' · ')})`)
+  // Rust: a struct's fields, read by an `impl` block in another file
+  ok((await linksTo('Svc.run', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: \`self.repo.load()\` with \`repo: Arc<dyn Store + Send + Sync>\` declared in another file (${(await edgesFrom('Svc.run')).join(' · ')})`)
+  ok((await linksTo('Svc.run', 'drop_all')).join(',') === 'typed src/svc/mod.rs:Cache.drop_all', `Rust: \`if let Some(c) = &self.cache { c.drop_all() }\` (${(await edgesFrom('Svc.run')).join(' · ')})`)
+  ok(!(await linksTo('Svc.run', 'push')).length, `Rust: \`self.items.push(1)\` on a Vec field links no repository \`push\` (${(await edgesFrom('Svc.run')).join(' · ')})`)
+  ok((await linksTo('Svc.run_else', 'drop_all')).join(',') === 'typed src/svc/mod.rs:Cache.drop_all', `Rust: \`let Some(k) = self.cache.as_ref() else { … }\` (${(await edgesFrom('Svc.run_else')).join(' · ')})`)
+  ok((await linksTo('Svc.deep', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: \`self.repos.main.load()\`, a field of a field (${(await edgesFrom('Svc.deep')).join(' · ')})`)
+  ok((await linksTo('Svc.deep_lines', 'load')).join(',') === 'typed src/svc/mod.rs:Store.load', `Rust: the same chain split over lines (${(await edgesFrom('Svc.deep_lines')).join(' · ')})`)
+  ok((await linksTo('Svc.shared', 'push')).join(',') === 'typed src/svc/mod.rs:Bin.push', `Rust: \`let t = Arc::new(Bin::new()).clone(); t.push(2)\` is Bin's (${(await edgesFrom('Svc.shared')).join(' · ')})`)
+  // Rust: the accessors a `#[derive(Getters, MutGetters, Setters)]` generates are the struct's methods,
+  // at their field's line, linked through a typed receiver; a receiver of unknown type never links the
+  // one `set_photo` the code writes by its name alone (rs/src/derive.rs)
+  const acc = await rows("SELECT n.qualname || ' :' || n.line || ' ' || n.via FROM nodes n JOIN files f ON f.id = n.file_id WHERE f.path = 'src/derive.rs' AND n.via = 'derive' ORDER BY n.line, n.name")
+  ok(['Member.photo :7 derive', 'Member.photo_mut :7 derive', 'Member.set_photo :7 derive', 'Member.set_name :8 derive'].every((x) => acc.includes(x)), `Rust: a derive's accessors are methods at their field's line (${acc.join(' · ')})`)
+  const names = acc.map((x) => x.split(' ')[0])
+  const only = (type, want) => JSON.stringify(names.filter((x) => x.startsWith(`${type}.`)).sort()) === JSON.stringify(want.map((w) => `${type}.${w}`).sort())
+  ok(only('Room', ['size', 'set_size', 'label', 'label_mut']), `Rust, getset: what \`#[getset(get)]\` on the struct and \`set\` or \`get_mut\` on a field ask for, never a field it skips (${names.filter((x) => x.startsWith('Room.')).join(', ')})`)
+  ok(only('Door', ['get_width']), `Rust, getset: \`with_prefix\` names the getter get_<field>, and a field with no attribute gets none (${names.filter((x) => x.startsWith('Door.')).join(', ')})`)
+  ok(only('Profile', ['bio', 'set_bio', 'id', 'display', 'set_nick']), `Rust: a derive under \`cfg_attr\`, \`#[skip_setter]\`, \`#[getter(rename)]\` (${names.filter((x) => x.startsWith('Profile.')).join(', ')})`)
+  ok((await linksTo('clear_photo', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`member.set_photo(None)\` on a \`&mut Member\` is the derived setter (${(await edgesFrom('clear_photo')).join(' · ')})`)
+  ok(!(await linksTo('clear_loaded', 'set_photo')).length, `Rust: \`m.set_photo(None)\` on a dependency's value never links Album's \`set_photo\` by its name (${(await edgesFrom('clear_loaded')).join(' · ')})`)
+  ok((await linksTo('retitle', 'set_photo')).join(',') === 'typed src/derive.rs:Album.set_photo', `Rust: … while \`album.set_photo(None)\` on an Album is Album's (${(await edgesFrom('retitle')).join(' · ')})`)
+  ok((await linksTo('shrink_photo', 'shrink')).join(',') === 'typed src/derive.rs:Photo.shrink', `Rust: \`member.photo()\` returns its field's type: \`.as_ref().unwrap().shrink()\` is Photo's (${(await edgesFrom('shrink_photo')).join(' · ')})`)
+  ok((await linksTo('shrink_in_place', 'shrink')).join(',') === 'typed src/derive.rs:Photo.shrink', `Rust: … and \`photo_mut()\` too (${(await edgesFrom('shrink_in_place')).join(' · ')})`)
+  const al = await rq('callers', { symbol: 'Album.set_photo' })
+  ok(/retitle .*call at \S*derive\.rs:42/.test(al) && /could not link[^\n]*\n  \S*derive\.rs:30  in clear_loaded  m\.set_photo/.test(al), `callers: Album's setter lists its typed caller, and the untyped call as a lead to read (${al})`)
+  ok(!/Member\.(photo|set_photo|name)\b/.test(await rq('overview')), 'overview: a derived accessor is no definition of the code (counted, listed or ranked)')
+  // Rust: the receiver typed through a chain of five steps (a method, two fields, a method, a trait the
+  // repository implements for `Result`), `?`, `.await`, `let Some(mut m) = … else`, and through
+  // `map_err` and `ok_or_else`, which keep what they hold (rs/src/chain.rs)
+  ok((await linksTo('clear_member_photo', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`portal.app()?.stores.members.get_member(id).await.into_api_err()?\` then \`let Some(mut member)\` types the setter's receiver (${(await edgesFrom('clear_member_photo')).join(' · ')})`)
+  ok((await linksTo('clear_member_photo', 'into_api_err')).join(',') === 'typed src/chain.rs:Result.into_api_err', `Rust: a trait method on \`Result<T, _>\` hands back what the Result held (${(await edgesFrom('clear_member_photo')).join(' · ')})`)
+  ok((await linksTo('clear_mapped', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: \`.map_err(…)?.ok_or_else(…)?\` keeps the member's type (${(await edgesFrom('clear_mapped')).join(' · ')})`)
+  // a binary of the crate imports the library by the crate's name (`use returns::derive::Member`)
+  ok((await linksTo('reset', 'set_photo')).join(',') === 'typed src/derive.rs:Member.set_photo', `Rust: a binary's \`use <crate>::…\` resolves into the library, and its parameter's type with it (${(await edgesFrom('reset')).join(' · ')})`)
+  const binImp = await rows("SELECT i.source || ' ' || i.resolved FROM imports i JOIN files f ON f.id = i.file_id WHERE f.path = 'src/bin/tool.rs'")
+  ok(binImp.join(',') === 'returns::derive 1', `Rust: \`use returns::derive::Member\` in src/bin is resolved by the crate's name (${binImp.join(', ')})`)
+  // Rust: a call in a macro's arguments (\`assert_eq!(RetentionClass::Ordinary.deadline(0), …)\`), in a
+  // closure, on an enum variant, in a \`mod tests\` reading its parent by \`use super::*\`, cited at its
+  // line; another \`deadline\` in the file does not make it a guess (rs/src/retention.rs)
+  const dl = await rq('callers', { symbol: 'RetentionClass.deadline' })
+  ok(/tests\.a_class_counts_its_days_from_the_anchor .*\[typed\]  call at \S*retention\.rs:41, \S*retention\.rs:44, \S*retention\.rs:45\b/.test(dl), `callers: an enum variant's method, called in assert_eq! over lines, in one line, and in a let, inside a closure (${dl})`)
+  lacks(await rq('callers', { symbol: 'Ticket.deadline' }), 'a_class_counts', '… never the other `deadline`')
+  // Go: a struct's fields, read by a method in another file of its package
+  ok((await linksTo('Service.Run', 'Find')).join(',') === 'typed svc/types.go:Repo.Find', `Go: \`s.repo.Find()\` (${(await edgesFrom('Service.Run')).join(' · ')})`)
+  ok((await linksTo('Service.Pair', 'Find')).join(',') === 'typed svc/types.go:Other.Find', `Go: \`s.b.Find()\` with \`a, b Other\` (${(await edgesFrom('Service.Pair')).join(' · ')})`)
+  // TypeScript: a promise awaited, a non-null assertion, a runtime type
+  ok((await linksTo('sum', 'total')).join(',') === 'typed src/store.ts:Cart.total', `TypeScript: \`const c = await loadCart(); c.total()\` is Cart's, not Basket's (${(await edgesFrom('sum')).join(' · ')})`)
+  ok((await linksTo('sumMaybe', 'total')).join(',') === 'typed src/store.ts:Cart.total', `TypeScript: \`maybeCart()!\` with \`Cart | null\` (${(await edgesFrom('sumMaybe')).join(' · ')})`)
+  ok(!(await linksTo('sumResponse', 'total')).length, `TypeScript: a \`Response\` returned is the runtime's: no repository \`total\` (${(await edgesFrom('sumResponse')).join(' · ')})`)
+  // Python: an annotated return, through Optional
+  ok((await linksTo('run', 'save_all')).join(',') === 'typed app/models.py:Ledger.save_all', `Python: \`ledger = make_ledger(); ledger.save_all()\` (${(await edgesFrom('run')).join(' · ')})`)
+  ok((await linksTo('run_maybe', 'save_all')).join(',') === 'typed app/models.py:Ledger.save_all', `Python: \`-> Optional[Ledger]\` (${(await edgesFrom('run_maybe')).join(' · ')})`)
+  // Java: a bare call reaching a sibling method, then its return
+  ok((await edgesFrom('Svc.go')).includes('typed src/Svc.java:User.rename') && !(await edgesFrom('Svc.go')).some((e) => e.includes('Other')), `Java: \`var u = repo().find(); u.rename()\` (${(await edgesFrom('Svc.go')).join(' · ')})`)
+  // the CLI: `--root /p` in one word (zsh does not split `$R`) and `--root=/p` name the project
+  const cliIn = (...a) => spawnSync(process.execPath, ['--no-warnings', path.join(ROOT, 'graph.mjs'), ...a], { encoding: 'utf8', cwd: SANDBOX, env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0' } })
+  for (const form of [[`--root ${RT}`], [`--root=${RT}`]]) {
+    const r = cliIn('search', 'make_ledger', ...form)
+    ok(r.status === 0 && r.stdout.includes('make_ledger'), `CLI: ${form[0].replace(RT, '<dir>')} as one word answers from that project (${(r.stdout + r.stderr).trim().split('\n')[0]})`)
+  }
+}
+
+console.log('\n6j · Terraform and Terragrunt (fixtures/hcl), read by hand: definitions by address, linked by directory')
+{
+  const { parseHcl: hclOf } = await import('../lib/hcl.mjs')
+  const src = 'a = "x ${var.b} y" # var.c\nd = <<EOT\n${local.e} var.f\nEOT\ng = [for k, v in var.m : v.id if k != local.h]\n'
+  const quals = hclOf(src).refs.map((r) => r.qual)
+  ok(['var.b', 'local.e', 'var.m', 'local.h'].every((q) => quals.includes(q)) && !quals.some((q) => /var\.c|var\.f|^v\./.test(q)), `references: an interpolation's, a for expression's collection and condition; never a comment's, a string's or heredoc's text, nor a for variable (${quals.join(', ')})`)
+  ok(hclOf('resource "a_b" "c" {\n  x = [\n').symbols.length === 0, 'a file the reader refuses is a file node alone')
+  const HT = path.join(SANDBOX, 'hcl')
+  cpSync(path.join(HERE, 'fixtures', 'hcl'), HT, { recursive: true, filter: (src) => !src.split(path.sep).includes('.grimoire') })
+  const hq = (tool, args = {}) => call(`graph_${tool}`, args, { root: HT })
+  // a remote source carrying a credential (built here: no literal in the repository)
+  const cred = ['fake', 'cred', String(Date.now() % 1e6)].join('-')
+  mkdirSync(path.join(HT, 'cloud', 'modules', 'remote'), { recursive: true })
+  writeFileSync(path.join(HT, 'cloud', 'modules', 'remote', 'main.tf'), `module "far" {\n  source = "git::https://ci:${cred}@example.com/infra.git//modules/sg?ref=v1"\n  vpc_id = "x"\n}\n`)
+  await hq('index')
+  const defs = await hq('search', { query: 'vpc' })
+  has(defs, 'aws_vpc.this  resource  cloud/modules/vpc/main.tf:1', 'Terraform: a resource is defined by its address')
+  has(defs, 'output.vpc_id  output  cloud/modules/vpc/outputs.tf:1', 'Terraform: an output')
+  const cidr = await hq('callers', { symbol: 'var.cidr' })
+  has(cidr, 'aws_vpc.this  resource  cloud/modules/vpc/main.tf:1  [qualified]  call at cloud/modules/vpc/main.tf:2', 'Terraform: `var.cidr` in the module\'s directory is its variable, cited at its line')
+  has(cidr, 'infra/prod/vpc/terragrunt.hcl  file  cloud/infra/prod/vpc/terragrunt.hcl  [qualified]  call at cloud/infra/prod/vpc/terragrunt.hcl:16', 'Terragrunt: a key of `inputs` sets the variable of the unit\'s `terraform { source }`')
+  has(await hq('callers', { symbol: 'output.vpc_id' }), 'infra/prod/eks/terragrunt.hcl  file  cloud/infra/prod/eks/terragrunt.hcl  [qualified]  call at cloud/infra/prod/eks/terragrunt.hcl:10', 'Terragrunt: `dependency.vpc.outputs.vpc_id` is the output of the unit its `config_path` names')
+  has(await hq('callers', { symbol: 'local.project' }), 'call at cloud/infra/prod/vpc/terragrunt.hcl:15', 'Terragrunt: `include.env.locals.project` is the local of the file `find_in_parent_folders("env.hcl")` finds')
+  const sg = await hq('callees', { symbol: 'module.sg' })
+  has(sg, 'var.vpc_id  variable  cloud/modules/sg/main.tf:1  [qualified]  call at cloud/modules/eks/main.tf:7', 'Terraform: a module block\'s argument is the variable of its source')
+  const eks = await hq('callees', { symbol: 'aws_eks_cluster.this' })
+  has(eks, 'output.id  output  cloud/modules/sg/main.tf:9', 'Terraform: `module.sg.id` is the output of the module\'s source')
+  has(await hq('callees', { symbol: 'aws_iam_policy.nodes' }), 'var.vpc_id  variable  cloud/modules/eks/main.tf:1', 'Terraform: a `${…}` in a heredoc is a reference')
+  lacks(await hq('search', { query: 'nope' }), 'nope  ', '… and a name in a comment or a heredoc\'s text defines nothing')
+  const imp = await hq('sql', { sql: "SELECT s.qualname || ' > ' || d.qualname AS e FROM edges e JOIN nodes s ON s.id = e.src JOIN nodes d ON d.id = e.dst WHERE e.kind = 'IMPORTS' ORDER BY 1" })
+  for (const e of ['infra/prod/eks/terragrunt.hcl > infra/prod/vpc/terragrunt.hcl', 'infra/prod/vpc/terragrunt.hcl > infra/root.hcl', 'infra/prod/vpc/terragrunt.hcl > modules/vpc/main.tf', 'modules/eks/main.tf > modules/sg/main.tf']) has(imp, e, `IMPORTS: ${e} (a dependency, an include, a unit's source, a module's source)`)
+  has(await hq('callees', { symbol: 'module.far' }), 'var.vpc_id  variable  cloud/modules/sg/main.tf:1', 'Terraform: a remote source\'s `//modules/sg`, which the repository holds, is read as that directory (a lead)')
+  const vpc = await hq('callers', { symbol: 'aws_vpc.this' })
+  has(vpc, 'call at cloud/modules/vpc/tests/plan.tftest.hcl:4', 'terraform test: a `*.tftest.hcl` in a module\'s `tests/` names the module\'s own resources')
+  has(vpc, 'call at cloud/modules/vpc/main.tf:32', 'Terraform: a `moved` block\'s `to` is the resource')
+  has(await hq('callers', { symbol: 'var.ports' }), 'aws_security_group.web  resource  cloud/modules/vpc/main.tf:20  [qualified]  call at cloud/modules/vpc/main.tf:23', 'Terraform: a variable named in a nested block is the resource\'s')
+  has(await hq('callers', { symbol: 'aws_vpc.this' }), 'aws_subnet.private  resource  cloud/modules/vpc/main.tf:14  [qualified]  call at cloud/modules/vpc/main.tf:16, cloud/modules/vpc/main.tf:17', 'Terraform: every line a resource is named at is cited')
+  const odd = await hq('sql', { sql: "SELECT group_concat(qual) AS q FROM refs WHERE kind = 'hcl' AND (qual LIKE 'ingress_rule.%' OR qual LIKE '%old_name%')" })
+  lacks(odd, 'ingress_rule', 'Terraform: a `dynamic` block\'s iterator (`ingress_rule.value`) is no resource reference')
+  lacks(odd, 'old_name', '… and a `moved` block\'s `from` names an address that no longer exists')
+  const stored = readdirSync(path.join(HT, '.grimoire', 'graph')).map((f) => readFileSync(path.join(HT, '.grimoire', 'graph', f)).toString('latin1'))
+  ok(stored.length && stored.every((t) => !t.includes(cred) && !t.includes('"acme"')), 'nothing of a value is stored: not the credential of a source\'s URL, not a local\'s value')
+}
+
+console.log('\n6k · a source file over the size cap (graph.maxFileKB): not indexed, read as text by callers, impact and status')
+{
+  const BT = path.join(SANDBOX, 'big')
+  mkdirSync(path.join(BT, 'src'), { recursive: true }); mkdirSync(path.join(BT, 'scripts')); mkdirSync(path.join(BT, 'data'))
+  writeFileSync(path.join(BT, 'grimoire.config.json'), JSON.stringify({ graph: { maxFileKB: 2 } }))
+  writeFileSync(path.join(BT, '.gitignore'), '.grimoire/\n')
+  writeFileSync(path.join(BT, 'src/fit.ts'), 'export function stageFit(v: number): number {\n  return v * 2\n}\n')
+  writeFileSync(path.join(BT, 'src/use.ts'), "import { stageFit } from './fit'\n\nexport const half = () => stageFit(1)\n")
+  // a script past 2 KB: an import, a doc comment, a string and three calls naming it
+  const pad = Array.from({ length: 60 }, (_, i) => `const pad${i} = ${i} // padding so the file is past the cap`)
+  const shots = ["import { stageFit } from '../src/fit.ts'", ...pad, '/**', ' * stageFit places the film', ' */', 'export function shoot(width) {', '  const fit = stageFit(width)', "  const label = 'stageFit'", '  return fit + stageFit (width + 1)', '}', 'export const again = () => stageFit(3)', '']
+  writeFileSync(path.join(BT, 'scripts/shots.mjs'), shots.join('\n'))
+  const at = (needle) => shots.findIndex((l) => l.includes(needle)) + 1
+  // data past the cap naming it: still left out (a dump is not read line by line)
+  writeFileSync(path.join(BT, 'data/dump.json'), JSON.stringify({ rows: Array.from({ length: 200 }, (_, i) => ({ fn: 'stageFit', i })) }))
+  git(BT, 'init', '-q', '-b', 'main'); git(BT, 'add', '-A'); git(BT, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init')
+  const bq = (tool, args = {}) => call(`graph_${tool}`, args, { root: BT })
+  await bq('index')
+  const st = await bq('status')
+  ok(/not indexed, over the size cap \(graph\.maxFileKB\): scripts\/shots\.mjs \(\d+ KB\)/.test(st) && !st.includes('dump.json'), `status: the source file left out for its size is named, never a data file (${st.split('\n').find((l) => l.includes('size cap')) || st})`)
+  const cr = await bq('callers', { symbol: 'stageFit' })
+  has(cr, 'half  function  src/use.ts:3', 'callers: the indexed caller is linked')
+  ok(new RegExp(`Calls by this name in 1 file\\(s\\) too large to index[^\\n]*3\\): read each\\n  \\S*scripts/shots\\.mjs:${at('const fit')}  stageFit\\(…\\)\\n  \\S*scripts/shots\\.mjs:${at('return fit')}  stageFit\\(…\\)\\n  \\S*scripts/shots\\.mjs:${at('again')}  stageFit\\(…\\)`).test(cr), `callers: the three calls in the file too large to index, at their lines; not its import, its comment or its string (${cr})`)
+  const im = await bq('impact', { target: 'stageFit' })
+  ok(new RegExp(`scripts/shots\\.mjs \\(too large to index: read as text\\)  :${at('import')} reference`).test(im), `impact: the mentions read the file too large to index (${im.split('\n').find((l) => l.includes('shots.mjs')) || im})`)
+  lacks(im, 'dump.json', 'impact: … never a data file past the cap')
+  // a change to its signature: the diff's mentions read the file too large to index too
+  writeFileSync(path.join(BT, 'src/fit.ts'), 'export function stageFit(v: number, k = 1): number {\n  return v * 2 * k\n}\n')
+  const df = await bq('diff', { base: 'HEAD' })
+  ok(new RegExp(`reference scripts/shots\\.mjs:${at('const fit')}  \\(too large to index: read as text\\)`).test(df), `diff: a changed definition's mentions read the file too large to index, each marked (${df.split('\n').filter((l) => l.includes('shots.mjs')).join(' | ') || df})`)
 }
 
 rmSync(SANDBOX, { recursive: true, force: true })

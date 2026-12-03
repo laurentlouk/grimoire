@@ -30,8 +30,9 @@
 //             the graph (default <architectureDir>/system.architecture.json; never overwrites
 //             without --force). architecture check [<file>…]: check diagrams against the index
 //             (default: every one in the architecture directory); exit 1 on an error.
-//             flows draft [--out <file>] [--title t] [--force]: write a user flows map drafted from the
-//             screens the graph found (default <architectureDir>/app.flows.json). flows check [<file>…]:
+//             flows draft [--repo r] [--out <file>] [--title t] [--force]: write a user flows map per
+//             app drafted from the screens the graph found (<architectureDir>/app.flows.json for one
+//             app, <repo>.flows.json each for several; --repo drafts one). flows check [<file>…]:
 //             check the maps (lib/flows.mjs) against the index, the feature maps and their rules; exit 1
 //             on an error or a broken rule. flows touched --base <ref> [--ref <ref>] | --files a,b
 //             [--json]: the states and steps a change touches, each with the path from a start that
@@ -50,7 +51,10 @@ import { readDelta } from './lib/docs.mjs'
 import { Graph, clean } from './lib/query.mjs'
 import { readRefine, readRefines, refineCheck } from './lib/data/check.mjs'
 
-const argv = process.argv.slice(2)
+// `--root=/p`, and `--root /p` passed as one word, are two arguments: zsh does not split an unquoted
+// variable (`R="--root /p"; graph.mjs search x $R`), and a lone word would leave --root unset, so the
+// command would answer quietly from the working directory's project instead.
+const argv = process.argv.slice(2).flatMap((a) => { const m = /^(--[a-z][a-z-]*)(?:=|\s+)(\S[\s\S]*)$/.exec(a); return m ? [m[1], m[2]] : [a] })
 const cmd = argv.shift()
 if (cmd === 'render') {
   const opt = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null }
@@ -155,7 +159,7 @@ if (cmd === 'serve') {
   // change touches (the paths a runtime verifier walks)
   const sub = argv.shift()
   const opt = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null }
-  const flags = new Set(['--out', '--title', '--root', '--base', '--ref', '--files'])
+  const flags = new Set(['--out', '--title', '--root', '--base', '--ref', '--files', '--repo'])
   const positional = argv.filter((a, i) => !a.startsWith('--') && !flags.has(argv[i - 1]))
   const F = await import('./lib/flows.mjs')
   try {
@@ -173,8 +177,8 @@ if (cmd === 'serve') {
     const readList = () => (positional.length
       ? positional.map((f) => { let text; try { text = readFileSync(path.resolve(f), 'utf8') } catch (e) { return { file: f, error: `cannot be read: ${e.code || e.message}` } } try { return { file: f, doc: JSON.parse(text) } } catch (e) { return { file: f, error: `does not parse: ${e.message}` } } })
       : F.readFlows(project.architectureDir).map((d) => ({ ...d, file: shown(path.join(project.architectureDir, d.file)) })))
-    const report = (file, doc) => {
-      const a = F.analyze(doc, idx, roots)
+    const report = (file, doc, maps = []) => {
+      const a = F.analyze(doc, idx, roots, { maps })
       console.log(`${file}: ${a.errors.length ? `${a.errors.length} error(s)` : 'passes'}, ${a.warnings.length} warning(s)`)
       for (const e of a.errors) console.log(`  error: ${e}`)
       for (const w of a.warnings) console.log(`  warning: ${w}`)
@@ -182,24 +186,38 @@ if (cmd === 'serve') {
       return a.errors.length
     }
     if (sub === 'draft') {
-      const out = path.resolve(opt('out') || path.join(project.architectureDir, `app${F.SUFFIX}`))
-      if (!out.endsWith(F.SUFFIX)) { console.error(`graph flows: the file must end in ${F.SUFFIX}, so the page finds it`); process.exit(1) }
-      if (existsSync(out) && !argv.includes('--force')) { console.error(`graph flows: ${out} exists; refine it, or draft elsewhere with --out (or --force to replace it)`); process.exit(1) }
-      if (!idx.screens.some((s) => !s.test)) { console.error('graph flows: the graph found no screen to draft from (a CLI or an API has none): write the map from the feature map and the README, as /grimoire:user-flows does'); process.exit(1) }
-      const doc = F.draftFlows(idx, { title: opt('title') || `${path.basename(project.root)}: what a user goes through` })
-      mkdirSync(path.dirname(out), { recursive: true })
-      writeFileSync(out, JSON.stringify(doc, null, 2) + '\n')
-      console.log(out)
-      report(shown(out), doc)
+      // one map per app: app.flows.json when one repository has screens, <repo>.flows.json each otherwise
+      const apps = F.draftRepos(idx)
+      if (!apps.length) { console.error('graph flows: the graph found no screen to draft from (a CLI or an API has none): write the map from the feature map and the README, as /grimoire:user-flows does'); process.exit(1) }
+      const pick = opt('repo')
+      if (pick && !apps.includes(pick)) { console.error(`graph flows: ${pick} has no screen the graph found; the apps with screens: ${apps.join(', ')}`); process.exit(1) }
+      const chosen = pick ? [pick] : apps
+      if (opt('out') && chosen.length > 1) { console.error(`graph flows: several apps have screens (${apps.join(', ')}): name one with --repo to write it to --out`); process.exit(1) }
+      const outs = chosen.map((repo) => ({ repo, out: path.resolve(opt('out') || path.join(project.architectureDir, `${apps.length === 1 ? 'app' : repo}${F.SUFFIX}`)) }))
+      for (const { out } of outs) {
+        if (!out.endsWith(F.SUFFIX)) { console.error(`graph flows: the file must end in ${F.SUFFIX}, so the page finds it`); process.exit(1) }
+        if (existsSync(out) && !argv.includes('--force')) { console.error(`graph flows: ${out} exists; refine it, or draft elsewhere with --out (or --force to replace it)`); process.exit(1) }
+      }
+      const drafted = outs.map(({ repo, out }) => ({ out, doc: F.draftFlows(idx, { repo, title: opt('title') || `${apps.length === 1 ? path.basename(project.root) : repo}: what a user goes through` }) }))
+      const kept = F.readFlows(project.architectureDir).filter((d) => d.doc && !outs.some((o) => o.out === path.join(project.architectureDir, d.file))).map((d) => d.doc)
+      const maps = [...kept, ...drafted.map((d) => d.doc)]
+      for (const { out, doc } of drafted) {
+        mkdirSync(path.dirname(out), { recursive: true })
+        writeFileSync(out, JSON.stringify(doc, null, 2) + '\n')
+        console.log(out)
+        report(shown(out), doc, maps)
+      }
       process.exit(0)
     }
     if (sub === 'check') {
       const list = readList()
       if (!list.length) { console.log(`no user flows map in ${shown(project.architectureDir)} yet: graph.mjs flows draft writes one from the screens, /grimoire:user-flows writes and refines one`); process.exit(0) }
+      // every map of the folder counts for coverage, even when only some are checked
+      const maps = [...new Set([...list.filter((d) => d.doc).map((d) => d.doc), ...F.readFlows(project.architectureDir).filter((d) => d.doc).map((d) => d.doc)])]
       let errors = 0
       for (const d of list) {
         if (d.error) { console.log(`${d.file}: ${d.error}`); errors++; continue }
-        errors += report(d.file, d.doc)
+        errors += report(d.file, d.doc, maps)
       }
       process.exit(errors ? 1 : 0)
     }
@@ -236,7 +254,7 @@ if (cmd === 'serve') {
       }
       process.exit(0)
     }
-    console.error('usage: graph flows draft [--out <file>] [--title t] [--force] | check [<file>…] | touched --base <ref> [--ref <ref>] [--json]')
+    console.error('usage: graph flows draft [--repo r] [--out <file>] [--title t] [--force] | check [<file>…] | touched --base <ref> [--ref <ref>] [--json]')
     process.exit(1)
   } catch (e) {
     console.error(`graph flows: ${e.message}`)

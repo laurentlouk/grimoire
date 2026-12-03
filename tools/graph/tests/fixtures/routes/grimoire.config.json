@@ -10,7 +10,8 @@
     { "name": "next", "path": "next" },
     { "name": "expo", "path": "expo" },
     { "name": "rnav", "path": "rnav" },
-    { "name": "expo2", "path": "expo2" }
+    { "name": "expo2", "path": "expo2" },
+    { "name": "nexti18n", "path": "nexti18n" }
   ],
   "graph": { "dir": ".grimoire/graph" }
 }

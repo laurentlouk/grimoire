@@ -1,6 +1,6 @@
 # Hooks
 
-Six hooks ship with the plugin (`hooks.json`). The economy hook runs on seven events.
+Seven hooks ship with the plugin (`hooks.json`). The economy hook runs on seven events.
 
 All are silent unless they have something to say. All fail open: a hook that breaks must never wedge a session.
 
@@ -10,6 +10,7 @@ All are silent unless they have something to say. All fail open: a hook that bre
 | `scripts/briefing.sh` → `scripts/manager.mjs headline` | `SessionStart` | One line from the latest manager briefing. See "The briefing headline" below. |
 | `scripts/live-pointer.sh` | `SessionStart` | Writes the plugin's absolute root to `<project>/.grimoire/live/plugin-root`, so a live view drawn in Claude Code finds `scripts/live.mjs`. Silent. See "The live pointer" below. |
 | `scripts/guard.sh` → `guard.mjs` | `PreToolUse` · `Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|mcp__.*` | Blocks a narrow set of irreversible actions, and MCP writes by the plugin's read-only agents, so an unattended loop cannot do them by mistake. |
+| `scripts/reread.sh` → `reread.mjs` | `PreToolUse` · `Read` | The reread memo: a dispatched agent that reads the same range of a file again, unchanged since its last read, is told once to use the result it already has. See "The reread memo" below. |
 | `scripts/economy.sh` → `economy.mjs` | `PostToolUse` · `PostToolUseFailure` · `SubagentStop` · `SessionStart` · `SessionEnd` · `UserPromptSubmit` · `Stop` | The stuck watch: folds each subagent call into `.grimoire/economy/turns/<agent_id>.json`, writes a judge request when the gate opens, and feeds each role's envelope from dispatches that ended green. Under shadow (the default) it records what it would redirect or block. Under `"loopGuard": "on"` it tells the agent, and watches the main session's turns too. Learned environment facts: folds each finished dispatch and session into its repos' facts, and gives a session started in a repo that repo's block. Answers `{}` except for that block. See "The stuck watch" and "Learned environment facts" below. |
 | `scripts/graph-refresh.sh` | `SubagentStop` · async | Re-indexes the code graph after every subagent (an implementer's commit, an integrate merge), with the deterministic indexer, never a model: `tools/graph/graph.mjs refresh`. Runs in the background, so nothing waits on it. |
 
@@ -204,6 +205,19 @@ The economy hook learns these from finished work, with no model, through microso
 - **Turning it off**: `"economy": {"facts": "off"}` learns and shows nothing, in sessions and in the loop's briefs alike.
 - **Caps**: a fact's history keeps its last 50 folds, and each of its count tables its 20 most frequent entries.
 
+## The reread memo
+
+In recorded runs, 13% of the reads of dispatched agents asked again for a range the same agent had already read, unchanged since. Each one puts the whole range into the context a second time, and every later turn pays for it. Identical repeat searches were rare (under 1% of greps, 2.5% of graph calls), so the memo covers reads only.
+
+- **Who**: dispatched agents only (the hook input carries `agent_id`). The main session's context is compacted, so a re-read there is often the only way back to the text. The wrapper answers the main session's reads without starting `node`.
+- **What it records**: each read's key (path, `offset`, `limit`, `pages`) and the file's fingerprint (size and mtime), in `.grimoire/economy/reads/<agent_id>.json` in the project's main checkout. A file is pruned a week after its agent's last read.
+- **What it refuses**: the same key with the same fingerprint, once. Exit 2, and one line telling the agent to use its earlier result.
+- **What always passes**:
+  - the same call asked again right after the refusal, and every later one for that key and fingerprint (the agent asked twice, so the earlier result is gone from its context);
+  - a file changed since (an edit, a checkout, a touch);
+  - another range, another agent, a missing file, a relative path.
+- **Turning it off**: `"economy": {"rereads": "off"}` in `grimoire.config.json`, or `GRIMOIRE_ECONOMY=0`.
+
 ## Tests
 
-Run the tests with `node hooks/scripts/guard.test.mjs` and `node hooks/scripts/economy.test.mjs`.
+Run the tests with `node hooks/scripts/guard.test.mjs`, `node hooks/scripts/economy.test.mjs` and `node hooks/scripts/reread.test.mjs`.

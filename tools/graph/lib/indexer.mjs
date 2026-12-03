@@ -50,7 +50,10 @@ export async function indexProject(project, { full = false, only = null, log = (
     if (full) dropRepo(db, repo.name)
     const prev = new Map(db.prepare('SELECT id, path, size, mtime, hash FROM files WHERE repo = ?').all(repo.name).map((f) => [f.path, f]))
     const rels = listPaths(repo.abs)
-    const scanned = scanRepo(repo, project, rels)
+    // the source files too large to index: their calls are in no edge, so the answers name them (reach.mjs)
+    const over = []
+    const scanned = scanRepo(repo, project, rels, over)
+    db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)').run(`oversized:${repo.name}`, JSON.stringify(over))
     rs.files = scanned.length
     const todo = []
     for (const f of scanned) {
@@ -296,9 +299,9 @@ const writers = new WeakMap()
 const writerOf = (db) => {
   if (!writers.has(db)) writers.set(db, {
     file: db.prepare('INSERT INTO files(repo, path, lang, size, mtime, hash, is_test) VALUES(?, ?, ?, ?, ?, ?, ?)'),
-    node: db.prepare('INSERT INTO nodes(file_id, kind, name, qualname, parent_id, container, line, end_line, signature, is_test, via) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    node: db.prepare('INSERT INTO nodes(file_id, kind, name, qualname, parent_id, container, line, end_line, signature, is_test, via, returns) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     fileNode: db.prepare('UPDATE files SET node_id = ? WHERE id = ?'),
-    ref: db.prepare('INSERT INTO refs(file_id, src_id, kind, name, qual, qtype, from_type, line) VALUES(?, ?, ?, ?, ?, ?, ?, ?)'),
+    ref: db.prepare('INSERT INTO refs(file_id, src_id, kind, name, qual, qtype, from_type, line, more) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     imp: db.prepare('INSERT INTO imports(file_id, source, names, alias, flags, line) VALUES(?, ?, ?, ?, ?, ?)'),
     cfg: db.prepare('INSERT INTO config(repo, path, file_id, node_id, key, kind, role, src_key, via, line) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   })
@@ -310,15 +313,15 @@ function writeFile(db, repo, f) {
   const isTest = TEST_PATH.test(f.path) ? 1 : 0
   const fileId = Number(w.file.run(repo, f.path, f.lang, f.size, f.mtime, f.hash, isTest).lastInsertRowid)
   const insNode = w.node
-  const fileNode = Number(insNode.run(fileId, 'file', path.basename(f.path), f.path, null, null, 1, 1, null, isTest, null).lastInsertRowid)
+  const fileNode = Number(insNode.run(fileId, 'file', path.basename(f.path), f.path, null, null, 1, 1, null, isTest, null, null).lastInsertRowid)
   w.fileNode.run(fileNode, fileId)
   const ids = []
   for (const s of f.result.symbols) {
-    ids.push(Number(insNode.run(fileId, s.kind, s.name, s.qualname, s.parent >= 0 ? ids[s.parent] : null, s.container, s.line, s.endLine, s.signature, s.isTest ? 1 : 0, s.via || null).lastInsertRowid))
+    ids.push(Number(insNode.run(fileId, s.kind, s.name, s.qualname, s.parent >= 0 ? ids[s.parent] : null, s.container, s.line, s.endLine, s.signature, s.isTest ? 1 : 0, s.via || null, s.returns || null).lastInsertRowid))
   }
   writeRoutes(db, fileId, fileNode, ids, f.result.routes || null)
   const insRef = w.ref
-  for (const r of f.result.refs) insRef.run(fileId, r.src >= 0 ? ids[r.src] : fileNode, r.kind, r.name, r.qual || '', r.qtype || null, r.fromType || null, r.line)
+  for (const r of f.result.refs) insRef.run(fileId, r.src >= 0 ? ids[r.src] : fileNode, r.kind, r.name, r.qual || '', r.qtype || null, r.fromType || null, r.line, r.more ? r.more.join(',') : null)
   const insImp = w.imp
   for (const i of f.result.imports) {
     const { source, names, alias, line, ...flags } = i
@@ -345,6 +348,7 @@ function dropRepo(db, repo) {
     db.prepare('DELETE FROM config WHERE repo = ?').run(repo)
     db.prepare('DELETE FROM config_inputs WHERE repo = ?').run(repo)
     db.prepare('DELETE FROM resolve_inputs WHERE repo = ?').run(repo)
+    db.prepare('DELETE FROM meta WHERE key = ?').run(`oversized:${repo}`)
     db.prepare('DELETE FROM repos WHERE name = ?').run(repo)
   })
 }

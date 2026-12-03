@@ -1,7 +1,7 @@
 // grimoire graph · extraction. One parsed file → its symbols, call/inheritance refs and imports,
 // still unresolved: resolve.mjs turns names into edges once every file of the repo is known.
 import { LANGS, nameOf, calleeOf, bare } from './langs.mjs'
-import { bindingsOf, varName, fieldBindings, localsOf } from './bindings.mjs'
+import { bindingsOf, varName, fieldBindings, fieldOf, localsOf, returnTypeOf, receiverOf, typeOfValue, concreteType, typeName, DEFERRED, LOCAL_CALL } from './bindings.mjs'
 
 const CALLABLE = new Set(['function', 'method', 'constructor', 'macro'])
 // A function declared directly in one of these is a method (modules and namespaces do not count).
@@ -90,19 +90,39 @@ function valueNames(v, spec, out = [], d = 0) {
 }
 
 const NO_IMPORTS = Object.freeze([])
+// What a type alias names: Rust `type X = …;`, TypeScript `type X = …`, Go `type X = …`, Kotlin
+// `typealias X = …` (the node's `type` or `value` field), read through wrappers and `dyn`; null for a
+// union, a function type, a literal or a generic of several types.
+const aliasTarget = (node) => { const v = node.childForFieldName('type') || node.childForFieldName('value'); const t = v ? typeName(v) : null; return t && t !== node.childForFieldName('name')?.text ? t : null }
 // file: the file's repository path, which names a definition that has no name of its own (a default export).
 export function extract(tree, lang, isTestFile, file = null) {
   const spec = LANGS[lang].spec
   const symbols = [], refs = [], imports = []
-  const seen = new Set()
-  const ref = (r) => { const k = `${r.src}|${r.kind}|${r.name}|${r.qual}|${r.fromType || ''}`; if (!seen.has(k)) { seen.add(k); refs.push(r) } }
-  // A call on a variable whose type the syntax states carries that type (see bindings.mjs).
+  const seen = new Map(), MAX_MORE = 50
+  // one ref per caller, kind, name and receiver; the lines of its other calls are kept with it (`more`)
+  const ref = (r) => {
+    const k = `${r.src}|${r.kind}|${r.name}|${r.qual}|${r.fromType || ''}`, had = seen.get(k)
+    if (!had) { seen.set(k, r); refs.push(r); return }
+    if (r.line && r.line !== had.line && (!had.more || (had.more.length < MAX_MORE && !had.more.includes(r.line)))) (had.more ||= []).push(r.line)
+  }
+  // A call on a variable whose type the syntax states carries that type (see bindings.mjs), or the
+  // deferred type of the call's value it holds (what a callee returns: resolve.mjs reads it).
   const typed = (qual, ctx) => (qual && ctx.types.get(varName(qual))) || null
+  // a call on a call's value (`make_repo().find()`, `repo.load().await?.save()`): the deferred type of
+  // that value, read from its syntax
+  const chained = (node, call, qual, ctx) => {
+    if (!qual || !/[(?]|\bawait\b/.test(qual)) return null
+    const rv = receiverOf(node, call[0] ? node.childForFieldName(call[0]) : null)
+    // (only a deferred type: a chain the syntax constructs, `Store::new().len()`, is resolve.mjs's own reading)
+    const t = rv ? typeOfValue(rv, spec, (v) => ctx.types.get(v)) : null
+    return t && t[0] === DEFERRED ? t : null
+  }
   const local = (ctx, name) => !!(ctx.locals && ctx.locals.has(varName(name)))
   // a function or method named as a value (resolve.mjs links it as REFERENCES)
   const value = (c, ctx, line) => {
     if (!c.name || !IDENT.test(c.name) || SELFISH.test(c.name)) return
-    const head = c.qual ? c.qual.split(/\.|::|->|\?\./)[0] : null, qtype = c.qual ? typed(c.qual, ctx) : null
+    // (a deferred type is no value's: a value is linked by syntax alone)
+    const head = c.qual ? c.qual.split(/\.|::|->|\?\./)[0] : null, qtype = c.qual ? concreteType(typed(c.qual, ctx)) : null
     // a local's own property, its type unknown (`row.id`), or a local named like a function
     if (c.qual ? !SELFISH.test(head) && local(ctx, head) && !qtype : local(ctx, c.name)) return
     ref({ kind: 'ref', name: c.name, qual: (c.qual || '').slice(0, 80), qtype, line, src: ctx.fn })
@@ -115,7 +135,7 @@ export function extract(tree, lang, isTestFile, file = null) {
   const walk = (node, ctx) => {
     const t = node.type
     const line = node.startPosition.row + 1
-    const bs = bindingsOf(node, spec)
+    const bs = bindingsOf(node, spec, (v) => ctx.types.get(v))
     for (let i = 0; i < bs.length; i++) ctx.types.set(bs[i][0], bs[i][1])
     // the names a callable binds (parameters, locals, loop variables): a value by that name is the local
     if (ctx.locals) { const ls = localsOf(node); for (let i = 0; i < ls.length; i++) ctx.locals.add(varName(ls[i])) }
@@ -126,7 +146,12 @@ export function extract(tree, lang, isTestFile, file = null) {
     const call = !found.length && spec.calls[t] // `require('x')` is an import, not a call
     if (call) {
       const c = (spec.callee && spec.callee(node)) || calleeOf(call[0] ? node.childForFieldName(call[0]) : node)
-      if (c && c.name && IDENT.test(c.name)) ref({ kind: call[1], name: c.name, qual: (c.qual || '').slice(0, 80), qtype: typed(c.qual, ctx), line, src: ctx.fn })
+      // the line of the name called, where a chain over several lines (`self\n.repo\n.delete(…)`) calls it
+      const head = call[0] ? node.childForFieldName(call[0]) : node.childForFieldName('name')
+      const at = head && head.endPosition.row >= node.startPosition.row ? head.endPosition.row + 1 : line
+      // a bare call through a local (a parameter, `const disconnect = useStore((s) => s.disconnect)`): the
+      // value it holds, which no name decides (resolve.mjs: LOCAL_CALL)
+      if (c && c.name && IDENT.test(c.name)) ref({ kind: call[1], name: c.name, qual: (c.qual || '').slice(0, 80), qtype: typed(c.qual, ctx) || chained(node, call, c.qual, ctx) || fieldOf(c.qual, (v) => ctx.types.get(v)), line: at, src: ctx.fn, fromType: !c.qual && call[1] === 'call' && local(ctx, c.name) ? LOCAL_CALL : undefined })
       // `send_welcome.delay(…)`, `handler.apply_async()`, `on_save.send()`: a call on a function is a use
       // of that function as a value (a task queued, a signal sent)
       // (a JSX tag's qualifier is a namespace or an object of components: `<UI.Row>` uses no function `UI`)
@@ -135,7 +160,7 @@ export function extract(tree, lang, isTestFile, file = null) {
       else if (c && c.qual && spec.bareValues === false && /^[\p{Ll}_][\p{L}\p{N}_]*[!?]?$/u.test(c.qual) && !SELFISH.test(c.qual) && !local(ctx, c.qual)) ref({ kind: 'call', name: c.qual, qual: '', qtype: null, line, src: ctx.fn })
     }
     if (!found.length && (call || VALUE_ANY.has(t))) for (const v of valueSlots(node, !!call, t)) for (const c of valueNames(v, spec)) value(c, ctx, line)
-    if (spec.tokenCalls && spec.tokenCalls[t]) for (const c of spec.tokenCalls[t](node, anc)) if (IDENT.test(c.name)) ref({ kind: 'call', name: c.name, qual: c.qual, qtype: typed(c.qual, ctx), line, src: ctx.fn })
+    if (spec.tokenCalls && spec.tokenCalls[t]) for (const c of spec.tokenCalls[t](node, anc)) if (IDENT.test(c.name)) ref({ kind: 'call', name: c.name, qual: c.qual, qtype: typed(c.qual, ctx), line: c.line || line, src: ctx.fn })
 
     const d = spec.defs[t]
     let kind = typeof d === 'function' ? d(node) : d || null
@@ -169,6 +194,9 @@ export function extract(tree, lang, isTestFile, file = null) {
           parent: scopeType ? -1 : ctx.parent, container: scopeType || null,
           line, endLine: node.endPosition.row + 1, signature: signature(node, kind),
           isTest: isTestFile || !!(spec.isTest && spec.isTest(node, name)), via: (spec.via && spec.via(node, kind)) || undefined,
+          // the type it declares it returns (bindings.mjs); for a type alias (`type H = Arc<dyn Handler>`,
+          // `type U = User`), the type it names, through its wrappers: resolution reads the one as the other
+          returns: CALLABLE.has(kind) ? returnTypeOf(node) : kind === 'type' ? aliasTarget(node) : null,
         })
         for (const s of (spec.supers ? spec.supers(node) : [])) if (s.name && IDENT.test(s.name)) ref({ kind: s.kind, name: s.name, qual: '', line, src: idx })
         // a class's own scope: its fields' types (bindings.mjs fieldBindings), as `this.f` / `self.f`
@@ -176,7 +204,20 @@ export function extract(tree, lang, isTestFile, file = null) {
         let types = CALLABLE.has(kind) ? new Map(ctx.types) : ctx.types
         if (FIELDED.has(kind)) {
           types = new Map(ctx.types)
-          for (const [f, t] of fieldBindings(node, spec)) { for (const pre of ['this.', 'self.', 'this->']) types.set(`${pre}${f}`, t); if (IMPLICIT_THIS.has(lang)) types.set(f, t) }
+          // each typed field is also kept as a `field` ref of its class: a method outside the class's
+          // body (a Rust `impl` block, a Go method, often in another file) reads it at resolution
+          for (const [f, t] of fieldBindings(node, spec)) { for (const pre of ['this.', 'self.', 'this->']) types.set(`${pre}${f}`, t); if (IMPLICIT_THIS.has(lang)) types.set(f, t); ref({ kind: 'field', name: f, qual: '', qtype: t, line, src: idx }) }
+          // the accessors a derive generates (langs.mjs accessors): methods of the type no source
+          // declares, each at its field's line, which only a typed receiver links; a name guess never
+          // does (resolve.mjs)
+          if (spec.accessors) {
+            const own = symbols[idx], seen = new Set()
+            for (const m of spec.accessors(node)) {
+              if (!IDENT.test(m.name) || seen.has(m.name)) continue
+              seen.add(m.name)
+              symbols.push({ kind: 'method', name: m.name, qualname: `${own.qualname}.${m.name}`, parent: idx, container: null, line: m.line, endLine: m.line, signature: `#[derive] ${m.name}`, isTest: own.isTest, via: 'derive' })
+            }
+          }
         }
         const locals = CALLABLE.has(kind) ? scope(ctx.locals) : ctx.locals
         next = { parent: idx, fn: CALLABLE.has(kind) ? idx : ctx.fn >= 0 ? ctx.fn : idx, scopeType: null, scopeOwner: -2, types, locals }

@@ -2909,11 +2909,17 @@ ${[...(ROOT ? [rootCd()] : []), ...H, withShipLock(SHIP_LOCK_PARTS, L.join('\n')
 // reach "30 s", and never reached it where `sleep` takes whole seconds. Only where `date +%s` does
 // not work are naps counted instead (the wait had no end there), with a cap of three times the wait
 // on naps whatever the clock says. A clock that jumps (the machine slept) ages no lock: a live writer's
-// lock was broken on wake. The MUTEX holds its holder's pid too: it is broken at once when that pid
-// is gone (read again right before), and only a mutex with no pid (its writer killed between `mkdir`
-// and writing it) waits 5 s — a 5-s timer alone broke live mutexes (4 of ~100 trials at 16 writers
-// with a planted stale one overlapped). GRIMOIRE_LOCK_STALE (seconds) in the environment overrides
-// LOCK_STALE_SEC, at least 1 — the tests use it.
+// lock was broken on wake. The MUTEX holds its holder's pid too. A stale one is taken over, never
+// removed by a waiter, and only one waiter takes it. When its pid is gone, the waiter that renames the
+// pid file away (one rename wins) links its own in. A mutex with no pid (its writer killed between
+// `mkdir` and writing it) is marked by each waiter with a file of its own. One still marked after 5 s
+// is taken by linking that file in as the pid: `ln` fails for all but one, and on any mutex made
+// since. A holder removes the mutex only while its pid is the holder's, renamed away first so that no
+// waiter's mark lands in it on the way out. Waiters used to remove a stale mutex. Several did at once,
+// the late ones a fresh mutex: two holders, then two writers inside around a dead lock (every trial
+// once a late remove was held, the test's U-6f). A 5-s timer alone broke live mutexes before that.
+// GRIMOIRE_LOCK_STALE (seconds) in the environment overrides LOCK_STALE_SEC, at least 1 — the tests
+// use it.
 //
 // `landed.jsonl` is appended once per task head: a resent delta (its receipt was lost) skips the
 // lines whose key (`k`, a hash of id and head) the file already holds.
@@ -2939,17 +2945,23 @@ NAPS=1; sleep 0.01 2>/dev/null && NAPS=20; I=0; CLK=1; [ "$(now)" = 0 ] && CLK=0
 nap() { I=$((I + 1)); sleep 0.05 2>/dev/null || sleep 1; }
 tick() { if [ "$CLK" = 1 ]; then now; else echo $((I / NAPS)); fi; } # seconds: the clock, or the naps taken where date +%s does not work
 brk() { mkdir "$B" 2>/dev/null || return 1; echo $$ > "$B/pid"; }
+relb() { [ "$(cat "$B/pid" 2>/dev/null)" = $$ ] && mv "$B" "$B.$$" 2>/dev/null && rm -rf "$B.$$"; }
 staleb() { _q=$(cat "$B/pid" 2>/dev/null)
-  if [ -n "$_q" ]; then BT=; kill -0 "$_q" 2>/dev/null || { [ "$(cat "$B/pid" 2>/dev/null)" = "$_q" ] && rm -rf "$B"; }
-  else _n=$(tick); if [ -z "$BT" ]; then BT=$_n; elif [ $((_n - BT)) -ge 5 ]; then nap; [ -z "$(cat "$B/pid" 2>/dev/null)" ] && rm -rf "$B"; BT=; fi; fi; }
+  if [ -n "$_q" ]; then BT=; [ "$_q" = $$ ] && return 0; kill -0 "$_q" 2>/dev/null && return 1
+    mv "$B/pid" "$B/d.$$" 2>/dev/null || return 1
+    [ "$(cat "$B/d.$$" 2>/dev/null)" = "$_q" ] || { ln "$B/d.$$" "$B/pid" 2>/dev/null; return 1; }
+    { echo $$ > "$B/w.$$"; } 2>/dev/null
+  else [ -f "$B/w.$$" ] || { BT=; { echo $$ > "$B/w.$$"; } 2>/dev/null; }; _n=$(tick)
+    [ -n "$BT" ] || { BT=$_n; return 1; }; [ $((_n - BT)) -ge 5 ] || return 1; BT=; fi
+  ln "$B/w.$$" "$B/pid" 2>/dev/null; }
 unlock() { [ "$HELD" = 1 ] || return 0; HELD=0; _g=0; _u=$(tick)
-  while :; do if brk; then _g=1; break; fi; staleb; [ $(($(tick) - _u)) -ge 5 ] && break; nap; done
-  [ "$(cat "$L/pid" 2>/dev/null)" = "$$" ] && rm -rf "$L"; [ "$_g" = 1 ] && rm -rf "$B"; return 0; }
+  while :; do if brk || staleb; then _g=1; break; fi; [ $(($(tick) - _u)) -ge 5 ] && break; nap; done
+  [ "$(cat "$L/pid" 2>/dev/null)" = "$$" ] && rm -rf "$L"; [ "$_g" = 1 ] && relb; return 0; }
 trap unlock EXIT
 T0=$(tick); TS=$T0; LN=$T0; SEEN=-; BT=
 while :; do
   N=$(tick); [ $((N - LN)) -gt 5 ] && { TS=$((TS + N - LN)); T0=$((T0 + N - LN)); }; LN=$N
-  if brk; then
+  if brk || staleb; then
     BT=
     if [ -d "$L" ]; then
       P=$(cat "$L/pid" 2>/dev/null)
@@ -2957,9 +2969,8 @@ while :; do
       if { [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null; } || [ $((N - TS)) -ge "$LS" ]; then [ "$(cat "$L/pid" 2>/dev/null)" = "$P" ] && rm -rf "$L"; fi
     fi
     mkdir "$L" 2>/dev/null && { echo $$ > "$L/pid"; HELD=1; }
-    rm -rf "$B"
+    relb
     [ "$HELD" = 1 ] && break
-  else staleb
   fi
   N=$(tick); [ $((N - T0)) -ge $((LS * 2)) ] && break
   [ "$I" -ge $((LS * 6 * NAPS)) ] && break

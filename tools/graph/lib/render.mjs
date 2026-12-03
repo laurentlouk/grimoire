@@ -164,10 +164,12 @@ function flowsData(project, db, overlay = null) {
       ov = { st, maps: overlayFlows(current, st, { before }) }
     } catch { ov = null }
   }
-  return readFlows(project.architectureDir).map(({ file, doc, error }) => {
+  const all = readFlows(project.architectureDir)
+  const maps = all.filter((d) => d.doc).map((d) => d.doc)
+  return all.map(({ file, doc, error }) => {
     const rel = path.relative(project.root, path.join(project.architectureDir, file)).split(path.sep).join('/')
     if (error) return { file: rel, title: file, error, states: [], steps: [], rules: [], errors: [], warnings: [], info: [] }
-    const a = analyzeFlows(doc, idx, roots)
+    const a = analyzeFlows(doc, idx, roots, { maps })
     if (!a.layout) return { file: rel, title: typeof doc.title === 'string' ? doc.title : file, error: `does not validate: ${a.errors.join('; ')}`, states: [], steps: [], rules: [], errors: a.errors, warnings: a.warnings, info: [] }
     const base = { file: rel, title: doc.title, summary: doc.summary || null, groups: doc.groups || [], states: doc.states, steps: doc.steps || [], hidden: doc.hidden || [], rules: a.rules, layout: a.layout, errors: a.errors, warnings: a.warnings, info: a.info }
     const o = ov && ov.maps.find((x) => x.file === file)
