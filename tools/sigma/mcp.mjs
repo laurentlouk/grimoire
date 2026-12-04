@@ -1337,7 +1337,8 @@ function readHub(hubDir) {
     }
   })
   if (apps.length === 0) return invalid('it lists no app')
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid) }
+  const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title }
 }
 
 /** The hub's app named `name`. */
@@ -2236,4 +2237,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 f3c3e63320559ca44de55c38dccc0b8e1d329f68fb51f327f3dfdca786f60417 · body 43c91534566459574ed492f29c6f7a49128f0f38aed92244e8ad82c5da166a96 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 53daf0c504d1c99b1eea4a2e60dda24b70b6cf9031a9629e6775ccb103d676cd · body 9bb19df8be669a259c8a9149599261b75fd53a83827e2c23fd30d4b63c7b05bc · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
