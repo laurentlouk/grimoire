@@ -38,6 +38,8 @@ function startServer(hub) {
 }
 
 const PILL = { x: 1, y: 1, width: 2, height: 1 }
+/** An image's hash, as a capture names it: the first 16 hex of its sha256. */
+const PILL_HASH = '0123456789abcdef'
 
 /** The fixture app captured on iOS: one story, a root with a testID, the Pill inside it, its label. */
 function writeHub() {
@@ -52,8 +54,8 @@ function writeHub() {
   })
   json('sigma/mobile/build.json', fixtureConfig())
   const dir = path.join(hub, 'sigma', 'captures', 'mobile')
-  const pill = story('atoms-pill--time', 'Atoms/Pill', 'Time', 'ios', { status: 'captured', hash: 'pillios' })
-  pill.image = { hash: 'pillios', width: 8, height: 8 }
+  const pill = story('atoms-pill--time', 'Atoms/Pill', 'Time', 'ios', { status: 'captured', hash: PILL_HASH })
+  pill.image = { hash: PILL_HASH, width: 8, height: 8 }
   const counts = { captured: 1, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json('sigma/captures/mobile/manifest.json', { version: 1, commit: 'c0ffee', treeHash: 'tree1', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: [pill] })
   const leaf = (over) => ({ type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: null, children: [], ...over })
@@ -77,7 +79,7 @@ function writeHub() {
   })
   mkdirSync(path.join(dir, 'images'), { recursive: true })
   // Red where the Pill is (pixels 2..6 by 2..4), blue elsewhere: its crop is all red.
-  writeFileSync(path.join(dir, 'images', 'pillios.png'), testPng(8, 8, (x, y) => (x >= 2 && x < 6 && y >= 2 && y < 4 ? [255, 0, 0, 255] : [0, 0, 255, 255])))
+  writeFileSync(path.join(dir, 'images', `${PILL_HASH}.png`), testPng(8, 8, (x, y) => (x >= 2 && x < 6 && y >= 2 && y < 4 ? [255, 0, 0, 255] : [0, 0, 255, 255])))
   return hub
 }
 
@@ -220,6 +222,44 @@ test('the MCP server on a hub with no sigma block says so on every tool', { skip
     assert.deepEqual({ isError: result.isError, text: result.content[0].text }, { isError: true, text: `sigma error: ${hub} has no sigma block in grimoire.config.json: run sigma setup --hub ${hub} first` })
     const unknown = await server.rpc('tools/call', { name: 'sigma_nope', arguments: {} })
     assert.equal(unknown.result.content[0].text, 'sigma error: no tool sigma_nope')
+  } finally {
+    server.stop()
+  }
+})
+
+test('the tools trust no path a manifest names: a tree outside the capture folder, an image hash that is not hex, a file that is not JSON, all refused without showing what they hold', { skip: NEEDS_DEPS }, async () => {
+  const hub = writeHub()
+  await sigma.runHubBuild({ hub })
+  const dir = path.join(hub, 'sigma', 'captures', 'mobile')
+  const manifestFile = path.join(dir, 'manifest.json')
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
+  const withStory = (over) => writeFileSync(manifestFile, JSON.stringify({ ...manifest, stories: [{ ...manifest.stories[0], ...over }] }))
+  writeFileSync(path.join(hub, 'secret.txt'), 'top secret words')
+  const server = startServer(hub)
+  const ref = 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView'
+  const errorOf = async (name, args) => {
+    const result = await server.call(name, args)
+    assert.equal(result.isError, true, result.content[0].text)
+    assert.doesNotMatch(result.content[0].text, /top secret/)
+    return result.content[0].text
+  }
+  try {
+    withStory({ tree: '../../../secret.txt' })
+    assert.equal(await errorOf('sigma_resolve', { ref }), "sigma error: mobile's manifest names a file outside its capture folder: ../../../secret.txt")
+    assert.equal(await errorOf('sigma_find', { query: 'pill' }), "sigma error: mobile's manifest names a file outside its capture folder: ../../../secret.txt")
+    withStory({ tree: path.join(hub, 'secret.txt') })
+    assert.equal(await errorOf('sigma_resolve', { ref }), `sigma error: mobile's manifest names a file outside its capture folder: ${path.join(hub, 'secret.txt')}`)
+    // A tree that is not JSON: named, never shown.
+    writeFileSync(path.join(dir, 'trees', 'ios', 'bad.json'), 'top secret words')
+    withStory({ tree: 'trees/ios/bad.json' })
+    assert.equal(await errorOf('sigma_resolve', { ref }), `sigma error: ${path.join(dir, 'trees', 'ios', 'bad.json')} is not valid JSON`)
+    // An image hash that would lead out of the images folder, or anywhere but a content address.
+    for (const hash of ['../../../secret', 'ABCDEF0123456789/..', '']) {
+      withStory({ image: { ...manifest.stories[0].image, hash } })
+      assert.equal(await errorOf('sigma_resolve', { ref }), `sigma error: mobile's manifest names an image hash that is not hex: ${hash}`)
+    }
+    // Without the crop, the image is never read.
+    assert.equal((await server.call('sigma_resolve', { ref, crop: false })).isError, undefined)
   } finally {
     server.stop()
   }

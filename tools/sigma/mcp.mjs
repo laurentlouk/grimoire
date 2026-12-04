@@ -1982,7 +1982,11 @@ function findDeclarations(root, names, options = {}) {
 //
 //  Every tool reads the hub (its `sigma` block, hub.ts), each app's capture folder and its built
 //  board (`<capture>/site/data/catalog.json`), and the app's source as it is now. None writes,
-//  except a resolved element's crop, saved under the OS temp folder.
+//  except a resolved element's crop, saved in `sigma-crops` under the OS temp folder and nowhere else.
+//
+//  A manifest is data, not a path to follow: a tree it names must lie inside the capture folder, an
+//  image hash must be hex (the content address a capture writes). A file that is not JSON is named
+//  in the error, never shown.
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -2024,7 +2028,31 @@ const TOOLS = [
   },
 ]
 
-const readJsonAt = (file) => JSON.parse(readFileSync(file, 'utf8'))
+const readJsonAt = (file) => {
+  const text = readFileSync(file, 'utf8')
+  try {
+    return JSON.parse(text)
+  } catch {
+    // The parser's message quotes the text: never shown.
+    throw new Error(`${file} is not valid JSON`)
+  }
+}
+
+/** A file an app's manifest names, inside its capture folder; refused when it would lead out of it. */
+function captureFile(app, named) {
+  const file = path.resolve(app.captureDir, named)
+  const relative = path.relative(app.captureDir, file)
+  if (path.isAbsolute(named) || named.split(/[\\/]/).includes('..') || relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`${app.name}'s manifest names a file outside its capture folder: ${named}`)
+  }
+  return file
+}
+
+/** A content address, as a capture writes one: hex. */
+const IMAGE_HASH = /^[0-9a-f]{1,64}$/
+
+/** Where crops are saved: this folder of the temp folder, and nowhere else. */
+const cropsDir = () => path.join(tmpdir(), 'sigma-crops')
 const appCatalogFile = (app) => path.join(app.captureDir, 'site', 'data', 'catalog.json')
 
 const readAppCatalog = (app) => (existsSync(appCatalogFile(app)) ? readJsonAt(appCatalogFile(app)) : null)
@@ -2048,7 +2076,8 @@ const elementSummary = (node, platform, owner) => {
 /** A crop of the screenshot under the element, saved under the temp folder. */
 function elementCrop(app, story, tree, node) {
   if (story.image === null || node.box === null) return null
-  const raster = decodePng(readFileSync(path.join(app.captureDir, 'images', `${story.image.hash}.png`)))
+  if (!IMAGE_HASH.test(story.image.hash)) throw new Error(`${app.name}'s manifest names an image hash that is not hex: ${story.image.hash}`)
+  const raster = decodePng(readFileSync(captureFile(app, path.join('images', `${story.image.hash}.png`))))
   const scale = tree.window.scale
   const left = Math.max(0, Math.round(node.box.x * scale))
   const top = Math.max(0, Math.round(node.box.y * scale))
@@ -2056,9 +2085,10 @@ function elementCrop(app, story, tree, node) {
   const height = Math.min(raster.height - top, Math.round(node.box.height * scale))
   if (width <= 0 || height <= 0) return null
   const png = encodePng(cropRaster(raster, { x: left, y: top, width, height }))
-  const dir = path.join(tmpdir(), 'sigma-crops')
+  const dir = cropsDir()
   mkdirSync(dir, { recursive: true })
   const file = path.join(dir, `${story.image.hash}-${left}x${top}x${width}x${height}.png`)
+  if (path.dirname(file) !== dir) throw new Error(`a crop would be written outside ${dir}: ${file}`)
   writeFileSync(file, png)
   return { file, pixels: { left, top, width, height }, png }
 }
@@ -2069,7 +2099,7 @@ function resolveTool(hub, args) {
   const manifest = readAppManifest(app)
   const story = manifest.stories.find((entry) => entry.id === ref.state && entry.platform === ref.platform && entry.tree !== null)
   if (story === undefined || story.tree === null) throw new Error(`${app.name} has no capture of ${ref.state} on ${ref.platform}`)
-  const tree = readJsonAt(path.join(app.captureDir, story.tree))
+  const tree = readJsonAt(captureFile(app, story.tree))
   const node = resolveElementPath(tree, ref.path)
   if (node === null) throw new Error(`no element ${ref.path} in ${ref.state} on ${ref.platform}: the screen changed since it was copied? sigma_find finds it again`)
   const config = readBuildConfig(app.buildConfig)
@@ -2131,7 +2161,7 @@ function findTool(hub, args) {
     for (const story of readAppManifest(app).stories) {
       if (truncated) break
       if (story.status !== 'captured' || story.tree === null) continue
-      const tree = readJsonAt(path.join(app.captureDir, story.tree))
+      const tree = readJsonAt(captureFile(app, story.tree))
       for (const [node, elementPath] of elementPaths(tree)) {
         const owner = node.owners[node.owners.length - 1] ?? null
         const matched = node.testID?.toLowerCase().includes(query) ? 'testID' : node.text?.toLowerCase().includes(query) ? 'text' : owner?.toLowerCase().includes(query) ? 'owner' : null
@@ -2297,4 +2327,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 f998763388279d7d70c69ca52be4e111b45dd2a36577d1594837416707a9c51c · body deea47197e195d0a42974c190431ddc927189d0e6037e37c0511342ef309361e · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 322e4cdb7932a114b16eb8a11a2fa0899c181b9c9284b60ea453c4240478c3fb · body 2bceffcd28457d10502ae7f7daf77ea4df26c6443595dc66e8df5c15a9a83ebe · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
