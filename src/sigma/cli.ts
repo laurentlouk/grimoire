@@ -105,6 +105,7 @@ import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
 import { findDeclarations } from './sources.ts'
 import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection } from './reach.ts'
+import { hubApp, readHub } from './hub.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
 import { loadAnswerSet, readAnswersFile, storedRequestKey } from './data/answers.ts'
@@ -172,6 +173,7 @@ export {
   groupsOf,
   hasVisibleContent,
   hookLinesOf,
+  hubApp,
   imageHash,
   indexHtml,
   isAssetCdnUri,
@@ -222,6 +224,7 @@ export {
   readCaptureManifest,
   readDeclaredTokens,
   readGitInfo,
+  readHub,
   readHubConfig,
   readPngSize,
   readTreeOf,

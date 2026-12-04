@@ -1,0 +1,84 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · the hub: its `sigma` block read into apps with absolute paths
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  The block (written by `sigma setup`, setup/types.ts `SigmaBlock`) lists each app by its repo's
+//  name in grimoire.config.json's `repos` (`.` for the hub itself), its build config and capture
+//  config (from the hub), and the folder captures land in (`out`). The board of all apps, the MCP
+//  tools and recapture all start here.
+
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { readHubConfig } from './setup/discover.ts'
+import type { AppKind } from './setup/types.ts'
+
+export type HubApp = {
+  name: string
+  kind: AppKind
+  /** The app's root, absolute. */
+  root: string
+  buildConfig: string
+  /** Null when the app has no capture config yet. */
+  captureConfig: string | null
+  /** Where its captures land: the capture config's `outDir`, else `<out>/<name>`. */
+  captureDir: string
+  exclude: string[]
+}
+
+export type Hub = { hub: string; out: string; apps: HubApp[] }
+
+const objectOf = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
+
+/** A capture config's `outDir`, read without checking the rest (the capture checks it). */
+const outDirOf = (file: string): string | null => {
+  try {
+    const outDir = objectOf(JSON.parse(readFileSync(file, 'utf8')))?.['outDir']
+    return typeof outDir === 'string' ? outDir : null
+  } catch {
+    return null
+  }
+}
+
+/** The hub's `sigma` block, every path absolute. */
+export function readHub(hubDir: string): Hub {
+  const hub = path.resolve(hubDir)
+  const config = readHubConfig(hub)
+  const block = objectOf(config['sigma'])
+  if (block === null) throw new Error(`${hub} has no sigma block in grimoire.config.json: run sigma setup --hub ${hub} first`)
+  const invalid = (why: string): never => {
+    throw new Error(`the sigma block of ${path.join(hub, 'grimoire.config.json')} is not valid: ${why}`)
+  }
+  const repos = new Map(
+    (Array.isArray(config['repos']) ? config['repos'] : []).flatMap((entry) => {
+      const repo = objectOf(entry)
+      return repo !== null && typeof repo['name'] === 'string' && typeof repo['path'] === 'string' ? [[repo['name'], repo['path']] as const] : []
+    }),
+  )
+  const out = path.resolve(hub, typeof block['out'] === 'string' ? block['out'] : 'sigma/captures')
+  if (!Array.isArray(block['apps'])) return invalid('it has no apps list')
+  const apps = block['apps'].map((value, index): HubApp => {
+    const entry = objectOf(value) ?? {}
+    const { name, repo, kind, build, capture } = entry
+    if (typeof name !== 'string' || typeof repo !== 'string' || typeof kind !== 'string' || typeof build !== 'string') return invalid(`apps[${index}] needs a name, repo, kind and build`)
+    const captureConfig = typeof capture === 'string' ? path.resolve(hub, capture) : null
+    const outDir = captureConfig === null ? null : outDirOf(captureConfig)
+    return {
+      name,
+      kind: kind as AppKind,
+      root: repo === '.' ? hub : path.resolve(hub, repos.get(repo) ?? repo),
+      buildConfig: path.resolve(hub, build),
+      captureConfig,
+      captureDir: outDir === null ? path.join(out, name) : path.resolve(hub, outDir),
+      exclude: Array.isArray(entry['exclude']) ? entry['exclude'].filter((folder): folder is string => typeof folder === 'string') : [],
+    }
+  })
+  if (apps.length === 0) return invalid('it lists no app')
+  return { hub, out, apps }
+}
+
+/** The hub's app named `name`. */
+export function hubApp(hub: Hub, name: string): HubApp {
+  const app = hub.apps.find((entry) => entry.name === name)
+  if (app === undefined) throw new Error(`no app ${name} in the sigma block (it lists: ${hub.apps.map((entry) => entry.name).join(', ')})`)
+  return app
+}
