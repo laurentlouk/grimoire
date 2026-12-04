@@ -28,6 +28,13 @@
 //  node tools/sigma/sigma.mjs align <capture> <ios|android> <story id regex>
 //      → how far each measured box is from where its background colour shows in the screenshot.
 //
+//  node tools/sigma/sigma.mjs discover --hub <dir> [--json] [--no-devices]
+//      → every app of the hub (the repos its grimoire.config.json lists, and the hub itself when it
+//        is one): its kind, Storybook and Sigma's hook, routes, components, tokens, data sources and
+//        creative-development candidates, plus the simulators and AVDs a capture can pin (listed,
+//        never booted; --no-devices skips them). Writes nothing. Exit 0, 1 when the hub cannot be
+//        read, 2 on a bad call.
+//
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
 import { execFile } from 'node:child_process'
@@ -75,6 +82,7 @@ import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source
 import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops, writeSite } from './generator/site.ts'
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
+import { devicesOf, discoverApp, discoverHub, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
@@ -111,12 +119,16 @@ export {
   cropPixels,
   cropRaster,
   decodePng,
+  devicesOf,
+  discoverApp,
+  discoverHub,
   encodePng,
   findBootedSimulator,
   findEmulatorForAvd,
   findSigmaDeps,
   flattenTree,
   fontFacesOf,
+  formatDiscovery,
   formatReport,
   groupsOf,
   hasVisibleContent,
@@ -127,6 +139,7 @@ export {
   launchCommands,
   levelOf,
   listAssetSnapshot,
+  listDeviceInventory,
   loadAssetBuilders,
   loadQuarantine,
   loadToolchain,
@@ -140,11 +153,13 @@ export {
   paintedNodes,
   paletteOf,
   parseAssetImageError,
+  parseAvds,
   parseBuildConfig,
   parseCaptureArgs,
   parseCaptureConfig,
   parseLeadingFreeze,
   parseMotion,
+  parseSimctlDevices,
   prepareAndroid,
   prepareIos,
   quarantineExclusion,
@@ -153,6 +168,7 @@ export {
   readCaptureManifest,
   readDeclaredTokens,
   readGitInfo,
+  readHubConfig,
   readPngSize,
   readTreeOf,
   repeatedImageRuns,
@@ -330,6 +346,26 @@ function alignMain(args: string[]): number {
   }
 }
 
+const DISCOVER_USAGE = 'usage: sigma discover --hub <dir> [--json] [--no-devices]\n'
+
+function discoverMain(args: string[]): number {
+  const at = args.indexOf('--hub')
+  const hub = at >= 0 ? args[at + 1] : undefined
+  const flags = args.filter((_arg, index) => index !== at && index !== at + 1)
+  if (hub === undefined || hub.startsWith('--') || flags.some((flag) => flag !== '--json' && flag !== '--no-devices')) {
+    process.stderr.write(DISCOVER_USAGE)
+    return 2
+  }
+  try {
+    const discovery = discoverHub(resolve(hub), { inventory: flags.includes('--no-devices') ? null : listDeviceInventory() })
+    process.stdout.write(flags.includes('--json') ? `${JSON.stringify(discovery, null, 2)}\n` : formatDiscovery(discovery))
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma discover: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'compare') return compareMain(rest)
@@ -337,8 +373,9 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'capture') return captureMain(rest)
   if (command === 'assets') return assetsMain(rest)
   if (command === 'align') return alignMain(rest)
+  if (command === 'discover') return discoverMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n`,
+    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n`,
   )
   return 2
 }

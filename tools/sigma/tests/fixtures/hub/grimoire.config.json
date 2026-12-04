@@ -1,0 +1,6 @@
+{
+  "repos": [
+    { "name": "mobile", "path": "repositories/mobile" },
+    { "name": "site", "path": "repositories/site" }
+  ]
+}

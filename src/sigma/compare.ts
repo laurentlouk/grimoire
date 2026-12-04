@@ -179,7 +179,7 @@ export function explanationFor(difference: Difference, explanations: Explanation
   return explanations.find((entry) => entry.section === difference.section && entry.key === difference.key)?.reason ?? null
 }
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 
 /** The human report: a count line, then each section's differences, explained ones marked. */
 export function formatReport(differences: Difference[], explanations: Explanation[]): string {

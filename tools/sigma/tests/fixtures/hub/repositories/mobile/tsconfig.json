@@ -1,0 +1,7 @@
+{
+  // the app's paths
+  "compilerOptions": {
+    "strict": true,
+    "paths": { "@/*": ["./*"] },
+  },
+}
