@@ -28,7 +28,7 @@ const isScrim = (node: TreeNode, window: Box): boolean => {
   return node.type.includes('Blur') || alphaOf(node.style.backgroundColor) < 1
 }
 
-const union = (boxes: Box[]): Box => {
+export const union = (boxes: Box[]): Box => {
   const left = Math.min(...boxes.map((b) => b.x))
   const top = Math.min(...boxes.map((b) => b.y))
   const right = Math.max(...boxes.map((b) => b.x + b.width))
@@ -55,7 +55,15 @@ export const cropOf = (tree: CollectedTree, names: string[]): Crop => {
   const boxes = (mine.length > 0 ? mine : painted).flatMap((node) => (node.box ? [node.box] : []))
   if (boxes.length === 0) return whole
 
-  const area = union(boxes)
+  return cropAround(union(boxes), frame, scale)
+}
+
+/**
+ * The crop around `area` (points), in `frame` (the story area): with a margin, on the pixel grid,
+ * clamped to the frame; the whole frame when the area covers half of it or more.
+ */
+export const cropAround = (area: Box, frame: Box, scale: number): Crop => {
+  const whole: Crop = { ...frame, scale }
   const frameRight = frame.x + frame.width
   const frameBottom = frame.y + frame.height
   const left = Math.max(frame.x, area.x)

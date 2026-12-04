@@ -10,7 +10,7 @@ import { captureClipOf, windowResolver } from './clip.ts'
 import { barrelNameOf, declarationNode, findComponents, type FoundComponent } from './components.ts'
 import { cropFileName, cropOf } from './crop.ts'
 import { readDeclaredTokens } from './declared-tokens.ts'
-import { isStoryFile, isTestFile, openProject } from './project.ts'
+import { isStoryFile, isTestFile, openProject, type Project } from './project.ts'
 import { buildScreens } from './screens.ts'
 import { findStories, type FoundStoryFile } from './stories.ts'
 import { textureSizeIn } from './texture-size.ts'
@@ -106,34 +106,19 @@ const storiesShowing = (host: string, manifest?: Manifest): Map<string, string[]
   return new Map([...shown].map(([key, ids]) => [key, [...ids]]))
 }
 
-/** What the catalog reads of the build config: where the project keeps its parts. */
-export type CatalogLayout = Pick<SigmaBuildConfig, 'skipAtRoot' | 'components' | 'routes' | 'stories' | 'importAlias' | 'tokens'>
-
-export type BuildCatalogOptions = {
-  /** The asset bucket's snapshot; without it the catalog has no `assets`. */
-  assets?: AssetSnapshot
-  /** The project's code that builds asset addresses; none when absent. */
-  assetBuilders?: AssetBuilders
-  /** The app root: the library, the routes and the stories live under it. */
-  root: string
-  layout: CatalogLayout
-  /** The app's own Tailwind and colour parser. */
-  toolchain: Toolchain
-  /** The capture whose images and statuses the variants point at. */
-  manifest?: Manifest
-  /** The element tree of a captured story, to crop its screenshot to the component. */
-  treeOf?: (story: ManifestStory) => CollectedTree | null
-}
-
-/** Scans the app's components, stories and imports into the catalog. */
-export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, assetBuilders }: BuildCatalogOptions): Catalog => {
-  const project = openProject(root, {
-    skipAtRoot: layout.skipAtRoot,
-    importAlias: layout.importAlias,
-  })
-  const found = findComponents(project, layout.components)
+/**
+ * The catalog's entries for the components `found` in the project: name, import, props, tokens,
+ * and what each composes and is used by (from the imports). Variants are left for the caller.
+ */
+export const componentEntries = (
+  project: Project,
+  found: FoundComponent[],
+  importAlias: string,
+  /** The folder the alias maps to (`src` for `@/*` → `./src/*`); the root when empty. */
+  aliasTarget = '',
+): { entries: ComponentEntry[]; foundOf: Map<ComponentEntry, FoundComponent>; entryOf: Map<TS.Symbol, ComponentEntry> } => {
   const imports = importsByFile(project)
-  const windowOf = windowResolver(manifest, treeOf)
+  const underAlias = (file: string): string => (aliasTarget !== '' && file.startsWith(`${aliasTarget}/`) ? file.slice(aliasTarget.length + 1) : file)
 
   const entries: ComponentEntry[] = found.map((c) => {
     const barrel = barrelNameOf(project, c.file, c.symbol)
@@ -148,11 +133,11 @@ export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets
       exportName: c.exportName,
       import: barrel
         ? {
-            from: `${layout.importAlias}${barrel.from}`,
+            from: `${importAlias}${underAlias(barrel.from)}`,
             named: barrel.name === 'default' ? null : barrel.name,
           }
         : {
-            from: `${layout.importAlias}${c.file.replace(/\.tsx?$/, '')}`,
+            from: `${importAlias}${underAlias(c.file.replace(/\.tsx?$/, ''))}`,
             named: c.exportName === 'default' ? null : c.exportName,
           },
       description: c.description,
@@ -223,6 +208,38 @@ export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets
       componentIds: [...ids].sort(),
     }))
   }
+
+  return { entries, foundOf, entryOf }
+}
+
+/** What the catalog reads of the build config: where the project keeps its parts. */
+export type CatalogLayout = Pick<SigmaBuildConfig, 'skipAtRoot' | 'components' | 'routes' | 'stories' | 'importAlias' | 'tokens'>
+
+export type BuildCatalogOptions = {
+  /** The asset bucket's snapshot; without it the catalog has no `assets`. */
+  assets?: AssetSnapshot
+  /** The project's code that builds asset addresses; none when absent. */
+  assetBuilders?: AssetBuilders
+  /** The app root: the library, the routes and the stories live under it. */
+  root: string
+  layout: CatalogLayout
+  /** The app's own Tailwind and colour parser. */
+  toolchain: Toolchain
+  /** The capture whose images and statuses the variants point at. */
+  manifest?: Manifest
+  /** The element tree of a captured story, to crop its screenshot to the component. */
+  treeOf?: (story: ManifestStory) => CollectedTree | null
+}
+
+/** Scans the app's components, stories and imports into the catalog. */
+export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, assetBuilders }: BuildCatalogOptions): Catalog => {
+  const project = openProject(root, {
+    skipAtRoot: layout.skipAtRoot,
+    importAlias: layout.importAlias,
+  })
+  const found = findComponents(project, layout.components)
+  const windowOf = windowResolver(manifest, treeOf)
+  const { entries, foundOf, entryOf } = componentEntries(project, found, layout.importAlias)
 
   const unmatched: UnmatchedStory[] = []
   const seenStories = new Set<string>()

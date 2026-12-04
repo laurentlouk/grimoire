@@ -6,12 +6,15 @@
 //  and tokens into the catalog, and writes `<capture>/site/`: plain static files that open from
 //  disk, the catalog at `site/data/catalog.json` for agents, and each variant's component crop
 //  under `site/crops/`. The asset view comes from the project's bucket snapshot, read from disk:
-//  a build needs no access to the bucket.
+//  a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
+//  its pages instead of its stories (catalog/web-catalog.ts), and its tokens read from its @theme.
 
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { loadAssetBuilders } from './catalog/asset-builders.ts'
 import { buildCatalog } from './catalog/build-catalog.ts'
+import { buildWebCatalog } from './catalog/web-catalog.ts'
+import { loadWebToolchain } from './catalog/web-theme.ts'
 import type { AssetSnapshot, Catalog } from './catalog/types.ts'
 import type { SigmaBuildConfig } from './config.ts'
 import { loadTypeScript } from './deps.ts'
@@ -32,6 +35,21 @@ export async function runBuild({ captureDir, appRoot, config, log = () => {} }: 
   if (!existsSync(path.join(dir, 'manifest.json'))) throw new Error(`no manifest.json in ${dir}`)
   if (!existsSync(root)) throw new Error(`no app at ${root}: --app names the app root`)
   await loadTypeScript({ log })
+  const manifest = readCaptureManifest(dir)
+  if (manifest.platforms.web !== undefined) {
+    // A web app's capture: its components come from its pages, its tokens from its @theme.
+    const catalog = buildWebCatalog({
+      root,
+      layout: config,
+      toolchain: await loadWebToolchain(root, config.tokens.themeCss ?? []),
+      manifest,
+      treeOf: readTreeOf(dir),
+      imageOf: (hash) => readFileSync(path.join(dir, 'images', `${hash}.png`)),
+    })
+    writeSite(dir, catalog, { settings: { ...config.site, rem: config.tokens.rem }, app: { root, assetsDir: config.tokens.assetsDir } })
+    const crops = writeCrops(dir, catalog)
+    return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
+  }
   const toolchain = loadToolchain(root)
   const assets = config.assets
   if (assets && !existsSync(assets.snapshot)) throw new Error(`the asset snapshot ${assets.snapshot} does not exist`)
@@ -39,7 +57,7 @@ export async function runBuild({ captureDir, appRoot, config, log = () => {} }: 
     root,
     layout: config,
     toolchain,
-    manifest: readCaptureManifest(dir),
+    manifest,
     treeOf: readTreeOf(dir),
     ...(assets ? { assets: JSON.parse(readFileSync(assets.snapshot, 'utf8')) as AssetSnapshot } : {}),
     ...(assets?.builders ? { assetBuilders: await loadAssetBuilders(assets.builders) } : {}),

@@ -141,7 +141,7 @@ const envReadsIn = (text: string): string[] => sortedUnique([...text.matchAll(EN
 const packageOf = (spec: string): string => (spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : (spec.split('/')[0] ?? spec))
 
 /** The import alias tsconfig's `paths` maps (`@/*` → `@/`), and the folder it maps to. */
-function aliasOf(root: string): { alias: string; target: string } | null {
+export function aliasOf(root: string): { alias: string; target: string } | null {
   const value = parseLooseJson(readText(path.join(root, 'tsconfig.json')) ?? '')
   const options = (typeof value === 'object' && value !== null ? (value as Record<string, unknown>)['compilerOptions'] : null) as Record<string, unknown> | null | undefined
   const paths = (typeof options === 'object' && options !== null ? options['paths'] : null) as Record<string, unknown> | null | undefined

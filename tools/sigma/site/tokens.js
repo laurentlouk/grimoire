@@ -549,6 +549,23 @@
       group(ctx, "Border widths", String(tokens.borderWidths.length), tokens.borderWidths.map(function (s) {
         return scaleCard(ctx, "border", s, platform, onSelect);
       })),
+      tokens.fluid && tokens.fluid.length
+        ? group(ctx, "Fluid", tokens.fluid.length + " declared values that follow the viewport, as each captured one resolves them", tokens.fluid.map(function (f) {
+            return el("div", { class: "tk-fluid" }, [
+              el("code", { text: f.name }),
+              document.createTextNode(" "),
+              el("code", { class: "muted", text: f.formula }),
+              document.createTextNode(" "),
+              el("span", {
+                text: f.values
+                  .map(function (v) {
+                    return v.viewport + ": " + v.px + " px";
+                  })
+                  .join(", "),
+              }),
+            ]);
+          }))
+        : null,
       group(ctx, "Colours only in the code", codeOnly.length + ": written in a source file, drawn by no capture", codeOnly.map(function (c) {
         return colorCard(ctx, c, platform, onSelect, true);
       })),

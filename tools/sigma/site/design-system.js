@@ -356,6 +356,20 @@
                     (capture ? capture.status : "not in this capture") +
                     ")",
                 }),
+            variant.seenIn
+              ? el("span", {
+                  class: "seen-in muted",
+                  title: variant.seenIn
+                    .map(function (seen) {
+                      return seen.storyId + (seen.count > 1 ? " ×" + seen.count : "");
+                    })
+                    .join("\n"),
+                  text:
+                    "seen in " +
+                    variant.seenIn.length +
+                    (variant.seenIn.length === 1 ? " state" : " states"),
+                })
+              : null,
             args.length
               ? el("details", { class: "args" }, [
                   el("summary", { text: args.length + " args" }),

@@ -48,7 +48,11 @@
       : String(Math.round(n * 100) / 100);
   }
 
-  var PLATFORM_NAMES = { ios: "iOS", android: "Android" };
+  var PLATFORM_NAMES = { ios: "iOS", android: "Android", web: "Web" };
+  /* A web capture measures in CSS pixels, a device in points. */
+  function unit(platform) {
+    return platform === "web" ? " px" : " pt";
+  }
   var prefs = { canvasMode: "ios" };
   try {
     var saved = JSON.parse(localStorage.getItem("canvas-prefs") || "{}");
@@ -303,7 +307,8 @@
           pt(data.window.width) +
           "×" +
           pt(data.window.height) +
-          " pt @" +
+          unit(platform) +
+          " @" +
           data.window.scale +
           "x";
         buildStage();
@@ -488,8 +493,8 @@
 
       panel.appendChild(
         section("Size & position", [
-          row("Size", pt(node.box.width) + " × " + pt(node.box.height) + " pt"),
-          row("Position", pt(node.box.x) + ", " + pt(node.box.y) + " pt"),
+          row("Size", pt(node.box.width) + " × " + pt(node.box.height) + unit(platform)),
+          row("Position", pt(node.box.x) + ", " + pt(node.box.y) + unit(platform)),
           row(
             "In pixels",
             node.pixels.width + " × " + node.pixels.height + " px",
@@ -528,7 +533,7 @@
       if (node.text)
         panel.appendChild(section("Text", [el("div", { text: node.text })]));
       panel.appendChild(
-        section("NativeWind classes", [
+        section(platform === "web" ? "Classes" : "NativeWind classes", [
           node.className
             ? el(
                 "div",
@@ -591,7 +596,7 @@
     if (CANVASES[view]) CANVASES[view].leave();
   }
   function route() {
-    var match = /^#\/story\/(ios|android)\/(.+)$/.exec(location.hash);
+    var match = /^#\/story\/(ios|android|web)\/(.+)$/.exec(location.hash);
     if (match) {
       leave();
       view = "story";

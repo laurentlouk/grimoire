@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { NormalizeColor } from '../toolchain.ts'
 import { byCodePoint, type CollectedGradient, type CollectedTree, type Platform, type TreeNode } from '../types.ts'
 import type { DeclaredFontFace, DeclaredTokens, TextStyleValue } from './declared-tokens.ts'
+import type { FluidToken } from './web-theme.ts'
 
 /**
  * The token inventory: every font, text style, colour, paint,
@@ -109,6 +110,8 @@ export type TokenInventory = {
   spacing: ScaleToken[]
   borderWidths: ScaleToken[]
   divergences: Divergence[]
+  /** On the web: the declared tokens whose value depends on the viewport, resolved at each captured one. Absent on React Native. */
+  fluid?: FluidToken[]
 }
 
 export type InventoryInput = {
@@ -389,8 +392,10 @@ export const buildTokenInventory = (input: InventoryInput): TokenInventory => {
       for (const gradient of node.gradients ?? []) if (gradient.paint !== 'unused') for (const stop of gradient.stops) noteColor(stop.color, 'gradient', at)
 
       let textStyle = inherited
-      if (/Text$/.test(node.type)) {
-        textStyle = { ...inherited }
+      // A React Native text is a `…Text` host; a web element is a text when it holds text of its own
+      // (its computed type is already inherited, so nothing is carried down).
+      if (/Text$/.test(node.type) || (platform === 'web' && node.text !== null)) {
+        textStyle = platform === 'web' ? {} : { ...inherited }
         for (const key of TEXT_KEYS) if (style[key] !== undefined) textStyle[key] = style[key]
         if (node.text !== null) {
           const measured: TextStyleToken['style'] = {

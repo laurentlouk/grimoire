@@ -74,6 +74,11 @@ export type Variant = {
   args: Record<string, string>
   /** A capture per platform; a platform missing from the manifest is absent. */
   captures: Partial<Record<Platform, VariantCapture>>
+  /**
+   * On the web, where a variant is extracted from pages rather than written as a story: every
+   * state it is drawn in (the first is `storyId`), and how many times there. Absent from a story.
+   */
+  seenIn?: { storyId: string; count: number }[]
 }
 
 /** A file that imports a component, and the catalog components that file declares. */
@@ -153,9 +158,9 @@ export type ScreenVariant = {
   /**
    * How the story was tied to the route: `imports-route` (its file imports the
    * route's module) or `shares-components` (the route reaches the most of the
-   * components its file imports).
+   * components its file imports); on the web, `route`: the state is the route itself.
    */
-  mappedBy: 'imports-route' | 'shares-components'
+  mappedBy: 'imports-route' | 'shares-components' | 'route'
   captures: Partial<Record<Platform, ScreenCapture>>
 }
 

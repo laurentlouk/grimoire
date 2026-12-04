@@ -63,6 +63,8 @@ import { storyId, storyNameFromExport } from './catalog/story-id.ts'
 import { texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
+import { buildWebCatalog } from './catalog/web-catalog.ts'
+import { evaluateCssLength, fluidTokens, loadWebToolchain, parseThemeTokens } from './catalog/web-theme.ts'
 import { alignmentLines, alignmentReport } from './capture/align.ts'
 import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
 import { createClipRecording } from './capture/clip.ts'
@@ -115,6 +117,7 @@ export {
   buildManifest,
   buildStoryIndex,
   buildTokenInventory,
+  buildWebCatalog,
   captureAll,
   clipReport,
   colorConstantsOf,
@@ -143,10 +146,12 @@ export {
   draftBuildConfig,
   draftCaptureConfig,
   encodePng,
+  evaluateCssLength,
   findBootedSimulator,
   findEmulatorForAvd,
   findSigmaDeps,
   flattenTree,
+  fluidTokens,
   fontFacesOf,
   formatDiscovery,
   formatReport,
@@ -171,6 +176,7 @@ export {
   loadPlaywright,
   loadQuarantine,
   loadToolchain,
+  loadWebToolchain,
   loadTypeScript,
   MAX_MOTION_SECONDS,
   metroEnv,
@@ -190,6 +196,7 @@ export {
   parseLeadingFreeze,
   parseMotion,
   parseSimctlDevices,
+  parseThemeTokens,
   parseWebCaptureArgs,
   parseWebCaptureConfig,
   planWebStates,

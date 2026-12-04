@@ -31,6 +31,8 @@ export type TokenFiles = {
   assetsDir: string
   /** Points per rem, as the styling library draws on device. */
   rem: number
+  /** A web app: the CSS files whose Tailwind 4 `@theme` blocks declare its tokens. Absent for a React Native app. */
+  themeCss?: string[]
 }
 
 export type SigmaBuildConfig = {
@@ -50,6 +52,8 @@ export type SigmaBuildConfig = {
    * the code building asset addresses. Both relative to the config file; null for no asset view.
    */
   assets: { snapshot: string; builders: string | null } | null
+  /** Folders of the app the board leaves out (creative development): none of their components is in the catalog. Absent: none. */
+  exclude?: string[]
   /** What the board says in the project's words. */
   site: {
     title: string
@@ -62,9 +66,12 @@ export type SigmaBuildConfig = {
   }
 }
 
-type Shape = 'string' | 'number' | 'string[]' | 'string{}' | { [key: string]: Shape | Shape[] } | ['nullable', Shape]
+type Shape = 'string' | 'number' | 'string[]' | 'string{}' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
 
 const nullable = (shape: Shape): Shape => ['nullable', shape]
+/** A key that may be left out (a setting only one kind of app has). */
+const optional = (shape: Shape): Shape => ['optional', shape]
+const isOptional = (shape: Shape | Shape[]): boolean => Array.isArray(shape) && shape[0] === 'optional'
 
 const CONFIG_SHAPE: Shape = {
   skipAtRoot: 'string[]',
@@ -80,7 +87,9 @@ const CONFIG_SHAPE: Shape = {
     constantsDir: nullable('string'),
     assetsDir: 'string',
     rem: 'number',
+    themeCss: optional('string[]'),
   },
+  exclude: optional('string[]'),
   assets: nullable({ snapshot: 'string', builders: nullable('string') }),
   site: {
     title: 'string',
@@ -93,6 +102,7 @@ const CONFIG_SHAPE: Shape = {
 /** Every way `value` departs from `shape`, as `<path> must be …` lines. */
 function shapeProblems(value: unknown, shape: Shape | Shape[] | string, at: string): string[] {
   if (Array.isArray(shape) && shape[0] === 'nullable') return value === null ? [] : shapeProblems(value, shape[1] as Shape, at)
+  if (Array.isArray(shape) && shape[0] === 'optional') return shapeProblems(value, shape[1] as Shape, at)
   if (Array.isArray(shape)) {
     if (!Array.isArray(value)) return [`${at} must be a list`]
     return value.flatMap((item, index) => shapeProblems(item, shape[0] as Shape, `${at}[${index}]`))
@@ -108,7 +118,9 @@ function shapeProblems(value: unknown, shape: Shape | Shape[] | string, at: stri
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object`]
   const record = value as Record<string, unknown>
   return [
-    ...Object.entries(shape).flatMap(([key, inner]) => (key in record ? shapeProblems(record[key], inner as Shape, at ? `${at}.${key}` : key) : [`${at ? `${at}.${key}` : key} is missing`])),
+    ...Object.entries(shape).flatMap(([key, inner]) =>
+      key in record ? shapeProblems(record[key], inner as Shape, at ? `${at}.${key}` : key) : isOptional(inner) ? [] : [`${at ? `${at}.${key}` : key} is missing`],
+    ),
     ...Object.keys(record).filter((key) => !(key in shape) && !key.startsWith('$')).map((key) => `${at ? `${at}.${key}` : key} is not a setting`),
   ]
 }
