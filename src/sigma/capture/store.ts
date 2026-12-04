@@ -6,8 +6,12 @@
 //    <dir>/clips/<hash>.mp4
 //    <dir>/trees/<platform>/<storyId>.json
 //    <dir>/results/<platform>/<storyId>.json   (the journal: one result per story)
+//
+//  Every file is written whole or not at all: into `<file>.tmp`, then renamed into place, so a run
+//  killed mid-write leaves a temp, never a truncated file that would count as stored. A capture
+//  folder has one writer at a time (the capture run), so the temp's name is its file's.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { CollectedTree, Platform } from '../types.ts'
 import type { StoryResult } from './types.ts'
@@ -25,15 +29,19 @@ export type ResultStore = {
   writeTree(platform: Platform, id: string, tree: CollectedTree): string
 }
 
-const writeJsonFile = (file: string, value: unknown): void => {
+/** Writes `bytes` to `file` whole: into its temp, renamed into place (any temp a killed run left is overwritten). */
+const writeWhole = (file: string, bytes: string | Buffer): void => {
   mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`)
+  const temp = `${file}.tmp`
+  writeFileSync(temp, bytes)
+  renameSync(temp, file)
 }
+
+const writeJsonFile = (file: string, value: unknown): void => writeWhole(file, `${JSON.stringify(value, null, 2)}\n`)
 
 const writeOnce = (file: string, bytes: Buffer): void => {
   if (existsSync(file)) return
-  mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(file, bytes)
+  writeWhole(file, bytes)
 }
 
 export const createFsStore = (dir: string): ResultStore => ({

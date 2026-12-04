@@ -2,7 +2,7 @@
 //   Run:  node tools/sigma/tests/capture-manifest.test.mjs
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { sigma } from './support.mjs'
@@ -373,6 +373,31 @@ describe('createFsStore', () => {
       'atoms-pill--xp',
     ])
     assert.deepEqual(store.list('android'), [])
+  })
+})
+
+describe('createFsStore writes', () => {
+  it('writes each file whole, through a temp file renamed into place: a truncated temp a killed run left is not stored, and is replaced', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'sigma-store-'))
+    const store = createFsStore(dir)
+    // What a run killed mid-write leaves: temps, cut short.
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    mkdirSync(path.join(dir, 'clips'), { recursive: true })
+    mkdirSync(path.join(dir, 'results', 'ios'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', 'aaaa.png.tmp'), 'tru')
+    writeFileSync(path.join(dir, 'clips', 'c1c1.mp4.tmp'), 'tru')
+    writeFileSync(path.join(dir, 'results', 'ios', 'atoms-pill--time.json.tmp'), '{"id":')
+    // Not stored: the journal does not list it, and the image is written in full.
+    assert.deepEqual(store.list('ios'), [])
+    assert.equal(store.read('ios', 'atoms-pill--time'), null)
+    store.writeImage('aaaa', Buffer.from('the whole image'))
+    store.writeClip('c1c1', Buffer.from('the whole clip'))
+    store.write(result())
+    assert.equal(readFileSync(path.join(dir, 'images', 'aaaa.png'), 'utf8'), 'the whole image')
+    assert.equal(readFileSync(path.join(dir, 'clips', 'c1c1.mp4'), 'utf8'), 'the whole clip')
+    assert.deepEqual(store.read('ios', 'atoms-pill--time'), result())
+    // Each temp was the write's own, renamed into place: none is left.
+    for (const folder of ['images', 'clips', path.join('results', 'ios')]) assert.deepEqual(readdirSync(path.join(dir, folder)).filter((file) => file.endsWith('.tmp')), [], folder)
   })
 })
 
