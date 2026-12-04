@@ -126,3 +126,38 @@ test('a hub with no sigma block, or a repo it does not list, passes; a branch wi
   assert.equal(closed.status, 2)
   assert.match(closed.stderr, /could not compute the branch's changes against origin\/main/)
 })
+
+test('a changed path with characters git would quote, and a UI file renamed out of the UI paths, still count', () => {
+  const accented = setup({ change: null })
+  write(accented.app, 'components/café.tsx', 'export const Cafe = () => null\n')
+  git(accented.app, 'add', '.')
+  git(accented.app, 'commit', '-qm', 'cafe')
+  const quoted = runHook(accented.hub, 'gh pr create --fill', accented.app)
+  assert.equal(quoted.status, 2)
+  assert.match(quoted.stderr, /this branch changes the UI of app \(components\/café\.tsx\)/)
+
+  const renamed = setup({ change: null })
+  git(renamed.app, 'mv', 'components/button.tsx', 'misc-button.tsx')
+  git(renamed.app, 'commit', '-qm', 'move')
+  const moved = runHook(renamed.hub, 'gh pr create --fill', renamed.app)
+  assert.equal(moved.status, 2)
+  assert.match(moved.stderr, /this branch changes the UI of app \(components\/button\.tsx\)/)
+})
+
+test('a cd the hook cannot resolve (a variable, a folder that is not there) falls back to the session cwd, never to a pass', () => {
+  const { app, hub } = setup()
+  for (const command of ['cd "$WORKTREE" && gh pr create --fill', 'cd /nonexistent/sigma-hook-dir && gh pr create --fill', 'cd `git rev-parse --show-toplevel` && gh pr create --fill']) {
+    const result = runHook(hub, command, app)
+    assert.deepEqual([command, result.status], [command, 2])
+    assert.match(result.stderr, /no \.sigma-green stamp/)
+  }
+})
+
+test('anything unexpected once it is a gh pr create blocks with exit 2, saying the hook could not check', () => {
+  const { app, hub } = setup()
+  mkdirSync(path.join(app, '.sigma-green'))
+  sigma.excludeLocally(app, '.sigma-green')
+  const result = runHook(hub, 'gh pr create --fill', app)
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /^BLOCKED by the Sigma gate: the hook could not check this PR \(.*EISDIR.*\); fix it rather than bypass it\.\n$/)
+})

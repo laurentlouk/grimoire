@@ -91,7 +91,8 @@ function uiGlobsOf(entry, buildConfig) {
 //
 //  It reads Claude Code's PreToolUse payload on stdin. A command that is not `gh pr create` leaves
 //  at once (exit 0). For one that is, it finds the checkout gh runs in (the last `cd`, else the
-//  session's cwd; `-R/--repo` naming a repo the hub's sigma block does not list lets it through),
+//  session's cwd, which a `cd` it cannot resolve falls back to; `-R/--repo` naming a repo the hub's
+//  sigma block does not list lets it through),
 //  the apps of the hub's sigma block in that repo (matched by `origin`, so a linked worktree is its
 //  repo), and the branch's changes against origin/main. When they touch an app's UI paths (its
 //  `gate.paths` globs, else the folders and token files its build config names), it asks for the
@@ -263,8 +264,15 @@ function verdict(payload, hub) {
   if (!prCreate) return null
   const apps = gatedApps(hub)
   if (apps.length === 0) return null
-  // Where gh runs: each cd from the last place, starting at the session's cwd.
-  const dir = cds.reduce((from, target) => path.resolve(from, target.replace(/^~(?=$|\/)/, process.env['HOME'] ?? '~')), payload.cwd || process.cwd())
+  // Where gh runs: each cd from the last place, starting at the session's cwd. A cd the hook cannot
+  // resolve (a variable, a command substitution, a folder that is not there) sends it back to the
+  // session's cwd, as the hub's other gates do: never to a pass.
+  const start = payload.cwd || process.cwd()
+  const dir = cds.reduce((from, target) => {
+    if (/[$`]/.test(target)) return start
+    const next = path.resolve(from, target.replace(/^~(?=$|\/)/, process.env['HOME'] ?? '~'))
+    return existsSync(next) ? next : start
+  }, start)
   const here = checkoutOf(dir)
   let target
   if (repoFlags.length > 0) {
@@ -279,9 +287,11 @@ function verdict(payload, hub) {
   }
   const inRepo = apps.filter((app) => app.checkout.identity === target.identity)
   const base = ['origin/main', 'main'].find((ref) => git(target.top, ['rev-parse', '--verify', '--quiet', ref]) !== null)
-  const diff = base === undefined ? null : git(target.top, ['diff', '--name-only', `${base}...HEAD`])
+  // NUL-separated, so a path git would quote (an accent) is read as it is; no rename detection, so a
+  // file moved out of the UI paths counts at its old place too.
+  const diff = base === undefined ? null : git(target.top, ['diff', '-z', '--name-only', '--no-renames', `${base}...HEAD`])
   if (diff === null || base !== 'origin/main') return `could not compute the branch's changes against origin/main in ${target.top}: fetch origin, or run \`git update-ref refs/remotes/origin/main <main's commit>\``
-  const changed = diff.split('\n').filter((file) => file !== '')
+  const changed = diff.split('\0').filter((file) => file !== '')
   const touched = inRepo.flatMap((app) => {
     const files = changed.filter((file) => file.startsWith(app.prefix)).map((file) => file.slice(app.prefix.length)).filter((file) => matchesGlobs(file, app.globs))
     return files.length === 0 ? [] : [{ app, files }]
@@ -334,4 +344,4 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main()
-// grimoire build · sha256 842dfab206c4e8a85f0778c0fb963c298ccf5d8c7cc444618efe7bbe0f025c30 · body 40eb8e5e2581319e76a0db9b1bedab14eeddf6767518047c9e7954c34dc8d798 · from src/sigma/gate/stamp.ts src/sigma/hooks/require-sigma-gate.ts · do not edit: npm run build
+// grimoire build · sha256 cf538fb6b6844b8aadc2a2c1eec014910ac8f3fa1c36fe1ebf26278eb478fad9 · body 68ff04ba551cdf8532ed69b31f550cff42173b6f7c073e276ee24d94df0c2a5b · from src/sigma/gate/stamp.ts src/sigma/hooks/require-sigma-gate.ts · do not edit: npm run build
