@@ -914,8 +914,20 @@ body:has(.ds-viewport) {
 }
 
 /* ---------------------------------------------------------------- changed */
-.changed-meta {
+.changed-title {
+  margin: 16px 20px 0;
+  font-size: 16px;
+}
+.changed-meta,
+.others-note {
   margin: 12px 20px;
+}
+/* Another open PR changes this too (sigma gate, sigma build): a link to it. */
+.badge.also-changed {
+  color: var(--warn);
+  border-color: var(--warn);
+  text-decoration: none;
+  white-space: nowrap;
 }
 .changed-list {
   display: grid;

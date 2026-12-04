@@ -1,0 +1,104 @@
+// grimoire · tests for what the board shows of a PR (spec D12): the Changed view against main's
+// baseline, naming it and its date, and the "also changed in #NNN" badges of other open PRs on each
+// state and component they reach, with when that was computed.
+//   Run:  node tools/sigma/tests/gate-board.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { FIXTURE_APP, FIXTURE_MANIFEST, NEEDS_DEPS, SITE_DIR, SITE_SETTINGS, catalogOf, openSite, sigma } from './support.mjs'
+
+const PILL = 'components/atoms/pill/pill.tsx#Pill'
+const OTHERS = {
+  version: 1,
+  app: 'mobile',
+  branch: 'current',
+  at: '2026-12-04T10:00:00.000Z',
+  prs: [
+    { number: 12, title: 'Pill padding', url: 'https://github.example/acme/app/pull/12', head: 'pill-padding', files: ['components/atoms/pill/pill.tsx'], states: [{ id: 'atoms-pill--time', platforms: ['ios', 'android'] }], components: [PILL] },
+    { number: 15, title: 'Pill colour', url: 'https://github.example/acme/app/pull/15', head: 'pill-colour', files: ['components/atoms/pill/pill.tsx'], states: [{ id: 'atoms-pill--time', platforms: ['android'] }], components: [] },
+  ],
+  skipped: ['#13 comes from a fork: its changes were not read'],
+}
+const badgesIn = (node) => [...node.querySelectorAll('a.also-changed')].map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('title')])
+const TITLE = (number, title) => `${title}: open PR #${number}, also changing this · computed 2026-12-04 10:00 UTC`
+
+let built = null
+const catalog = () => (built ??= catalogOf({ root: FIXTURE_APP, manifest: FIXTURE_MANIFEST }))
+
+test('a state another open PR reaches carries a badge per PR on its story view, linked to the PR, saying when it was computed', { skip: NEEDS_DEPS }, () => {
+  const doc = openSite(catalog(), FIXTURE_MANIFEST, '#/story/ios/atoms-pill--time', SITE_SETTINGS, null, OTHERS)
+  // #15 reaches the state on Android only: the iOS view has #12 alone.
+  assert.deepEqual(badgesIn(doc.querySelector('.story .bar')), [['also changed in #12', 'https://github.example/acme/app/pull/12', TITLE(12, 'Pill padding')]])
+  // A state no PR reaches has none.
+  const other = openSite(catalog(), FIXTURE_MANIFEST, '#/story/ios/molecules-toggletabs--first-active', SITE_SETTINGS, null, OTHERS)
+  assert.deepEqual(badgesIn(other.querySelector('.story .bar')), [])
+})
+
+test("a component another open PR reaches carries the badge in its panel's head", { skip: NEEDS_DEPS }, () => {
+  const doc = openSite(catalog(), FIXTURE_MANIFEST, `#/design-system?focus=${encodeURIComponent(PILL)}&panel=1`, SITE_SETTINGS, null, OTHERS)
+  assert.deepEqual(badgesIn(doc.querySelector('.ds-panel-head')), [['also changed in #12', 'https://github.example/acme/app/pull/12', TITLE(12, 'Pill padding')]])
+  const toggle = openSite(catalog(), FIXTURE_MANIFEST, `#/design-system?focus=${encodeURIComponent('components/molecules/toggle-tabs/toggle-tabs.tsx#ToggleTabs')}&panel=1`, SITE_SETTINGS, null, OTHERS)
+  assert.deepEqual(badgesIn(toggle.querySelector('.ds-panel-head')), [])
+})
+
+const BASELINE_RECORD = {
+  version: 1,
+  at: '2026-12-04T11:00:00.000Z',
+  since: '0123456789abcdef0123456789abcdef01234567',
+  baseline: { ref: 'main', commit: '0123456789abcdef0123456789abcdef01234567', at: '2026-12-03T09:30:00.000Z' },
+  files: ['components/atoms/pill/pill.tsx'],
+  states: [{ id: 'atoms-pill--time', platform: 'ios', title: 'Atoms/Pill', name: 'Time', via: ['components/atoms/pill/pill.tsx'], before: { hash: 'b1', width: 4, height: 4 }, after: { hash: 'a1', width: 4, height: 4 }, status: 'captured', changed: true }],
+}
+
+test('a PR board opens its Changed view against the baseline, naming it and its date, and lists the other open PRs with when they were read', { skip: NEEDS_DEPS }, () => {
+  const doc = openSite(catalog(), FIXTURE_MANIFEST, '#/changed', SITE_SETTINGS, BASELINE_RECORD, OTHERS)
+  assert.equal(doc.querySelector('.changed-title').textContent, 'Changed in this PR')
+  assert.equal(doc.querySelector('.changed-meta').textContent, 'Against the baseline main at 0123456 (recorded 2026-12-03 09:30 UTC) · captured 2026-12-04 11:00 UTC · 1 state reached by 1 file: components/atoms/pill/pill.tsx')
+  assert.equal(
+    doc.querySelector('.others-note').textContent,
+    'Other open PRs, computed 2026-12-04 10:00 UTC: #12 Pill padding, #15 Pill colour. #13 comes from a fork: its changes were not read',
+  )
+  assert.deepEqual(badgesIn(doc.querySelector('.changed-state')).map(([text]) => text), ['also changed in #12'])
+  // A plain recapture keeps its own words.
+  const plain = openSite(catalog(), FIXTURE_MANIFEST, '#/changed', SITE_SETTINGS, { ...BASELINE_RECORD, baseline: undefined, since: 'HEAD' })
+  assert.equal(plain.querySelector('.changed-title').textContent, 'Recaptured')
+  assert.equal(plain.querySelector('.changed-meta').textContent, 'Recaptured 2026-12-04 11:00 UTC · changes since HEAD · 1 state reached by 1 file: components/atoms/pill/pill.tsx')
+  assert.equal(plain.querySelector('.others-note'), null)
+})
+
+test('the site carries the other open PRs when the capture holds others.json, and opens on the Changed view when it was gated', { skip: NEEDS_DEPS }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-others-site-'))
+  // No story to draw: only the page and its data are looked at here.
+  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...FIXTURE_MANIFEST, stories: [] }))
+  writeFileSync(path.join(dir, 'others.json'), JSON.stringify(OTHERS))
+  mkdirSync(path.join(dir, 'recaptures'), { recursive: true })
+  writeFileSync(path.join(dir, 'recaptures', 'latest.json'), JSON.stringify(BASELINE_RECORD))
+  sigma.writeSite(dir, catalog(), { settings: SITE_SETTINGS })
+  const html = readFileSync(path.join(dir, 'site', 'index.html'), 'utf8')
+  assert.match(html, /<script src="data\/others.js"><\/script>\n<script src="data\/changed.js"><\/script>/)
+  assert.equal(readFileSync(path.join(dir, 'site', 'data', 'others.js'), 'utf8'), `window.SIGMA_OTHERS=${JSON.stringify(OTHERS)};\n`)
+})
+
+test('the board of all apps opens on the Changed view of the first app gated against its baseline', { skip: NEEDS_DEPS }, () => {
+  const apps = [
+    { name: 'mobile', kind: 'react-native', platforms: ['ios'], site: 'mobile/site/index.html', catalog: { components: [], screens: { screens: [] } }, states: 2, changed: false, pr: false },
+    { name: 'site', kind: 'web-next', platforms: ['web'], site: 'site/site/index.html', catalog: { components: [], screens: { screens: [] } }, states: 4, changed: true, pr: true },
+  ]
+  assert.deepEqual(sigma.boardIndex(apps).apps.map((app) => [app.name, app.changed, app.pr]), [['mobile', false, false], ['site', true, true]])
+  const { JSDOM } = createRequire(path.join(SITE_DIR, '..', 'node_modules', 'package.json'))('jsdom')
+  const html = sigma.boardHtml({ title: 'Acme', index: sigma.boardIndex(apps) })
+  const dom = new JSDOM(html.replace(/<script src="board.js"><\/script>/, ''), { url: 'file:///hub/sigma/captures/index.html', runScripts: 'outside-only' })
+  dom.window.eval(dom.window.document.querySelector('script').textContent)
+  dom.window.eval(readFileSync(path.join(SITE_DIR, 'board.js'), 'utf8'))
+  const doc = dom.window.document
+  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'site/site/index.html#/changed')
+  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => [node.textContent, node.getAttribute('aria-current')]), [
+    ['Screens', null],
+    ['Design system', null],
+    ['Assets', null],
+    ['Changed in this PR', 'page'],
+  ])
+})

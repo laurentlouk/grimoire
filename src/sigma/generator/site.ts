@@ -27,8 +27,8 @@ export type SiteSettings = SigmaBuildConfig['site'] & {
 
 const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** The page: the project's title, its settings inline, then the data and the views; the Changed view once the app was recaptured. */
-export const indexHtml = (settings: SiteSettings, options: { changed?: boolean } = {}): string => `<!doctype html>
+/** The page: the project's title, its settings inline, then the data and the views; the other open PRs once listed, and the Changed view once the app was recaptured. */
+export const indexHtml = (settings: SiteSettings, options: { changed?: boolean; others?: boolean } = {}): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -47,7 +47,7 @@ export const indexHtml = (settings: SiteSettings, options: { changed?: boolean }
 <script src="design-system.js"></script>
 <script src="screens.js"></script>
 <script src="assets.js"></script>
-${options.changed ? '<script src="data/changed.js"></script>\n<script src="changed.js"></script>\n' : ''}<script src="site.js"></script>
+${options.others ? '<script src="data/others.js"></script>\n' : ''}${options.changed ? '<script src="data/changed.js"></script>\n<script src="changed.js"></script>\n' : ''}<script src="site.js"></script>
 </body>
 </html>
 `
@@ -165,7 +165,11 @@ export const writeSite = (
   // A recapture's record (recapture.ts): each state it captured again, before and after.
   const recaptured = path.join(dir, 'recaptures', 'latest.json')
   const changed = existsSync(recaptured)
-  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { changed }))
+  // The other open PRs that reach the app (gate/others.ts): badges on the states and components.
+  const othersFile = path.join(dir, 'others.json')
+  const others = existsSync(othersFile)
+  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { changed, others }))
+  if (others) writeSiteFile(path.join(site, 'data', 'others.js'), `window.SIGMA_OTHERS=${safeJson(JSON.parse(readFileSync(othersFile, 'utf8')))};\n`)
   if (options.app) copyTokenAssets(site, catalog, options.app.root, options.app.assetsDir)
   for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'screens.js', 'assets.js', ...(changed ? ['changed.js'] : [])]) {
     mkdirSync(site, { recursive: true })

@@ -26,6 +26,7 @@ const APPS = [
     catalog: { components: [component('components/button.tsx', 'Button'), component('components/card.tsx', 'Card')], screens: { screens: [{ id: 'app/index.tsx' }] } },
     states: 12,
     changed: false,
+    pr: false,
   },
   {
     name: 'site',
@@ -35,6 +36,7 @@ const APPS = [
     catalog: { components: [component('components/button.tsx', 'Button')], screens: { screens: [{ id: 'src/app/page.tsx' }, { id: 'src/app/about/page.tsx' }] } },
     states: 4,
     changed: true,
+    pr: false,
   },
 ]
 
@@ -42,8 +44,8 @@ test("the board's index keys every component by app and source file, so two apps
   assert.deepEqual(sigma.boardIndex(APPS), {
     version: 1,
     apps: [
-      { name: 'mobile', kind: 'react-native', platforms: ['ios', 'android'], site: 'mobile/site/index.html', catalog: 'mobile/site/data/catalog.json', states: 12, components: 2, screens: 1, changed: false },
-      { name: 'site', kind: 'web-next', platforms: ['web'], site: '../site-captures/site/index.html', catalog: '../site-captures/site/data/catalog.json', states: 4, components: 1, screens: 2, changed: true },
+      { name: 'mobile', kind: 'react-native', platforms: ['ios', 'android'], site: 'mobile/site/index.html', catalog: 'mobile/site/data/catalog.json', states: 12, components: 2, screens: 1, changed: false, pr: false },
+      { name: 'site', kind: 'web-next', platforms: ['web'], site: '../site-captures/site/index.html', catalog: '../site-captures/site/data/catalog.json', states: 4, components: 1, screens: 2, changed: true, pr: false },
     ],
     components: [
       { key: 'mobile:components/button.tsx#Button', app: 'mobile', name: 'Button', file: 'components/button.tsx' },

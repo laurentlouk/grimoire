@@ -75,6 +75,9 @@ export async function runBuild({ captureDir, appRoot, config, name, log = () => 
   return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
 }
 
+/** A recapture record a gate wrote against main's baseline (recapture.ts `baseline`). */
+const isGatedRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && typeof (value as Record<string, unknown>)['baseline'] === 'object' && (value as Record<string, unknown>)['baseline'] !== null
+
 export type HubBuildResult = {
   /** Each app of the block, in its order: its board, or why it has none yet. */
   apps: ({ name: string; index: string } | { name: string; missing: string })[]
@@ -103,6 +106,7 @@ export async function runHubBuild({ hub: hubDir, only, log = () => {} }: { hub: 
         ? { catalog: JSON.parse(readFileSync(builtCatalog, 'utf8')) as Catalog, index: builtIndex }
         : await runBuild({ captureDir: app.captureDir, appRoot: app.root, config: readBuildConfig(app.buildConfig), name: app.name, log: (line) => log(`${app.name}: ${line}`) })
     const manifest = readCaptureManifest(app.captureDir)
+    const recaptureFile = path.join(app.captureDir, 'recaptures', 'latest.json')
     apps.push({ name: app.name, index })
     shown.push({
       name: app.name,
@@ -111,7 +115,8 @@ export async function runHubBuild({ hub: hubDir, only, log = () => {} }: { hub: 
       site: path.relative(hub.out, index).split(path.sep).join('/'),
       catalog,
       states: manifest.stories.filter((story) => story.status === 'captured').length,
-      changed: existsSync(path.join(app.captureDir, 'recaptures', 'latest.json')),
+      changed: existsSync(recaptureFile),
+      pr: existsSync(recaptureFile) && isGatedRecord(JSON.parse(readFileSync(recaptureFile, 'utf8'))),
     })
   }
   if (shown.length === 0) {

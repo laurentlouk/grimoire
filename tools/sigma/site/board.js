@@ -9,10 +9,12 @@
     ["assets", "Assets"],
     ["changed", "Changed"],
   ];
-  /* An app's sections: Changed only once it was recaptured. */
+  /* An app's sections: Changed only once it was recaptured, "Changed in this PR" once gated against main's baseline. */
   function viewsOf(app) {
     return VIEWS.filter(function (view) {
       return view[0] !== "changed" || app.changed;
+    }).map(function (view) {
+      return view[0] === "changed" && app.pr ? ["changed", "Changed in this PR"] : view;
     });
   }
   var PLATFORM_NAMES = { ios: "iOS", android: "Android", web: "Web" };
@@ -30,20 +32,28 @@
     return node;
   }
 
-  /* The app and section the address names, else the first app's screens. */
+  /*
+   * The app and section the address names; else a PR board opens on the first gated app's
+   * "Changed in this PR", and any other on the first app's screens.
+   */
   function current() {
     var match = /^#\/([^/]+)\/([a-z-]+)$/.exec(location.hash);
     var name = match ? decodeURIComponent(match[1]) : null;
-    var app =
-      board.apps.filter(function (entry) {
-        return entry.name === name;
-      })[0] || board.apps[0];
+    var named = board.apps.filter(function (entry) {
+      return entry.name === name;
+    })[0];
+    var gated = board.apps.filter(function (entry) {
+      return entry.pr;
+    })[0];
+    var app = named || gated || board.apps[0];
     var view =
       match && app.name === name && viewsOf(app).some(function (entry) {
         return entry[0] === match[2];
       })
         ? match[2]
-        : "screens";
+        : app.pr
+          ? "changed"
+          : "screens";
     return { app: app, view: view };
   }
 

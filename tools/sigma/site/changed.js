@@ -2,9 +2,13 @@
  * Sigma: what the last recapture captured again, before and after.
  *
  * Reads window.SIGMA_CHANGED (the app's `recaptures/latest.json`, written by
- * `sigma recapture`): when, against which git ref, the changed files, and
- * every state their imports reach, with its image before and after. Plain
- * script, runs from file://. Called by site.js with its helpers (ctx).
+ * `sigma recapture`, or by `sigma gate` against main's baseline): when,
+ * against which git ref or baseline, the changed files, and every state their
+ * imports reach, with its image before and after. A gated PR's view is
+ * "Changed in this PR" and names the baseline and its date; the other open
+ * PRs (window.SIGMA_OTHERS) are listed with when they were read, and badge the
+ * states they reach too. Plain script, runs from file://. Called by site.js
+ * with its helpers (ctx).
  */
 (function () {
   "use strict";
@@ -22,16 +26,34 @@
     ]);
   }
 
+  /* The other open PRs, as gh listed them, and when; what was skipped, and why. */
+  function othersNote(el) {
+    var others = window.SIGMA_OTHERS;
+    if (!others) return null;
+    var listed = others.prs.length
+      ? others.prs
+          .map(function (pr) {
+            return "#" + pr.number + " " + pr.title;
+          })
+          .join(", ")
+      : "none reaches this app";
+    return el("p", {
+      class: "others-note muted",
+      text: "Other open PRs, computed " + when(others.at) + ": " + listed + "." + (others.skipped.length ? " " + others.skipped.join(". ") : ""),
+    });
+  }
+
   function render(ctx) {
     var el = ctx.el;
     ctx.app.textContent = "";
     ctx.setOrigin("#/changed");
     var states = record.states;
     var files = record.files;
+    var baseline = record.baseline;
     var meta =
-      "Recaptured " +
-      when(record.at) +
-      (record.since ? " · changes since " + record.since : "") +
+      (baseline
+        ? "Against the baseline " + baseline.ref + " at " + baseline.commit.slice(0, 7) + " (recorded " + when(baseline.at) + ") · captured " + when(record.at)
+        : "Recaptured " + when(record.at) + (record.since ? " · changes since " + record.since : "")) +
       " · " +
       states.length +
       (states.length === 1 ? " state" : " states") +
@@ -53,10 +75,14 @@
       }
       list.appendChild(
         el("article", { class: "changed-state" }, [
-          el("header", {}, [
-            el("h3", {}, [el("a", { href: "#/story/" + state.platform + "/" + encodeURIComponent(state.id), text: label + " · " + ctx.platformNames[state.platform] })]),
-            el("span", { class: "changed-badge " + badge, text: badge }),
-          ]),
+          el(
+            "header",
+            {},
+            [
+              el("h3", {}, [el("a", { href: "#/story/" + state.platform + "/" + encodeURIComponent(state.id), text: label + " · " + ctx.platformNames[state.platform] })]),
+              el("span", { class: "changed-badge " + badge, text: badge }),
+            ].concat(window.CANVAS_KIT.alsoChanged(ctx, "state", state.platform + "/" + state.id)),
+          ),
           el("p", { class: "muted", text: "Reached through " + state.via.join(", ") }),
           shots,
         ]),
@@ -65,7 +91,9 @@
     ctx.app.appendChild(
       el("div", { class: "page changed" }, [
         el("header", { class: "bar" }, [el("h1", { text: (window.SIGMA_SITE || {}).title || "Sigma" }), ctx.viewsNav("changed")]),
+        el("h2", { class: "changed-title", text: baseline ? "Changed in this PR" : "Recaptured" }),
         el("p", { class: "changed-meta muted", text: meta }),
+        othersNote(el),
         list,
       ]),
     );

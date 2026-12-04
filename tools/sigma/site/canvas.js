@@ -551,7 +551,40 @@
     );
   }
 
+  /*
+   * The other open PRs that also change a state or a component (window.SIGMA_OTHERS, written by
+   * `sigma build` and `sigma gate` from `gh`): one badge per PR, linked to it, saying when this was
+   * computed. `kind` is "state" (key `<platform>/<id>`, or a bare id for any platform) or
+   * "component" (key: its catalog id).
+   */
+  function alsoChanged(ctx, kind, key) {
+    var others = window.SIGMA_OTHERS;
+    if (!others || !others.prs) return [];
+    var slash = key.indexOf("/");
+    var platform = kind === "state" && slash >= 0 ? key.slice(0, slash) : null;
+    var id = kind === "state" && slash >= 0 ? key.slice(slash + 1) : key;
+    var when = others.at.slice(0, 10) + " " + others.at.slice(11, 16) + " UTC";
+    return others.prs
+      .filter(function (pr) {
+        if (kind === "component") return pr.components.indexOf(id) >= 0;
+        return pr.states.some(function (state) {
+          return state.id === id && (platform === null || state.platforms.indexOf(platform) >= 0);
+        });
+      })
+      .map(function (pr) {
+        return ctx.el("a", {
+          class: "badge also-changed",
+          href: pr.url,
+          target: "_blank",
+          rel: "noopener",
+          text: "also changed in #" + pr.number,
+          title: pr.title + ": open PR #" + pr.number + ", also changing this · computed " + when,
+        });
+      });
+  }
+
   window.CANVAS_KIT = {
+    alsoChanged: alsoChanged,
     create: create,
     section: section,
     badge: badge,

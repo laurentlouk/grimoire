@@ -303,6 +303,20 @@
     ];
   }
 
+  /* The other open PRs reaching any state of the screen, each once. */
+  function alsoChangedScreen(ctx, screen) {
+    var seen = {};
+    var found = [];
+    screen.variants.forEach(function (variant) {
+      KIT.alsoChanged(ctx, "state", variant.storyId).forEach(function (link) {
+        if (seen[link.getAttribute("href")]) return;
+        seen[link.getAttribute("href")] = true;
+        found.push(link);
+      });
+    });
+    return found;
+  }
+
   function panelNodes(ctx, id, platform, api) {
     var screen = byScreen[id];
     return [
@@ -313,7 +327,7 @@
           badge(ctx, areaLabel(screen.area)),
           screen.presentation ? badge(ctx, screen.presentation, "info") : null,
           screen.hasStory ? null : badge(ctx, "no story", "warn"),
-        ],
+        ].concat(alsoChangedScreen(ctx, screen)),
         api.close,
       ),
     ].concat(detail(ctx, screen, platform));

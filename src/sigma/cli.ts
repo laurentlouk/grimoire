@@ -137,6 +137,10 @@ import { appDataForCapture, dataSourceId, isDataSource, noSeamAdvice, parseDataB
 import { redactAnswers, scanForPersonalData } from './data/pii.ts'
 import { recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
+import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
+import { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
+import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
+import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
 export {
@@ -321,6 +325,11 @@ export {
   storedRequestKey,
   takeMisses,
 }
+
+// The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
+export { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline }
+export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
+export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 
@@ -690,6 +699,35 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
   }
 }
 
+const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>]\n'
+
+/** `sigma baseline`: main's board recorded as each app's baseline. */
+function baselineMain(args: string[]): number {
+  const given = new Map<string, string>()
+  for (let at = 0; at < args.length; at += 2) {
+    const flag = args[at] ?? ''
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--ref'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(BASELINE_USAGE)
+      return 2
+    }
+    given.set(flag, value)
+  }
+  const hub = given.get('--hub')
+  if (hub === undefined) {
+    process.stderr.write(BASELINE_USAGE)
+    return 2
+  }
+  try {
+    const report = runBaseline({ hub, app: given.get('--app') ?? null, ref: given.get('--ref') ?? 'main', now: () => new Date() })
+    for (const app of report.apps) process.stdout.write('recorded' in app ? `${app.name}: baseline recorded in ${app.recorded}\n` : `${app.name}: skipped: ${app.skipped}\n`)
+    return report.apps.some((app) => 'skipped' in app) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma baseline: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'install-browser') return installBrowserMain(rest)
@@ -702,6 +740,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'setup') return setupMain(rest)
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
+  if (command === 'baseline') return baselineMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
     `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,

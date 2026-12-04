@@ -38,9 +38,14 @@ export type RecapturedState = {
   changed: boolean
 }
 
-/** `<capture>/recaptures/latest.json`. */
-/** `since` is the git ref the files were compared with; null when they were given. */
-export type RecaptureRecord = { version: 1; at: string; since: string | null; files: string[]; states: RecapturedState[] }
+/** The main board a gated PR is compared with (gate/baseline.ts): its ref, commit and when it was recorded. */
+export type RecaptureBaseline = { ref: string; commit: string; at: string }
+
+/**
+ * `<capture>/recaptures/latest.json`. `since` is the git ref the files were compared with; null when
+ * they were given. `baseline` is there when `sigma gate` compared the PR with main's baseline.
+ */
+export type RecaptureRecord = { version: 1; at: string; since: string | null; baseline?: RecaptureBaseline; files: string[]; states: RecapturedState[] }
 
 export type RecaptureAppReport = {
   name: string

@@ -181,6 +181,9 @@
     var bar = el("header", { class: "bar" });
     bar.appendChild(el("a", { href: origin, text: originLabel() }));
     bar.appendChild(el("h1", { text: story.title + " / " + story.name }));
+    window.CANVAS_KIT.alsoChanged({ el: el }, "state", platform + "/" + id).forEach(function (badge) {
+      bar.appendChild(badge);
+    });
     bar.appendChild(platformTabs(story, platform, id));
     var zoomBar = el("div", {
       class: "seg",

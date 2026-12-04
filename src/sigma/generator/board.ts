@@ -26,11 +26,13 @@ export type BoardApp = {
   states: number
   /** Whether it was recaptured: its board has a Changed view. */
   changed: boolean
+  /** Whether that Changed view is a PR's, against main's baseline (`sigma gate`): the board opens on it. */
+  pr: boolean
 }
 
 export type BoardIndex = {
   version: 1
-  apps: { name: string; kind: string; platforms: Platform[]; site: string; catalog: string; states: number; components: number; screens: number; changed: boolean }[]
+  apps: { name: string; kind: string; platforms: Platform[]; site: string; catalog: string; states: number; components: number; screens: number; changed: boolean; pr: boolean }[]
   components: { key: string; app: string; name: string; file: string }[]
 }
 
@@ -47,6 +49,7 @@ export const boardIndex = (apps: readonly BoardApp[]): BoardIndex => ({
     components: app.catalog.components.length,
     screens: app.catalog.screens.screens.length,
     changed: app.changed,
+    pr: app.pr,
   })),
   components: apps.flatMap((app) => app.catalog.components.map((component) => ({ key: `${app.name}:${component.id}`, app: app.name, name: component.name, file: component.file }))),
 })
@@ -76,7 +79,7 @@ iframe { flex: 1; width: 100%; border: 0; }
 </style>
 </head>
 <body>
-<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site, changed: app.changed })) }).replace(/</g, '\\u003c')};</script>
+<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site, changed: app.changed, pr: app.pr })) }).replace(/</g, '\\u003c')};</script>
 <script src="board.js"></script>
 </body>
 </html>

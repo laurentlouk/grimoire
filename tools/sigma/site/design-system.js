@@ -665,7 +665,7 @@
         [
           badge(ctx, LEVEL_LABELS[component.level]),
           component.hasStory ? null : badge(ctx, "no story", "warn"),
-        ],
+        ].concat(KIT.alsoChanged(ctx, "component", component.id)),
         api.close,
       ),
     ].concat(detail(ctx, component, platform, api.select));
