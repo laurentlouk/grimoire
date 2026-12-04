@@ -1,0 +1,226 @@
+// grimoire · tests for Sigma's MCP server (tools/sigma/mcp.mjs): spawned over stdio as Claude Code
+// starts it, it answers initialize, lists its tools, and resolves a copied reference to the code.
+//   Run:  node tools/sigma/tests/mcp.test.mjs
+// Each test builds a small hub in a temp dir: the fixture app, captured once, its board built.
+import { after, before, describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { FIXTURE_APP, NEEDS_DEPS, fixtureConfig, sigma, story, testPng } from './support.mjs'
+
+const MCP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'mcp.mjs')
+
+/** A stdio JSON-RPC client of the server, with GRIMOIRE_PROJECT_DIR set to `hub`. */
+function startServer(hub) {
+  const child = spawn(process.execPath, ['--no-warnings', MCP], { env: { ...process.env, GRIMOIRE_PROJECT_DIR: hub }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const waiting = new Map()
+  let buffer = ''
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk
+    for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
+      const message = JSON.parse(buffer.slice(0, at))
+      buffer = buffer.slice(at + 1)
+      waiting.get(message.id)?.(message)
+    }
+  })
+  let next = 0
+  const rpc = (method, params = {}) =>
+    new Promise((resolve) => {
+      const id = ++next
+      waiting.set(id, resolve)
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    })
+  const call = async (name, args) => (await rpc('tools/call', { name, arguments: args })).result
+  return { rpc, call, stop: () => child.kill() }
+}
+
+const PILL = { x: 1, y: 1, width: 2, height: 1 }
+
+/** The fixture app captured on iOS: one story, a root with a testID, the Pill inside it, its label. */
+function writeHub() {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-mcp-'))
+  const json = (file, value) => {
+    mkdirSync(path.dirname(path.join(hub, file)), { recursive: true })
+    writeFileSync(path.join(hub, file), JSON.stringify(value))
+  }
+  json('grimoire.config.json', {
+    repos: [{ name: 'mobile', path: FIXTURE_APP }],
+    sigma: { apps: [{ name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: null, exclude: [] }], out: 'sigma/captures', publish: { target: 'local' } },
+  })
+  json('sigma/mobile/build.json', fixtureConfig())
+  const dir = path.join(hub, 'sigma', 'captures', 'mobile')
+  const pill = story('atoms-pill--time', 'Atoms/Pill', 'Time', 'ios', { status: 'captured', hash: 'pillios' })
+  pill.image = { hash: 'pillios', width: 8, height: 8 }
+  const counts = { captured: 1, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json('sigma/captures/mobile/manifest.json', { version: 1, commit: 'c0ffee', treeHash: 'tree1', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: [pill] })
+  const leaf = (over) => ({ type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: null, children: [], ...over })
+  json(`sigma/captures/mobile/${pill.tree}`, {
+    storyId: pill.id,
+    platform: 'ios',
+    window: { width: 4, height: 4, scale: 2, fontScale: 1 },
+    root: leaf({
+      testID: 'story-root',
+      box: { x: 0, y: 0, width: 4, height: 4 },
+      children: [
+        leaf({
+          owners: ['Pill'],
+          className: 'rounded-full px-2',
+          style: { paddingHorizontal: 8, borderRadius: 999, backgroundColor: '#ff0000' },
+          box: PILL,
+          children: [leaf({ type: 'RCTText', owners: ['Pill', 'Text'], text: 'Time', style: { color: '#ffffff', fontSize: 12 }, box: { x: 1, y: 1, width: 1, height: 1 } })],
+        }),
+      ],
+    }),
+  })
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
+  // Red where the Pill is (pixels 2..6 by 2..4), blue elsewhere: its crop is all red.
+  writeFileSync(path.join(dir, 'images', 'pillios.png'), testPng(8, 8, (x, y) => (x >= 2 && x < 6 && y >= 2 && y < 4 ? [255, 0, 0, 255] : [0, 0, 255, 255])))
+  return hub
+}
+
+describe('the sigma MCP server', { skip: NEEDS_DEPS }, () => {
+  let hub
+  let server
+  before(async () => {
+    hub = writeHub()
+    await sigma.runHubBuild({ hub })
+    server = startServer(hub)
+  })
+  after(() => server?.stop())
+
+  test('initialize names the server, and tools/list lists its four tools with their inputs', async () => {
+    const init = await server.rpc('initialize', { protocolVersion: '2025-06-18' })
+    assert.deepEqual([init.result.serverInfo.name, init.result.protocolVersion, init.result.capabilities], ['grimoire-sigma', '2025-06-18', { tools: {} }])
+    const { tools } = (await server.rpc('tools/list')).result
+    assert.deepEqual(
+      tools.map((tool) => [tool.name, Object.keys(tool.inputSchema.properties), tool.inputSchema.required ?? []]),
+      [
+        ['sigma_resolve', ['ref', 'crop'], ['ref']],
+        ['sigma_find', ['query', 'app', 'limit'], ['query']],
+        ['sigma_states', ['files', 'app'], ['files']],
+        ['sigma_status', [], []],
+      ],
+    )
+  })
+
+  test('sigma_resolve turns a copied reference into the component, its file:line, the owners chain, the computed style, the box and a crop', async () => {
+    const ref = 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView  Pill · components/atoms/pill/pill.tsx:14 · RCTView 2×1 pt'
+    const result = await server.call('sigma_resolve', { ref })
+    assert.equal(result.isError, undefined, result.content[0].text)
+    const answer = JSON.parse(result.content[0].text)
+    const cropFile = answer.crop.file
+    assert.deepEqual(answer, {
+      ref: 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView',
+      app: 'mobile',
+      platform: 'ios',
+      state: { id: 'atoms-pill--time', title: 'Atoms/Pill', name: 'Time' },
+      component: { name: 'Pill', at: 'components/atoms/pill/pill.tsx:14', catalogId: 'components/atoms/pill/pill.tsx#Pill' },
+      owners: [{ name: 'Pill', at: 'components/atoms/pill/pill.tsx:14' }],
+      element: {
+        path: '@story-root/Pill:RCTView',
+        type: 'RCTView',
+        testID: null,
+        text: null,
+        className: 'rounded-full px-2',
+        box: PILL,
+        unit: 'pt',
+        style: { paddingHorizontal: 8, borderRadius: 999, backgroundColor: '#ff0000' },
+        children: ['Text:RCTText "Time"'],
+      },
+      crop: { file: cropFile, pixels: { left: 2, top: 2, width: 4, height: 2 } },
+    })
+    assert.equal(result.content[1].type, 'image')
+    assert.equal(result.content[1].mimeType, 'image/png')
+    const crop = sigma.decodePng(Buffer.from(result.content[1].data, 'base64'))
+    assert.deepEqual([crop.width, crop.height, [...crop.rgba.slice(0, 4)]], [4, 2, [255, 0, 0, 255]])
+    assert.deepEqual(readFileSync(cropFile), Buffer.from(result.content[1].data, 'base64'))
+  })
+
+  test('sigma_resolve without a crop answers the text alone; an owner the app does not declare is in the chain with no place', async () => {
+    const result = await server.call('sigma_resolve', { ref: 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView/Text:RCTText', crop: false })
+    assert.equal(result.content.length, 1)
+    const answer = JSON.parse(result.content[0].text)
+    assert.deepEqual(answer.owners, [
+      { name: 'Pill', at: 'components/atoms/pill/pill.tsx:14' },
+      { name: 'Text', at: 'components/atoms/text/text.tsx:8' },
+    ])
+    assert.deepEqual(answer.component, { name: 'Text', at: 'components/atoms/text/text.tsx:8', catalogId: 'components/atoms/text/text.tsx#Text' })
+    assert.equal(answer.crop, null)
+  })
+
+  test('sigma_resolve says why a reference resolves to nothing', async () => {
+    const cases = [
+      ['not a ref', 'a Sigma reference starts with sigma://: not a ref'],
+      ['sigma://tablet/ios/atoms-pill--time#@story-root', 'no app tablet in the sigma block (it lists: mobile)'],
+      ['sigma://mobile/android/atoms-pill--time#@story-root', 'mobile has no capture of atoms-pill--time on android'],
+      ['sigma://mobile/ios/atoms-pill--time#@story-root/Nope:RCTView', 'no element @story-root/Nope:RCTView in atoms-pill--time on ios: the screen changed since it was copied? sigma_find finds it again'],
+    ]
+    for (const [ref, message] of cases) {
+      const result = await server.call('sigma_resolve', { ref })
+      assert.deepEqual({ isError: result.isError, text: result.content[0].text }, { isError: true, text: `sigma error: ${message}` }, ref)
+    }
+  })
+
+  test('sigma_find finds components by name and elements by text, testID or owner, each with its reference', async () => {
+    const result = await server.call('sigma_find', { query: 'pill' })
+    assert.deepEqual(JSON.parse(result.content[0].text), {
+      components: [{ app: 'mobile', key: 'mobile:components/atoms/pill/pill.tsx#Pill', name: 'Pill', file: 'components/atoms/pill/pill.tsx', states: ['atoms-pill--time', 'atoms-pill--xp'] }],
+      elements: [{ ref: 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView', summary: 'Pill · RCTView 2×1 pt', matched: 'owner' }],
+      truncated: false,
+    })
+    const text = JSON.parse((await server.call('sigma_find', { query: 'time', limit: 1 })).content[0].text)
+    assert.deepEqual(text.elements, [{ ref: 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView/Text:RCTText', summary: 'Text · RCTText 1×1 pt "Time"', matched: 'text' }])
+    const root = JSON.parse((await server.call('sigma_find', { query: 'story-root', app: 'mobile' })).content[0].text)
+    assert.deepEqual(root.elements, [{ ref: 'sigma://mobile/ios/atoms-pill--time#@story-root', summary: 'RCTView 4×4 pt', matched: 'testID' }])
+  })
+
+  test('sigma_states lists the states whose imports reach the given files: the recapture set', async () => {
+    const result = await server.call('sigma_states', { files: ['components/atoms/text/text.tsx', path.join(FIXTURE_APP, 'utils', 'cn.ts')] })
+    const answer = JSON.parse(result.content[0].text)
+    assert.deepEqual(Object.keys(answer), ['mobile'])
+    assert.deepEqual(answer.mobile.states.find((state) => state.id === 'atoms-pill--time'), { id: 'atoms-pill--time', platforms: ['ios'], via: ['components/atoms/text/text.tsx'] })
+  })
+
+  test('sigma_status says what the hub has: each app, its capture, its board, and the board of all apps', async () => {
+    const answer = JSON.parse((await server.call('sigma_status', {})).content[0].text)
+    const out = path.join(hub, 'sigma', 'captures')
+    assert.deepEqual(answer, {
+      hub,
+      board: path.join(out, 'index.html'),
+      apps: [
+        {
+          name: 'mobile',
+          kind: 'react-native',
+          root: FIXTURE_APP,
+          capture: { dir: path.join(out, 'mobile'), commit: 'c0ffee', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', captured: 1, failed: 0, quarantined: 0 } } },
+          site: path.join(out, 'mobile', 'site', 'index.html'),
+          recapture: null,
+        },
+      ],
+    })
+  })
+
+  test('every tool call is logged in the hub, which tool and how it ended, never its arguments', () => {
+    const lines = readFileSync(path.join(hub, '.grimoire', 'sigma', 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    assert.ok(lines.length >= 8)
+    assert.deepEqual(Object.keys(lines[0]), ['ts', 'tool', 'ok', 'ms'])
+    assert.ok(lines.some((line) => line.tool === 'sigma_resolve' && line.ok === false))
+  })
+})
+
+test('the MCP server on a hub with no sigma block says so on every tool', { skip: NEEDS_DEPS }, async () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-mcp-'))
+  writeFileSync(path.join(hub, 'grimoire.config.json'), '{}')
+  const server = startServer(hub)
+  try {
+    const result = await server.call('sigma_status', {})
+    assert.deepEqual({ isError: result.isError, text: result.content[0].text }, { isError: true, text: `sigma error: ${hub} has no sigma block in grimoire.config.json: run sigma setup --hub ${hub} first` })
+    const unknown = await server.rpc('tools/call', { name: 'sigma_nope', arguments: {} })
+    assert.equal(unknown.result.content[0].text, 'sigma error: no tool sigma_nope')
+  } finally {
+    server.stop()
+  }
+})

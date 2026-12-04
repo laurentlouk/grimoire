@@ -3,7 +3,7 @@
   "harnessId": "grimoire",
 
   "defaultDeny": true,
-  "approvedServers": ["graph"],
+  "approvedServers": ["graph", "sigma"],
 
   "allowShell": true,
   "allowNetwork": true,
@@ -32,6 +32,12 @@
       "network": "npm registry, first index only, integrity-checked against tools/graph/package-lock.json",
       "fileWrite": [".grimoire/graph/", "<user cache>/grimoire/graph-deps/"],
       "auditLog": ".grimoire/graph/calls.jsonl"
+    },
+    "sigma": {
+      "shell": "node scripts/project-config.mjs (reads the hub's grimoire.config.json)",
+      "network": "none",
+      "fileWrite": ["<os temp>/sigma-crops/", ".grimoire/sigma/"],
+      "auditLog": ".grimoire/sigma/calls.jsonl"
     }
   }
 }
