@@ -18,6 +18,19 @@ export class TreeTimeoutError extends Error {
   }
 }
 
+/**
+ * The driver opened the state and it is not the one asked for: a web page that redirected, or a
+ * production build. The state fails with this class and reason, and the run goes on.
+ */
+export class StateFailedError extends Error {
+  readonly failureClass: FailureClass
+  constructor(failureClass: FailureClass, reason: string) {
+    super(reason)
+    this.name = 'StateFailedError'
+    this.failureClass = failureClass
+  }
+}
+
 /** `Molecules/Button` and `components/molecules/Button` are both molecules. */
 export const levelOf = (title: string): string => {
   const [first = '', second = ''] = title.split('/')
@@ -108,6 +121,7 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
       await deps.control.selectStory(entry.id)
       break
     } catch (error) {
+      if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       const message = error instanceof Error ? error.message : String(error)
       if (!SELECT_TIMEOUT.test(message)) throw error
       if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)

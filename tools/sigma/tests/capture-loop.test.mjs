@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { sigma, testPng } from './support.mjs'
 
-const { AssetImageError, TreeTimeoutError, captureAll, imageHash } = sigma
+const { AssetImageError, StateFailedError, TreeTimeoutError, captureAll, imageHash } = sigma
 const encodePng = testPng
 
 const story = (id, title, name) => ({
@@ -181,6 +181,8 @@ const run = async (setup = {}) => {
         calls.push(`select:${id}`)
         current = id
         selected += 1
+        const refused = setup.refused?.[id]
+        if (refused) throw refused
         if (setup.slowSelect?.()) {
           throw new Error(
             `select-story-sync '${id}' failed (408): Story "${id}" did not render in time`,
@@ -245,6 +247,21 @@ let flip = 0
 const flickering = () => shot(flip++ % 200)
 
 describe('captureAll', () => {
+  it('fails a state the driver refuses once it has opened it (a page that redirected), and goes on', async () => {
+    const { results, calls } = await run({
+      stories: [STORIES[0], STORIES[1]],
+      refused: { 'atoms-pill--time': new StateFailedError('redirected', 'the page went to /en instead of /en/welcome') },
+    })
+    assert.deepEqual(
+      results.map(({ id, status, failure, image, tree }) => ({ id, status, failure, image: image !== null, tree })),
+      [
+        { id: 'atoms-pill--time', status: 'failed', failure: { class: 'redirected', reason: 'the page went to /en instead of /en/welcome' }, image: false, tree: null },
+        { id: 'molecules-button--primary', status: 'captured', failure: null, image: true, tree: 'trees/ios/molecules-button--primary.json' },
+      ],
+    )
+    assert.deepEqual(calls, ['select:atoms-pill--time', 'select:molecules-button--primary', 'tree:molecules-button--primary'])
+  })
+
   it('captures what settles and names every failure, in story order', async () => {
     const { results, calls, store } = await run({
       images: {

@@ -67,7 +67,7 @@ import { alignmentLines, alignmentReport } from './capture/align.ts'
 import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
 import { createClipRecording } from './capture/clip.ts'
 import { readGitInfo } from './capture/git.ts'
-import { TreeTimeoutError, captureAll, levelOf } from './capture/loop.ts'
+import { StateFailedError, TreeTimeoutError, captureAll, levelOf } from './capture/loop.ts'
 import { buildManifest, clipReport, repeatedImageRuns } from './capture/manifest.ts'
 import { MAX_MOTION_SECONDS, parseMotion } from './capture/motion.ts'
 import { loadQuarantine } from './capture/quarantine.ts'
@@ -203,6 +203,7 @@ export {
   sigmaBrowsersDir,
   sigmaCacheDir,
   spawnProcess,
+  StateFailedError,
   storyArea,
   storyDataScript,
   storyId,
@@ -481,7 +482,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n`,
   )
   return 2
 }

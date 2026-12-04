@@ -24,7 +24,7 @@ import { createFsStore } from '../../capture/store.ts'
 import { transcodeClip } from '../../capture/transcode.ts'
 import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
 import type { SigmaCaptureConfig } from '../../config.ts'
-import type { Platform } from '../../types.ts'
+import type { NativePlatform } from '../../types.ts'
 import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
@@ -43,7 +43,7 @@ export type CaptureArgs = {
   hub: string
   app: string
   config: string
-  platforms: Platform[]
+  platforms: NativePlatform[]
   resume: boolean
   again: boolean
   /** A regular expression on story ids: only those are captured. */
@@ -74,7 +74,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
   if (hub === undefined) throw new Error('--hub is required')
   if (app === undefined) throw new Error('--app is required')
   if (config === undefined) throw new Error('--config is required')
-  const platforms: Platform[] | null =
+  const platforms: NativePlatform[] | null =
     values.platform === 'both' ? ['ios', 'android'] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
   if (platforms === null) throw new Error('--platform must be ios, android or both')
   const only = values.only ?? null
@@ -147,7 +147,7 @@ const scratchFile = (name = 'screenshot.png'): ScratchFile => {
 
 type Target = { device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
 
-const resolveTarget = async (platform: Platform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn): Promise<Target> => {
+const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn): Promise<Target> => {
   if (platform === 'ios') {
     const label = config.devices.ios
     const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)

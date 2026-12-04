@@ -73,7 +73,20 @@ test('sigma with no command names every command', () => {
     {
       status: 2,
       stderr:
-        "usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  setup     the hub's sigma files drafted from a discovery, after its questions\n",
+        [
+          'usage: sigma <command>',
+          '',
+          'commands:',
+          "  align            measured boxes checked against a capture's screenshots",
+          '  assets           the asset bucket listed into its snapshot',
+          "  build            the board of a capture folder, from the project's code",
+          '  capture          every story of a React Native app on its devices, or every page of a web app in Chromium',
+          '  compare          two capture folders compared by content',
+          '  discover         every app of a hub, read from its files',
+          "  install-browser  Playwright's Chromium, downloaded after a yes",
+          "  setup            the hub's sigma files drafted from a discovery, after its questions",
+          '',
+        ].join('\n'),
     },
   )
 })

@@ -5,9 +5,13 @@
 //  A capture folder: `manifest.json` (one record per story and platform), the element tree of
 //  each captured story (`trees/<platform>/<id>.json`), the screenshots (`images/<hash>.png`) and
 //  the clips (`clips/<hash>.mp4`). Boxes are in points, in window coordinates: the screenshot's
-//  pixels divided by the device's density.
+//  pixels divided by the device's density. On the web a point is a CSS pixel, and the window is
+//  the whole page (a page is captured full length), its top left at the document's.
 
-export type Platform = 'ios' | 'android'
+export type Platform = 'ios' | 'android' | 'web'
+
+/** The platforms captured on a device: a simulator, an emulator. */
+export type NativePlatform = Exclude<Platform, 'web'>
 
 export type Box = { x: number; y: number; width: number; height: number }
 
@@ -60,6 +64,11 @@ export type TreeNode = {
   text: string | null
   /** Composite components from the story root down to this element. */
   owners: string[]
+  /**
+   * On the web: one key per owner, the same for every element one instance of a component renders,
+   * so two buttons of one page tell apart. Absent on React Native.
+   */
+  ownerKeys?: number[]
   /** Measured box in window points; null when the element can't be measured. */
   box: Box | null
   children: TreeNode[]
@@ -71,6 +80,8 @@ export type WindowMetrics = {
   /** Pixels per point. */
   scale: number
   fontScale: number
+  /** On the web: the browser window the page was laid out in, in CSS pixels (`width` and `height` are the whole page's). */
+  viewport?: { width: number; height: number }
 }
 
 export type CollectedTree = {
@@ -91,6 +102,9 @@ export type FailureClass =
   | 'stuck'
   | 'parameters'
   | 'clip'
+  /** A web page that went elsewhere (a redirect) or is not a development build. */
+  | 'redirected'
+  | 'production'
 
 export type StoryStatus = 'captured' | 'failed' | 'quarantined'
 
@@ -142,8 +156,8 @@ export type Manifest = {
   stories: ManifestStory[]
 }
 
-/** Both platforms, in the order every list of the board shows them. */
-export const PLATFORMS: Platform[] = ['ios', 'android']
+/** Every platform, in the order every list of the board shows them. */
+export const PLATFORMS: Platform[] = ['ios', 'android', 'web']
 
 /** Code-point order, as every sorted list of the catalog is. */
 export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)

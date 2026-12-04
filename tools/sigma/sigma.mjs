@@ -253,10 +253,11 @@ const loadAssetBuilders = async (file) => {
 //  A capture folder: `manifest.json` (one record per story and platform), the element tree of
 //  each captured story (`trees/<platform>/<id>.json`), the screenshots (`images/<hash>.png`) and
 //  the clips (`clips/<hash>.mp4`). Boxes are in points, in window coordinates: the screenshot's
-//  pixels divided by the device's density.
+//  pixels divided by the device's density. On the web a point is a CSS pixel, and the window is
+//  the whole page (a page is captured full length), its top left at the document's.
 
-/** Both platforms, in the order every list of the board shows them. */
-const PLATFORMS = ['ios', 'android']
+/** Every platform, in the order every list of the board shows them. */
+const PLATFORMS = ['ios', 'android', 'web']
 
 /** Code-point order, as every sorted list of the catalog is. */
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
@@ -3497,6 +3498,19 @@ class TreeTimeoutError extends Error {
   }
 }
 
+/**
+ * The driver opened the state and it is not the one asked for: a web page that redirected, or a
+ * production build. The state fails with this class and reason, and the run goes on.
+ */
+class StateFailedError extends Error {
+  failureClass
+  constructor(failureClass, reason) {
+    super(reason)
+    this.name = 'StateFailedError'
+    this.failureClass = failureClass
+  }
+}
+
 /** `Molecules/Button` and `components/molecules/Button` are both molecules. */
 const levelOf = (title) => {
   const [first = '', second = ''] = title.split('/')
@@ -3587,6 +3601,7 @@ const captureStory = async (entry, deps, previous) => {
       await deps.control.selectStory(entry.id)
       break
     } catch (error) {
+      if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       const message = error instanceof Error ? error.message : String(error)
       if (!SELECT_TIMEOUT.test(message)) throw error
       if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)
@@ -6511,6 +6526,7 @@ export {
   sigmaBrowsersDir,
   sigmaCacheDir,
   spawnProcess,
+  StateFailedError,
   storyArea,
   storyDataScript,
   storyId,
@@ -6789,10 +6805,10 @@ async function main(argv) {
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n`,
   )
   return 2
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 f2b02d47c8f3e16f933c81913aaaf0df8ee31e02628bf3013b2217bf04aa1890 · body aeff20889efe6d5bb8f12630443344eb00234b58d191c79b8c8a3a1cc5d32dbc · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/deps.ts src/sigma/inspect.ts src/sigma/png.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/toolchain.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/compare.ts src/sigma/config.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/setup/discover.ts src/sigma/setup/setup.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 7c82fea7d499d008011f834f695e51349f29e169ed377a3dc910e17d62eca062 · body 7f73c176e624728f6b9226bbb67b05dfad400cb81f0565161b0b73defe70f129 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/deps.ts src/sigma/inspect.ts src/sigma/png.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/toolchain.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/compare.ts src/sigma/config.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/setup/discover.ts src/sigma/setup/setup.ts src/sigma/cli.ts · do not edit: npm run build
