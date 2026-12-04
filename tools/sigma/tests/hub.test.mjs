@@ -41,7 +41,18 @@ test('the sigma block resolves each app: its root through the repos list, its co
       { name: 'hub', kind: 'web-vite', root: hub, buildConfig: path.join(hub, 'sigma', 'hub', 'build.json'), captureConfig: path.join(hub, 'sigma', 'hub', 'capture.json'), captureDir: path.join(hub, 'sigma', 'captures', 'hub'), exclude: [] },
     ],
     publish: { target: 'local' },
+    title: path.basename(hub),
   })
+})
+
+test("the board of all apps is titled by the block's title, else by the hub's folder", () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-hub-'))
+  const app = { name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'b.json', capture: null, exclude: [] }
+  const titleOf = (title) => {
+    writeJson(path.join(hub, 'grimoire.config.json'), { sigma: { apps: [app], out: 'o', ...(title === undefined ? {} : { title }) } })
+    return sigma.readHub(hub).title
+  }
+  assert.deepEqual([titleOf('Acme'), titleOf(undefined), titleOf('')], ['Acme', path.basename(hub), path.basename(hub)])
 })
 
 test('the publish target is read from the block: local when it names none, a Vercel project or an S3 bucket, else refused', () => {

@@ -25,7 +25,7 @@ export type HubApp = {
   exclude: string[]
 }
 
-export type Hub = { hub: string; out: string; apps: HubApp[]; publish: PublishTarget }
+export type Hub = { hub: string; out: string; apps: HubApp[]; publish: PublishTarget; title: string }
 
 const objectOf = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
 
@@ -84,7 +84,8 @@ export function readHub(hubDir: string): Hub {
     }
   })
   if (apps.length === 0) return invalid('it lists no app')
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid) }
+  const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title }
 }
 
 /** The hub's app named `name`. */

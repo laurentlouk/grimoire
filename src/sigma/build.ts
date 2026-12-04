@@ -178,5 +178,5 @@ export async function runHubBuild({ hub: hubDir, only, log = () => {}, others }:
   if (shown.length === 0) {
     throw new Error(`no app of the sigma block is captured yet: ${apps.map((app) => ('missing' in app ? `${app.name} has no ${app.missing}` : '')).filter(Boolean).join('; ')}`)
   }
-  return { apps, board: writeBoard(hub.out, path.basename(hub.hub), shown) }
+  return { apps, board: writeBoard(hub.out, hub.title, shown) }
 }
