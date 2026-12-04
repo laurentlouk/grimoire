@@ -154,7 +154,7 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
       const boxes = nodes.flatMap((node): Box[] => (node.box !== null && node.box.width > 0 && node.box.height > 0 ? [node.box] : []))
       if (boxes.length === 0 || inside.size === 0) continue
       const crop = cropAround(union(boxes), frame, tree.window.scale)
-      const pixels = cropRaster(rasterOf(story.image.hash), cropPixels(crop))
+      const pixels = cropRaster(rasterOf(story.image.hash), cropPixels(crop, rasterOf(story.image.hash)))
       const key = `${sha(Buffer.from(pixels.rgba))}:${sha(JSON.stringify(tops.map(lookOf)))}`
       const known = looks.get(entry) ?? []
       let look = known.find((candidate) => candidate.key === key)

@@ -95,7 +95,7 @@ export const writeCrops = (
         continue
       }
       raster ??= decodePng(readFileSync(path.join(dir, 'images', `${hash}.png`)))
-      const png = encodePng(cropRaster(raster, cropPixels(crop)))
+      const png = encodePng(cropRaster(raster, cropPixels(crop, raster)))
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, png)
       result.written += 1

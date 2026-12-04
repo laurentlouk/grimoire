@@ -86,12 +86,17 @@ export const cropAround = (area: Box, frame: Box, scale: number): Crop => {
 }
 
 /** The crop's rectangle in screenshot pixels. */
-export const cropPixels = (crop: Crop): Box => ({
-  x: Math.round(crop.x * crop.scale),
-  y: Math.round(crop.y * crop.scale),
-  width: Math.round(crop.width * crop.scale),
-  height: Math.round(crop.height * crop.scale),
-})
+export const cropPixels = (crop: Crop, image?: { width: number; height: number }): Box => {
+  const x = Math.round(crop.x * crop.scale)
+  const y = Math.round(crop.y * crop.scale)
+  const width = Math.round(crop.width * crop.scale)
+  const height = Math.round(crop.height * crop.scale)
+  if (image === undefined) return { x, y, width, height }
+  // CSS pixels times a fractional scale can round one row or column past the screenshot's edge.
+  const left = Math.min(Math.max(x, 0), image.width)
+  const top = Math.min(Math.max(y, 0), image.height)
+  return { x: left, y: top, width: Math.min(width, image.width - left), height: Math.min(height, image.height - top) }
+}
 
 /** Where the crop of a screenshot lives under `site/`: content addressed. */
 export const cropFileName = (imageHash: string, crop: Crop): string => {

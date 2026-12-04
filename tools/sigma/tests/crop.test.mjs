@@ -108,3 +108,15 @@ test('cropOf leaves out what is laid out off the screen', () => {
 test('cropFileName is the image hash and the pixel rectangle', () => {
   assert.equal(sigma.cropFileName('abc123', { x: 92, y: 292.5, width: 216, height: 76, scale: 2 }), 'crops/abc123-184x585x432x152.png')
 })
+
+test("a crop that rounds past the screenshot's edge is clamped to the image, never thrown on (a full-page web capture: 1743.25 CSS px at 2x is 3487 rows of a 3486-row image)", () => {
+  const crop = { x: 0, y: 0, width: 390, height: 1743.25, scale: 2 }
+  assert.deepEqual(
+    [sigma.cropPixels(crop, { width: 780, height: 3486 }), sigma.cropPixels(crop)],
+    [{ x: 0, y: 0, width: 780, height: 3486 }, { x: 0, y: 0, width: 780, height: 3487 }],
+  )
+  assert.deepEqual(
+    sigma.cropPixels({ x: 380, y: 10, width: 20, height: 5, scale: 2 }, { width: 780, height: 3486 }),
+    { x: 760, y: 20, width: 20, height: 10 },
+  )
+})
