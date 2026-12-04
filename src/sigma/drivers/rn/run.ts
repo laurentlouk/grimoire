@@ -9,6 +9,7 @@
 //  `resume` skips stories already captured from this code; `again` captures again and marks any
 //  story whose image changed as unstable.
 
+import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -228,12 +229,13 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
   // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
   // route capture may follow in the same process, with its own.
+  // A signal puts back the device the run prepared (animations, the demo status bar) before it exits.
+  const interrupt = createInterrupt({ stop: () => metro.stop(), exit: (code) => process.exit(code), warn, restoreTimeoutMs: RESTORE_ON_INTERRUPT_MS })
   const onSignal = (): void => {
-    metro.stop()
-    process.exit(130)
+    void interrupt.interrupt()
   }
-  process.once('SIGINT', onSignal)
-  process.once('SIGTERM', onSignal)
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
   const control = createHttpControl(config.controlUrl, fetch)
 
   try {
@@ -244,6 +246,11 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
     for (const platform of args.platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn)
       const restore = await target.prepare()
+      const [terminate] = target.commands
+      interrupt.prepared(async () => {
+        await restore()
+        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+      })
       try {
         const channel = createWsTreeSource({
           url: config.controlUrl.replace(/^http/, 'ws'),
@@ -286,8 +293,8 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
             ),
         })
       } finally {
+        interrupt.released()
         await restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
-        const [terminate] = target.commands
         if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
       }
     }

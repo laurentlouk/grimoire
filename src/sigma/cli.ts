@@ -107,6 +107,7 @@ import { freePort, metroEnv, metroOverrideSource, runModuleSource, writeMetroOve
 import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
 import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
 import { CAPTURE_USAGE, createLauncher, parseCaptureArgs, quarantineExclusion, runCapture } from './drivers/rn/run.ts'
+import { createInterrupt } from './drivers/rn/interrupt.ts'
 import { startRouteChannel } from './drivers/rn/route-channel.ts'
 import { createRouteSession } from './drivers/rn/route-session.ts'
 import { runRouteCapture } from './drivers/rn/route-run.ts'
@@ -182,6 +183,7 @@ export {
   createIosDevice,
   createIosRecorder,
   createLauncher,
+  createInterrupt,
   createRouteSession,
   createWsTreeSource,
   cropFileName,

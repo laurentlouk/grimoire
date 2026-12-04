@@ -11,6 +11,7 @@
 //  journalled in the same capture folder: the manifest holds stories and routes side by side.
 //  Ctrl-C stops what has started, from the first server on.
 
+import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
 import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -98,12 +99,14 @@ export const runRouteCapture = async (options: {
     await fixture?.close()
   }
   let interrupted = false
+  // A signal puts back the device the run prepared (animations, the demo status bar) before it exits.
+  const interrupt = createInterrupt({ stop: stopAll, exit: (code) => process.exit(code), warn, restoreTimeoutMs: RESTORE_ON_INTERRUPT_MS })
   const onSignal = (): void => {
     interrupted = true
-    void stopAll().finally(() => process.exit(130))
+    void interrupt.interrupt()
   }
-  process.once('SIGINT', onSignal)
-  process.once('SIGTERM', onSignal)
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
 
   try {
     fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
@@ -128,6 +131,11 @@ export const runRouteCapture = async (options: {
     for (const platform of args.platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn)
       const restore = await target.prepare()
+      const [terminate] = target.commands
+      interrupt.prepared(async () => {
+        await restore()
+        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+      })
       try {
         // The emulator reaches the channel and the fixture server at 127.0.0.1, as the simulator does.
         for (const [cmd, ...cmdArgs] of reverseCommands(target.launchTarget, [open.port, ...(replaying === null ? [] : [Number(new URL(replaying.origin).port)])])) await runIn(cmd as string, cmdArgs)
@@ -164,16 +172,13 @@ export const runRouteCapture = async (options: {
             log(`[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`),
         })
       } finally {
+        interrupt.released()
         await restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
-        const [terminate] = target.commands
         if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
       }
     }
   } catch (error) {
-    if (interrupted) {
-      await stopAll()
-      process.exit(130)
-    }
+    if (interrupted) await interrupt.interrupt()
     throw error
   } finally {
     process.off('SIGINT', onSignal)
