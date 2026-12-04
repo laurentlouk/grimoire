@@ -24,10 +24,25 @@ export const SCREENS_APP = path.join(FIXTURES, 'screens-app')
 const NODE_MODULES = path.join(HERE, '..', 'node_modules')
 /** Sigma's dependencies and the tests' own (jsdom, the fixture apps' toolchain) are installed in tools/sigma. */
 export const HAS_DEPS = ['typescript', 'playwright', 'jsdom', 'tailwindcss', '@react-native/normalize-colors', '@types/react'].every((name) => existsSync(path.join(NODE_MODULES, name, 'package.json')))
+/** Set by `npm run sigma:verify` (scripts/sigma-verify.mjs): nothing may skip, so what a test needs and lacks fails it. */
+export const VERIFYING = process.env.SIGMA_VERIFY === '1'
+const mayNotSkip = (what) => {
+  throw new Error(`SIGMA_VERIFY is set: Sigma's tests may not skip, and ${what}`)
+}
+if (VERIFYING && !HAS_DEPS) mayNotSkip("Sigma's dependencies are not installed: npm ci --prefix tools/sigma")
 /** The `skip` option of a test that needs them. */
 export const NEEDS_DEPS = HAS_DEPS ? false : "needs Sigma's dependencies: npm ci --prefix tools/sigma"
 
 if (HAS_DEPS) await sigma.loadTypeScript({ install: false })
+
+/** Whether Playwright's Chromium is installed (sigma install-browser --yes). */
+export const HAS_CHROMIUM = HAS_DEPS && sigma.installedChromium(await sigma.loadPlaywright({ install: false })) !== null
+/** The `skip` option of a test that needs Chromium; under sigma:verify a missing Chromium fails the file instead. */
+export const needsChromium = () => {
+  if (HAS_CHROMIUM) return false
+  if (VERIFYING) mayNotSkip("Playwright's Chromium is not installed: node tools/sigma/sigma.mjs install-browser --yes")
+  return "needs Playwright's Chromium: node tools/sigma/sigma.mjs install-browser --yes"
+}
 
 /** The fixture apps' layout: the build config of an app laid out as they are. */
 export const FIXTURE_LAYOUT = {

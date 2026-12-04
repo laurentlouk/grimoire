@@ -2,8 +2,9 @@
 //
 // The runtime needs React Native, its renderer and the app's Babel setup, none of which
 // grimoire installs. So its tests run with the app's own `jest-expo` preset and `node_modules`,
-// with this folder as the root. grimoire's CI never runs them (spec D8a): `sigma:verify` does,
-// on the developer's machine.
+// with this folder as the root. grimoire's CI never runs them (spec D8a): `npm run sigma:verify
+// -- --app <path>` (scripts/sigma-verify.mjs) does, on the developer's machine, through
+// run-tests.sh, and stamps the tree only when they pass.
 //
 //   Run:  SIGMA_APP_ROOT=/path/to/app tools/sigma/app/run-tests.sh [jest args…]
 //

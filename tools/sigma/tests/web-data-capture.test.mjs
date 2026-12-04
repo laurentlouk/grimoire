@@ -8,11 +8,10 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { FIXTURES, HAS_DEPS, sigma } from './support.mjs'
+import { FIXTURES, needsChromium, sigma } from './support.mjs'
 
 const DATA_APP = path.join(FIXTURES, 'web-data-app')
-const HAS_CHROMIUM = HAS_DEPS && sigma.installedChromium(await sigma.loadPlaywright({ install: false })) !== null
-const NEEDS_CHROMIUM = HAS_CHROMIUM ? false : "needs Playwright's Chromium: node tools/sigma/sigma.mjs install-browser --yes"
+const NEEDS_CHROMIUM = needsChromium()
 
 const ORBIT = (id) => ({ operation: 'Orbit', variables: { id } })
 

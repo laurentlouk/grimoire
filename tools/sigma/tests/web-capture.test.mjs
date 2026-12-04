@@ -1,7 +1,7 @@
 // grimoire · tests for a web capture end to end: the fixture app's dev server started, each page
 // opened in Chromium in each locale and viewport, settled, its tree read, the manifest written.
 // They need Playwright's Chromium (sigma install-browser --yes): without it they skip, as the
-// tests that read a project skip without Sigma's dependencies.
+// tests that read a project skip without Sigma's dependencies; under sigma:verify they fail instead.
 //   Run:  node tools/sigma/tests/web-capture.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,11 +9,10 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { FIXTURES, HAS_DEPS, SIGMA, sigma } from './support.mjs'
+import { FIXTURES, SIGMA, needsChromium, sigma } from './support.mjs'
 
 const WEB_APP = path.join(FIXTURES, 'web-app')
-const HAS_CHROMIUM = HAS_DEPS && sigma.installedChromium(await sigma.loadPlaywright({ install: false })) !== null
-const NEEDS_CHROMIUM = HAS_CHROMIUM ? false : "needs Playwright's Chromium: node tools/sigma/sigma.mjs install-browser --yes"
+const NEEDS_CHROMIUM = needsChromium()
 
 const configFor = (out, serverEnv = {}) => ({
   platform: 'web',
