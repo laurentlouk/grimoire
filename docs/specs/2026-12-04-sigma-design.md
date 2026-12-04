@@ -1,0 +1,246 @@
+# Sigma, the project's design board built from its code: design
+
+**Status:** approved 2026-12-04, roasted with the owner · **Origin:** the reference project's design canvas (the RN app `tools/design-canvas`, the reference app PR; spec and plan in the reference hub PR, `docs/specs/2026-11-29-design-canvas-design.md`, D1–D21) · **Name:** "Sigma" is the working name the owner used in the roast; confirm before release.
+
+## Problem
+
+The reference project built a design canvas for its React Native app: every Storybook story captured on an iPhone simulator and an Android emulator, settled until three screenshots match, and published as a static board. The board shows screens, components, the design system (fonts, text styles, colours, paints, radii, spacing, borders) and the places where the code leaves the tokens. It works, but it is the reference project-only:
+
+- **About 60% of its ~13k lines are generic.** The manifest and store, the version key, the settle loop, crops, the catalog, the token inventory and the site do not know the reference project.
+- **A layer is React Native-only.** This covers the collector that walks the React tree, the Storybook RN control server, and simctl and adb.
+- **About a dozen files are the reference project's.** They hold device names, the asset CDN hosts, the bundle id, the atoms/molecules/organisms layout, the Text atom, and NativeWind's rem conversion.
+- **It needs Storybook.** Most projects, the reference project's webapp included, have none, and the owner does not want to add it.
+
+The owner's goal is larger than a component gallery: **replace Figma in the long run**. The board is a read-only "Figma" made from what the code really renders, and every change goes through Claude, which edits the code.
+
+## Goals
+
+- **One board per project, across all its apps.** It covers React Native apps, web apps, or both. For the reference project, that means the app and the webapp.
+- **Built from the running application.** The unit is a screen: an app put in a state (a route plus data). Components are extracted from the screens.
+- **Storybook optional.** When a project has one, Sigma uses it to seed the board and refresh it, and never removes it.
+- **Set up and updated by grimoire.** It discovers the apps, routes, data sources and tokens, asks what it may not decide, and can run again later to pick up what changed.
+- **Read-only, editable through Claude.** Every element has a stable reference that Claude resolves to code.
+- **At least as good as the reference project's canvas.** It must match the reference project's canvas in quality before the reference project switches.
+
+## Non-goals (v1)
+
+- **Comments on the board** (the reference project's S3). The owner has no solution for them yet (D13).
+- **Editing on the board.** The board never writes code; Claude does.
+- **Removing Storybook** from a project that has one.
+- **Creative-development surfaces** (WebGL, scroll stories, illustration) unless the setup's question says to include them (D5).
+- **Browsers other than Chromium,** and devices other than one pinned iOS simulator and one pinned Android emulator per project.
+- **Figma retirement steps** (file freeze, handoff). They come once the board has proven itself.
+
+## Decisions
+
+**D1. Sigma is a grimoire core tool, `tools/sigma`, beside `tools/graph`. It is not a mod.**
+- It comes with:
+  - a `sigma` skill (setup, update, capture, build, publish);
+  - MCP tools on the graph's pattern, for D11;
+  - its config in the project's `grimoire.config.json`.
+- The pipeline uses it: `review` gets visual proof of a UI PR, and `implement` checks a screen.
+- Rejected:
+  - **A mod under `mods/`, like grimoire-voice.** grimoire-live and grimoire-voice are mods of Claude Code's own interface, registered through `hooks/register.tsx` on `claude-code`. Sigma is a pipeline tool, like the graph.
+  - **An npm package.** grimoire publishes nothing to npm, and the root package.json is private. It would add a release channel for one tool.
+
+**D2. Sigma replaces Figma in the long run: a read-only board of what the code renders, changed only through Claude.** *(owner)*
+- Rejected:
+  - **An editable canvas.** Two sources of truth, the canvas and the code, are exactly what Figma already is.
+
+**D3. The source of states is the running application: its routes, put in states by data scenarios (D7). Storybook, when present, is one more source.** *(owner)*
+- **The setup imports Storybook stories** as states, to seed the board the first time. A later update re-imports what changed.
+- **Storybook is never required, added or removed.**
+- Rejected:
+  - **Storybook required.** the reference project's webapp has none, and the owner does not want one there.
+  - **A generated harness that renders components alone with invented props.** Those would be stories under another name, and states nobody renders.
+
+**D4. Components are extracted from the screens through the React tree, on both platforms. The board has sections, screens and components.** *(owner)*
+- **On React Native,** the collector already walks the fiber tree and records each element's owner components.
+- **On the web,** the same walk runs from a script injected before React loads (Playwright `addInitScript`), hooking `__REACT_DEVTOOLS_GLOBAL_HOOK__` as React DevTools and react-scan do. Component names survive in development builds.
+- **Each component lists every variant really rendered,** deduplicated by image and tree. Each variant links to the screens and states it appears in: where a component is used, and when.
+- **Screens are grouped in sections,** from route groups and the setup's answers.
+- Rejected:
+  - **Components only from the import graph.** It shows where a component could appear, not what it looks like there.
+
+**D5. The setup finds every app in the project, lists them, and asks which to include. It asks explicitly about creative development.** *(owner)*
+- **Detection:**
+  - The repos come from `grimoire.config.json`.
+  - The kind comes from `package.json`: `expo` or `react-native` is an RN target, `next` or `vite` is a web target.
+  - Routes come from expo-router's `app/` or Next's `src/app`/`app`.
+  - Storybook, if any, is found from `.storybook/main.*`.
+- **Creative development** is what the setup recognises, or the owner names: WebGL canvases, scroll-driven stories, illustration components. The setup asks whether to include it. It may pollute the board.
+- For the reference project: the webapp's scroll story and its characters are excluded. All the UI is kept (buttons, fields, cards), including the UI used inside the site.
+
+**D6. The setup also updates.** *(owner)*
+- Run again, it rediscovers apps, routes, components and data sources. It re-imports changed Storybook stories and shows what is new or gone before writing anything.
+
+**D7. Data: the setup discovers how each app gets its data, proposes how to capture each source, and asks before recording or redirecting anything.** *(owner)*
+- **Discovery covers any protocol:** GraphQL, REST, a CMS SDK (Sanity…), gRPC, Firebase. It is read from env vars, HTTP clients and SDKs in the code.
+  - The reference project's webapp, for example: `API_GRAPHQL_URL` (server-side) and Sanity (`NEXT_PUBLIC_SANITY_*`).
+- **The default proposal is record then replay.** Sigma records real answers once from a backend the owner names, then replays them from its own fixture server at every capture. Each state is a named set of answers (empty, filled, error).
+  - Captures are then deterministic, so image hashes are stable and the PR diff has no false positives. They also need no backend running.
+- **Sigma never modifies the app's code for data.** It only uses seams the project already exposes, such as an API base URL in an env var. A source with no seam is reported, and its screens stay out until the owner decides.
+- **Guards:**
+  - Recording never targets production, only a local or dev backend the owner names.
+  - Recordings can hold personal data: the setup asks where they are stored and flags what must be scrubbed before they are committed.
+- Rejected:
+  - **The real local backend at every capture.** It is heavy (the reference project's stack takes about 15 min), and its data moves between captures.
+  - **Code-level mocks** (MSW in the app). They put a mock into the project.
+  - **Recording or redirecting without asking.** Intrusive (the owner, 2026-12-04).
+
+**D8. The footprint in an app is as close to zero as the platform allows.**
+- **Web: nothing.** The collector is injected by the browser at capture.
+- **React Native: injection from outside by default.** Sigma starts Metro with `EXPO_OVERRIDE_METRO_CONFIG` pointing to a generated config.
+  - That config loads the app's own `metro.config.js` and adds the collector before the main module.
+  - Expo marks the variable internal and unstable (`@expo/cli` `instantiateMetro.js:245`), so the setup checks that it still works.
+  - If it does not, the setup offers, with consent, a generated folder in the app. The folder has a "do not edit" header and the plugin version. The runner offers to resync it when the version drifts.
+- **Storybook import** uses the project's existing stories as they are.
+- Rejected:
+  - **Copying the collector into every project from the start.** It is code to keep in sync in each app.
+
+**D9. Sigma's code lives in grimoire. A project's board lives in its hub repo, not in each app.** *(owner)*
+- For the reference project, the hub is the project hub. It holds:
+  - the `sigma` block of `grimoire.config.json`: apps, exclusions, devices, publish target;
+  - the data scenarios and recordings;
+  - the command that captures, builds and publishes.
+- For a single-repo project, the hub is the repo itself.
+- **Captures** (thousands of images, content-addressed) are not committed; they are published (D10).
+- Rejected:
+  - **The board inside an app's repo,** as in the reference project's canvas. One board covers several apps.
+
+**D10. The publish target is asked at setup: local only (no account), Vercel, or S3.**
+- The reference project keeps its own Vercel project (canvas spec D3).
+- Creating a hosting project or adding a secret is an account action and needs the owner's go-ahead.
+
+**D11. "Editable through Claude": a stable reference per element, a "copy for Claude" button, and MCP tools.** *(owner)*
+- **The reference** names the app, screen, state and element path.
+- **The MCP tools** resolve a reference to the component, its `file:line` (the React owner's source), its computed styles and a crop of the stored image.
+- **After an edit,** Sigma recaptures only the screens whose imports reach the changed files, and shows before and after.
+- **The board stays a static site with nothing to secure.**
+- Rejected:
+  - **A chat inside the board, driving Claude from the browser.** It needs a server, authentication and network exposure.
+  - **A plain text description to paste.** Claude would have to find the file itself.
+
+**D12. The gate and PR diff of the reference project's canvas (its S4), generalised.** It adds an announcement of other open PRs. *(owner)*
+- **The gate** follows the existing stamp gates: dirty-tree refusal, a machine lock with wait, capture, publish, a stamp equal to the committed tree hash, and a PreToolUse hook on `gh pr create`.
+- **Main is the baseline,** and a PR board opens on "Changed in this PR", before and after.
+- **Other open PRs:** at each publish, Sigma lists the repo's open PRs (`gh`) and maps their changed files to the screens and components they reach.
+  - Each one carries a badge "also changed in #NNN", linked to the PR.
+  - The board shows when this was computed.
+  - The gate prints a non-blocking warning listing what the new PR shares with others.
+
+**D13. Comments are deferred.** *(owner)*
+- The reference project's S3 (pins becoming Linear issues) is out of v1 and reopens when there is a solution.
+
+**D14. The reference project's canvas is the reference. It is never merged; Sigma iterates until it does as well or better.** *(owner)*
+- The reference app PR and the reference hub PR stay open as the frozen reference.
+- **The RN app's integration branch is cut from the reference app PR.** It keeps its 64 stories and about 57 app changes (`.storybook/`, components, capture database, `utils/cdn`, `metro.config.js`), removes `tools/design-canvas`, and receives only what D8 installs.
+- **Acceptance** is checked on the same app commit as the reference capture. The comparison is of content, not version keys:
+  - the same stories on iOS and Android;
+  - the same image hashes per story;
+  - the same inspectable tree;
+  - the same token inventory and divergences;
+  - the same screens and components.
+- **Any difference is explained,** or it is a bug in the port. None is accepted by default.
+- **When Sigma matches or beats the reference,** the reference app PR and the reference hub PR are closed unmerged. The app branch and the orchestrator integration are what merge.
+
+**D15. Code and dependencies follow grimoire's conventions.**
+- **The code** is TypeScript in `src/`, built by `scripts/build-ts.mjs` into the `.mjs` files the runtime reads. Its outputs are committed and drift-checked.
+- **Heavy dependencies** are installed into the user cache from a pinned lockfile with `npm ci --ignore-scripts`, as `tools/graph/lib/deps.mjs` does. That means Playwright and its Chromium, plus the TypeScript compiler for the catalog.
+- **The Chromium download** (about 150 MB) is asked once, as grimoire-voice asks before Kokoro.
+- **ffmpeg, simctl and adb** are checked and named when missing, never installed.
+- **Tokens are read with the project's own toolchain,** from its `node_modules`: Tailwind 3 with NativeWind rem for the RN app, Tailwind 4 `@theme` for the webapp. A declared token must resolve as the project resolves it.
+- **Changes ship with a version bump** of `.claude-plugin/plugin.json` and a CHANGELOG entry under it. Only `docs/` and `.github/` are exempt.
+
+## How it fits together
+
+- **The core** is platform-free: manifest and store, version key, settle loop (N identical screenshots), crops and clips, the catalog, the token inventory, the site generator.
+- **Drivers**, one per platform, behind one interface: list states, open a state, wait for settle, screenshot, collect the tree.
+  - The RN driver uses simctl and adb, Metro with the injected collector, and deep links or the Storybook control server.
+  - The web driver uses Playwright, the dev server, and routes with injected collection: `getBoundingClientRect`, a whitelist of `getComputedStyle` values, classes, background-image gradients and URLs, image `currentSrc`, pseudo-elements.
+- **The tree contract** (the reference app's `types.ts:18-60`) is shared.
+  - storyId, text, children, box, style, window and className carry over as they are.
+  - owners come from the fiber on both platforms.
+  - Gradients and assets are read per platform.
+- **Per-project inputs** split in two:
+  - **data** in the `sigma` block of `grimoire.config.json`: apps, exclusions, devices, asset hosts, publish target;
+  - **code** in a project-owned `sigma.config.ts`, beside it in the hub: data scenarios, fixtures, capture database hooks. This is the `playwright.config.ts` model.
+
+## Vertical slices (smallest first)
+
+1. **Port at parity.** The engine moves to grimoire with the RN driver fed by the reference project's existing Storybook, and the setup runs on the project hub, with the RN app's branch cut from the reference app PR.
+   - **Demo:** the parity report shows no unexplained difference with the reference app PR's capture.
+2. **The webapp, pages without data.** Routes are captured from the running app and components extracted from the React tree, and the creative-development question excludes the scroll story.
+   - **Demo:** the board shows the webapp's static pages and their UI components beside the app's.
+3. **Data, discovered and consented.** The setup finds the sources, proposes them, and records then replays.
+   - **Demo:** orbit and profile pages appear, empty and filled.
+4. **Copy for Claude.** This brings the element references, the MCP tools, and recapture of the screens a change reaches.
+   - **Demo:** Claude changes a button's padding from a copied reference, and the board shows before and after.
+5. **Gate, PR diff and other open PRs.**
+   - **Demo:** `gh pr create` on a UI change is blocked without a stamp. The PR board shows before and after, plus a badge for another PR touching the same component.
+6. **The RN app's screens without Storybook.** Routes plus replayed data, as on the web.
+   - **Demo:** an app screen with no story appears on the board.
+
+Then, outside v1: comments, flows and motion (the reference project's S6 and S7), and Figma retirement.
+
+## Edge cases and failure modes
+
+- **Non-deterministic screens** (clocks, random, animations, fonts loading late) never settle. The settle loop's timeout fails the state, naming it, as in the reference project's canvas. Replayed data and the frozen clock are the cure, not a looser threshold.
+- **A recording goes stale** when the API changes. A replay miss fails the state, naming the request; the update re-records with consent.
+- **gRPC streams** (the RN app) are harder to record and replay than request/response. Slice 6 must prove it, or keep those screens on Storybook states.
+- **`EXPO_OVERRIDE_METRO_CONFIG` disappears** in an Expo upgrade. The setup's check fails loudly and falls back to the consented generated folder (D8).
+- **Production builds minify component names.** The web driver captures only development builds and refuses otherwise.
+- **The same component, different looks.** Variants are deduplicated by image and tree; theme, locale and viewport are part of a state's identity.
+- **Fluid tokens** (`clamp()`) resolve differently per viewport. The board shows the declared formula and the value at each captured viewport.
+- **A PR from a fork, or `gh` unavailable.** The other-PR badges are skipped with a note. The gate's warning is advisory and never blocks.
+- **Several apps share a component name.** Components are keyed by app and source file, not by name alone.
+- **The board leaks data.** Recordings are scrubbed per D7, and a published board on a public host is the owner's explicit choice at setup.
+
+## Questions still owned by the user
+
+1. **The name "Sigma"**, before release.
+2. **Whether the RN app eventually drops Storybook** once slice 6 covers its screens. Not required by this design.
+3. **When Figma is retired** for the reference project, and what that involves (file freeze, designers' workflow).
+4. **Comments**: their design, when there is a solution (D13).
+
+## Data model and architecture delta
+
+None drafted. Sigma stores nothing in any product datastore and adds no component to a product's runtime (D8). Its files sit in the user cache, the hub repo and the publish target.
+
+## Sources consulted
+
+- **The reference project's canvas:** the RN app `tools/design-canvas` on its design-canvas branch (code scout: generic, RN-platform and project-specific classification of every file); the reference app PR's diff (191 tool files, 64 stories, about 57 app changes); the project hub `docs/specs/2026-11-29-design-canvas-design.md` and `docs/plans/2026-11-29-design-canvas-plan.md`.
+- **grimoire, `origin/main` at 0.62.1:**
+  - `.claude-plugin/marketplace.json` and `mods/grimoire-live`, `mods/grimoire-voice`, for how mods are packaged and what they are for;
+  - `tools/graph` (`lib/deps.mjs`, `README.md`) and `.mcp.json`, for the core-tool pattern;
+  - `src/targets.json` and `scripts/build-ts.mjs`, for the TypeScript build;
+  - `skills/setup` and `scripts/config-merge.mjs`, for config writing;
+  - `docs/specs/2026-12-02-voice-plugin-design.md`, for the spec format.
+- **The reference project's webapp** (main checkout, 2026-11-23): `src/app/[lng]/` routes, data env vars (`API_GRAPHQL_URL`, `NEXT_PUBLIC_SANITY_*`), `scripts/story-shots.mjs` and the story gate.
+- **Expo CLI** `build/src/start/server/metro/instantiateMetro.js:241-246` (`EXPO_OVERRIDE_METRO_CONFIG`).
+- **Reference scout** for the web driver (see Reference projects).
+
+## Self-answered questions
+
+| Question | Answer | Source |
+| --- | --- | --- |
+| Core or mod? | Core: mods are Claude Code interface mods, and Sigma is a pipeline tool like the graph. | `mods/grimoire-*/hooks/register.tsx`, `tools/graph`, `.mcp.json` |
+| How are heavy dependencies installed? | Pinned lockfile into the user cache, `npm ci --ignore-scripts`. | `tools/graph/lib/deps.mjs:3-41` |
+| Can the RN collector be injected without app files? | Yes, through `EXPO_OVERRIDE_METRO_CONFIG`, which is internal and unstable, so it is checked and has a fallback. | `@expo/cli` `instantiateMetro.js:245` |
+| How does the webapp get data? | Server-side GraphQL through `API_GRAPHQL_URL`, and Sanity. | webapp `src/` env reads |
+| Can the web collector get component owners? | Yes, through the React DevTools global hook, installed before React loads, in development builds. | React DevTools, react-scan |
+| Where is the board published? | Asked at setup; the reference project keeps Vercel. | canvas spec D3 |
+| How is the code built? | TypeScript in `src/`, built by `build-ts`, outputs committed. | `src/targets.json`, `package.json` scripts |
+| Which tree fields carry over to the web? | storyId, text, children, box, style, window, className; owners from the fiber; gradients and assets per platform. | the reference app's `types.ts:18-60` |
+
+## Docs drift fixed
+
+- **The reference project's canvas spec and plan** (the project hub `docs/specs/2026-11-29-design-canvas-design.md`, `docs/plans/2026-11-29-design-canvas-plan.md`) still plan S3 (comments) and S4 (gate) inside the RN app. To fix in the orchestrator integration: a status note pointing to this spec, S3 deferred, and S4 superseded by D12.
+
+## Reference projects
+
+- **Storybook** (`index.json`, `iframe.html?id=…&viewMode=story`, the STORY_RENDERED event). Adopted for the optional Storybook source (D3). Not adopted: the test-runner (archived) and Storybook as a requirement.
+- **Playwright's screenshotter.** Adopted: animations disabled, caret hidden, `document.fonts.ready` awaited, consecutive identical shots. Not adopted: `toHaveScreenshot` baseline files; Sigma keeps its own manifest baseline.
+- **React DevTools and react-scan** (`__REACT_DEVTOOLS_GLOBAL_HOOK__`). Adopted: reading the fiber tree and owners on the web. Not adopted: their UI.
+- **Chrome DevTools CSS Overview.** Adopted: a whitelist of computed styles as the used-values extractor. Not adopted: its panel code, or `DOMSnapshot` over the DOM walk for v1.
+- **Lost Pixel.** Context only (hash-stable retries, breakpoints). Archived; not adopted.
