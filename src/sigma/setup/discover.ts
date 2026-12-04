@@ -478,7 +478,8 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
   const routeList = routeFiles === null ? [] : sortedUnique(routeFiles.pages.map((page) => page.route))
   const routes: DiscoveredRoutes | null = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList) }
   const components = componentsOf(root)
-  const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file)).map((file) => file.split('/')[0] ?? ''))
+  // A folder whose only sources are tests (a native library's) is not app code.
+  const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file) && !isTestSource(file)).map((file) => file.split('/')[0] ?? ''))
   const rootDirs = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !NEVER_READ.has(entry.name) && !skipped.has(entry.name)).map((entry) => entry.name)
   return {
     name,
