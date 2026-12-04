@@ -43,6 +43,12 @@
 //        compared with the draft), never edits an app (a missing Sigma hook is shown with the lines
 //        to add), and re-run it is the update. Exit 0, 1 when it failed, 2 on a bad call or answers.
 //
+//  node tools/sigma/sigma.mjs record --hub <dir> --app <name> --source <id> --scenario <name> [--from <url>] [--accept-findings]
+//      → one scenario of one data source recorded through a proxy, from a local or dev backend only,
+//        and only when the hub's sigma block records the owner's consent; personal data is scanned
+//        for (after the source's redact rules) and blocks the write until accepted. Exit 0 when
+//        written, 1 when nothing was, 2 on a bad call or a refusal.
+//
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
 import { execFile } from 'node:child_process'
@@ -111,6 +117,10 @@ import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts
 import { loadAnswerSet, readAnswersFile, storedRequestKey } from './data/answers.ts'
 import { selectScenario, startFixtureServer, takeMisses } from './data/fixture-server.ts'
 import { canonicalJson, requestKey } from './data/keys.ts'
+import { appDataForCapture, dataSourceId, isDataSource, noSeamAdvice, parseDataBlock, readAppData, redirectSeamOf } from './data/data-config.ts'
+import { redactAnswers, scanForPersonalData } from './data/pii.ts'
+import { recordingRefusal, startRecordingProxy } from './data/record.ts'
+import { runRecordCommand } from './data/record-command.ts'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
 export {
@@ -268,7 +278,27 @@ export {
 }
 
 // Replayed data (spec D7): the fixture server, recording, the personal-data scan, the data config.
-export { canonicalJson, loadAnswerSet, readAnswersFile, requestKey, selectScenario, startFixtureServer, storedRequestKey, takeMisses }
+export {
+  appDataForCapture,
+  canonicalJson,
+  dataSourceId,
+  isDataSource,
+  loadAnswerSet,
+  noSeamAdvice,
+  parseDataBlock,
+  readAnswersFile,
+  readAppData,
+  recordingRefusal,
+  redactAnswers,
+  redirectSeamOf,
+  requestKey,
+  scanForPersonalData,
+  selectScenario,
+  startFixtureServer,
+  startRecordingProxy,
+  storedRequestKey,
+  takeMisses,
+}
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 
@@ -562,8 +592,9 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'align') return alignMain(rest)
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
+  if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n`,
   )
   return 2
 }
