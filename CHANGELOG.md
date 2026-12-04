@@ -83,6 +83,12 @@ Sigma replaces a project's design canvas, and Figma in the long run. It is a rea
   - Checked on the reference app: its `/auth` screen, signed out, captured on iOS and Android, past the analytics consent screen through the hub's project module.
 - **A web capture installs its Ctrl-C handler before it starts anything.** A Ctrl-C while the dev server is still starting stops it and what it started (`next dev`'s children), instead of leaving them running; the run ends with 130.
 - **The `sigma` skill** describes everything Sigma does now: setup and update, capture, data, the board, copy for Claude, recapture, the gate and its hook, compare.
+- **Review fixes (round 1).**
+  - **`sigma record`'s scan reads every body.** A body kept as base64 is scanned as text when it is UTF-8; one that is not is an "unscanned binary body" finding, which needs `--accept-findings`. Object keys, phone-like numbers and a REST request's path are scanned too, and a long value no longer stalls the scan. The backend's address is shown and stored without its user, password or query.
+  - **The gate captures whole** when the PR modifies a file no state reaches through an import yet may still change what renders (`package.json`, a config, a stylesheet another imports), and says why. Docs, tests and repository meta never count. `sigma recapture` warns about such a file.
+  - **`npm run sigma:verify -- --app <path>`** runs Sigma's tests with Chromium required, the runtime's tests under the app, and optionally a one-story device smoke. It refuses a dirty tree, and stamps `tools/sigma/.verify-green` only when all pass on the tree it started on.
+  - **The gate hook** reads paths git would quote and files renamed out of the UI paths; a `cd` it cannot resolve falls back to the session's folder, never to a pass.
+  - **The MCP tools** follow no path a manifest names outside its capture folder, and never quote a file that is not JSON. The route channel refuses a browser page and a body past 64 MiB. The board links another open PR only at an https address. A capture's files are written whole, through a temp renamed into place.
 
 ## 0.62.1 — what the graph's outcome test and its three PRs taught
 
