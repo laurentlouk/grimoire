@@ -102,11 +102,15 @@ import { browserConsentText, findSigmaDeps, installChromium, installedChromium, 
 import { createHttpControl } from './drivers/rn/control.ts'
 import { createAndroidDevice, createIosDevice } from './drivers/rn/devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './drivers/rn/discover.ts'
-import { launchCommands } from './drivers/rn/launch.ts'
-import { freePort, metroEnv, metroOverrideSource, writeMetroOverride } from './drivers/rn/metro.ts'
+import { deepLinkCommand, launchCommands, reverseCommands } from './drivers/rn/launch.ts'
+import { freePort, metroEnv, metroOverrideSource, runModuleSource, writeMetroOverride } from './drivers/rn/metro.ts'
 import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
 import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
 import { CAPTURE_USAGE, createLauncher, parseCaptureArgs, quarantineExclusion, runCapture } from './drivers/rn/run.ts'
+import { startRouteChannel } from './drivers/rn/route-channel.ts'
+import { createRouteSession } from './drivers/rn/route-session.ts'
+import { runRouteCapture } from './drivers/rn/route-run.ts'
+import { defaultExportName, planRouteStates, routeStateId } from './drivers/rn/route-states.ts'
 import { spawnProcess } from './drivers/rn/spawn.ts'
 import { WEB_CSS_PROPERTIES, webCollectorScript } from './drivers/web/collector.ts'
 import { parseCssGradients, webTreeNode } from './drivers/web/tree.ts'
@@ -178,12 +182,15 @@ export {
   createIosDevice,
   createIosRecorder,
   createLauncher,
+  createRouteSession,
   createWsTreeSource,
   cropFileName,
   cropOf,
   cropPixels,
   cropRaster,
+  defaultExportName,
   decodePng,
+  deepLinkCommand,
   dependentsOf,
   devicesOf,
   discoverApp,
@@ -252,6 +259,7 @@ export {
   parseThemeTokens,
   parseWebCaptureArgs,
   parseWebCaptureConfig,
+  planRouteStates,
   planWebStates,
   prepareAndroid,
   prepareIos,
@@ -270,7 +278,10 @@ export {
   repeatedImageRuns,
   resolveAnswers,
   resolveElementPath,
+  reverseCommands,
   routePathOf,
+  routeStateId,
+  runModuleSource,
   runBuild,
   runHubBuild,
   runRecapture,
@@ -285,6 +296,7 @@ export {
   sigmaCacheDir,
   spawnProcess,
   startDevServer,
+  startRouteChannel,
   StateFailedError,
   storyArea,
   storyDataScript,
@@ -464,14 +476,20 @@ async function captureMain(args: string[]): Promise<number> {
   }
   try {
     const config = readCaptureConfig(parsed.config, resolve(parsed.hub))
-    return await runCapture({
+    const common = {
       args: parsed,
       config,
       runtimeDir: RUNTIME_DIR,
       cacheDir: sigmaCacheDir(),
-      log: (line) => process.stdout.write(`${line}\n`),
-      warn: (line) => process.stderr.write(`${line}\n`),
-    })
+      log: (line: string) => process.stdout.write(`${line}\n`),
+      warn: (line: string) => process.stderr.write(`${line}\n`),
+    }
+    // Stories first (Storybook's Metro), then the app's own routes (its normal root): one capture folder.
+    const stories = parsed.source === 'routes' ? 0 : await runCapture(common)
+    if (parsed.source === 'stories' || (parsed.source === 'all' && config.routes === undefined)) return stories
+    const found = appDataForCapture(resolve(parsed.hub), parsed.config)
+    const routes = await runRouteCapture({ ...common, data: found === null ? null : { hub: resolve(parsed.hub), entries: found.data } })
+    return Math.max(stories, routes)
   } catch (error) {
     process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1

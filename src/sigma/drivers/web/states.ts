@@ -98,7 +98,7 @@ const scenariosOf = (page: DiscoveredPage, input: PlanInput): { name: string; pa
   (input.replay?.scenarios ?? []).flatMap((scenario) => scenario.pages.filter((named) => named.route === page.route).map((named) => ({ name: scenario.name, params: named.params })))
 
 /** `route` with its dynamic segments filled from `params`, or why it cannot be. */
-const fillRoute = (route: string, locale: string | undefined, params: Record<string, string[]>): { path: string } | { problem: string } => {
+export const fillRoute = (route: string, locale: string | undefined, params: Record<string, string[]>): { path: string } | { problem: string } => {
   const parts: string[] = []
   for (const segment of route.split('/')) {
     const match = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segment)

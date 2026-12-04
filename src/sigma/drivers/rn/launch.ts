@@ -29,3 +29,21 @@ export const launchCommands = (target: LaunchTarget, metroPort: number, app: Lau
     [...adb, 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${deepLink('10.0.2.2')}'`, app.bundleId],
   ]
 }
+
+/**
+ * The command that opens a route of the running app by deep link: `<scheme>://<path>` (expo-router
+ * reads what follows the scheme as the path). The device shell would read `&` as a separator: the
+ * address is quoted on Android.
+ */
+export const deepLinkCommand = (target: LaunchTarget, app: LaunchedApp, path: string): string[] => {
+  const url = `${app.scheme}://${path.replace(/^\//, '')}`
+  if (target.platform === 'ios') return ['xcrun', 'simctl', 'openurl', target.udid, url]
+  return ['adb', '-s', target.serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `'${url}'`, app.bundleId]
+}
+
+/**
+ * Commands that let the app reach the host's `ports` at 127.0.0.1, as the host does: `adb reverse`
+ * on the emulator (its own 127.0.0.1 is not the host's); the simulator shares the host's network.
+ */
+export const reverseCommands = (target: LaunchTarget, ports: readonly number[]): string[][] =>
+  target.platform === 'ios' ? [] : ports.map((port) => ['adb', '-s', target.serial, 'reverse', `tcp:${port}`, `tcp:${port}`])

@@ -111,13 +111,68 @@ test('a runtime folder the app already watches is not added twice', () => {
   assert.deepEqual(loadGenerated(appRoot).watchFolders, [RUNTIME_DIR])
 })
 
-test('writeMetroOverride writes the generated config into its folder and returns its path', () => {
+test('writeMetroOverride writes the generated config and a story run module into its folder, and returns the config path', () => {
   const appRoot = appWith('module.exports = {}\n')
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-metro-cache-'))
   const file = sigma.writeMetroOverride({ appRoot, runtimeDir: RUNTIME_DIR, dir })
+  const runFile = path.join(dir, 'sigma-run.js')
   assert.deepEqual(
-    { file, text: readFileSync(file, 'utf8'), packageJson: JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) },
-    { file: path.join(dir, 'metro.config.js'), text: sigma.metroOverrideSource({ appRoot, runtimeDir: RUNTIME_DIR }), packageJson: { type: 'commonjs' } },
+    { file, text: readFileSync(file, 'utf8'), packageJson: JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')), run: createRequire(runFile)(runFile) },
+    { file: path.join(dir, 'metro.config.js'), text: sigma.metroOverrideSource({ appRoot, runtimeDir: RUNTIME_DIR, runFile, watch: [] }), packageJson: { type: 'commonjs' }, run: { mode: 'stories' } },
+  )
+})
+
+test('@grimoire/sigma-runtime/run resolves to the run module Sigma wrote; its folder and the extra ones are watched', () => {
+  const appRoot = appWith(UPSTREAM_APP)
+  const file = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-metro-out-')), 'metro.config.js')
+  writeFileSync(file, sigma.metroOverrideSource({ appRoot, runtimeDir: RUNTIME_DIR, runFile: '/cache/metro/sigma-run.js', watch: ['/hub/sigma/app'] }))
+  const { resolver, watchFolders } = createRequire(file)(file)
+  const context = { origin: '/plugins/grimoire/tools/sigma/app/run.ts', resolveRequest: () => assert.fail('the default resolver is not asked') }
+  assert.deepEqual(
+    { watchFolders, run: resolver.resolveRequest(context, '@grimoire/sigma-runtime/run', 'android') },
+    { watchFolders: ['/app/shared', RUNTIME_DIR, '/cache/metro', '/hub/sigma/app'], run: { type: 'sourceFile', filePath: '/cache/metro/sigma-run.js' } },
+  )
+})
+
+test("a route run module names the channel and the fixture server, and loads the hub's project module", () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-metro-hub-'))
+  const project = path.join(hub, 'routes.project.js')
+  writeFileSync(project, 'module.exports = { prepare: (values) => values }\n')
+  const runFile = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-metro-run-')), 'sigma-run.js')
+  writeFileSync(runFile, sigma.runModuleSource({ mode: 'routes', channel: 'http://127.0.0.1:47000', passThrough: ['http://127.0.0.1:47001'], project }))
+  const run = createRequire(runFile)(runFile)
+  assert.deepEqual({ ...run, project: Object.keys(run.project) }, { mode: 'routes', channel: 'http://127.0.0.1:47000', passThrough: ['http://127.0.0.1:47001'], project: ['prepare'], projectError: null })
+})
+
+test('a project module that throws as it loads, or none at all, is carried as such: the runtime names it when a state is prepared', () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-metro-hub-'))
+  const project = path.join(hub, 'broken.js')
+  writeFileSync(project, "throw new Error('cannot find @/context/identifier')\n")
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-metro-run-'))
+  const broken = path.join(dir, 'broken-run.js')
+  writeFileSync(broken, sigma.runModuleSource({ mode: 'routes', channel: 'http://127.0.0.1:47000', passThrough: [], project }))
+  const none = path.join(dir, 'none-run.js')
+  writeFileSync(none, sigma.runModuleSource({ mode: 'routes', channel: 'http://127.0.0.1:47000', passThrough: [], project: null }))
+  assert.deepEqual(
+    [createRequire(broken)(broken), createRequire(none)(none)],
+    [
+      { mode: 'routes', channel: 'http://127.0.0.1:47000', passThrough: [], project: null, projectError: 'cannot find @/context/identifier' },
+      { mode: 'routes', channel: 'http://127.0.0.1:47000', passThrough: [], project: null, projectError: null },
+    ],
+  )
+})
+
+test("writeMetroOverride for a route run writes its run module and watches the project module's folder", () => {
+  const appRoot = appWith('module.exports = {}\n')
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-metro-cache-'))
+  const file = sigma.writeMetroOverride({ appRoot, runtimeDir: RUNTIME_DIR, dir, run: { mode: 'routes', channel: 'http://127.0.0.1:1', passThrough: [], project: '/hub/sigma/app/routes.project.js' } })
+  const runFile = path.join(dir, 'sigma-run.js')
+  assert.deepEqual(
+    { text: readFileSync(file, 'utf8'), run: readFileSync(runFile, 'utf8') },
+    {
+      text: sigma.metroOverrideSource({ appRoot, runtimeDir: RUNTIME_DIR, runFile, watch: ['/hub/sigma/app'] }),
+      run: sigma.runModuleSource({ mode: 'routes', channel: 'http://127.0.0.1:1', passThrough: [], project: '/hub/sigma/app/routes.project.js' }),
+    },
   )
 })
 

@@ -54,3 +54,30 @@ describe('launchCommands', () => {
     ])
   })
 })
+
+describe('deepLinkCommand: a route opened in the running app', () => {
+  it('opens <scheme>://<path> on the simulator, and on the emulator with the URL quoted for its shell', () => {
+    assert.deepEqual(
+      [
+        sigma.deepLinkCommand({ platform: 'ios', udid: 'U' }, APP, '/auth/login'),
+        sigma.deepLinkCommand({ platform: 'android', serial: 'emulator-5554' }, APP, '/chat/o%201'),
+        sigma.deepLinkCommand({ platform: 'ios', udid: 'U' }, APP, '/'),
+      ],
+      [
+        ['xcrun', 'simctl', 'openurl', 'U', 'example://auth/login'],
+        ['adb', '-s', 'emulator-5554', 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', "'example://chat/o%201'", 'com.example.app'],
+        ['xcrun', 'simctl', 'openurl', 'U', 'example://'],
+      ],
+    )
+  })
+})
+
+describe('reverseCommands: the host ports an emulator reaches as its own', () => {
+  it('maps each port through adb reverse on Android; the simulator shares the host and needs none', () => {
+    assert.deepEqual(sigma.reverseCommands({ platform: 'android', serial: 'emulator-5554' }, [47000, 47001]), [
+      ['adb', '-s', 'emulator-5554', 'reverse', 'tcp:47000', 'tcp:47000'],
+      ['adb', '-s', 'emulator-5554', 'reverse', 'tcp:47001', 'tcp:47001'],
+    ])
+    assert.deepEqual(sigma.reverseCommands({ platform: 'ios', udid: 'U' }, [47000]), [])
+  })
+})

@@ -28,13 +28,12 @@ import { buildManifest } from '../../capture/manifest.ts'
 import { createFsStore } from '../../capture/store.ts'
 import type { CaptureStory, Collected, QuarantineEntry, RunFn } from '../../capture/types.ts'
 import type { SigmaWebCaptureConfig, WebViewport } from '../../config.ts'
-import { dataSourceId, redirectSeamOf, type SigmaDataEntry, storeDirOf } from '../../data/data-config.ts'
+import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { holdsScenario } from '../../data/answers.ts'
-import { type FixtureServer, type ReplayMiss, type ReplaySource, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
+import { describeMisses, type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
 import { installChromium, installedChromium, loadPlaywright, type PlaywrightContext, type PlaywrightPage } from '../../deps.ts'
 import { readPngSize } from '../../png.ts'
 import { componentNamesOf, discoverPages } from '../../setup/discover.ts'
-import type { DataSource } from '../../setup/types.ts'
 import type { CollectedTree } from '../../types.ts'
 import { type RawCollection, webCollectorScript } from './collector.ts'
 import { startDevServer } from './server.ts'
@@ -109,39 +108,6 @@ const NAVIGATION_TIMEOUT_MS = 120000
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** The owner's data decisions for the app being captured (the hub's sigma block), and the hub its stores resolve from. */
-export type WebDataInput = { hub: string; entries: Record<string, SigmaDataEntry> }
-
-/** A replayed source: the fixture server's, and the env var pointed at it. */
-type ReplayedSource = ReplaySource & { seam: string }
-
-/**
- * The discovered sources the capture replays: the owner said yes and to include it, and the seam the
- * block names is still the one the code reads. A decision whose source the code no longer has, or
- * whose seam moved, is warned about and not replayed (setup's re-run asks again).
- */
-export function replayedSources(dataSources: readonly DataSource[], data: WebDataInput | null, warn: (line: string) => void): ReplayedSource[] {
-  if (data === null) return []
-  const found = new Map(dataSources.map((source) => [dataSourceId(source), source]))
-  return Object.entries(data.entries).flatMap(([id, entry]): ReplayedSource[] => {
-    if (!entry.consent || !entry.include || entry.seam === null) return []
-    const source = found.get(id)
-    if (source === undefined) {
-      warn(`data source ${id} is in the hub's sigma block but not in the app's code any more: not replayed (re-run sigma setup)`)
-      return []
-    }
-    const seam = redirectSeamOf(source)
-    if (seam !== entry.seam) {
-      warn(`data source ${id}: the code reads ${seam ?? 'no seam'}, the hub's sigma block names ${entry.seam}: not replayed (re-run sigma setup)`)
-      return []
-    }
-    return [{ id, kind: entry.kind, store: storeDirOf(data.hub, entry), seam }]
-  })
-}
-
-/** Misses as a failure names them. */
-const describeMisses = (misses: readonly ReplayMiss[]): string => misses.map((miss) => `no recorded answer for ${miss.request} (${miss.source}, scenario ${miss.scenario})`).join('; ')
-
 /** A host as the network rules name it: `analytics.example.com`, `localhost:4123` for a port. */
 const hostOf = (url: string): string | null => {
   try {
@@ -155,7 +121,7 @@ const hostOf = (url: string): string | null => {
  * Captures every page of the web app in Chromium. Returns the exit code: 0 when the run went
  * through (a failed state is in the manifest, with why).
  */
-export const runWebCapture = async (options: { args: WebCaptureArgs; config: SigmaWebCaptureConfig; data?: WebDataInput | null; log: (line: string) => void; warn: (line: string) => void }): Promise<number> => {
+export const runWebCapture = async (options: { args: WebCaptureArgs; config: SigmaWebCaptureConfig; data?: DataInput | null; log: (line: string) => void; warn: (line: string) => void }): Promise<number> => {
   const { args, config, log, warn } = options
   const appRoot = path.resolve(args.app)
   const runIn: RunFn = (cmd, cmdArgs) =>

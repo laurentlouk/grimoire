@@ -1,0 +1,193 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · React Native · a capture of the app's own routes: no Storybook, data replayed
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  The capture config's `routes` block says which routes are opened, in which scenarios (spec D3,
+//  D7). Sigma starts its fixture server for the replayed sources (the hub's sigma block) and its
+//  route channel, then Metro on the app's normal root (its Storybook switch off), each replayed
+//  seam pointed at the fixture server (Expo inlines EXPO_PUBLIC_* as it bundles), and the run module
+//  naming the channel, the fixture server and the hub's project module. On each device, every route
+//  state is opened from a cold app (route-session.ts), settled and collected as a story is, and
+//  journalled in the same capture folder: the manifest holds stories and routes side by side.
+//  Ctrl-C stops what has started, from the first server on.
+
+import { execFile } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { readGitInfo } from '../../capture/git.ts'
+import { captureAll } from '../../capture/loop.ts'
+import { buildManifest } from '../../capture/manifest.ts'
+import { loadQuarantine } from '../../capture/quarantine.ts'
+import { createFsStore } from '../../capture/store.ts'
+import type { CaptureStory, QuarantineEntry, RunFn } from '../../capture/types.ts'
+import type { SigmaCaptureConfig } from '../../config.ts'
+import { type DataInput, replayedSources } from '../../data/data-config.ts'
+import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
+import { discoverPages } from '../../setup/discover.ts'
+import { reverseCommands } from './launch.ts'
+import { freePort, type Metro, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
+import { type RouteChannel, startRouteChannel } from './route-channel.ts'
+import { createRouteSession } from './route-session.ts'
+import { defaultExportName, planRouteStates, ROUTE_STATE_PREFIX } from './route-states.ts'
+import { type CaptureArgs, pause, quarantineExclusion, resolveTarget } from './run.ts'
+
+/** Who quarantines a route that is not captured, as the manifest says. */
+const ROUTE_SKIP_OWNER = 'sigma route capture'
+
+/** How long a relaunched app may take to reach the channel: its bundle comes from Metro's cache after the first. */
+const BOOT_MS = 180_000
+/** How long the route's screen may take to show after its deep link. */
+const SCREEN_MS = 20_000
+
+/**
+ * Captures the app's own routes on the pinned devices, as the config's `routes` block says.
+ * Returns the exit code: 0 once the run went through (a failed state is in the manifest, with why).
+ */
+export const runRouteCapture = async (options: {
+  args: CaptureArgs
+  config: SigmaCaptureConfig
+  /** The owner's data decisions for this app (the hub's sigma block); null when none. */
+  data: DataInput | null
+  runtimeDir: string
+  cacheDir: string
+  log: (line: string) => void
+  warn: (line: string) => void
+}): Promise<number> => {
+  const { args, config, log, warn } = options
+  const routes = config.routes
+  if (routes === undefined) throw new Error("the capture config has no routes block: sigma setup drafts one (the app's own routes, captured without Storybook)")
+  const appRoot = path.resolve(args.app)
+  const runIn: RunFn = (cmd, cmdArgs) =>
+    new Promise((resolve, reject) => {
+      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
+
+  const outDir = args.out === null ? config.outDir : path.resolve(args.out)
+  mkdirSync(outDir, { recursive: true })
+  const store = createFsStore(outDir)
+  const git = await readGitInfo(runIn, quarantineExclusion(appRoot, config.quarantineFile))
+  const { pages, dataSources, routesDir } = discoverPages(appRoot)
+  const plan = planRouteStates({
+    pages,
+    routesDir,
+    dataSources,
+    scenarios: routes.scenarios,
+    exclude: routes.exclude ?? [],
+    screenOf: (file) => defaultExportName(readFileSync(path.join(appRoot, file), 'utf8')),
+  })
+  const only = args.only === null ? null : new RegExp(args.only)
+  const wanted = (id: string): boolean => only === null || only.test(id)
+  const states = plan.states.filter((state) => wanted(state.id))
+  const journalled = plan.skipped.filter((route) => route.journal && wanted(route.id))
+  log(`${states.length} route states to capture, ${plan.skipped.length} not captured, code version ${git.versionKey}`)
+  for (const route of plan.skipped) log(`  not captured: ${route.id}: ${route.reason}`)
+  const quarantine: QuarantineEntry[] = [
+    ...journalled.map((route) => ({ id: route.id, reason: route.reason, date: new Date().toISOString().slice(0, 10), owner: ROUTE_SKIP_OWNER })),
+    // The owner's own quarantine of route states.
+    ...(config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => held.id.startsWith(ROUTE_STATE_PREFIX) && !journalled.some((route) => route.id === held.id)),
+  ]
+  const replayed = replayedSources(dataSources, options.data, warn)
+
+  // Ctrl-C or a kill stops whatever has started by then.
+  let fixture: FixtureServer | null = null
+  let channel: RouteChannel | null = null
+  let metro: Metro | null = null
+  const stopAll = async (): Promise<void> => {
+    metro?.stop()
+    await channel?.close()
+    await fixture?.close()
+  }
+  let interrupted = false
+  const onSignal = (): void => {
+    interrupted = true
+    void stopAll().finally(() => process.exit(130))
+  }
+  process.once('SIGINT', onSignal)
+  process.once('SIGTERM', onSignal)
+
+  try {
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    const replaying = fixture
+    if (replaying !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${replaying.urlOf(source.id)} (${source.store})`)
+    channel = await startRouteChannel()
+    const open = channel
+    const seams = replaying === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, replaying.urlOf(source.id)]))
+    const overrideConfig = writeMetroOverride({
+      appRoot,
+      runtimeDir: options.runtimeDir,
+      dir: path.join(options.cacheDir, 'metro-routes'),
+      run: { mode: 'routes', channel: open.origin, passThrough: replaying === null ? [] : [replaying.origin], project: routes.project },
+    })
+    const metroPort = await freePort()
+    log(`Starting Metro on ${metroPort} on the app's own root (cache cleared, takes a minute)…`)
+    metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, { ...routes.metro.env, ...seams }))
+
+    const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
+    const stories = [...states.map(toStory), ...journalled.map(toStory)]
+    const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
+    for (const platform of args.platforms) {
+      const target = await resolveTarget(platform, metroPort, config, runIn)
+      const restore = await target.prepare()
+      try {
+        // The emulator reaches the channel and the fixture server at 127.0.0.1, as the simulator does.
+        for (const [cmd, ...cmdArgs] of reverseCommands(target.launchTarget, [open.port, ...(replaying === null ? [] : [Number(new URL(replaying.origin).port)])])) await runIn(cmd as string, cmdArgs)
+        const session = createRouteSession({
+          target: target.launchTarget,
+          app: config.app,
+          states,
+          channel: open,
+          run: runIn,
+          launch: target.commands,
+          values: config.channel,
+          fixture: replaying === null ? null : { select: (scenario) => selectScenario(replaying.origin, scenario), misses: () => takeMisses(replaying.origin) },
+          timeouts: { bootMs: BOOT_MS, answerMs: config.treeTimeoutMs, screenMs: SCREEN_MS },
+          sleep: pause,
+          now: () => Date.now(),
+        })
+        await captureAll({
+          stories,
+          indexIds,
+          quarantine,
+          quarantineLabel: 'the route capture plan',
+          control: { listStories: async () => [], selectStory: session.open },
+          device: target.device,
+          trees: { collect: session.collect, parameters: async () => ({}), motion: () => Promise.reject(new Error('a route state records no clip')) },
+          clips: { record: () => Promise.reject(new Error('a route state records no clip')) },
+          store,
+          versionKey: git.versionKey,
+          settle: config.settle,
+          sleep: pause,
+          now: () => Date.now(),
+          resume: args.resume,
+          again: args.again,
+          onProgress: (result, at, total) =>
+            log(`[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`),
+        })
+      } finally {
+        await restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
+        const [terminate] = target.commands
+        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+      }
+    }
+  } catch (error) {
+    if (interrupted) {
+      await stopAll()
+      process.exit(130)
+    }
+    throw error
+  } finally {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    await stopAll()
+  }
+
+  // Stories and routes side by side: every result the folder holds.
+  const manifest = buildManifest({
+    git,
+    devices: { ios: config.devices.ios, android: config.devices.android },
+    results: [...store.list('ios'), ...store.list('android')],
+  })
+  writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
+  return 0
+}

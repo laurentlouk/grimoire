@@ -28,16 +28,17 @@ import type { NativePlatform } from '../../types.ts'
 import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
-import { launchCommands } from './launch.ts'
+import { launchCommands, type LaunchTarget } from './launch.ts'
 import { freePort, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
 import { prepareAndroid, prepareIos, type Restore } from './prepare-device.ts'
 import type { AppConfig } from './protocol.ts'
 import { createAndroidRecorder, createIosRecorder } from './record.ts'
+import { ROUTE_STATE_PREFIX } from './route-states.ts'
 import { spawnProcess } from './spawn.ts'
 import { type AppChannel, createWsTreeSource, type WebSocketCtor } from './tree-source.ts'
 
 export const CAPTURE_USAGE =
-  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--resume] [--again] [--only <regex>] [--out <dir>]\n'
+  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n'
 
 export type CaptureArgs = {
   hub: string
@@ -50,6 +51,8 @@ export type CaptureArgs = {
   only: string | null
   /** Where captures land, instead of the config's `outDir`. */
   out: string | null
+  /** What is captured: the Storybook stories, the app's own routes (the config's `routes`), or both (routes only when the config has them). */
+  source: 'stories' | 'routes' | 'all'
 }
 
 /** The command line of `sigma capture`, checked; throws naming what is wrong. */
@@ -62,6 +65,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
       app: { type: 'string' },
       config: { type: 'string' },
       platform: { type: 'string', default: 'both' },
+      source: { type: 'string', default: 'all' },
       out: { type: 'string' },
       only: { type: 'string' },
       resume: { type: 'boolean', default: false },
@@ -85,7 +89,9 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
       throw new Error(`--only is not a regular expression: ${only}`)
     }
   }
-  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, out: values.out ?? null }
+  const source = values.source
+  if (source !== 'stories' && source !== 'routes' && source !== 'all') throw new Error('--source must be stories, routes or all')
+  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, out: values.out ?? null, source }
 }
 
 /** The quarantine file as git names it in the app's repository (relative to the app), or null when the app does not hold it. */
@@ -154,10 +160,10 @@ export const createLauncher = (deps: {
   }
 }
 
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** A scratch file the device tools write to, deleted once read. */
-const scratchFile = (name = 'screenshot.png'): ScratchFile => {
+export const scratchFile = (name = 'screenshot.png'): ScratchFile => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-shot-'))
   const file = path.join(dir, name)
   return {
@@ -170,13 +176,15 @@ const scratchFile = (name = 'screenshot.png'): ScratchFile => {
   }
 }
 
-type Target = { device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
+/** A pinned device, found running: its driver, its screen recorder, the launch commands, and how to prepare it (status bar, animations). */
+export type Target = { launchTarget: LaunchTarget; device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
 
-const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn): Promise<Target> => {
+export const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn): Promise<Target> => {
   if (platform === 'ios') {
     const label = config.devices.ios
     const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
+      launchTarget: { platform, udid },
       device: createIosDevice({ udid, label }, runIn, scratchFile),
       recorder: createIosRecorder({ udid }, spawnProcess, scratchFile),
       commands: launchCommands({ platform, udid }, metroPort, config.app),
@@ -186,6 +194,7 @@ const resolveTarget = async (platform: NativePlatform, metroPort: number, config
   const label = config.devices.android
   const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
   return {
+    launchTarget: { platform, serial },
     device: createAndroidDevice({ serial, label }, runIn),
     recorder: createAndroidRecorder({ serial }, spawnProcess, runIn, pause, scratchFile),
     commands: launchCommands({ platform, serial }, metroPort, config.app),
@@ -209,20 +218,22 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   mkdirSync(outDir, { recursive: true })
   const store = createFsStore(outDir)
   const git = await readGitInfo(runIn, quarantineExclusion(appRoot, config.quarantineFile))
-  const quarantine = config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)
+  // A route state's entry (`route-…`) belongs to the route capture (route-run.ts).
+  const quarantine = (config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => !held.id.startsWith(ROUTE_STATE_PREFIX))
   const only = args.only === null ? null : new RegExp(args.only)
 
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
   log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
   const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
-  // Ctrl-C or a kill must not leave Metro (and its control server) behind.
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => {
-      metro.stop()
-      process.exit(130)
-    })
+  // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
+  // route capture may follow in the same process, with its own.
+  const onSignal = (): void => {
+    metro.stop()
+    process.exit(130)
   }
+  process.once('SIGINT', onSignal)
+  process.once('SIGTERM', onSignal)
   const control = createHttpControl(config.controlUrl, fetch)
 
   try {
@@ -281,6 +292,8 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
       }
     }
   } finally {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
     metro.stop()
   }
 

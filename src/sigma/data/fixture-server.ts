@@ -153,6 +153,9 @@ export async function selectScenario(origin: string, scenario: string): Promise<
   if (answer.status !== 204) throw new Error(await answer.text())
 }
 
+/** Misses as a failed state names them. */
+export const describeMisses = (misses: readonly ReplayMiss[]): string => misses.map((miss) => `no recorded answer for ${miss.request} (${miss.source}, scenario ${miss.scenario})`).join('; ')
+
 /** The requests the fixture server at `origin` had no answer for since it was last asked. */
 export async function takeMisses(origin: string): Promise<ReplayMiss[]> {
   const answer = await fetch(`${origin}${CONTROL_MISSES}`)

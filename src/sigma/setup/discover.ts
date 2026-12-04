@@ -599,11 +599,11 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
 export type DiscoveredPage = { route: string; file: string; reaches: string[] }
 
 /**
- * Every page of the app at `root` (sorted by route) and its data sources: what the web driver plans
- * its states from. A page reaches what it imports, and what the layouts and templates of its
+ * Every page of the app at `root` (sorted by route), its data sources and its router's folder: what
+ * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
  * folders import (they wrap it), transitively.
  */
-export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSources: DataSource[] } {
+export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSources: DataSource[]; routesDir: string } {
   const pkg = readPackageJson(root)
   if (pkg === null) throw new Error(`no package.json at ${root}`)
   const kind = appKindOf(pkg.deps)
@@ -645,6 +645,7 @@ export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSour
   return {
     pages: routeFiles.pages.map((page) => ({ route: page.route, file: page.file, reaches: reachOf([page.file, ...wrappers(page.file)]) })).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
+    routesDir: routeFiles.dir,
   }
 }
 

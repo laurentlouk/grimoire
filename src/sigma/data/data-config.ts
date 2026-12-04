@@ -24,6 +24,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import type { DataSource } from '../setup/types.ts'
+import type { ReplaySource } from './fixture-server.ts'
 import { parseRedactPath, type RedactRule } from './pii.ts'
 
 export type SigmaDataEntry = {
@@ -170,3 +171,33 @@ export function appDataForCapture(hub: string, configFile: string): { app: strin
 
 /** Where a source's recordings live: its store, from the hub when relative. */
 export const storeDirOf = (hub: string, entry: SigmaDataEntry): string => path.resolve(hub, entry.store)
+
+/** The owner's data decisions for the app being captured (the hub's sigma block), and the hub its stores resolve from. */
+export type DataInput = { hub: string; entries: Record<string, SigmaDataEntry> }
+
+/** A replayed source: the fixture server's, and the env var pointed at it. */
+export type ReplayedSource = ReplaySource & { seam: string }
+
+/**
+ * The discovered sources the capture replays: the owner said yes and to include it, and the seam the
+ * block names is still the one the code reads. A decision whose source the code no longer has, or
+ * whose seam moved, is warned about and not replayed (setup's re-run asks again).
+ */
+export function replayedSources(dataSources: readonly DataSource[], data: DataInput | null, warn: (line: string) => void): ReplayedSource[] {
+  if (data === null) return []
+  const found = new Map(dataSources.map((source) => [dataSourceId(source), source]))
+  return Object.entries(data.entries).flatMap(([id, entry]): ReplayedSource[] => {
+    if (!entry.consent || !entry.include || entry.seam === null) return []
+    const source = found.get(id)
+    if (source === undefined) {
+      warn(`data source ${id} is in the hub's sigma block but not in the app's code any more: not replayed (re-run sigma setup)`)
+      return []
+    }
+    const seam = redirectSeamOf(source)
+    if (seam !== entry.seam) {
+      warn(`data source ${id}: the code reads ${seam ?? 'no seam'}, the hub's sigma block names ${entry.seam}: not replayed (re-run sigma setup)`)
+      return []
+    }
+    return [{ id, kind: entry.kind, store: storeDirOf(data.hub, entry), seam }]
+  })
+}

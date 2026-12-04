@@ -61,6 +61,7 @@ function shapeProblems(value, shape, at) {
   if (shape === 'string') return typeof value === 'string' ? [] : [`${at} must be a string`]
   if (shape === 'number') return typeof value === 'number' && Number.isFinite(value) ? [] : [`${at} must be a number`]
   if (shape === 'string[]') return Array.isArray(value) && value.every((item) => typeof item === 'string') ? [] : [`${at} must be a list of strings`]
+  if (shape === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value) ? [] : [`${at} must be an object`]
   if (shape === 'string{}') {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of strings`]
     return Object.entries(value).flatMap(([key, inner]) => (typeof inner === 'string' ? [] : [`${at}.${key} must be a string`]))
@@ -125,6 +126,12 @@ const CAPTURE_SHAPE = {
   outDir: 'string',
   channel: { assetHosts: 'string[]', screenTitles: 'string[]', edgeToEdgeTitles: 'string[]' },
   assets: nullable({ bucket: 'string', region: 'string', host: 'string', snapshot: 'string' }),
+  routes: optional({
+    metro: { env: 'string{}' },
+    project: nullable('string'),
+    exclude: optional('string[]'),
+    scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }], prepare: nullable('object') }],
+  }),
 }
 
 /** Problems a well-shaped capture config can still have: counts and timings out of range, a control URL that is not one. */
@@ -141,7 +148,16 @@ function captureValueProblems(value) {
     ...atLeast('treeTimeoutMs', record['treeTimeoutMs'], 1),
     ...atLeast('restartEvery', record['restartEvery'], 0),
     ...(typeof url === 'string' && !/^https?:\/\/[^/]/.test(url) ? ['controlUrl must be an http:// or https:// address'] : []),
+    ...folderProblems(recordOf(record['routes'])['exclude'], 'routes.exclude'),
+    ...scenarioProblems(recordOf(record['routes'])['scenarios'], 'routes.scenarios', 'route'),
   ]
+}
+
+/** Each listed folder that is not one of the app's, relative to its root. */
+function folderProblems(folders, at) {
+  return (Array.isArray(folders) ? folders : []).flatMap((folder, index) =>
+    typeof folder === 'string' && (folder === '' || path.isAbsolute(folder) || folder.split('/').includes('..')) ? [`${at}[${index}] must be a folder of the app, relative to its root`] : [],
+  )
 }
 
 /** The capture config `value` stands for (its `$` comments dropped), its paths resolved from `hub`, or an error naming every problem in it. */
@@ -154,6 +170,7 @@ function parseCaptureConfig(value, hub) {
     quarantineFile: config.quarantineFile === null ? null : path.resolve(hub, config.quarantineFile),
     outDir: path.resolve(hub, config.outDir),
     assets: config.assets && { ...config.assets, snapshot: path.resolve(hub, config.assets.snapshot) },
+    ...(config.routes === undefined ? {} : { routes: { ...config.routes, project: config.routes.project === null ? null : path.resolve(hub, config.routes.project) } }),
   }
 }
 
@@ -214,22 +231,20 @@ function webCaptureValueProblems(value) {
     }),
     ...(locales !== null && typeof locales['segment'] === 'string' && !/^\[[^[\]./]+\]$/.test(locales['segment']) ? ["locales.segment must be a dynamic segment, like '[lng]'"] : []),
     ...(locales !== null && Array.isArray(locales['values']) && locales['values'].length === 0 ? ['locales.values must name at least one locale'] : []),
-    ...exclude.flatMap((folder, index) =>
-      typeof folder === 'string' && (folder === '' || path.isAbsolute(folder) || folder.split('/').includes('..')) ? [`exclude[${index}] must be a folder of the app, relative to its root`] : [],
-    ),
+    ...folderProblems(exclude, 'exclude'),
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
-    ...scenarioProblems(recordOf(record['data'])['scenarios']),
+    ...scenarioProblems(recordOf(record['data'])['scenarios'], 'data.scenarios', 'page'),
   ]
 }
 
-/** Problems well-shaped data scenarios can still have: a bad or repeated name, no page, a route that is not one. */
-function scenarioProblems(scenarios) {
+/** Problems well-shaped scenarios (`at`: a web capture's data scenarios, a React Native app's route scenarios) can still have: a bad or repeated name, no page, a route that is not one. */
+function scenarioProblems(scenarios, list, unit) {
   if (!Array.isArray(scenarios)) return []
   const seen = new Set()
   return scenarios.flatMap((scenario, index) => {
-    const at = `data.scenarios[${index}]`
+    const at = `${list}[${index}]`
     const { name, pages } = recordOf(scenario)
     const problems = (Array.isArray(pages) ? pages : []).flatMap((page, pageIndex) => {
       const route = recordOf(page)['route']
@@ -237,7 +252,7 @@ function scenarioProblems(scenarios) {
     })
     if (typeof name === 'string' && seen.has(name)) problems.push(`${at}.name ${name} is named twice`)
     if (typeof name === 'string') seen.add(name)
-    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one page`)
+    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one ${unit}`)
     if (typeof name === 'string' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) problems.push(`${at}.name must be letters, digits, - and _`)
     return problems
   })
@@ -1044,8 +1059,8 @@ function discoverApp(root, name, repo, skip = []) {
 // ── a web app's pages, and what each reaches ──
 
 /**
- * Every page of the app at `root` (sorted by route) and its data sources: what the web driver plans
- * its states from. A page reaches what it imports, and what the layouts and templates of its
+ * Every page of the app at `root` (sorted by route), its data sources and its router's folder: what
+ * the web driver plans its states from, and the React Native driver its route states. A page reaches what it imports, and what the layouts and templates of its
  * folders import (they wrap it), transitively.
  */
 function discoverPages(root) {
@@ -1090,6 +1105,7 @@ function discoverPages(root) {
   return {
     pages: routeFiles.pages.map((page) => ({ route: page.route, file: page.file, reaches: reachOf([page.file, ...wrappers(page.file)]) })).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
+    routesDir: routeFiles.dir,
   }
 }
 
@@ -2213,4 +2229,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 db62e23a11e398b6849f92bc9cbd4d074440d1e77519d809e11cfc6520063c44 · body 678ce1cfaa97e4c628a321272c3ed30e8c44ad786bffcd86e9977e5271e1f09d · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 41f9e6087cac1d2974634d7cde43ab393cfe2bc27b402239d448a426c9676358 · body 4b0b42c29b62263f8221582ada1f111252632662c704eae5fd95a83e8d792b99 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

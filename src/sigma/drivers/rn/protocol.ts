@@ -18,6 +18,16 @@ export const MOTION_EVENT = 'sigma/motion'
 export const MOTION_DONE_EVENT = 'sigma/motion-done'
 export const RUNNER_ID = 'sigma-runner'
 
+/**
+ * Route mode (the app's own routes, no Storybook): the runner holds a plain HTTP channel the
+ * runtime polls (route-channel.ts). The app's side is tools/sigma/app/route.ts.
+ */
+export const HELLO_PATH = '/sigma/hello'
+export const NEXT_PATH = '/sigma/next'
+export const ANSWER_PATH = '/sigma/answer'
+/** Put the app in a state before its route opens: the project module prepares it. Answered with the request id, or an error. */
+export const PREPARE_EVENT = 'sigma/prepare'
+
 /** The project's values the app applies, from the capture config. */
 export type AppConfig = {
   /** Hosts whose https images a capture may load and waits for. */

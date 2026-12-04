@@ -96,3 +96,52 @@ test('readCaptureConfig names a file it cannot read', () => {
   writeFileSync(file, '{ not json')
   assert.throws(() => sigma.readCaptureConfig(file, HUB), (error) => error.message.startsWith(`cannot read the capture config ${file}: `))
 })
+
+/** The routes block: a capture of the app's own routes, no Storybook (spec D3, D7). */
+const ROUTES = {
+  metro: { env: { EXPO_PUBLIC_STORYBOOK_ENABLED: 'false' } },
+  project: 'sigma/app/routes.project.js',
+  exclude: ['components/canvas'],
+  scenarios: [
+    { name: 'signed-out', pages: [{ route: '/auth', params: {} }], prepare: null },
+    { $comment: 'a session through the project module', name: 'filled', pages: [{ route: '/chat/[id]', params: { id: ['o1'] } }], prepare: { session: 'story-user', unread: 2 } },
+  ],
+}
+
+test('parseCaptureConfig reads a routes block: its project module resolved from the hub, the prepare values kept as written', () => {
+  const parsed = sigma.parseCaptureConfig({ ...CONFIG, routes: ROUTES }, HUB)
+  assert.deepEqual(parsed.routes, {
+    metro: { env: { EXPO_PUBLIC_STORYBOOK_ENABLED: 'false' } },
+    project: '/work/hub/sigma/app/routes.project.js',
+    exclude: ['components/canvas'],
+    scenarios: [
+      { name: 'signed-out', pages: [{ route: '/auth', params: {} }], prepare: null },
+      { name: 'filled', pages: [{ route: '/chat/[id]', params: { id: ['o1'] } }], prepare: { session: 'story-user', unread: 2 } },
+    ],
+  })
+  assert.equal(sigma.parseCaptureConfig(CONFIG, HUB).routes, undefined)
+  assert.equal(sigma.parseCaptureConfig({ ...CONFIG, routes: { ...ROUTES, project: null } }, HUB).routes.project, null)
+})
+
+test('parseCaptureConfig names what is wrong in a routes block', () => {
+  const routes = {
+    metro: { env: {} },
+    project: 3,
+    exclude: ['../outside'],
+    scenarios: [
+      { name: 'a', pages: [{ route: 'auth', params: {} }], prepare: ['not', 'an', 'object'] },
+      { name: 'a', pages: [], prepare: null },
+    ],
+  }
+  assert.throws(() => sigma.parseCaptureConfig({ ...CONFIG, routes }, HUB), {
+    message: [
+      'the capture config is not valid:',
+      '  routes.project must be a string',
+      '  routes.scenarios[0].prepare must be an object',
+      '  routes.exclude[0] must be a folder of the app, relative to its root',
+      "  routes.scenarios[0].pages[0].route must start with '/'",
+      '  routes.scenarios[1].name a is named twice',
+      '  routes.scenarios[1].pages must name at least one route',
+    ].join('\n'),
+  })
+})

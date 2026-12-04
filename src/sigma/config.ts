@@ -66,7 +66,7 @@ export type SigmaBuildConfig = {
   }
 }
 
-type Shape = 'string' | 'number' | 'string[]' | 'string{}' | 'string[]{}' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
+type Shape = 'string' | 'number' | 'string[]' | 'string{}' | 'string[]{}' | 'object' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
 
 const nullable = (shape: Shape): Shape => ['nullable', shape]
 /** A key that may be left out (a setting only one kind of app has). */
@@ -110,6 +110,7 @@ function shapeProblems(value: unknown, shape: Shape | Shape[] | string, at: stri
   if (shape === 'string') return typeof value === 'string' ? [] : [`${at} must be a string`]
   if (shape === 'number') return typeof value === 'number' && Number.isFinite(value) ? [] : [`${at} must be a number`]
   if (shape === 'string[]') return Array.isArray(value) && value.every((item) => typeof item === 'string') ? [] : [`${at} must be a list of strings`]
+  if (shape === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value) ? [] : [`${at} must be an object`]
   if (shape === 'string{}') {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of strings`]
     return Object.entries(value).flatMap(([key, inner]) => (typeof inner === 'string' ? [] : [`${at}.${key} must be a string`]))
@@ -186,6 +187,23 @@ export type SigmaCaptureConfig = {
   channel: { assetHosts: string[]; screenTitles: string[]; edgeToEdgeTitles: string[] }
   /** The asset CDN's bucket `sigma assets` lists, and where its snapshot is written (absolute once read); null for none. */
   assets: { bucket: string; region: string; host: string; snapshot: string } | null
+  /** A capture of the app's own routes, without Storybook (spec D3, D7). Absent: stories only. */
+  routes?: SigmaRoutesConfig
+}
+
+/** How Sigma captures the app's own routes: each opened by deep link, once per route scenario naming it (drivers/rn/route-states.ts). */
+export type SigmaRoutesConfig = {
+  /** Metro's switches for the app's normal root (its Storybook flag off). */
+  metro: { env: Record<string, string> }
+  /**
+   * The hub's project module (absolute once read; null for none), bundled into the app for the run:
+   * its `prepare(values)` puts the app in a state before the route opens (a session, say).
+   */
+  project: string | null
+  /** Folders of the app left out of the board. Absent: none. */
+  exclude?: string[]
+  /** Each scenario: the routes it opens, the values of their dynamic segments, and its project module's values. */
+  scenarios: { name: string; pages: { route: string; params: Record<string, string[]> }[]; prepare: Record<string, unknown> | null }[]
 }
 
 const CAPTURE_SHAPE: Shape = {
@@ -200,6 +218,12 @@ const CAPTURE_SHAPE: Shape = {
   outDir: 'string',
   channel: { assetHosts: 'string[]', screenTitles: 'string[]', edgeToEdgeTitles: 'string[]' },
   assets: nullable({ bucket: 'string', region: 'string', host: 'string', snapshot: 'string' }),
+  routes: optional({
+    metro: { env: 'string{}' },
+    project: nullable('string'),
+    exclude: optional('string[]'),
+    scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }], prepare: nullable('object') }],
+  }),
 }
 
 /** Problems a well-shaped capture config can still have: counts and timings out of range, a control URL that is not one. */
@@ -216,7 +240,16 @@ function captureValueProblems(value: unknown): string[] {
     ...atLeast('treeTimeoutMs', record['treeTimeoutMs'], 1),
     ...atLeast('restartEvery', record['restartEvery'], 0),
     ...(typeof url === 'string' && !/^https?:\/\/[^/]/.test(url) ? ['controlUrl must be an http:// or https:// address'] : []),
+    ...folderProblems(recordOf(record['routes'])['exclude'], 'routes.exclude'),
+    ...scenarioProblems(recordOf(record['routes'])['scenarios'], 'routes.scenarios', 'route'),
   ]
+}
+
+/** Each listed folder that is not one of the app's, relative to its root. */
+function folderProblems(folders: unknown, at: string): string[] {
+  return (Array.isArray(folders) ? folders : []).flatMap((folder, index) =>
+    typeof folder === 'string' && (folder === '' || path.isAbsolute(folder) || folder.split('/').includes('..')) ? [`${at}[${index}] must be a folder of the app, relative to its root`] : [],
+  )
 }
 
 /** The capture config `value` stands for (its `$` comments dropped), its paths resolved from `hub`, or an error naming every problem in it. */
@@ -229,6 +262,7 @@ export function parseCaptureConfig(value: unknown, hub: string): SigmaCaptureCon
     quarantineFile: config.quarantineFile === null ? null : path.resolve(hub, config.quarantineFile),
     outDir: path.resolve(hub, config.outDir),
     assets: config.assets && { ...config.assets, snapshot: path.resolve(hub, config.assets.snapshot) },
+    ...(config.routes === undefined ? {} : { routes: { ...config.routes, project: config.routes.project === null ? null : path.resolve(hub, config.routes.project) } }),
   }
 }
 
@@ -320,22 +354,20 @@ function webCaptureValueProblems(value: unknown): string[] {
     }),
     ...(locales !== null && typeof locales['segment'] === 'string' && !/^\[[^[\]./]+\]$/.test(locales['segment']) ? ["locales.segment must be a dynamic segment, like '[lng]'"] : []),
     ...(locales !== null && Array.isArray(locales['values']) && locales['values'].length === 0 ? ['locales.values must name at least one locale'] : []),
-    ...exclude.flatMap((folder, index) =>
-      typeof folder === 'string' && (folder === '' || path.isAbsolute(folder) || folder.split('/').includes('..')) ? [`exclude[${index}] must be a folder of the app, relative to its root`] : [],
-    ),
+    ...folderProblems(exclude, 'exclude'),
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
-    ...scenarioProblems(recordOf(record['data'])['scenarios']),
+    ...scenarioProblems(recordOf(record['data'])['scenarios'], 'data.scenarios', 'page'),
   ]
 }
 
-/** Problems well-shaped data scenarios can still have: a bad or repeated name, no page, a route that is not one. */
-function scenarioProblems(scenarios: unknown): string[] {
+/** Problems well-shaped scenarios (`at`: a web capture's data scenarios, a React Native app's route scenarios) can still have: a bad or repeated name, no page, a route that is not one. */
+function scenarioProblems(scenarios: unknown, list: string, unit: 'page' | 'route'): string[] {
   if (!Array.isArray(scenarios)) return []
   const seen = new Set<string>()
   return scenarios.flatMap((scenario: unknown, index: number) => {
-    const at = `data.scenarios[${index}]`
+    const at = `${list}[${index}]`
     const { name, pages } = recordOf(scenario)
     const problems = (Array.isArray(pages) ? pages : []).flatMap((page: unknown, pageIndex: number) => {
       const route = recordOf(page)['route']
@@ -343,7 +375,7 @@ function scenarioProblems(scenarios: unknown): string[] {
     })
     if (typeof name === 'string' && seen.has(name)) problems.push(`${at}.name ${name} is named twice`)
     if (typeof name === 'string') seen.add(name)
-    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one page`)
+    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one ${unit}`)
     if (typeof name === 'string' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) problems.push(`${at}.name must be letters, digits, - and _`)
     return problems
   })
