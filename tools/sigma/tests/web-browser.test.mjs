@@ -26,7 +26,7 @@ test('sigma install-browser without --yes downloads nothing: it says what it wou
     { status: result.status, stdout: result.stdout, files: readdirSync(dir) },
     {
       status: 1,
-      stdout: `Chromium is not installed. Capturing a web app needs it: Playwright's Chromium, about 150 MB, downloaded into ${dir}.\nRun again with --yes to download it.\n`,
+      stdout: `Chromium is not installed. Capturing a web app needs it: Playwright's Chromium, about 250 MB to download (600 MB on disk), into ${dir}.\nRun again with --yes to download it.\n`,
       files: [],
     },
   )

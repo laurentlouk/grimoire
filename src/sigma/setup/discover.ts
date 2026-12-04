@@ -498,6 +498,78 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
   }
 }
 
+// ── a web app's pages, and what each reaches ──
+
+/** One page of a file router, with every app file it reaches through imports, its layouts' included. */
+export type DiscoveredPage = { route: string; file: string; reaches: string[] }
+
+/**
+ * Every page of the app at `root` (sorted by route) and its data sources: what the web driver plans
+ * its states from. A page reaches what it imports, and what the layouts and templates of its
+ * folders import (they wrap it), transitively.
+ */
+export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSources: DataSource[] } {
+  const pkg = readPackageJson(root)
+  if (pkg === null) throw new Error(`no package.json at ${root}`)
+  const kind = appKindOf(pkg.deps)
+  const files = filesOf(root, new Set())
+  const known = new Set(files)
+  const alias = aliasOf(root)
+  const resolveFrom = (from: string, spec: string): string | null => resolveLocal(from, spec, alias, known)
+  const sources: SourceFile[] = files
+    .filter((file) => SOURCE_FILE.test(file) && !isTestSource(file))
+    .map((file) => {
+      const text = readText(path.join(root, file)) ?? ''
+      return { file, text, imports: importsIn(text), env: envReadsIn(text) }
+    })
+  const routeFiles = routeFilesOf(files, kind, pkg.deps)
+  if (routeFiles === null) throw new Error(`no file router at ${root}`)
+  const importsOf = new Map(sources.map((source) => [source.file, source.imports.map((spec) => resolveFrom(source.file, spec)).filter((file): file is string => file !== null)]))
+  const wrappers = (page: string): string[] => {
+    const found: string[] = []
+    for (let dir = path.posix.dirname(page); dir === routeFiles.dir || dir.startsWith(`${routeFiles.dir}/`); dir = path.posix.dirname(dir)) {
+      found.push(...files.filter((file) => path.posix.dirname(file) === dir && /^(layout|template)\.[jt]sx?$/.test(path.posix.basename(file))))
+    }
+    return found
+  }
+  const reachOf = (starts: string[]): string[] => {
+    const seen = new Set<string>(starts)
+    const queue = [...starts]
+    for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+      for (const next of importsOf.get(file) ?? []) {
+        if (!seen.has(next)) {
+          seen.add(next)
+          queue.push(next)
+        }
+      }
+    }
+    return [...seen].sort()
+  }
+  const appSources = sources.filter((source) => source.file.includes('/') && !TOOLING_AT_ROOT.has(source.file.split('/')[0] ?? ''))
+  const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
+  return {
+    pages: routeFiles.pages.map((page) => ({ route: page.route, file: page.file, reaches: reachOf([page.file, ...wrappers(page.file)]) })).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
+    dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
+  }
+}
+
+const COMPONENT_DECLARATION = /\b(?:function|class)\s+([A-Z][A-Za-z0-9_]*)|\b(?:const|let|var)\s+([A-Z][A-Za-z0-9_]*)\s*[:=]/g
+
+/**
+ * The names the app's own sources declare in component case (`function Navbar`, `const Button =`):
+ * what an owner of a captured element must be called to be one of the app's components, not the
+ * framework's or a library's. Read from the files alone, tests left out.
+ */
+export function componentNamesOf(root: string): Set<string> {
+  const names = new Set<string>()
+  for (const file of filesOf(root, new Set())) {
+    if (!/\.[jt]sx?$/.test(file) || isTestSource(file) || TOOLING_AT_ROOT.has(file.split('/')[0] ?? '')) continue
+    for (const match of (readText(path.join(root, file)) ?? '').matchAll(COMPONENT_DECLARATION)) names.add(match[1] ?? match[2] ?? '')
+  }
+  names.delete('')
+  return names
+}
+
 // ── devices ──
 
 /** Every available simulator `xcrun simctl list devices available -j` lists, with its runtime (`iOS-27-2`). */

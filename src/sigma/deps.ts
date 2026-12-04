@@ -9,7 +9,7 @@
 //    3. <user cache>/grimoire/sigma-deps/<lockfile hash>/node_modules
 //  and installed into 3 with `npm ci --omit=dev` (integrity-checked against the lockfile) when
 //  none has it. Comparing two captures never needs it: only a build reads the project's code, and
-//  only a web capture drives a browser. Playwright's Chromium (~150 MB) is another matter: it is
+//  only a web capture drives a browser. Playwright's Chromium (~250 MB) is another matter: it is
 //  downloaded only after the owner says yes (`sigma install-browser --yes`), into its own folder.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -40,7 +40,7 @@ export function sigmaCacheDir(): string {
 
 /**
  * Where Playwright keeps the browser it downloads (`PLAYWRIGHT_BROWSERS_PATH`): GRIMOIRE_SIGMA_BROWSERS,
- * else a folder of the user cache that a change of the lockfile does not move, so the ~150 MB are
+ * else a folder of the user cache that a change of the lockfile does not move, so the ~250 MB are
  * downloaded once.
  */
 export function sigmaBrowsersDir(): string {
@@ -77,7 +77,7 @@ export type PlaywrightApi = {
 
 export type PlaywrightBrowser = {
   version(): string
-  newContext(options: { viewport: { width: number; height: number }; deviceScaleFactor: number; locale?: string; reducedMotion?: 'reduce'; colorScheme?: 'light'; serviceWorkers?: 'block' }): Promise<PlaywrightContext>
+  newContext(options: { viewport: { width: number; height: number }; deviceScaleFactor: number; locale?: string; timezoneId?: string; reducedMotion?: 'reduce'; colorScheme?: 'light'; serviceWorkers?: 'block' }): Promise<PlaywrightContext>
   close(): Promise<void>
 }
 
@@ -120,7 +120,7 @@ export function installedChromium(playwright: PlaywrightApi): string | null {
 }
 
 /** What the owner is told before Chromium is downloaded. */
-export const browserConsentText = (): string => `Playwright's Chromium, about 150 MB, downloaded into ${sigmaBrowsersDir()}.`
+export const browserConsentText = (): string => `Playwright's Chromium, about 250 MB to download (600 MB on disk), into ${sigmaBrowsersDir()}.`
 
 /** Downloads Playwright's Chromium into `sigmaBrowsersDir()`: only ever called after the owner said yes. */
 export function installChromium(log: (line: string) => void = () => {}): void {

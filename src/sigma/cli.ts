@@ -81,16 +81,22 @@ import { createHttpControl } from './drivers/rn/control.ts'
 import { createAndroidDevice, createIosDevice } from './drivers/rn/devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './drivers/rn/discover.ts'
 import { launchCommands } from './drivers/rn/launch.ts'
-import { metroEnv, metroOverrideSource, writeMetroOverride } from './drivers/rn/metro.ts'
+import { freePort, metroEnv, metroOverrideSource, writeMetroOverride } from './drivers/rn/metro.ts'
 import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
 import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
 import { CAPTURE_USAGE, createLauncher, parseCaptureArgs, quarantineExclusion, runCapture } from './drivers/rn/run.ts'
 import { spawnProcess } from './drivers/rn/spawn.ts'
+import { WEB_CSS_PROPERTIES, webCollectorScript } from './drivers/web/collector.ts'
+import { parseCssGradients, webTreeNode } from './drivers/web/tree.ts'
+import { planWebStates } from './drivers/web/states.ts'
+import { startDevServer } from './drivers/web/server.ts'
+import { parseWebCaptureArgs, runWebCapture, WEB_CAPTURE_USAGE } from './drivers/web/run.ts'
+import { parseCssColor } from './css-color.ts'
 import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source.ts'
 import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops, writeSite } from './generator/site.ts'
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
-import { devicesOf, discoverApp, discoverHub, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
+import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
 import { draftBuildConfig, draftCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
 import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
@@ -113,6 +119,7 @@ export {
   clipReport,
   colorConstantsOf,
   colorId,
+  componentNamesOf,
   compareCaptures,
   createAndroidDevice,
   createAndroidRecorder,
@@ -132,6 +139,7 @@ export {
   devicesOf,
   discoverApp,
   discoverHub,
+  discoverPages,
   draftBuildConfig,
   draftCaptureConfig,
   encodePng,
@@ -143,12 +151,14 @@ export {
   formatDiscovery,
   formatReport,
   formatSetupReport,
+  freePort,
   groupsOf,
   hasVisibleContent,
   hookLinesOf,
   imageHash,
   indexHtml,
   isAssetCdnUri,
+  installedChromium,
   isWebCaptureConfig,
   isRouteFile,
   jsonDifferences,
@@ -158,6 +168,7 @@ export {
   listAssetSnapshot,
   listDeviceInventory,
   loadAssetBuilders,
+  loadPlaywright,
   loadQuarantine,
   loadToolchain,
   loadTypeScript,
@@ -171,13 +182,17 @@ export {
   paletteOf,
   parseAssetImageError,
   parseAvds,
+  parseCssColor,
+  parseCssGradients,
   parseBuildConfig,
   parseCaptureArgs,
   parseCaptureConfig,
   parseLeadingFreeze,
   parseMotion,
   parseSimctlDevices,
+  parseWebCaptureArgs,
   parseWebCaptureConfig,
+  planWebStates,
   prepareAndroid,
   prepareIos,
   quarantineExclusion,
@@ -195,6 +210,7 @@ export {
   routePathOf,
   runBuild,
   runSetup,
+  runWebCapture,
   scalesOf,
   settle,
   SettleTimeoutError,
@@ -203,6 +219,7 @@ export {
   sigmaBrowsersDir,
   sigmaCacheDir,
   spawnProcess,
+  startDevServer,
   StateFailedError,
   storyArea,
   storyDataScript,
@@ -216,6 +233,9 @@ export {
   transcodeClip,
   TreeTimeoutError,
   unionLiterals,
+  WEB_CSS_PROPERTIES,
+  webCollectorScript,
+  webTreeNode,
   writeCrops,
   writeMetroOverride,
   writeSite,
@@ -281,7 +301,39 @@ async function buildMain(args: string[]): Promise<number> {
 /** Sigma's React Native runtime, beside this built file: what the generated Metro config resolves the app's hook to. */
 const RUNTIME_DIR = fileURLToPath(new URL('./app', import.meta.url))
 
+/** `sigma capture` on a web capture config (it says `"platform": "web"`): every page of the app in Chromium. */
+async function webCaptureMain(args: string[], configFile: string, hub: string): Promise<number> {
+  let parsed: ReturnType<typeof parseWebCaptureArgs>
+  try {
+    parsed = parseWebCaptureArgs(args)
+  } catch (error) {
+    process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n${WEB_CAPTURE_USAGE}`)
+    return 2
+  }
+  try {
+    const config = readWebCaptureConfig(configFile, resolve(hub))
+    return await runWebCapture({ args: parsed, config, log: (line) => process.stdout.write(`${line}\n`), warn: (line) => process.stderr.write(`${line}\n`) })
+  } catch (error) {
+    process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/** The JSON at `file`, or undefined when it cannot be read: the readers name the problem. */
+const peekJson = (file: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
 async function captureMain(args: string[]): Promise<number> {
+  const configAt = args.indexOf('--config')
+  const hubAt = args.indexOf('--hub')
+  const configFile = configAt >= 0 ? args[configAt + 1] : undefined
+  const hub = hubAt >= 0 ? args[hubAt + 1] : undefined
+  if (configFile !== undefined && hub !== undefined && isWebCaptureConfig(peekJson(configFile))) return webCaptureMain(args, configFile, hub)
   let parsed: ReturnType<typeof parseCaptureArgs>
   try {
     parsed = parseCaptureArgs(args)

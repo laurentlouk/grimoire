@@ -1,0 +1,247 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · web · the collector Chromium runs before the app's own scripts
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Installed with Playwright's `addInitScript`, so it is there before React loads. It puts up a
+//  minimal `__REACT_DEVTOOLS_GLOBAL_HOOK__`, as React DevTools and react-scan do: React hands it
+//  each renderer (`inject`, with its `bundleType`: 1 in a development build, 0 in production) and
+//  each root it commits (`onCommitFiberRoot`). On `__SIGMA__.collect()` it walks the fibers of the
+//  root drawn into the document into raw host elements: each element's tag, test id, classes,
+//  own text, a whitelist of computed styles, its box in document coordinates, an image's source,
+//  and the components that own it, root first, each with a key per instance.
+//
+//  The owners come from two places. A client component is a fiber of its own. A server component
+//  never reaches the browser as a fiber: React 19 keeps it in the `_debugInfo` of the fibers it
+//  rendered, in a development build. Both are read, so a page's server components own its
+//  elements too.
+//
+//  The script is this file's `installSigmaCollector`, sent as its source: it uses nothing from
+//  outside its own body. What it returns is mapped to the tree contract in Node (tree.ts).
+
+/** The computed styles the collector reads from every element, as CSS names them. */
+export const WEB_CSS_PROPERTIES = [
+  'display',
+  'visibility',
+  'opacity',
+  'overflow-x',
+  'overflow-y',
+  'color',
+  'background-color',
+  'background-image',
+  'border-top-width',
+  'border-right-width',
+  'border-bottom-width',
+  'border-left-width',
+  'border-top-style',
+  'border-right-style',
+  'border-bottom-style',
+  'border-left-style',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'border-top-left-radius',
+  'border-top-right-radius',
+  'border-bottom-right-radius',
+  'border-bottom-left-radius',
+  'padding-top',
+  'padding-right',
+  'padding-bottom',
+  'padding-left',
+  'margin-top',
+  'margin-right',
+  'margin-bottom',
+  'margin-left',
+  'row-gap',
+  'column-gap',
+  'font-family',
+  'font-size',
+  'font-weight',
+  'font-style',
+  'line-height',
+  'letter-spacing',
+  'box-shadow',
+]
+
+/** One owner of an element: a component's name, and a key shared by every element one instance of it renders. */
+export type RawOwner = { name: string; key: number }
+
+/** One host element, as the collector reads it in the page. */
+export type RawWebNode = {
+  tag: string
+  testID: string | null
+  className: string | null
+  /** The whitelisted computed styles (`WEB_CSS_PROPERTIES`), as the browser serialises them. */
+  css: Record<string, string>
+  /** The element's own text (its text nodes, not its children's), whitespace collapsed; null for none. */
+  text: string | null
+  owners: RawOwner[]
+  /** CSS pixels, document coordinates (the page scrolled to its top). */
+  box: { x: number; y: number; width: number; height: number }
+  /** An image's `currentSrc`; null for any other element. */
+  src: string | null
+  children: RawWebNode[]
+}
+
+export type RawCollection = {
+  /** The `<html>` element of the document's root; null when React committed none. */
+  root: RawWebNode | null
+  /** The renderer that drew it: `bundleType` 1 in a development build, 0 in production. */
+  renderer: { bundleType: number; version: string } | null
+}
+
+/** The slice of the page's globals the collector touches (Sigma's sources have no DOM types). */
+type ElementLike = {
+  localName: string
+  getAttribute(name: string): string | null
+  getBoundingClientRect(): { x: number; y: number; width: number; height: number }
+  childNodes: ArrayLike<{ nodeType: number; nodeValue: string | null }>
+  currentSrc?: string
+  src?: string
+}
+type FiberLike = {
+  tag: number
+  type: unknown
+  stateNode: unknown
+  child: FiberLike | null
+  sibling: FiberLike | null
+  _debugInfo?: unknown
+}
+type RootLike = { containerInfo?: unknown; current: FiberLike }
+type Renderer = { bundleType?: unknown; version?: unknown }
+type PageGlobal = {
+  document: unknown
+  scrollX: number
+  scrollY: number
+  getComputedStyle(element: ElementLike): { getPropertyValue(name: string): string }
+  __REACT_DEVTOOLS_GLOBAL_HOOK__?: Record<string, unknown>
+  __SIGMA__?: { collect(): RawCollection }
+}
+
+/** The collector itself: runs in the page, before the app's scripts. Self-contained by design. */
+export function installSigmaCollector(page: PageGlobal, properties: string[]): void {
+  const renderers = new Map<number, Renderer>()
+  /** Each committed root, with the renderer that committed it. */
+  const roots = new Map<RootLike, number>()
+  let lastRendererId = 0
+  const existing = page.__REACT_DEVTOOLS_GLOBAL_HOOK__
+  const hook: Record<string, unknown> = existing ?? {}
+  const previousInject = typeof hook['inject'] === 'function' ? (hook['inject'] as (renderer: Renderer) => number) : null
+  const previousCommit = typeof hook['onCommitFiberRoot'] === 'function' ? (hook['onCommitFiberRoot'] as (id: number, root: RootLike, ...rest: unknown[]) => void) : null
+  hook['supportsFiber'] = true
+  hook['renderers'] ??= renderers
+  hook['inject'] = (renderer: Renderer): number => {
+    const id = previousInject ? previousInject(renderer) : ++lastRendererId
+    renderers.set(id, renderer)
+    return id
+  }
+  hook['onCommitFiberRoot'] = (id: number, root: RootLike, ...rest: unknown[]): void => {
+    roots.set(root, id)
+    if (previousCommit) previousCommit(id, root, ...rest)
+  }
+  hook['onCommitFiberUnmount'] ??= () => undefined
+  hook['onPostCommitFiberRoot'] ??= () => undefined
+  hook['checkDCE'] ??= () => undefined
+  page.__REACT_DEVTOOLS_GLOBAL_HOOK__ = hook
+
+  const HOST = 5
+  const HOST_SINGLETON = 27
+  const COMPOSITE = [0, 1, 11, 14, 15]
+  const SKIPPED_TAGS = ['head', 'script', 'style', 'link', 'meta', 'title', 'noscript', 'template', 'base']
+
+  const nameOf = (type: unknown): string | null => {
+    if (typeof type === 'function') {
+      const named = type as { displayName?: unknown; name?: unknown }
+      if (typeof named.displayName === 'string' && named.displayName) return named.displayName
+      return typeof named.name === 'string' && named.name ? named.name : null
+    }
+    if (typeof type === 'object' && type !== null) {
+      const named = type as { displayName?: unknown; render?: unknown; type?: unknown }
+      if (typeof named.displayName === 'string' && named.displayName) return named.displayName
+      return nameOf(named.render) ?? nameOf(named.type)
+    }
+    return null
+  }
+
+  const collect = (): RawCollection => {
+    const keys = new WeakMap<object, number>()
+    let nextKey = 1
+    const keyOf = (thing: object): number => {
+      let key = keys.get(thing)
+      if (key === undefined) {
+        key = nextKey++
+        keys.set(thing, key)
+      }
+      return key
+    }
+    const withOwner = (owners: RawOwner[], name: string, key: number): RawOwner[] => {
+      const last = owners[owners.length - 1]
+      return last !== undefined && last.name === name && last.key === key ? owners : [...owners, { name, key }]
+    }
+    const round = (value: number): number => Math.round(value * 1000) / 1000
+    const ownText = (element: ElementLike): string | null => {
+      let text = ''
+      for (const child of Array.from(element.childNodes)) if (child.nodeType === 3) text += child.nodeValue ?? ''
+      const squashed = text.replace(/\s+/g, ' ').trim()
+      return squashed === '' ? null : squashed
+    }
+
+    const walk = (first: FiberLike | null, owners: RawOwner[], out: RawWebNode[]): void => {
+      for (let fiber = first; fiber; fiber = fiber.sibling) visit(fiber, owners, out)
+    }
+    const visit = (fiber: FiberLike, inherited: RawOwner[], out: RawWebNode[]): void => {
+      let owners = inherited
+      const infos = Array.isArray(fiber._debugInfo) ? (fiber._debugInfo as unknown[]) : []
+      for (const info of infos) {
+        const name = typeof info === 'object' && info !== null ? (info as { name?: unknown }).name : undefined
+        if (typeof name === 'string' && name !== '') owners = withOwner(owners, name, keyOf(info as object))
+      }
+      if (COMPOSITE.includes(fiber.tag)) {
+        const name = nameOf(fiber.type)
+        if (name !== null) owners = withOwner(owners, name, keyOf(fiber))
+      }
+      if (fiber.tag === HOST || fiber.tag === HOST_SINGLETON) {
+        const element = fiber.stateNode as ElementLike | null
+        if (element === null || SKIPPED_TAGS.includes(element.localName)) return
+        const computed = page.getComputedStyle(element)
+        if (computed.getPropertyValue('display') === 'none') return
+        const css: Record<string, string> = {}
+        for (const property of properties) css[property] = computed.getPropertyValue(property)
+        const rect = element.getBoundingClientRect()
+        const node: RawWebNode = {
+          tag: element.localName,
+          testID: element.getAttribute('data-testid'),
+          className: element.getAttribute('class'),
+          css,
+          text: ownText(element),
+          owners,
+          box: { x: round(rect.x + page.scrollX), y: round(rect.y + page.scrollY), width: round(rect.width), height: round(rect.height) },
+          src: element.localName === 'img' ? element.currentSrc || element.src || null : null,
+          children: [],
+        }
+        out.push(node)
+        walk(fiber.child, owners, node.children)
+        return
+      }
+      walk(fiber.child, owners, out)
+    }
+
+    const committed = [...roots.entries()].filter(([root]) => root.current.child !== null)
+    const documentRoot = committed.find(([root]) => root.containerInfo === page.document)
+    if (documentRoot === undefined) return { root: null, renderer: null }
+    const [root, rendererId] = documentRoot
+    const found: RawWebNode[] = []
+    walk(root.current.child, [], found)
+    const html = found.find((node) => node.tag === 'html') ?? found[0] ?? null
+    const renderer = renderers.get(rendererId)
+    return {
+      root: html,
+      renderer: renderer === undefined ? null : { bundleType: typeof renderer.bundleType === 'number' ? renderer.bundleType : -1, version: typeof renderer.version === 'string' ? renderer.version : '' },
+    }
+  }
+
+  page.__SIGMA__ = { collect }
+}
+
+/** The script `addInitScript` installs: the collector, run on the page's window. */
+export const webCollectorScript = (): string => `(${installSigmaCollector.toString()})(window, ${JSON.stringify(WEB_CSS_PROPERTIES)});`
