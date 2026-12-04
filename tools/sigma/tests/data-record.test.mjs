@@ -111,6 +111,80 @@ test("redaction rules replace a value by its path, or every match of a pattern, 
   )
 })
 
+// A body the recorder keeps as base64 (a content type it does not read as text, or bytes that are
+// not UTF-8) is scanned too: decoded as text when it is UTF-8, else a finding of its own.
+const PROFILE_JSON = JSON.stringify({ user: { name: 'Ada', email: 'ada@mailbox.fr' } })
+const NOT_UTF8 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00])
+const BASE64_ANSWERS = [
+  { request: { method: 'GET', path: '/v1/me' }, response: { status: 200, headers: { 'content-type': 'application/octet-stream' }, base64: Buffer.from(PROFILE_JSON).toString('base64') } },
+  { request: { method: 'GET', path: '/v1/avatar' }, response: { status: 200, headers: { 'content-type': 'image/png' }, base64: NOT_UTF8.toString('base64') } },
+]
+
+test('a base64 body is scanned as text when it is UTF-8; one that is not is an unscanned binary body', () => {
+  assert.deepEqual(sigma.scanForPersonalData(BASE64_ANSWERS), [
+    { answer: 'GET /v1/me', where: 'response', path: '$base64', kind: 'email', sample: 'ad… (14 characters)' },
+    { answer: 'GET /v1/avatar', where: 'response', path: '$base64', kind: 'binary', sample: 'unscanned binary body (7 bytes)' },
+  ])
+})
+
+test('a pattern rule redacts a UTF-8 base64 body as text, encoded again; a binary body is left as it was', () => {
+  const redacted = sigma.redactAnswers(BASE64_ANSWERS, [{ pattern: 'ada@mailbox\\.fr', replace: 'someone@example.invalid' }])
+  assert.deepEqual(redacted, [
+    { ...BASE64_ANSWERS[0], response: { ...BASE64_ANSWERS[0].response, base64: Buffer.from(PROFILE_JSON.replace('ada@mailbox.fr', 'someone@example.invalid')).toString('base64') } },
+    BASE64_ANSWERS[1],
+  ])
+  assert.deepEqual(sigma.scanForPersonalData(redacted).map((finding) => [finding.answer, finding.kind]), [['GET /v1/avatar', 'binary']])
+})
+
+test('object keys, phone-like numbers and a REST request path are scanned too; a key that holds personal data is never written in a path', () => {
+  const answers = [
+    {
+      request: { method: 'GET', path: '/v1/users/bob@mailbox.fr', query: 'ada%40mailbox.fr=1&page=2' },
+      response: { status: 200, json: { byEmail: { 'carol@mailbox.fr': { phone: 33612345678, tel: 612345678, id: 42, createdAt: 1733300000000, at: 1733300000 } }, contact: 4155551234, count: 12 } },
+    },
+  ]
+  const answer = 'GET /v1/users/bob@mailbox.fr?ada%40mailbox.fr=1&page=2'
+  assert.deepEqual(sigma.scanForPersonalData(answers), [
+    { answer, where: 'request', path: '$path', kind: 'email', sample: 'bo… (14 characters)' },
+    { answer, where: 'request', path: '$query.<key 0>', kind: 'email', sample: 'ad… (14 characters)' },
+    { answer, where: 'response', path: '$.byEmail.<key 0>', kind: 'email', sample: 'ca… (16 characters)' },
+    { answer, where: 'response', path: '$.byEmail.<key 0>.phone', kind: 'phone', sample: '33… (11 characters)' },
+    { answer, where: 'response', path: '$.byEmail.<key 0>.tel', kind: 'phone', sample: '61… (9 characters)' },
+    { answer, where: 'response', path: '$.contact', kind: 'phone', sample: '41… (10 characters)' },
+  ])
+})
+
+test('the scan is linear: a long leaf with no personal data in it scans in well under a second', () => {
+  // A local part with no end once took time quadratic in its length: 100 KB took seconds, 1 MB minutes.
+  for (const size of [100_000, 1_000_000]) {
+    for (const text of ['a'.repeat(size), 'a.'.repeat(size / 2), `${'a'.repeat(size - 2)}@x`, '1 A'.repeat(Math.floor(size / 3))]) {
+      const started = performance.now()
+      const findings = sigma.scanForPersonalData([{ request: { method: 'GET', path: '/x' }, response: { status: 200, text } }])
+      const ms = performance.now() - started
+      assert.ok(ms < 1000, `${size} characters (${text.slice(0, 8)}…) took ${Math.round(ms)} ms`)
+      assert.deepEqual(findings, [])
+    }
+  }
+})
+
+test('a JSON answer served as octet-stream is recorded as base64, and its personal data is still found', { timeout: 20000 }, async () => {
+  const server = createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'application/octet-stream' })
+    response.end(PROFILE_JSON)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const proxy = await sigma.startRecordingProxy({ from: `http://127.0.0.1:${server.address().port}`, kind: 'http' })
+  try {
+    await (await fetch(`${proxy.origin}/v1/me`)).text()
+    const { answers } = proxy.recorded()
+    assert.deepEqual(answers, [{ request: { method: 'GET', path: '/v1/me' }, response: { status: 200, headers: { 'content-type': 'application/octet-stream' }, base64: Buffer.from(PROFILE_JSON).toString('base64') } }])
+    assert.deepEqual(sigma.scanForPersonalData(answers).map((finding) => [finding.path, finding.kind]), [['$base64', 'email']])
+  } finally {
+    await proxy.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
 /** A fake backend on 127.0.0.1: a GraphQL endpoint and a REST path, counting what it was asked. */
 const startBackend = async () => {
   const asked = []

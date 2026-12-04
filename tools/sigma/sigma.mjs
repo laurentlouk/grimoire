@@ -490,21 +490,31 @@ function loadAnswerSet(store, kind, scenario) {
 //  `sigma record` writes one, it applies the source's redaction rules to the answers, then scans
 //  what is left, requests and answers, for:
 //    • emails (an address in a reserved example domain, as a rule writes, is no one's);
-//    • phone numbers (international, French, North American);
+//    • phone numbers (international, French, North American), in strings and in numbers: a whole
+//      number of 10 to 15 digits that is not a Unix time in seconds or milliseconds (2001–2049), or
+//      one of 6 digits or more under a phone's field name (phone, mobile, tel, msisdn, fax);
 //    • tokens (JWT-shaped);
 //    • keys (known key shapes, private key blocks, or a value under a secret's name);
 //    • street addresses (a number then a street type, in English or French).
-//  A finding names where it is and shows only the first two characters of what it matched.
+//  Every string and number of a JSON value is scanned, and every object key; a REST request's path
+//  and query (names and values) too. A body kept as base64 is decoded and scanned as text when it is
+//  UTF-8; one that is not cannot be scanned, which is a finding of its own (`binary`).
+//  A finding names where it is and shows only the first two characters of what it matched; a key
+//  that holds personal data is named `<key n>` (its place among its object's keys) in every path.
+//  Every pattern runs in time linear in the text: a scan never hangs on a long value.
 //
 //  A rule replaces, in the answers only, either the value at a path (`$.data.user.email`,
-//  `$.data.users[*].email`, `$.data.user.*`) or every match of a pattern in every string. Requests
-//  are never redacted: a request's key is how its answer is found again at replay.
+//  `$.data.users[*].email`, `$.data.user.*`) or every match of a pattern in every string, a UTF-8
+//  base64 body's decoded text included (encoded again). Requests are never redacted: a request's
+//  key is how its answer is found again at replay.
 
 
 const RESERVED_EMAIL_DOMAIN = /@(?:(?:[\w-]+\.)*example(?:\.(?:com|org|net))?|(?:[\w-]+\.)*(?:invalid|test|localhost))$/i
 
 const PII_PATTERNS = [
-  { kind: 'email', patterns: [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g] },
+  // The local part is bounded (64, as RFC 5321 bounds it), and so are the labels: unbounded, a long
+  // run of letters with no `@` took time quadratic in its length.
+  { kind: 'email', patterns: [/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,63}/g] },
   {
     kind: 'phone',
     patterns: [/(?<![\w+])(?:\+|00)[1-9]\d{0,2}(?:[\s.-]?\d){6,12}(?!\d)/g, /(?<![\d+])0[1-9](?:[\s.-]?\d{2}){4}(?!\d)/g, /(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)/g],
@@ -541,29 +551,83 @@ function findingsInString(text, field) {
   return found
 }
 
-/** Every string leaf of a JSON value, with its path and the field it sits under. */
-function stringLeaves(value, at, field) {
+/** A field whose number is a phone number when it has 6 digits or more. */
+const PHONE_FIELD = /phone|mobile|^tel(?:ephone)?$|msisdn|^fax$/i
+
+/** Whether a number looks like a phone number: see the header. */
+function phoneLikeNumber(value, field) {
+  if (!Number.isSafeInteger(value) || value <= 0) return false
+  const digits = String(value).length
+  if (field !== null && PHONE_FIELD.test(field) && digits >= 6) return true
+  const unixTime = (value >= 1e9 && value < 2.5e9) || (value >= 1e12 && value < 2.5e12)
+  return digits >= 10 && digits <= 15 && !unixTime
+}
+
+/** A key as a path segment: itself, or `<key n>` when it holds personal data. */
+const keySegment = (key, index) => (findingsInString(key, null).length > 0 ? `<key ${index}>` : key)
+
+/** Every string and number leaf of a JSON value, and every object key, with its path and the field it sits under. */
+function jsonLeaves(value, at, field) {
   if (typeof value === 'string') return [{ path: at, field, text: value }]
-  if (Array.isArray(value)) return value.flatMap((item, index) => stringLeaves(item, `${at}[${index}]`, field))
-  if (typeof value === 'object' && value !== null) return Object.entries(value).flatMap(([key, inner]) => stringLeaves(inner, `${at}.${key}`, key))
+  if (typeof value === 'number') return [{ path: at, field, text: String(value), number: value }]
+  if (Array.isArray(value)) return value.flatMap((item, index) => jsonLeaves(item, `${at}[${index}]`, field))
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([key, inner], index) => {
+      const segment = `${at}.${keySegment(key, index)}`
+      return [{ path: segment, field: null, text: key }, ...jsonLeaves(inner, segment, key)]
+    })
+  }
   return []
 }
 
-const responseLeaves = (response) =>
-  response === undefined ? [] : response.json !== undefined ? stringLeaves(response.json, '$', null) : response.text !== undefined ? [{ path: '$text', field: null, text: response.text }] : []
+/** The findings of one leaf. */
+const leafFindings = (leaf) =>
+  leaf.number === undefined ? findingsInString(leaf.text, leaf.field) : phoneLikeNumber(leaf.number, leaf.field) ? [{ kind: 'phone', sample: sampleOf(leaf.text) }] : []
+
+// Fatal: bytes that are not UTF-8 are not text. A byte order mark is kept, so text encoded again is the same bytes.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/** A base64 body's text, or null when its bytes are not UTF-8. */
+function base64Text(base64) {
+  try {
+    return UTF8.decode(Buffer.from(base64, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+/** A response's leaves, or the binary finding of a base64 body that is not UTF-8. */
+function responseScan(response) {
+  if (response === undefined) return { leaves: [], binary: null }
+  if (response.json !== undefined) return { leaves: jsonLeaves(response.json, '$', null), binary: null }
+  if (response.text !== undefined) return { leaves: [{ path: '$text', field: null, text: response.text }], binary: null }
+  if (response.base64 !== undefined) {
+    const text = base64Text(response.base64)
+    return text === null ? { leaves: [], binary: Buffer.from(response.base64, 'base64').length } : { leaves: [{ path: '$base64', field: null, text }], binary: null }
+  }
+  return { leaves: [], binary: null }
+}
+
+/** A REST request's leaves: its path, then each query parameter's name and value. */
+function restRequestLeaves(request) {
+  const query = [...new URLSearchParams(request.query ?? '')].flatMap(([name, value], index) => {
+    const at = `$query.${keySegment(name, index)}`
+    return [{ path: at, field: null, text: name }, { path: at, field: name, text: value }]
+  })
+  return [{ path: '$path', field: null, text: request.path }, ...query, ...jsonLeaves(request.body, '$body', null)]
+}
 
 /** Every finding of personal data in `answers`, in order: per answer, its request then its response. */
 function scanForPersonalData(answers) {
   return answers.flatMap((entry) => {
     const answer = storedRequestKey(entry.request)
     const request = entry.request
-    const requestLeaves =
-      'operation' in request
-        ? stringLeaves(request.variables, '$.variables', null)
-        : [...[...new URLSearchParams(request.query ?? '')].map(([name, value]) => ({ path: `$query.${name}`, field: name, text: value })), ...stringLeaves(request.body, '$body', null)]
+    const requestLeaves = 'operation' in request ? jsonLeaves(request.variables, '$.variables', null) : restRequestLeaves(request)
     const findingsAt = (where, leaves) =>
-      leaves.flatMap((leaf) => findingsInString(leaf.text, leaf.field).map((finding) => ({ answer, where, path: leaf.path, kind: finding.kind, sample: finding.sample })))
-    return [...findingsAt('request', requestLeaves), ...findingsAt('response', responseLeaves(entry.response))]
+      leaves.flatMap((leaf) => leafFindings(leaf).map((finding) => ({ answer, where, path: leaf.path, kind: finding.kind, sample: finding.sample })))
+    const response = responseScan(entry.response)
+    const binary = response.binary === null ? [] : [{ answer, where: 'response', path: '$base64', kind: 'binary', sample: `unscanned binary body (${response.binary} bytes)` }]
+    return [...findingsAt('request', requestLeaves), ...findingsAt('response', response.leaves), ...binary]
   })
 }
 
@@ -618,6 +682,9 @@ function redactAnswers(answers, rules) {
         const pattern = new RegExp(rule.pattern, 'g')
         if (response.json !== undefined) response = { ...response, json: replaceInStrings(response.json, pattern, rule.replace) }
         if (response.text !== undefined) response = { ...response, text: response.text.replace(pattern, rule.replace) }
+        const decoded = response.base64 === undefined ? null : base64Text(response.base64)
+        const replaced = decoded === null ? null : decoded.replace(pattern, rule.replace)
+        if (replaced !== null && replaced !== decoded) response = { ...response, base64: Buffer.from(replaced, 'utf8').toString('base64') }
       }
     }
     return { ...entry, response }
@@ -12374,4 +12441,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 2e93bda04239fa5f17df2568a4245d3a00cc807d3f18072e3494d42fd50e5572 · body 3543ba494102fbd6909a79860b7289605d7735da5b52bba7e4326b99978441f3 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 5ba855f65fd6cf65463aebc19d1e1d5406b817d2c24fd5e727f51db6bc43ccb1 · body e3b7fa23aee0c374f6beea565f9952c80ce2bbe33b8e14a5745f4f7277e51612 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

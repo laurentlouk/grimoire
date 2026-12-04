@@ -6,29 +6,38 @@
 //  `sigma record` writes one, it applies the source's redaction rules to the answers, then scans
 //  what is left, requests and answers, for:
 //    • emails (an address in a reserved example domain, as a rule writes, is no one's);
-//    • phone numbers (international, French, North American);
+//    • phone numbers (international, French, North American), in strings and in numbers: a whole
+//      number of 10 to 15 digits that is not a Unix time in seconds or milliseconds (2001–2049), or
+//      one of 6 digits or more under a phone's field name (phone, mobile, tel, msisdn, fax);
 //    • tokens (JWT-shaped);
 //    • keys (known key shapes, private key blocks, or a value under a secret's name);
 //    • street addresses (a number then a street type, in English or French).
-//  A finding names where it is and shows only the first two characters of what it matched.
+//  Every string and number of a JSON value is scanned, and every object key; a REST request's path
+//  and query (names and values) too. A body kept as base64 is decoded and scanned as text when it is
+//  UTF-8; one that is not cannot be scanned, which is a finding of its own (`binary`).
+//  A finding names where it is and shows only the first two characters of what it matched; a key
+//  that holds personal data is named `<key n>` (its place among its object's keys) in every path.
+//  Every pattern runs in time linear in the text: a scan never hangs on a long value.
 //
 //  A rule replaces, in the answers only, either the value at a path (`$.data.user.email`,
-//  `$.data.users[*].email`, `$.data.user.*`) or every match of a pattern in every string. Requests
-//  are never redacted: a request's key is how its answer is found again at replay.
+//  `$.data.users[*].email`, `$.data.user.*`) or every match of a pattern in every string, a UTF-8
+//  base64 body's decoded text included (encoded again). Requests are never redacted: a request's
+//  key is how its answer is found again at replay.
 
-import type { StoredAnswer, StoredResponse } from './answers.ts'
+import type { StoredAnswer, StoredResponse, StoredRestRequest } from './answers.ts'
 import { storedRequestKey } from './answers.ts'
 
-export type PiiKind = 'email' | 'phone' | 'address' | 'token' | 'key'
+/** `binary`: a body that is not UTF-8, so not scanned. */
+export type PiiKind = 'email' | 'phone' | 'address' | 'token' | 'key' | 'binary'
 
 export type PiiFinding = {
   /** The answer's request key. */
   answer: string
   where: 'request' | 'response'
-  /** `$.data.user.email` in a JSON value, `$text` for a text body, `$query.<name>` for a query parameter. */
+  /** `$.data.user.email` in a JSON value, `$text` for a text body, `$base64` for a base64 body, `$path` for a REST path, `$query.<name>` for a query parameter. */
   path: string
   kind: PiiKind
-  /** The match's first two characters and its length, never the value. */
+  /** The match's first two characters and its length, never the value (for `binary`, the body's size). */
   sample: string
 }
 
@@ -37,7 +46,9 @@ export type RedactRule = { path: string; replace: string } | { pattern: string; 
 const RESERVED_EMAIL_DOMAIN = /@(?:(?:[\w-]+\.)*example(?:\.(?:com|org|net))?|(?:[\w-]+\.)*(?:invalid|test|localhost))$/i
 
 const PII_PATTERNS: { kind: PiiKind; patterns: RegExp[] }[] = [
-  { kind: 'email', patterns: [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g] },
+  // The local part is bounded (64, as RFC 5321 bounds it), and so are the labels: unbounded, a long
+  // run of letters with no `@` took time quadratic in its length.
+  { kind: 'email', patterns: [/[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,63}/g] },
   {
     kind: 'phone',
     patterns: [/(?<![\w+])(?:\+|00)[1-9]\d{0,2}(?:[\s.-]?\d){6,12}(?!\d)/g, /(?<![\d+])0[1-9](?:[\s.-]?\d{2}){4}(?!\d)/g, /(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)/g],
@@ -74,29 +85,86 @@ function findingsInString(text: string, field: string | null): { kind: PiiKind; 
   return found
 }
 
-/** Every string leaf of a JSON value, with its path and the field it sits under. */
-function stringLeaves(value: unknown, at: string, field: string | null): { path: string; field: string | null; text: string }[] {
+/** What is scanned: a string (an object key is one) or a number, where it is, and the field it sits under. */
+type Leaf = { path: string; field: string | null; text: string; number?: number }
+
+/** A field whose number is a phone number when it has 6 digits or more. */
+const PHONE_FIELD = /phone|mobile|^tel(?:ephone)?$|msisdn|^fax$/i
+
+/** Whether a number looks like a phone number: see the header. */
+function phoneLikeNumber(value: number, field: string | null): boolean {
+  if (!Number.isSafeInteger(value) || value <= 0) return false
+  const digits = String(value).length
+  if (field !== null && PHONE_FIELD.test(field) && digits >= 6) return true
+  const unixTime = (value >= 1e9 && value < 2.5e9) || (value >= 1e12 && value < 2.5e12)
+  return digits >= 10 && digits <= 15 && !unixTime
+}
+
+/** A key as a path segment: itself, or `<key n>` when it holds personal data. */
+const keySegment = (key: string, index: number): string => (findingsInString(key, null).length > 0 ? `<key ${index}>` : key)
+
+/** Every string and number leaf of a JSON value, and every object key, with its path and the field it sits under. */
+function jsonLeaves(value: unknown, at: string, field: string | null): Leaf[] {
   if (typeof value === 'string') return [{ path: at, field, text: value }]
-  if (Array.isArray(value)) return value.flatMap((item, index) => stringLeaves(item, `${at}[${index}]`, field))
-  if (typeof value === 'object' && value !== null) return Object.entries(value).flatMap(([key, inner]) => stringLeaves(inner, `${at}.${key}`, key))
+  if (typeof value === 'number') return [{ path: at, field, text: String(value), number: value }]
+  if (Array.isArray(value)) return value.flatMap((item, index) => jsonLeaves(item, `${at}[${index}]`, field))
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([key, inner], index) => {
+      const segment = `${at}.${keySegment(key, index)}`
+      return [{ path: segment, field: null, text: key }, ...jsonLeaves(inner, segment, key)]
+    })
+  }
   return []
 }
 
-const responseLeaves = (response: StoredResponse | undefined): { path: string; field: string | null; text: string }[] =>
-  response === undefined ? [] : response.json !== undefined ? stringLeaves(response.json, '$', null) : response.text !== undefined ? [{ path: '$text', field: null, text: response.text }] : []
+/** The findings of one leaf. */
+const leafFindings = (leaf: Leaf): { kind: PiiKind; sample: string }[] =>
+  leaf.number === undefined ? findingsInString(leaf.text, leaf.field) : phoneLikeNumber(leaf.number, leaf.field) ? [{ kind: 'phone', sample: sampleOf(leaf.text) }] : []
+
+// Fatal: bytes that are not UTF-8 are not text. A byte order mark is kept, so text encoded again is the same bytes.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/** A base64 body's text, or null when its bytes are not UTF-8. */
+function base64Text(base64: string): string | null {
+  try {
+    return UTF8.decode(Buffer.from(base64, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+/** A response's leaves, or the binary finding of a base64 body that is not UTF-8. */
+function responseScan(response: StoredResponse | undefined): { leaves: Leaf[]; binary: number | null } {
+  if (response === undefined) return { leaves: [], binary: null }
+  if (response.json !== undefined) return { leaves: jsonLeaves(response.json, '$', null), binary: null }
+  if (response.text !== undefined) return { leaves: [{ path: '$text', field: null, text: response.text }], binary: null }
+  if (response.base64 !== undefined) {
+    const text = base64Text(response.base64)
+    return text === null ? { leaves: [], binary: Buffer.from(response.base64, 'base64').length } : { leaves: [{ path: '$base64', field: null, text }], binary: null }
+  }
+  return { leaves: [], binary: null }
+}
+
+/** A REST request's leaves: its path, then each query parameter's name and value. */
+function restRequestLeaves(request: StoredRestRequest): Leaf[] {
+  const query = [...new URLSearchParams(request.query ?? '')].flatMap(([name, value], index): Leaf[] => {
+    const at = `$query.${keySegment(name, index)}`
+    return [{ path: at, field: null, text: name }, { path: at, field: name, text: value }]
+  })
+  return [{ path: '$path', field: null, text: request.path }, ...query, ...jsonLeaves(request.body, '$body', null)]
+}
 
 /** Every finding of personal data in `answers`, in order: per answer, its request then its response. */
 export function scanForPersonalData(answers: readonly StoredAnswer[]): PiiFinding[] {
   return answers.flatMap((entry) => {
     const answer = storedRequestKey(entry.request)
     const request = entry.request
-    const requestLeaves =
-      'operation' in request
-        ? stringLeaves(request.variables, '$.variables', null)
-        : [...[...new URLSearchParams(request.query ?? '')].map(([name, value]) => ({ path: `$query.${name}`, field: name, text: value })), ...stringLeaves(request.body, '$body', null)]
-    const findingsAt = (where: PiiFinding['where'], leaves: { path: string; field: string | null; text: string }[]): PiiFinding[] =>
-      leaves.flatMap((leaf) => findingsInString(leaf.text, leaf.field).map((finding) => ({ answer, where, path: leaf.path, kind: finding.kind, sample: finding.sample })))
-    return [...findingsAt('request', requestLeaves), ...findingsAt('response', responseLeaves(entry.response))]
+    const requestLeaves = 'operation' in request ? jsonLeaves(request.variables, '$.variables', null) : restRequestLeaves(request)
+    const findingsAt = (where: PiiFinding['where'], leaves: Leaf[]): PiiFinding[] =>
+      leaves.flatMap((leaf) => leafFindings(leaf).map((finding) => ({ answer, where, path: leaf.path, kind: finding.kind, sample: finding.sample })))
+    const response = responseScan(entry.response)
+    const binary: PiiFinding[] = response.binary === null ? [] : [{ answer, where: 'response', path: '$base64', kind: 'binary', sample: `unscanned binary body (${response.binary} bytes)` }]
+    return [...findingsAt('request', requestLeaves), ...findingsAt('response', response.leaves), ...binary]
   })
 }
 
@@ -151,6 +219,9 @@ export function redactAnswers(answers: readonly StoredAnswer[], rules: readonly 
         const pattern = new RegExp(rule.pattern, 'g')
         if (response.json !== undefined) response = { ...response, json: replaceInStrings(response.json, pattern, rule.replace) }
         if (response.text !== undefined) response = { ...response, text: response.text.replace(pattern, rule.replace) }
+        const decoded = response.base64 === undefined ? null : base64Text(response.base64)
+        const replaced = decoded === null ? null : decoded.replace(pattern, rule.replace)
+        if (replaced !== null && replaced !== decoded) response = { ...response, base64: Buffer.from(replaced, 'utf8').toString('base64') }
       }
     }
     return { ...entry, response }

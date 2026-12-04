@@ -74,7 +74,7 @@ node <plugin root>/tools/sigma/sigma.mjs record --hub <hub> --app <name> --sourc
 - **Ask, never assume.** Setup's consent question is the owner's to answer. Never answer yes for them, and never pass `--yes` to say it: `--yes` records every source as declined.
 - **Record only from the backend the owner names**, local or dev. Sigma refuses any other host; a dev backend under another name goes in the source's `devHosts`, on the owner's word.
 - **While recording,** start the app with its seam pointed at the proxy the command prints, open the pages of the scenario, then Ctrl-C.
-- **Personal data blocks the write.** Show the owner `findings.json`. Add `redact` rules to the source (`{ "path": "$.data.user.email", "replace": "someone@example.invalid" }` or a `pattern`) and record again. Pass `--accept-findings` only on the owner's yes.
+- **Personal data blocks the write.** Show the owner `findings.json`. Add `redact` rules to the source (`{ "path": "$.data.user.email", "replace": "someone@example.invalid" }` or a `pattern`) and record again. A body that is not text (an image) cannot be scanned, so it is a finding too. Pass `--accept-findings` only on the owner's yes.
 - **A scenario is a folder of answers** in the source's store: `default`, then `empty`, `error` and others over it. A file is checked strictly, and can be written by hand.
 - **The capture config's `data.scenarios`** name the pages each scenario is captured on, with the values of their dynamic segments: `{ "name": "filled", "pages": [{ "route": "/[lng]/orbit/[[...slug]]", "params": { "slug": ["o1"] } }] }`.
 - **A replay miss fails the state**, naming the request. The recording is stale: record that scenario again, with consent.
