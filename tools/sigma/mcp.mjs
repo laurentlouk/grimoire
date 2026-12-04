@@ -65,6 +65,10 @@ function shapeProblems(value, shape, at) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of strings`]
     return Object.entries(value).flatMap(([key, inner]) => (typeof inner === 'string' ? [] : [`${at}.${key} must be a string`]))
   }
+  if (shape === 'string[]{}') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of string lists`]
+    return Object.entries(value).flatMap(([key, inner]) => (Array.isArray(inner) && inner.every((item) => typeof item === 'string') ? [] : [`${at}.${key} must be a list of strings`]))
+  }
   if (typeof shape === 'string') return [`${at}: unknown shape ${shape}`]
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object`]
   const record = value
@@ -176,6 +180,7 @@ const WEB_CAPTURE_SHAPE = {
   network: { allow: 'string[]', ignore: 'string[]' },
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
   outDir: 'string',
+  data: optional({ scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }] }] }),
 }
 
 const recordOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : {})
@@ -215,7 +220,27 @@ function webCaptureValueProblems(value) {
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
+    ...scenarioProblems(recordOf(record['data'])['scenarios']),
   ]
+}
+
+/** Problems well-shaped data scenarios can still have: a bad or repeated name, no page, a route that is not one. */
+function scenarioProblems(scenarios) {
+  if (!Array.isArray(scenarios)) return []
+  const seen = new Set()
+  return scenarios.flatMap((scenario, index) => {
+    const at = `data.scenarios[${index}]`
+    const { name, pages } = recordOf(scenario)
+    const problems = (Array.isArray(pages) ? pages : []).flatMap((page, pageIndex) => {
+      const route = recordOf(page)['route']
+      return typeof route === 'string' && !route.startsWith('/') ? [`${at}.pages[${pageIndex}].route must start with '/'`] : []
+    })
+    if (typeof name === 'string' && seen.has(name)) problems.push(`${at}.name ${name} is named twice`)
+    if (typeof name === 'string') seen.add(name)
+    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one page`)
+    if (typeof name === 'string' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) problems.push(`${at}.name must be letters, digits, - and _`)
+    return problems
+  })
 }
 
 /** True when `value` is a web capture config (it says `"platform": "web"`), not a React Native one. */
@@ -2079,4 +2104,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 4f17644f2bb2cd1fdbd622495b001561f0f295370045268fc25ebc23555bb6be · body 0653459c0d64c309645867290b291f74d58ed89055083cf7a1adcd7bffd0fe66 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 568ee1071402a11b821ddf82fbe57e868b0cade357ed96dec4ee11ff32918de5 · body c18c943d65df5cece99b4d3357c27a7db36744b3d1540d33a0423e332ea7b3c8 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

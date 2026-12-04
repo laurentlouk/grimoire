@@ -10,6 +10,13 @@
 //  `images/`. A page that is not captured (data, creative development) is in the manifest as
 //  quarantined, with why. The server and the browser are stopped at the end, on an error, and on
 //  Ctrl-C. A production build stops the run: its component names are minified.
+//
+//  Data (spec D7): the sources the owner said yes to (the hub's sigma block) are replayed. Sigma
+//  starts its fixture server first and the dev server with each source's seam (its env var) pointed
+//  there, never at a backend. Before each page it tells the fixture server the state's scenario; a
+//  request no recording answers fails the state as a replay miss, naming the request. The browser
+//  asks with `Cache-Control: no-cache`, which makes Next's dev server fetch again rather than serve
+//  another scenario's answer from its data cache.
 
 import { execFile } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -21,9 +28,13 @@ import { buildManifest } from '../../capture/manifest.ts'
 import { createFsStore } from '../../capture/store.ts'
 import type { CaptureStory, Collected, QuarantineEntry, RunFn } from '../../capture/types.ts'
 import type { SigmaWebCaptureConfig, WebViewport } from '../../config.ts'
+import { dataSourceId, redirectSeamOf, type SigmaDataEntry, storeDirOf } from '../../data/data-config.ts'
+import { holdsScenario } from '../../data/answers.ts'
+import { type FixtureServer, type ReplayMiss, type ReplaySource, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
 import { installChromium, installedChromium, loadPlaywright, type PlaywrightContext, type PlaywrightPage } from '../../deps.ts'
 import { readPngSize } from '../../png.ts'
 import { componentNamesOf, discoverPages } from '../../setup/discover.ts'
+import type { DataSource } from '../../setup/types.ts'
 import type { CollectedTree } from '../../types.ts'
 import { type RawCollection, webCollectorScript } from './collector.ts'
 import { startDevServer } from './server.ts'
@@ -98,6 +109,39 @@ const NAVIGATION_TIMEOUT_MS = 120000
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** The owner's data decisions for the app being captured (the hub's sigma block), and the hub its stores resolve from. */
+export type WebDataInput = { hub: string; entries: Record<string, SigmaDataEntry> }
+
+/** A replayed source: the fixture server's, and the env var pointed at it. */
+type ReplayedSource = ReplaySource & { seam: string }
+
+/**
+ * The discovered sources the capture replays: the owner said yes and to include it, and the seam the
+ * block names is still the one the code reads. A decision whose source the code no longer has, or
+ * whose seam moved, is warned about and not replayed (setup's re-run asks again).
+ */
+export function replayedSources(dataSources: readonly DataSource[], data: WebDataInput | null, warn: (line: string) => void): ReplayedSource[] {
+  if (data === null) return []
+  const found = new Map(dataSources.map((source) => [dataSourceId(source), source]))
+  return Object.entries(data.entries).flatMap(([id, entry]): ReplayedSource[] => {
+    if (!entry.consent || !entry.include || entry.seam === null) return []
+    const source = found.get(id)
+    if (source === undefined) {
+      warn(`data source ${id} is in the hub's sigma block but not in the app's code any more: not replayed (re-run sigma setup)`)
+      return []
+    }
+    const seam = redirectSeamOf(source)
+    if (seam !== entry.seam) {
+      warn(`data source ${id}: the code reads ${seam ?? 'no seam'}, the hub's sigma block names ${entry.seam}: not replayed (re-run sigma setup)`)
+      return []
+    }
+    return [{ id, kind: entry.kind, store: storeDirOf(data.hub, entry), seam }]
+  })
+}
+
+/** Misses as a failure names them. */
+const describeMisses = (misses: readonly ReplayMiss[]): string => misses.map((miss) => `no recorded answer for ${miss.request} (${miss.source}, scenario ${miss.scenario})`).join('; ')
+
 /** A host as the network rules name it: `analytics.example.com`, `localhost:4123` for a port. */
 const hostOf = (url: string): string | null => {
   try {
@@ -111,7 +155,7 @@ const hostOf = (url: string): string | null => {
  * Captures every page of the web app in Chromium. Returns the exit code: 0 when the run went
  * through (a failed state is in the manifest, with why).
  */
-export const runWebCapture = async (options: { args: WebCaptureArgs; config: SigmaWebCaptureConfig; log: (line: string) => void; warn: (line: string) => void }): Promise<number> => {
+export const runWebCapture = async (options: { args: WebCaptureArgs; config: SigmaWebCaptureConfig; data?: WebDataInput | null; log: (line: string) => void; warn: (line: string) => void }): Promise<number> => {
   const { args, config, log, warn } = options
   const appRoot = path.resolve(args.app)
   const runIn: RunFn = (cmd, cmdArgs) =>
@@ -130,7 +174,9 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
   const store = createFsStore(outDir)
   const git = await readGitInfo(runIn, null)
   const { pages, dataSources } = discoverPages(appRoot)
-  const plan = planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude })
+  const replayed = replayedSources(dataSources, options.data ?? null, warn)
+  const replay = { sources: replayed.map((source) => source.id), scenarios: config.data?.scenarios ?? [] }
+  const plan = planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude, replay })
   const only = args.only === null ? null : new RegExp(args.only)
   const wanted = (id: string): boolean => only === null || only.test(id)
   const states = plan.states.filter((state) => wanted(state.id))
@@ -139,12 +185,26 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
   log(`${states.length} states to capture, ${skipped.length} pages not captured, code version ${git.versionKey}`)
   for (const page of skipped) log(`  not captured: ${page.route}: ${page.reason}`)
 
-  const server = await startDevServer({ appRoot, server: config.server, log })
+  // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
+  const fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+  if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
+  for (const scenario of replay.scenarios) {
+    if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
+  }
+  const seams = fixture === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, fixture.urlOf(source.id)]))
+  let server: Awaited<ReturnType<typeof startDevServer>>
+  try {
+    server = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log })
+  } catch (error) {
+    await fixture?.close()
+    throw error
+  }
   const ownHost = hostOf(server.origin)
   let browser: Awaited<ReturnType<typeof playwright.chromium.launch>> | null = null
   const stopAll = async (): Promise<void> => {
     await browser?.close().catch(() => undefined)
     await server.stop()
+    await fixture?.close()
   }
   const onSignal = (): void => {
     void stopAll().finally(() => process.exit(130))
@@ -167,8 +227,17 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
       const here = states.filter((state) => state.viewport === viewport)
       const held = index === 0 ? skipped : []
       if (here.length === 0 && held.length === 0) continue
-      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: viewport.scale, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', serviceWorkers: 'block' })
-      const session = await webSession({ context, origin: server.origin, ownHost, config, viewport, ownComponents, states: here })
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+        deviceScaleFactor: viewport.scale,
+        locale: 'en-US',
+        timezoneId: 'UTC',
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        serviceWorkers: 'block',
+        ...(fixture === null ? {} : { extraHTTPHeaders: { 'cache-control': 'no-cache' } }),
+      })
+      const session = await webSession({ context, origin: server.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
       try {
         await captureAll({
           stories: [...here.map(toStory), ...held.map(toStory)],
@@ -221,8 +290,17 @@ async function webSession(input: {
   viewport: WebViewport
   ownComponents: ReadonlySet<string>
   states: WebState[]
+  /** The fixture server answering the replayed sources; null when nothing is replayed. */
+  fixture: FixtureServer | null
 }): Promise<{ open(id: string): Promise<void>; screenshot(): Promise<Buffer>; collect(id: string): Promise<Collected>; close(): Promise<void> }> {
-  const { context, origin, ownHost, config, viewport } = input
+  const { context, origin, ownHost, config, viewport, fixture } = input
+  const fixtureHost = fixture === null ? null : hostOf(fixture.origin)
+  /** Fails the state when a request went unanswered by the recordings since the scenario was selected. */
+  const failOnMisses = async (): Promise<void> => {
+    if (fixture === null) return
+    const misses = await takeMisses(fixture.origin)
+    if (misses.length > 0) throw new StateFailedError('replay-miss', describeMisses(misses))
+  }
   const byId = new Map(input.states.map((state) => [state.id, state]))
   let page: PlaywrightPage | null = null
   let blocked: string[] = []
@@ -233,7 +311,7 @@ async function webSession(input: {
   await context.route('**/*', async (route) => {
     const url = route.request().url()
     const host = hostOf(url)
-    if (host === null || host === ownHost || /^(data|blob):/.test(url) || config.network.allow.includes(host)) return route.continue()
+    if (host === null || host === ownHost || host === fixtureHost || /^(data|blob):/.test(url) || config.network.allow.includes(host)) return route.continue()
     if (!config.network.ignore.includes(host)) blocked.push(url)
     return route.abort()
   })
@@ -258,21 +336,31 @@ async function webSession(input: {
       blocked = []
       errors = []
       lastShot = null
+      if (fixture !== null) {
+        try {
+          await selectScenario(fixture.origin, state.scenario ?? 'default')
+        } catch (error) {
+          throw new StateFailedError('replay-miss', error instanceof Error ? error.message : String(error))
+        }
+      }
       page = await context.newPage()
       page.on('pageerror', (error) => errors.push(error.message))
       const answer = await page.goto(`${origin}${state.path}`, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS })
       const landed = new URL(page.url()).pathname
       if (landed !== state.path) throw new StateFailedError('redirected', `the page went to ${landed} instead of ${state.path}`)
       const status = answer?.status() ?? 0
-      if (status >= 400) throw new StateFailedError('threw', `the server answered ${status} for ${state.path}`)
+      // A scenario decides what the page draws, its not-found and error pages included.
+      if (status >= 400 && state.scenario === null) throw new StateFailedError('threw', `the server answered ${status} for ${state.path}`)
       const { renderer } = await page.evaluate<RawCollection>('window.__SIGMA__.collect()')
       if (renderer !== null && renderer.bundleType === 0) {
         throw new Error(`${state.path} was drawn by a production build of React: component names are minified there, so Sigma captures a development build only (the dev server)`)
       }
       await page.addStyleTag({ content: SETTLE_CSS })
       await page.evaluate(READY_SCRIPT(READY_TIMEOUT_MS))
+      await failOnMisses()
     },
     async collect(id) {
+      await failOnMisses()
       const raw = await current().evaluate<RawCollection>('window.__SIGMA__.collect()')
       const shot = lastShot ?? readPngSize(await screenshot())
       const issues = { network: [...blocked], remoteImages: [], threw: errors.length > 0 ? errors.join(' | ') : null }

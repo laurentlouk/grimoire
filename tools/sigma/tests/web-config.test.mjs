@@ -99,3 +99,47 @@ test('readWebCaptureConfig reads the file and resolves outDir from the hub it is
   writeFileSync(file, JSON.stringify(CONFIG))
   assert.equal(sigma.readWebCaptureConfig(file, '/elsewhere/hub').outDir, '/elsewhere/hub/sigma/captures/site')
 })
+
+test('a web capture config may name its data scenarios: each page by route, its dynamic segments given values', () => {
+  const data = {
+    scenarios: [
+      { name: 'filled', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }] },
+      { name: 'empty', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: {} }], $comment: 'the teaser' },
+    ],
+  }
+  assert.deepEqual(sigma.parseWebCaptureConfig({ ...CONFIG, data }, HUB).data, {
+    scenarios: [
+      { name: 'filled', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }] },
+      { name: 'empty', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: {} }] },
+    ],
+  })
+  // Left out, a config replays nothing.
+  assert.equal(sigma.parseWebCaptureConfig(CONFIG, HUB).data, undefined)
+  assert.throws(
+    () =>
+      sigma.parseWebCaptureConfig(
+        {
+          ...CONFIG,
+          data: {
+            scenarios: [
+              { name: 'filled', pages: [{ route: 'orbit', params: { slug: 'o1' } }] },
+              { name: 'filled', pages: [] },
+              { name: 'Bad name', pages: [{ route: '/x', params: {}, extra: 1 }] },
+            ],
+          },
+        },
+        HUB,
+      ),
+    {
+      message: [
+        'the web capture config is not valid:',
+        '  data.scenarios[0].pages[0].params.slug must be a list of strings',
+        '  data.scenarios[2].pages[0].extra is not a setting',
+        "  data.scenarios[0].pages[0].route must start with '/'",
+        '  data.scenarios[1].name filled is named twice',
+        '  data.scenarios[1].pages must name at least one page',
+        '  data.scenarios[2].name must be letters, digits, - and _',
+      ].join('\n'),
+    },
+  )
+})

@@ -199,6 +199,7 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
       if (skip !== undefined) return skipped(skip, asked.motion)
       collected = await deps.trees.collect(entry.id)
     } catch (error) {
+      if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       if (error instanceof TreeTimeoutError) return failed(entry, deps, elapsed(), 'timeout', error.message)
       if (error instanceof AssetImageError) return failed(entry, deps, elapsed(), 'asset-image', error.message)
       throw error

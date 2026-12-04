@@ -105,6 +105,8 @@ export type FailureClass =
   /** A web page that went elsewhere (a redirect) or is not a development build. */
   | 'redirected'
   | 'production'
+  /** A page that asked its data for a request no recording answers (spec D7): the request is named. */
+  | 'replay-miss'
 
 export type StoryStatus = 'captured' | 'failed' | 'quarantined'
 

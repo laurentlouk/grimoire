@@ -7,9 +7,10 @@
 //  backend, and its pages are drawn from the same answers at every capture.
 //
 //  It is driven over HTTP, so it serves the same way in Sigma's process or out of it:
-//    PUT /__sigma/scenario  {"scenario": "empty"}  → 204 once every source's answers are loaded;
-//                                                    404 when no source holds that scenario, 400
-//                                                    when an answers file is not valid
+//    PUT /__sigma/scenario  {"scenario": "empty"}  → 204 once every source's answers are loaded (a
+//                                                    source with no folder for it answers from its
+//                                                    default set); 400 when an answers file is not
+//                                                    valid
 //    GET /__sigma/misses                           → the requests answered by no recording since
 //                                                    the last call, as { source, scenario, request }
 //  A miss is answered 502 (a GraphQL source gets a GraphQL error body), so the app fails as it
@@ -19,7 +20,7 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { DataSource } from '../setup/types.ts'
-import { type AnswerSet, DEFAULT_SCENARIO, holdsScenario, loadAnswerSet } from './answers.ts'
+import { type AnswerSet, DEFAULT_SCENARIO, loadAnswerSet } from './answers.ts'
 import { requestKey } from './keys.ts'
 
 /** A source the fixture server replays: its id (the mount path), protocol, and store folder. */
@@ -61,9 +62,6 @@ export async function startFixtureServer({ sources, port = 0 }: { sources: reado
   const sockets = new Set<Socket>()
 
   const select = (name: string): { status: number; message: string } => {
-    if (name !== DEFAULT_SCENARIO && !sources.some((source) => holdsScenario(source.store, name))) {
-      return { status: 404, message: `the fixture server has no scenario ${name}: no source holds ${name}/answers.json (${sources.map((source) => source.id).join(', ')})` }
-    }
     try {
       sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, name)]))
     } catch (error) {

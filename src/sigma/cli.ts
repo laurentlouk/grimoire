@@ -415,7 +415,10 @@ async function webCaptureMain(args: string[], configFile: string, hub: string): 
   }
   try {
     const config = readWebCaptureConfig(configFile, resolve(hub))
-    return await runWebCapture({ args: parsed, config, log: (line) => process.stdout.write(`${line}\n`), warn: (line) => process.stderr.write(`${line}\n`) })
+    // The owner's data decisions: the hub's sigma block entry whose capture config this is.
+    const found = appDataForCapture(resolve(hub), configFile)
+    const data = found === null ? null : { hub: resolve(hub), entries: found.data }
+    return await runWebCapture({ args: parsed, config, data, log: (line) => process.stdout.write(`${line}\n`), warn: (line) => process.stderr.write(`${line}\n`) })
   } catch (error) {
     process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -675,7 +678,8 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
     }
     for (const app of report.apps) {
       const reached = app.selection === null ? `skipped: ${app.skipped ?? ''}` : `${app.changed.length} changed files reach ${app.selection.states.length} states`
-      process.stdout.write(`${app.name}: ${reached}${app.captured ? `, captured again (exit ${app.exit ?? '?'}), recorded in ${app.record ?? ''}` : ''}\n`)
+      const outcome = app.captured ? `, captured again, recorded in ${app.record ?? ''}` : app.exit !== undefined ? `, the capture failed (exit ${app.exit}): nothing recorded` : ''
+      process.stdout.write(`${app.name}: ${reached}${outcome}\n`)
       for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)

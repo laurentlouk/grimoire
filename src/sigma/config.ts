@@ -66,7 +66,7 @@ export type SigmaBuildConfig = {
   }
 }
 
-type Shape = 'string' | 'number' | 'string[]' | 'string{}' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
+type Shape = 'string' | 'number' | 'string[]' | 'string{}' | 'string[]{}' | { [key: string]: Shape | Shape[] } | ['nullable', Shape] | ['optional', Shape]
 
 const nullable = (shape: Shape): Shape => ['nullable', shape]
 /** A key that may be left out (a setting only one kind of app has). */
@@ -113,6 +113,10 @@ function shapeProblems(value: unknown, shape: Shape | Shape[] | string, at: stri
   if (shape === 'string{}') {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of strings`]
     return Object.entries(value).flatMap(([key, inner]) => (typeof inner === 'string' ? [] : [`${at}.${key} must be a string`]))
+  }
+  if (shape === 'string[]{}') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of string lists`]
+    return Object.entries(value).flatMap(([key, inner]) => (Array.isArray(inner) && inner.every((item) => typeof item === 'string') ? [] : [`${at}.${key} must be a list of strings`]))
   }
   if (typeof shape === 'string') return [`${at}: unknown shape ${shape}`]
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object`]
@@ -265,6 +269,12 @@ export type SigmaWebCaptureConfig = {
   settle: { intervalMs: number; timeoutMs: number; identical: number }
   /** Where captures land unless `--out` says otherwise. Absolute once read. */
   outDir: string
+  /**
+   * The data scenarios (spec D7): each names the pages captured with the fixture server answering
+   * from that scenario, and the values of each page's dynamic segments. Left out: no page needing
+   * data is captured. The sources replayed are the hub's sigma block's (data/data-config.ts).
+   */
+  data?: { scenarios: { name: string; pages: { route: string; params: Record<string, string[]> }[] }[] }
 }
 
 const WEB_CAPTURE_SHAPE: Shape = {
@@ -276,6 +286,7 @@ const WEB_CAPTURE_SHAPE: Shape = {
   network: { allow: 'string[]', ignore: 'string[]' },
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
   outDir: 'string',
+  data: optional({ scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }] }] }),
 }
 
 const recordOf = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {})
@@ -315,7 +326,27 @@ function webCaptureValueProblems(value: unknown): string[] {
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
+    ...scenarioProblems(recordOf(record['data'])['scenarios']),
   ]
+}
+
+/** Problems well-shaped data scenarios can still have: a bad or repeated name, no page, a route that is not one. */
+function scenarioProblems(scenarios: unknown): string[] {
+  if (!Array.isArray(scenarios)) return []
+  const seen = new Set<string>()
+  return scenarios.flatMap((scenario: unknown, index: number) => {
+    const at = `data.scenarios[${index}]`
+    const { name, pages } = recordOf(scenario)
+    const problems = (Array.isArray(pages) ? pages : []).flatMap((page: unknown, pageIndex: number) => {
+      const route = recordOf(page)['route']
+      return typeof route === 'string' && !route.startsWith('/') ? [`${at}.pages[${pageIndex}].route must start with '/'`] : []
+    })
+    if (typeof name === 'string' && seen.has(name)) problems.push(`${at}.name ${name} is named twice`)
+    if (typeof name === 'string') seen.add(name)
+    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one page`)
+    if (typeof name === 'string' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) problems.push(`${at}.name must be letters, digits, - and _`)
+    return problems
+  })
 }
 
 /** True when `value` is a web capture config (it says `"platform": "web"`), not a React Native one. */

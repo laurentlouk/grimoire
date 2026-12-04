@@ -84,6 +84,18 @@ test('an answers file is checked, naming every problem', () => {
   })
 })
 
+test('a scenario name the fixture server refuses, and an answers file it cannot read, are named', { timeout: 20000 }, async () => {
+  const { graphql } = stores()
+  writeAnswers(graphql, 'broken', { answers: 'none' })
+  const server = await sigma.startFixtureServer({ sources: [{ id: 'api-graphql', kind: 'graphql', store: graphql }] })
+  try {
+    await assert.rejects(sigma.selectScenario(server.origin, '../etc'), { message: 'the body must be {"scenario": "<name>"}, a name of letters, digits, - and _' })
+    await assert.rejects(sigma.selectScenario(server.origin, 'broken'), { message: `${path.join(graphql, 'broken', 'answers.json')} is not a valid answers file:\n  answers must be a list` })
+  } finally {
+    await server.close()
+  }
+})
+
 test('the fixture server replays the selected scenario, holds a loading one, and names each miss', { timeout: 20000 }, async () => {
   const { graphql, rest } = stores()
   const server = await sigma.startFixtureServer({
@@ -132,7 +144,9 @@ test('the fixture server replays the selected scenario, holds a loading one, and
     const held = await Promise.race([ask({ id: 'o1', locale: 'en' }).then(() => 'answered', () => 'closed'), new Promise((resolve) => setTimeout(() => resolve('held'), 500))])
     assert.equal(held, 'held')
 
-    await assert.rejects(sigma.selectScenario(server.origin, 'filed'), { message: 'the fixture server has no scenario filed: no source holds filed/answers.json (api-graphql, cms)' })
+    // A scenario no source has a folder for is the default set alone.
+    await sigma.selectScenario(server.origin, 'filled')
+    assert.deepEqual(await (await ask({ id: 'o1', locale: 'en' })).json(), { data: { orbit: ORBIT } })
   } finally {
     // Closing ends the held request too.
     await server.close()

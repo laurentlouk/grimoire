@@ -4231,6 +4231,10 @@ function shapeProblems(value, shape, at) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of strings`]
     return Object.entries(value).flatMap(([key, inner]) => (typeof inner === 'string' ? [] : [`${at}.${key} must be a string`]))
   }
+  if (shape === 'string[]{}') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object of string lists`]
+    return Object.entries(value).flatMap(([key, inner]) => (Array.isArray(inner) && inner.every((item) => typeof item === 'string') ? [] : [`${at}.${key} must be a list of strings`]))
+  }
   if (typeof shape === 'string') return [`${at}: unknown shape ${shape}`]
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return [`${at} must be an object`]
   const record = value
@@ -4342,6 +4346,7 @@ const WEB_CAPTURE_SHAPE = {
   network: { allow: 'string[]', ignore: 'string[]' },
   settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
   outDir: 'string',
+  data: optional({ scenarios: [{ name: 'string', pages: [{ route: 'string', params: 'string[]{}' }] }] }),
 }
 
 const recordOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : {})
@@ -4381,7 +4386,27 @@ function webCaptureValueProblems(value) {
     ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
     ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
     ...atLeast('settle.identical', settleValues['identical'], 2),
+    ...scenarioProblems(recordOf(record['data'])['scenarios']),
   ]
+}
+
+/** Problems well-shaped data scenarios can still have: a bad or repeated name, no page, a route that is not one. */
+function scenarioProblems(scenarios) {
+  if (!Array.isArray(scenarios)) return []
+  const seen = new Set()
+  return scenarios.flatMap((scenario, index) => {
+    const at = `data.scenarios[${index}]`
+    const { name, pages } = recordOf(scenario)
+    const problems = (Array.isArray(pages) ? pages : []).flatMap((page, pageIndex) => {
+      const route = recordOf(page)['route']
+      return typeof route === 'string' && !route.startsWith('/') ? [`${at}.pages[${pageIndex}].route must start with '/'`] : []
+    })
+    if (typeof name === 'string' && seen.has(name)) problems.push(`${at}.name ${name} is named twice`)
+    if (typeof name === 'string') seen.add(name)
+    if (Array.isArray(pages) && pages.length === 0) problems.push(`${at}.pages must name at least one page`)
+    if (typeof name === 'string' && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) problems.push(`${at}.name must be letters, digits, - and _`)
+    return problems
+  })
 }
 
 /** True when `value` is a web capture config (it says `"platform": "web"`), not a React Native one. */
@@ -5842,6 +5867,7 @@ const captureStory = async (entry, deps, previous) => {
       if (skip !== undefined) return skipped(skip, asked.motion)
       collected = await deps.trees.collect(entry.id)
     } catch (error) {
+      if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       if (error instanceof TreeTimeoutError) return failed(entry, deps, elapsed(), 'timeout', error.message)
       if (error instanceof AssetImageError) return failed(entry, deps, elapsed(), 'asset-image', error.message)
       throw error
@@ -7447,425 +7473,6 @@ function webTreeNode(raw, options) {
   }
 }
 
-// ── src/sigma/drivers/web/states.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · web · the states of a web app: each page, in each locale and viewport
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A state is a page opened at a path, in a viewport: one per locale value when the route has the
-//  locale segment (`/[lng]/about` → `/en/about`, `/fr/about`). A page is not captured, and is listed
-//  with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
-//    • its path has another dynamic segment (`[slug]`): filling it needs data, which comes in the
-//      next slice;
-//    • it reaches a data source (a client or SDK, or a GraphQL endpoint): its content needs data too.
-//  What a page reaches is what it and its layouts import (discover.ts `discoverPages`).
-
-/** A path as the words of an id: `/en/about` → `en-about`, `/` → `index`, `/[lng]/post/[slug]` → `lng-post-slug`. */
-const slugOf = (path) => {
-  const words = path
-    .split('/')
-    .filter((segment) => segment !== '')
-    .map((segment) => segment.replace(/[^A-Za-z0-9_-]+/g, ''))
-    .filter((segment) => segment !== '')
-    .join('-')
-  return words === '' ? 'index' : words
-}
-
-/** The data source a page reaches, as a reason names it; null when it reaches none. A URL constant read from env (`kind: http` without a client) is a link, not data. */
-const dataReached = (page, dataSources) => {
-  for (const source of dataSources) {
-    if (source.client === null && source.kind !== 'graphql') continue
-    const file = source.files.find((candidate) => page.reaches.includes(candidate))
-    if (file !== undefined) return `${source.kind} ${source.client === null ? `endpoint ${source.seam.join(' ')}` : `via ${source.client}`} (${file})`
-  }
-  return null
-}
-
-/** Why `page` is not captured, or null when it is. */
-const skipReason = (page, input) => {
-  const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
-  if (excluded !== undefined) return `reaches ${excluded}, left out of the board`
-  const dynamic = page.route.split('/').filter((segment) => /^\[.+\]$/.test(segment) && segment !== input.locales?.segment)
-  if (dynamic.length > 0) return `needs data (slice 4): its path has ${dynamic.join(' ')}`
-  const data = dataReached(page, input.dataSources)
-  if (data !== null) return `needs data (slice 4): reaches ${data}`
-  return null
-}
-
-/** Every state to capture, page by page (each locale, then each viewport, in the config's order), and the pages left out. */
-function planWebStates(input) {
-  const states = []
-  const skipped = []
-  for (const page of input.pages) {
-    const reason = skipReason(page, input)
-    if (reason !== null) {
-      skipped.push({ id: slugOf(page.route), title: `Pages${page.route}`, name: 'not captured', route: page.route, file: page.file, reason })
-      continue
-    }
-    const segment = input.locales?.segment
-    const locales = segment !== undefined && page.route.split('/').includes(segment) ? (input.locales?.values ?? []) : [null]
-    for (const locale of locales) {
-      const path = locale === null || segment === undefined ? page.route : page.route.split('/').map((part) => (part === segment ? locale : part)).join('/')
-      for (const viewport of input.viewports) {
-        states.push({
-          id: `${slugOf(path)}--${viewport.width}x${viewport.height}`,
-          title: `Pages${page.route}`,
-          name: `${locale === null ? '' : `${locale} · `}${viewport.width}×${viewport.height}`,
-          route: page.route,
-          path,
-          file: page.file,
-          locale,
-          viewport,
-        })
-      }
-    }
-  }
-  return { states, skipped }
-}
-
-// ── src/sigma/drivers/web/server.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · web · the app's own development server, started and stopped by Sigma
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  The config's command runs through the shell at the app root (`{port}` replaced by the port, which
-//  is also in `PORT`), in its own process group, so stopping it stops what it started too (a CSS
-//  watcher beside `next dev`). It is ready once its ready path answers with anything but a server
-//  error. A production NODE_ENV is refused before anything starts: a production build minifies the
-//  component names the board is made of.
-
-
-const isTaken = (port) =>
-  new Promise((resolve) => {
-    const probe = createServer()
-    probe.once('error', () => resolve(true))
-    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(false)))
-  })
-
-const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-const STOP_GRACE_MS = 5000
-
-/** Signals the server's whole process group. */
-const signalGroup = (child, signal) => {
-  try {
-    if (child.pid !== undefined) process.kill(-child.pid, signal)
-  } catch {
-    // Already gone.
-  }
-}
-
-/** Starts the app's dev server as the config says and resolves once it answers. */
-async function startDevServer({ appRoot, server, log }) {
-  if (process.env.NODE_ENV === 'production' || server.env['NODE_ENV'] === 'production') {
-    throw new Error('NODE_ENV is production: a production build minifies component names, so Sigma captures the development server only')
-  }
-  if (server.port !== null && (await isTaken(server.port))) throw new Error(`port ${server.port} is already in use: stop what listens there, or set server.port to null for a free one`)
-  const port = server.port ?? (await freePort())
-  const command = server.command.replaceAll('{port}', String(port))
-  const origin = `http://localhost:${port}`
-  log(`Starting the dev server on ${port}: ${command}`)
-  const child = spawn('/bin/sh', ['-c', command], { cwd: appRoot, env: { ...process.env, ...server.env, PORT: String(port) }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-  let output = ''
-  const keep = (chunk) => {
-    output = (output + chunk.toString()).slice(-4000)
-  }
-  child.stdout?.on('data', keep)
-  child.stderr?.on('data', keep)
-  let exit = null
-  const exited = new Promise((resolve) => {
-    child.once('exit', (code, signal) => {
-      exit = signal === null ? `code ${code}` : signal
-      resolve()
-    })
-  })
-  const stop = async () => {
-    if (exit !== null) return
-    signalGroup(child, 'SIGTERM')
-    const done = await Promise.race([exited.then(() => true), waitMs(STOP_GRACE_MS).then(() => false)])
-    if (!done) {
-      signalGroup(child, 'SIGKILL')
-      await exited
-    }
-  }
-
-  const started = Date.now()
-  for (;;) {
-    if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
-    try {
-      const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
-      if (answer.status < 500) break
-    } catch {
-      // Not listening yet, or still compiling.
-    }
-    if (Date.now() - started > server.readyTimeoutMs) {
-      await stop()
-      throw new Error(`the dev server (${command}) did not answer ${origin}${server.readyPath} within ${server.readyTimeoutMs} ms: ${output.trim().slice(-600)}`)
-    }
-    await waitMs(250)
-  }
-  return { origin, stop }
-}
-
-// ── src/sigma/drivers/web/run.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · web · a capture run: the dev server, Chromium, every page, the manifest
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  Starts the app's dev server itself, opens each state (a page in a locale and a viewport) in a
-//  fresh Chromium page, settles it as Playwright's screenshotter does (animations fast-forwarded,
-//  the caret hidden, fonts and images loaded, then N identical full-page screenshots in a row, the
-//  core's settle loop), reads its tree through the collector, and journals it in the capture
-//  folder the React Native driver writes: `manifest.json` (platform `web`), `trees/web/`,
-//  `images/`. A page that is not captured (data, creative development) is in the manifest as
-//  quarantined, with why. The server and the browser are stopped at the end, on an error, and on
-//  Ctrl-C. A production build stops the run: its component names are minified.
-
-
-const WEB_CAPTURE_USAGE = 'usage: sigma capture --hub <dir> --app <app root> --config <web capture config> [--resume] [--again] [--only <regex>] [--out <dir>] [--yes]\n'
-
-/** The command line of `sigma capture` for a web app, checked; throws naming what is wrong. */
-const parseWebCaptureArgs = (argv) => {
-  const { values, positionals } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: {
-      hub: { type: 'string' },
-      app: { type: 'string' },
-      config: { type: 'string' },
-      out: { type: 'string' },
-      only: { type: 'string' },
-      resume: { type: 'boolean', default: false },
-      again: { type: 'boolean', default: false },
-      yes: { type: 'boolean', default: false },
-    },
-  })
-  const [extra] = positionals
-  if (extra !== undefined) throw new Error(`unexpected argument ${extra}`)
-  const { hub, app, config } = values
-  if (hub === undefined) throw new Error('--hub is required')
-  if (app === undefined) throw new Error('--app is required')
-  if (config === undefined) throw new Error('--config is required')
-  const only = values.only ?? null
-  if (only !== null) {
-    try {
-      new RegExp(only)
-    } catch {
-      throw new Error(`--only is not a regular expression: ${only}`)
-    }
-  }
-  return { hub, app, config, out: values.out ?? null, only, resume: values.resume, again: values.again, yes: values.yes }
-}
-
-/** Who quarantines a page that is not captured, as the manifest says. */
-const SKIP_OWNER = 'sigma web driver'
-
-/** What the page is given before its screenshots: no caret, no smooth scroll, no framework overlay (Next's dev indicator). */
-const SETTLE_CSS = `*, *::before, *::after { caret-color: transparent !important; scroll-behavior: auto !important; }
-nextjs-portal, [data-nextjs-toast], [data-nextjs-dev-tools-button] { display: none !important; }`
-
-/** In the page: fonts loaded, every image loaded (lazy ones made eager) and decoded, within `timeoutMs`. */
-const READY_SCRIPT = (timeoutMs) => `(async () => {
-  const images = Array.from(document.images)
-  for (const image of images) if (image.loading === 'lazy') image.loading = 'eager'
-  const loaded = Promise.all(images.map((image) => image.complete ? image.decode().catch(() => undefined) : new Promise((done) => { image.addEventListener('load', () => image.decode().catch(() => undefined).then(done)); image.addEventListener('error', done) })))
-  await Promise.race([Promise.all([document.fonts.ready, loaded]), new Promise((done) => setTimeout(done, ${timeoutMs}))])
-  return true
-})()`
-
-const READY_TIMEOUT_MS = 10000
-const NAVIGATION_TIMEOUT_MS = 120000
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-/** A host as the network rules name it: `analytics.example.com`, `localhost:4123` for a port. */
-const hostOf = (url) => {
-  try {
-    return new URL(url).host
-  } catch {
-    return null
-  }
-}
-
-/**
- * Captures every page of the web app in Chromium. Returns the exit code: 0 when the run went
- * through (a failed state is in the manifest, with why).
- */
-const runWebCapture = async (options) => {
-  const { args, config, log, warn } = options
-  const appRoot = path.resolve(args.app)
-  const runIn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
-
-  const playwright = await loadPlaywright({ log })
-  if (installedChromium(playwright) === null) {
-    if (!args.yes) throw new Error("Chromium is not installed: run `sigma install-browser` to see what it downloads, then again with --yes (or pass --yes here)")
-    installChromium(log)
-  }
-
-  const outDir = args.out === null ? config.outDir : path.resolve(args.out)
-  mkdirSync(outDir, { recursive: true })
-  const store = createFsStore(outDir)
-  const git = await readGitInfo(runIn, null)
-  const { pages, dataSources } = discoverPages(appRoot)
-  const plan = planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude })
-  const only = args.only === null ? null : new RegExp(args.only)
-  const wanted = (id) => only === null || only.test(id)
-  const states = plan.states.filter((state) => wanted(state.id))
-  const skipped = plan.skipped.filter((page) => wanted(page.id))
-  const ownComponents = componentNamesOf(appRoot)
-  log(`${states.length} states to capture, ${skipped.length} pages not captured, code version ${git.versionKey}`)
-  for (const page of skipped) log(`  not captured: ${page.route}: ${page.reason}`)
-
-  const server = await startDevServer({ appRoot, server: config.server, log })
-  const ownHost = hostOf(server.origin)
-  let browser = null
-  const stopAll = async () => {
-    await browser?.close().catch(() => undefined)
-    await server.stop()
-  }
-  const onSignal = () => {
-    void stopAll().finally(() => process.exit(130))
-  }
-  process.once('SIGINT', onSignal)
-  process.once('SIGTERM', onSignal)
-
-  try {
-    browser = await playwright.chromium.launch({ headless: true })
-    const device = `Chromium ${browser.version()}`
-    const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
-    const quarantine = skipped.map((page) => ({ id: page.id, reason: page.reason, date: new Date().toISOString().slice(0, 10), owner: SKIP_OWNER }))
-    const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.map((page) => page.id)]
-    const total = states.length + skipped.length
-    let done = 0
-
-    // One browser context per viewport (its size and density are the context's); the pages left
-    // out are journalled with the first one.
-    for (const [index, viewport] of config.viewports.entries()) {
-      const here = states.filter((state) => state.viewport === viewport)
-      const held = index === 0 ? skipped : []
-      if (here.length === 0 && held.length === 0) continue
-      const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: viewport.scale, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', serviceWorkers: 'block' })
-      const session = await webSession({ context, origin: server.origin, ownHost, config, viewport, ownComponents, states: here })
-      try {
-        await captureAll({
-          stories: [...here.map(toStory), ...held.map(toStory)],
-          indexIds,
-          quarantine: index === 0 ? quarantine : [],
-          quarantineLabel: 'the web capture plan',
-          control: { listStories: async () => [], selectStory: session.open },
-          device: { platform: 'web', label: device, screenshot: session.screenshot },
-          trees: { collect: session.collect, parameters: async () => ({}), motion: async () => undefined },
-          clips: { record: () => Promise.reject(new Error('a web page records no clip')) },
-          store,
-          versionKey: git.versionKey,
-          settle: config.settle,
-          sleep,
-          now: () => Date.now(),
-          resume: args.resume,
-          again: args.again,
-          onProgress: (result) => {
-            done += 1
-            log(`[${done}/${total}] web ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`)
-          },
-        })
-      } finally {
-        await session.close()
-        await context.close().catch(() => undefined)
-      }
-    }
-
-    const manifest = buildManifest({ git, devices: { web: device }, results: store.list('web') })
-    writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-    const summary = manifest.platforms.web
-    if (summary) log(`web: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
-    return 0
-  } catch (error) {
-    warn(`the web capture stopped: ${error instanceof Error ? error.message : String(error)}`)
-    throw error
-  } finally {
-    process.off('SIGINT', onSignal)
-    process.off('SIGTERM', onSignal)
-    await stopAll()
-  }
-}
-
-/** One viewport's pages, opened one at a time: open, screenshot, collect. */
-async function webSession(input
-) {
-  const { context, origin, ownHost, config, viewport } = input
-  const byId = new Map(input.states.map((state) => [state.id, state]))
-  let page = null
-  let blocked = []
-  let errors = []
-  let lastShot = null
-
-  await context.addInitScript({ content: webCollectorScript() })
-  await context.route('**/*', async (route) => {
-    const url = route.request().url()
-    const host = hostOf(url)
-    if (host === null || host === ownHost || /^(data|blob):/.test(url) || config.network.allow.includes(host)) return route.continue()
-    if (!config.network.ignore.includes(host)) blocked.push(url)
-    return route.abort()
-  })
-
-  const current = () => {
-    if (page === null) throw new Error('no page is open')
-    return page
-  }
-
-  const screenshot = async () => {
-    const png = await current().screenshot({ fullPage: true, animations: 'disabled', caret: 'hide', scale: 'device', type: 'png' })
-    lastShot = readPngSize(png)
-    return png
-  }
-
-  return {
-    screenshot,
-    async open(id) {
-      const state = byId.get(id)
-      if (state === undefined) throw new Error(`no state ${id} in this viewport`)
-      await page?.close().catch(() => undefined)
-      blocked = []
-      errors = []
-      lastShot = null
-      page = await context.newPage()
-      page.on('pageerror', (error) => errors.push(error.message))
-      const answer = await page.goto(`${origin}${state.path}`, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS })
-      const landed = new URL(page.url()).pathname
-      if (landed !== state.path) throw new StateFailedError('redirected', `the page went to ${landed} instead of ${state.path}`)
-      const status = answer?.status() ?? 0
-      if (status >= 400) throw new StateFailedError('threw', `the server answered ${status} for ${state.path}`)
-      const { renderer } = await page.evaluate('window.__SIGMA__.collect()')
-      if (renderer !== null && renderer.bundleType === 0) {
-        throw new Error(`${state.path} was drawn by a production build of React: component names are minified there, so Sigma captures a development build only (the dev server)`)
-      }
-      await page.addStyleTag({ content: SETTLE_CSS })
-      await page.evaluate(READY_SCRIPT(READY_TIMEOUT_MS))
-    },
-    async collect(id) {
-      const raw = await current().evaluate('window.__SIGMA__.collect()')
-      const shot = lastShot ?? readPngSize(await screenshot())
-      const issues = { network: [...blocked], remoteImages: [], threw: errors.length > 0 ? errors.join(' | ') : null }
-      if (raw.root === null) return { tree: null, issues: { ...issues, threw: issues.threw ?? 'React committed no root into the document' } }
-      const tree = {
-        storyId: id,
-        platform: 'web',
-        window: { width: shot.width / viewport.scale, height: shot.height / viewport.scale, scale: viewport.scale, fontScale: 1, viewport: { width: viewport.width, height: viewport.height } },
-        root: webTreeNode(raw.root, { ownComponents: input.ownComponents, origin }),
-      }
-      return { tree, issues }
-    },
-    async close() {
-      await page?.close().catch(() => undefined)
-      page = null
-    },
-  }
-}
-
 // ── src/sigma/data/keys.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · data · the key of a request, the same when it is recorded and when it is replayed
@@ -8402,6 +8009,695 @@ function appDataForCapture(hub, configFile) {
 /** Where a source's recordings live: its store, from the hub when relative. */
 const storeDirOf = (hub, entry) => path.resolve(hub, entry.store)
 
+// ── src/sigma/drivers/web/states.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · web · the states of a web app: each page, in each locale and viewport
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A state is a page opened at a path, in a viewport: one per locale value when the route has the
+//  locale segment (`/[lng]/about` → `/en/about`, `/fr/about`). A page that needs data (it reaches a
+//  data source, or its path has another dynamic segment) is captured once per data scenario that
+//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
+//  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
+//  page is not captured, and is listed with why, when:
+//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • it reaches a data source captures do not replay: one with no seam, or one the owner has not
+//      said yes to;
+//    • no scenario names it, or a scenario leaves one of its dynamic segments without a value.
+//  What a page reaches is what it and its layouts import (discover.ts `discoverPages`).
+
+
+/** A path as the words of an id: `/en/about` → `en-about`, `/` → `index`, `/[lng]/post/[slug]` → `lng-post-slug`. */
+const slugOf = (path) => {
+  const words = path
+    .split('/')
+    .filter((segment) => segment !== '')
+    .map((segment) => segment.replace(/[^A-Za-z0-9_-]+/g, ''))
+    .filter((segment) => segment !== '')
+    .join('-')
+  return words === '' ? 'index' : words
+}
+
+/** The data sources a page reaches, each with the first of its files the page reaches. A URL constant read from env (`kind: http` without a client) is a link, not data. */
+const dataReached = (page, dataSources) =>
+  dataSources.flatMap((source) => {
+    const file = isDataSource(source) ? source.files.find((candidate) => page.reaches.includes(candidate)) : undefined
+    return file === undefined ? [] : [{ source, file }]
+  })
+
+/** A reached source as a reason names it: `graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts)`. */
+const describeReached = ({ source, file }) =>
+  `${source.kind} ${source.client === null ? `endpoint ${source.seam.join(' ')}` : `via ${source.client}`} (${file})`
+
+/** A route's dynamic segments other than the locale's: `[slug]`, `[...path]`, `[[...slug]]`. */
+const routeParamSegments = (route, locale) => route.split('/').filter((segment) => /^\[.+\]$/.test(segment) && segment !== locale)
+
+/** Why `page` is not captured at all, or null when it is (in no scenario, or in those naming it). */
+const skipReason = (page, input) => {
+  const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+  if (excluded !== undefined) return `reaches ${excluded}, left out of the board`
+  const reached = dataReached(page, input.dataSources)
+  const replayed = new Set(input.replay?.sources ?? [])
+  const unreplayed = reached.find((hit) => !replayed.has(dataSourceId(hit.source)))
+  if (unreplayed !== undefined) {
+    return redirectSeamOf(unreplayed.source) === null
+      ? `needs data (no seam): reaches ${describeReached(unreplayed)}`
+      : `needs data: reaches ${describeReached(unreplayed)}, which captures do not replay (sigma setup asks)`
+  }
+  const dynamic = routeParamSegments(page.route, input.locales?.segment)
+  if (reached.length === 0 && dynamic.length === 0) return null
+  if (scenariosOf(page, input).length > 0) return null
+  const why = reached.length > 0 ? `it reaches ${reached.map(describeReached).join(', ')}` : `its path has ${dynamic.join(' ')}`
+  return `needs data: no data scenario names ${page.route} (${why})`
+}
+
+/** The scenarios naming `page`, with their values for its segments; none for a page that needs no data. */
+const scenariosOf = (page, input) =>
+  (input.replay?.scenarios ?? []).flatMap((scenario) => scenario.pages.filter((named) => named.route === page.route).map((named) => ({ name: scenario.name, params: named.params })))
+
+/** `route` with its dynamic segments filled from `params`, or why it cannot be. */
+const fillRoute = (route, locale, params) => {
+  const parts = []
+  for (const segment of route.split('/')) {
+    const match = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segment)
+    if (match === null || segment === locale) {
+      parts.push(segment)
+      continue
+    }
+    const [, optional, catchAll, name = ''] = match
+    const values = params[name] ?? []
+    if (values.length === 0 && optional === undefined) return { problem: `gives no ${name} for ${route}` }
+    if (catchAll === undefined && values.length > 1) return { problem: `gives ${values.length} values for ${segment} of ${route}, which takes one` }
+    parts.push(...values.map((value) => encodeURIComponent(value)))
+  }
+  return { path: parts.join('/') || '/' }
+}
+
+/** Every state to capture, page by page (each locale, then each viewport, in the config's order), and the pages left out. */
+function planWebStates(input) {
+  const states = []
+  const skipped = []
+  for (const page of input.pages) {
+    const reason = skipReason(page, input)
+    if (reason !== null) {
+      skipped.push({ id: slugOf(page.route), title: `Pages${page.route}`, name: 'not captured', route: page.route, file: page.file, reason })
+      continue
+    }
+    const segment = input.locales?.segment
+    const locales = segment !== undefined && page.route.split('/').includes(segment) ? (input.locales?.values ?? []) : [null]
+    const needsData = dataReached(page, input.dataSources).length > 0 || routeParamSegments(page.route, segment).length > 0
+    const runs = []
+    for (const scenario of needsData ? scenariosOf(page, input) : [{ name: null, params: {} }]) {
+      const filled = fillRoute(page.route, segment, scenario.params)
+      if ('problem' in filled) {
+        skipped.push({ id: `${slugOf(page.route)}--${scenario.name ?? ''}`, title: `Pages${page.route}`, name: scenario.name ?? 'not captured', route: page.route, file: page.file, reason: `scenario ${scenario.name ?? ''} ${filled.problem}` })
+      } else runs.push({ scenario: scenario.name, route: filled.path })
+    }
+    for (const { scenario, route } of runs) {
+      for (const locale of locales) {
+        const path = locale === null || segment === undefined ? route : route.split('/').map((part) => (part === segment ? locale : part)).join('/')
+        for (const viewport of input.viewports) {
+          states.push({
+            id: `${slugOf(path)}--${scenario === null ? '' : `${scenario}--`}${viewport.width}x${viewport.height}`,
+            title: `Pages${page.route}`,
+            name: `${scenario === null ? '' : `${scenario} · `}${locale === null ? '' : `${locale} · `}${viewport.width}×${viewport.height}`,
+            route: page.route,
+            path,
+            file: page.file,
+            locale,
+            viewport,
+            scenario,
+          })
+        }
+      }
+    }
+  }
+  return { states, skipped }
+}
+
+// ── src/sigma/drivers/web/server.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · web · the app's own development server, started and stopped by Sigma
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  The config's command runs through the shell at the app root (`{port}` replaced by the port, which
+//  is also in `PORT`), in its own process group, so stopping it stops what it started too (a CSS
+//  watcher beside `next dev`). It is ready once its ready path answers with anything but a server
+//  error. A production NODE_ENV is refused before anything starts: a production build minifies the
+//  component names the board is made of.
+
+
+const isTaken = (port) =>
+  new Promise((resolve) => {
+    const probe = createServer()
+    probe.once('error', () => resolve(true))
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(false)))
+  })
+
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const STOP_GRACE_MS = 5000
+
+/** Signals the server's whole process group. */
+const signalGroup = (child, signal) => {
+  try {
+    if (child.pid !== undefined) process.kill(-child.pid, signal)
+  } catch {
+    // Already gone.
+  }
+}
+
+/** Starts the app's dev server as the config says and resolves once it answers. */
+async function startDevServer({ appRoot, server, log }) {
+  if (process.env.NODE_ENV === 'production' || server.env['NODE_ENV'] === 'production') {
+    throw new Error('NODE_ENV is production: a production build minifies component names, so Sigma captures the development server only')
+  }
+  if (server.port !== null && (await isTaken(server.port))) throw new Error(`port ${server.port} is already in use: stop what listens there, or set server.port to null for a free one`)
+  const port = server.port ?? (await freePort())
+  const command = server.command.replaceAll('{port}', String(port))
+  const origin = `http://localhost:${port}`
+  log(`Starting the dev server on ${port}: ${command}`)
+  const child = spawn('/bin/sh', ['-c', command], { cwd: appRoot, env: { ...process.env, ...server.env, PORT: String(port) }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  const keep = (chunk) => {
+    output = (output + chunk.toString()).slice(-4000)
+  }
+  child.stdout?.on('data', keep)
+  child.stderr?.on('data', keep)
+  let exit = null
+  const exited = new Promise((resolve) => {
+    child.once('exit', (code, signal) => {
+      exit = signal === null ? `code ${code}` : signal
+      resolve()
+    })
+  })
+  const stop = async () => {
+    if (exit !== null) return
+    signalGroup(child, 'SIGTERM')
+    const done = await Promise.race([exited.then(() => true), waitMs(STOP_GRACE_MS).then(() => false)])
+    if (!done) {
+      signalGroup(child, 'SIGKILL')
+      await exited
+    }
+  }
+
+  const started = Date.now()
+  for (;;) {
+    if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
+    try {
+      const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
+      if (answer.status < 500) break
+    } catch {
+      // Not listening yet, or still compiling.
+    }
+    if (Date.now() - started > server.readyTimeoutMs) {
+      await stop()
+      throw new Error(`the dev server (${command}) did not answer ${origin}${server.readyPath} within ${server.readyTimeoutMs} ms: ${output.trim().slice(-600)}`)
+    }
+    await waitMs(250)
+  }
+  return { origin, stop }
+}
+
+// ── src/sigma/data/fixture-server.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · data · the fixture server: recorded answers replayed, one scenario at a time
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Sigma starts one per capture run (spec D7). Each data source is mounted at `/<source id>`: the
+//  capture points the source's seam (its env var) there, so the app asks Sigma instead of its
+//  backend, and its pages are drawn from the same answers at every capture.
+//
+//  It is driven over HTTP, so it serves the same way in Sigma's process or out of it:
+//    PUT /__sigma/scenario  {"scenario": "empty"}  → 204 once every source's answers are loaded (a
+//                                                    source with no folder for it answers from its
+//                                                    default set); 400 when an answers file is not
+//                                                    valid
+//    GET /__sigma/misses                           → the requests answered by no recording since
+//                                                    the last call, as { source, scenario, request }
+//  A miss is answered 502 (a GraphQL source gets a GraphQL error body), so the app fails as it
+//  would on a broken backend, and the capture fails the state, naming the request. A held request
+//  (a still-loading scenario) is never answered; closing the server ends it.
+
+import http, { } from 'node:http'
+
+const CONTROL_SCENARIO = '/__sigma/scenario'
+const CONTROL_MISSES = '/__sigma/misses'
+
+const readBody = (request) =>
+  new Promise((resolve, reject) => {
+    const chunks = []
+    request.on('data', (chunk) => chunks.push(chunk))
+    request.on('end', () => resolve(Buffer.concat(chunks)))
+    request.on('error', reject)
+  })
+
+const sendJson = (response, status, value) => {
+  response.writeHead(status, { 'content-type': 'application/json' })
+  response.end(JSON.stringify(value))
+}
+
+/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
+async function startFixtureServer({ sources, port = 0 }) {
+  const byId = new Map(sources.map((source) => [source.id, source]))
+  let scenario = DEFAULT_SCENARIO
+  let sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
+  let misses = []
+  const sockets = new Set()
+
+  const select = (name) => {
+    try {
+      sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, name)]))
+    } catch (error) {
+      return { status: 400, message: error instanceof Error ? error.message : String(error) }
+    }
+    scenario = name
+    misses = []
+    return { status: 204, message: '' }
+  }
+
+  const handle = async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://fixture.invalid')
+    const body = await readBody(request)
+    if (url.pathname === CONTROL_SCENARIO && request.method === 'PUT') {
+      let name
+      try {
+        name = (JSON.parse(body.toString('utf8')))['scenario']
+      } catch {
+        name = undefined
+      }
+      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
+        response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('the body must be {"scenario": "<name>"}, a name of letters, digits, - and _')
+        return
+      }
+      const outcome = select(name)
+      response.writeHead(outcome.status, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(outcome.message)
+      return
+    }
+    if (url.pathname === CONTROL_MISSES && request.method === 'GET') {
+      const taken = misses
+      misses = []
+      sendJson(response, 200, taken)
+      return
+    }
+    const [, id = '', ...rest] = url.pathname.split('/')
+    const source = byId.get(id)
+    if (source === undefined) {
+      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(`no data source is mounted at /${id} (the fixture server mounts ${sources.map((known) => `/${known.id}`).join(', ')})`)
+      return
+    }
+    const key = requestKey(source.kind, { method: request.method ?? 'GET', path: `/${rest.join('/')}`, query: url.search.slice(1), body: body.toString('utf8') })
+    const set = sets.get(source.id)
+    const answer = set?.answers.get(key)
+    if (answer?.kind === 'hold' || (answer === undefined && set?.otherwise === 'hold')) return // never answered: still loading
+    if (answer === undefined) {
+      misses.push({ source: source.id, scenario, request: key })
+      const message = `sigma replay-miss: no recorded answer for ${key} in scenario ${scenario} of ${source.id}`
+      sendJson(response, 502, source.kind === 'graphql' ? { errors: [{ message }] } : { error: message })
+      return
+    }
+    response.writeHead(answer.status, answer.headers)
+    response.end(answer.body)
+  }
+
+  const server = http.createServer((request, response) => {
+    handle(request, response).catch((error) => {
+      if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(`the fixture server failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
+  const origin = `http://127.0.0.1:${address.port}`
+  return {
+    origin,
+    urlOf: (id) => `${origin}/${id}`,
+    close: () =>
+      new Promise((resolve) => {
+        for (const socket of sockets) socket.destroy()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+/** Tells the fixture server at `origin` to answer from `scenario`; throws its reason when it cannot. */
+async function selectScenario(origin, scenario) {
+  const answer = await fetch(`${origin}${CONTROL_SCENARIO}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario }) })
+  if (answer.status !== 204) throw new Error(await answer.text())
+}
+
+/** The requests the fixture server at `origin` had no answer for since it was last asked. */
+async function takeMisses(origin) {
+  const answer = await fetch(`${origin}${CONTROL_MISSES}`)
+  if (!answer.ok) throw new Error(`the fixture server answered ${answer.status} for its misses`)
+  return (await answer.json())
+}
+
+// ── src/sigma/drivers/web/run.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · web · a capture run: the dev server, Chromium, every page, the manifest
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Starts the app's dev server itself, opens each state (a page in a locale and a viewport) in a
+//  fresh Chromium page, settles it as Playwright's screenshotter does (animations fast-forwarded,
+//  the caret hidden, fonts and images loaded, then N identical full-page screenshots in a row, the
+//  core's settle loop), reads its tree through the collector, and journals it in the capture
+//  folder the React Native driver writes: `manifest.json` (platform `web`), `trees/web/`,
+//  `images/`. A page that is not captured (data, creative development) is in the manifest as
+//  quarantined, with why. The server and the browser are stopped at the end, on an error, and on
+//  Ctrl-C. A production build stops the run: its component names are minified.
+//
+//  Data (spec D7): the sources the owner said yes to (the hub's sigma block) are replayed. Sigma
+//  starts its fixture server first and the dev server with each source's seam (its env var) pointed
+//  there, never at a backend. Before each page it tells the fixture server the state's scenario; a
+//  request no recording answers fails the state as a replay miss, naming the request. The browser
+//  asks with `Cache-Control: no-cache`, which makes Next's dev server fetch again rather than serve
+//  another scenario's answer from its data cache.
+
+
+const WEB_CAPTURE_USAGE = 'usage: sigma capture --hub <dir> --app <app root> --config <web capture config> [--resume] [--again] [--only <regex>] [--out <dir>] [--yes]\n'
+
+/** The command line of `sigma capture` for a web app, checked; throws naming what is wrong. */
+const parseWebCaptureArgs = (argv) => {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      hub: { type: 'string' },
+      app: { type: 'string' },
+      config: { type: 'string' },
+      out: { type: 'string' },
+      only: { type: 'string' },
+      resume: { type: 'boolean', default: false },
+      again: { type: 'boolean', default: false },
+      yes: { type: 'boolean', default: false },
+    },
+  })
+  const [extra] = positionals
+  if (extra !== undefined) throw new Error(`unexpected argument ${extra}`)
+  const { hub, app, config } = values
+  if (hub === undefined) throw new Error('--hub is required')
+  if (app === undefined) throw new Error('--app is required')
+  if (config === undefined) throw new Error('--config is required')
+  const only = values.only ?? null
+  if (only !== null) {
+    try {
+      new RegExp(only)
+    } catch {
+      throw new Error(`--only is not a regular expression: ${only}`)
+    }
+  }
+  return { hub, app, config, out: values.out ?? null, only, resume: values.resume, again: values.again, yes: values.yes }
+}
+
+/** Who quarantines a page that is not captured, as the manifest says. */
+const SKIP_OWNER = 'sigma web driver'
+
+/** What the page is given before its screenshots: no caret, no smooth scroll, no framework overlay (Next's dev indicator). */
+const SETTLE_CSS = `*, *::before, *::after { caret-color: transparent !important; scroll-behavior: auto !important; }
+nextjs-portal, [data-nextjs-toast], [data-nextjs-dev-tools-button] { display: none !important; }`
+
+/** In the page: fonts loaded, every image loaded (lazy ones made eager) and decoded, within `timeoutMs`. */
+const READY_SCRIPT = (timeoutMs) => `(async () => {
+  const images = Array.from(document.images)
+  for (const image of images) if (image.loading === 'lazy') image.loading = 'eager'
+  const loaded = Promise.all(images.map((image) => image.complete ? image.decode().catch(() => undefined) : new Promise((done) => { image.addEventListener('load', () => image.decode().catch(() => undefined).then(done)); image.addEventListener('error', done) })))
+  await Promise.race([Promise.all([document.fonts.ready, loaded]), new Promise((done) => setTimeout(done, ${timeoutMs}))])
+  return true
+})()`
+
+const READY_TIMEOUT_MS = 10000
+const NAVIGATION_TIMEOUT_MS = 120000
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * The discovered sources the capture replays: the owner said yes and to include it, and the seam the
+ * block names is still the one the code reads. A decision whose source the code no longer has, or
+ * whose seam moved, is warned about and not replayed (setup's re-run asks again).
+ */
+function replayedSources(dataSources, data, warn) {
+  if (data === null) return []
+  const found = new Map(dataSources.map((source) => [dataSourceId(source), source]))
+  return Object.entries(data.entries).flatMap(([id, entry]) => {
+    if (!entry.consent || !entry.include || entry.seam === null) return []
+    const source = found.get(id)
+    if (source === undefined) {
+      warn(`data source ${id} is in the hub's sigma block but not in the app's code any more: not replayed (re-run sigma setup)`)
+      return []
+    }
+    const seam = redirectSeamOf(source)
+    if (seam !== entry.seam) {
+      warn(`data source ${id}: the code reads ${seam ?? 'no seam'}, the hub's sigma block names ${entry.seam}: not replayed (re-run sigma setup)`)
+      return []
+    }
+    return [{ id, kind: entry.kind, store: storeDirOf(data.hub, entry), seam }]
+  })
+}
+
+/** Misses as a failure names them. */
+const describeMisses = (misses) => misses.map((miss) => `no recorded answer for ${miss.request} (${miss.source}, scenario ${miss.scenario})`).join('; ')
+
+/** A host as the network rules name it: `analytics.example.com`, `localhost:4123` for a port. */
+const hostOf = (url) => {
+  try {
+    return new URL(url).host
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Captures every page of the web app in Chromium. Returns the exit code: 0 when the run went
+ * through (a failed state is in the manifest, with why).
+ */
+const runWebCapture = async (options) => {
+  const { args, config, log, warn } = options
+  const appRoot = path.resolve(args.app)
+  const runIn = (cmd, cmdArgs) =>
+    new Promise((resolve, reject) => {
+      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
+
+  const playwright = await loadPlaywright({ log })
+  if (installedChromium(playwright) === null) {
+    if (!args.yes) throw new Error("Chromium is not installed: run `sigma install-browser` to see what it downloads, then again with --yes (or pass --yes here)")
+    installChromium(log)
+  }
+
+  const outDir = args.out === null ? config.outDir : path.resolve(args.out)
+  mkdirSync(outDir, { recursive: true })
+  const store = createFsStore(outDir)
+  const git = await readGitInfo(runIn, null)
+  const { pages, dataSources } = discoverPages(appRoot)
+  const replayed = replayedSources(dataSources, options.data ?? null, warn)
+  const replay = { sources: replayed.map((source) => source.id), scenarios: config.data?.scenarios ?? [] }
+  const plan = planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude, replay })
+  const only = args.only === null ? null : new RegExp(args.only)
+  const wanted = (id) => only === null || only.test(id)
+  const states = plan.states.filter((state) => wanted(state.id))
+  const skipped = plan.skipped.filter((page) => wanted(page.id))
+  const ownComponents = componentNamesOf(appRoot)
+  log(`${states.length} states to capture, ${skipped.length} pages not captured, code version ${git.versionKey}`)
+  for (const page of skipped) log(`  not captured: ${page.route}: ${page.reason}`)
+
+  // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
+  const fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+  if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
+  for (const scenario of replay.scenarios) {
+    if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
+  }
+  const seams = fixture === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, fixture.urlOf(source.id)]))
+  let server
+  try {
+    server = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log })
+  } catch (error) {
+    await fixture?.close()
+    throw error
+  }
+  const ownHost = hostOf(server.origin)
+  let browser = null
+  const stopAll = async () => {
+    await browser?.close().catch(() => undefined)
+    await server.stop()
+    await fixture?.close()
+  }
+  const onSignal = () => {
+    void stopAll().finally(() => process.exit(130))
+  }
+  process.once('SIGINT', onSignal)
+  process.once('SIGTERM', onSignal)
+
+  try {
+    browser = await playwright.chromium.launch({ headless: true })
+    const device = `Chromium ${browser.version()}`
+    const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
+    const quarantine = skipped.map((page) => ({ id: page.id, reason: page.reason, date: new Date().toISOString().slice(0, 10), owner: SKIP_OWNER }))
+    const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.map((page) => page.id)]
+    const total = states.length + skipped.length
+    let done = 0
+
+    // One browser context per viewport (its size and density are the context's); the pages left
+    // out are journalled with the first one.
+    for (const [index, viewport] of config.viewports.entries()) {
+      const here = states.filter((state) => state.viewport === viewport)
+      const held = index === 0 ? skipped : []
+      if (here.length === 0 && held.length === 0) continue
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+        deviceScaleFactor: viewport.scale,
+        locale: 'en-US',
+        timezoneId: 'UTC',
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        serviceWorkers: 'block',
+        ...(fixture === null ? {} : { extraHTTPHeaders: { 'cache-control': 'no-cache' } }),
+      })
+      const session = await webSession({ context, origin: server.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
+      try {
+        await captureAll({
+          stories: [...here.map(toStory), ...held.map(toStory)],
+          indexIds,
+          quarantine: index === 0 ? quarantine : [],
+          quarantineLabel: 'the web capture plan',
+          control: { listStories: async () => [], selectStory: session.open },
+          device: { platform: 'web', label: device, screenshot: session.screenshot },
+          trees: { collect: session.collect, parameters: async () => ({}), motion: async () => undefined },
+          clips: { record: () => Promise.reject(new Error('a web page records no clip')) },
+          store,
+          versionKey: git.versionKey,
+          settle: config.settle,
+          sleep,
+          now: () => Date.now(),
+          resume: args.resume,
+          again: args.again,
+          onProgress: (result) => {
+            done += 1
+            log(`[${done}/${total}] web ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`)
+          },
+        })
+      } finally {
+        await session.close()
+        await context.close().catch(() => undefined)
+      }
+    }
+
+    const manifest = buildManifest({ git, devices: { web: device }, results: store.list('web') })
+    writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    const summary = manifest.platforms.web
+    if (summary) log(`web: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
+    return 0
+  } catch (error) {
+    warn(`the web capture stopped: ${error instanceof Error ? error.message : String(error)}`)
+    throw error
+  } finally {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    await stopAll()
+  }
+}
+
+/** One viewport's pages, opened one at a time: open, screenshot, collect. */
+async function webSession(input
+) {
+  const { context, origin, ownHost, config, viewport, fixture } = input
+  const fixtureHost = fixture === null ? null : hostOf(fixture.origin)
+  /** Fails the state when a request went unanswered by the recordings since the scenario was selected. */
+  const failOnMisses = async () => {
+    if (fixture === null) return
+    const misses = await takeMisses(fixture.origin)
+    if (misses.length > 0) throw new StateFailedError('replay-miss', describeMisses(misses))
+  }
+  const byId = new Map(input.states.map((state) => [state.id, state]))
+  let page = null
+  let blocked = []
+  let errors = []
+  let lastShot = null
+
+  await context.addInitScript({ content: webCollectorScript() })
+  await context.route('**/*', async (route) => {
+    const url = route.request().url()
+    const host = hostOf(url)
+    if (host === null || host === ownHost || host === fixtureHost || /^(data|blob):/.test(url) || config.network.allow.includes(host)) return route.continue()
+    if (!config.network.ignore.includes(host)) blocked.push(url)
+    return route.abort()
+  })
+
+  const current = () => {
+    if (page === null) throw new Error('no page is open')
+    return page
+  }
+
+  const screenshot = async () => {
+    const png = await current().screenshot({ fullPage: true, animations: 'disabled', caret: 'hide', scale: 'device', type: 'png' })
+    lastShot = readPngSize(png)
+    return png
+  }
+
+  return {
+    screenshot,
+    async open(id) {
+      const state = byId.get(id)
+      if (state === undefined) throw new Error(`no state ${id} in this viewport`)
+      await page?.close().catch(() => undefined)
+      blocked = []
+      errors = []
+      lastShot = null
+      if (fixture !== null) {
+        try {
+          await selectScenario(fixture.origin, state.scenario ?? 'default')
+        } catch (error) {
+          throw new StateFailedError('replay-miss', error instanceof Error ? error.message : String(error))
+        }
+      }
+      page = await context.newPage()
+      page.on('pageerror', (error) => errors.push(error.message))
+      const answer = await page.goto(`${origin}${state.path}`, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS })
+      const landed = new URL(page.url()).pathname
+      if (landed !== state.path) throw new StateFailedError('redirected', `the page went to ${landed} instead of ${state.path}`)
+      const status = answer?.status() ?? 0
+      // A scenario decides what the page draws, its not-found and error pages included.
+      if (status >= 400 && state.scenario === null) throw new StateFailedError('threw', `the server answered ${status} for ${state.path}`)
+      const { renderer } = await page.evaluate('window.__SIGMA__.collect()')
+      if (renderer !== null && renderer.bundleType === 0) {
+        throw new Error(`${state.path} was drawn by a production build of React: component names are minified there, so Sigma captures a development build only (the dev server)`)
+      }
+      await page.addStyleTag({ content: SETTLE_CSS })
+      await page.evaluate(READY_SCRIPT(READY_TIMEOUT_MS))
+      await failOnMisses()
+    },
+    async collect(id) {
+      await failOnMisses()
+      const raw = await current().evaluate('window.__SIGMA__.collect()')
+      const shot = lastShot ?? readPngSize(await screenshot())
+      const issues = { network: [...blocked], remoteImages: [], threw: errors.length > 0 ? errors.join(' | ') : null }
+      if (raw.root === null) return { tree: null, issues: { ...issues, threw: issues.threw ?? 'React committed no root into the document' } }
+      const tree = {
+        storyId: id,
+        platform: 'web',
+        window: { width: shot.width / viewport.scale, height: shot.height / viewport.scale, scale: viewport.scale, fontScale: 1, viewport: { width: viewport.width, height: viewport.height } },
+        root: webTreeNode(raw.root, { ownComponents: input.ownComponents, origin }),
+      }
+      return { tree, issues }
+    },
+    async close() {
+      await page?.close().catch(() => undefined)
+      page = null
+    },
+  }
+}
+
 // ── src/sigma/data/record.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · data · recording: a proxy between the app and a backend the owner names
@@ -8420,7 +8716,6 @@ const storeDirOf = (hub, entry) => path.resolve(hub, entry.store)
 //      a REST request's body (its hash is the key);
 //    • a GraphQL source keeps GraphQL operations only (anything else is forwarded, and listed).
 
-import http, { } from 'node:http'
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const TEST_ENVIRONMENT_LABELS = new Set(['dev', 'staging', 'stage', 'test', 'qa', 'sandbox', 'preview'])
@@ -9482,152 +9777,6 @@ async function runRecapture(options
   return { apps: reports, board }
 }
 
-// ── src/sigma/data/fixture-server.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · data · the fixture server: recorded answers replayed, one scenario at a time
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  Sigma starts one per capture run (spec D7). Each data source is mounted at `/<source id>`: the
-//  capture points the source's seam (its env var) there, so the app asks Sigma instead of its
-//  backend, and its pages are drawn from the same answers at every capture.
-//
-//  It is driven over HTTP, so it serves the same way in Sigma's process or out of it:
-//    PUT /__sigma/scenario  {"scenario": "empty"}  → 204 once every source's answers are loaded;
-//                                                    404 when no source holds that scenario, 400
-//                                                    when an answers file is not valid
-//    GET /__sigma/misses                           → the requests answered by no recording since
-//                                                    the last call, as { source, scenario, request }
-//  A miss is answered 502 (a GraphQL source gets a GraphQL error body), so the app fails as it
-//  would on a broken backend, and the capture fails the state, naming the request. A held request
-//  (a still-loading scenario) is never answered; closing the server ends it.
-
-
-const CONTROL_SCENARIO = '/__sigma/scenario'
-const CONTROL_MISSES = '/__sigma/misses'
-
-const readBody = (request) =>
-  new Promise((resolve, reject) => {
-    const chunks = []
-    request.on('data', (chunk) => chunks.push(chunk))
-    request.on('end', () => resolve(Buffer.concat(chunks)))
-    request.on('error', reject)
-  })
-
-const sendJson = (response, status, value) => {
-  response.writeHead(status, { 'content-type': 'application/json' })
-  response.end(JSON.stringify(value))
-}
-
-/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
-async function startFixtureServer({ sources, port = 0 }) {
-  const byId = new Map(sources.map((source) => [source.id, source]))
-  let scenario = DEFAULT_SCENARIO
-  let sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
-  let misses = []
-  const sockets = new Set()
-
-  const select = (name) => {
-    if (name !== DEFAULT_SCENARIO && !sources.some((source) => holdsScenario(source.store, name))) {
-      return { status: 404, message: `the fixture server has no scenario ${name}: no source holds ${name}/answers.json (${sources.map((source) => source.id).join(', ')})` }
-    }
-    try {
-      sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, name)]))
-    } catch (error) {
-      return { status: 400, message: error instanceof Error ? error.message : String(error) }
-    }
-    scenario = name
-    misses = []
-    return { status: 204, message: '' }
-  }
-
-  const handle = async (request, response) => {
-    const url = new URL(request.url ?? '/', 'http://fixture.invalid')
-    const body = await readBody(request)
-    if (url.pathname === CONTROL_SCENARIO && request.method === 'PUT') {
-      let name
-      try {
-        name = (JSON.parse(body.toString('utf8')))['scenario']
-      } catch {
-        name = undefined
-      }
-      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
-        response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
-        response.end('the body must be {"scenario": "<name>"}, a name of letters, digits, - and _')
-        return
-      }
-      const outcome = select(name)
-      response.writeHead(outcome.status, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(outcome.message)
-      return
-    }
-    if (url.pathname === CONTROL_MISSES && request.method === 'GET') {
-      const taken = misses
-      misses = []
-      sendJson(response, 200, taken)
-      return
-    }
-    const [, id = '', ...rest] = url.pathname.split('/')
-    const source = byId.get(id)
-    if (source === undefined) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`no data source is mounted at /${id} (the fixture server mounts ${sources.map((known) => `/${known.id}`).join(', ')})`)
-      return
-    }
-    const key = requestKey(source.kind, { method: request.method ?? 'GET', path: `/${rest.join('/')}`, query: url.search.slice(1), body: body.toString('utf8') })
-    const set = sets.get(source.id)
-    const answer = set?.answers.get(key)
-    if (answer?.kind === 'hold' || (answer === undefined && set?.otherwise === 'hold')) return // never answered: still loading
-    if (answer === undefined) {
-      misses.push({ source: source.id, scenario, request: key })
-      const message = `sigma replay-miss: no recorded answer for ${key} in scenario ${scenario} of ${source.id}`
-      sendJson(response, 502, source.kind === 'graphql' ? { errors: [{ message }] } : { error: message })
-      return
-    }
-    response.writeHead(answer.status, answer.headers)
-    response.end(answer.body)
-  }
-
-  const server = http.createServer((request, response) => {
-    handle(request, response).catch((error) => {
-      if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`the fixture server failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
-  })
-  server.on('connection', (socket) => {
-    sockets.add(socket)
-    socket.on('close', () => sockets.delete(socket))
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve())
-  })
-  const address = server.address()
-  if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
-  const origin = `http://127.0.0.1:${address.port}`
-  return {
-    origin,
-    urlOf: (id) => `${origin}/${id}`,
-    close: () =>
-      new Promise((resolve) => {
-        for (const socket of sockets) socket.destroy()
-        server.close(() => resolve())
-      }),
-  }
-}
-
-/** Tells the fixture server at `origin` to answer from `scenario`; throws its reason when it cannot. */
-async function selectScenario(origin, scenario) {
-  const answer = await fetch(`${origin}${CONTROL_SCENARIO}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario }) })
-  if (answer.status !== 204) throw new Error(await answer.text())
-}
-
-/** The requests the fixture server at `origin` had no answer for since it was last asked. */
-async function takeMisses(origin) {
-  const answer = await fetch(`${origin}${CONTROL_MISSES}`)
-  if (!answer.ok) throw new Error(`the fixture server answered ${answer.status} for its misses`)
-  return (await answer.json())
-}
-
 // ── src/sigma/data/record-command.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · data · `sigma record`: one scenario of one source, recorded with the owner's yes
@@ -10113,7 +10262,10 @@ async function webCaptureMain(args, configFile, hub) {
   }
   try {
     const config = readWebCaptureConfig(configFile, resolve(hub))
-    return await runWebCapture({ args: parsed, config, log: (line) => process.stdout.write(`${line}\n`), warn: (line) => process.stderr.write(`${line}\n`) })
+    // The owner's data decisions: the hub's sigma block entry whose capture config this is.
+    const found = appDataForCapture(resolve(hub), configFile)
+    const data = found === null ? null : { hub: resolve(hub), entries: found.data }
+    return await runWebCapture({ args: parsed, config, data, log: (line) => process.stdout.write(`${line}\n`), warn: (line) => process.stderr.write(`${line}\n`) })
   } catch (error) {
     process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -10373,7 +10525,8 @@ async function recaptureMain(args, statesOnly) {
     }
     for (const app of report.apps) {
       const reached = app.selection === null ? `skipped: ${app.skipped ?? ''}` : `${app.changed.length} changed files reach ${app.selection.states.length} states`
-      process.stdout.write(`${app.name}: ${reached}${app.captured ? `, captured again (exit ${app.exit ?? '?'}), recorded in ${app.record ?? ''}` : ''}\n`)
+      const outcome = app.captured ? `, captured again, recorded in ${app.record ?? ''}` : app.exit !== undefined ? `, the capture failed (exit ${app.exit}): nothing recorded` : ''
+      process.stdout.write(`${app.name}: ${reached}${outcome}\n`)
       for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)
@@ -10404,4 +10557,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 29512787e0e2e43c139bc02b5eb6abb6f80a530b9ef4a92fa8058d7540881441 · body e04c1f5c5effc791ff8105231b51ac3ac9bbe8755cbc63110b9dfcc9bf61a8b9 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/fixture-server.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 faa3f766db20b0d661a9c3bc416a8458bbacfd846923508479adc9f1d42b25ae · body abacbe274489f62a04bb104170e9ae2dc11c1cd07a0c2e5f60b3ffdf4b2ecb9d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build

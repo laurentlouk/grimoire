@@ -43,6 +43,7 @@ test('planWebStates captures each page without data in each locale and viewport,
       file,
       locale,
       viewport,
+      scenario: null,
     }
   }
   assert.deepEqual(plan, {
@@ -66,9 +67,9 @@ test('planWebStates captures each page without data in each locale and viewport,
         name: 'not captured',
         route: '/[lng]/news',
         file: 'src/app/[lng]/news/page.tsx',
-        reason: 'needs data (slice 4): reaches sanity via next-sanity (src/sanity/client.ts)',
+        reason: 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)',
       },
-      { id: 'lng-post-slug', title: 'Pages/[lng]/post/[slug]', name: 'not captured', route: '/[lng]/post/[slug]', file: 'src/app/[lng]/post/[slug]/page.tsx', reason: 'needs data (slice 4): its path has [slug]' },
+      { id: 'lng-post-slug', title: 'Pages/[lng]/post/[slug]', name: 'not captured', route: '/[lng]/post/[slug]', file: 'src/app/[lng]/post/[slug]/page.tsx', reason: 'needs data: no data scenario names /[lng]/post/[slug] (its path has [slug])' },
     ],
   })
 })
@@ -81,5 +82,86 @@ test('planWebStates lists a page with a locale segment as not captured when the 
     viewports: [PHONE],
     exclude: [],
   })
-  assert.deepEqual(plan.skipped.map((skipped) => skipped.reason), ['needs data (slice 4): its path has [lng]'])
+  assert.deepEqual(plan.skipped.map((skipped) => skipped.reason), ['needs data: no data scenario names /[lng]/about (its path has [lng])'])
+})
+
+const DATA_APP = path.join(FIXTURES, 'web-data-app')
+
+/** The data scenarios of the data fixture: the orbit page filled and empty, a team member filled, and one scenario that leaves a member out. */
+const SCENARIOS = [
+  {
+    name: 'filled',
+    pages: [
+      { route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } },
+      { route: '/[lng]/team/[member]', params: { member: ['ada lovelace'] } },
+    ],
+  },
+  {
+    name: 'empty',
+    pages: [
+      { route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } },
+      { route: '/[lng]/team/[member]', params: {} },
+    ],
+  },
+  { name: 'teaser', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: {} }] },
+]
+
+test('a page that needs data is captured once per scenario that names it, its dynamic segments filled from the scenario', () => {
+  const { pages, dataSources } = sigma.discoverPages(DATA_APP)
+  const plan = sigma.planWebStates({ pages, dataSources, locales: { segment: '[lng]', values: ['en'] }, viewports: [PHONE], exclude: [], replay: { sources: ['api-graphql'], scenarios: SCENARIOS } })
+  const state = (route, file, path, scenario, id) => ({
+    id,
+    title: `Pages${route}`,
+    name: `${scenario === null ? '' : `${scenario} · `}en · 390×844`,
+    route,
+    path,
+    file,
+    locale: 'en',
+    viewport: PHONE,
+    scenario,
+  })
+  const orbit = 'src/app/[lng]/orbit/[[...slug]]/page.tsx'
+  assert.deepEqual(plan, {
+    states: [
+      state('/[lng]/about', 'src/app/[lng]/about/page.tsx', '/en/about', null, 'en-about--390x844'),
+      state('/[lng]/orbit/[[...slug]]', orbit, '/en/orbit/o1', 'filled', 'en-orbit-o1--filled--390x844'),
+      state('/[lng]/orbit/[[...slug]]', orbit, '/en/orbit/o1', 'empty', 'en-orbit-o1--empty--390x844'),
+      state('/[lng]/orbit/[[...slug]]', orbit, '/en/orbit', 'teaser', 'en-orbit--teaser--390x844'),
+      state('/[lng]/team/[member]', 'src/app/[lng]/team/[member]/page.tsx', '/en/team/ada%20lovelace', 'filled', 'en-team-ada20lovelace--filled--390x844'),
+    ],
+    skipped: [
+      { id: 'lng-news', title: 'Pages/[lng]/news', name: 'not captured', route: '/[lng]/news', file: 'src/app/[lng]/news/page.tsx', reason: 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)' },
+      { id: 'lng-team-member--empty', title: 'Pages/[lng]/team/[member]', name: 'empty', route: '/[lng]/team/[member]', file: 'src/app/[lng]/team/[member]/page.tsx', reason: 'scenario empty gives no member for /[lng]/team/[member]' },
+    ],
+  })
+})
+
+test('a page reaching a source captures do not replay, or named by no scenario, is listed with why', () => {
+  const { pages, dataSources } = sigma.discoverPages(DATA_APP)
+  const base = { pages, dataSources, locales: { segment: '[lng]', values: ['en'] }, viewports: [PHONE], exclude: [] }
+  const reasons = (replay) => Object.fromEntries(sigma.planWebStates({ ...base, replay }).skipped.map((skipped) => [skipped.id, skipped.reason]))
+  assert.deepEqual(reasons(null), {
+    'lng-news': 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)',
+    'lng-orbit-slug': 'needs data: reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts), which captures do not replay (sigma setup asks)',
+    'lng-team-member': 'needs data: no data scenario names /[lng]/team/[member] (its path has [member])',
+  })
+  assert.deepEqual(reasons({ sources: ['api-graphql'], scenarios: [] }), {
+    'lng-news': 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)',
+    'lng-orbit-slug': 'needs data: no data scenario names /[lng]/orbit/[[...slug]] (it reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts))',
+    'lng-team-member': 'needs data: no data scenario names /[lng]/team/[member] (its path has [member])',
+  })
+  // A catch-all takes one value or more; a single segment exactly one.
+  const plan = sigma.planWebStates({
+    ...base,
+    pages: [
+      { route: '/docs/[...path]', file: 'src/app/docs/[...path]/page.tsx', reaches: [] },
+      { route: '/u/[id]', file: 'src/app/u/[id]/page.tsx', reaches: [] },
+    ],
+    replay: { sources: [], scenarios: [{ name: 'filled', pages: [{ route: '/docs/[...path]', params: { path: ['a', 'b c'] } }, { route: '/u/[id]', params: { id: ['1', '2'] } }] }, { name: 'none', pages: [{ route: '/docs/[...path]', params: { path: [] } }] }] },
+  })
+  assert.deepEqual(plan.states.map((state) => [state.id, state.path]), [['docs-a-b20c--filled--390x844', '/docs/a/b%20c']])
+  assert.deepEqual(plan.skipped.map((skipped) => [skipped.id, skipped.reason]), [
+    ['docs-path--none', 'scenario none gives no path for /docs/[...path]'],
+    ['u-id--filled', 'scenario filled gives 2 values for [id] of /u/[id], which takes one'],
+  ])
 })

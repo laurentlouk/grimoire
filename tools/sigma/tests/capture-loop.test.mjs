@@ -262,6 +262,21 @@ describe('captureAll', () => {
     assert.deepEqual(calls, ['select:atoms-pill--time', 'select:molecules-button--primary', 'tree:molecules-button--primary'])
   })
 
+  it('fails a state the driver refuses while reading its tree (a replay miss), and goes on', async () => {
+    const { results } = await run({
+      stories: [STORIES[0], STORIES[1]],
+      images: { 'atoms-pill--time': shot(1), 'molecules-button--primary': shot(2) },
+      assetFailing: { 'atoms-pill--time': new StateFailedError('replay-miss', 'no recorded answer for graphql Orbit {"id":"o2"} (api-graphql, scenario filled)') },
+    })
+    assert.deepEqual(
+      results.map(({ id, status, failure }) => ({ id, status, failure })),
+      [
+        { id: 'atoms-pill--time', status: 'failed', failure: { class: 'replay-miss', reason: 'no recorded answer for graphql Orbit {"id":"o2"} (api-graphql, scenario filled)' } },
+        { id: 'molecules-button--primary', status: 'captured', failure: null },
+      ],
+    )
+  })
+
   it('captures what settles and names every failure, in story order', async () => {
     const { results, calls, store } = await run({
       images: {
