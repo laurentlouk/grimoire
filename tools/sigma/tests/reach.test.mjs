@@ -1,0 +1,165 @@
+// grimoire · tests for what a change reaches: the app's import graph, and the captured states whose
+// imports reach the changed files (the set `sigma recapture` captures again).
+//   Run:  node tools/sigma/tests/reach.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fixtureConfig, sigma } from './support.mjs'
+
+const write = (root, files) => {
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), text)
+  }
+  return root
+}
+
+/** A small native app: two components, a hook, a screen, their stories, Storybook's preview, a Tailwind config. */
+const nativeApp = () =>
+  write(mkdtempSync(path.join(tmpdir(), 'sigma-reach-')), {
+    'components/atoms/button/index.ts': "export * from './button'\n",
+    'components/atoms/button/button.tsx': "import { cn } from '@/utils/cn'\nimport { Icon } from './icon'\nexport const Button = () => null\n",
+    'components/atoms/button/icon.tsx': 'export const Icon = () => null\n',
+    'components/atoms/button/icon.ios.tsx': 'export const Icon = () => null\n',
+    'components/molecules/card.tsx': "import { Button } from '../atoms/button'\nconst lazy = () => import('../../hooks/use-thing')\nexport const Card = () => null\n",
+    'hooks/use-thing.ts': "const x = require('../utils/format')\nexport const useThing = () => x\n",
+    'utils/cn.ts': "import clsx from 'clsx'\nexport const cn = clsx\n",
+    'utils/format.js': 'module.exports = {}\n',
+    'utils/unused.ts': 'export const unused = 1\n',
+    'app/settings.tsx': "import { Card } from '@/components/molecules/card'\nimport './settings.css'\nexport default function Settings() {}\n",
+    'app/settings.css': '.a {}\n',
+    '.storybook/preview.tsx': 'export default {}\n',
+    '.storybook/stories/button.stories.tsx': "import { Button } from '@/components/atoms/button'\nexport default {}\n",
+    '.storybook/stories/card.stories.tsx': "import { Card } from '@/components/molecules/card'\nexport default {}\n",
+    '.storybook/stories/settings.stories.tsx': "import Settings from '@/app/settings'\nexport default {}\n",
+    'tailwind.config.ts': 'export default {}\n',
+    'node_modules/clsx/index.js': 'module.exports = () => null\n',
+  })
+
+test('the import graph follows relative and aliased imports, re-exports, require and import(), index files, platform files and CSS, and not packages', () => {
+  const root = nativeApp()
+  const graph = sigma.buildImportGraph(root, { importAlias: '@/', skipAtRoot: [] })
+  assert.deepEqual(Object.fromEntries([...graph.imports].filter(([, to]) => to.length > 0)), {
+    '.storybook/stories/button.stories.tsx': ['components/atoms/button/index.ts'],
+    '.storybook/stories/card.stories.tsx': ['components/molecules/card.tsx'],
+    '.storybook/stories/settings.stories.tsx': ['app/settings.tsx'],
+    'app/settings.tsx': ['app/settings.css', 'components/molecules/card.tsx'],
+    'components/atoms/button/button.tsx': ['components/atoms/button/icon.ios.tsx', 'components/atoms/button/icon.tsx', 'utils/cn.ts'],
+    'components/atoms/button/index.ts': ['components/atoms/button/button.tsx'],
+    'components/molecules/card.tsx': ['components/atoms/button/index.ts', 'hooks/use-thing.ts'],
+    'hooks/use-thing.ts': ['utils/format.js'],
+  })
+  assert.deepEqual([...sigma.dependentsOf(graph, ['utils/cn.ts'])].sort(), [
+    '.storybook/stories/button.stories.tsx',
+    '.storybook/stories/card.stories.tsx',
+    '.storybook/stories/settings.stories.tsx',
+    'app/settings.tsx',
+    'components/atoms/button/button.tsx',
+    'components/atoms/button/index.ts',
+    'components/molecules/card.tsx',
+    'utils/cn.ts',
+  ])
+})
+
+/** The catalog fields the selection reads: stories through components, screens and unmatched stories. */
+const nativeCatalog = {
+  components: [
+    { id: 'components/atoms/button/button.tsx#Button', variants: [{ storyId: 'atoms-button--primary', storyFile: '.storybook/stories/button.stories.tsx' }] },
+    { id: 'components/molecules/card.tsx#Card', variants: [{ storyId: 'molecules-card--basic', storyFile: '.storybook/stories/card.stories.tsx' }] },
+  ],
+  screens: { screens: [{ id: 'app/settings.tsx', file: 'app/settings.tsx', variants: [{ storyId: 'screens-settings--default', storyFile: '.storybook/stories/settings.stories.tsx', mappedBy: 'imports-route' }] }] },
+  unmatchedStories: [],
+}
+
+const manifestOf = (entries) => ({ stories: entries.map(([id, platform]) => ({ id, platform })) })
+
+const nativeManifest = manifestOf([
+  ['atoms-button--primary', 'ios'],
+  ['atoms-button--primary', 'android'],
+  ['molecules-card--basic', 'ios'],
+  ['screens-settings--default', 'ios'],
+  ['tools-probe--boxes', 'ios'],
+])
+
+const layout = fixtureConfig({ components: { dir: 'components', levels: ['atoms', 'molecules'] }, tokens: { ...fixtureConfig().tokens, tailwindConfig: 'tailwind.config.ts' } })
+
+test('a change to a component file recaptures every state whose imports reach it, on each platform it was captured on, with the files that reached it', () => {
+  const root = nativeApp()
+  const selection = sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: ['components/atoms/button/icon.ios.tsx', 'utils/unused.ts', 'README.md'] })
+  assert.deepEqual(selection, {
+    states: [
+      { id: 'atoms-button--primary', platforms: ['ios', 'android'], via: ['components/atoms/button/icon.ios.tsx'] },
+      { id: 'molecules-card--basic', platforms: ['ios'], via: ['components/atoms/button/icon.ios.tsx'] },
+      { id: 'screens-settings--default', platforms: ['ios'], via: ['components/atoms/button/icon.ios.tsx'] },
+    ],
+    unreached: ['README.md', 'utils/unused.ts'],
+    unmapped: ['tools-probe--boxes'],
+  })
+})
+
+test('a change to a file deeper in one screen recaptures only that screen; a stylesheet a route imports counts', () => {
+  const root = nativeApp()
+  assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: ['app/settings.css', 'utils/format.js'] }).states, [
+    { id: 'molecules-card--basic', platforms: ['ios'], via: ['utils/format.js'] },
+    { id: 'screens-settings--default', platforms: ['ios'], via: ['app/settings.css', 'utils/format.js'] },
+  ])
+})
+
+test("a token file or Storybook's preview reaches every story", () => {
+  const root = nativeApp()
+  for (const changed of ['tailwind.config.ts', '.storybook/preview.tsx']) {
+    const selection = sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: [changed] })
+    assert.deepEqual(
+      selection.states.map((state) => [state.id, state.via]),
+      [
+        ['atoms-button--primary', [changed]],
+        ['molecules-card--basic', [changed]],
+        ['screens-settings--default', [changed]],
+      ],
+      changed,
+    )
+  }
+})
+
+test("a web page's state is reached through its page file and every layout above it, imports resolve through tsconfig's paths, and a theme stylesheet reaches every page", () => {
+  const root = write(mkdtempSync(path.join(tmpdir(), 'sigma-reach-web-')), {
+    'src/app/[lng]/layout.tsx': "import '@/styles/tailwind.css'\nimport { Navbar } from '@/components/navbar'\nexport default function L() {}\n",
+    'src/app/[lng]/support/page.tsx': "import { Button } from '@/components/button'\nexport default function P() {}\n",
+    'src/app/[lng]/about/page.tsx': 'export default function P() {}\n',
+    'src/app/layout.tsx': 'export default function Root() {}\n',
+    'src/components/button.tsx': 'export const Button = () => null\n',
+    'src/components/navbar.tsx': 'export const Navbar = () => null\n',
+    'src/styles/tailwind.css': '@theme {}\n',
+    'tsconfig.json': '{\n  // the app resolves @/ into src/, as Next apps do\n  "compilerOptions": { "paths": { "@/*": ["./src/*"], }, },\n}\n',
+  })
+  const webLayout = fixtureConfig({ routes: { dir: 'src/app' }, components: { dir: 'src/components', levels: [] }, importAlias: '@/', tokens: { ...fixtureConfig().tokens, tailwindConfig: null, themeCss: ['src/styles/tailwind.css'] } })
+  const catalog = {
+    components: [],
+    unmatchedStories: [],
+    screens: {
+      screens: [
+        { id: 'src/app/[lng]/support/page.tsx', file: 'src/app/[lng]/support/page.tsx', variants: [{ storyId: 'en-support--390x844', mappedBy: 'route', storyFile: 'src/app/[lng]/support/page.tsx' }, { storyId: 'fr-support--390x844', mappedBy: 'route', storyFile: 'src/app/[lng]/support/page.tsx' }] },
+        { id: 'src/app/[lng]/about/page.tsx', file: 'src/app/[lng]/about/page.tsx', variants: [{ storyId: 'en-about--390x844', mappedBy: 'route', storyFile: 'src/app/[lng]/about/page.tsx' }] },
+      ],
+    },
+  }
+  const manifest = manifestOf([
+    ['en-support--390x844', 'web'],
+    ['fr-support--390x844', 'web'],
+    ['en-about--390x844', 'web'],
+  ])
+  const select = (changed) => sigma.recaptureSelection({ root, layout: webLayout, catalog, manifest, changed }).states.map((state) => state.id)
+  assert.deepEqual(select(['src/components/button.tsx']), ['en-support--390x844', 'fr-support--390x844'])
+  assert.deepEqual(select(['src/components/navbar.tsx']), ['en-about--390x844', 'en-support--390x844', 'fr-support--390x844'])
+  assert.deepEqual(select(['src/app/layout.tsx']), ['en-about--390x844', 'en-support--390x844', 'fr-support--390x844'])
+  assert.deepEqual(select(['src/styles/tailwind.css']), ['en-about--390x844', 'en-support--390x844', 'fr-support--390x844'])
+})
+
+test('the --only pattern a recapture hands the capture matches exactly the selected ids, regex characters escaped', () => {
+  const pattern = sigma.onlyPattern(['a.b--1', 'c(d)--2'])
+  assert.equal(pattern, '^(?:a\\.b--1|c\\(d\\)--2)$')
+  const re = new RegExp(pattern)
+  assert.deepEqual(['a.b--1', 'axb--1', 'c(d)--2', 'a.b--10'].map((id) => re.test(id)), [true, false, true, false])
+})

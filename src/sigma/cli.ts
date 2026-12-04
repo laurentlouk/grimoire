@@ -104,8 +104,12 @@ import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
 import { findDeclarations } from './sources.ts'
+import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection } from './reach.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
+import { loadAnswerSet, readAnswersFile, storedRequestKey } from './data/answers.ts'
+import { selectScenario, startFixtureServer, takeMisses } from './data/fixture-server.ts'
+import { canonicalJson, requestKey } from './data/keys.ts'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
 export {
@@ -116,6 +120,7 @@ export {
   assetKeyOf,
   buildAssetCatalog,
   buildCatalog,
+  buildImportGraph,
   buildManifest,
   buildStoryIndex,
   buildTokenInventory,
@@ -141,6 +146,7 @@ export {
   cropPixels,
   cropRaster,
   decodePng,
+  dependentsOf,
   devicesOf,
   discoverApp,
   discoverHub,
@@ -189,6 +195,7 @@ export {
   metroOverrideSource,
   missingHookMessage,
   openProject,
+  onlyPattern,
   ownerResolver,
   paintedNodes,
   paletteOf,
@@ -219,6 +226,7 @@ export {
   readPngSize,
   readTreeOf,
   readWebCaptureConfig,
+  recaptureSelection,
   repeatedImageRuns,
   resolveAnswers,
   resolveElementPath,
@@ -255,6 +263,9 @@ export {
   writeMetroOverride,
   writeSite,
 }
+
+// Replayed data (spec D7): the fixture server, recording, the personal-data scan, the data config.
+export { canonicalJson, loadAnswerSet, readAnswersFile, requestKey, selectScenario, startFixtureServer, storedRequestKey, takeMisses }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
 
