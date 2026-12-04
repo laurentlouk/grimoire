@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { runHubBuild } from './build.ts'
+import { runHubBuild, type HubBuildOthers } from './build.ts'
 import { readBuildConfig } from './config.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
 import { onlyPattern, recaptureSelection, type ReachCatalog, type RecaptureSelection } from './reach.ts'
@@ -119,8 +119,14 @@ export async function runRecapture(options: {
   capture: (args: string[]) => Promise<number>
   now: () => Date
   log?: (line: string) => void
+  /** The gate's: the baseline the capture folder was reset to, named in the record (the Changed view says "Changed in this PR"). */
+  baseline?: RecaptureBaseline
+  /** The gate's: a change that reaches nothing is recorded too (no state), and the board rebuilt, so the PR's board says so. */
+  recordEmpty?: boolean
+  /** The other open PRs, listed when the boards are rebuilt. */
+  others?: HubBuildOthers
 }): Promise<RecaptureReport> {
-  const { since, dryRun, capture, now } = options
+  const { since, dryRun, capture, now, baseline } = options
   const log = options.log ?? (() => {})
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
@@ -135,6 +141,15 @@ export async function runRecapture(options: {
     }
     const before = readManifestOf(app)
     const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')) as ReachCatalog, manifest: before, changed })
+    if (!dryRun && selection.states.length === 0 && options.recordEmpty === true) {
+      const empty: RecaptureRecord = { version: 1, at: now().toISOString(), since: options.files === null ? since : null, ...(baseline === undefined ? {} : { baseline }), files: changed, states: [] }
+      const file = recaptureRecordFile(app.captureDir)
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, `${JSON.stringify(empty, null, 2)}\n`)
+      rebuilt.push(app.name)
+      reports.push({ name: app.name, changed, selection, captured: false, record: file })
+      continue
+    }
     if (dryRun || selection.states.length === 0) {
       reports.push({ name: app.name, changed, selection, captured: false })
       continue
@@ -160,6 +175,7 @@ export async function runRecapture(options: {
       version: 1,
       at: now().toISOString(),
       since: options.files === null ? since : null,
+      ...(baseline === undefined ? {} : { baseline }),
       files: changed,
       states: selection.states.flatMap((state) =>
         state.platforms.map((platform): RecapturedState => {
@@ -187,6 +203,6 @@ export async function runRecapture(options: {
     rebuilt.push(app.name)
     reports.push({ name: app.name, changed, selection, captured: true, exit, record: file })
   }
-  const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log })).board
+  const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }
 }

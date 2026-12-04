@@ -40,7 +40,21 @@ test('the sigma block resolves each app: its root through the repos list, its co
       { name: 'site', kind: 'web-next', root: path.resolve(hub, '..', 'elsewhere', 'site'), buildConfig: path.join(hub, 'sigma', 'site', 'build.json'), captureConfig: null, captureDir: path.join(hub, 'sigma', 'captures', 'site'), exclude: ['src/story'] },
       { name: 'hub', kind: 'web-vite', root: hub, buildConfig: path.join(hub, 'sigma', 'hub', 'build.json'), captureConfig: path.join(hub, 'sigma', 'hub', 'capture.json'), captureDir: path.join(hub, 'sigma', 'captures', 'hub'), exclude: [] },
     ],
+    publish: { target: 'local' },
   })
+})
+
+test('the publish target is read from the block: local when it names none, a Vercel project or an S3 bucket, else refused', () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-hub-'))
+  const app = { name: 'a', repo: '.', kind: 'web-next', build: 'b.json', capture: null, exclude: [] }
+  const publishOf = (publish) => {
+    writeJson(path.join(hub, 'grimoire.config.json'), { sigma: { apps: [app], out: 'o', ...(publish === undefined ? {} : { publish }) } })
+    return sigma.readHub(hub).publish
+  }
+  assert.deepEqual(publishOf(undefined), { target: 'local' })
+  assert.deepEqual(publishOf({ target: 'vercel', project: 'board' }), { target: 'vercel', project: 'board' })
+  assert.deepEqual(publishOf({ target: 's3', bucket: 'boards', region: 'eu-west-1' }), { target: 's3', bucket: 'boards', region: 'eu-west-1' })
+  assert.throws(() => publishOf({ target: 'vercel' }), { message: `the sigma block of ${hub}/grimoire.config.json is not valid: publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }` })
 })
 
 test('a hub without a sigma block, or with a block that lists no apps, is refused with what to run', () => {

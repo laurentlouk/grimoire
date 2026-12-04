@@ -4,6 +4,7 @@
     { "entry": "workflows/stages/reconcile/main.ts", "out": "workflows/dist/reconcile.js", "runtime": "workflow" },
     { "entry": "scripts/project-config.ts", "out": "scripts/project-config.mjs", "runtime": "node" },
     { "entry": "sigma/cli.ts", "out": "tools/sigma/sigma.mjs", "runtime": "node", "executable": true },
-    { "entry": "sigma/mcp/server.ts", "out": "tools/sigma/mcp.mjs", "runtime": "node", "executable": true }
+    { "entry": "sigma/mcp/server.ts", "out": "tools/sigma/mcp.mjs", "runtime": "node", "executable": true },
+    { "entry": "sigma/hooks/require-sigma-gate.ts", "out": "tools/sigma/hooks/require-sigma-gate.mjs", "runtime": "node", "executable": true }
   ]
 }

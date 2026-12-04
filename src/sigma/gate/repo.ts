@@ -50,6 +50,15 @@ export function commitOf(dir: string, ref: string): string | null {
   }
 }
 
+/** Where HEAD left `ref` (`git merge-base HEAD <ref>`); null when there is no such ref or no common commit. */
+export function mergeBase(dir: string, ref: string): string | null {
+  try {
+    return gitIn(dir, ['merge-base', 'HEAD', ref]).trim() || null
+  } catch {
+    return null
+  }
+}
+
 /** How each file of the app at `dir` changed since `since` (A, M, D, R…, from `--name-status`), relative to the app; null when git cannot compare. */
 export function changesSince(dir: string, since: string): { status: string; file: string }[] | null {
   try {

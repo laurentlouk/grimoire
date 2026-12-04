@@ -138,6 +138,10 @@ import { redactAnswers, scanForPersonalData } from './data/pii.ts'
 import { recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
 import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
+import { runGate, type GateReport } from './gate/gate.ts'
+import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
+import { changesSince, excludeLocally, mergeBase, repoState } from './gate/repo.ts'
+import type { GhRunner } from './gate/others.ts'
 import { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
 import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
@@ -327,6 +331,7 @@ export {
 }
 
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
+export { changesSince, excludeLocally, mergeBase, publishBoard, repoState, runGate, urlSlug }
 export { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
@@ -378,7 +383,8 @@ async function buildMain(args: string[]): Promise<number> {
       return 2
     }
     try {
-      const result = await runHubBuild({ hub, log })
+      // At each build, the other open PRs of each app's repo badge what they reach (spec D12).
+      const result = await runHubBuild({ hub, log, others: { gh: realGh, now: () => new Date() } })
       for (const app of result.apps) process.stdout.write('missing' in app ? `${app.name}: not captured yet (no ${app.missing})\n` : `${app.name}: ${app.index}\n`)
       process.stdout.write(`${result.board}\n`)
       return 0
@@ -673,11 +679,9 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       files: files === undefined ? null : files.split(',').map((file) => file.trim()).filter((file) => file !== ''),
       dryRun,
       // The capture runs as its own command, its output shown as it goes.
-      capture: (captureArgs) =>
-        new Promise((done) => {
-          spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
-        }),
+      capture: captureCommand,
       now: () => new Date(),
+      others: { gh: realGh, now: () => new Date() },
       log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
     })
     if (statesOnly) {
@@ -697,6 +701,81 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
     process.stderr.write(`sigma ${statesOnly ? 'states' : 'recapture'}: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
   }
+}
+
+/** Runs a program, its output kept; `missing` when it is not installed. Never through a shell. */
+const runProgram = (file: string, args: string[], cwd: string | undefined): Promise<ExecResult> =>
+  new Promise((done) => {
+    let stdout = ''
+    let stderr = ''
+    const child = spawn(file, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
+    child.on('error', (error: NodeJS.ErrnoException) => done({ code: null, stdout, stderr: error.message, missing: error.code === 'ENOENT' }))
+    child.on('close', (code) => done({ code, stdout, stderr }))
+  })
+
+/** The user's own gh (SIGMA_GH names another, a test's fake). */
+const realGh: GhRunner = async (args, cwd) => {
+  const result = await runProgram(process.env['SIGMA_GH'] ?? 'gh', args, cwd)
+  return { ...result, missing: result.missing === true }
+}
+const realExec: Exec = (file, args, options) => runProgram(file, args, options.cwd)
+
+/** `sigma capture` run as its own command, its output shown as it goes. */
+const captureCommand = (captureArgs: string[]): Promise<number> =>
+  new Promise((done) => {
+    spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
+  })
+
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>]\n'
+
+/** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
+async function gateMain(args: string[]): Promise<number> {
+  const given = new Map<string, string>()
+  for (let at = 0; at < args.length; at += 2) {
+    const flag = args[at] ?? ''
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(GATE_USAGE)
+      return 2
+    }
+    given.set(flag, value)
+  }
+  const hub = given.get('--hub')
+  const lockWait = Number(given.get('--lock-wait') ?? '0')
+  if (hub === undefined || !Number.isFinite(lockWait) || lockWait < 0) {
+    process.stderr.write(GATE_USAGE)
+    return 2
+  }
+  let report: GateReport
+  try {
+    report = await runGate({
+      hub,
+      app: given.get('--app') ?? null,
+      lockWait,
+      lockDir: gateLockDir(process.env),
+      pid: process.pid,
+      capture: captureCommand,
+      gh: realGh,
+      exec: realExec,
+      now: () => new Date(),
+      log: (line) => process.stderr.write(`sigma gate: ${line}\n`),
+    })
+  } catch (error) {
+    process.stderr.write(`sigma gate: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+  for (const note of report.notes) process.stderr.write(`sigma gate: note: ${note}\n`)
+  for (const warning of report.warnings) process.stderr.write(warning)
+  if (report.status !== 'stamped') {
+    process.stderr.write(`sigma gate: ${report.message}\n`)
+    return 1
+  }
+  for (const app of report.apps) process.stdout.write(`${app.name}: ${app.mode === 'recapture' ? 'captured again where the PR reaches, against the baseline' : 'captured whole'}\n`)
+  for (const stamp of report.stamps) process.stdout.write(`stamped ${stamp.file} (tree ${stamp.tree})\n`)
+  process.stdout.write(`preview: ${report.preview ?? ''}\n`)
+  return 0
 }
 
 const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>]\n'
@@ -741,9 +820,10 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
   if (command === 'baseline') return baselineMain(rest)
+  if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
   )
   return 2
 }

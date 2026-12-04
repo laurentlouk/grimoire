@@ -1269,6 +1269,17 @@ const outDirOf = (file) => {
   }
 }
 
+/** The block's publish target; local when it names none. */
+function publishTargetOf(value, invalid) {
+  const publish = objectOf(value)
+  if (publish === null || publish['target'] === 'local') return { target: 'local' }
+  if (publish['target'] === 'vercel' && typeof publish['project'] === 'string' && publish['project'] !== '') return { target: 'vercel', project: publish['project'] }
+  if (publish['target'] === 's3' && typeof publish['bucket'] === 'string' && publish['bucket'] !== '' && typeof publish['region'] === 'string' && publish['region'] !== '') {
+    return { target: 's3', bucket: publish['bucket'], region: publish['region'] }
+  }
+  return invalid('publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }')
+}
+
 /** The hub's `sigma` block, every path absolute. */
 function readHub(hubDir) {
   const hub = path.resolve(hubDir)
@@ -1303,7 +1314,7 @@ function readHub(hubDir) {
     }
   })
   if (apps.length === 0) return invalid('it lists no app')
-  return { hub, out, apps }
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid) }
 }
 
 /** The hub's app named `name`. */
@@ -2202,4 +2213,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 046a996e5969b793fc9ef6c0636c8768dc50b22232725802eb8f80421bbb75e5 · body fac139f343caff4cb2763fa0c8ede92ef847abf25172e3bebb7c642b2e6b94c8 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 db62e23a11e398b6849f92bc9cbd4d074440d1e77519d809e11cfc6520063c44 · body 678ce1cfaa97e4c628a321272c3ed30e8c44ad786bffcd86e9977e5271e1f09d · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

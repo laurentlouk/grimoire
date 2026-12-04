@@ -12,7 +12,7 @@
 //  With a hub, every captured app of its `sigma` block is built so, then the board of them all
 //  (generator/board.ts) is written in the block's `out` folder.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { loadAssetBuilders } from './catalog/asset-builders.ts'
 import { buildCatalog } from './catalog/build-catalog.ts'
@@ -23,7 +23,9 @@ import { readBuildConfig, type SigmaBuildConfig } from './config.ts'
 import { loadTypeScript } from './deps.ts'
 import { writeBoard, type BoardApp } from './generator/board.ts'
 import { readCaptureManifest, readTreeOf, writeCrops, writeSite } from './generator/site.ts'
-import { readHub } from './hub.ts'
+import { listOpenPrs, othersFor, type GhRunner, type ListedPrs } from './gate/others.ts'
+import { repoState } from './gate/repo.ts'
+import { readHub, type HubApp } from './hub.ts'
 import { loadToolchain } from './toolchain.ts'
 import { PLATFORMS } from './types.ts'
 
@@ -34,8 +36,29 @@ export type BuildResult = {
   crops: { written: number; existing: number; bytes: number }
 }
 
-/** Builds the board of the capture at `captureDir`, from the app at `appRoot`, as `config` lays it out. */
-export async function runBuild({ captureDir, appRoot, config, name, log = () => {} }: { captureDir: string; appRoot: string; config: SigmaBuildConfig; name?: string; log?: (line: string) => void }): Promise<BuildResult> {
+/** What the other open PRs are, for a built catalog: the record `<capture>/others.json` holds (gate/others.ts). */
+type OthersOf = (catalog: Catalog) => Promise<unknown>
+
+/**
+ * Builds the board of the capture at `captureDir`, from the app at `appRoot`, as `config` lays it
+ * out. `othersOf`, when given, says which other open PRs reach the catalog: written to
+ * `<capture>/others.json` before the site, which badges them.
+ */
+export async function runBuild({
+  captureDir,
+  appRoot,
+  config,
+  name,
+  log = () => {},
+  othersOf,
+}: {
+  captureDir: string
+  appRoot: string
+  config: SigmaBuildConfig
+  name?: string
+  log?: (line: string) => void
+  othersOf?: OthersOf
+}): Promise<BuildResult> {
   const dir = path.resolve(captureDir)
   const root = path.resolve(appRoot)
   if (!existsSync(path.join(dir, 'manifest.json'))) throw new Error(`no manifest.json in ${dir}`)
@@ -54,6 +77,7 @@ export async function runBuild({ captureDir, appRoot, config, name, log = () => 
       treeOf: readTreeOf(dir),
       imageOf: (hash) => readFileSync(path.join(dir, 'images', `${hash}.png`)),
     })
+    if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
     writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
     const crops = writeCrops(dir, catalog)
     return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
@@ -70,6 +94,7 @@ export async function runBuild({ captureDir, appRoot, config, name, log = () => 
     ...(assets ? { assets: JSON.parse(readFileSync(assets.snapshot, 'utf8')) as AssetSnapshot } : {}),
     ...(assets?.builders ? { assetBuilders: await loadAssetBuilders(assets.builders) } : {}),
   })
+  if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
   writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
   const crops = writeCrops(dir, catalog)
   return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
@@ -77,6 +102,28 @@ export async function runBuild({ captureDir, appRoot, config, name, log = () => 
 
 /** A recapture record a gate wrote against main's baseline (recapture.ts `baseline`). */
 const isGatedRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && typeof (value as Record<string, unknown>)['baseline'] === 'object' && (value as Record<string, unknown>)['baseline'] !== null
+
+const writeOthers = (dir: string, record: unknown): void => writeFileSync(path.join(dir, 'others.json'), `${JSON.stringify(record, null, 2)}\n`)
+
+/** Lists the other open PRs at a build: gh, and the clock that says when. */
+export type HubBuildOthers = { gh: GhRunner; now: () => Date }
+
+/** The other open PRs of an app's repo (listed once per repo), mapped to its catalog. */
+function othersOfApp(app: HubApp, others: HubBuildOthers, listedByRepo: Map<string, Promise<ListedPrs>>): OthersOf {
+  return async (catalog) => {
+    const at = others.now().toISOString()
+    let repo
+    try {
+      repo = repoState(app.root)
+    } catch (error) {
+      return { version: 1, app: app.name, branch: null, at, prs: [], skipped: [`${error instanceof Error ? error.message : String(error)}: other open PRs were not listed`] }
+    }
+    const listed = listedByRepo.get(repo.top) ?? listOpenPrs({ gh: others.gh, cwd: repo.top, branch: repo.branch })
+    listedByRepo.set(repo.top, listed)
+    const manifest = readCaptureManifest(app.captureDir)
+    return othersFor({ app: app.name, root: app.root, prefix: repo.prefix, layout: readBuildConfig(app.buildConfig), catalog, manifest, listed: await listed, branch: repo.branch, at })
+  }
+}
 
 export type HubBuildResult = {
   /** Each app of the block, in its order: its board, or why it has none yet. */
@@ -87,10 +134,12 @@ export type HubBuildResult = {
 
 /**
  * Builds every captured app of the hub's `sigma` block (or only those `only` names: the others keep
- * the board they have), then the board of them all in the block's `out`.
+ * the board they have), then the board of them all in the block's `out`. With `others`, each app
+ * built lists the other open PRs of its repo and badges what they reach.
  */
-export async function runHubBuild({ hub: hubDir, only, log = () => {} }: { hub: string; only?: readonly string[]; log?: (line: string) => void }): Promise<HubBuildResult> {
+export async function runHubBuild({ hub: hubDir, only, log = () => {}, others }: { hub: string; only?: readonly string[]; log?: (line: string) => void; others?: HubBuildOthers }): Promise<HubBuildResult> {
   const hub = readHub(hubDir)
+  const listedByRepo = new Map<string, Promise<ListedPrs>>()
   const apps: HubBuildResult['apps'] = []
   const shown: BoardApp[] = []
   for (const app of hub.apps) {
@@ -104,7 +153,14 @@ export async function runHubBuild({ hub: hubDir, only, log = () => {} }: { hub: 
     const { catalog, index } =
       only !== undefined && !only.includes(app.name) && existsSync(builtIndex) && existsSync(builtCatalog)
         ? { catalog: JSON.parse(readFileSync(builtCatalog, 'utf8')) as Catalog, index: builtIndex }
-        : await runBuild({ captureDir: app.captureDir, appRoot: app.root, config: readBuildConfig(app.buildConfig), name: app.name, log: (line) => log(`${app.name}: ${line}`) })
+        : await runBuild({
+            captureDir: app.captureDir,
+            appRoot: app.root,
+            config: readBuildConfig(app.buildConfig),
+            name: app.name,
+            log: (line) => log(`${app.name}: ${line}`),
+            ...(others === undefined ? {} : { othersOf: othersOfApp(app, others, listedByRepo) }),
+          })
     const manifest = readCaptureManifest(app.captureDir)
     const recaptureFile = path.join(app.captureDir, 'recaptures', 'latest.json')
     apps.push({ name: app.name, index })

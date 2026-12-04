@@ -1,0 +1,207 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma gate — a PR's board captured, published and stamped on its committed tree
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  The gate follows the hub's other stamp gates (spec D12):
+//  1. Each app repo concerned must be clean: the stamp certifies the committed tree. An old stamp
+//     goes first, so a failed run never leaves one behind; the stamp file is kept out of git
+//     through the repo's own `info/exclude`.
+//  2. One gate per machine: the lock (lock.ts), waited for up to `lockWait` seconds; past it,
+//     BLOCKED, naming the holder.
+//  3. Per app, against main's baseline (baseline.ts) when there is one and the PR only modifies
+//     files: the capture folder is reset to the baseline and only what the PR reaches is captured
+//     again (recapture.ts), so the Changed view is the PR against main. A PR that adds or removes
+//     files (a new story, a new page) is captured whole, and compared with the baseline state by
+//     state. Without a baseline it is captured whole, and the board has no Changed view.
+//  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
+//     them is a warning that never blocks.
+//  5. The board of all apps is published where setup said (publish.ts).
+//  6. Only when every repo's committed tree is the one the run started on, and still clean, is each
+//     stamp written (stamp.ts): the tree hash, the apps, the preview, when.
+
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { runHubBuild, type HubBuildOthers } from '../build.ts'
+import { readBuildConfig } from '../config.ts'
+import { hubApp, readHub, type HubApp } from '../hub.ts'
+import { recaptureRecordFile, runRecapture, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
+import { recaptureSelection, type ReachCatalog } from '../reach.ts'
+import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
+import { copyCaptureMedia, readBaseline, recaptureBaselineOf, restoreBaseline } from './baseline.ts'
+import { lockHolderText, takeGateLock } from './lock.ts'
+import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
+import { publishBoard, type Exec } from './publish.ts'
+import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } from './repo.ts'
+import { STAMP_FILE, formatStamp } from './stamp.ts'
+
+export type GateReport = {
+  status: 'stamped' | 'refused' | 'blocked' | 'failed'
+  message: string
+  /** How each app was captured: again only where the PR reaches (against the baseline), or whole. */
+  apps: { name: string; mode: 'recapture' | 'whole' }[]
+  preview: string | null
+  stamps: { file: string; tree: string }[]
+  /** What the branch shares with other open PRs, per app: printed, never blocking. */
+  warnings: string[]
+  /** What the run could not do and said so: no baseline, the other PRs not listed. */
+  notes: string[]
+}
+
+export type GateOptions = {
+  hub: string
+  app: string | null
+  lockWait: number
+  lockDir: string
+  pid: number
+  /** Runs `sigma capture` with these arguments; its exit code. */
+  capture: (args: string[]) => Promise<number>
+  gh: GhRunner
+  exec: Exec
+  now: () => Date
+  log: (line: string) => void
+  isAlive?: (pid: number) => boolean
+  sleep?: (ms: number) => Promise<void>
+}
+
+type RepoGroup = { start: RepoState; apps: HubApp[] }
+
+/** The Changed record of a PR captured whole: every state that differs from the baseline's, new or gone included. */
+function wholeRecord(input: { baseline: { manifest: Manifest; catalog: ReachCatalog; at: RecaptureRecord['baseline'] }; current: Manifest; app: HubApp; files: string[]; at: string }): RecaptureRecord {
+  const { baseline, current, app, files } = input
+  const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: baseline.catalog, manifest: baseline.manifest, changed: files })
+  const via = new Map(selection.states.map((state) => [state.id, state.via]))
+  const keys = new Map<string, { id: string; platform: (typeof PLATFORMS)[number] }>()
+  for (const story of [...baseline.manifest.stories, ...current.stories]) keys.set(`${story.platform}/${story.id}`, { id: story.id, platform: story.platform })
+  const states = [...keys.values()]
+    .sort((a, b) => byCodePoint(a.id, b.id) || PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform))
+    .flatMap((key): RecapturedState[] => {
+      const was = baseline.manifest.stories.find((story) => story.id === key.id && story.platform === key.platform)
+      const is = current.stories.find((story) => story.id === key.id && story.platform === key.platform)
+      const before = was?.image ?? null
+      const after = is?.image ?? null
+      const changed = !(is?.status === 'captured' && before !== null && after !== null && before.hash === after.hash)
+      return changed ? [{ id: key.id, platform: key.platform, title: is?.title ?? was?.title ?? key.id, name: is?.name ?? was?.name ?? '', via: via.get(key.id) ?? [], before, after, status: is?.status ?? 'missing', changed }] : []
+    })
+  return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
+}
+
+/** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
+function branchFiles(app: HubApp, baselineCommit: string | null): string[] {
+  const since = baselineCommit ?? mergeBase(app.root, 'main')
+  return since === null ? [] : (changesSince(app.root, since) ?? []).map((change) => change.file).sort(byCodePoint)
+}
+
+export async function runGate(options: GateOptions): Promise<GateReport> {
+  const { gh, exec, now, log } = options
+  const hub = readHub(options.hub)
+  const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
+  for (const app of apps) if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block: nothing to gate`)
+  const report: GateReport = { status: 'stamped', message: '', apps: [], preview: null, stamps: [], warnings: [], notes: [] }
+  const end = (status: GateReport['status'], message: string): GateReport => ({ ...report, status, message })
+
+  // 1. Clean trees, and no stamp left from an earlier run.
+  const repos = new Map<string, RepoGroup>()
+  for (const app of apps) {
+    const top = repoState(app.root).top
+    excludeLocally(top, STAMP_FILE)
+    rmSync(path.join(top, STAMP_FILE), { force: true })
+    const group = repos.get(top) ?? { start: repoState(app.root), apps: [] }
+    group.apps.push(app)
+    repos.set(top, group)
+  }
+  for (const [top, { start }] of repos) {
+    if (start.dirty.length > 0) return end('refused', `${top} has uncommitted changes: commit everything first, the stamp certifies the committed tree:\n  ${start.dirty.join('\n  ')}`)
+  }
+
+  // 2. One gate per machine.
+  const lock = await takeGateLock({
+    dir: options.lockDir,
+    waitSeconds: options.lockWait,
+    owner: { pid: options.pid, hub: hub.hub, since: now().toISOString() },
+    log,
+    ...(options.isAlive === undefined ? {} : { isAlive: options.isAlive }),
+    ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+  })
+  if (!lock.taken) return end('blocked', `BLOCKED: another sigma gate holds ${options.lockDir} (${lockHolderText(lock.holder)}). Wait for it, or pass a longer --lock-wait.`)
+  try {
+    const others: HubBuildOthers = { gh, now }
+    // 3–4. Each app captured and built.
+    for (const app of apps) {
+      const failure = await gateApp(app, hub.hub, hub.out, others, options, report)
+      if (failure !== null) return end('failed', failure)
+    }
+    // 5. Published.
+    const branch = [...repos.values()][0]?.start.branch ?? 'board'
+    log(`publishing the board (${hub.publish.target})`)
+    let preview: string
+    try {
+      preview = (await publishBoard({ target: hub.publish, out: hub.out, name: branch, exec })).preview
+    } catch (error) {
+      return end('failed', `${error instanceof Error ? error.message : String(error)}: no stamp`)
+    }
+    report.preview = preview
+    // 6. Stamped, only for the trees the run started on.
+    for (const [top, { start }] of repos) {
+      const after = repoState(top)
+      if (after.tree !== start.tree || after.dirty.length > 0) {
+        const what = after.tree !== start.tree ? `${top}: its committed tree was ${start.tree.slice(0, 7)}, it is ${after.tree.slice(0, 7)}` : `${top}: the run left uncommitted changes:\n  ${after.dirty.join('\n  ')}`
+        return end('failed', `the tree changed during the run: no stamp. Commit, then run the gate again.\n${what}`)
+      }
+    }
+    const at = now().toISOString()
+    for (const [top, { start, apps: inRepo }] of repos) {
+      const file = path.join(top, STAMP_FILE)
+      writeFileSync(file, formatStamp({ tree: start.tree, apps: inRepo.map((app) => app.name), preview, at }))
+      report.stamps.push({ file, tree: start.tree })
+    }
+    return end('stamped', `stamped ${report.stamps.map((stamp) => stamp.file).join(', ')}`)
+  } finally {
+    lock.release()
+  }
+}
+
+/** Captures and builds one app; null when it went well, else why the gate fails. */
+async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuildOthers, options: GateOptions, report: GateReport): Promise<string | null> {
+  const { capture, now, log } = options
+  const captureConfig = app.captureConfig ?? ''
+  const baseline = readBaseline(out, app.name)
+  const changes = baseline === null ? null : changesSince(app.root, baseline.info.commit)
+  const at = now().toISOString()
+  if (baseline !== null && changes !== null && changes.every((change) => change.status === 'M')) {
+    report.apps.push({ name: app.name, mode: 'recapture' })
+    log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
+    restoreBaseline(baseline.dir, app.captureDir)
+    const result = await runRecapture({ hub: hubDir, app: app.name, since: baseline.info.commit, files: null, dryRun: false, capture, now, log, baseline: recaptureBaselineOf(baseline.info), recordEmpty: true, others })
+    const done = result.apps[0]
+    if (done?.exit !== undefined && done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
+    if (done?.skipped !== undefined) return `${app.name}: ${done.skipped}: no stamp`
+  } else {
+    report.apps.push({ name: app.name, mode: 'whole' })
+    if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
+    else if (changes === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
+    log(`${app.name}: capturing it whole`)
+    rmSync(recaptureRecordFile(app.captureDir), { force: true })
+    const exit = await capture(['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig])
+    if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
+    if (baseline !== null && changes !== null) {
+      copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
+      const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+      const catalog = JSON.parse(readFileSync(path.join(baseline.dir, 'catalog.json'), 'utf8')) as ReachCatalog
+      const record = wholeRecord({ baseline: { manifest: baseline.manifest, catalog, at: recaptureBaselineOf(baseline.info) }, current, app, files: changes.map((change) => change.file).sort(byCodePoint), at })
+      mkdirSync(path.dirname(recaptureRecordFile(app.captureDir)), { recursive: true })
+      writeFileSync(recaptureRecordFile(app.captureDir), `${JSON.stringify(record, null, 2)}\n`)
+    }
+    await runHubBuild({ hub: hubDir, only: [app.name], log, others })
+  }
+  // The other open PRs, and what this branch shares with them.
+  const othersFile = path.join(app.captureDir, 'others.json')
+  if (!existsSync(othersFile)) return null
+  const record = JSON.parse(readFileSync(othersFile, 'utf8')) as OthersRecord
+  for (const note of record.skipped) report.notes.push(`${app.name}: ${note}`)
+  const catalog = JSON.parse(readFileSync(path.join(app.captureDir, 'site', 'data', 'catalog.json'), 'utf8')) as Parameters<typeof reachOfFiles>[0]['catalog']
+  const manifest = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+  const mine = reachOfFiles({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog, manifest, files: branchFiles(app, baseline?.info.commit ?? null) })
+  const warning = sharedWarning(app.name, sharedWithOthers({ states: mine.states.map((state) => state.id), components: mine.components }, record))
+  if (warning !== '') report.warnings.push(warning)
+  return null
+}

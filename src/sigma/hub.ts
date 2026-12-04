@@ -10,7 +10,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { readHubConfig } from './setup/discover.ts'
-import type { AppKind } from './setup/types.ts'
+import type { AppKind, PublishTarget } from './setup/types.ts'
 
 export type HubApp = {
   name: string
@@ -25,7 +25,7 @@ export type HubApp = {
   exclude: string[]
 }
 
-export type Hub = { hub: string; out: string; apps: HubApp[] }
+export type Hub = { hub: string; out: string; apps: HubApp[]; publish: PublishTarget }
 
 const objectOf = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
 
@@ -37,6 +37,17 @@ const outDirOf = (file: string): string | null => {
   } catch {
     return null
   }
+}
+
+/** The block's publish target; local when it names none. */
+function publishTargetOf(value: unknown, invalid: (why: string) => never): PublishTarget {
+  const publish = objectOf(value)
+  if (publish === null || publish['target'] === 'local') return { target: 'local' }
+  if (publish['target'] === 'vercel' && typeof publish['project'] === 'string' && publish['project'] !== '') return { target: 'vercel', project: publish['project'] }
+  if (publish['target'] === 's3' && typeof publish['bucket'] === 'string' && publish['bucket'] !== '' && typeof publish['region'] === 'string' && publish['region'] !== '') {
+    return { target: 's3', bucket: publish['bucket'], region: publish['region'] }
+  }
+  return invalid('publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }')
 }
 
 /** The hub's `sigma` block, every path absolute. */
@@ -73,7 +84,7 @@ export function readHub(hubDir: string): Hub {
     }
   })
   if (apps.length === 0) return invalid('it lists no app')
-  return { hub, out, apps }
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid) }
 }
 
 /** The hub's app named `name`. */

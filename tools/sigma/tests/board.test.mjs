@@ -151,6 +151,8 @@ test('sigma build --hub builds every captured app of the sigma block and the boa
   assert.ok(existsSync(path.join(out, 'board.js')))
   // Each app's board carries its name, which its references start with.
   assert.match(readFileSync(path.join(out, 'second', 'site', 'index.html'), 'utf8'), /"app":"second"/)
+  // At each build, the other open PRs are listed with gh (none here, tests never reach GitHub), and the board says why not.
+  assert.deepEqual(JSON.parse(readFileSync(path.join(out, 'first', 'others.json'), 'utf8')).skipped, ['gh is not installed: other open PRs were not listed'])
 })
 
 test('sigma build --hub with no app captured fails, naming each', { skip: NEEDS_DEPS }, () => {

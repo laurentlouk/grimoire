@@ -83,7 +83,7 @@
               el("span", { class: "changed-badge " + badge, text: badge }),
             ].concat(window.CANVAS_KIT.alsoChanged(ctx, "state", state.platform + "/" + state.id)),
           ),
-          el("p", { class: "muted", text: "Reached through " + state.via.join(", ") }),
+          state.via.length ? el("p", { class: "muted", text: "Reached through " + state.via.join(", ") }) : null,
           shots,
         ]),
       );

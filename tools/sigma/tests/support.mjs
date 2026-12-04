@@ -9,6 +9,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as sigma from '../sigma.mjs'
 
+// No test reaches GitHub: every `sigma` command a test spawns finds no gh (the gate's tests give a fake runner).
+process.env.SIGMA_GH = path.join(path.sep, 'nonexistent', 'sigma-test-gh')
+
 export { sigma }
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
