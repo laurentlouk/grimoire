@@ -11,7 +11,8 @@
 //      discovery. What discovery cannot know gets a safe default and a line in the file's `$todo`.
 //      A file already there is compared with the draft and reported, never rewritten.
 //  Re-running setup is the update (spec D6): it rediscovers, reports what is new or gone against
-//  the block, asks only what is new (an app, a creative-development candidate not excluded yet),
+//  the block, asks only what is new (an app, a creative-development candidate not decided yet:
+//  `creative` records each decision, include or exclude, and `exclude` lists the excluded ones),
 //  and recovers an existing app's answers from its capture config, so a draft differs from the
 //  file only where the project did.
 //
@@ -36,6 +37,8 @@ const PUBLISH_TARGETS = ['local', 'vercel', 's3']
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
+
+type CreativeDecision = 'include' | 'exclude'
 
 /** An app setup can draft for: there, and an app. */
 const isDraftable = (app: DiscoveredApp): boolean => app.present && app.kind !== 'none'
@@ -62,6 +65,9 @@ function existingBlockOf(value: unknown): ExistingBlock | null {
     for (const key of ['name', 'repo', 'kind', 'build']) if (typeof entry[key] !== 'string') problems.push(`apps[${index}].${key} must be a string`)
     if (entry['capture'] !== null && typeof entry['capture'] !== 'string') problems.push(`apps[${index}].capture must be a string or null`)
     if (!isStringList(entry['exclude'])) problems.push(`apps[${index}].exclude must be a list of strings`)
+    const creative = entry['creative']
+    if (creative !== undefined && !isRecord(creative)) problems.push(`apps[${index}].creative must be an object of folder to include or exclude`)
+    if (isRecord(creative)) for (const [folder, decision] of Object.entries(creative)) if (decision !== 'include' && decision !== 'exclude') problems.push(`apps[${index}].creative.${folder} must be include or exclude`)
     if (entry['data'] !== undefined) problems.push(...dataBlockProblems(entry['data'], `apps[${index}].data`))
     return undefined
   })
@@ -83,6 +89,19 @@ const question = (id: string, kind: SetupQuestion['kind'], prompt: string, rest:
   when: null,
   ...rest,
 })
+
+/**
+ * The creative-development decisions an app's entry holds, folder to `include` or `exclude`: its
+ * `creative` map, and its `exclude` list (a block written before kept candidates were recorded holds
+ * only that). Every candidate decided either way is never asked again.
+ */
+function creativeDecisionsOf(entry: Record<string, unknown> | undefined): Map<string, CreativeDecision> {
+  const decided = new Map<string, CreativeDecision>()
+  const map = entry?.['creative']
+  if (isRecord(map)) for (const [folder, decision] of Object.entries(map)) if (decision === 'include' || decision === 'exclude') decided.set(folder, decision)
+  for (const folder of isStringList(entry?.['exclude']) ? entry['exclude'] : []) decided.set(folder, 'exclude')
+  return decided
+}
 
 /** The questions for this run: the apps, the publish target when the hub has no block, then per app what is new. */
 export function setupQuestions(discovery: SigmaDiscovery, scope: readonly DiscoveredApp[], existing: ExistingBlock | null, only: string | null): SetupQuestion[] {
@@ -115,8 +134,8 @@ export function setupQuestions(discovery: SigmaDiscovery, scope: readonly Discov
         }),
       )
     }
-    const excluded = new Set(entry?.exclude ?? [])
-    for (const candidate of app.creative.filter((creative) => !excluded.has(creative.folder))) {
+    const decided = creativeDecisionsOf(entry)
+    for (const candidate of app.creative.filter((creative) => !decided.has(creative.folder))) {
       const reached = candidate.routes.length > 0 ? `; reached by ${candidate.routes.join(', ')}` : ''
       questions.push(
         question(
@@ -514,7 +533,10 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
   const changes: SetupReport['changes'] = {
     newApps: scope.filter((app) => entryOf(app.name) === undefined).map((app) => app.name),
     goneApps: (existing?.apps ?? []).filter((entry) => !draftable.some((app) => app.name === entry.name)).map((entry) => entry.name),
-    openCandidates: scope.flatMap((app) => app.creative.filter((candidate) => !(entryOf(app.name)?.exclude ?? []).includes(candidate.folder)).map((candidate) => ({ app: app.name, folder: candidate.folder }))),
+    openCandidates: scope.flatMap((app) => {
+      const decided = creativeDecisionsOf(entryOf(app.name))
+      return app.creative.filter((candidate) => !decided.has(candidate.folder)).map((candidate) => ({ app: app.name, folder: candidate.folder }))
+    }),
     goneExclusions: draftable.flatMap((app) => (entryOf(app.name)?.exclude ?? []).filter((folder) => !existsSync(path.join(appRoot(app), folder))).map((folder) => ({ app: app.name, folder }))),
   }
   const hookApps = scope.filter(capturesOnDevices)
@@ -534,7 +556,16 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
   const entries: Record<string, unknown>[] = (existing?.apps ?? []).map((entry) => ({ ...entry }))
   for (const app of selected) {
     const entry = entryOf(app.name)
-    const excludedNow = app.creative.filter((candidate) => values.get(`creative.${app.name}.${candidate.folder}`) === 'exclude').map((candidate) => candidate.folder)
+    // This run's creative decisions, both ways: a kept candidate is recorded as much as an excluded one, so neither is asked again.
+    const decidedNow = new Map(
+      app.creative.flatMap((candidate): [string, CreativeDecision][] => {
+        const value = values.get(`creative.${app.name}.${candidate.folder}`)
+        return value === 'include' || value === 'exclude' ? [[candidate.folder, value]] : []
+      }),
+    )
+    const excludedNow = [...decidedNow].filter(([, decision]) => decision === 'exclude').map(([folder]) => folder)
+    const creative = new Map([...creativeDecisionsOf(entry), ...decidedNow])
+    const creativeKey = creative.size === 0 ? {} : { creative: Object.fromEntries([...creative].sort(([a], [b]) => a.localeCompare(b))) }
     const build = entry?.build ?? `sigma/${app.name}/build.json`
     const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
     const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
@@ -551,11 +582,11 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
     const data = Object.keys(decided).length === 0 ? {} : { data: { ...(isRecord(entry?.['data']) ? entry['data'] : {}), ...decided } }
     if (entry === undefined) {
       // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
-      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort(), ...data })
+      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort(), ...creativeKey, ...data })
     } else {
       const at = entries.findIndex((candidate) => candidate['name'] === app.name)
       const added = excludedNow.filter((folder) => !entry.exclude.includes(folder))
-      if (at >= 0 && (added.length > 0 || Object.keys(decided).length > 0)) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()], ...data }
+      if (at >= 0 && (decidedNow.size > 0 || Object.keys(decided).length > 0)) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()], ...creativeKey, ...data }
     }
   }
   const existingPublish = existing?.raw['publish']

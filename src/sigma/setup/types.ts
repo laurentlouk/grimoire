@@ -174,8 +174,10 @@ export type SigmaAppEntry = {
   kind: AppKind
   build: string
   capture: string | null
-  /** Folders of the app left out of the board (creative development, by the owner's answer). */
+  /** Folders of the app left out of the board (creative development, by the owner's answer): what capture and build read. */
   exclude: string[]
+  /** Every creative-development candidate the owner decided, folder to `include` or `exclude`: a decided one is never asked again. Absent when none was. */
+  creative?: Record<string, 'include' | 'exclude'>
 }
 
 export type SigmaBlock = { apps: SigmaAppEntry[]; out: string; publish: PublishTarget }
@@ -191,7 +193,7 @@ export type SetupReport = {
   dryRun: boolean
   /**
    * Against the hub's current `sigma` block: apps new to it, apps it lists that discovery no longer
-   * finds, creative candidates it does not exclude (asked again), and excluded folders that are gone.
+   * finds, creative candidates it has no decision for (asked), and excluded folders that are gone.
    */
   changes: {
     newApps: string[]

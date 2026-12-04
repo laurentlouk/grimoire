@@ -212,7 +212,16 @@ const SITE_CAPTURE = {
 const HUB_BLOCK = {
   apps: [
     { name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] },
-    { name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/story'], data: { 'api-graphql': DECLINED } },
+    {
+      name: 'site',
+      repo: 'site',
+      kind: 'web-next',
+      build: 'sigma/site/build.json',
+      capture: 'sigma/site/capture.json',
+      exclude: ['src/components/story'],
+      creative: { 'src/components/card-3d': 'include', 'src/components/story': 'exclude' },
+      data: { 'api-graphql': DECLINED },
+    },
   ],
   out: 'sigma/captures',
   publish: { target: 'vercel', project: 'board' },
@@ -305,12 +314,10 @@ test('with answers, setup drafts each app’s files from the discovery and adds 
 test('re-running setup with nothing new writes nothing: every file the same, the config untouched', () => {
   const hub = copyOf('hub')
   report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]))
-  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'], 'creative.site.src/components/card-3d': 'include' })]))
-  assert.deepEqual(again.questions, [
-    { id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'site'], default: ['mobile', 'site'], app: null, when: null },
-    HUB_QUESTIONS[8],
-  ])
-  assert.deepEqual(again.changes, { newApps: [], goneApps: [], openCandidates: [{ app: 'site', folder: 'src/components/card-3d' }], goneExclusions: [] })
+  // Both creative candidates were decided, the kept one as much as the excluded one: neither is asked again.
+  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'] })]))
+  assert.deepEqual(again.questions, [{ id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'site'], default: ['mobile', 'site'], app: null, when: null }])
+  assert.deepEqual(again.changes, { newApps: [], goneApps: [], openCandidates: [], goneExclusions: [] })
   assert.deepEqual(again.files, [
     { file: 'sigma/mobile/build.json', outcome: 'same', differences: [] },
     { file: 'sigma/mobile/capture.json', outcome: 'same', differences: [] },
@@ -506,6 +513,37 @@ test("a hook in a module the preview imports is reported there", () => {
   assert.match(text.stdout, /\nsolo: Sigma's hook is in src\/sigma\.ts, which \.storybook\/preview\.tsx imports\.\n$/)
 })
 
+test('a creative candidate is asked once, whichever way it was decided: a re-run asks only about a new one, and records it in the block', () => {
+  const hub = copyOf('hub')
+  report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]))
+  mkdirSync(path.join(hub, 'repositories/site/src/components/globe'), { recursive: true })
+  writeFileSync(path.join(hub, 'repositories/site/src/components/globe/globe.tsx'), "import { Canvas } from '@react-three/fiber'\nexport const Globe = () => <Canvas />\n")
+  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'], 'creative.site.src/components/globe': 'include' })]))
+  assert.deepEqual(again.questions.map((question) => question.id), ['apps', 'creative.site.src/components/globe'])
+  assert.deepEqual(again.changes.openCandidates, [{ app: 'site', folder: 'src/components/globe' }])
+  const site = readJson(path.join(hub, 'grimoire.config.json')).sigma.apps[1]
+  assert.deepEqual([site.exclude, site.creative], [['src/components/story'], { 'src/components/card-3d': 'include', 'src/components/globe': 'include', 'src/components/story': 'exclude' }])
+  assert.deepEqual(again.config.changed, ['sigma.apps'])
+  // The third run has nothing left to ask.
+  assert.deepEqual(report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'] })])).questions.map((question) => question.id), ['apps'])
+})
+
+test('a block written before kept candidates were recorded (excludes only) asks only about the undecided ones, then records every decision', () => {
+  const hub = copyOf('hub')
+  const legacy = { ...HUB_BLOCK, apps: [HUB_BLOCK.apps[0], { ...HUB_BLOCK.apps[1], creative: undefined }] }
+  writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ repos: HUB_REPOS, sigma: legacy }, null, 2))
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'], 'creative.site.src/components/card-3d': 'include' })]))
+  assert.deepEqual(result.questions.map((question) => question.id), ['apps', 'creative.site.src/components/card-3d'])
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')).sigma.apps[1].creative, { 'src/components/card-3d': 'include', 'src/components/story': 'exclude' })
+})
+
+test('a creative map that is not folder to include or exclude is refused, naming it', () => {
+  const hub = copyOf('hub')
+  writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ repos: HUB_REPOS, sigma: { ...HUB_BLOCK, apps: [HUB_BLOCK.apps[0], { ...HUB_BLOCK.apps[1], creative: { 'src/components/story': 'maybe' } }] } }))
+  const result = run(['--hub', hub, '--no-devices'])
+  assert.deepEqual([result.status, result.stderr], [1, 'sigma setup: the sigma block of grimoire.config.json is not valid:\n  apps[1].creative.src/components/story must be include or exclude\n'])
+})
+
 test('missing, unknown and invalid answers are refused, naming each, and nothing is written', () => {
   const hub = copyOf('hub')
   const before = filesUnder(hub)
@@ -546,7 +584,18 @@ test('--app sets up one app: its questions only, the others left out of the bloc
   ])
   assert.deepEqual(readJson(path.join(hub, 'sigma/site/capture.json')).exclude, ['src/components/card-3d', 'src/components/story'])
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')).sigma, {
-    apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/card-3d', 'src/components/story'], data: { 'api-graphql': DECLINED } }],
+    apps: [
+      {
+        name: 'site',
+        repo: 'site',
+        kind: 'web-next',
+        build: 'sigma/site/build.json',
+        capture: 'sigma/site/capture.json',
+        exclude: ['src/components/card-3d', 'src/components/story'],
+        creative: { 'src/components/card-3d': 'exclude', 'src/components/story': 'exclude' },
+        data: { 'api-graphql': DECLINED },
+      },
+    ],
     out: 'sigma/captures',
     publish: { target: 'local' },
   })
@@ -581,8 +630,8 @@ test("a yes to a data source records the owner's consent, backend, store and cho
   assert.equal(sigma.readAppData(later, 'site')['api-graphql'].from, null)
 
   // Asked once: a re-run has nothing to ask about it, and lists it no more.
-  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'], 'creative.site.src/components/card-3d': 'include' })]))
-  assert.deepEqual(again.questions.map((question) => question.id), ['apps', 'creative.site.src/components/card-3d'])
+  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'] })]))
+  assert.deepEqual(again.questions.map((question) => question.id), ['apps'])
   assert.deepEqual(again.later, HUB_LATER)
   assert.equal(again.config.written, false)
 })

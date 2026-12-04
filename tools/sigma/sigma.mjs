@@ -8968,7 +8968,8 @@ async function startRecordingProxy({ from, kind, port = 0 }) {
 //      discovery. What discovery cannot know gets a safe default and a line in the file's `$todo`.
 //      A file already there is compared with the draft and reported, never rewritten.
 //  Re-running setup is the update (spec D6): it rediscovers, reports what is new or gone against
-//  the block, asks only what is new (an app, a creative-development candidate not excluded yet),
+//  the block, asks only what is new (an app, a creative-development candidate not decided yet:
+//  `creative` records each decision, include or exclude, and `exclude` lists the excluded ones),
 //  and recovers an existing app's answers from its capture config, so a draft differs from the
 //  file only where the project did.
 //
@@ -9008,6 +9009,9 @@ function existingBlockOf(value) {
     for (const key of ['name', 'repo', 'kind', 'build']) if (typeof entry[key] !== 'string') problems.push(`apps[${index}].${key} must be a string`)
     if (entry['capture'] !== null && typeof entry['capture'] !== 'string') problems.push(`apps[${index}].capture must be a string or null`)
     if (!isStringList(entry['exclude'])) problems.push(`apps[${index}].exclude must be a list of strings`)
+    const creative = entry['creative']
+    if (creative !== undefined && !isRecord(creative)) problems.push(`apps[${index}].creative must be an object of folder to include or exclude`)
+    if (isRecord(creative)) for (const [folder, decision] of Object.entries(creative)) if (decision !== 'include' && decision !== 'exclude') problems.push(`apps[${index}].creative.${folder} must be include or exclude`)
     if (entry['data'] !== undefined) problems.push(...dataBlockProblems(entry['data'], `apps[${index}].data`))
     return undefined
   })
@@ -9029,6 +9033,19 @@ const question = (id, kind, prompt, rest = {}) => ({
   when: null,
   ...rest,
 })
+
+/**
+ * The creative-development decisions an app's entry holds, folder to `include` or `exclude`: its
+ * `creative` map, and its `exclude` list (a block written before kept candidates were recorded holds
+ * only that). Every candidate decided either way is never asked again.
+ */
+function creativeDecisionsOf(entry) {
+  const decided = new Map()
+  const map = entry?.['creative']
+  if (isRecord(map)) for (const [folder, decision] of Object.entries(map)) if (decision === 'include' || decision === 'exclude') decided.set(folder, decision)
+  for (const folder of isStringList(entry?.['exclude']) ? entry['exclude'] : []) decided.set(folder, 'exclude')
+  return decided
+}
 
 /** The questions for this run: the apps, the publish target when the hub has no block, then per app what is new. */
 function setupQuestions(discovery, scope, existing, only) {
@@ -9061,8 +9078,8 @@ function setupQuestions(discovery, scope, existing, only) {
         }),
       )
     }
-    const excluded = new Set(entry?.exclude ?? [])
-    for (const candidate of app.creative.filter((creative) => !excluded.has(creative.folder))) {
+    const decided = creativeDecisionsOf(entry)
+    for (const candidate of app.creative.filter((creative) => !decided.has(creative.folder))) {
       const reached = candidate.routes.length > 0 ? `; reached by ${candidate.routes.join(', ')}` : ''
       questions.push(
         question(
@@ -9444,7 +9461,10 @@ function runSetup({ hub, discovery, only, answers, yes }) {
   const changes = {
     newApps: scope.filter((app) => entryOf(app.name) === undefined).map((app) => app.name),
     goneApps: (existing?.apps ?? []).filter((entry) => !draftable.some((app) => app.name === entry.name)).map((entry) => entry.name),
-    openCandidates: scope.flatMap((app) => app.creative.filter((candidate) => !(entryOf(app.name)?.exclude ?? []).includes(candidate.folder)).map((candidate) => ({ app: app.name, folder: candidate.folder }))),
+    openCandidates: scope.flatMap((app) => {
+      const decided = creativeDecisionsOf(entryOf(app.name))
+      return app.creative.filter((candidate) => !decided.has(candidate.folder)).map((candidate) => ({ app: app.name, folder: candidate.folder }))
+    }),
     goneExclusions: draftable.flatMap((app) => (entryOf(app.name)?.exclude ?? []).filter((folder) => !existsSync(path.join(appRoot(app), folder))).map((folder) => ({ app: app.name, folder }))),
   }
   const hookApps = scope.filter(capturesOnDevices)
@@ -9464,7 +9484,16 @@ function runSetup({ hub, discovery, only, answers, yes }) {
   const entries = (existing?.apps ?? []).map((entry) => ({ ...entry }))
   for (const app of selected) {
     const entry = entryOf(app.name)
-    const excludedNow = app.creative.filter((candidate) => values.get(`creative.${app.name}.${candidate.folder}`) === 'exclude').map((candidate) => candidate.folder)
+    // This run's creative decisions, both ways: a kept candidate is recorded as much as an excluded one, so neither is asked again.
+    const decidedNow = new Map(
+      app.creative.flatMap((candidate) => {
+        const value = values.get(`creative.${app.name}.${candidate.folder}`)
+        return value === 'include' || value === 'exclude' ? [[candidate.folder, value]] : []
+      }),
+    )
+    const excludedNow = [...decidedNow].filter(([, decision]) => decision === 'exclude').map(([folder]) => folder)
+    const creative = new Map([...creativeDecisionsOf(entry), ...decidedNow])
+    const creativeKey = creative.size === 0 ? {} : { creative: Object.fromEntries([...creative].sort(([a], [b]) => a.localeCompare(b))) }
     const build = entry?.build ?? `sigma/${app.name}/build.json`
     const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
     const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
@@ -9481,11 +9510,11 @@ function runSetup({ hub, discovery, only, answers, yes }) {
     const data = Object.keys(decided).length === 0 ? {} : { data: { ...(isRecord(entry?.['data']) ? entry['data'] : {}), ...decided } }
     if (entry === undefined) {
       // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
-      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort(), ...data })
+      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort(), ...creativeKey, ...data })
     } else {
       const at = entries.findIndex((candidate) => candidate['name'] === app.name)
       const added = excludedNow.filter((folder) => !entry.exclude.includes(folder))
-      if (at >= 0 && (added.length > 0 || Object.keys(decided).length > 0)) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()], ...data }
+      if (at >= 0 && (decidedNow.size > 0 || Object.keys(decided).length > 0)) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()], ...creativeKey, ...data }
     }
   }
   const existingPublish = existing?.raw['publish']
@@ -10694,4 +10723,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 3065fafff1c1ac0bee3785a439f0c53af6d35625853f2daeb7f89b54c353d896 · body 0420d9249fa3017095524909b1bef619bf6508b24f2afe88128ede06d247924b · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 cde998ab5d7c4ec82ab1768effaffa7d8391a764c79aa68c7bfa5d976f02a5ea · body 9704b9fd2cc31d27ad4a230d681f77381572893cdf4921000cfa9a9b267b8371 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build
