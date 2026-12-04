@@ -183,7 +183,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 **D15. Code and dependencies follow grimoire's conventions.**
 - **The code** is TypeScript in `src/`, built by `scripts/build-ts.mjs` into the `.mjs` files the runtime reads. Its outputs are committed and drift-checked.
 - **Heavy dependencies** are installed into the user cache from a pinned lockfile with `npm ci --ignore-scripts`, as `tools/graph/lib/deps.mjs` does. That means Playwright and its Chromium, plus the TypeScript compiler for the catalog.
-- **The Chromium download** (about 150 MB) is asked once, as grimoire-voice asks before Kokoro.
+- **The Chromium download** (about 250 MB) is asked once, as grimoire-voice asks before Kokoro.
 - **ffmpeg, simctl and adb** are checked and named when missing, never installed.
 - **Tokens are read with the project's own toolchain,** from its `node_modules`: Tailwind 3 with NativeWind rem for the RN app, Tailwind 4 `@theme` for the webapp. A declared token must resolve as the project resolves it.
 - **Changes ship with a version bump** of `.claude-plugin/plugin.json` and a CHANGELOG entry under it. Only `docs/` and `.github/` are exempt.

@@ -328,6 +328,9 @@
     "sigma": {
       "tagline": "the design board, built from the code",
       "when": [
+        "You want to set Sigma up: a board of what every app really renders, captured from the code.",
+        "You want to point Claude at an element of the board: copy it for Claude.",
+        "A change touches the UI: capture again what it reaches, or gate its PR on a fresh board.",
         "You want to know whether two captures of the board show the same thing."
       ],
       "callsOn": []

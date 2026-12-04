@@ -176,7 +176,7 @@ The spec's six slices, with its first one split in two: the comparison ships fir
   - writes the stamp, set to the committed tree hash, plus the preview URL;
   - writes no stamp if the tree changed mid-run.
 - **A PreToolUse hook** blocks `gh pr create` on UI changes without a fresh stamp. It is registered in the hub, with tests.
-- **Main is the baseline,** recorded at each publish from `main`. "Changed in this PR" shows before and after, naming the baseline and its date.
+- **Main is the baseline,** recorded by `sigma baseline` run on `main`. "Changed in this PR" shows before and after, naming the baseline and its date.
 - **Other open PRs.**
   - `gh` lists the open PRs. Their changed files are mapped to states through imports.
   - Each affected state gets a badge "also changed in #NNN".
