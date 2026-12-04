@@ -518,7 +518,10 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
     goneExclusions: draftable.flatMap((app) => (entryOf(app.name)?.exclude ?? []).filter((folder) => !existsSync(path.join(appRoot(app), folder))).map((folder) => ({ app: app.name, folder }))),
   }
   const hookApps = scope.filter(capturesOnDevices)
-  const hooks = hookApps.map((app) => ({ app: app.name, preview: app.storybook?.preview ?? null, present: app.storybook?.sigmaHook === true }))
+  const hooks = hookApps.map((app) => {
+    const hook = app.storybook?.sigmaHook ?? null
+    return { app: app.name, preview: app.storybook?.preview ?? null, present: hook?.present === true, file: hook?.file ?? null, missing: hook?.missing ?? [] }
+  })
   const hookLines = hooks.some((hook) => !hook.present) ? hookLinesOf(readFileSync(path.join(GRIMOIRE_ROOT, 'tools', 'sigma', 'app', 'CONTRACT.md'), 'utf8')) : null
   const base = { questions, later: laterItems(scope), changes, hooks, hookLines }
   if (answers === null && !yes) return { ...base, dryRun: true, files: [], block: null, config: null }
@@ -645,10 +648,17 @@ export function formatSetupReport(report: SetupReport): string {
     sections.push(["Later, not asked now (a React Native app's data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):", ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
   }
   for (const hook of report.hooks) {
-    if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.preview}.`)
+    if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.file === hook.preview ? hook.preview : `${hook.file ?? ''}, which ${hook.preview ?? ''} imports`}.`)
     else {
-      const where = hook.preview === null ? 'the app has no .storybook/preview file' : `missing from ${hook.preview}`
-      sections.push(`${hook.app}: Sigma's hook is ${where}. Add it (tools/sigma/app/CONTRACT.md); setup never edits an app:\n\n${report.hookLines ?? ''}`)
+      sections.push(
+        [
+          `${hook.app}: Sigma's hook is not complete (tools/sigma/app/CONTRACT.md, setup never edits an app). Missing:`,
+          ...hook.missing.map((line) => `  - ${line}`),
+          'The hook, in .storybook/preview or in a module it imports:',
+          '',
+          report.hookLines ?? '',
+        ].join('\n'),
+      )
     }
   }
   return `${sections.join('\n\n')}\n`

@@ -11,6 +11,8 @@ import path from 'node:path'
 import { FIXTURES, SIGMA, sigma } from './support.mjs'
 
 const HUB = path.join(FIXTURES, 'hub')
+const NO_OPTIONAL_REQUIRE = 'no source file requires @grimoire/sigma-runtime inside a try: `let sigma = null; try { sigma = require("@grimoire/sigma-runtime"); } catch {}`'
+const noDecorator = (preview) => `${preview} adds no decorator from Sigma's runtime: \`...(sigma ? [sigma.decorator] : [])\` in its decorators`
 const SOLO = path.join(FIXTURES, 'solo')
 const run = (args) => spawnSync(process.execPath, [SIGMA, ...args], { encoding: 'utf8' })
 
@@ -36,7 +38,7 @@ const MOBILE = {
     stories: ['./stories/**/*.stories.?(ts|tsx|js|jsx)', '../components/**/*.stories.?(ts|tsx|js|jsx)'],
     storiesDir: '.storybook/stories',
     preview: '.storybook/preview.tsx',
-    sigmaHook: true,
+    sigmaHook: { present: true, file: '.storybook/preview.tsx', missing: [] },
   },
   routes: { dir: 'app', router: 'expo-router', routes: ['/', '/profile/[id]'], dynamicSegments: ['[id]'] },
   components: { dir: 'components', levels: ['atoms', 'molecules', 'templates'] },
@@ -110,7 +112,7 @@ test('a hub that is its own app: Storybook without the hook, routes in src/app, 
         repo: '.',
         present: true,
         kind: 'react-native',
-        storybook: { configDir: '.storybook', main: '.storybook/main.js', stories: ['../src/**/*.stories.tsx'], storiesDir: 'src', preview: '.storybook/preview.tsx', sigmaHook: false },
+        storybook: { configDir: '.storybook', main: '.storybook/main.js', stories: ['../src/**/*.stories.tsx'], storiesDir: 'src', preview: '.storybook/preview.tsx', sigmaHook: { present: false, file: null, missing: [NO_OPTIONAL_REQUIRE, noDecorator('.storybook/preview.tsx')] } },
         routes: { dir: 'src/app', router: 'expo-router', routes: ['/', '/settings'], dynamicSegments: [] },
         components: { dir: 'src/components', levels: ['atoms'] },
         importAlias: null,
@@ -163,6 +165,83 @@ test('a vite app is web-vite, reads import.meta.env, and has no file routes', ()
     dataSources: [{ kind: 'graphql', client: 'graphql-request', seam: ['VITE_API_URL'], files: ['src/api.ts'] }],
     creative: [{ folder: 'src', signals: ['lottie-react'], files: 1, routes: [] }],
   })
+})
+
+/** A React Native app with Storybook in a temp dir, its files as given (relative to its root). */
+function rnApp(files) {
+  const root = mkdtempSync(path.join(tmpdir(), 'sigma-hook-'))
+  const all = {
+    'package.json': JSON.stringify({ name: 'app', dependencies: { expo: '55.0.0' } }),
+    'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@/*': ['./*'] } } }),
+    '.storybook/main.ts': "export default { stories: ['../components/**/*.stories.tsx'] }\n",
+    ...files,
+  }
+  for (const [file, text] of Object.entries(all)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), text)
+  }
+  return root
+}
+
+const HOOK_MODULE = [
+  'const loadRuntime = () => {',
+  '  try {',
+  '    return require("@grimoire/sigma-runtime");',
+  '  } catch {',
+  '    return null;',
+  '  }',
+  '};',
+  'export const SIGMA = loadRuntime();',
+  'export const CAPTURE_MODE = SIGMA !== null;',
+  '',
+].join('\n')
+const PREVIEW_VIA = (spec) => `import { CAPTURE_MODE, SIGMA as runtime } from "${spec}";\nconst preview = { decorators: [...(runtime ? [runtime.decorator] : [])] };\nexport default preview;\n`
+const hookOf = (root) => sigma.discoverApp(root, 'app', '.').storybook.sigmaHook
+
+test("Sigma's hook may live in a module the preview imports: found there, directly, through the alias, or a hop further", () => {
+  assert.deepEqual(hookOf(rnApp({ 'utils/sigma.ts': HOOK_MODULE, '.storybook/preview.tsx': PREVIEW_VIA('../utils/sigma') })), { present: true, file: 'utils/sigma.ts', missing: [] })
+  assert.deepEqual(hookOf(rnApp({ 'utils/sigma.ts': HOOK_MODULE, '.storybook/preview.tsx': PREVIEW_VIA('@/utils/sigma') })), { present: true, file: 'utils/sigma.ts', missing: [] })
+  const hop = rnApp({
+    'utils/sigma.ts': HOOK_MODULE,
+    'utils/capture.ts': 'export { SIGMA } from "./sigma";\nexport const ready = true;\n',
+    '.storybook/preview.tsx': 'import { SIGMA } from "../utils/capture";\nexport default { decorators: [...(SIGMA ? [SIGMA.decorator] : [])] };\n',
+  })
+  assert.deepEqual(hookOf(hop), { present: true, file: 'utils/sigma.ts', missing: [] })
+})
+
+test("what is missing of Sigma's hook is named: the optional require, the preview's import of it, its decorator", () => {
+  // The module holds it, but the preview never imports it, and decorates with something else.
+  const unreached = rnApp({
+    'utils/sigma.ts': HOOK_MODULE,
+    'utils/frame.ts': 'export const frame = { decorator: () => null };\n',
+    '.storybook/preview.tsx': 'import { frame } from "../utils/frame";\nexport default { decorators: [frame.decorator] };\n',
+  })
+  assert.deepEqual(hookOf(unreached), {
+    present: false,
+    file: 'utils/sigma.ts',
+    missing: ['.storybook/preview.tsx does not import utils/sigma.ts, directly or through its imports', noDecorator('.storybook/preview.tsx')],
+  })
+  // Imported, but no decorator added from it.
+  assert.deepEqual(hookOf(rnApp({ 'utils/sigma.ts': HOOK_MODULE, '.storybook/preview.tsx': 'import { SIGMA } from "../utils/sigma";\nexport default { decorators: [] };\n' })), {
+    present: false,
+    file: 'utils/sigma.ts',
+    missing: [noDecorator('.storybook/preview.tsx')],
+  })
+  // A plain import breaks every build without Sigma: it is not the hook.
+  const plain = rnApp({
+    'utils/sigma.ts': 'import runtime from "@grimoire/sigma-runtime";\nexport const SIGMA = runtime;\n',
+    '.storybook/preview.tsx': PREVIEW_VIA('../utils/sigma'),
+  })
+  assert.deepEqual(hookOf(plain), {
+    present: false,
+    file: null,
+    missing: [NO_OPTIONAL_REQUIRE, 'utils/sigma.ts reaches @grimoire/sigma-runtime outside a try: every build without Sigma would break', noDecorator('.storybook/preview.tsx')],
+  })
+  // A require in an install is not the app's.
+  const installed = rnApp({ 'node_modules/kit/index.js': HOOK_MODULE, '.storybook/preview.tsx': 'export default { decorators: [] };\n' })
+  assert.deepEqual(hookOf(installed), { present: false, file: null, missing: [NO_OPTIONAL_REQUIRE, noDecorator('.storybook/preview.tsx')] })
+  // No preview at all.
+  assert.deepEqual(hookOf(rnApp({ 'utils/sigma.ts': HOOK_MODULE })), { present: false, file: 'utils/sigma.ts', missing: ['the app has no .storybook/preview file'] })
 })
 
 test('simulators are read from simctl, available ones only; AVDs from the emulator, its log lines left out', () => {

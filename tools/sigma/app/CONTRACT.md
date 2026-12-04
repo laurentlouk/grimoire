@@ -23,6 +23,7 @@ const preview = {
 - Sigma's generated Metro config resolves `@grimoire/sigma-runtime` to `tools/sigma/app/index.ts`. It does so only when Sigma starts Metro for a capture.
 - **Capture mode is `sigma !== null`.** Loaded means a capture run. The runtime reads no flag.
 - Other app files that need capture mode use the same two lines.
+- **The two lines may live in a module the preview imports** (directly or through its imports), such as `utils/sigma.ts` exporting the runtime as `SIGMA`. The preview then adds `...(SIGMA ? [SIGMA.decorator] : [])`. `sigma setup` and `sigma discover` find the hook either way, and name what is missing: the optional `require` inside a `try`, the preview's import of it, or its decorator. A `require` outside a `try`, or an `import`, is refused: every build without Sigma would break.
 
 ## What the runtime exports
 

@@ -19,8 +19,21 @@ export type DiscoveredStorybook = {
   storiesDir: string
   /** Its `preview.*` file; null when there is none. */
   preview: string | null
-  /** On React Native: whether the preview holds Sigma's hook (tools/sigma/app/CONTRACT.md). null on the web. */
-  sigmaHook: boolean | null
+  /** On React Native: Sigma's hook (tools/sigma/app/CONTRACT.md), in the preview or a module it imports. null on the web. */
+  sigmaHook: SigmaHook | null
+}
+
+/**
+ * Sigma's hook in a React Native app: a source file that requires `@grimoire/sigma-runtime` inside a
+ * `try` (the preview itself, or a module it reaches through its imports), and the preview adding a
+ * decorator from it. `present` only when nothing is missing.
+ */
+export type SigmaHook = {
+  present: boolean
+  /** The file holding the optional require (the one the preview reaches, when several do); null when none does. */
+  file: string | null
+  /** What is missing, each said so the owner can add it; empty when present. */
+  missing: string[]
 }
 
 export type DiscoveredRoutes = {
@@ -191,8 +204,8 @@ export type SetupReport = {
   block: SigmaBlock | null
   /** What config-merge did to the hub's grimoire.config.json: the paths it added, the approved changes, those it left, and whether it wrote. */
   config: { file: string; added: string[]; changed: string[]; notApplied: string[]; written: boolean } | null
-  /** React Native apps with Storybook: whether the preview holds Sigma's hook. */
-  hooks: { app: string; preview: string | null; present: boolean }[]
+  /** React Native apps with Storybook: whether Sigma's hook is complete, the file holding it, and what is missing. */
+  hooks: { app: string; preview: string | null; present: boolean; file: string | null; missing: string[] }[]
   /** The hook's lines from CONTRACT.md, when an app lacks it. */
   hookLines: string | null
 }

@@ -2983,7 +2983,7 @@ function resolveLocal(from, spec, alias, known) {
 
 // ── Storybook ──
 
-function storybookOf(root, files, kind) {
+function storybookOf(root, files, kind, sources, resolveFrom) {
   const main = files.find((file) => /^\.storybook\/main\.[cm]?[jt]sx?$/.test(file))
   if (main === undefined) return null
   const text = readText(path.join(root, main)) ?? ''
@@ -2993,15 +2993,109 @@ function storybookOf(root, files, kind) {
   const fixedPart = firstGlob.slice(0, firstGlob.search(/[*?{[(]/) === -1 ? firstGlob.length : firstGlob.search(/[*?{[(]/))
   const storiesDir = path.posix.normalize(path.posix.join('.storybook', fixedPart.slice(0, fixedPart.lastIndexOf('/') + 1) || '.')).replace(/\/$/, '')
   const preview = files.find((file) => /^\.storybook\/preview\.[cm]?[jt]sx?$/.test(file)) ?? null
-  const previewText = preview === null ? '' : (readText(path.join(root, preview)) ?? '')
   return {
     configDir: '.storybook',
     main,
     stories,
     storiesDir,
     preview,
-    sigmaHook: kind === 'react-native' ? /\brequire\(\s*["']@grimoire\/sigma-runtime["']\s*\)/.test(previewText) : null,
+    sigmaHook: kind === 'react-native' ? sigmaHookOf(preview, sources, resolveFrom) : null,
   }
+}
+
+// ── Sigma's hook (tools/sigma/app/CONTRACT.md) ──
+
+const RUNTIME_SPEC = '@grimoire/sigma-runtime'
+const RUNTIME_REQUIRE = /\brequire\(\s*["']@grimoire\/sigma-runtime["']\s*\)/g
+const RUNTIME_IMPORT = /\b(?:import|export)\b[^;]*?\bfrom\s*["']@grimoire\/sigma-runtime["']|\bimport\s*\(?\s*["']@grimoire\/sigma-runtime["']/
+const HOOK_LINE = 'let sigma = null; try { sigma = require("@grimoire/sigma-runtime"); } catch {}'
+const DECORATOR_LINE = '...(sigma ? [sigma.decorator] : [])'
+
+/** Whether `index` of `text` sits inside the braces of a `try` block (strings and comments are not told apart: a hook is two plain lines). */
+function insideTry(text, index) {
+  for (const match of text.slice(0, index).matchAll(/\btry\s*\{/g)) {
+    let depth = 0
+    for (let at = (match.index ?? 0) + match[0].length - 1; at < index; at++) {
+      if (text[at] === '{') depth++
+      else if (text[at] === '}') depth--
+      if (depth === 0) break
+    }
+    if (depth > 0) return true
+  }
+  return false
+}
+
+/** The names a file's imports bind, each with the specifier it comes from: `import A, { b as c } from 's'`, `import * as n from 's'`, `export { d } from 's'`. */
+function importedNames(text) {
+  const found = []
+  for (const match of text.matchAll(/\b(?:import|export)\s+(?:type\s+)?([\w*{}\s,$]+?)\s+from\s+['"]([^'"]+)['"]/g)) {
+    const clause = match[1] ?? ''
+    const spec = match[2] ?? ''
+    const named = /\{([^}]*)\}/.exec(clause)?.[1] ?? ''
+    for (const part of named.split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim() ?? ''
+      if (/^[A-Za-z_$][\w$]*$/.test(name)) found.push({ name, spec })
+    }
+    const outside = clause.replace(/\{[^}]*\}/, '')
+    const star = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(outside)?.[1]
+    if (star !== undefined) found.push({ name: star, spec })
+    const plain = /^\s*([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(outside)?.[1]
+    if (plain !== undefined && plain !== 'type') found.push({ name: plain, spec })
+  }
+  return found
+}
+
+/**
+ * Sigma's hook (spec D8a): some source file of the app requires `@grimoire/sigma-runtime` inside a
+ * `try`, the preview reaches that file (it is the preview, or the preview imports it, directly or
+ * through its imports), and the preview adds a decorator from it (`<name>.decorator`, the name bound
+ * in the preview to the runtime or imported from a module that reaches the hook). Each missing part
+ * is named. Discovery's sources already leave installs, builds and tests out.
+ */
+function sigmaHookOf(preview, sources, resolveFrom) {
+  const missing = []
+  const hookFiles = []
+  const unsafe = []
+  for (const source of sources) {
+    if (!source.text.includes(RUNTIME_SPEC)) continue
+    const requires = [...source.text.matchAll(RUNTIME_REQUIRE)].map((match) => match.index ?? 0)
+    if (requires.some((index) => insideTry(source.text, index))) hookFiles.push(source.file)
+    if (RUNTIME_IMPORT.test(source.text) || requires.some((index) => !insideTry(source.text, index))) unsafe.push(source.file)
+  }
+  const byFile = new Map(sources.map((source) => [source.file, source]))
+  const reachOf = (start) => {
+    const seen = new Set([start])
+    const queue = [start]
+    for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+      for (const spec of byFile.get(file)?.imports ?? []) {
+        const next = resolveFrom(file, spec)
+        if (next !== null && !seen.has(next)) {
+          seen.add(next)
+          queue.push(next)
+        }
+      }
+    }
+    return seen
+  }
+  const reached = preview === null ? new Set() : reachOf(preview)
+  const file = hookFiles.find((candidate) => reached.has(candidate)) ?? hookFiles[0] ?? null
+  if (preview === null) missing.push('the app has no .storybook/preview file')
+  if (hookFiles.length === 0) missing.push(`no source file requires ${RUNTIME_SPEC} inside a try: \`${HOOK_LINE}\``)
+  for (const bad of unsafe) missing.push(`${bad} reaches ${RUNTIME_SPEC} outside a try: every build without Sigma would break`)
+  if (preview === null) return { present: false, file, missing }
+  if (file !== null && !reached.has(file)) missing.push(`${preview} does not import ${file}, directly or through its imports`)
+  // The names in the preview that stand for the runtime.
+  const previewText = byFile.get(preview)?.text ?? ''
+  const hooks = new Set(hookFiles)
+  const runtimeNames = new Set()
+  if (hooks.has(preview)) for (const match of previewText.matchAll(/\b(?:let|const|var)\s+([A-Za-z_$][\w$]*)/g)) runtimeNames.add(match[1] ?? '')
+  for (const { name, spec } of importedNames(previewText)) {
+    const target = resolveFrom(preview, spec)
+    if (target !== null && [...reachOf(target)].some((reachedFile) => hooks.has(reachedFile))) runtimeNames.add(name)
+  }
+  const decorates = [...previewText.matchAll(/\b([A-Za-z_$][\w$]*)\s*\??\.\s*decorator\b/g)].some((match) => runtimeNames.has(match[1] ?? ''))
+  if (!decorates) missing.push(`${preview} adds no decorator from Sigma's runtime: \`${DECORATOR_LINE}\` in its decorators`)
+  return { present: missing.length === 0, file, missing }
 }
 
 // ── routes ──
@@ -3300,7 +3394,7 @@ function discoverApp(root, name, repo, skip = []) {
     repo,
     present: true,
     kind,
-    storybook: storybookOf(root, files, kind),
+    storybook: storybookOf(root, files, kind, sources, resolveFrom),
     routes,
     components,
     importAlias: alias?.alias ?? null,
@@ -3467,6 +3561,10 @@ function discoverHub(hub, { inventory }) {
 
 // ── the summary ──
 
+/** The Storybook line's word on Sigma's hook: present (and where, when not in the preview), or what is missing. */
+const hookSummary = ({ sigmaHook, preview }) =>
+  sigmaHook === null ? '' : sigmaHook.present ? `, Sigma hook present${sigmaHook.file === preview ? '' : ` (${sigmaHook.file ?? ''})`}` : `, Sigma hook missing: ${sigmaHook.missing.join('; ')}`
+
 /** The discovery, short: one paragraph per app. */
 function formatDiscovery(discovery) {
   const lines = [`hub ${discovery.hub}`, '']
@@ -3477,7 +3575,7 @@ function formatDiscovery(discovery) {
       lines.push(
         storybook === null
           ? '  storybook: none'
-          : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${storybook.sigmaHook === null ? '' : storybook.sigmaHook ? ', Sigma hook present' : ', Sigma hook missing'}`,
+          : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${hookSummary(storybook)}`,
       )
       lines.push(routes === null ? '  routes: none' : `  routes: ${routes.routes.length} in ${routes.dir} (${routes.router})${routes.dynamicSegments.length > 0 ? `, dynamic ${routes.dynamicSegments.join(' ')}` : ''}`)
       lines.push(components === null ? '  components: none' : `  components: ${components.dir}${components.levels.length > 0 ? ` (${components.levels.join(', ')})` : ''}`)
@@ -9350,7 +9448,10 @@ function runSetup({ hub, discovery, only, answers, yes }) {
     goneExclusions: draftable.flatMap((app) => (entryOf(app.name)?.exclude ?? []).filter((folder) => !existsSync(path.join(appRoot(app), folder))).map((folder) => ({ app: app.name, folder }))),
   }
   const hookApps = scope.filter(capturesOnDevices)
-  const hooks = hookApps.map((app) => ({ app: app.name, preview: app.storybook?.preview ?? null, present: app.storybook?.sigmaHook === true }))
+  const hooks = hookApps.map((app) => {
+    const hook = app.storybook?.sigmaHook ?? null
+    return { app: app.name, preview: app.storybook?.preview ?? null, present: hook?.present === true, file: hook?.file ?? null, missing: hook?.missing ?? [] }
+  })
   const hookLines = hooks.some((hook) => !hook.present) ? hookLinesOf(readFileSync(path.join(GRIMOIRE_ROOT, 'tools', 'sigma', 'app', 'CONTRACT.md'), 'utf8')) : null
   const base = { questions, later: laterItems(scope), changes, hooks, hookLines }
   if (answers === null && !yes) return { ...base, dryRun: true, files: [], block: null, config: null }
@@ -9477,10 +9578,17 @@ function formatSetupReport(report) {
     sections.push(["Later, not asked now (a React Native app's data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):", ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
   }
   for (const hook of report.hooks) {
-    if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.preview}.`)
+    if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.file === hook.preview ? hook.preview : `${hook.file ?? ''}, which ${hook.preview ?? ''} imports`}.`)
     else {
-      const where = hook.preview === null ? 'the app has no .storybook/preview file' : `missing from ${hook.preview}`
-      sections.push(`${hook.app}: Sigma's hook is ${where}. Add it (tools/sigma/app/CONTRACT.md); setup never edits an app:\n\n${report.hookLines ?? ''}`)
+      sections.push(
+        [
+          `${hook.app}: Sigma's hook is not complete (tools/sigma/app/CONTRACT.md, setup never edits an app). Missing:`,
+          ...hook.missing.map((line) => `  - ${line}`),
+          'The hook, in .storybook/preview or in a module it imports:',
+          '',
+          report.hookLines ?? '',
+        ].join('\n'),
+      )
     }
   }
   return `${sections.join('\n\n')}\n`
@@ -10586,4 +10694,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 41cfffeee55312186ceac803c368f67dadc1bf3ff5cf025f0557855049897cea · body 0abb07a1d9a13b230fcd5ce200db97d2d947f5215db9fc4e5adfad9807c974e4 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 3065fafff1c1ac0bee3785a439f0c53af6d35625853f2daeb7f89b54c353d896 · body 0420d9249fa3017095524909b1bef619bf6508b24f2afe88128ede06d247924b · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build

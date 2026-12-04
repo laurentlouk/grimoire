@@ -618,7 +618,7 @@ function resolveLocal(from, spec, alias, known) {
 
 // ── Storybook ──
 
-function storybookOf(root, files, kind) {
+function storybookOf(root, files, kind, sources, resolveFrom) {
   const main = files.find((file) => /^\.storybook\/main\.[cm]?[jt]sx?$/.test(file))
   if (main === undefined) return null
   const text = readText(path.join(root, main)) ?? ''
@@ -628,15 +628,109 @@ function storybookOf(root, files, kind) {
   const fixedPart = firstGlob.slice(0, firstGlob.search(/[*?{[(]/) === -1 ? firstGlob.length : firstGlob.search(/[*?{[(]/))
   const storiesDir = path.posix.normalize(path.posix.join('.storybook', fixedPart.slice(0, fixedPart.lastIndexOf('/') + 1) || '.')).replace(/\/$/, '')
   const preview = files.find((file) => /^\.storybook\/preview\.[cm]?[jt]sx?$/.test(file)) ?? null
-  const previewText = preview === null ? '' : (readText(path.join(root, preview)) ?? '')
   return {
     configDir: '.storybook',
     main,
     stories,
     storiesDir,
     preview,
-    sigmaHook: kind === 'react-native' ? /\brequire\(\s*["']@grimoire\/sigma-runtime["']\s*\)/.test(previewText) : null,
+    sigmaHook: kind === 'react-native' ? sigmaHookOf(preview, sources, resolveFrom) : null,
   }
+}
+
+// ── Sigma's hook (tools/sigma/app/CONTRACT.md) ──
+
+const RUNTIME_SPEC = '@grimoire/sigma-runtime'
+const RUNTIME_REQUIRE = /\brequire\(\s*["']@grimoire\/sigma-runtime["']\s*\)/g
+const RUNTIME_IMPORT = /\b(?:import|export)\b[^;]*?\bfrom\s*["']@grimoire\/sigma-runtime["']|\bimport\s*\(?\s*["']@grimoire\/sigma-runtime["']/
+const HOOK_LINE = 'let sigma = null; try { sigma = require("@grimoire/sigma-runtime"); } catch {}'
+const DECORATOR_LINE = '...(sigma ? [sigma.decorator] : [])'
+
+/** Whether `index` of `text` sits inside the braces of a `try` block (strings and comments are not told apart: a hook is two plain lines). */
+function insideTry(text, index) {
+  for (const match of text.slice(0, index).matchAll(/\btry\s*\{/g)) {
+    let depth = 0
+    for (let at = (match.index ?? 0) + match[0].length - 1; at < index; at++) {
+      if (text[at] === '{') depth++
+      else if (text[at] === '}') depth--
+      if (depth === 0) break
+    }
+    if (depth > 0) return true
+  }
+  return false
+}
+
+/** The names a file's imports bind, each with the specifier it comes from: `import A, { b as c } from 's'`, `import * as n from 's'`, `export { d } from 's'`. */
+function importedNames(text) {
+  const found = []
+  for (const match of text.matchAll(/\b(?:import|export)\s+(?:type\s+)?([\w*{}\s,$]+?)\s+from\s+['"]([^'"]+)['"]/g)) {
+    const clause = match[1] ?? ''
+    const spec = match[2] ?? ''
+    const named = /\{([^}]*)\}/.exec(clause)?.[1] ?? ''
+    for (const part of named.split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim() ?? ''
+      if (/^[A-Za-z_$][\w$]*$/.test(name)) found.push({ name, spec })
+    }
+    const outside = clause.replace(/\{[^}]*\}/, '')
+    const star = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(outside)?.[1]
+    if (star !== undefined) found.push({ name: star, spec })
+    const plain = /^\s*([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(outside)?.[1]
+    if (plain !== undefined && plain !== 'type') found.push({ name: plain, spec })
+  }
+  return found
+}
+
+/**
+ * Sigma's hook (spec D8a): some source file of the app requires `@grimoire/sigma-runtime` inside a
+ * `try`, the preview reaches that file (it is the preview, or the preview imports it, directly or
+ * through its imports), and the preview adds a decorator from it (`<name>.decorator`, the name bound
+ * in the preview to the runtime or imported from a module that reaches the hook). Each missing part
+ * is named. Discovery's sources already leave installs, builds and tests out.
+ */
+function sigmaHookOf(preview, sources, resolveFrom) {
+  const missing = []
+  const hookFiles = []
+  const unsafe = []
+  for (const source of sources) {
+    if (!source.text.includes(RUNTIME_SPEC)) continue
+    const requires = [...source.text.matchAll(RUNTIME_REQUIRE)].map((match) => match.index ?? 0)
+    if (requires.some((index) => insideTry(source.text, index))) hookFiles.push(source.file)
+    if (RUNTIME_IMPORT.test(source.text) || requires.some((index) => !insideTry(source.text, index))) unsafe.push(source.file)
+  }
+  const byFile = new Map(sources.map((source) => [source.file, source]))
+  const reachOf = (start) => {
+    const seen = new Set([start])
+    const queue = [start]
+    for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+      for (const spec of byFile.get(file)?.imports ?? []) {
+        const next = resolveFrom(file, spec)
+        if (next !== null && !seen.has(next)) {
+          seen.add(next)
+          queue.push(next)
+        }
+      }
+    }
+    return seen
+  }
+  const reached = preview === null ? new Set() : reachOf(preview)
+  const file = hookFiles.find((candidate) => reached.has(candidate)) ?? hookFiles[0] ?? null
+  if (preview === null) missing.push('the app has no .storybook/preview file')
+  if (hookFiles.length === 0) missing.push(`no source file requires ${RUNTIME_SPEC} inside a try: \`${HOOK_LINE}\``)
+  for (const bad of unsafe) missing.push(`${bad} reaches ${RUNTIME_SPEC} outside a try: every build without Sigma would break`)
+  if (preview === null) return { present: false, file, missing }
+  if (file !== null && !reached.has(file)) missing.push(`${preview} does not import ${file}, directly or through its imports`)
+  // The names in the preview that stand for the runtime.
+  const previewText = byFile.get(preview)?.text ?? ''
+  const hooks = new Set(hookFiles)
+  const runtimeNames = new Set()
+  if (hooks.has(preview)) for (const match of previewText.matchAll(/\b(?:let|const|var)\s+([A-Za-z_$][\w$]*)/g)) runtimeNames.add(match[1] ?? '')
+  for (const { name, spec } of importedNames(previewText)) {
+    const target = resolveFrom(preview, spec)
+    if (target !== null && [...reachOf(target)].some((reachedFile) => hooks.has(reachedFile))) runtimeNames.add(name)
+  }
+  const decorates = [...previewText.matchAll(/\b([A-Za-z_$][\w$]*)\s*\??\.\s*decorator\b/g)].some((match) => runtimeNames.has(match[1] ?? ''))
+  if (!decorates) missing.push(`${preview} adds no decorator from Sigma's runtime: \`${DECORATOR_LINE}\` in its decorators`)
+  return { present: missing.length === 0, file, missing }
 }
 
 // ── routes ──
@@ -935,7 +1029,7 @@ function discoverApp(root, name, repo, skip = []) {
     repo,
     present: true,
     kind,
-    storybook: storybookOf(root, files, kind),
+    storybook: storybookOf(root, files, kind, sources, resolveFrom),
     routes,
     components,
     importAlias: alias?.alias ?? null,
@@ -1102,6 +1196,10 @@ function discoverHub(hub, { inventory }) {
 
 // ── the summary ──
 
+/** The Storybook line's word on Sigma's hook: present (and where, when not in the preview), or what is missing. */
+const hookSummary = ({ sigmaHook, preview }) =>
+  sigmaHook === null ? '' : sigmaHook.present ? `, Sigma hook present${sigmaHook.file === preview ? '' : ` (${sigmaHook.file ?? ''})`}` : `, Sigma hook missing: ${sigmaHook.missing.join('; ')}`
+
 /** The discovery, short: one paragraph per app. */
 function formatDiscovery(discovery) {
   const lines = [`hub ${discovery.hub}`, '']
@@ -1112,7 +1210,7 @@ function formatDiscovery(discovery) {
       lines.push(
         storybook === null
           ? '  storybook: none'
-          : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${storybook.sigmaHook === null ? '' : storybook.sigmaHook ? ', Sigma hook present' : ', Sigma hook missing'}`,
+          : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${hookSummary(storybook)}`,
       )
       lines.push(routes === null ? '  routes: none' : `  routes: ${routes.routes.length} in ${routes.dir} (${routes.router})${routes.dynamicSegments.length > 0 ? `, dynamic ${routes.dynamicSegments.join(' ')}` : ''}`)
       lines.push(components === null ? '  components: none' : `  components: ${components.dir}${components.levels.length > 0 ? ` (${components.levels.join(', ')})` : ''}`)
@@ -2104,4 +2202,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 568ee1071402a11b821ddf82fbe57e868b0cade357ed96dec4ee11ff32918de5 · body c18c943d65df5cece99b4d3357c27a7db36744b3d1540d33a0423e332ea7b3c8 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 046a996e5969b793fc9ef6c0636c8768dc50b22232725802eb8f80421bbb75e5 · body fac139f343caff4cb2763fa0c8ede92ef847abf25172e3bebb7c642b2e6b94c8 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
