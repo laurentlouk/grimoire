@@ -30,7 +30,7 @@ const preview = {
 | Export | What it is |
 | --- | --- |
 | `decorator` | The Storybook decorator. Always in capture mode. |
-| `guard` | The network guard. Installed on the JS global when the runtime loads. |
+| `guard` | The network guard: `fetch` and `XMLHttpRequest` blocked and recorded. Installed on the JS global when the runtime loads. It does not see a `WebSocket`, an image the native side loads, or a native client: remote images are reported, and the app keeps the rest offline. |
 | `STILL_LOADING` | `Symbol.for("sigma.still-loading")`. |
 | `GraphQLAnswers`, `StoryGuard` | Types for the app's fixtures. |
 

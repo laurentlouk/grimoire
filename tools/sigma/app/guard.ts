@@ -116,9 +116,14 @@ export type GuardOptions = {
 
 /**
  * Capture runs must not depend on the network or on live data: blocks `fetch`
- * and `XMLHttpRequest` (which GraphQL, gRPC-web and image libraries sit on)
- * and records what each story tried, so the runner can name the story. A
- * story that needs data gets a fixture; it is never allowed to reach out.
+ * and `XMLHttpRequest` (which GraphQL, gRPC-web and most data libraries sit
+ * on) and records what each story tried, so the runner can name the story. A
+ * story that needs data gets a fixture.
+ *
+ * It sees those two only. A `WebSocket`, an image the native side loads
+ * (`<Image source={{ uri }}>`) and a native module's own client (a gRPC
+ * stream) pass it: remote images are reported after the render (issues.ts),
+ * and the app keeps the rest offline itself in capture mode (CONTRACT.md).
  */
 export const installStoryGuard = (
   target: GuardTarget,
