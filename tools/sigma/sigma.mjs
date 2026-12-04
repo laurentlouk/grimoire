@@ -6350,6 +6350,46 @@ function recaptureSelection(input) {
   return { states, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
 }
 
+// ── what reaches no state yet may change what renders ──
+//
+// The import graph sees only what a source file imports by a literal path. A changed file it ties to
+// no state may still change what renders: a dependency (package.json, a lockfile), the bundler's or
+// the compiler's config, a stylesheet another one `@import`s, a JSON a computed `import()` loads,
+// an image, a story file whose state is not captured yet. So only what is clearly not UI is left out:
+//   • docs: `*.md`, `*.markdown`, `*.txt`, `*.rst`, `*.adoc`, LICENSE, CHANGELOG, AUTHORS,
+//     CODEOWNERS, and anything under a `docs/` folder (not `*.mdx`: a docs page can render);
+//   • tests: `*.test.*`, `*.spec.*`, `*.snap`, and anything under `__tests__/`, `__mocks__/`,
+//     `__snapshots__/`, `e2e/`, `test/` or `tests/`;
+//   • repository meta: anything under `.github/`, `.husky/`, `.vscode/` or `.idea/`, and git's,
+//     the editor's, Node's version, Prettier's and ESLint's own files.
+// Every other unreached file may change what renders.
+
+const NOT_UI_DIRS = new Set(['docs', '__tests__', '__mocks__', '__snapshots__', 'e2e', 'test', 'tests', '.github', '.husky', '.vscode', '.idea'])
+const NOT_UI_FILES = [
+  /\.(?:md|markdown|txt|rst|adoc)$/i,
+  /^(?:LICENSE|LICENCE|CHANGELOG|AUTHORS|CODEOWNERS)(?:\.[\w-]+)?$/i,
+  /\.(?:test|spec)\.[cm]?[jt]sx?$/,
+  /\.snap$/,
+  /^\.(?:gitignore|gitattributes|gitmodules|editorconfig|nvmrc|node-version|prettierignore|eslintignore)$/,
+  /^\.prettierrc(?:\.[\w]+)?$/,
+  /^prettier\.config\.[cm]?[jt]s$/,
+  /^\.eslintrc(?:\.[\w]+)?$/,
+  /^eslint\.config\.[cm]?[jt]s$/,
+]
+
+/** Whether a changed file (relative to the app root) is clearly not UI: see above. */
+const clearlyNotUi = (file) => {
+  const parts = file.split('/')
+  const name = parts[parts.length - 1] ?? ''
+  return parts.slice(0, -1).some((dir) => NOT_UI_DIRS.has(dir)) || NOT_UI_FILES.some((pattern) => pattern.test(name))
+}
+
+/** Of the changed files no state reaches, those that may still change what renders (all but docs, tests and repository meta), in their order. */
+const renderingUnreached = (unreached) => unreached.filter((file) => !clearlyNotUi(file))
+
+/** A few of `files` for a message: the first three, then how many more. */
+const someFiles = (files) => `${files.slice(0, 3).join(', ')}${files.length > 3 ? `, and ${files.length - 3} more` : ''}`
+
 /** A regular expression matching exactly these ids, for a capture's `--only`. */
 const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
 
@@ -10917,7 +10957,9 @@ function formatSetupReport(report) {
 //  For each app of the hub's `sigma` block:
 //  1. The changed files: those that differ from a git ref (committed or not), and new files git
 //     does not ignore, from the app root. Or the files given.
-//  2. The states their imports reach (reach.ts), from the app's built board (its catalog).
+//  2. The states their imports reach (reach.ts), from the app's built board (its catalog). A changed
+//     file that reaches none yet may still change what renders (package.json, a config: reach.ts)
+//     is warned about: the states not captured again keep a capture that may be stale.
 //  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder.
 //     The other states keep their capture, carried into the new code version (out of the change's
 //     reach, it stands for it).
@@ -10989,21 +11031,26 @@ async function runRecapture(options
     }
     const before = readManifestOf(app)
     const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')), manifest: before, changed })
+    const mayRender = renderingUnreached(selection.unreached)
+    if (mayRender.length > 0) {
+      log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.`)
+    }
+    const report = { name: app.name, changed, selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (!dryRun && selection.states.length === 0 && options.recordEmpty === true) {
       const empty = { version: 1, at: now().toISOString(), since: options.files === null ? since : null, ...(baseline === undefined ? {} : { baseline }), files: changed, states: [] }
       const file = recaptureRecordFile(app.captureDir)
       mkdirSync(path.dirname(file), { recursive: true })
       writeFileSync(file, `${JSON.stringify(empty, null, 2)}\n`)
       rebuilt.push(app.name)
-      reports.push({ name: app.name, changed, selection, captured: false, record: file })
+      reports.push({ ...report, captured: false, record: file })
       continue
     }
     if (dryRun || selection.states.length === 0) {
-      reports.push({ name: app.name, changed, selection, captured: false })
+      reports.push({ ...report, captured: false })
       continue
     }
     if (app.captureConfig === null) {
-      reports.push({ name: app.name, changed, selection, captured: false, skipped: 'it has no capture config in the sigma block' })
+      reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
     const ids = selection.states.map((state) => state.id)
@@ -11015,7 +11062,7 @@ async function runRecapture(options
     const exit = await capture(args)
     if (exit !== 0) {
       // A failed run may have stopped anywhere: no before and after is recorded from it.
-      reports.push({ name: app.name, changed, selection, captured: false, exit })
+      reports.push({ ...report, captured: false, exit })
       continue
     }
     const after = carryOver(app.captureDir, before, readManifestOf(app), selection)
@@ -11049,7 +11096,7 @@ async function runRecapture(options
     mkdirSync(path.dirname(file), { recursive: true })
     writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
     rebuilt.push(app.name)
-    reports.push({ name: app.name, changed, selection, captured: true, exit, record: file })
+    reports.push({ ...report, captured: true, exit, record: file })
   }
   const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }
@@ -11531,14 +11578,18 @@ function uiGlobsOf(entry, buildConfig) {
 //  3. Per app, against main's baseline (baseline.ts) when there is one and the PR only modifies
 //     files: the capture folder is reset to the baseline and only what the PR reaches is captured
 //     again (recapture.ts), so the Changed view is the PR against main. A PR that adds or removes
-//     files (a new story, a new page) is captured whole, and compared with the baseline state by
-//     state. Without a baseline it is captured whole, and the board has no Changed view.
+//     files (a new story, a new page), or modifies one no state reaches through an import that may
+//     still change what renders (package.json, a config, a stylesheet another imports: reach.ts),
+//     is captured whole, and compared with the baseline state by state, with a note saying why.
+//     Without a baseline it is captured whole, and the board has no Changed view.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
 //  6. Only when every repo's committed tree is the one the run started on, and still clean, is each
 //     stamp written (stamp.ts): the tree hash, the apps, the preview, when.
 
+
+const readJsonFile = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
 /** The Changed record of a PR captured whole: every state that differs from the baseline's, new or gone included. */
 function wholeRecord(input) {
@@ -11642,7 +11693,15 @@ async function gateApp(app, hubDir, out, others, options, report) {
   const baseline = readBaseline(out, app.name)
   const changes = baseline === null ? null : changesSince(app.root, baseline.info.commit)
   const at = now().toISOString()
-  if (baseline !== null && changes !== null && changes.every((change) => change.status === 'M')) {
+  const onlyModified = baseline !== null && changes !== null && changes.every((change) => change.status === 'M')
+  // Files only a whole capture can account for: modified, reaching no state, yet maybe rendered.
+  const unaccounted =
+    onlyModified && baseline !== null && changes !== null
+      ? renderingUnreached(
+          recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: readJsonFile(path.join(baseline.dir, 'catalog.json')), manifest: baseline.manifest, changed: changes.map((change) => change.file) }).unreached,
+        )
+      : []
+  if (baseline !== null && changes !== null && onlyModified && unaccounted.length === 0) {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
     restoreBaseline(baseline.dir, app.captureDir)
@@ -11654,6 +11713,7 @@ async function gateApp(app, hubDir, out, others, options, report) {
     report.apps.push({ name: app.name, mode: 'whole' })
     if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
     else if (changes === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
+    else if (unaccounted.length > 0) report.notes.push(`${app.name}: the PR changes ${someFiles(unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
     const exit = await capture(['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig])
@@ -11661,7 +11721,7 @@ async function gateApp(app, hubDir, out, others, options, report) {
     if (baseline !== null && changes !== null) {
       copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
       const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
-      const catalog = JSON.parse(readFileSync(path.join(baseline.dir, 'catalog.json'), 'utf8'))
+      const catalog = readJsonFile(path.join(baseline.dir, 'catalog.json'))
       const record = wholeRecord({ baseline: { manifest: baseline.manifest, catalog, at: recaptureBaselineOf(baseline.info) }, current, app, files: changes.map((change) => change.file).sort(byCodePoint), at })
       mkdirSync(path.dirname(recaptureRecordFile(app.captureDir)), { recursive: true })
       writeFileSync(recaptureRecordFile(app.captureDir), `${JSON.stringify(record, null, 2)}\n`)
@@ -11742,10 +11802,13 @@ async function gateApp(app, hubDir, out, others, options, report) {
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
 //        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt with a Changed
-//        view. Exit 0, 1 when a capture or the run failed, 2 on a bad call.
+//        view. A changed file that reaches no state yet may still change what renders (package.json,
+//        a config) is warned about on stderr: the states not captured again keep their old capture.
+//        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]
-//      → recapture's selection alone, as JSON: per app, the changed files and the states they reach.
+//      → recapture's selection alone, as JSON: per app, the changed files, the states they reach, the
+//        files that reach none, and (`mayRender`) those of them that may still change what renders.
 //
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
@@ -11878,6 +11941,7 @@ export {
   readTreeOf,
   readWebCaptureConfig,
   recaptureSelection,
+  renderingUnreached,
   repeatedImageRuns,
   resolveAnswers,
   resolveElementPath,
@@ -12306,7 +12370,7 @@ async function recaptureMain(args, statesOnly) {
       log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
     })
     if (statesOnly) {
-      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection }]))
+      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) }]))
       process.stdout.write(`${JSON.stringify(out, null, 2)}\n`)
       return 0
     }
@@ -12461,4 +12525,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 3c8a0c3eea8b57d80c031ac9e4598e389927fced882a757f211205072cf6705e · body 988025e19c9baf6b093b107ac520921cbc405d022cc29b379d1e58719c5d776a · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 3f76885302ae9a631e2b8cdb1b842f7e7116b25528592ab6d17b4b804855057e · body 85293c5ccb6e1229687ad1e17d38eb0f4d5d20395b109a38f17f070087a9ed69 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

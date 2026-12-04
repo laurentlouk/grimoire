@@ -11,8 +11,10 @@
 //  3. Per app, against main's baseline (baseline.ts) when there is one and the PR only modifies
 //     files: the capture folder is reset to the baseline and only what the PR reaches is captured
 //     again (recapture.ts), so the Changed view is the PR against main. A PR that adds or removes
-//     files (a new story, a new page) is captured whole, and compared with the baseline state by
-//     state. Without a baseline it is captured whole, and the board has no Changed view.
+//     files (a new story, a new page), or modifies one no state reaches through an import that may
+//     still change what renders (package.json, a config, a stylesheet another imports: reach.ts),
+//     is captured whole, and compared with the baseline state by state, with a note saying why.
+//     Without a baseline it is captured whole, and the board has no Changed view.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -25,7 +27,7 @@ import { runHubBuild, type HubBuildOthers } from '../build.ts'
 import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { recaptureRecordFile, runRecapture, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
-import { recaptureSelection, type ReachCatalog } from '../reach.ts'
+import { recaptureSelection, renderingUnreached, someFiles, type ReachCatalog } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { copyCaptureMedia, readBaseline, recaptureBaselineOf, restoreBaseline } from './baseline.ts'
 import { lockHolderText, takeGateLock } from './lock.ts'
@@ -64,6 +66,8 @@ export type GateOptions = {
 }
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
+
+const readJsonFile = <T>(file: string): T => JSON.parse(readFileSync(file, 'utf8')) as T
 
 /** The Changed record of a PR captured whole: every state that differs from the baseline's, new or gone included. */
 function wholeRecord(input: { baseline: { manifest: Manifest; catalog: ReachCatalog; at: RecaptureRecord['baseline'] }; current: Manifest; app: HubApp; files: string[]; at: string }): RecaptureRecord {
@@ -167,7 +171,15 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
   const baseline = readBaseline(out, app.name)
   const changes = baseline === null ? null : changesSince(app.root, baseline.info.commit)
   const at = now().toISOString()
-  if (baseline !== null && changes !== null && changes.every((change) => change.status === 'M')) {
+  const onlyModified = baseline !== null && changes !== null && changes.every((change) => change.status === 'M')
+  // Files only a whole capture can account for: modified, reaching no state, yet maybe rendered.
+  const unaccounted =
+    onlyModified && baseline !== null && changes !== null
+      ? renderingUnreached(
+          recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: readJsonFile<ReachCatalog>(path.join(baseline.dir, 'catalog.json')), manifest: baseline.manifest, changed: changes.map((change) => change.file) }).unreached,
+        )
+      : []
+  if (baseline !== null && changes !== null && onlyModified && unaccounted.length === 0) {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
     restoreBaseline(baseline.dir, app.captureDir)
@@ -179,6 +191,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     report.apps.push({ name: app.name, mode: 'whole' })
     if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
     else if (changes === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
+    else if (unaccounted.length > 0) report.notes.push(`${app.name}: the PR changes ${someFiles(unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
     const exit = await capture(['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig])
@@ -186,7 +199,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     if (baseline !== null && changes !== null) {
       copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
       const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
-      const catalog = JSON.parse(readFileSync(path.join(baseline.dir, 'catalog.json'), 'utf8')) as ReachCatalog
+      const catalog = readJsonFile<ReachCatalog>(path.join(baseline.dir, 'catalog.json'))
       const record = wholeRecord({ baseline: { manifest: baseline.manifest, catalog, at: recaptureBaselineOf(baseline.info) }, current, app, files: changes.map((change) => change.file).sort(byCodePoint), at })
       mkdirSync(path.dirname(recaptureRecordFile(app.captureDir)), { recursive: true })
       writeFileSync(recaptureRecordFile(app.captureDir), `${JSON.stringify(record, null, 2)}\n`)

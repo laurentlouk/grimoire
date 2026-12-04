@@ -173,8 +173,28 @@ test('a change that reaches nothing captures nothing and leaves the last record'
   const calls = []
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['utils/level-art.ts'], dryRun: false, capture: fakeCapture(dir, calls), now: () => AT })
   assert.deepEqual(calls, [])
-  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['utils/level-art.ts'], selection: { states: [], unreached: ['utils/level-art.ts'], unmapped: [] }, captured: false }])
+  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['utils/level-art.ts'], selection: { states: [], unreached: ['utils/level-art.ts'], unmapped: [] }, mayRender: ['utils/level-art.ts'], captured: false }])
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
+})
+
+test('a recapture warns when a changed file no state reaches may still change what renders, and names what to run instead; docs never count', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const lines = []
+  const files = ['README.md', 'components/atoms/pill/pill.tsx', 'package.json']
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files, dryRun: true, capture: async () => 0, now: () => AT, log: (line) => lines.push(line) })
+  assert.deepEqual(report.apps.map((app) => [app.selection.unreached, app.mayRender]), [[['README.md', 'package.json'], ['package.json']]])
+  assert.deepEqual(lines, [
+    'mobile: warning: package.json reaches no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.',
+  ])
+  const docsOnly = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['README.md'], dryRun: true, capture: async () => 0, now: () => AT })
+  assert.deepEqual(docsOnly.apps.map((app) => app.mayRender), [undefined])
+  // The commands say it too: recapture on stderr, states in its JSON.
+  const dry = run(['recapture', '--hub', hub, '--files', 'package.json', '--dry-run'])
+  assert.equal(dry.status, 0, dry.stderr)
+  assert.equal(dry.stderr, `sigma recapture: ${lines[0]}\n`)
+  const states = run(['states', '--hub', hub, '--files', 'package.json'])
+  assert.deepEqual(JSON.parse(states.stdout), { mobile: { changed: ['package.json'], states: [], unreached: ['package.json'], unmapped: [], mayRender: ['package.json'] } })
 })
 
 test('a capture that fails records nothing and rebuilds nothing: the report carries its exit code', { skip: NEEDS_DEPS }, async () => {

@@ -1722,6 +1722,46 @@ function recaptureSelection(input) {
   return { states, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
 }
 
+// ── what reaches no state yet may change what renders ──
+//
+// The import graph sees only what a source file imports by a literal path. A changed file it ties to
+// no state may still change what renders: a dependency (package.json, a lockfile), the bundler's or
+// the compiler's config, a stylesheet another one `@import`s, a JSON a computed `import()` loads,
+// an image, a story file whose state is not captured yet. So only what is clearly not UI is left out:
+//   • docs: `*.md`, `*.markdown`, `*.txt`, `*.rst`, `*.adoc`, LICENSE, CHANGELOG, AUTHORS,
+//     CODEOWNERS, and anything under a `docs/` folder (not `*.mdx`: a docs page can render);
+//   • tests: `*.test.*`, `*.spec.*`, `*.snap`, and anything under `__tests__/`, `__mocks__/`,
+//     `__snapshots__/`, `e2e/`, `test/` or `tests/`;
+//   • repository meta: anything under `.github/`, `.husky/`, `.vscode/` or `.idea/`, and git's,
+//     the editor's, Node's version, Prettier's and ESLint's own files.
+// Every other unreached file may change what renders.
+
+const NOT_UI_DIRS = new Set(['docs', '__tests__', '__mocks__', '__snapshots__', 'e2e', 'test', 'tests', '.github', '.husky', '.vscode', '.idea'])
+const NOT_UI_FILES = [
+  /\.(?:md|markdown|txt|rst|adoc)$/i,
+  /^(?:LICENSE|LICENCE|CHANGELOG|AUTHORS|CODEOWNERS)(?:\.[\w-]+)?$/i,
+  /\.(?:test|spec)\.[cm]?[jt]sx?$/,
+  /\.snap$/,
+  /^\.(?:gitignore|gitattributes|gitmodules|editorconfig|nvmrc|node-version|prettierignore|eslintignore)$/,
+  /^\.prettierrc(?:\.[\w]+)?$/,
+  /^prettier\.config\.[cm]?[jt]s$/,
+  /^\.eslintrc(?:\.[\w]+)?$/,
+  /^eslint\.config\.[cm]?[jt]s$/,
+]
+
+/** Whether a changed file (relative to the app root) is clearly not UI: see above. */
+const clearlyNotUi = (file) => {
+  const parts = file.split('/')
+  const name = parts[parts.length - 1] ?? ''
+  return parts.slice(0, -1).some((dir) => NOT_UI_DIRS.has(dir)) || NOT_UI_FILES.some((pattern) => pattern.test(name))
+}
+
+/** Of the changed files no state reaches, those that may still change what renders (all but docs, tests and repository meta), in their order. */
+const renderingUnreached = (unreached) => unreached.filter((file) => !clearlyNotUi(file))
+
+/** A few of `files` for a message: the first three, then how many more. */
+const someFiles = (files) => `${files.slice(0, 3).join(', ')}${files.length > 3 ? `, and ${files.length - 3} more` : ''}`
+
 /** A regular expression matching exactly these ids, for a capture's `--only`. */
 const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
 
@@ -2257,4 +2297,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 2d1ba778a54bf025a7fb41ddf3dc8bcadcce021b174dcea510fff28b02193e7d · body 9d992ff2606868604210ce2d32300412c02b359fb4174d080ecbbccb4a50f7f0 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 f998763388279d7d70c69ca52be4e111b45dd2a36577d1594837416707a9c51c · body deea47197e195d0a42974c190431ddc927189d0e6037e37c0511342ef309361e · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

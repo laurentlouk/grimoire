@@ -190,6 +190,54 @@ test("a web page's state is reached through its page file and every layout above
   assert.deepEqual(select(['src/styles/tailwind.css']), ['en-about--390x844', 'en-support--390x844', 'fr-support--390x844'])
 })
 
+test('a changed file no state reaches may still change what renders, unless it is clearly not UI: docs, tests, repository meta', () => {
+  const notUi = [
+    'README.md',
+    'docs/guide.markdown',
+    'notes.txt',
+    'LICENSE',
+    'CHANGELOG',
+    'components/atoms/pill/pill.test.tsx',
+    'components/atoms/pill/pill.spec.ts',
+    'components/__tests__/pill.tsx',
+    'components/__mocks__/pill.tsx',
+    'components/__snapshots__/pill.test.tsx.snap',
+    'e2e/login.ts',
+    'tests/helpers.ts',
+    'test/setup.js',
+    '.github/workflows/ci.yml',
+    '.husky/pre-commit',
+    '.vscode/settings.json',
+    '.gitignore',
+    '.gitattributes',
+    '.editorconfig',
+    '.nvmrc',
+    '.prettierrc',
+    '.prettierrc.json',
+    'prettier.config.js',
+    '.prettierignore',
+    '.eslintrc.js',
+    'eslint.config.mjs',
+    '.eslintignore',
+  ]
+  const mayRender = [
+    'package.json',
+    'package-lock.json',
+    'app.json',
+    'babel.config.js',
+    'metro.config.js',
+    'theme/base.css',
+    'locales/fr.json',
+    'utils/unused.ts',
+    'assets/logo.png',
+    'components/atoms/pill/pill.stories.tsx',
+    'docs.ts',
+    'latest/page.tsx',
+    'contest/page.tsx',
+  ]
+  assert.deepEqual(sigma.renderingUnreached([...notUi, ...mayRender]), mayRender)
+})
+
 test('the --only pattern a recapture hands the capture matches exactly the selected ids, regex characters escaped', () => {
   const pattern = sigma.onlyPattern(['a.b--1', 'c(d)--2'])
   assert.equal(pattern, '^(?:a\\.b--1|c\\(d\\)--2)$')

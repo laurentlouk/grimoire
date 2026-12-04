@@ -5,7 +5,9 @@
 //  For each app of the hub's `sigma` block:
 //  1. The changed files: those that differ from a git ref (committed or not), and new files git
 //     does not ignore, from the app root. Or the files given.
-//  2. The states their imports reach (reach.ts), from the app's built board (its catalog).
+//  2. The states their imports reach (reach.ts), from the app's built board (its catalog). A changed
+//     file that reaches none yet may still change what renders (package.json, a config: reach.ts)
+//     is warned about: the states not captured again keep a capture that may be stale.
 //  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder.
 //     The other states keep their capture, carried into the new code version (out of the change's
 //     reach, it stands for it).
@@ -18,7 +20,7 @@ import path from 'node:path'
 import { runHubBuild, type HubBuildOthers } from './build.ts'
 import { readBuildConfig } from './config.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
-import { onlyPattern, recaptureSelection, type ReachCatalog, type RecaptureSelection } from './reach.ts'
+import { onlyPattern, recaptureSelection, renderingUnreached, someFiles, type ReachCatalog, type RecaptureSelection } from './reach.ts'
 import { createFsStore } from './capture/store.ts'
 import { buildManifest } from './capture/manifest.ts'
 import { PLATFORMS, byCodePoint, type Manifest, type Platform, type StoryStatus } from './types.ts'
@@ -51,6 +53,8 @@ export type RecaptureAppReport = {
   name: string
   changed: string[]
   selection: RecaptureSelection | null
+  /** The changed files no state reaches that may still change what renders; there only when there are some. */
+  mayRender?: string[]
   captured: boolean
   /** Why the app was left out. */
   skipped?: string
@@ -141,21 +145,26 @@ export async function runRecapture(options: {
     }
     const before = readManifestOf(app)
     const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')) as ReachCatalog, manifest: before, changed })
+    const mayRender = renderingUnreached(selection.unreached)
+    if (mayRender.length > 0) {
+      log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.`)
+    }
+    const report = { name: app.name, changed, selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (!dryRun && selection.states.length === 0 && options.recordEmpty === true) {
       const empty: RecaptureRecord = { version: 1, at: now().toISOString(), since: options.files === null ? since : null, ...(baseline === undefined ? {} : { baseline }), files: changed, states: [] }
       const file = recaptureRecordFile(app.captureDir)
       mkdirSync(path.dirname(file), { recursive: true })
       writeFileSync(file, `${JSON.stringify(empty, null, 2)}\n`)
       rebuilt.push(app.name)
-      reports.push({ name: app.name, changed, selection, captured: false, record: file })
+      reports.push({ ...report, captured: false, record: file })
       continue
     }
     if (dryRun || selection.states.length === 0) {
-      reports.push({ name: app.name, changed, selection, captured: false })
+      reports.push({ ...report, captured: false })
       continue
     }
     if (app.captureConfig === null) {
-      reports.push({ name: app.name, changed, selection, captured: false, skipped: 'it has no capture config in the sigma block' })
+      reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
     const ids = selection.states.map((state) => state.id)
@@ -167,7 +176,7 @@ export async function runRecapture(options: {
     const exit = await capture(args)
     if (exit !== 0) {
       // A failed run may have stopped anywhere: no before and after is recorded from it.
-      reports.push({ name: app.name, changed, selection, captured: false, exit })
+      reports.push({ ...report, captured: false, exit })
       continue
     }
     const after = carryOver(app.captureDir, before, readManifestOf(app), selection)
@@ -201,7 +210,7 @@ export async function runRecapture(options: {
     mkdirSync(path.dirname(file), { recursive: true })
     writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
     rebuilt.push(app.name)
-    reports.push({ name: app.name, changed, selection, captured: true, exit, record: file })
+    reports.push({ ...report, captured: true, exit, record: file })
   }
   const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }

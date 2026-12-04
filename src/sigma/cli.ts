@@ -58,10 +58,13 @@
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
 //        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt with a Changed
-//        view. Exit 0, 1 when a capture or the run failed, 2 on a bad call.
+//        view. A changed file that reaches no state yet may still change what renders (package.json,
+//        a config) is warned about on stderr: the states not captured again keep their old capture.
+//        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]
-//      → recapture's selection alone, as JSON: per app, the changed files and the states they reach.
+//      → recapture's selection alone, as JSON: per app, the changed files, the states they reach, the
+//        files that reach none, and (`mayRender`) those of them that may still change what renders.
 //
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
@@ -130,7 +133,7 @@ import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
 import { findDeclarations } from './sources.ts'
-import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection } from './reach.ts'
+import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection, renderingUnreached } from './reach.ts'
 import { hubApp, readHub } from './hub.ts'
 import { changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
@@ -278,6 +281,7 @@ export {
   readTreeOf,
   readWebCaptureConfig,
   recaptureSelection,
+  renderingUnreached,
   repeatedImageRuns,
   resolveAnswers,
   resolveElementPath,
@@ -706,7 +710,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
     })
     if (statesOnly) {
-      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection }]))
+      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) }]))
       process.stdout.write(`${JSON.stringify(out, null, 2)}\n`)
       return 0
     }

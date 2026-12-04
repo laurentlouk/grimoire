@@ -20,8 +20,13 @@ const otherPr = { number: 12, title: 'Pill padding', url: 'https://github.exampl
 const ownPr = { number: 14, title: 'This one', url: 'https://github.example/acme/app/pull/14', headRefName: 'pill-colour', isCrossRepository: false, files: [{ path: PILL }] }
 
 /** main captured, built and baselined; then a branch that changes the Pill, committed. */
-async function prOnBaseline() {
+async function prOnBaseline({ onMain = null } = {}) {
   const app = appRepo()
+  if (onMain !== null) {
+    onMain(app)
+    git(app, 'add', '.')
+    git(app, 'commit', '-qm', 'more on main')
+  }
   const { hub, dir, out } = hubOver(app)
   writeCapture(dir, app)
   await sigma.runHubBuild({ hub })
@@ -185,6 +190,42 @@ test('a PR that adds or removes files is captured whole, and its Changed view st
   )
   // Before is main's image, there for the board to show.
   assert.ok(existsSync(path.join(dir, 'images', 'atoms-pill--time@main.png')))
+})
+
+test('a PR that modifies a file no captured state is known to reach (package.json) is captured whole, saying why; docs and repo meta never force it', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, mainCommit } = await prOnBaseline({
+    onMain: (root) => {
+      writeFileSync(path.join(root, 'package.json'), '{ "name": "app" }\n')
+      writeFileSync(path.join(root, 'README.md'), '# app\n')
+    },
+  })
+  // Docs and repository meta beside the Pill: still captured again only where the PR reaches.
+  appendFileSync(path.join(app, 'README.md'), 'More.\n')
+  appendFileSync(path.join(app, '.gitignore'), '.cache\n')
+  git(app, 'commit', '-qam', 'docs')
+  const calls = []
+  const quiet = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(quiet.status, 'stamped', quiet.message)
+  assert.deepEqual(quiet.apps, [{ name: 'mobile', mode: 'recapture' }])
+  assert.deepEqual(quiet.notes, [])
+  assert.deepEqual(calls.map((args) => args.includes('--only')), [true])
+
+  // A dependency bump reaches no state through an import, and may change every screen.
+  writeFileSync(path.join(app, 'package.json'), '{ "name": "app", "dependencies": { "ui-kit": "2.0.0" } }\n')
+  git(app, 'commit', '-qam', 'bump')
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.apps, [{ name: 'mobile', mode: 'whole' }])
+  assert.deepEqual(report.notes, ['mobile: the PR changes package.json, which no captured state is known to reach and which may still change what renders: captured whole'])
+  assert.deepEqual(calls.slice(1), [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]])
+  // Its Changed view still compares every state with main's baseline.
+  const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
+  assert.deepEqual(record.baseline, { ref: 'main', commit: mainCommit, at: '2026-12-03T09:30:00.000Z' })
+  assert.deepEqual(record.files, ['.gitignore', 'README.md', PILL, 'package.json'])
+  assert.deepEqual(record.states.map((state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, state.changed]), [
+    ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', true],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', true],
+  ])
 })
 
 test('gh missing: the badges are skipped with a note, and the gate still stamps', { skip: NEEDS_DEPS }, async () => {

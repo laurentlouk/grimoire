@@ -131,6 +131,7 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
   - a page through its page file and every layout above it;
   - every state, for a token file (the Tailwind config, a theme stylesheet).
 - **The others keep their capture.** Out of the change's reach, they are carried into the new code version.
+- **A warning names a changed file that reaches no state but may still change what renders** (`package.json`, a config). The others' capture may then be stale: capture the app whole, or run the gate.
 - **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state's images side by side.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
@@ -149,6 +150,7 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - Past the wait it prints `BLOCKED`, naming the holder. Report that; never break a live holder's lock.
    - With a baseline and a PR that only modifies files, only the states the PR reaches are captured again. The others stand as main's.
    - A PR that adds or removes files is captured whole, and compared with the baseline state by state.
+   - So is one that modifies a file no state reaches through an import but that may still change what renders (`package.json`, a config, a stylesheet another imports). Docs, tests and repository meta never count. The gate notes why.
    - Without a baseline the PR is captured whole, and its board has no Changed view.
    - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date.
    - The board is published where setup said: local, Vercel (the owner's `vercel` CLI) or S3 (the owner's `aws` CLI).
