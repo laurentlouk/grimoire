@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.63.0 — Sigma begins: two captures compared by content
+
+The first slice of Sigma, the design board built from a project's code (spec `docs/specs/2026-12-04-sigma-design.md`, plan `docs/plans/2026-12-04-sigma-plan.md`). Sigma will replace the reference project's design canvas, and Figma in the long run. This release ships the judge every later slice is measured by.
+
+- **`sigma compare <reference> <capture>`** (`tools/sigma/sigma.mjs`, built from `src/sigma/`). It compares two capture folders by content, and lists every difference by section:
+  - stories missing or extra, per platform;
+  - image hashes;
+  - each tree's first differing path;
+  - the platforms' devices and counts;
+  - every catalog section (components, screens, tokens, divergences, assets).
+- **What a run stamps is ignored:** the commit, the tree hash, the version key, timings, and tree paths.
+- **Exit codes:** 1 on any difference not listed in `--explained <file>`, and `--json` for the list.
+- **Checked on the reference project's canvas capture** (1,590 stories, 499 components): no difference with itself, and exactly three with a copy where one image, one token and one tree node were altered.
+- **The `sigma` skill**, with `compare` only.
+- **`npm test`** runs `tools/sigma/tests`.
+
 ## 0.62.1 — what the graph's outcome test and its three PRs taught
 
 A crystallize pass over 0.60.0, 0.61.0 and 0.62.0 (report: `docs/crystallize/2026-12-03-grimoire-pr158-pr160.md`).

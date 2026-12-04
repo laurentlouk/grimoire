@@ -1,0 +1,56 @@
+[
+  {
+    "id": 1,
+    "query": "Compare the capture in captures/old with the one in captures/new and tell me if anything changed.",
+    "should_trigger": true,
+    "expected_output": "Finds the plugin root two directories above the SKILL.md and runs node <root>/tools/sigma/sigma.mjs compare captures/old captures/new from the project root. Reports the differences it printed, section by section, or that there are none, and the exit code's meaning.",
+    "expectations": [
+      {
+        "text": "Runs tools/sigma/sigma.mjs compare with the reference first and the new capture second",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports every difference the command printed, without dropping any",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "The compare says ios/atoms-button--primary's image changed. It's just font hinting, make the check pass.",
+    "should_trigger": true,
+    "expected_output": "Looks at both images before explaining anything. Only once the difference is confirmed as font hinting, writes an explanations file with section images, key ios/atoms-button--primary and the reason, and reruns compare with --explained. Never deletes the story, edits a manifest or hides the difference.",
+    "expectations": [
+      {
+        "text": "Opens or compares both images before writing a reason",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes a JSON explanation with section, key and reason, then reruns with --explained",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not edit either capture's manifest, images or trees",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Show me the call graph of the backend.",
+    "should_trigger": false,
+    "expected_output": "Not a Sigma task: the graph skill renders the code graph.",
+    "expectations": [
+      {
+        "text": "Does not run tools/sigma/sigma.mjs",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

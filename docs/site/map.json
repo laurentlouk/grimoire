@@ -85,6 +85,7 @@
     { "name": "Not sure what comes next", "skills": ["help"] },
     { "name": "See the code", "layout": "hub", "skills": ["graph", "architecture", "data-model", "user-flows"] },
     { "name": "See the runs", "skills": ["logs"] },
+    { "name": "See the design", "skills": ["sigma"] },
     { "name": "Brief the team", "skills": ["manager"] },
     { "name": "Write it so people read it", "skills": ["writing"] }
   ],
@@ -323,6 +324,13 @@
       ],
       "callsOn": [],
       "next": "implement"
+    },
+    "sigma": {
+      "tagline": "the design board, built from the code",
+      "when": [
+        "You want to know whether two captures of the board show the same thing."
+      ],
+      "callsOn": []
     },
     "graph": {
       "tagline": "browse the code graph as a page",
