@@ -251,3 +251,51 @@ describe("STILL_LOADING", () => {
     expect(response.status).toBe(200);
   });
 });
+
+describe("installStoryGuard: Sigma's own servers (route mode)", () => {
+  const FIXTURE = "http://127.0.0.1:41234";
+
+  it("hands a fetch to an allowed origin to the real fetch, records nothing, and still blocks the rest", async () => {
+    const { global, realFetch } = target();
+    const guard = installStoryGuard(global, { passThrough: [FIXTURE] });
+    guard.setStory("route-auth-login");
+
+    const init = { method: "POST", body: '{"query":"query Profile { profile { id } }"}' };
+    await expect(global.fetch(`${FIXTURE}/api-graphql`, init)).resolves.toBe("real response");
+    await expect(global.fetch({ url: `${FIXTURE}/rest/feed` })).resolves.toBe("real response");
+    await expect(global.fetch("http://127.0.0.1:41234.evil.example/x")).rejects.toThrow(
+      "Network request blocked by the Sigma capture: GET http://127.0.0.1:41234.evil.example/x",
+    );
+    await expect(global.fetch("https://api.example.com/graphql")).rejects.toThrow(
+      "Network request blocked by the Sigma capture: GET https://api.example.com/graphql",
+    );
+
+    expect(realFetch.mock.calls).toEqual([
+      [`${FIXTURE}/api-graphql`, init],
+      [{ url: `${FIXTURE}/rest/feed` }, undefined],
+    ]);
+    expect(guard.calls("route-auth-login")).toEqual([
+      "GET http://127.0.0.1:41234.evil.example/x",
+      "GET https://api.example.com/graphql",
+    ]);
+  });
+
+  it("lets an XMLHttpRequest to an allowed origin through, and blocks the rest", () => {
+    const { global, realOpen, realSend } = target();
+    const guard = installStoryGuard(global, { passThrough: [FIXTURE] });
+    guard.setStory("route-auth-login");
+
+    const allowed = Object.create(global.XMLHttpRequest.prototype) as FakeXhr;
+    allowed.open("POST", `${FIXTURE}/api-graphql`);
+    allowed.send();
+    const other = Object.create(global.XMLHttpRequest.prototype) as FakeXhr;
+    other.open("GET", "https://api.example.com/feed");
+    expect(() => other.send()).toThrow(
+      "Network request blocked by the Sigma capture: GET https://api.example.com/feed",
+    );
+
+    expect(realOpen.mock.calls).toEqual([["POST", `${FIXTURE}/api-graphql`]]);
+    expect(realSend).toHaveBeenCalledTimes(1);
+    expect(guard.calls("route-auth-login")).toEqual(["GET https://api.example.com/feed"]);
+  });
+});

@@ -85,22 +85,34 @@ const jsonResponse = (payload: unknown) => ({
   text: async () => JSON.stringify(payload),
 });
 
+const blocked = (call: string): Error =>
+  new Error(`Network request blocked by the Sigma capture: ${call}`);
+
+/** The URL a fetch asks for, whatever form its input takes. */
+const urlOfFetch = (input: unknown): string =>
+  typeof input === "string"
+    ? input
+    : ((input as { url?: string; href?: string } | null)?.url ??
+      (input as { href?: string } | null)?.href ??
+      String(input));
+
 const describeFetch = (input: unknown, init: unknown): string => {
   const method =
     (init as { method?: string } | undefined)?.method ??
     (input as { method?: string } | null)?.method ??
     "GET";
-  const url =
-    typeof input === "string"
-      ? input
-      : ((input as { url?: string; href?: string } | null)?.url ??
-        (input as { href?: string } | null)?.href ??
-        String(input));
-  return `${method.toUpperCase()} ${url}`;
+  return `${method.toUpperCase()} ${urlOfFetch(input)}`;
 };
 
-const blocked = (call: string): Error =>
-  new Error(`Network request blocked by the Sigma capture: ${call}`);
+export type GuardOptions = {
+  /**
+   * Origins (`http://127.0.0.1:41234`) a request may reach: Sigma's own
+   * servers in a route capture (its fixture server, its channel). A request
+   * to one goes to the real network and is not recorded; any other is still
+   * blocked.
+   */
+  passThrough?: readonly string[];
+};
 
 /**
  * Capture runs must not depend on the network or on live data: blocks `fetch`
@@ -108,7 +120,14 @@ const blocked = (call: string): Error =>
  * and records what each story tried, so the runner can name the story. A
  * story that needs data gets a fixture; it is never allowed to reach out.
  */
-export const installStoryGuard = (target: GuardTarget): StoryGuard => {
+export const installStoryGuard = (
+  target: GuardTarget,
+  options: GuardOptions = {},
+): StoryGuard => {
+  const origins = options.passThrough ?? [];
+  const allowed = (url: string): boolean =>
+    origins.some((origin) => url === origin || url.startsWith(`${origin}/`));
+  const realFetch = target.fetch;
   const records = new Map<string, string[]>();
   const errorRecords = new Map<string, string[]>();
   let current: string | null = null;
@@ -119,6 +138,7 @@ export const installStoryGuard = (target: GuardTarget): StoryGuard => {
   };
 
   target.fetch = (input, init) => {
+    if (realFetch && allowed(urlOfFetch(input))) return realFetch(input, init);
     const request = graphQLRequestOf(init);
     const answer = request ? answers?.[request.operation] : undefined;
     if (request && answer) {
@@ -135,13 +155,26 @@ export const installStoryGuard = (target: GuardTarget): StoryGuard => {
 
   const xhr = target.XMLHttpRequest?.prototype;
   if (xhr) {
+    const realOpen = xhr.open;
+    const realSend = xhr.send;
     const pending = new WeakMap<object, string>();
-    xhr.open = function (this: object, method: string, url: string) {
+    const through = new WeakSet<object>();
+    xhr.open = function (this: object, method: string, url: string, ...rest: unknown[]) {
+      if (allowed(url)) {
+        through.add(this);
+        realOpen.call(this, method, url, ...rest);
+        return;
+      }
+      through.delete(this);
       const call = `${method.toUpperCase()} ${url}`;
       pending.set(this, call);
       record(call);
     };
-    xhr.send = function (this: object) {
+    xhr.send = function (this: object, ...args: unknown[]) {
+      if (through.has(this)) {
+        realSend.apply(this, args);
+        return;
+      }
       throw blocked(pending.get(this) ?? "unknown request");
     };
   }

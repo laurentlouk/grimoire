@@ -80,4 +80,31 @@ export type TreeResponse =
     }
   | { requestId: string; error: string };
 
+/**
+ * Route mode (a capture of the app's own routes, no Storybook): the runner
+ * holds a plain HTTP channel the runtime polls (CONTRACT.md, "Route mode").
+ * `POST /sigma/hello {platform}` opens a session; `GET /sigma/next?platform=
+ * &session=` hands out the next request (204 when none came in a while);
+ * `POST /sigma/answer` carries the answer, with its session and request id.
+ */
+export const HELLO_PATH = "/sigma/hello";
+export const NEXT_PATH = "/sigma/next";
+export const ANSWER_PATH = "/sigma/answer";
+
+/** Put the app in a state before its route opens: its network record starts afresh, and the project module prepares it. */
+export const PREPARE_EVENT = "sigma/prepare";
+
+export type PrepareRequest = {
+  requestId: string;
+  stateId: string;
+  /** The scenario's `prepare` values, handed to the project module as they are; null when it has none. */
+  values: Record<string, unknown> | null;
+};
+
+/** What the runner sends in route mode, each request tagged with its type. */
+export type RouteRequest =
+  | ({ type: typeof CONFIGURE_EVENT } & ConfigureRequest)
+  | ({ type: typeof PREPARE_EVENT } & PrepareRequest)
+  | { type: typeof COLLECT_EVENT; requestId: string; stateId: string };
+
 export type { CollectedTree };
