@@ -1,0 +1,1105 @@
+// grimoire · tests for the capture loop: settle, read the tree, check the screen, journal, recover
+//   Run:  node tools/sigma/tests/capture-loop.test.mjs
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { sigma, testPng } from './support.mjs'
+
+const { AssetImageError, TreeTimeoutError, captureAll, imageHash } = sigma
+const encodePng = testPng
+
+const story = (id, title, name) => ({
+  id,
+  title,
+  name,
+  type: 'story',
+})
+
+const STORIES = [
+  story('atoms-pill--time', 'Atoms/Pill', 'Time'),
+  story('molecules-button--primary', 'Molecules/Button', 'Primary'),
+  story('organisms-feed--slow', 'Organisms/Feed', 'Slow'),
+  story('organisms-feed--never-renders', 'Organisms/Feed', 'Never Renders'),
+  story('templates-auth--primary', 'Templates/Auth', 'Primary'),
+]
+
+const shot = (color) =>
+  encodePng(2, 3, () => [color, color, color, 255])
+
+/** A colour per story id, so unrelated stories never look alike by accident. */
+const idColor = (id) =>
+  [...id].reduce((hash, ch) => (hash * 31 + ch.charCodeAt(0)) % 200, 7) + 20
+
+/** What a story that draws nothing leaves: the capture's own wrappers, full size. */
+const wrappersOnly = (storyId) => {
+  const frame = { x: 0, y: 0, width: 1, height: 1.5 }
+  const view = (style, children) => ({
+    type: 'RCTView',
+    testID: null,
+    className: null,
+    style,
+    text: null,
+    owners: [],
+    box: frame,
+    children,
+  })
+  return {
+    storyId,
+    platform: 'ios',
+    window: { width: 1, height: 1.5, scale: 2, fontScale: 1 },
+    root: {
+      ...view({ flex: 1 }, [
+        view({ flex: 1 }, [
+          view({ flex: 1, backgroundColor: '#111111', padding: 0 }, [
+            view({ alignItems: 'center', flex: 1 }, []),
+          ]),
+        ]),
+      ]),
+      testID: 'sigma-root',
+    },
+  }
+}
+
+const treeFor = (storyId) => ({
+  storyId,
+  platform: 'ios',
+  window: { width: 1, height: 1.5, scale: 2, fontScale: 1 },
+  root: {
+    type: 'RCTView',
+    testID: 'sigma-root',
+    className: null,
+    style: {},
+    text: null,
+    owners: [],
+    box: { x: 0, y: 0, width: 1, height: 1.5 },
+    children: [
+      {
+        type: 'RCTView',
+        testID: storyId,
+        className: null,
+        style: { backgroundColor: '#ffffff' },
+        text: null,
+        owners: [],
+        box: { x: 0, y: 0, width: 1, height: 1 },
+        children: [],
+      },
+    ],
+  },
+})
+
+/** The story's tree with `images` set on the children, one list per element. */
+const withImages = (tree, images) =>
+  images === undefined
+    ? tree
+    : {
+        ...tree,
+        root: {
+          ...tree.root,
+          children: images.map((uris) => ({
+            ...(tree.root.children[0]),
+            images: uris,
+          })),
+        },
+      }
+
+const memoryStore = (
+
+) => {
+  const results = new Map ()
+  const images = new Map ()
+  const trees = new Map ()
+  return {
+    results,
+    images,
+    trees,
+    read: (platform, id) => results.get(`${platform}/${id}`) ?? null,
+    list: (platform) =>
+      [...results.values()].filter((result) => result.platform === platform),
+    write: (result) => results.set(`${result.platform}/${result.id}`, result),
+    writeImage: (hash, png) => images.set(hash, png),
+    writeClip: () => undefined,
+    writeTree: (platform, id, tree) => {
+      trees.set(`${platform}/${id}`, tree)
+      return `trees/${platform}/${id}.json`
+    },
+  }
+}
+
+const run = async (setup = {}) => {
+  const calls = []
+  let current = ''
+  let clock = 0
+  const images = setup.images ?? {}
+  const store = setup.store ?? memoryStore()
+  const trees = {
+    parameters: async (storyId) => setup.parameters?.[storyId] ?? {},
+    motion: async () => undefined,
+    collect: async (storyId) => {
+      calls.push(`tree:${storyId}`)
+      painted.add(storyId)
+      changes += 1
+      if (
+        setup.throwing?.includes(storyId) &&
+        !(setup.recovers && relaunched)
+      ) {
+        return {
+          tree: null,
+          issues: {
+            network: [],
+            remoteImages: [],
+            threw: 'undefined is not a function',
+          },
+        }
+      }
+      if (setup.silent?.includes(storyId) && !(setup.recovers && relaunched)) {
+        throw new TreeTimeoutError(storyId, 10000)
+      }
+      const failing = setup.assetFailing?.[storyId]
+      if (failing) throw failing
+      return {
+        tree: setup.blank?.includes(storyId)
+          ? wrappersOnly(storyId)
+          : withImages(treeFor(storyId), setup.assetImages?.[storyId]),
+        issues: { network: [], remoteImages: [], threw: null },
+      }
+    },
+  }
+  let relaunched = false
+  const painted = new Set ()
+  let changes = 0
+  let selected = 0
+  const stuck = () =>
+    setup.stuckAfter !== undefined &&
+    selected > setup.stuckAfter &&
+    !(setup.recovers && relaunched)
+  const deps = {
+    stories: setup.stories ?? STORIES,
+    indexIds: setup.indexIds,
+    quarantine: setup.quarantine ?? [],
+    control: {
+      listStories: async () => [],
+      selectStory: async (id) => {
+        calls.push(`select:${id}`)
+        current = id
+        selected += 1
+        if (setup.slowSelect?.()) {
+          throw new Error(
+            `select-story-sync '${id}' failed (408): Story "${id}" did not render in time`,
+          )
+        }
+        if (id === 'organisms-feed--never-renders') {
+          throw new Error(
+            "select-story-sync 'organisms-feed--never-renders' failed (408): Story did not render in time",
+          )
+        }
+      },
+    },
+    device: {
+      platform: 'ios',
+      label: 'iPhone 18 Pro',
+      screenshot: async () => {
+        if (stuck()) return shot(99)
+        if (setup.blankUntilTree && !painted.has(current)) return shot(0)
+        if (
+          setup.changesAfterTree !== undefined &&
+          changes <= setup.changesAfterTree
+        ) {
+          return shot(150 + changes)
+        }
+        const image = images[current] ?? shot(idColor(current))
+        return typeof image === 'function' ? image() : image
+      },
+    },
+    trees,
+    store,
+    versionKey: 'tree-abc',
+    settle: { intervalMs: 100, timeoutMs: 1000, identical: 3 },
+    sleep: async (ms) => {
+      clock += ms
+    },
+    now: () => clock,
+    recover: async () => {
+      calls.push('recover')
+      relaunched = true
+      if (setup.recovers) selected = 0
+    },
+    clips: {
+      record: async (storyId, motion) => {
+        calls.push(`clip:${storyId}:${motion.duration}`)
+        const clip = setup.clips?.[storyId]
+        if (clip === undefined) throw new Error(`no clip planned for ${storyId}`)
+        if (clip instanceof Error) throw clip
+        clock += 4000
+        return clip
+      },
+    },
+    restartEvery: setup.restartEvery,
+    relaunchAfterClip: setup.relaunchAfterClip,
+    resume: setup.resume ?? false,
+    again: setup.again ?? false,
+  }
+  const results = await captureAll(deps)
+  return { results, calls, store }
+}
+
+let flip = 0
+const flickering = () => shot(flip++ % 200)
+
+describe('captureAll', () => {
+  it('captures what settles and names every failure, in story order', async () => {
+    const { results, calls, store } = await run({
+      images: {
+        'atoms-pill--time': shot(1),
+        'molecules-button--primary': shot(2),
+        'organisms-feed--slow': flickering,
+        'templates-auth--primary': shot(2),
+      },
+      quarantine: [
+        {
+          id: 'templates-auth--primary',
+          reason: 'renders a native map',
+          date: '2026-12-01',
+          owner: 'app-engineer',
+        },
+      ],
+    })
+
+    assert.deepEqual(results, [
+      {
+        id: 'atoms-pill--time',
+        title: 'Atoms/Pill',
+        name: 'Time',
+        level: 'atoms',
+        platform: 'ios',
+        status: 'captured',
+        durationMs: 200,
+        clip: null,
+        versionKey: 'tree-abc',
+        image: { hash: imageHash(shot(1)), width: 2, height: 3 },
+        tree: 'trees/ios/atoms-pill--time.json',
+        failure: null,
+        quarantine: null,
+      },
+      {
+        id: 'molecules-button--primary',
+        title: 'Molecules/Button',
+        name: 'Primary',
+        level: 'molecules',
+        platform: 'ios',
+        status: 'captured',
+        durationMs: 200,
+        clip: null,
+        versionKey: 'tree-abc',
+        image: { hash: imageHash(shot(2)), width: 2, height: 3 },
+        tree: 'trees/ios/molecules-button--primary.json',
+        failure: null,
+        quarantine: null,
+      },
+      {
+        id: 'organisms-feed--never-renders',
+        title: 'Organisms/Feed',
+        name: 'Never Renders',
+        level: 'organisms',
+        platform: 'ios',
+        status: 'failed',
+        durationMs: 2000,
+        clip: null,
+        versionKey: 'tree-abc',
+        image: null,
+        tree: null,
+        failure: {
+          class: 'timeout',
+          reason:
+            "select-story-sync 'organisms-feed--never-renders' failed (408): Story did not render in time",
+        },
+        quarantine: null,
+      },
+      {
+        id: 'organisms-feed--slow',
+        title: 'Organisms/Feed',
+        name: 'Slow',
+        level: 'organisms',
+        platform: 'ios',
+        status: 'failed',
+        durationMs: 1000,
+        clip: null,
+        versionKey: 'tree-abc',
+        image: null,
+        tree: null,
+        failure: {
+          class: 'timeout',
+          reason:
+            'did not settle: 11 screenshots in 1000 ms without 3 identical in a row',
+        },
+        quarantine: null,
+      },
+      {
+        id: 'templates-auth--primary',
+        title: 'Templates/Auth',
+        name: 'Primary',
+        level: 'templates',
+        platform: 'ios',
+        status: 'quarantined',
+        durationMs: 0,
+        clip: null,
+        versionKey: 'tree-abc',
+        image: null,
+        tree: null,
+        failure: null,
+        quarantine: {
+          reason: 'renders a native map',
+          date: '2026-12-01',
+          owner: 'app-engineer',
+        },
+      },
+    ])
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'tree:atoms-pill--time',
+      'select:molecules-button--primary',
+      'tree:molecules-button--primary',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--slow',
+    ])
+    assert.deepEqual([...(store).images.keys()].sort(), [imageHash(shot(1)), imageHash(shot(2))].sort())
+  })
+
+  it('refuses a quarantine entry for a story that no longer exists, before capturing anything', async () => {
+    await assert.rejects(run({
+        quarantine: [
+          { id: 'atoms-gone--x', reason: 'r', date: '2026-12-01', owner: 'o' },
+        ],
+      }), { message: "quarantine.json lists 'atoms-gone--x', which is not in the story index" })
+  })
+
+  it('checks the quarantine against the whole index when only some stories are captured', async () => {
+    const { results } = await run({
+      stories: [STORIES[0]],
+      indexIds: STORIES.map((s) => s.id),
+      quarantine: [
+        {
+          id: 'templates-auth--primary',
+          reason: 'r',
+          date: '2026-12-01',
+          owner: 'o',
+        },
+      ],
+    })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status]), [
+      ['atoms-pill--time', 'captured'],
+    ])
+  })
+
+  it('resumes: captured stories of the same code version are not captured again, failed ones are retried', async () => {
+    const first = await run({
+      images: { 'organisms-feed--slow': flickering },
+    })
+    const { results, calls } = await run({
+      store: first.store,
+      resume: true,
+      images: {
+        'organisms-feed--slow': shot(5),
+        'templates-auth--primary': shot(3),
+      },
+    })
+
+    assert.deepEqual(calls, [
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--slow',
+      'tree:organisms-feed--slow',
+    ])
+    assert.deepEqual(results.map((r) => [r.id, r.status]), [
+      ['atoms-pill--time', 'captured'],
+      ['molecules-button--primary', 'captured'],
+      ['organisms-feed--never-renders', 'failed'],
+      ['organisms-feed--slow', 'captured'],
+      ['templates-auth--primary', 'captured'],
+    ])
+  })
+
+  it('a code version change invalidates earlier results', async () => {
+    const first = await run()
+    const store = first.store
+    for (const [key, result] of store.results) {
+      store.results.set(key, { ...result, versionKey: 'tree-old' })
+    }
+
+    const { calls } = await run({ store, resume: true })
+
+    assert.equal(calls.filter((c) => c.startsWith('select:')).length, 6)
+  })
+
+  it('reports a story whose image differs between two runs of the same code as unstable', async () => {
+    const first = await run({
+      images: {
+        'atoms-pill--time': shot(1),
+        'molecules-button--primary': shot(2),
+      },
+    })
+
+    const { results } = await run({
+      store: first.store,
+      again: true,
+      images: {
+        'atoms-pill--time': shot(1),
+        'molecules-button--primary': shot(9),
+      },
+    })
+
+    const byId = Object.fromEntries(results.map((r) => [r.id, r]))
+    assert.equal(byId['atoms-pill--time']?.status, 'captured')
+    assert.equal(byId['atoms-pill--time']?.image?.hash, imageHash(shot(1)))
+    assert.deepEqual(byId['molecules-button--primary'], {
+      id: 'molecules-button--primary',
+      title: 'Molecules/Button',
+      name: 'Primary',
+      level: 'molecules',
+      platform: 'ios',
+      status: 'failed',
+      durationMs: 200,
+      clip: null,
+      versionKey: 'tree-abc',
+      image: null,
+      tree: null,
+      failure: {
+        class: 'unstable',
+        reason: `image ${imageHash(shot(2))} on the first run, ${imageHash(shot(9))} on the second`,
+      },
+      quarantine: null,
+    })
+  })
+
+  it('names a story the app never answers for, and carries on', async () => {
+    const { results } = await run({ silent: ['molecules-button--primary'] })
+
+    const silent = results.find((r) => r.id === 'molecules-button--primary')
+    assert.equal(silent?.status, 'failed')
+    assert.deepEqual(silent?.failure, {
+      class: 'timeout',
+      reason:
+        "No tree for 'molecules-button--primary' within 10000 ms: is the app open on Storybook?",
+    })
+    assert.equal(results.filter((r) => r.status === 'captured').length, 3)
+  })
+
+  it('stops, with its results saved, when the app stops answering altogether', async () => {
+    const store = memoryStore()
+
+    await assert.rejects(run({
+        store,
+        stories: STORIES.filter((s) => !s.id.includes('never-renders')),
+        silent: [
+          'atoms-pill--time',
+          'molecules-button--primary',
+          'organisms-feed--slow',
+        ],
+      }), { message: "The app is not answering: 3 stories in a row returned no tree (last: 'organisms-feed--slow'). Results so far are saved; run again with --resume." })
+    assert.deepEqual([...store.results.keys()], [
+      'ios/atoms-pill--time',
+      'ios/molecules-button--primary',
+    ])
+  })
+
+  it('relaunches the app and retries once when a story gets no answer', async () => {
+    const { results, calls } = await run({
+      silent: ['molecules-button--primary'],
+      recovers: true,
+    })
+
+    assert.equal(results.find((r) => r.id === 'molecules-button--primary')?.status, 'captured')
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'tree:atoms-pill--time',
+      'select:molecules-button--primary',
+      'tree:molecules-button--primary',
+      'recover',
+      'select:molecules-button--primary',
+      'tree:molecules-button--primary',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--slow',
+      'tree:organisms-feed--slow',
+      'select:templates-auth--primary',
+      'tree:templates-auth--primary',
+    ])
+  })
+
+  it('relaunches the app every few stories to keep a long run healthy', async () => {
+    const { calls } = await run({ restartEvery: 2 })
+
+    assert.equal(calls.filter((c) => c === 'recover').length, 2)
+    assert.equal(calls.indexOf('recover'), calls.indexOf('select:organisms-feed--never-renders') - 1)
+  })
+
+  const UNRELATED = [
+    story('atoms-a--x', 'Atoms/A', 'X'),
+    story('atoms-b--x', 'Atoms/B', 'X'),
+    story('molecules-c--x', 'Molecules/C', 'X'),
+    story('molecules-d--x', 'Molecules/D', 'X'),
+    story('organisms-e--x', 'Organisms/E', 'X'),
+  ]
+
+  it('relaunches after a story threw, retries it once, and records the throw if it happens again', async () => {
+    const { results, calls } = await run({
+      stories: UNRELATED,
+      throwing: ['atoms-b--x'],
+    })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), [
+      ['atoms-a--x', 'captured', null],
+      ['atoms-b--x', 'failed', 'threw'],
+      ['molecules-c--x', 'captured', null],
+      ['molecules-d--x', 'captured', null],
+      ['organisms-e--x', 'captured', null],
+    ])
+    assert.equal(results[1]?.failure?.reason, 'undefined is not a function')
+    assert.deepEqual(calls.slice(0, 11), [
+      'select:atoms-a--x',
+      'tree:atoms-a--x',
+      'select:atoms-b--x',
+      'tree:atoms-b--x',
+      'recover',
+      'select:atoms-b--x',
+      'tree:atoms-b--x',
+      'recover',
+      'select:molecules-c--x',
+      'tree:molecules-c--x',
+      'select:molecules-d--x',
+    ])
+  })
+
+  it("keeps the retry when a story only threw because of the previous story's leftovers", async () => {
+    const { results } = await run({
+      stories: UNRELATED,
+      throwing: ['atoms-b--x'],
+      recovers: true,
+    })
+
+    assert.deepEqual(results.map((r) => r.status), [
+      'captured',
+      'captured',
+      'captured',
+      'captured',
+      'captured',
+    ])
+  })
+
+  it('notices when unrelated stories in a row show the same image, relaunches and captures them again', async () => {
+    const { results, calls } = await run({
+      stories: UNRELATED,
+      stuckAfter: 2,
+      recovers: true,
+      images: {
+        'atoms-a--x': shot(1),
+        'atoms-b--x': shot(2),
+        'molecules-c--x': shot(3),
+        'molecules-d--x': shot(4),
+        'organisms-e--x': shot(5),
+      },
+    })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.image?.hash]), [
+      ['atoms-a--x', 'captured', imageHash(shot(1))],
+      ['atoms-b--x', 'captured', imageHash(shot(2))],
+      ['molecules-c--x', 'captured', imageHash(shot(3))],
+      ['molecules-d--x', 'captured', imageHash(shot(4))],
+      ['organisms-e--x', 'captured', imageHash(shot(5))],
+    ])
+    assert.equal(calls.filter((c) => c === 'recover').length, 1)
+  })
+
+  it('fails them as stuck when the same image comes back after a relaunch', async () => {
+    const { results } = await run({
+      stories: UNRELATED,
+      stuckAfter: 2,
+      images: {
+        'atoms-a--x': shot(1),
+        'atoms-b--x': shot(2),
+      },
+    })
+
+    const failed = results.filter((r) => r.status === 'failed')
+    assert.deepEqual(failed.map((r) => r.id), [
+      'molecules-c--x',
+      'molecules-d--x',
+      'organisms-e--x',
+    ])
+    assert.deepEqual(failed[0]?.failure, {
+      class: 'stuck',
+      reason: `the same image (${imageHash(shot(99))}) as 2 other unrelated stories in a row: the app is stuck on one screen`,
+    })
+  })
+
+  it('reads the screen again when it changes once the tree has been read (native layout lagging)', async () => {
+    const { results, calls } = await run({
+      stories: [STORIES[0]],
+      blankUntilTree: true,
+      images: { 'atoms-pill--time': shot(1) },
+    })
+
+    assert.equal(results[0]?.status, 'captured')
+    assert.equal(results[0]?.image?.hash, imageHash(shot(1)))
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'tree:atoms-pill--time',
+      'tree:atoms-pill--time',
+    ])
+  })
+
+  it('fails as timeout a story whose screen keeps changing after the tree is read', async () => {
+    const { results } = await run({
+      stories: [STORIES[0]],
+      changesAfterTree: 99,
+    })
+
+    assert.equal(results[0]?.status, 'failed')
+    assert.deepEqual(results[0]?.failure, {
+      class: 'timeout',
+      reason:
+        'the screen kept changing after the element tree was read (3 rounds)',
+    })
+  })
+
+  describe('images from the asset CDN', () => {
+    const LVL1 = 'https://asset.example.com/levels/lvl-1.png'
+    const LVL2 = 'https://asset.example.com/levels/lvl-2.png'
+
+    it('records, sorted and once each, the asset images a captured story shows', async () => {
+      const { results } = await run({
+        stories: [story('atoms-level--default', 'Atoms/Level', 'Default')],
+        assetImages: {
+          'atoms-level--default': [[LVL2, LVL1], [LVL1], []],
+        },
+      })
+
+      assert.deepEqual(results.map((r) => [r.status, r.assetImages]), [
+        ['captured', [LVL1, LVL2]],
+      ])
+    })
+
+    it('records nothing for a story that shows none', async () => {
+      const { results } = await run({
+        stories: [story('atoms-pill--time', 'Atoms/Pill', 'Time')],
+      })
+
+      assert.equal('assetImages' in (results[0]), false)
+    })
+
+    it('fails as asset-image, naming the image, a story whose CDN image does not load', async () => {
+      const { results } = await run({
+        stories: [
+          story('atoms-level--default', 'Atoms/Level', 'Default'),
+          story('atoms-pill--time', 'Atoms/Pill', 'Time'),
+        ],
+        assetFailing: {
+          'atoms-level--default': new AssetImageError(LVL1, 'HTTP 403'),
+        },
+      })
+
+      assert.deepEqual(results.map((r) => [r.id, r.status, r.failure]), [
+        [
+          'atoms-level--default',
+          'failed',
+          {
+            class: 'asset-image',
+            reason: `asset image did not load: ${LVL1} (HTTP 403)`,
+          },
+        ],
+        ['atoms-pill--time', 'captured', null],
+      ])
+    })
+  })
+
+  describe('what the story declares about itself', () => {
+    const only = (id) =>
+      STORIES.filter((entry) => entry.id === id)
+
+    it("fails a story that draws nothing, though the capture's wrappers fill the screen", async () => {
+      const { results } = await run({
+        stories: only('molecules-button--primary'),
+        blank: ['molecules-button--primary'],
+      })
+
+      assert.deepEqual(results, [
+        {
+          id: 'molecules-button--primary',
+          title: 'Molecules/Button',
+          name: 'Primary',
+          level: 'molecules',
+          platform: 'ios',
+          status: 'failed',
+          durationMs: 200,
+          clip: null,
+          versionKey: 'tree-abc',
+          image: null,
+          tree: null,
+          failure: {
+            class: 'empty',
+            reason: 'the story rendered no visible element',
+          },
+          quarantine: null,
+        },
+      ])
+    })
+
+    it('captures a story that declares it shows nothing, flagged with the reason', async () => {
+      const { results, store } = await run({
+        stories: only('molecules-button--primary'),
+        blank: ['molecules-button--primary'],
+        parameters: {
+          'molecules-button--primary': {
+            expectEmpty: 'hidden: nothing is drawn until pressed',
+          },
+        },
+      })
+
+      assert.deepEqual(results, [
+        {
+          id: 'molecules-button--primary',
+          title: 'Molecules/Button',
+          name: 'Primary',
+          level: 'molecules',
+          platform: 'ios',
+          status: 'captured',
+          durationMs: 200,
+          clip: null,
+          versionKey: 'tree-abc',
+          image: {
+            hash: imageHash(shot(idColor('molecules-button--primary'))),
+            width: 2,
+            height: 3,
+          },
+          tree: 'trees/ios/molecules-button--primary.json',
+          failure: null,
+          quarantine: null,
+          rendersNothing: {
+            reason: 'hidden: nothing is drawn until pressed',
+          },
+        },
+      ])
+      assert.deepEqual((store).results.get(
+          'ios/molecules-button--primary',
+        ), results[0])
+    })
+
+    it('does not flag a story that declared it empty but drew something', async () => {
+      const { results } = await run({
+        stories: only('atoms-pill--time'),
+        parameters: { 'atoms-pill--time': { expectEmpty: 'was empty once' } },
+      })
+
+      assert.deepEqual(results.map((r) => [r.status, r.rendersNothing]), [
+        ['captured', undefined],
+      ])
+    })
+
+    it('quarantines a story that does settle and says it is motion, without reading its tree', async () => {
+      const { results, calls } = await run({
+        stories: only('organisms-feed--slow'),
+        images: { 'organisms-feed--slow': shot(7) },
+        parameters: { 'organisms-feed--slow': { skip: 'motion: a loop' } },
+      })
+
+      assert.deepEqual(results.map((r) => [r.status, r.quarantine?.reason]), [
+        ['quarantined', 'motion: a loop'],
+      ])
+      assert.deepEqual(calls, ['select:organisms-feed--slow'])
+    })
+
+    it('quarantines a story whose parameters say it is motion, without settling or reading its tree', async () => {
+      const { results, calls } = await run({
+        stories: only('organisms-feed--slow'),
+        images: { 'organisms-feed--slow': flickering },
+        parameters: {
+          'organisms-feed--slow': { skip: 'motion: see the Frozen variants' },
+        },
+      })
+
+      assert.deepEqual(results, [
+        {
+          id: 'organisms-feed--slow',
+          title: 'Organisms/Feed',
+          name: 'Slow',
+          level: 'organisms',
+          platform: 'ios',
+          status: 'quarantined',
+          durationMs: 0,
+          clip: null,
+          versionKey: 'tree-abc',
+          image: null,
+          tree: null,
+          failure: null,
+          quarantine: {
+            reason: 'motion: see the Frozen variants',
+            date: '1970-01-01',
+            owner: 'story parameter designCanvas.skip',
+          },
+        },
+      ])
+      assert.deepEqual(calls, ['select:organisms-feed--slow'])
+    })
+  })
+})
+
+describe('captureAll: select', () => {
+  it("asks once more when the control server's one second ran out, and carries on when the story is then on screen", async () => {
+    let asked = 0
+    const { results, calls } = await run({
+      stories: [story('atoms-pill--time', 'Atoms/Pill', 'Time')],
+      images: { 'atoms-pill--time': shot(1) },
+      slowSelect: () => asked++ === 0,
+    })
+
+    assert.equal(results[0]?.status, 'captured')
+    assert.deepEqual(calls.filter((c) => c.startsWith('select:')), [
+      'select:atoms-pill--time',
+      'select:atoms-pill--time',
+    ])
+  })
+})
+
+describe('captureAll: select', () => {
+  it("asks once more when the control server's one second ran out, and carries on when the story is then on screen", async () => {
+    let asked = 0
+    const { results, calls } = await run({
+      stories: [story('atoms-pill--time', 'Atoms/Pill', 'Time')],
+      images: { 'atoms-pill--time': shot(1) },
+      slowSelect: () => asked++ === 0,
+    })
+
+    assert.equal(results[0]?.status, 'captured')
+    assert.deepEqual(calls.filter((c) => c.startsWith('select:')), [
+      'select:atoms-pill--time',
+      'select:atoms-pill--time',
+    ])
+  })
+})
+
+describe('captureAll: recovery after clips', () => {
+  it('relaunches the app after a recording failed, so the next story starts clean', async () => {
+    const { calls } = await run({
+      stories: [
+        story('atoms-pill--time', 'Atoms/Pill', 'Time'),
+        story('molecules-button--primary', 'Molecules/Button', 'Primary'),
+      ],
+      parameters: { 'atoms-pill--time': { motion: { duration: 3 } } },
+      clips: { 'atoms-pill--time': new Error('app did not answer') },
+      recovers: true,
+    })
+
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'tree:atoms-pill--time',
+      'clip:atoms-pill--time:3',
+      'recover',
+      'select:molecules-button--primary',
+      'tree:molecules-button--primary',
+    ])
+  })
+})
+
+describe('captureAll: relaunchAfterClip', () => {
+  const clip = { hash: 'c1', duration: 3, width: 540, height: 1200, bytes: 9 }
+  const stories = [
+    story('atoms-pill--time', 'Atoms/Pill', 'Time'),
+    story('molecules-button--primary', 'Molecules/Button', 'Primary'),
+  ]
+
+  it('relaunches the app after each recorded clip on a slow device, not after a story with no clip', async () => {
+    const { calls } = await run({
+      stories,
+      parameters: { 'atoms-pill--time': { motion: { duration: 3 } } },
+      clips: { 'atoms-pill--time': clip },
+      recovers: true,
+      relaunchAfterClip: true,
+    })
+
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'tree:atoms-pill--time',
+      'clip:atoms-pill--time:3',
+      'recover',
+      'select:molecules-button--primary',
+      'tree:molecules-button--primary',
+    ])
+  })
+
+  it('leaves the app running after a clip otherwise', async () => {
+    const { calls } = await run({
+      stories,
+      parameters: { 'atoms-pill--time': { motion: { duration: 3 } } },
+      clips: { 'atoms-pill--time': clip },
+      recovers: true,
+    })
+
+    assert.deepEqual(calls.filter((call) => call === 'recover'), [])
+  })
+})
+
+describe('captureAll: motion', () => {
+  const CLIP = {
+    hash: 'c1p5',
+    duration: 3,
+    width: 602,
+    height: 1310,
+    bytes: 90210,
+  }
+  const ONE = [story('atoms-pill--time', 'Atoms/Pill', 'Time')]
+  const MOTION = { duration: 3, trigger: 'mount' }
+
+  it('records a clip after the still of a story marked as animated, and journals the whole entry', async () => {
+    const { results, calls, store } = await run({
+      stories: ONE,
+      images: { 'atoms-pill--time': shot(1) },
+      parameters: { 'atoms-pill--time': { motion: { duration: 3 } } },
+      clips: { 'atoms-pill--time': CLIP },
+    })
+
+    assert.deepEqual(results, [
+      {
+        id: 'atoms-pill--time',
+        title: 'Atoms/Pill',
+        name: 'Time',
+        level: 'atoms',
+        platform: 'ios',
+        status: 'captured',
+        durationMs: 200,
+        versionKey: 'tree-abc',
+        image: { hash: imageHash(shot(1)), width: 2, height: 3 },
+        tree: 'trees/ios/atoms-pill--time.json',
+        clip: CLIP,
+        clipMs: 4000,
+        failure: null,
+        quarantine: null,
+      },
+    ])
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'tree:atoms-pill--time',
+      `clip:atoms-pill--time:${MOTION.duration}`,
+    ])
+    assert.deepEqual(store.read('ios', 'atoms-pill--time'), results[0])
+  })
+
+  it('records nothing for a story that is not marked: clip null, the recorder never called', async () => {
+    const { results, calls } = await run({ stories: ONE })
+
+    assert.equal(results[0]?.clip, null)
+    assert.equal('clipMs' in results[0], false)
+    assert.deepEqual(calls.filter((call) => call.startsWith('clip:')), [])
+  })
+
+  it('keeps the still when recording fails, and names the failure as its own class', async () => {
+    const { results } = await run({
+      stories: ONE,
+      images: { 'atoms-pill--time': shot(1) },
+      parameters: { 'atoms-pill--time': { motion: { duration: 3 } } },
+      clips: { 'atoms-pill--time': new Error('simctl recordVideo exited 1') },
+    })
+
+    assert.deepEqual(results, [
+      {
+        id: 'atoms-pill--time',
+        title: 'Atoms/Pill',
+        name: 'Time',
+        level: 'atoms',
+        platform: 'ios',
+        status: 'captured',
+        durationMs: 200,
+        versionKey: 'tree-abc',
+        image: { hash: imageHash(shot(1)), width: 2, height: 3 },
+        tree: 'trees/ios/atoms-pill--time.json',
+        clip: null,
+        clipMs: 0,
+        failure: { class: 'clip', reason: 'simctl recordVideo exited 1' },
+        quarantine: null,
+      },
+    ])
+  })
+
+  it('fails a story whose motion parameter is invalid, naming the value, before anything is recorded', async () => {
+    const { results, calls } = await run({
+      stories: ONE,
+      parameters: { 'atoms-pill--time': { motion: { duration: 12 } } },
+    })
+
+    assert.deepEqual(results, [
+      {
+        id: 'atoms-pill--time',
+        title: 'Atoms/Pill',
+        name: 'Time',
+        level: 'atoms',
+        platform: 'ios',
+        status: 'failed',
+        durationMs: 200,
+        versionKey: 'tree-abc',
+        image: null,
+        tree: null,
+        clip: null,
+        failure: {
+          class: 'parameters',
+          reason: 'designCanvas.motion.duration must be above 0 and at most 8 seconds, got 12',
+        },
+        quarantine: null,
+      },
+    ])
+    assert.deepEqual(calls.filter((call) => call.startsWith('clip:')), [])
+  })
+
+  it('records the clip of a skipped story: no still, the clip is the story', async () => {
+    const { results, calls } = await run({
+      stories: ONE,
+      parameters: {
+        'atoms-pill--time': { skip: 'motion: a loop', motion: { duration: 5 } },
+      },
+      clips: { 'atoms-pill--time': { ...CLIP, duration: 5 } },
+    })
+
+    assert.deepEqual(results, [
+      {
+        id: 'atoms-pill--time',
+        title: 'Atoms/Pill',
+        name: 'Time',
+        level: 'atoms',
+        platform: 'ios',
+        status: 'quarantined',
+        durationMs: 0,
+        versionKey: 'tree-abc',
+        image: null,
+        tree: null,
+        clip: { ...CLIP, duration: 5 },
+        clipMs: 4000,
+        failure: null,
+        quarantine: {
+          reason: 'motion: a loop',
+          date: '1970-01-01',
+          owner: 'story parameter designCanvas.skip',
+        },
+      },
+    ])
+    assert.deepEqual(calls, [
+      'select:atoms-pill--time',
+      'clip:atoms-pill--time:5',
+    ])
+  })
+
+  it('records no clip for a story held in quarantine.json', async () => {
+    const { results, calls } = await run({
+      stories: ONE,
+      quarantine: [
+        {
+          id: 'atoms-pill--time',
+          reason: 'native map',
+          date: '2026-12-01',
+          owner: 'app-engineer',
+        },
+      ],
+      parameters: { 'atoms-pill--time': { motion: { duration: 3 } } },
+    })
+
+    assert.equal(results[0]?.clip, null)
+    assert.deepEqual(calls.filter((call) => call.startsWith('clip:')), [])
+  })
+})

@@ -1,0 +1,304 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · the capture loop: every story on one device, journalled as it goes
+// ════════════════════════════════════════════════════════════════════════════
+
+import { AssetImageError } from '../asset-cdn.ts'
+import { readPngSize } from '../png.ts'
+import type { CollectedTree, FailureClass, TreeNode } from '../types.ts'
+import { hasVisibleContent } from '../visible-content.ts'
+import { type MotionSpec, parseMotion } from './motion.ts'
+import { SettleTimeoutError, imageHash, settle } from './settle.ts'
+import type { CaptureDeps, CaptureStory, Collected, DeclaredParameters, StoryResult } from './types.ts'
+
+/** The app did not answer a request in time. */
+export class TreeTimeoutError extends Error {
+  constructor(storyId: string, timeoutMs: number) {
+    super(`No tree for '${storyId}' within ${timeoutMs} ms: is the app open on Storybook?`)
+    this.name = 'TreeTimeoutError'
+  }
+}
+
+/** `Molecules/Button` and `components/molecules/Button` are both molecules. */
+export const levelOf = (title: string): string => {
+  const [first = '', second = ''] = title.split('/')
+  return (first.toLowerCase() === 'components' ? second : first).toLowerCase()
+}
+
+/** Every asset CDN address the elements of a tree draw: sorted, once each. */
+const assetImagesOf = (tree: CollectedTree): string[] => {
+  const found = new Set<string>()
+  const visit = (node: TreeNode): void => {
+    for (const uri of node.images ?? []) found.add(uri)
+    node.children.forEach(visit)
+  }
+  visit(tree.root)
+  return [...found].sort()
+}
+
+const MAX_SILENT_IN_A_ROW = 3
+
+/** Settle, read the tree, check the screen: at most this many times. */
+const MAX_TREE_ROUNDS = 3
+
+/** The app did not answer the tree request. */
+const isSilent = (result: StoryResult): boolean => result.failure?.reason.startsWith('No tree for') === true
+
+/** A story threw (a redbox may be up) or the app did not answer. */
+const needsRecovery = (result: StoryResult): boolean => isSilent(result) || result.failure?.class === 'threw'
+
+const STUCK_STREAK = 3
+
+/**
+ * Adds a freshly captured story to the run of consecutive stories that show the same image.
+ * Returns the run once it has `STUCK_STREAK` unrelated stories (different titles): an app stuck
+ * on one screen, e.g. an error left over the app, rather than three stories that really look alike.
+ */
+const trackStreak = (streak: StoryResult[], result: StoryResult): StoryResult[] | null => {
+  const sameImage = streak[0]?.image?.hash === result.image?.hash
+  const unrelated = !streak.some((earlier) => earlier.title === result.title)
+  if (sameImage && unrelated) streak.push(result)
+  else streak.splice(0, streak.length, result)
+  return streak.length >= STUCK_STREAK ? [...streak] : null
+}
+
+const SELECT_TIMEOUT = /did not render in time/
+const SELECT_ATTEMPTS = 2
+const SELECT_RETRY_MS = 2000
+
+const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, 'status' | 'durationMs'> => ({
+  id: entry.id,
+  title: entry.title,
+  name: entry.name,
+  level: levelOf(entry.title),
+  platform: deps.device.platform,
+  versionKey: deps.versionKey,
+  image: null,
+  tree: null,
+  clip: null,
+  failure: null,
+  quarantine: null,
+})
+
+const failed = (entry: CaptureStory, deps: CaptureDeps, durationMs: number, failureClass: FailureClass, reason: string): StoryResult => ({
+  ...baseResult(entry, deps),
+  status: 'failed',
+  durationMs,
+  failure: { class: failureClass, reason },
+})
+
+/** The first thing wrong with what the app reported, or null if nothing is. */
+const classify = (collected: Collected, expectEmpty: boolean): { class: FailureClass; reason: string } | null => {
+  const { tree, issues } = collected
+  if (issues.threw !== null) return { class: 'threw', reason: issues.threw }
+  if (issues.network.length > 0) return { class: 'network', reason: `network call: ${issues.network.join(', ')}` }
+  if (issues.remoteImages.length > 0) return { class: 'remote-image', reason: `remote image: ${issues.remoteImages.join(', ')}` }
+  if (!tree || (!expectEmpty && !hasVisibleContent(tree))) return { class: 'empty', reason: 'the story rendered no visible element' }
+  return null
+}
+
+const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: StoryResult | null): Promise<StoryResult> => {
+  const started = deps.now()
+  const elapsed = (): number => deps.now() - started
+
+  // The control server waits one second for a story to render: a heavy scene (or one mounting
+  // right after a clip) can take longer, and is on screen a moment later. Ask once more before
+  // calling it a timeout.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await deps.control.selectStory(entry.id)
+      break
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!SELECT_TIMEOUT.test(message)) throw error
+      if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)
+      await deps.sleep(SELECT_RETRY_MS)
+    }
+  }
+
+  // Asked once the screen has settled, or has failed to: a story that is not a still (it loops)
+  // may never settle, and says so here. (Asked right after the story is selected, a request in
+  // that first moment crashed the app on the next story.)
+  let declaredOnce: DeclaredParameters | null = null
+  const declare = async (): Promise<DeclaredParameters> => {
+    declaredOnce ??= await deps.trees.parameters(entry.id)
+    return declaredOnce
+  }
+
+  /**
+   * Records the clip of an animated story once its result is made. A story that is not marked
+   * records nothing. A recording that fails leaves the result as it is (the still is good) and
+   * says why.
+   */
+  const withClip = async (result: StoryResult, motion: MotionSpec | null): Promise<StoryResult> => {
+    if (motion === null) return result
+    const recordingStarted = deps.now()
+    try {
+      const clip = await deps.clips.record(entry.id, motion)
+      return { ...result, clip, clipMs: deps.now() - recordingStarted }
+    } catch (error) {
+      return { ...result, clipMs: deps.now() - recordingStarted, failure: { class: 'clip', reason: error instanceof Error ? error.message : String(error) } }
+    }
+  }
+
+  const skipped = (reason: string, motion: MotionSpec | null): Promise<StoryResult> =>
+    withClip(
+      {
+        ...baseResult(entry, deps),
+        status: 'quarantined',
+        durationMs: 0,
+        quarantine: { reason, date: new Date(deps.now()).toISOString().slice(0, 10), owner: 'story parameter designCanvas.skip' },
+      },
+      motion,
+    )
+
+  /** What the story says about its motion, checked: null when it says nothing. */
+  const motionOf = async (): Promise<{ motion: MotionSpec | null } | { invalid: StoryResult }> => {
+    const parsed = parseMotion((await declare()).motion)
+    return parsed.ok ? { motion: parsed.motion } : { invalid: failed(entry, deps, elapsed(), 'parameters', parsed.error) }
+  }
+
+  // The element tree is read once the screen has settled, and the screen is checked again after
+  // it: reading the tree makes the native side finish its layout, so a screen that was still
+  // blank, or half laid out, changes now.
+  let settled: { png: Buffer; hash: string }
+  let collected: Collected
+  for (let round = 1; ; round++) {
+    try {
+      settled = await settle({ screenshot: () => deps.device.screenshot(), sleep: deps.sleep, now: deps.now, ...deps.settle })
+    } catch (error) {
+      if (error instanceof SettleTimeoutError) {
+        const skip = await declare().then(
+          (declared) => declared.skip,
+          () => undefined,
+        )
+        if (skip === undefined) return failed(entry, deps, elapsed(), 'timeout', error.message)
+        const asked = await motionOf()
+        return 'invalid' in asked ? asked.invalid : skipped(skip, asked.motion)
+      }
+      throw error
+    }
+
+    try {
+      const { skip } = await declare()
+      const asked = await motionOf()
+      if ('invalid' in asked) return asked.invalid
+      if (skip !== undefined) return skipped(skip, asked.motion)
+      collected = await deps.trees.collect(entry.id)
+    } catch (error) {
+      if (error instanceof TreeTimeoutError) return failed(entry, deps, elapsed(), 'timeout', error.message)
+      if (error instanceof AssetImageError) return failed(entry, deps, elapsed(), 'asset-image', error.message)
+      throw error
+    }
+
+    if (imageHash(await deps.device.screenshot()) === settled.hash) break
+    if (round >= MAX_TREE_ROUNDS) {
+      return failed(entry, deps, elapsed(), 'timeout', `the screen kept changing after the element tree was read (${MAX_TREE_ROUNDS} rounds)`)
+    }
+  }
+
+  const { expectEmpty } = await declare()
+  const asked = await motionOf()
+  if ('invalid' in asked) return asked.invalid
+  const problem = classify(collected, expectEmpty !== undefined)
+  if (problem || !collected.tree) return failed(entry, deps, elapsed(), problem?.class ?? 'empty', problem?.reason ?? 'no tree')
+
+  if (deps.again && previous?.status === 'captured' && previous.image && previous.image.hash !== settled.hash) {
+    return failed(entry, deps, elapsed(), 'unstable', `image ${previous.image.hash} on the first run, ${settled.hash} on the second`)
+  }
+
+  deps.store.writeImage(settled.hash, settled.png)
+  const assetImages = assetImagesOf(collected.tree)
+  const { width, height } = readPngSize(settled.png)
+  const still: StoryResult = {
+    ...baseResult(entry, deps),
+    status: 'captured',
+    durationMs: elapsed(),
+    image: { hash: settled.hash, width, height },
+    tree: deps.store.writeTree(deps.device.platform, entry.id, collected.tree),
+    ...(assetImages.length > 0 ? { assetImages } : {}),
+    ...(expectEmpty !== undefined && !hasVisibleContent(collected.tree) ? { rendersNothing: { reason: expectEmpty } } : {}),
+  }
+  return withClip(still, asked.motion)
+}
+
+/**
+ * Captures every story on one device, in id order, journalling each result as it is made so a
+ * stopped run resumes where it left off.
+ */
+export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
+  const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
+  const ids = new Set(deps.indexIds ?? deps.stories.map((entry) => entry.id))
+  for (const held of deps.quarantine) {
+    if (!ids.has(held.id)) throw new Error(`${quarantineLabel} lists '${held.id}', which is not in the story index`)
+  }
+  const quarantined = new Map(deps.quarantine.map((held) => [held.id, held]))
+  const stories = [...deps.stories].sort((a, b) => a.id.localeCompare(b.id))
+
+  const results: StoryResult[] = []
+  let silent = 0
+  const streak: StoryResult[] = []
+  for (const [index, entry] of stories.entries()) {
+    const previous = deps.store.read(deps.device.platform, entry.id)
+    const sameVersion = previous?.versionKey === deps.versionKey ? previous : null
+    const hold = quarantined.get(entry.id)
+
+    let result: StoryResult
+    if (hold) {
+      result = { ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } }
+    } else if (deps.resume && !deps.again && sameVersion?.status === 'captured') {
+      result = sameVersion
+    } else {
+      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await deps.recover()
+      result = await captureStory(entry, deps, sameVersion)
+      if (deps.recover && needsRecovery(result)) {
+        // The app stopped answering, or a story threw and may have left an error over the
+        // screen: relaunch, and try the story once more.
+        await deps.recover()
+        result = await captureStory(entry, deps, sameVersion)
+        if (result.failure?.class === 'threw') await deps.recover()
+      }
+      // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
+      // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
+      // it a little slower: start the next story from a clean app.
+      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await deps.recover()
+      if (result.status === 'captured' && result.image) {
+        const stuck = trackStreak(streak, result)
+        if (stuck && deps.recover) {
+          await deps.recover()
+          for (const earlier of stuck) {
+            const again = stories.find((s) => s.id === earlier.id) as CaptureStory
+            const retried = await captureStory(again, deps, null)
+            const finished =
+              retried.image?.hash === earlier.image?.hash
+                ? failed(
+                    again,
+                    deps,
+                    retried.durationMs,
+                    'stuck',
+                    `the same image (${earlier.image?.hash}) as ${stuck.length - 1} other unrelated stories in a row: the app is stuck on one screen`,
+                  )
+                : retried
+            deps.store.write(finished)
+            if (earlier.id === result.id) result = finished
+            else results[results.findIndex((r) => r.id === finished.id)] = finished
+          }
+          streak.length = 0
+        }
+      } else {
+        streak.length = 0
+      }
+    }
+    // The app stopped answering (crashed, or lost the control server): one such story is a
+    // failure to name, several in a row mean the run is over.
+    silent = isSilent(result) ? silent + 1 : 0
+    if (silent >= MAX_SILENT_IN_A_ROW) {
+      throw new Error(
+        `The app is not answering: ${MAX_SILENT_IN_A_ROW} stories in a row returned no tree (last: '${entry.id}'). Results so far are saved; run again with --resume.`,
+      )
+    }
+    deps.store.write(result)
+    results.push(result)
+    deps.onProgress?.(result, index, stories.length)
+  }
+  return results
+}

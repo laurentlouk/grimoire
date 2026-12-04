@@ -66,9 +66,16 @@ test('sigma build without a capture, an app or a config prints its usage and exi
   }
 })
 
-test('sigma with no command names both commands', () => {
+test('sigma with no command names every command', () => {
   const r = run([])
-  assert.deepEqual({ status: r.status, stderr: r.stderr }, { status: 2, stderr: "usage: sigma <command>\n\ncommands:\n  build     the board of a capture folder, from the project's code\n  compare   two capture folders compared by content\n" })
+  assert.deepEqual(
+    { status: r.status, stderr: r.stderr },
+    {
+      status: 2,
+      stderr:
+        "usage: sigma <command>\n\ncommands:\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n",
+    },
+  )
 })
 
 test('sigma build exits 1 with the reason on a bad config or a capture folder with no manifest', () => {
