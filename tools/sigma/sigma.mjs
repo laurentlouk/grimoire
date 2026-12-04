@@ -8167,15 +8167,25 @@ const RESTORE_ON_INTERRUPT_MS = 15_000
 const createInterrupt = (deps
 ) => {
   let pending = null
+  let restoring = null
   let running = null
 
-  const restoreBounded = async (restore) => {
+  const startRestore = () => {
+    if (restoring !== null) return restoring
+    const restore = pending
+    if (restore === null) return null
+    pending = null
+    restoring = restore()
+    return restoring
+  }
+
+  const bounded = async (job) => {
     let timer
     const late = new Promise((resolve) => {
       timer = setTimeout(() => resolve('late'), deps.restoreTimeoutMs)
     })
     try {
-      const outcome = await Promise.race([restore().then(() => 'done'), late])
+      const outcome = await Promise.race([job.then(() => 'done'), late])
       if (outcome === 'late') deps.warn(`restoring the device on interrupt took over ${deps.restoreTimeoutMs} ms: left as it is`)
     } catch (error) {
       deps.warn(`restoring the device on interrupt failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -8185,17 +8195,26 @@ const createInterrupt = (deps
   }
 
   return {
+    preparing(restore) {
+      restoring = null
+      // A failed preparation rejects here too: handled now, reported by whoever awaits it.
+      restore.catch(() => undefined)
+      pending = async () => {
+        const undo = await restore
+        await undo()
+      }
+    },
     prepared(restore) {
+      restoring = null
       pending = restore
     },
-    released() {
-      pending = null
+    restore() {
+      return startRestore() ?? Promise.resolve()
     },
     interrupt() {
       running ??= (async () => {
-        const restore = pending
-        pending = null
-        if (restore !== null) await restoreBounded(restore)
+        const job = startRestore()
+        if (job !== null) await bounded(job)
         await deps.stop()
         deps.exit(130)
       })()
@@ -8585,12 +8604,16 @@ const runCapture = async (options) => {
 
     for (const platform of args.platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn)
-      const restore = await target.prepare()
       const [terminate] = target.commands
-      interrupt.prepared(async () => {
-        await restore()
-        if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
-      })
+      // Registered before the device changes, so a signal during the preparation still undoes it.
+      const preparing = target.prepare()
+      interrupt.preparing(
+        preparing.then((undo) => async () => {
+          await undo()
+          if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
+        }),
+      )
+      await preparing
       try {
         const channel = createWsTreeSource({
           url: config.controlUrl.replace(/^http/, 'ws'),
@@ -8633,9 +8656,8 @@ const runCapture = async (options) => {
             ),
         })
       } finally {
-        interrupt.released()
-        await restore().catch((error) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
-        if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
+        // The restore a signal would wait for, rather than exit under.
+        await interrupt.restore().catch((error) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
       }
     }
   } finally {
@@ -9221,12 +9243,16 @@ const runRouteCapture = async (options
     const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
     for (const platform of args.platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn)
-      const restore = await target.prepare()
       const [terminate] = target.commands
-      interrupt.prepared(async () => {
-        await restore()
-        if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
-      })
+      // Registered before the device changes, so a signal during the preparation still undoes it.
+      const preparing = target.prepare()
+      interrupt.preparing(
+        preparing.then((undo) => async () => {
+          await undo()
+          if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
+        }),
+      )
+      await preparing
       try {
         // The emulator reaches the channel and the fixture server at 127.0.0.1, as the simulator does.
         for (const [cmd, ...cmdArgs] of reverseCommands(target.launchTarget, [open.port, ...(replaying === null ? [] : [Number(new URL(replaying.origin).port)])])) await runIn(cmd, cmdArgs)
@@ -9263,9 +9289,8 @@ const runRouteCapture = async (options
             log(`[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`),
         })
       } finally {
-        interrupt.released()
-        await restore().catch((error) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
-        if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
+        // The restore a signal would wait for, rather than exit under.
+        await interrupt.restore().catch((error) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
       }
     }
   } catch (error) {
@@ -12571,4 +12596,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 aa0d9287d3c06bb90f295c41aedbf3ac584cd6d32d12365514faf01582315847 · body c670f1c839680ab2bc5892971352ba1fa0927a63eadb67af4c560a120053c50e · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 0af07d8656a505b8124983c6fb5823b6f27340c5971110c2325b869b30c23c95 · body df63f2743e52dbd2735dc1639ce1f1a8fb0393ab5c15622e2f323f5348f876f0 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

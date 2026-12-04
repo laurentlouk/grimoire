@@ -247,12 +247,16 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
 
     for (const platform of args.platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn)
-      const restore = await target.prepare()
       const [terminate] = target.commands
-      interrupt.prepared(async () => {
-        await restore()
-        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
-      })
+      // Registered before the device changes, so a signal during the preparation still undoes it.
+      const preparing = target.prepare()
+      interrupt.preparing(
+        preparing.then((undo) => async () => {
+          await undo()
+          if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+        }),
+      )
+      await preparing
       try {
         const channel = createWsTreeSource({
           url: config.controlUrl.replace(/^http/, 'ws'),
@@ -295,9 +299,8 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
             ),
         })
       } finally {
-        interrupt.released()
-        await restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
-        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+        // The restore a signal would wait for, rather than exit under.
+        await interrupt.restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
       }
     }
   } finally {

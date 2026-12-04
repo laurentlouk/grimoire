@@ -132,12 +132,16 @@ export const runRouteCapture = async (options: {
     const indexIds = [...plan.states.map((state) => state.id), ...plan.skipped.filter((route) => route.journal).map((route) => route.id)]
     for (const platform of args.platforms) {
       const target = await resolveTarget(platform, metroPort, config, runIn)
-      const restore = await target.prepare()
       const [terminate] = target.commands
-      interrupt.prepared(async () => {
-        await restore()
-        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
-      })
+      // Registered before the device changes, so a signal during the preparation still undoes it.
+      const preparing = target.prepare()
+      interrupt.preparing(
+        preparing.then((undo) => async () => {
+          await undo()
+          if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+        }),
+      )
+      await preparing
       try {
         // The emulator reaches the channel and the fixture server at 127.0.0.1, as the simulator does.
         for (const [cmd, ...cmdArgs] of reverseCommands(target.launchTarget, [open.port, ...(replaying === null ? [] : [Number(new URL(replaying.origin).port)])])) await runIn(cmd as string, cmdArgs)
@@ -174,9 +178,8 @@ export const runRouteCapture = async (options: {
             log(`[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`),
         })
       } finally {
-        interrupt.released()
-        await restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
-        if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+        // The restore a signal would wait for, rather than exit under.
+        await interrupt.restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
       }
     }
   } catch (error) {
