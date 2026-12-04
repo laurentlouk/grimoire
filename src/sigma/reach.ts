@@ -25,7 +25,30 @@ const REACH_SOURCE = /\.(tsx?|jsx?|mjs|cjs)$/
 const REACH_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs']
 /** React Native and Expo pick `x.ios.tsx` over `x.tsx` per platform: an import of `./x` may load any of them. */
 const REACH_PLATFORM_SUFFIXES = ['', '.ios', '.android', '.native', '.web']
-const IMPORT_PATTERNS = [/(?:^|[^.\w$])(?:import|export)\s[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])import\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g]
+/** A side-effect import (`import './x.css'`), and a call (`require('./x')`, `import('./x')`). */
+const IMPORT_CALL_PATTERNS = [/(?:^|[^.\w$])import\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g]
+/** What an `import … from` or `export … from` is read through: the keyword, a `from '…'`, and what ends a clause (a quote, a backtick, a `;`). */
+const IMPORT_CLAUSE_TOKENS = /(?<![.\w$])(?:import|export)(?=\s)|\bfrom\s*['"]([^'"]+)['"]|['"`;]/g
+
+/**
+ * Every specifier `text` imports. A clause is an `import` or `export` keyword followed, before any
+ * quote, backtick or `;`, by `from '…'`. It is read in one pass over the tokens: a regular
+ * expression spanning the clause took time quadratic in the length of a file of clauses with no `from`.
+ */
+function importSpecifiers(text: string): string[] {
+  const found: string[] = []
+  let open = false
+  for (const match of text.matchAll(IMPORT_CLAUSE_TOKENS)) {
+    const token = match[0]
+    if (token === 'import' || token === 'export') open = true
+    else {
+      if (open && match[1] !== undefined) found.push(match[1])
+      open = false
+    }
+  }
+  for (const pattern of IMPORT_CALL_PATTERNS) for (const match of text.matchAll(pattern)) found.push(match[1] ?? '')
+  return found
+}
 
 function appFiles(root: string, skipAtRoot: ReadonlySet<string>): string[] {
   const found: string[] = []
@@ -103,19 +126,16 @@ export function buildImportGraph(root: string, options: { importAlias: string | 
       continue
     }
     const targets = new Set<string>()
-    for (const pattern of IMPORT_PATTERNS) {
-      for (const match of text.matchAll(pattern)) {
-        const specifier = match[1] ?? ''
-        const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
-        const bases = specifier.startsWith('.')
-          ? [path.posix.join(path.posix.dirname(file), specifier)]
-          : alias === undefined
-            ? []
-            : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
-        for (const base of bases.map((entry) => path.posix.normalize(entry))) {
-          if (base.startsWith('..')) continue
-          for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
-        }
+    for (const specifier of importSpecifiers(text)) {
+      const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
+      const bases = specifier.startsWith('.')
+        ? [path.posix.join(path.posix.dirname(file), specifier)]
+        : alias === undefined
+          ? []
+          : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
+      for (const base of bases.map((entry) => path.posix.normalize(entry))) {
+        if (base.startsWith('..')) continue
+        for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
       }
     }
     imports.set(file, [...targets].sort(byCodePoint))

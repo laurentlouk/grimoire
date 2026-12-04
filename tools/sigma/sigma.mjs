@@ -6170,7 +6170,30 @@ const REACH_SOURCE = /\.(tsx?|jsx?|mjs|cjs)$/
 const REACH_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs']
 /** React Native and Expo pick `x.ios.tsx` over `x.tsx` per platform: an import of `./x` may load any of them. */
 const REACH_PLATFORM_SUFFIXES = ['', '.ios', '.android', '.native', '.web']
-const IMPORT_PATTERNS = [/(?:^|[^.\w$])(?:import|export)\s[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])import\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g]
+/** A side-effect import (`import './x.css'`), and a call (`require('./x')`, `import('./x')`). */
+const IMPORT_CALL_PATTERNS = [/(?:^|[^.\w$])import\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g]
+/** What an `import … from` or `export … from` is read through: the keyword, a `from '…'`, and what ends a clause (a quote, a backtick, a `;`). */
+const IMPORT_CLAUSE_TOKENS = /(?<![.\w$])(?:import|export)(?=\s)|\bfrom\s*['"]([^'"]+)['"]|['"`;]/g
+
+/**
+ * Every specifier `text` imports. A clause is an `import` or `export` keyword followed, before any
+ * quote, backtick or `;`, by `from '…'`. It is read in one pass over the tokens: a regular
+ * expression spanning the clause took time quadratic in the length of a file of clauses with no `from`.
+ */
+function importSpecifiers(text) {
+  const found = []
+  let open = false
+  for (const match of text.matchAll(IMPORT_CLAUSE_TOKENS)) {
+    const token = match[0]
+    if (token === 'import' || token === 'export') open = true
+    else {
+      if (open && match[1] !== undefined) found.push(match[1])
+      open = false
+    }
+  }
+  for (const pattern of IMPORT_CALL_PATTERNS) for (const match of text.matchAll(pattern)) found.push(match[1] ?? '')
+  return found
+}
 
 function appFiles(root, skipAtRoot) {
   const found = []
@@ -6245,19 +6268,16 @@ function buildImportGraph(root, options) {
       continue
     }
     const targets = new Set()
-    for (const pattern of IMPORT_PATTERNS) {
-      for (const match of text.matchAll(pattern)) {
-        const specifier = match[1] ?? ''
-        const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
-        const bases = specifier.startsWith('.')
-          ? [path.posix.join(path.posix.dirname(file), specifier)]
-          : alias === undefined
-            ? []
-            : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
-        for (const base of bases.map((entry) => path.posix.normalize(entry))) {
-          if (base.startsWith('..')) continue
-          for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
-        }
+    for (const specifier of importSpecifiers(text)) {
+      const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
+      const bases = specifier.startsWith('.')
+        ? [path.posix.join(path.posix.dirname(file), specifier)]
+        : alias === undefined
+          ? []
+          : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
+      for (const base of bases.map((entry) => path.posix.normalize(entry))) {
+        if (base.startsWith('..')) continue
+        for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
       }
     }
     imports.set(file, [...targets].sort(byCodePoint))
@@ -12441,4 +12461,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 5ba855f65fd6cf65463aebc19d1e1d5406b817d2c24fd5e727f51db6bc43ccb1 · body e3b7fa23aee0c374f6beea565f9952c80ce2bbe33b8e14a5745f4f7277e51612 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 3c8a0c3eea8b57d80c031ac9e4598e389927fced882a757f211205072cf6705e · body 988025e19c9baf6b093b107ac520921cbc405d022cc29b379d1e58719c5d776a · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

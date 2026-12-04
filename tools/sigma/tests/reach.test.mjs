@@ -63,6 +63,39 @@ test('the import graph follows relative and aliased imports, re-exports, require
   ])
 })
 
+test('the import graph reads every form of import: multi-line clauses, types, defaults with names, re-exports; a statement ended before its from imports nothing', () => {
+  const root = write(mkdtempSync(path.join(tmpdir(), 'sigma-reach-forms-')), {
+    'a.ts': 'export const a = 1\n',
+    'b.ts': 'export const b = 1\n',
+    'c.ts': 'export const c = 1\n',
+    'd.ts': 'export const d = 1\n',
+    'e.ts': 'export const e = 1\n',
+    'f.ts': 'export const f = 1\n',
+    'entry.tsx': [
+      "import {\n  a,\n} from './a'",
+      "import type { B } from \"./b\"",
+      "import C, { c } from './c'",
+      "export * from './d'",
+      "export { e as E } from './e'",
+      "import g; const from = './f'",
+      "const imported = 'import x'; const z = from('./f')",
+      '',
+    ].join('\n'),
+  })
+  const graph = sigma.buildImportGraph(root, { importAlias: null, skipAtRoot: [] })
+  assert.deepEqual(graph.imports.get('entry.tsx'), ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'])
+})
+
+test('reading imports is linear: a file of 40 000 unfinished imports is read in well under a second', () => {
+  // A clause with no `from` once took time quadratic in the file's length: 280 KB took seconds.
+  const root = write(mkdtempSync(path.join(tmpdir(), 'sigma-reach-long-')), { 'a.ts': 'export const a = 1\n', 'long.ts': `import { a } from './a'\n${'import '.repeat(40_000)}\n` })
+  const started = performance.now()
+  const graph = sigma.buildImportGraph(root, { importAlias: null, skipAtRoot: [] })
+  const ms = performance.now() - started
+  assert.ok(ms < 1000, `took ${Math.round(ms)} ms`)
+  assert.deepEqual(graph.imports.get('long.ts'), ['a.ts'])
+})
+
 /** The catalog fields the selection reads: stories through components, screens and unmatched stories. */
 const nativeCatalog = {
   components: [
