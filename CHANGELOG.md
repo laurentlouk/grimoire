@@ -27,13 +27,19 @@ The first slice of Sigma, the design board built from a project's code (spec `do
 - **`sigma capture` for a web app** (a capture config with `"platform": "web"`): every page that needs no data, in each locale and viewport, in Playwright's Chromium.
   - Sigma starts the app's own dev server and stops it, also on Ctrl-C. A production build of React stops the run: its component names are minified.
   - The collector runs before the app's scripts and hooks React as React DevTools does. Server components are read from React 19's `_debugInfo`.
-  - A page with a dynamic segment other than the locale's, or that reaches a data source, is listed as not captured, "needs data (slice 4)". One that reaches an excluded folder (creative development) is listed too.
+  - A page that needs data is captured once per data scenario that names it (below), or listed with why. One that reaches an excluded folder (creative development) is listed too.
   - Settling follows Playwright's screenshotter: animations fast-forwarded, the caret hidden, fonts and images loaded, then N identical full-page screenshots.
 - **`sigma install-browser`** says what Chromium would download (about 250 MB), and where; `--yes` downloads it. Playwright is pinned in Sigma's dependencies.
 - **`sigma build` for a web capture:** components extracted from the pages, each look a variant deduplicated by image and tree, with every state it is seen in.
   - The routes are the screens, in sections from route groups; a page not captured shows why.
   - Tokens come from the app's Tailwind 4 `@theme`, read with its own `@tailwindcss/node` (parsed otherwise). Fluid values (`clamp()`, `vw`) are resolved at each captured viewport.
 - **`sigma setup`** drafts a web app's capture config and its build config's `themeCss` and `exclude`.
+- **Data, recorded then replayed (spec D7).** A web app's pages that need data appear on the board, the same at every capture, and no backend runs.
+  - **`sigma setup` asks per data source with a seam** (an env var holding its address): may Sigma record it, from which local or dev backend, where its recordings are stored, and whether captures replay it. The answers go into the app's `data` in the `sigma` block. A no is recorded too, and `--yes` never says yes. A source with no seam is listed for later with what it would need: a Sanity client reached by its project id needs `apiHost` from an env var.
+  - **`sigma record --hub --app --source --scenario [--from]`** runs a proxy the app's seam points at, only when the block records the owner's yes, and only to a local host or one labelled dev, staging, test, qa, sandbox or preview (or listed in the source's `devHosts`). It keeps each answer's status, content type and body, never a header or a REST request's body.
+  - **Personal data is scanned for before a recording is written:** emails, phone numbers, tokens, keys, street addresses. The source's `redact` rules (a path or a pattern) apply first. A finding blocks the write until `--accept-findings`; `findings.json` lists each, without its value.
+  - **The fixture server** replays a source at `/<source>`, keyed by GraphQL operation and variables, or by REST method, path, sorted query and body hash. A scenario is a folder of answers over the default set (`empty`, `error`), or one that holds what it does not list (still loading).
+  - **`sigma capture` replays it.** The capture config's `data.scenarios` name the pages each scenario is captured on, and the values of their dynamic segments. Sigma points each replayed seam at the fixture server before the dev server starts, selects the scenario before each page, and fails a state as `replay-miss` when a request has no recorded answer, naming the request.
 
 ## 0.62.1 — what the graph's outcome test and its three PRs taught
 

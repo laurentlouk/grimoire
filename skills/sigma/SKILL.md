@@ -44,8 +44,26 @@ node <plugin root>/tools/sigma/sigma.mjs build <capture> --app <app root> --conf
 
 - **Ask before the download.** Chromium is about 250 MB. Run `install-browser` without `--yes`, show the user what it says, and pass `--yes` only after a yes.
 - **Sigma starts the app's dev server itself** and stops it at the end. It refuses a production build: component names are minified there.
-- **Each page is captured in each locale and viewport.** A page that needs data, or reaches a folder the board leaves out, is listed with why and not captured.
+- **Each page is captured in each locale and viewport.** A page that needs data is captured in each data scenario that names it. A page that reaches a folder the board leaves out, or data nothing replays, is listed with why and not captured.
 - **The board's components come from the pages,** each look a variant, with every state it is seen in.
+
+## Data: record once, replay at every capture
+
+A page that needs data is drawn from recorded answers, never from a running backend (spec D7).
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub>      # asks, per data source, before anything is recorded or redirected
+node <plugin root>/tools/sigma/sigma.mjs record --hub <hub> --app <name> --source <id> --scenario <name> --from <local or dev backend>
+```
+
+- **Ask, never assume.** Setup's consent question is the owner's to answer. Never answer yes for them, and never pass `--yes` to say it: `--yes` records every source as declined.
+- **Record only from the backend the owner names**, local or dev. Sigma refuses any other host; a dev backend under another name goes in the source's `devHosts`, on the owner's word.
+- **While recording,** start the app with its seam pointed at the proxy the command prints, open the pages of the scenario, then Ctrl-C.
+- **Personal data blocks the write.** Show the owner `findings.json`. Add `redact` rules to the source (`{ "path": "$.data.user.email", "replace": "someone@example.invalid" }` or a `pattern`) and record again. Pass `--accept-findings` only on the owner's yes.
+- **A scenario is a folder of answers** in the source's store: `default`, then `empty`, `error` and others over it. A file is checked strictly, and can be written by hand.
+- **The capture config's `data.scenarios`** name the pages each scenario is captured on, with the values of their dynamic segments: `{ "name": "filled", "pages": [{ "route": "/[lng]/orbit/[[...slug]]", "params": { "slug": ["o1"] } }] }`.
+- **A replay miss fails the state**, naming the request. The recording is stale: record that scenario again, with consent.
+- **A source with no seam stays off the board.** Sigma never edits the app: tell the owner what the source would need.
 
 ## Explain a difference, never hide it
 
