@@ -106,6 +106,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Storybook's preview registers the canvas decorator.
   An app file that imports a Sigma module would break every build made without Sigma.
 - **The hook.** `.storybook/preview` holds `let sigma = null; try { sigma = require("@grimoire/sigma-runtime") } catch {}` and adds `sigma.decorator` when it is set.
+  - The two lines may live in a module the preview imports instead (the reference app's `utils/sigma.ts`); discovery follows the preview's imports to find them (found in slice 6, 2026-12-04).
   - Metro bundles a `require` inside `try` as an optional dependency (`allowOptionalDependencies`, on in Expo's defaults). Without Sigma it resolves to nothing, and the app builds as before.
   - Sigma's generated Metro config (`EXPO_OVERRIDE_METRO_CONFIG`, D8) resolves that name to Sigma's runtime through `resolver.resolveRequest`, watches its folder, and resolves its packages from the app's `node_modules`.
   - Probed on the reference app, 2026-12-04: with the override, the bundle contains the runtime; without it, the bundle builds and does not.

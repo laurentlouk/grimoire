@@ -1,35 +1,45 @@
 ---
 name: sigma
-description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. Use when the user pastes a sigma:// reference copied from the board, says "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Today it compares two capture folders by content and lists every difference; capturing, setup and publishing arrive in later releases. Not for the code graph (graph) or a visual check of one change on the real app (verify).
+description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, and gates a UI PR (main's baseline, a stamp, other open PRs). Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
 ---
 
 # Sigma: the design board, built from the code
 
 Sigma replaces Figma in the long run: a read-only board of what each app really renders, where every change goes through Claude, which edits the code. Its spec is `docs/specs/2026-12-04-sigma-design.md` in the plugin.
 
-This release ships one command, `compare`. The capture engine, the setup and the board come next, slice by slice (the plan: `docs/plans/2026-12-04-sigma-plan.md`).
+What it does, each in a section below:
 
-## Compare two captures
+- **Set up** a hub, and run setup again to update it.
+- **Capture** each app: a React Native app's Storybook stories on its pinned devices, a web app's pages in Chromium.
+- **Data**, recorded once with the owner's yes, then replayed at every capture.
+- **One board for every app**, with a "copy for Claude" reference on every element.
+- **Recapture** only what a change reaches, and show before and after.
+- **The gate**: a UI PR's board against main's baseline, published and stamped, with the other open PRs it overlaps.
+- **Compare** two captures by content.
 
-A capture folder holds:
-- `manifest.json`: one record per story and platform;
-- the tree file each record names;
-- the catalog, at `site/data/catalog.json` or `catalog.json`.
+The plan is `docs/plans/2026-12-04-sigma-plan.md`. The plugin root is the directory two levels above this `SKILL.md`.
+
+## Set up, and update
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture>
-node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture> --explained explained.json
-node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture> --json
+node <plugin root>/tools/sigma/sigma.mjs discover --hub <hub>     # what each app is, written nowhere
+node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub>        # its questions; nothing is written
+node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 ```
 
-- **What is compared:** the stories on each platform, their image hashes, their trees (the first differing path), the platforms' devices and counts, and every catalog section (components, screens, tokens, divergences, assets).
-- **What is not:** what a run stamps on its output. That means the commit, the tree hash, the dirty flag, the version key, timings, and where a tree file sits.
-- **The plugin root** is the directory two levels above this `SKILL.md`.
+- **Ask the owner setup's questions,** then pass the answers. `--yes` takes every default, and never says yes to recording data.
+- **Run setup again to update.** It asks only what is new: a new app, a data source with no decision, a creative-development candidate not decided yet. A candidate the owner kept is recorded in the app's `creative` as `include`, an excluded one as `exclude`, so neither is asked again.
+- **Setup never edits an app.** It writes only in the hub: the `sigma` block of `grimoire.config.json`, and each app's `sigma/<name>/` configs.
+- **A React Native app needs Sigma's hook** (`tools/sigma/app/CONTRACT.md`). The optional `require("@grimoire/sigma-runtime")` may sit in `.storybook/preview` or in a module it imports, such as `utils/sigma.ts`. Setup names what is missing: the require inside a `try`, the preview's import of it, or its decorator. Show the owner the lines it prints.
 
-Exit codes:
-- `0` when there is no difference, or every one is explained.
-- `1` when one is not.
-- `2` on a bad call, or a folder without `manifest.json`.
+## Capture a React Native app
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <capture config> [--platform ios|android|both]
+```
+
+- **Every Storybook story** is captured on the pinned simulator and emulator, through Metro started with Sigma's runtime.
+- **Never start a capture while another one uses the simulators or Metro.**
 
 ## Capture a web app
 
@@ -74,6 +84,7 @@ node <plugin root>/tools/sigma/sigma.mjs build --hub <hub>
 - **It reads the hub's `sigma` block.** Each captured app is built where its capture lives (`<capture>/site/`). An app not captured yet is named and left out.
 - **The board of all apps** is `<out>/index.html`: one tab per app, and its screens, design system, assets, and Changed once recaptured.
 - **`<out>/board.json`** is for agents. It keys every component by app and source file, `<app>:<file>#<export>`, so two apps' `Button` never merge.
+- **Each build lists the other open PRs** with `gh`, and badges what they reach (see "The gate").
 
 ## Copy for Claude
 
@@ -118,6 +129,85 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
 - **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state's images side by side.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
+
+## The gate: a UI PR's board against main
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main]
+node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>]
+```
+
+1. **Record main's baseline.** On main, capture and build each app, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
+2. **Commit everything on the PR's branch.** The gate refuses a dirty tree: the stamp certifies the committed tree.
+3. **Run the gate once, on the final tree.**
+   - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
+   - Past the wait it prints `BLOCKED`, naming the holder. Report that; never break a live holder's lock.
+   - With a baseline and a PR that only modifies files, only the states the PR reaches are captured again. The others stand as main's.
+   - A PR that adds or removes files is captured whole, and compared with the baseline state by state.
+   - Without a baseline the PR is captured whole, and its board has no Changed view.
+   - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date.
+   - The board is published where setup said: local, Vercel (the owner's `vercel` CLI) or S3 (the owner's `aws` CLI).
+   - The stamp is written only when every repo's committed tree is still the one the run started on, and clean.
+4. **Open the PR** with `cd /abs/path/to/the/worktree && gh pr create …`.
+
+The stamp is `.sigma-green` at the top of each app repo. The gate keeps it out of git through the repo's own `info/exclude`.
+
+```text
+<git rev-parse HEAD^{tree}>
+apps: <app>, <app>
+preview: <the board's path or URL>
+at: <ISO time>
+```
+
+Exit codes:
+- `0` when stamped.
+- `1` when refused (dirty tree), `BLOCKED`, or failed: no stamp.
+- `2` on a bad call.
+
+### Other open PRs
+
+- **At each build and gate,** `gh pr list` names the repo's open PRs. Their changed files are mapped to states and components through the imports.
+- **Each state and component they reach** carries a badge "also changed in #NNN", linked to the PR, with when this was computed.
+- **The gate warns** about what the branch shares with them. The warning never blocks.
+- **A fork's PR, and a missing or signed-out `gh`,** are skipped with a note on the board. `SIGMA_GH` names another gh program.
+
+### The hook a hub registers
+
+`tools/sigma/hooks/require-sigma-gate.mjs` blocks `gh pr create` when the branch touches an app's UI and the stamp is missing, stale, or for other apps, or the tree is dirty.
+
+1. **Copy it** into the hub's `.claude/hooks/`. It needs only Node. An installed plugin's path changes with each version, so the hub keeps its own copy.
+2. **Register it** in the hub's `.claude/settings.json`, in `PreToolUse` beside the other Bash hooks:
+
+```json
+{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/require-sigma-gate.mjs\" --hub \"$CLAUDE_PROJECT_DIR\"" }
+```
+
+- **UI paths** are the app's `gate.paths` globs in its sigma block entry, from the app root: `"gate": { "paths": ["src/components/**", "src/app/**"] }`.
+- **Without them,** they are the components, routes and stories folders its build config names, and its token files.
+- **It compares the branch with `origin/main`,** and blocks when it cannot.
+- **It reads the command's own words.** A quoted `gh pr create` is not one. The checkout is the last `cd`, else the session's cwd. A `--repo` naming a repo the block does not list passes.
+- **Never write `.sigma-green` by hand,** and never bypass the hook.
+
+## Compare two captures
+
+A capture folder holds:
+- `manifest.json`: one record per story and platform;
+- the tree file each record names;
+- the catalog, at `site/data/catalog.json` or `catalog.json`.
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture>
+node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture> --explained explained.json
+node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture> --json
+```
+
+- **What is compared:** the stories on each platform, their image hashes, their trees (the first differing path), the platforms' devices and counts, and every catalog section (components, screens, tokens, divergences, assets).
+- **What is not:** what a run stamps on its output. That means the commit, the tree hash, the dirty flag, the version key, timings, and where a tree file sits.
+
+Exit codes:
+- `0` when there is no difference, or every one is explained.
+- `1` when one is not.
+- `2` on a bad call, or a folder without `manifest.json`.
 
 ## Explain a difference, never hide it
 
