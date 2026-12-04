@@ -80,7 +80,10 @@
         ["screens", "#/screens", "Screens"],
         ["design-system", "#/design-system", "Design system"],
         ["assets", "#/assets", "Assets"],
-      ].map(function (view) {
+      ]
+        /* Changed: once the app was recaptured (sigma recapture). */
+        .concat(window.CANVAS_CHANGED ? [["changed", "#/changed", "Changed"]] : [])
+        .map(function (view) {
         var link = el("a", { href: view[1], text: view[2] });
         if (view[0] === current) link.setAttribute("aria-current", "page");
         return link;
@@ -644,6 +647,7 @@
     "design-system": window.CANVAS_DESIGN_SYSTEM,
     assets: window.CANVAS_ASSETS,
   };
+  if (window.CANVAS_CHANGED) CANVASES.changed = window.CANVAS_CHANGED;
   /* Where the story view's back link goes: the canvas it was opened from. */
   var origin = "#/screens";
   function originLabel() {
@@ -651,7 +655,9 @@
       ? "← Design system"
       : origin.indexOf("#/assets") === 0
         ? "← Assets"
-        : "← Screens";
+        : origin.indexOf("#/changed") === 0
+          ? "← Changed"
+          : "← Screens";
   }
   var canvasContext = {
     app: app,
@@ -677,12 +683,12 @@
       window.scrollTo(0, 0);
       return;
     }
-    var named = /^#\/(screens|design-system|assets)(?:\?.*)?$/.exec(location.hash);
-    var next = named ? named[1] : "screens";
+    var named = /^#\/(screens|design-system|assets|changed)(?:\?.*)?$/.exec(location.hash);
+    var next = named && CANVASES[named[1]] ? named[1] : "screens";
     // Another canvas, or the address of none: this one's pan and zoom stay.
     if (view !== next) leave();
     view = next;
-    CANVASES[next].render(canvasContext, named ? location.hash : "#/screens");
+    CANVASES[next].render(canvasContext, next === (named && named[1]) ? location.hash : "#/screens");
     window.scrollTo(0, 0);
   }
   window.addEventListener("hashchange", route);

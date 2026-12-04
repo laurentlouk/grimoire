@@ -82,8 +82,11 @@ export type HubBuildResult = {
   board: string
 }
 
-/** Builds every captured app of the hub's `sigma` block, then the board of them all in the block's `out`. */
-export async function runHubBuild({ hub: hubDir, log = () => {} }: { hub: string; log?: (line: string) => void }): Promise<HubBuildResult> {
+/**
+ * Builds every captured app of the hub's `sigma` block (or only those `only` names: the others keep
+ * the board they have), then the board of them all in the block's `out`.
+ */
+export async function runHubBuild({ hub: hubDir, only, log = () => {} }: { hub: string; only?: readonly string[]; log?: (line: string) => void }): Promise<HubBuildResult> {
   const hub = readHub(hubDir)
   const apps: HubBuildResult['apps'] = []
   const shown: BoardApp[] = []
@@ -93,7 +96,12 @@ export async function runHubBuild({ hub: hubDir, log = () => {} }: { hub: string
       apps.push({ name: app.name, missing: manifestFile })
       continue
     }
-    const { catalog, index } = await runBuild({ captureDir: app.captureDir, appRoot: app.root, config: readBuildConfig(app.buildConfig), name: app.name, log: (line) => log(`${app.name}: ${line}`) })
+    const builtIndex = path.join(app.captureDir, 'site', 'index.html')
+    const builtCatalog = path.join(app.captureDir, 'site', 'data', 'catalog.json')
+    const { catalog, index } =
+      only !== undefined && !only.includes(app.name) && existsSync(builtIndex) && existsSync(builtCatalog)
+        ? { catalog: JSON.parse(readFileSync(builtCatalog, 'utf8')) as Catalog, index: builtIndex }
+        : await runBuild({ captureDir: app.captureDir, appRoot: app.root, config: readBuildConfig(app.buildConfig), name: app.name, log: (line) => log(`${app.name}: ${line}`) })
     const manifest = readCaptureManifest(app.captureDir)
     apps.push({ name: app.name, index })
     shown.push({
@@ -103,6 +111,7 @@ export async function runHubBuild({ hub: hubDir, log = () => {} }: { hub: string
       site: path.relative(hub.out, index).split(path.sep).join('/'),
       catalog,
       states: manifest.stories.filter((story) => story.status === 'captured').length,
+      changed: existsSync(path.join(app.captureDir, 'recaptures', 'latest.json')),
     })
   }
   if (shown.length === 0) {

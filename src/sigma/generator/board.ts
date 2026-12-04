@@ -24,11 +24,13 @@ export type BoardApp = {
   catalog: { components: { id: string; name: string; file: string }[]; screens: { screens: unknown[] } }
   /** Captured states. */
   states: number
+  /** Whether it was recaptured: its board has a Changed view. */
+  changed: boolean
 }
 
 export type BoardIndex = {
   version: 1
-  apps: { name: string; kind: string; platforms: Platform[]; site: string; catalog: string; states: number; components: number; screens: number }[]
+  apps: { name: string; kind: string; platforms: Platform[]; site: string; catalog: string; states: number; components: number; screens: number; changed: boolean }[]
   components: { key: string; app: string; name: string; file: string }[]
 }
 
@@ -44,6 +46,7 @@ export const boardIndex = (apps: readonly BoardApp[]): BoardIndex => ({
     states: app.states,
     components: app.catalog.components.length,
     screens: app.catalog.screens.screens.length,
+    changed: app.changed,
   })),
   components: apps.flatMap((app) => app.catalog.components.map((component) => ({ key: `${app.name}:${component.id}`, app: app.name, name: component.name, file: component.file }))),
 })
@@ -73,7 +76,7 @@ iframe { flex: 1; width: 100%; border: 0; }
 </style>
 </head>
 <body>
-<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site })) }).replace(/</g, '\\u003c')};</script>
+<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site, changed: app.changed })) }).replace(/</g, '\\u003c')};</script>
 <script src="board.js"></script>
 </body>
 </html>

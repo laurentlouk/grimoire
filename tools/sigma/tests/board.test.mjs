@@ -25,6 +25,7 @@ const APPS = [
     site: 'mobile/site/index.html',
     catalog: { components: [component('components/button.tsx', 'Button'), component('components/card.tsx', 'Card')], screens: { screens: [{ id: 'app/index.tsx' }] } },
     states: 12,
+    changed: false,
   },
   {
     name: 'site',
@@ -33,6 +34,7 @@ const APPS = [
     site: '../site-captures/site/index.html',
     catalog: { components: [component('components/button.tsx', 'Button')], screens: { screens: [{ id: 'src/app/page.tsx' }, { id: 'src/app/about/page.tsx' }] } },
     states: 4,
+    changed: true,
   },
 ]
 
@@ -40,8 +42,8 @@ test("the board's index keys every component by app and source file, so two apps
   assert.deepEqual(sigma.boardIndex(APPS), {
     version: 1,
     apps: [
-      { name: 'mobile', kind: 'react-native', platforms: ['ios', 'android'], site: 'mobile/site/index.html', catalog: 'mobile/site/data/catalog.json', states: 12, components: 2, screens: 1 },
-      { name: 'site', kind: 'web-next', platforms: ['web'], site: '../site-captures/site/index.html', catalog: '../site-captures/site/data/catalog.json', states: 4, components: 1, screens: 2 },
+      { name: 'mobile', kind: 'react-native', platforms: ['ios', 'android'], site: 'mobile/site/index.html', catalog: 'mobile/site/data/catalog.json', states: 12, components: 2, screens: 1, changed: false },
+      { name: 'site', kind: 'web-next', platforms: ['web'], site: '../site-captures/site/index.html', catalog: '../site-captures/site/data/catalog.json', states: 4, components: 1, screens: 2, changed: true },
     ],
     components: [
       { key: 'mobile:components/button.tsx#Button', app: 'mobile', name: 'Button', file: 'components/button.tsx' },
@@ -81,11 +83,17 @@ test("switching app or section points the frame at that app's board, and the add
   const win = openBoard('#/site/design-system')
   const doc = win.document
   assert.equal(doc.querySelector('iframe').getAttribute('src'), '../site-captures/site/index.html#/design-system')
+  // A recaptured app has a Changed section; the other has none.
+  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => node.textContent), ['Screens', 'Design system', 'Assets', 'Changed'])
   assert.deepEqual([...doc.querySelectorAll('.board-apps button')].map((node) => node.getAttribute('aria-selected')), ['false', 'true'])
   doc.querySelector('.board-apps button').dispatchEvent(new win.MouseEvent('click', { bubbles: true }))
   assert.equal(win.location.hash, '#/mobile/design-system')
   win.dispatchEvent(new win.HashChangeEvent('hashchange'))
   assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/design-system')
+  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => node.textContent), ['Screens', 'Design system', 'Assets'])
+  win.location.hash = '#/mobile/changed'
+  win.dispatchEvent(new win.HashChangeEvent('hashchange'))
+  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/screens')
   win.location.hash = '#/nobody/screens'
   win.dispatchEvent(new win.HashChangeEvent('hashchange'))
   assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/screens')

@@ -27,8 +27,8 @@ export type SiteSettings = SigmaBuildConfig['site'] & {
 
 const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** The page: the project's title, its settings inline, then the data and the views. */
-export const indexHtml = (settings: SiteSettings): string => `<!doctype html>
+/** The page: the project's title, its settings inline, then the data and the views; the Changed view once the app was recaptured. */
+export const indexHtml = (settings: SiteSettings, options: { changed?: boolean } = {}): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -47,7 +47,7 @@ export const indexHtml = (settings: SiteSettings): string => `<!doctype html>
 <script src="design-system.js"></script>
 <script src="screens.js"></script>
 <script src="assets.js"></script>
-<script src="site.js"></script>
+${options.changed ? '<script src="data/changed.js"></script>\n<script src="changed.js"></script>\n' : ''}<script src="site.js"></script>
 </body>
 </html>
 `
@@ -162,12 +162,16 @@ export const writeSite = (
   const manifest = readCaptureManifest(dir)
   const site = path.join(dir, 'site')
 
-  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings))
+  // A recapture's record (recapture.ts): each state it captured again, before and after.
+  const recaptured = path.join(dir, 'recaptures', 'latest.json')
+  const changed = existsSync(recaptured)
+  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { changed }))
   if (options.app) copyTokenAssets(site, catalog, options.app.root, options.app.assetsDir)
-  for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'screens.js', 'assets.js']) {
+  for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'screens.js', 'assets.js', ...(changed ? ['changed.js'] : [])]) {
     mkdirSync(site, { recursive: true })
     copyFileSync(path.join(SITE_SOURCE, asset), path.join(site, asset))
   }
+  if (changed) writeSiteFile(path.join(site, 'data', 'changed.js'), `window.SIGMA_CHANGED=${safeJson(JSON.parse(readFileSync(recaptured, 'utf8')))};\n`)
   writeSiteFile(path.join(site, 'data', 'stories.js'), `window.CANVAS_STORIES=${safeJson(buildStoryIndex(manifest))};\n`)
 
   writeSiteFile(path.join(site, 'data', 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`)

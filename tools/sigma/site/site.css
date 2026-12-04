@@ -912,3 +912,62 @@ body:has(.ds-viewport) {
   margin: 12px 0;
   overflow-wrap: anywhere;
 }
+
+/* ---------------------------------------------------------------- changed */
+.changed-meta {
+  margin: 12px 20px;
+}
+.changed-list {
+  display: grid;
+  gap: 16px;
+  padding: 0 20px 24px;
+}
+.changed-state {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--panel);
+}
+.changed-state header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.changed-state h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.changed-badge {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.changed-badge.changed {
+  color: var(--hover);
+  border-color: var(--hover);
+}
+.changed-badge.failed,
+.changed-badge.missing {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.changed-shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.changed-shot {
+  margin: 0;
+}
+.changed-shot img {
+  display: block;
+  max-height: 520px;
+  max-width: 100%;
+  border: 1px solid var(--line);
+}
+.changed-shot figcaption {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}

@@ -7,7 +7,14 @@
     ["screens", "Screens"],
     ["design-system", "Design system"],
     ["assets", "Assets"],
+    ["changed", "Changed"],
   ];
+  /* An app's sections: Changed only once it was recaptured. */
+  function viewsOf(app) {
+    return VIEWS.filter(function (view) {
+      return view[0] !== "changed" || app.changed;
+    });
+  }
   var PLATFORM_NAMES = { ios: "iOS", android: "Android", web: "Web" };
 
   function el(tag, props, children) {
@@ -32,7 +39,7 @@
         return entry.name === name;
       })[0] || board.apps[0];
     var view =
-      match && app.name === name && VIEWS.some(function (entry) {
+      match && app.name === name && viewsOf(app).some(function (entry) {
         return entry[0] === match[2];
       })
         ? match[2]
@@ -68,7 +75,7 @@
       apps.appendChild(tab);
     });
     views.textContent = "";
-    VIEWS.forEach(function (view) {
+    viewsOf(at.app).forEach(function (view) {
       var link = el("a", { href: "#/" + encodeURIComponent(at.app.name) + "/" + view[0], text: view[1] });
       if (view[0] === at.view) link.setAttribute("aria-current", "page");
       views.appendChild(link);

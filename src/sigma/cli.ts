@@ -54,9 +54,18 @@
 //        for (after the source's redact rules) and blocks the write until accepted. Exit 0 when
 //        written, 1 when nothing was, 2 on a bad call or a refusal.
 //
+//  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
+//      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
+//        the states their imports reach, captured again alone (`capture --only`), each before and
+//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt with a Changed
+//        view. Exit 0, 1 when a capture or the run failed, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]
+//      → recapture's selection alone, as JSON: per app, the changed files and the states they reach.
+//
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -118,6 +127,7 @@ import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts
 import { findDeclarations } from './sources.ts'
 import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection } from './reach.ts'
 import { hubApp, readHub } from './hub.ts'
+import { changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
 import { loadAnswerSet, readAnswersFile, storedRequestKey } from './data/answers.ts'
@@ -143,6 +153,7 @@ export {
   buildManifest,
   buildStoryIndex,
   buildTokenInventory,
+  changedFiles,
   buildWebCatalog,
   captureAll,
   clipReport,
@@ -254,6 +265,7 @@ export {
   routePathOf,
   runBuild,
   runHubBuild,
+  runRecapture,
   runSetup,
   runWebCapture,
   scalesOf,
@@ -614,6 +626,66 @@ async function installBrowserMain(args: string[]): Promise<number> {
   }
 }
 
+const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'
+const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]\n'
+
+/** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. */
+async function recaptureMain(args: string[], statesOnly: boolean): Promise<number> {
+  const usage = statesOnly ? STATES_USAGE : RECAPTURE_USAGE
+  const takesValue = new Set(['--hub', '--app', '--since', '--files'])
+  const given = new Map<string, string>()
+  let dryRun = statesOnly
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? ''
+    const value = args[at + 1]
+    if (takesValue.has(arg) && value !== undefined && !value.startsWith('--')) {
+      given.set(arg, value)
+      at++
+    } else if (arg === '--dry-run' && !statesOnly) dryRun = true
+    else {
+      process.stderr.write(usage)
+      return 2
+    }
+  }
+  const hub = given.get('--hub')
+  if (hub === undefined) {
+    process.stderr.write(usage)
+    return 2
+  }
+  try {
+    const files = given.get('--files')
+    const report = await runRecapture({
+      hub,
+      app: given.get('--app') ?? null,
+      since: given.get('--since') ?? 'HEAD',
+      files: files === undefined ? null : files.split(',').map((file) => file.trim()).filter((file) => file !== ''),
+      dryRun,
+      // The capture runs as its own command, its output shown as it goes.
+      capture: (captureArgs) =>
+        new Promise((done) => {
+          spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
+        }),
+      now: () => new Date(),
+      log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
+    })
+    if (statesOnly) {
+      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection }]))
+      process.stdout.write(`${JSON.stringify(out, null, 2)}\n`)
+      return 0
+    }
+    for (const app of report.apps) {
+      const reached = app.selection === null ? `skipped: ${app.skipped ?? ''}` : `${app.changed.length} changed files reach ${app.selection.states.length} states`
+      process.stdout.write(`${app.name}: ${reached}${app.captured ? `, captured again (exit ${app.exit ?? '?'}), recorded in ${app.record ?? ''}` : ''}\n`)
+      for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
+    }
+    if (report.board !== null) process.stdout.write(`${report.board}\n`)
+    return report.apps.some((app) => app.exit !== undefined && app.exit !== 0) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma ${statesOnly ? 'states' : 'recapture'}: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'install-browser') return installBrowserMain(rest)
@@ -624,9 +696,11 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'align') return alignMain(rest)
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
+  if (command === 'recapture') return recaptureMain(rest, false)
+  if (command === 'states') return recaptureMain(rest, true)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
   )
   return 2
 }

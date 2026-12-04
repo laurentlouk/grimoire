@@ -1,0 +1,209 @@
+// grimoire · tests for `sigma recapture` and `sigma states`: the files changed since a git ref, the
+// states their imports reach, a capture of only those, and the before/after the board shows.
+//   Run:  node tools/sigma/tests/recapture.test.mjs
+// The capture itself is a fake here (no device, no browser): it writes what a capture would.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { FIXTURE_APP, NEEDS_DEPS, SIGMA, fixtureConfig, openSite, catalogOf, FIXTURE_MANIFEST, sigma, story, testPng, texts } from './support.mjs'
+
+const run = (args) => spawnSync(process.execPath, [SIGMA, ...args], { encoding: 'utf8' })
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } })
+
+test('the changed files are those that differ from the ref, committed or not, and the new ones git does not ignore, from the app root', () => {
+  const repo = mkdtempSync(path.join(tmpdir(), 'sigma-git-'))
+  const app = path.join(repo, 'apps', 'mobile')
+  const write = (file, text) => {
+    mkdirSync(path.dirname(path.join(app, file)), { recursive: true })
+    writeFileSync(path.join(app, file), text)
+  }
+  git(repo, 'init', '-q')
+  write('a.ts', '1')
+  write('b.ts', '1')
+  write('.gitignore', 'ignored.ts\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'one')
+  write('a.ts', '2')
+  git(repo, 'commit', '-qam', 'two')
+  write('b.ts', '2')
+  write('new.ts', '1')
+  write('ignored.ts', '1')
+  writeFileSync(path.join(repo, 'outside.ts'), '1')
+  assert.deepEqual(sigma.changedFiles(app, 'HEAD~1'), ['a.ts', 'b.ts', 'new.ts'])
+  assert.deepEqual(sigma.changedFiles(app, 'HEAD'), ['b.ts', 'new.ts'])
+  assert.throws(() => sigma.changedFiles(app, 'nope'), /^Error: git cannot compare with nope: /)
+})
+
+/** A hub over the fixture app, captured once on iOS (both Pill stories and the tabs), its board built. */
+function writeHub() {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-recapture-'))
+  const json = (file, value) => {
+    mkdirSync(path.dirname(path.join(hub, file)), { recursive: true })
+    writeFileSync(path.join(hub, file), JSON.stringify(value))
+  }
+  json('grimoire.config.json', {
+    repos: [{ name: 'mobile', path: FIXTURE_APP }],
+    sigma: { apps: [{ name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] }], out: 'sigma/captures', publish: { target: 'local' } },
+  })
+  json('sigma/mobile/build.json', fixtureConfig())
+  json('sigma/mobile/capture.json', { outDir: 'sigma/captures/mobile' })
+  const dir = path.join(hub, 'sigma', 'captures', 'mobile')
+  const captured = (id, title, name, hash) => {
+    const entry = story(id, title, name, 'ios', { status: 'captured', hash })
+    entry.image = { hash, width: 4, height: 4 }
+    return entry
+  }
+  const stories = [captured('atoms-pill--time', 'Atoms/Pill', 'Time', 'pill1'), captured('molecules-toggletabs--first-active', 'Molecules/ToggleTabs', 'First Active', 'tabs1')]
+  const counts = { captured: 2, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json('sigma/captures/mobile/manifest.json', { version: 1, commit: 'c0ffee', treeHash: 'tree1', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  for (const entry of stories) {
+    json(`sigma/captures/mobile/${entry.tree}`, { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
+  }
+  return { hub, dir }
+}
+
+/** A capture that redraws every story `--only` matches with a new image, as a real one would after the edit. */
+const fakeCapture = (dir, calls) => async (args) => {
+  calls.push(args)
+  const only = new RegExp(args[args.indexOf('--only') + 1])
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  for (const entry of manifest.stories) {
+    if (!only.test(entry.id)) continue
+    entry.image = { hash: `${entry.image.hash}-after`, width: 4, height: 4 }
+    writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
+  }
+  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest))
+  return 0
+}
+
+const AT = new Date('2026-12-04T10:00:00.000Z')
+
+test('a dry run lists the states the change reaches (the Pill, and the tabs made of it), and captures nothing', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const calls = []
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['components/atoms/pill/pill.tsx'], dryRun: true, capture: async (args) => (calls.push(args), 0), now: () => AT })
+  assert.deepEqual(calls, [])
+  assert.deepEqual(report.apps, [
+    {
+      name: 'mobile',
+      changed: ['components/atoms/pill/pill.tsx'],
+      selection: {
+        states: [
+          { id: 'atoms-pill--time', platforms: ['ios'], via: ['components/atoms/pill/pill.tsx'] },
+          { id: 'molecules-toggletabs--first-active', platforms: ['ios'], via: ['components/atoms/pill/pill.tsx'] },
+        ],
+        unreached: [],
+        unmapped: [],
+      },
+      captured: false,
+    },
+  ])
+})
+
+test('a recapture captures only the states reached, records each before and after, and rebuilds the board with a Changed view', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const calls = []
+  const report = await sigma.runRecapture({ hub, app: 'mobile', since: 'HEAD', files: ['components/molecules/toggle-tabs/toggle-tabs.tsx'], dryRun: false, capture: fakeCapture(dir, calls), now: () => AT })
+  assert.deepEqual(calls, [['capture', '--hub', hub, '--app', FIXTURE_APP, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), '--only', '^(?:molecules-toggletabs--first-active)$', '--platform', 'ios']])
+  const record = JSON.parse(readFileSync(path.join(dir, 'recaptures', 'latest.json'), 'utf8'))
+  assert.deepEqual(record, {
+    version: 1,
+    at: '2026-12-04T10:00:00.000Z',
+    since: null,
+    files: ['components/molecules/toggle-tabs/toggle-tabs.tsx'],
+    states: [
+      {
+        id: 'molecules-toggletabs--first-active',
+        platform: 'ios',
+        title: 'Molecules/ToggleTabs',
+        name: 'First Active',
+        via: ['components/molecules/toggle-tabs/toggle-tabs.tsx'],
+        before: { hash: 'tabs1', width: 4, height: 4 },
+        after: { hash: 'tabs1-after', width: 4, height: 4 },
+        status: 'captured',
+        changed: true,
+      },
+    ],
+  })
+  assert.deepEqual(report.apps.map((app) => [app.name, app.captured, app.record]), [['mobile', true, path.join(dir, 'recaptures', 'latest.json')]])
+  assert.equal(report.board, path.join(hub, 'sigma', 'captures', 'index.html'))
+  // The app's board shows it.
+  assert.match(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), /<script src="data\/changed.js"><\/script>\n<script src="changed.js"><\/script>/)
+  assert.equal(readFileSync(path.join(dir, 'site', 'data', 'changed.js'), 'utf8'), `window.SIGMA_CHANGED=${JSON.stringify(record)};\n`)
+  assert.ok(existsSync(path.join(dir, 'site', 'changed.js')))
+  // And the board of all apps links to it.
+  assert.deepEqual(JSON.parse(readFileSync(path.join(hub, 'sigma', 'captures', 'board.json'), 'utf8')).apps.map((app) => [app.name, app.changed]), [['mobile', true]])
+})
+
+test('a change that reaches nothing captures nothing and leaves the last record', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const calls = []
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['utils/level-art.ts'], dryRun: false, capture: fakeCapture(dir, calls), now: () => AT })
+  assert.deepEqual(calls, [])
+  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['utils/level-art.ts'], selection: { states: [], unreached: ['utils/level-art.ts'], unmapped: [] }, captured: false }])
+  assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
+})
+
+test('an app with no capture config or no board yet is skipped with why', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub()
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['components/atoms/pill/pill.tsx'], dryRun: true, capture: async () => 0, now: () => AT })
+  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['components/atoms/pill/pill.tsx'], selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub}` }])
+})
+
+test('sigma states prints the selection as JSON; sigma recapture without --hub prints its usage', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const states = run(['states', '--hub', hub, '--files', 'components/atoms/text/text.tsx,components/atoms/pill/index.ts'])
+  assert.equal(states.status, 0, states.stderr)
+  assert.deepEqual(JSON.parse(states.stdout), {
+    mobile: {
+      changed: ['components/atoms/pill/index.ts', 'components/atoms/text/text.tsx'],
+      states: [
+        { id: 'atoms-pill--time', platforms: ['ios'], via: ['components/atoms/pill/index.ts', 'components/atoms/text/text.tsx'] },
+        { id: 'molecules-toggletabs--first-active', platforms: ['ios'], via: ['components/atoms/pill/index.ts', 'components/atoms/text/text.tsx'] },
+      ],
+      unreached: [],
+      unmapped: [],
+    },
+  })
+  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'
+  assert.deepEqual([run(['recapture']).status, run(['recapture']).stderr], [2, usage])
+  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]\n'])
+})
+
+test('the Changed view shows each recaptured state before and after, side by side, and links to it', { skip: NEEDS_DEPS }, () => {
+  const catalog = catalogOf({ root: FIXTURE_APP, manifest: FIXTURE_MANIFEST })
+  const changed = {
+    version: 1,
+    at: '2026-12-04T10:00:00.000Z',
+    since: 'HEAD',
+    files: ['components/atoms/pill/pill.tsx'],
+    states: [
+      { id: 'atoms-pill--time', platform: 'ios', title: 'Atoms/Pill', name: 'Time', via: ['components/atoms/pill/pill.tsx'], before: { hash: 'b1', width: 4, height: 4 }, after: { hash: 'a1', width: 4, height: 4 }, status: 'captured', changed: true },
+      { id: 'molecules-toggletabs--first-active', platform: 'ios', title: 'Molecules/ToggleTabs', name: 'First Active', via: ['components/atoms/pill/pill.tsx'], before: { hash: 't1', width: 4, height: 4 }, after: { hash: 't1', width: 4, height: 4 }, status: 'captured', changed: false },
+      { id: 'atoms-pill--xp', platform: 'ios', title: 'Atoms/Pill', name: 'Experience', via: ['components/atoms/pill/pill.tsx'], before: null, after: null, status: 'failed', changed: true },
+    ],
+  }
+  const doc = openSite(catalog, FIXTURE_MANIFEST, '#/changed', undefined, changed)
+  assert.ok(texts(doc.querySelectorAll('nav.views a')).includes('Changed'))
+  assert.equal(doc.querySelector('.changed-meta').textContent, 'Recaptured 2026-12-04 10:00 UTC · changes since HEAD · 3 states reached by 1 file: components/atoms/pill/pill.tsx')
+  const cards = [...doc.querySelectorAll('.changed-state')]
+  assert.deepEqual(
+    cards.map((card) => [card.querySelector('h3').textContent, card.querySelector('.changed-badge').textContent, [...card.querySelectorAll('img')].map((img) => img.getAttribute('src'))]),
+    [
+      ['Atoms/Pill / Time · iOS', 'changed', ['../images/b1.png', '../images/a1.png']],
+      ['Molecules/ToggleTabs / First Active · iOS', 'unchanged', ['../images/t1.png', '../images/t1.png']],
+      ['Atoms/Pill / Experience · iOS', 'failed', []],
+    ],
+  )
+  assert.equal(cards[0].querySelector('a').getAttribute('href'), '#/story/ios/atoms-pill--time')
+  assert.deepEqual(texts(cards[0].querySelectorAll('figcaption')), ['Before', 'After'])
+})
