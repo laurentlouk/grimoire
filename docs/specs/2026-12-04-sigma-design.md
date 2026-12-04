@@ -112,11 +112,12 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Metro's `getModulesRunBeforeMainModule` was probed first and rejected: it runs only modules already in the graph and never adds one.
 - **Sigma's runtime** holds the collector, the decorator, the network guard and the control-server client.
 - **The app's side** is plain values it owns:
-  - its capture flag (`EXPO_PUBLIC_*`, named in the config);
+  - capture mode, which is `sigma !== null`: loaded means a capture run, and no flag is read;
   - the still props it spreads;
   - its fixtures' answers, with `Symbol.for('sigma.still-loading')` for "still loading";
   - its capture database.
-  None of it imports Sigma.
+  None of it imports Sigma. The app files that need capture mode use the same two lines.
+- **The contract** is `tools/sigma/app/CONTRACT.md`.
 - **The setup** shows the contract, writes nothing in the app without consent, and checks the hook on each run. A missing hook is reported with the line to add.
 - **The runtime's tests** need React Native. They run under the consuming app's Jest (its preset), as part of the local `sigma:verify`, never in grimoire's CI.
 - Rejected:
