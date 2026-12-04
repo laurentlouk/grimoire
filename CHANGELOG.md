@@ -15,6 +15,15 @@ The first slice of Sigma, the design board built from a project's code (spec `do
 - **Checked on the reference project's canvas capture** (1,590 stories, 499 components): no difference with itself, and exactly three with a copy where one image, one token and one tree node were altered.
 - **The `sigma` skill**, with `compare` only.
 - **`npm test`** runs `tools/sigma/tests`.
+- **`sigma discover --hub <dir>`** reads every app of a hub from its files and writes nothing: the repos `grimoire.config.json` lists, and the hub itself when it is an app.
+  - It reports each app's kind, its Storybook and Sigma's hook, its routes with their dynamic segments, its components and atomic levels, and its token files.
+  - It lists data sources with their env-var seam (or "no seam") and creative-development candidates with the routes that reach them.
+  - It lists the simulators and AVDs a capture can pin, and boots nothing.
+- **`sigma setup --hub <dir>`** turns a discovery into the hub's files, after its questions: which apps, the publish target, devices, creative development. It prints the questions and writes nothing until `--answers` or `--yes`.
+  - It merges the `sigma` block into `grimoire.config.json` through `scripts/config-merge.mjs`. The block only grows.
+  - It drafts each app's `sigma/<name>/build.json` and, for a React Native app with Storybook, `capture.json`. What discovery cannot know is a `$todo` in the file.
+  - It never writes over a file: an existing one is compared with the draft and reported. It never edits an app: a missing hook is shown with CONTRACT.md's lines.
+  - Run again, it is the update: new and gone apps are reported, and only what is new is asked.
 
 ## 0.62.1 — what the graph's outcome test and its three PRs taught
 

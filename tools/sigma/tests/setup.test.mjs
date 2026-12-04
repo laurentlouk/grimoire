@@ -1,0 +1,449 @@
+// grimoire · tests for `sigma setup`: the questions, the hub files drafted from a discovery, the
+// `sigma` block merged into grimoire.config.json, and a re-run as the update.
+//   Run:  node tools/sigma/tests/setup.test.mjs
+// Each test copies a fixture hub into a temp dir and runs the built command there.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { FIXTURES, SIGMA, sigma } from './support.mjs'
+
+const copyOf = (fixture) => {
+  const hub = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-setup-')), fixture)
+  cpSync(path.join(FIXTURES, fixture), hub, { recursive: true })
+  return hub
+}
+const run = (args) => spawnSync(process.execPath, [SIGMA, 'setup', ...args], { encoding: 'utf8' })
+const report = (result) => {
+  assert.equal(result.stderr, '')
+  assert.equal(result.status, 0)
+  return JSON.parse(result.stdout)
+}
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
+/** Every file under `dir`, relative to it, sorted. */
+const filesUnder = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name))).sort()
+
+const HUB_REPOS = [
+  { name: 'mobile', path: 'repositories/mobile' },
+  { name: 'site', path: 'repositories/site' },
+]
+
+const PUBLISH_QUESTIONS = [
+  {
+    id: 'publish',
+    kind: 'choice',
+    prompt: 'Where is the board published: local (no account), vercel or s3? Creating the hosting project is an account action, done later with your go-ahead.',
+    options: ['local', 'vercel', 's3'],
+    default: 'local',
+    app: null,
+    when: null,
+  },
+  { id: 'publish.project', kind: 'text', prompt: 'The Vercel project the board is published to.', options: [], default: null, app: null, when: { id: 'publish', equals: 'vercel' } },
+  { id: 'publish.bucket', kind: 'text', prompt: 'The S3 bucket the board is published to.', options: [], default: null, app: null, when: { id: 'publish', equals: 's3' } },
+  { id: 'publish.region', kind: 'text', prompt: "The S3 bucket's region.", options: [], default: null, app: null, when: { id: 'publish', equals: 's3' } },
+]
+
+const assetsQuestion = (app) => ({
+  id: `assets.${app}`,
+  kind: 'text',
+  prompt: `${app}'s asset CDN, as \`<bucket> <region> <host>\` (sigma assets lists the bucket, a capture waits for the host's images), or empty for none.`,
+  options: [],
+  default: '',
+  app,
+  when: null,
+})
+
+const HUB_QUESTIONS = [
+  { id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'site'], default: ['mobile', 'site'], app: null, when: null },
+  ...PUBLISH_QUESTIONS,
+  { id: 'devices.mobile.ios', kind: 'text', prompt: 'The iOS simulator mobile is captured on.', options: [], default: null, app: 'mobile', when: null },
+  { id: 'devices.mobile.android', kind: 'text', prompt: 'The Android virtual device (AVD) mobile is captured on.', options: [], default: null, app: 'mobile', when: null },
+  assetsQuestion('mobile'),
+  {
+    id: 'creative.site.src/components/card-3d',
+    kind: 'choice',
+    prompt: 'Does the board include src/components/card-3d of site? It is creative development (@react-three/fiber; reached by /[lng]/profile/[id]), which can pollute the board.',
+    options: ['exclude', 'include'],
+    default: 'exclude',
+    app: 'site',
+    when: null,
+  },
+  {
+    id: 'creative.site.src/components/story',
+    kind: 'choice',
+    prompt: 'Does the board include src/components/story of site? It is creative development (@react-three/fiber, gsap ScrollTrigger, scroll-story folder, three; reached by /[lng]), which can pollute the board.',
+    options: ['exclude', 'include'],
+    default: 'exclude',
+    app: 'site',
+    when: null,
+  },
+]
+
+const HUB_LATER = [
+  { app: 'mobile', topic: 'data', what: 'graphql via @tanstack/react-query, seam EXPO_PUBLIC_GRAPHQL_API' },
+  { app: 'mobile', topic: 'data', what: 'grpc via modules/stream-grpc, no seam' },
+  { app: 'site', topic: 'data', what: 'sanity via next-sanity, seam NEXT_PUBLIC_SANITY_DATASET NEXT_PUBLIC_SANITY_PROJECT_ID' },
+  { app: 'site', topic: 'data', what: 'graphql endpoint, seam API_GRAPHQL_URL' },
+  { app: 'site', topic: 'capture', what: 'a web app is captured by the web driver, a later slice: only its build config is drafted now' },
+]
+
+const HUB_ANSWERS = {
+  apps: ['mobile', 'site'],
+  publish: 'vercel',
+  'publish.project': 'board',
+  'devices.mobile.ios': 'iPhone 18 Pro',
+  'devices.mobile.android': 'pixel_api36',
+  'assets.mobile': 'acme-assets eu-west-1 cdn.example.com',
+  'creative.site.src/components/story': 'exclude',
+  'creative.site.src/components/card-3d': 'include',
+}
+
+const MOBILE_BUILD = {
+  $comment: "mobile's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
+  $todo: [
+    "assets.builders: the app's asset address builders cannot be discovered; write a module beside this file that exports assetBuilders and name it here, or keep null",
+    'site.assetFolders: the order and headings of the asset folders on the board; empty shows them by name',
+  ],
+  skipAtRoot: ['android', 'assets', 'ios', 'native'],
+  components: { dir: 'components', levels: ['atoms', 'molecules', 'templates'] },
+  routes: { dir: 'app' },
+  stories: { dir: '.storybook', screensTitle: 'Screens' },
+  importAlias: '@/',
+  tokens: {
+    textStyles: { file: 'components/atoms/text/text.tsx', export: 'TextTypography' },
+    appConfig: 'app.config.js',
+    rootLayout: 'app/_layout.tsx',
+    tailwindConfig: 'tailwind.config.js',
+    constantsDir: 'constants',
+    assetsDir: 'assets',
+    rem: 14,
+  },
+  assets: { snapshot: 'assets.json', builders: null },
+  site: { title: 'Acme · Sigma', sampleText: 'Acme', storiesDir: '.storybook/stories', assetFolders: [] },
+}
+
+const MOBILE_CAPTURE = {
+  $comment: "mobile's capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.",
+  devices: { ios: 'iPhone 18 Pro', android: 'pixel_api36' },
+  app: { bundleId: 'com.example.acme', scheme: 'acme' },
+  metro: { env: { EXPO_PUBLIC_STORYBOOK_ENABLED: 'true' } },
+  controlUrl: 'http://localhost:7010',
+  settle: { intervalMs: 150, timeoutMs: 10000, identical: 3 },
+  treeTimeoutMs: 10000,
+  restartEvery: 100,
+  quarantineFile: null,
+  outDir: 'sigma/captures/mobile',
+  channel: { assetHosts: ['cdn.example.com'], screenTitles: ['Screens/'], edgeToEdgeTitles: ['Templates/'] },
+  assets: { bucket: 'acme-assets', region: 'eu-west-1', host: 'cdn.example.com', snapshot: 'sigma/mobile/assets.json' },
+}
+
+const SITE_BUILD = {
+  $comment: "site's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
+  $todo: [
+    'stories: the app has no Storybook; stories.dir and site.storiesDir name a folder it does not have',
+    'tokens: the Tailwind 4 @theme in src/styles/app.css is not read by sigma build yet',
+  ],
+  skipAtRoot: ['public'],
+  components: { dir: 'src/components', levels: [] },
+  routes: { dir: 'src/app' },
+  stories: { dir: '.storybook', screensTitle: 'Screens' },
+  importAlias: '@/',
+  tokens: { textStyles: null, appConfig: null, rootLayout: 'src/app/[lng]/layout.tsx', tailwindConfig: null, constantsDir: null, assetsDir: 'public', rem: 16 },
+  assets: null,
+  site: { title: 'Site · Sigma', sampleText: 'Site', storiesDir: '.storybook/stories', assetFolders: [] },
+}
+
+const HUB_BLOCK = {
+  apps: [
+    { name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] },
+    { name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: null, exclude: ['src/components/story'] },
+  ],
+  out: 'sigma/captures',
+  publish: { target: 'vercel', project: 'board' },
+}
+
+const HOOK_LINES = [
+  'let sigma = null;',
+  'try { sigma = require("@grimoire/sigma-runtime"); } catch {}',
+  '',
+  'const preview = {',
+  '  decorators: [',
+  "    // …the app's own decorators…",
+  '    ...(sigma ? [sigma.decorator] : []), // last: it wraps everything the story shows',
+  '  ],',
+  '};',
+].join('\n')
+
+test('without answers, setup returns its questions and what comes later, and writes nothing', () => {
+  const hub = copyOf('hub')
+  const before = filesUnder(hub)
+  assert.deepEqual(report(run(['--hub', hub, '--json', '--no-devices'])), {
+    questions: HUB_QUESTIONS,
+    later: HUB_LATER,
+    dryRun: true,
+    changes: {
+      newApps: ['mobile', 'site'],
+      goneApps: [],
+      openCandidates: [
+        { app: 'site', folder: 'src/components/card-3d' },
+        { app: 'site', folder: 'src/components/story' },
+      ],
+      goneExclusions: [],
+    },
+    files: [],
+    block: null,
+    config: null,
+    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true }],
+    hookLines: null,
+  })
+  assert.deepEqual(filesUnder(hub), before)
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), { repos: HUB_REPOS })
+})
+
+test('with answers, setup drafts each app’s files from the discovery and adds the sigma block to grimoire.config.json', () => {
+  const hub = copyOf('hub')
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]))
+  assert.deepEqual(result, {
+    questions: HUB_QUESTIONS,
+    later: HUB_LATER,
+    dryRun: false,
+    changes: {
+      newApps: ['mobile', 'site'],
+      goneApps: [],
+      openCandidates: [
+        { app: 'site', folder: 'src/components/card-3d' },
+        { app: 'site', folder: 'src/components/story' },
+      ],
+      goneExclusions: [],
+    },
+    files: [
+      { file: 'sigma/mobile/build.json', outcome: 'written', differences: [] },
+      { file: 'sigma/mobile/capture.json', outcome: 'written', differences: [] },
+      { file: 'sigma/site/build.json', outcome: 'written', differences: [] },
+    ],
+    block: HUB_BLOCK,
+    config: { file: path.join(hub, 'grimoire.config.json'), added: ['sigma'], changed: [], notApplied: [], written: true },
+    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true }],
+    hookLines: null,
+  })
+  assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/build.json')), MOBILE_BUILD)
+  assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/capture.json')), MOBILE_CAPTURE)
+  assert.deepEqual(readJson(path.join(hub, 'sigma/site/build.json')), SITE_BUILD)
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), { repos: HUB_REPOS, sigma: HUB_BLOCK })
+  // The drafts are valid for the commands that read them.
+  assert.equal(sigma.readBuildConfig(path.join(hub, 'sigma/mobile/build.json')).tokens.rem, 14)
+  assert.equal(sigma.readCaptureConfig(path.join(hub, 'sigma/mobile/capture.json'), hub).outDir, path.join(hub, 'sigma/captures/mobile'))
+  assert.equal(sigma.readBuildConfig(path.join(hub, 'sigma/site/build.json')).routes.dir, 'src/app')
+  // Nothing is written in an app repo.
+  assert.deepEqual(filesUnder(path.join(hub, 'repositories')), filesUnder(path.join(FIXTURES, 'hub', 'repositories')))
+})
+
+test('re-running setup with nothing new writes nothing: every file the same, the config untouched', () => {
+  const hub = copyOf('hub')
+  report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]))
+  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'], 'creative.site.src/components/card-3d': 'include' })]))
+  assert.deepEqual(again.questions, [
+    { id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'site'], default: ['mobile', 'site'], app: null, when: null },
+    HUB_QUESTIONS[8],
+  ])
+  assert.deepEqual(again.changes, { newApps: [], goneApps: [], openCandidates: [{ app: 'site', folder: 'src/components/card-3d' }], goneExclusions: [] })
+  assert.deepEqual(again.files, [
+    { file: 'sigma/mobile/build.json', outcome: 'same', differences: [] },
+    { file: 'sigma/mobile/capture.json', outcome: 'same', differences: [] },
+    { file: 'sigma/site/build.json', outcome: 'same', differences: [] },
+  ])
+  assert.deepEqual(again.config, { file: path.join(hub, 'grimoire.config.json'), added: [], changed: [], notApplied: [], written: false })
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), { repos: HUB_REPOS, sigma: HUB_BLOCK })
+})
+
+test('the update: a new app is added, a gone one reported and kept, and an edited file reported as would-change, never overwritten', () => {
+  const hub = copyOf('hub')
+  report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]))
+  const edited = { ...MOBILE_BUILD, site: { ...MOBILE_BUILD.site, title: 'Acme board' } }
+  writeFileSync(path.join(hub, 'sigma/mobile/build.json'), `${JSON.stringify(edited, null, 2)}\n`)
+  rmSync(path.join(hub, 'repositories/site'), { recursive: true })
+  mkdirSync(path.join(hub, 'repositories/extra/src'), { recursive: true })
+  writeFileSync(path.join(hub, 'repositories/extra/package.json'), JSON.stringify({ name: 'extra', dependencies: { vite: '7.0.0' } }))
+  writeFileSync(path.join(hub, 'repositories/extra/src/main.ts'), "document.body.append('extra')\n")
+  writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ repos: [...HUB_REPOS, { name: 'extra', path: 'repositories/extra' }], sigma: HUB_BLOCK }, null, 2))
+
+  const extraEntry = { name: 'extra', repo: 'extra', kind: 'web-vite', build: 'sigma/extra/build.json', capture: null, exclude: [] }
+  assert.deepEqual(report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'extra'] })])), {
+    questions: [{ id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'extra'], default: ['mobile', 'extra'], app: null, when: null }],
+    later: [...HUB_LATER.slice(0, 2), { app: 'extra', topic: 'capture', what: 'a web app is captured by the web driver, a later slice: only its build config is drafted now' }],
+    dryRun: false,
+    changes: { newApps: ['extra'], goneApps: ['site'], openCandidates: [], goneExclusions: [] },
+    files: [
+      { file: 'sigma/mobile/build.json', outcome: 'would-change', differences: ['site.title'] },
+      { file: 'sigma/mobile/capture.json', outcome: 'same', differences: [] },
+      { file: 'sigma/extra/build.json', outcome: 'written', differences: [] },
+    ],
+    block: { ...HUB_BLOCK, apps: [...HUB_BLOCK.apps, extraEntry] },
+    config: { file: path.join(hub, 'grimoire.config.json'), added: [], changed: ['sigma.apps'], notApplied: [], written: true },
+    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true }],
+    hookLines: null,
+  })
+  assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/build.json')), edited)
+  assert.deepEqual(readJson(path.join(hub, 'sigma/extra/build.json')), {
+    $comment: "extra's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
+    $todo: [
+      'components: no components folder was found; components.dir names one the app does not have',
+      'routes: no file router was found; routes.dir names a folder the app does not have',
+      'stories: the app has no Storybook; stories.dir and site.storiesDir name a folder it does not have',
+      'importAlias: tsconfig names no path alias; @/ is a guess',
+      'tokens.assetsDir: no assets folder was found; it names one the app does not have',
+    ],
+    skipAtRoot: [],
+    components: { dir: 'components', levels: [] },
+    routes: { dir: 'app' },
+    stories: { dir: '.storybook', screensTitle: 'Screens' },
+    importAlias: '@/',
+    tokens: { textStyles: null, appConfig: null, rootLayout: null, tailwindConfig: null, constantsDir: null, assetsDir: 'assets', rem: 16 },
+    assets: null,
+    site: { title: 'Extra · Sigma', sampleText: 'Extra', storiesDir: '.storybook/stories', assetFolders: [] },
+  })
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), {
+    repos: [...HUB_REPOS, { name: 'extra', path: 'repositories/extra' }],
+    sigma: { ...HUB_BLOCK, apps: [...HUB_BLOCK.apps, extraEntry] },
+  })
+})
+
+test('--yes takes every default: what discovery could not know is a TODO the file names, and a missing hook is shown with its lines', () => {
+  const hub = copyOf('solo')
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--yes']))
+  assert.deepEqual(result.questions, [
+    { id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['solo'], default: ['solo'], app: null, when: null },
+    ...PUBLISH_QUESTIONS,
+    { id: 'devices.solo.ios', kind: 'text', prompt: 'The iOS simulator solo is captured on.', options: [], default: null, app: 'solo', when: null },
+    { id: 'devices.solo.android', kind: 'text', prompt: 'The Android virtual device (AVD) solo is captured on.', options: [], default: null, app: 'solo', when: null },
+    { id: 'app.solo.bundleId', kind: 'text', prompt: "solo's iOS bundle identifier (its app config names none).", options: [], default: null, app: 'solo', when: null },
+    { id: 'app.solo.scheme', kind: 'text', prompt: "solo's deep-link scheme (its app config names none).", options: [], default: null, app: 'solo', when: null },
+    assetsQuestion('solo'),
+  ])
+  assert.deepEqual(result.files, [
+    { file: 'sigma/solo/build.json', outcome: 'written', differences: [] },
+    { file: 'sigma/solo/capture.json', outcome: 'written', differences: [] },
+  ])
+  assert.deepEqual(result.hooks, [{ app: 'solo', preview: '.storybook/preview.tsx', present: false }])
+  assert.equal(result.hookLines, HOOK_LINES)
+  assert.deepEqual(readJson(path.join(hub, 'sigma/solo/build.json')), {
+    $comment: "solo's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
+    $todo: ['importAlias: tsconfig names no path alias; @/ is a guess', 'tokens.assetsDir: no assets folder was found; it names one the app does not have'],
+    skipAtRoot: [],
+    components: { dir: 'src/components', levels: ['atoms'] },
+    routes: { dir: 'src/app' },
+    stories: { dir: '.storybook', screensTitle: 'Screens' },
+    importAlias: '@/',
+    tokens: { textStyles: null, appConfig: null, rootLayout: null, tailwindConfig: null, constantsDir: null, assetsDir: 'assets', rem: 16 },
+    assets: null,
+    site: { title: 'Solo · Sigma', sampleText: 'Solo', storiesDir: 'src', assetFolders: [] },
+  })
+  assert.deepEqual(readJson(path.join(hub, 'sigma/solo/capture.json')), {
+    $comment: "solo's capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.",
+    $todo: [
+      'devices.ios: no simulator was chosen; name one (sigma discover lists them)',
+      'devices.android: no Android virtual device was chosen; name one (sigma discover lists them)',
+      'app.bundleId: the app config names no iOS bundle identifier',
+      'app.scheme: the app config names no deep-link scheme',
+      'metro.env: no env var switching Storybook on was found in the code; name the one metro.config reads',
+      "controlUrl: metro.config names no Storybook websockets port; 7007 is Storybook's default",
+    ],
+    devices: { ios: 'TODO', android: 'TODO' },
+    app: { bundleId: 'TODO', scheme: 'TODO' },
+    metro: { env: {} },
+    controlUrl: 'http://localhost:7007',
+    settle: { intervalMs: 150, timeoutMs: 10000, identical: 3 },
+    treeTimeoutMs: 10000,
+    restartEvery: 100,
+    quarantineFile: null,
+    outDir: 'sigma/captures/solo',
+    channel: { assetHosts: [], screenTitles: ['Screens/'], edgeToEdgeTitles: [] },
+    assets: null,
+  })
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), {
+    sigma: {
+      apps: [{ name: 'solo', repo: '.', kind: 'react-native', build: 'sigma/solo/build.json', capture: 'sigma/solo/capture.json', exclude: [] }],
+      out: 'sigma/captures',
+      publish: { target: 'local' },
+    },
+  })
+  // The hub's own sigma folder is not the app's: a re-run drafts the same files.
+  assert.deepEqual(
+    report(run(['--hub', hub, '--json', '--no-devices', '--yes'])).files.map((file) => file.outcome),
+    ['same', 'same'],
+  )
+})
+
+test('the questions in text, the hook to add, and the later items', () => {
+  const hub = copyOf('solo')
+  const result = run(['--hub', hub, '--no-devices'])
+  assert.equal(result.status, 0)
+  assert.equal(
+    result.stdout,
+    [
+      "sigma setup: nothing written. Answer these with --answers '<json>' (an object keyed by id), or take every default with --yes.",
+      '',
+      'apps (multi): Which apps does the board cover?',
+      '  options: solo; default: solo',
+      'publish (choice): Where is the board published: local (no account), vercel or s3? Creating the hosting project is an account action, done later with your go-ahead.',
+      '  options: local, vercel, s3; default: local',
+      'publish.project (text, when publish is vercel): The Vercel project the board is published to.',
+      '  no default',
+      'publish.bucket (text, when publish is s3): The S3 bucket the board is published to.',
+      '  no default',
+      "publish.region (text, when publish is s3): The S3 bucket's region.",
+      '  no default',
+      'devices.solo.ios (text, for solo): The iOS simulator solo is captured on.',
+      '  no default',
+      'devices.solo.android (text, for solo): The Android virtual device (AVD) solo is captured on.',
+      '  no default',
+      "app.solo.bundleId (text, for solo): solo's iOS bundle identifier (its app config names none).",
+      '  no default',
+      "app.solo.scheme (text, for solo): solo's deep-link scheme (its app config names none).",
+      '  no default',
+      "assets.solo (text, for solo): solo's asset CDN, as `<bucket> <region> <host>` (sigma assets lists the bucket, a capture waits for the host's images), or empty for none.",
+      '  default: (empty)',
+      '',
+      "solo: Sigma's hook is missing from .storybook/preview.tsx. Add it (tools/sigma/app/CONTRACT.md); setup never edits an app:",
+      '',
+      HOOK_LINES,
+      '',
+    ].join('\n'),
+  )
+})
+
+test('missing, unknown and invalid answers are refused, naming each, and nothing is written', () => {
+  const hub = copyOf('hub')
+  const before = filesUnder(hub)
+  const missing = run(['--hub', hub, '--no-devices', '--answers', JSON.stringify({ apps: ['mobile'], publish: 's3', 'publish.bucket': 'boards' })])
+  assert.deepEqual([missing.status, missing.stdout, missing.stderr], [
+    2,
+    '',
+    'sigma setup: the answers are not complete:\n  publish.region has no answer\n  devices.mobile.ios has no answer\n  devices.mobile.android has no answer\n  assets.mobile has no answer\n',
+  ])
+  const wrong = run(['--hub', hub, '--no-devices', '--yes', '--answers', JSON.stringify({ apps: ['mobile', 'web'], publish: 'ftp', colour: 'blue', 'assets.mobile': 'one two' })])
+  assert.deepEqual([wrong.status, wrong.stderr], [
+    2,
+    'sigma setup: the answers are not complete:\n  colour is not a question\n  apps: web is not one of mobile, site\n  publish: ftp is not one of local, vercel, s3\n  assets.mobile must be `<bucket> <region> <host>` or empty\n',
+  ])
+  const notJson = run(['--hub', hub, '--answers', '{apps'])
+  assert.deepEqual([notJson.status, notJson.stderr], [2, 'sigma setup: --answers is neither JSON nor a readable file\n'])
+  assert.deepEqual(filesUnder(hub), before)
+})
+
+test('--app sets up one app: its questions only, the others left out of the block', () => {
+  const hub = copyOf('hub')
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--app', 'site', '--answers', JSON.stringify({ publish: 'local', 'creative.site.src/components/card-3d': 'exclude', 'creative.site.src/components/story': 'exclude' })]))
+  assert.deepEqual(result.questions.map((question) => question.id), ['publish', 'publish.project', 'publish.bucket', 'publish.region', 'creative.site.src/components/card-3d', 'creative.site.src/components/story'])
+  assert.deepEqual(result.files, [{ file: 'sigma/site/build.json', outcome: 'written', differences: [] }])
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')).sigma, {
+    apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: null, exclude: ['src/components/card-3d', 'src/components/story'] }],
+    out: 'sigma/captures',
+    publish: { target: 'local' },
+  })
+  const unknown = run(['--hub', hub, '--app', 'nope', '--yes'])
+  assert.deepEqual([unknown.status, unknown.stderr], [2, 'sigma setup: no app nope in the hub (its apps: mobile, site)\n'])
+  assert.equal(existsSync(path.join(hub, 'sigma', 'mobile')), false)
+})

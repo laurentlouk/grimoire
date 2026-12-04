@@ -35,6 +35,14 @@
 //        never booted; --no-devices skips them). Writes nothing. Exit 0, 1 when the hub cannot be
 //        read, 2 on a bad call.
 //
+//  node tools/sigma/sigma.mjs setup --hub <dir> [--app <name>] [--yes] [--answers <json|file>] [--json] [--no-devices]
+//      → the discovery turned into the hub's files: the `sigma` block of grimoire.config.json
+//        (through scripts/config-merge.mjs, only ever growing) and each app's sigma/<name>/build.json
+//        and, for a React Native app with Storybook, capture.json. Without --answers or --yes it
+//        prints its questions and writes nothing. It never writes over a file (an existing one is
+//        compared with the draft), never edits an app (a missing Sigma hook is shown with the lines
+//        to add), and re-run it is the update. Exit 0, 1 when it failed, 2 on a bad call or answers.
+//
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
 import { execFile } from 'node:child_process'
@@ -83,6 +91,8 @@ import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
 import { devicesOf, discoverApp, discoverHub, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
+import { draftBuildConfig, draftCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
+import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
@@ -122,6 +132,8 @@ export {
   devicesOf,
   discoverApp,
   discoverHub,
+  draftBuildConfig,
+  draftCaptureConfig,
   encodePng,
   findBootedSimulator,
   findEmulatorForAvd,
@@ -130,12 +142,16 @@ export {
   fontFacesOf,
   formatDiscovery,
   formatReport,
+  formatSetupReport,
   groupsOf,
   hasVisibleContent,
+  hookLinesOf,
   imageHash,
   indexHtml,
   isAssetCdnUri,
   isRouteFile,
+  jsonDifferences,
+  laterItems,
   launchCommands,
   levelOf,
   listAssetSnapshot,
@@ -172,11 +188,15 @@ export {
   readPngSize,
   readTreeOf,
   repeatedImageRuns,
+  resolveAnswers,
   routePathOf,
   runBuild,
+  runSetup,
   scalesOf,
   settle,
   SettleTimeoutError,
+  SetupAnswerError,
+  setupQuestions,
   sigmaCacheDir,
   spawnProcess,
   storyArea,
@@ -366,6 +386,59 @@ function discoverMain(args: string[]): number {
   }
 }
 
+const SETUP_USAGE = 'usage: sigma setup --hub <dir> [--app <name>] [--yes] [--answers <json|file>] [--json] [--no-devices]\n'
+
+/** `--answers`: inline JSON (it starts with `{`), else a file holding it; an object of strings and lists of strings. */
+function readAnswers(value: string): SetupAnswers {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8'))
+  } catch {
+    throw new SetupAnswerError('--answers is neither JSON nor a readable file')
+  }
+  const fits = (item: unknown): boolean => typeof item === 'string' || (Array.isArray(item) && item.every((inner) => typeof inner === 'string'))
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || !Object.values(parsed).every(fits)) {
+    throw new SetupAnswerError('--answers must be a JSON object of strings and lists of strings, keyed by question id')
+  }
+  return parsed as SetupAnswers
+}
+
+function setupMain(args: string[]): number {
+  const takesValue = new Set(['--hub', '--app', '--answers'])
+  const flags = new Set(['--yes', '--json', '--no-devices'])
+  const given = new Map<string, string>()
+  const switches = new Set<string>()
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? ''
+    const value = args[at + 1]
+    if (takesValue.has(arg) && value !== undefined && !value.startsWith('--')) {
+      given.set(arg, value)
+      at++
+    } else if (flags.has(arg)) switches.add(arg)
+    else {
+      process.stderr.write(SETUP_USAGE)
+      return 2
+    }
+  }
+  const hub = given.get('--hub')
+  if (hub === undefined) {
+    process.stderr.write(SETUP_USAGE)
+    return 2
+  }
+  try {
+    const answersArg = given.get('--answers')
+    const answers = answersArg === undefined ? null : readAnswers(answersArg)
+    const root = resolve(hub)
+    const discovery = discoverHub(root, { inventory: switches.has('--no-devices') ? null : listDeviceInventory() })
+    const report = runSetup({ hub: root, discovery, only: given.get('--app') ?? null, answers, yes: switches.has('--yes') })
+    process.stdout.write(switches.has('--json') ? `${JSON.stringify(report, null, 2)}\n` : formatSetupReport(report))
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma setup: ${error instanceof Error ? error.message : String(error)}\n`)
+    return error instanceof SetupAnswerError ? 2 : 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'compare') return compareMain(rest)
@@ -374,8 +447,9 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'assets') return assetsMain(rest)
   if (command === 'align') return alignMain(rest)
   if (command === 'discover') return discoverMain(rest)
+  if (command === 'setup') return setupMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n`,
+    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
   )
   return 2
 }

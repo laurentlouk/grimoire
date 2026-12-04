@@ -572,7 +572,8 @@ export function discoverHub(hub: string, { inventory }: { inventory: DeviceInven
   const apps = repos.map((repo) => discoverApp(path.resolve(hub, repo.path), repo.name, repo.path))
   const listsHub = repos.some((repo) => path.resolve(hub, repo.path) === path.resolve(hub))
   if (!listsHub) {
-    const inside = repos.map((repo) => path.relative(path.resolve(hub), path.resolve(hub, repo.path)).split(path.sep).join('/')).filter((rel) => rel !== '' && !rel.startsWith('..'))
+    // The repos the hub lists inside itself, and its own sigma folder (setup's files), are not the hub app's code.
+    const inside = [...repos.map((repo) => path.relative(path.resolve(hub), path.resolve(hub, repo.path)).split(path.sep).join('/')).filter((rel) => rel !== '' && !rel.startsWith('..')), 'sigma']
     const own = discoverApp(hub, path.basename(path.resolve(hub)), '.', inside)
     if (own.kind !== 'none') apps.push(own)
   }

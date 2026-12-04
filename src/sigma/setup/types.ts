@@ -147,8 +147,8 @@ export type SetupQuestion = {
   when: { id: string; equals: string } | null
 }
 
-/** Something setup lists for a later step, never asked now (data capture is consented in its own slice). */
-export type LaterItem = { app: string; topic: 'data'; what: string }
+/** Something setup lists for a later step, never asked now: a data source (its capture is consented in its own slice, spec D7), or an app whose capture comes later (the web driver, routes without Storybook). */
+export type LaterItem = { app: string; topic: 'data' | 'capture'; what: string }
 
 export type SetupAnswers = Record<string, string | string[]>
 
@@ -176,18 +176,21 @@ export type SetupReport = {
   later: LaterItem[]
   /** True when nothing was written: no answers and no `--yes`. */
   dryRun: boolean
-  /** Against the hub's current `sigma` block: apps new to it, apps it lists that discovery no longer finds, candidates and exclusions. */
+  /**
+   * Against the hub's current `sigma` block: apps new to it, apps it lists that discovery no longer
+   * finds, creative candidates it does not exclude (asked again), and excluded folders that are gone.
+   */
   changes: {
     newApps: string[]
     goneApps: string[]
-    newCandidates: { app: string; folder: string }[]
+    openCandidates: { app: string; folder: string }[]
     goneExclusions: { app: string; folder: string }[]
   }
   files: FileOutcome[]
   /** The `sigma` block as proposed (the hub's existing one with only additions). */
   block: SigmaBlock | null
-  /** What config-merge printed for grimoire.config.json. */
-  configMerge: string | null
+  /** What config-merge did to the hub's grimoire.config.json: the paths it added, the approved changes, those it left, and whether it wrote. */
+  config: { file: string; added: string[]; changed: string[]; notApplied: string[]; written: boolean } | null
   /** React Native apps with Storybook: whether the preview holds Sigma's hook. */
   hooks: { app: string; preview: string | null; present: boolean }[]
   /** The hook's lines from CONTRACT.md, when an app lacks it. */
