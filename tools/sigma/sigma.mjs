@@ -2452,13 +2452,15 @@ const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, asset
 //  sigma · run-time dependencies
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  The plugin ships no node_modules, so the TypeScript compiler API (pinned in
-//  tools/sigma/package.json + lockfile) is found, in order, in:
+//  The plugin ships no node_modules, so the TypeScript compiler API and Playwright (pinned in
+//  tools/sigma/package.json + lockfile) are found, in order, in:
 //    1. tools/sigma/node_modules              (CI, development: `npm ci --prefix tools/sigma`)
 //    2. $GRIMOIRE_SIGMA_DEPS/node_modules     (an explicit cache)
 //    3. <user cache>/grimoire/sigma-deps/<lockfile hash>/node_modules
 //  and installed into 3 with `npm ci --omit=dev` (integrity-checked against the lockfile) when
-//  none has it. Comparing two captures never needs it: only a build reads the project's code.
+//  none has it. Comparing two captures never needs it: only a build reads the project's code, and
+//  only a web capture drives a browser. Playwright's Chromium (~150 MB) is another matter: it is
+//  downloaded only after the owner says yes (`sigma install-browser --yes`), into its own folder.
 
 import { copyFileSync, mkdirSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -2470,13 +2472,26 @@ const SIGMA_HOME = path.dirname(fileURLToPath(import.meta.url))
 const SIGMA_LOCK = path.join(SIGMA_HOME, 'package-lock.json')
 
 const sigmaLockHash = () => createHash('sha256').update(readFileSync(SIGMA_LOCK)).digest('hex').slice(0, 12)
-const hasSigmaDeps = (dir) => existsSync(path.join(dir, 'typescript', 'package.json'))
+/** Every run-time dependency the lockfile pins is there (a node_modules from before one was added is not enough). */
+const hasSigmaDeps = (dir) => ['typescript', 'playwright'].every((name) => existsSync(path.join(dir, name, 'package.json')))
+
+/** The user's cache folder for grimoire. */
+const userCacheBase = () => process.env.XDG_CACHE_HOME || (process.platform === 'darwin' ? path.join(homedir(), 'Library', 'Caches') : path.join(homedir(), '.cache'))
 
 /** Where the dependencies are installed when tools/sigma/node_modules has none. */
 function sigmaCacheDir() {
   if (process.env.GRIMOIRE_SIGMA_DEPS) return process.env.GRIMOIRE_SIGMA_DEPS
-  const base = process.env.XDG_CACHE_HOME || (process.platform === 'darwin' ? path.join(homedir(), 'Library', 'Caches') : path.join(homedir(), '.cache'))
-  return path.join(base, 'grimoire', 'sigma-deps', sigmaLockHash())
+  return path.join(userCacheBase(), 'grimoire', 'sigma-deps', sigmaLockHash())
+}
+
+/**
+ * Where Playwright keeps the browser it downloads (`PLAYWRIGHT_BROWSERS_PATH`): GRIMOIRE_SIGMA_BROWSERS,
+ * else a folder of the user cache that a change of the lockfile does not move, so the ~150 MB are
+ * downloaded once.
+ */
+function sigmaBrowsersDir() {
+  if (process.env.GRIMOIRE_SIGMA_BROWSERS) return process.env.GRIMOIRE_SIGMA_BROWSERS
+  return path.join(userCacheBase(), 'grimoire', 'sigma-browsers')
 }
 
 /** The node_modules that holds the dependencies, or null when none does yet. */
@@ -2490,12 +2505,46 @@ function installSigmaDeps(log = () => {}) {
   mkdirSync(dir, { recursive: true })
   copyFileSync(path.join(SIGMA_HOME, 'package.json'), path.join(dir, 'package.json'))
   copyFileSync(SIGMA_LOCK, path.join(dir, 'package-lock.json'))
-  log(`installing the TypeScript compiler API (~25 MB) into ${dir}`)
+  log(`installing Sigma's dependencies (the TypeScript compiler API and Playwright, ~35 MB) into ${dir}`)
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
   const r = spawnSync(npm, ['ci', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts', '--prefix', dir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   const nm = path.join(dir, 'node_modules')
-  if (r.status !== 0 || !hasSigmaDeps(nm)) throw new Error(`could not install the TypeScript compiler API (npm ci in ${dir} exited ${r.status}): ${(r.stderr || r.error?.message || '').trim().slice(-400)}\nInstall it by hand: npm ci --omit=dev --prefix "${dir}"`)
+  if (r.status !== 0 || !hasSigmaDeps(nm)) throw new Error(`could not install Sigma's dependencies (npm ci in ${dir} exited ${r.status}): ${(r.stderr || r.error?.message || '').trim().slice(-400)}\nInstall them by hand: npm ci --omit=dev --prefix "${dir}"`)
   return nm
+}
+
+/**
+ * Loads Playwright (installing Sigma's dependencies on first use unless `install` is false), its
+ * browsers looked up in `sigmaBrowsersDir()`. The browser itself is not downloaded here.
+ */
+async function loadPlaywright({ install = true, log } = {}) {
+  const nm = findSigmaDeps() ?? (install ? installSigmaDeps(log) : null)
+  if (!nm) throw new Error('Playwright is not installed: run a build once (it installs it) or `npm ci --prefix tools/sigma`')
+  // Read by Playwright when it looks a browser up, so set before it is loaded.
+  process.env.PLAYWRIGHT_BROWSERS_PATH = sigmaBrowsersDir()
+  const loaded = (await import(pathToFileURL(path.join(nm, 'playwright', 'index.mjs')).href))
+  return loaded
+}
+
+/** Chromium's executable, as Playwright names it, when it has been downloaded; null when it has not. */
+function installedChromium(playwright) {
+  const executable = playwright.chromium.executablePath()
+  return existsSync(executable) ? executable : null
+}
+
+/** What the owner is told before Chromium is downloaded. */
+const browserConsentText = () => `Playwright's Chromium, about 150 MB, downloaded into ${sigmaBrowsersDir()}.`
+
+/** Downloads Playwright's Chromium into `sigmaBrowsersDir()`: only ever called after the owner said yes. */
+function installChromium(log = () => {}) {
+  const nm = findSigmaDeps() ?? installSigmaDeps(log)
+  log(`downloading ${browserConsentText()}`)
+  const r = spawnSync(process.execPath, [path.join(nm, 'playwright', 'cli.js'), 'install', 'chromium'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'inherit', 'pipe'],
+    env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: sigmaBrowsersDir() },
+  })
+  if (r.status !== 0) throw new Error(`could not download Chromium (playwright install exited ${r.status}): ${(r.stderr || r.error?.message || '').trim().slice(-400)}`)
 }
 
 /** Loads the compiler API (installing it on first use unless `install` is false) and makes it the one every module reads. */
@@ -4330,13 +4379,89 @@ function parseCaptureConfig(value, hub) {
 
 /** Reads and checks the capture config at `file` (keys starting with `$` are comments); its paths are resolved from `hub`. */
 function readCaptureConfig(file, hub) {
-  let value
+  return parseCaptureConfig(readConfigJson(file), hub)
+}
+
+/** The JSON of a capture config file, or an error naming the file. */
+function readConfigJson(file) {
   try {
-    value = JSON.parse(readFileSync(file, 'utf8'))
+    return JSON.parse(readFileSync(file, 'utf8'))
   } catch (error) {
     throw new Error(`cannot read the capture config ${file}: ${error instanceof Error ? error.message : String(error)}`)
   }
-  return parseCaptureConfig(value, hub)
+}
+
+const WEB_CAPTURE_SHAPE = {
+  platform: 'string',
+  server: { command: 'string', port: nullable('number'), env: 'string{}', readyPath: 'string', readyTimeoutMs: 'number' },
+  viewports: [{ width: 'number', height: 'number', scale: 'number' }],
+  locales: nullable({ segment: 'string', values: 'string[]' }),
+  exclude: 'string[]',
+  network: { allow: 'string[]', ignore: 'string[]' },
+  settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
+  outDir: 'string',
+}
+
+const recordOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : {})
+
+/** Problems a well-shaped web capture config can still have: values out of range, empty lists, paths outside the app. */
+function webCaptureValueProblems(value) {
+  const record = recordOf(value)
+  const server = recordOf(record['server'])
+  const settleValues = recordOf(record['settle'])
+  const locales = record['locales'] === null ? null : recordOf(record['locales'])
+  const wholeAtLeast = (number, min) => typeof number !== 'number' || (Number.isInteger(number) && number >= min)
+  const atLeast = (at, number, min) => (wholeAtLeast(number, min) ? [] : [`${at} must be a whole number of ${min} or more`])
+  const viewports = Array.isArray(record['viewports']) ? record['viewports'] : null
+  const port = server['port']
+  const exclude = Array.isArray(record['exclude']) ? record['exclude'] : []
+  return [
+    ...(typeof record['platform'] === 'string' && record['platform'] !== 'web' ? ["platform must be 'web'"] : []),
+    ...(server['command'] === '' ? ['server.command must not be empty'] : []),
+    ...(typeof port === 'number' && !(Number.isInteger(port) && port >= 1 && port <= 65535) ? ['server.port must be a whole number from 1 to 65535, or null for a free one'] : []),
+    ...(typeof server['readyPath'] === 'string' && !server['readyPath'].startsWith('/') ? ["server.readyPath must start with '/'"] : []),
+    ...atLeast('server.readyTimeoutMs', server['readyTimeoutMs'], 1),
+    ...(viewports !== null && viewports.length === 0 ? ['viewports must name at least one viewport'] : []),
+    ...(viewports ?? []).flatMap((viewport, index) => {
+      const size = recordOf(viewport)
+      const scale = size['scale']
+      return [
+        ...atLeast(`viewports[${index}].width`, size['width'], 1),
+        ...atLeast(`viewports[${index}].height`, size['height'], 1),
+        ...(typeof scale === 'number' && !(scale > 0) ? [`viewports[${index}].scale must be more than 0`] : []),
+      ]
+    }),
+    ...(locales !== null && typeof locales['segment'] === 'string' && !/^\[[^[\]./]+\]$/.test(locales['segment']) ? ["locales.segment must be a dynamic segment, like '[lng]'"] : []),
+    ...(locales !== null && Array.isArray(locales['values']) && locales['values'].length === 0 ? ['locales.values must name at least one locale'] : []),
+    ...exclude.flatMap((folder, index) =>
+      typeof folder === 'string' && (folder === '' || path.isAbsolute(folder) || folder.split('/').includes('..')) ? [`exclude[${index}] must be a folder of the app, relative to its root`] : [],
+    ),
+    ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
+    ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
+    ...atLeast('settle.identical', settleValues['identical'], 2),
+  ]
+}
+
+/** True when `value` is a web capture config (it says `"platform": "web"`), not a React Native one. */
+const isWebCaptureConfig = (value) => recordOf(value)['platform'] === 'web'
+
+/** The web capture config `value` stands for (its `$` comments dropped), outDir resolved from `hub`, or an error naming every problem in it. */
+function parseWebCaptureConfig(value, hub) {
+  const problems = [...shapeProblems(value, WEB_CAPTURE_SHAPE, ''), ...webCaptureValueProblems(value)]
+  if (problems.length > 0) throw new Error(`the web capture config is not valid:\n  ${problems.join('\n  ')}`)
+  const config = withoutComments(value)
+  return { ...config, outDir: path.resolve(hub, config.outDir) }
+}
+
+/** Reads and checks the web capture config at `file`; outDir is resolved from `hub`. */
+function readWebCaptureConfig(file, hub) {
+  return parseWebCaptureConfig(readConfigJson(file), hub)
+}
+
+/** The capture config at `file`, read as what it says it is: a web app's, or a React Native app's. */
+function readAnyCaptureConfig(file, hub) {
+  const value = readConfigJson(file)
+  return isWebCaptureConfig(value) ? { platform: 'web', config: parseWebCaptureConfig(value, hub) } : { platform: 'native', config: parseCaptureConfig(value, hub) }
 }
 
 // ── src/sigma/drivers/rn/control.ts
@@ -6332,6 +6457,7 @@ export {
   imageHash,
   indexHtml,
   isAssetCdnUri,
+  isWebCaptureConfig,
   isRouteFile,
   jsonDifferences,
   laterItems,
@@ -6359,6 +6485,7 @@ export {
   parseLeadingFreeze,
   parseMotion,
   parseSimctlDevices,
+  parseWebCaptureConfig,
   prepareAndroid,
   prepareIos,
   quarantineExclusion,
@@ -6370,6 +6497,7 @@ export {
   readHubConfig,
   readPngSize,
   readTreeOf,
+  readWebCaptureConfig,
   repeatedImageRuns,
   resolveAnswers,
   routePathOf,
@@ -6380,6 +6508,7 @@ export {
   SettleTimeoutError,
   SetupAnswerError,
   setupQuestions,
+  sigmaBrowsersDir,
   sigmaCacheDir,
   spawnProcess,
   storyArea,
@@ -6622,8 +6751,36 @@ function setupMain(args) {
   }
 }
 
+const INSTALL_BROWSER_USAGE = 'usage: sigma install-browser [--yes]\n'
+
+async function installBrowserMain(args) {
+  if (args.some((arg) => arg !== '--yes')) {
+    process.stderr.write(INSTALL_BROWSER_USAGE)
+    return 2
+  }
+  try {
+    const playwright = await loadPlaywright({ log: (line) => process.stderr.write(`sigma: ${line}\n`) })
+    const installed = installedChromium(playwright)
+    if (installed !== null) {
+      process.stdout.write(`Chromium is installed: ${installed}\n`)
+      return 0
+    }
+    if (!args.includes('--yes')) {
+      process.stdout.write(`Chromium is not installed. Capturing a web app needs it: ${browserConsentText()}\nRun again with --yes to download it.\n`)
+      return 1
+    }
+    installChromium((line) => process.stderr.write(`sigma: ${line}\n`))
+    process.stdout.write(`Chromium is installed: ${installedChromium(playwright) ?? playwright.chromium.executablePath()}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma install-browser: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv) {
   const [command, ...rest] = argv
+  if (command === 'install-browser') return installBrowserMain(rest)
   if (command === 'compare') return compareMain(rest)
   if (command === 'build') return buildMain(rest)
   if (command === 'capture') return captureMain(rest)
@@ -6632,10 +6789,10 @@ async function main(argv) {
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
+    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
   )
   return 2
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 3397d652f4308d3154e124f90fe01ce6ef4253495ea135c332e6246b62a333bc · body 0900f291db8f88de6cba58ddd319693050dae7cc497e69c692e333c1275408e9 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/deps.ts src/sigma/inspect.ts src/sigma/png.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/toolchain.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/compare.ts src/sigma/config.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/setup/discover.ts src/sigma/setup/setup.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 f2b02d47c8f3e16f933c81913aaaf0df8ee31e02628bf3013b2217bf04aa1890 · body aeff20889efe6d5bb8f12630443344eb00234b58d191c79b8c8a3a1cc5d32dbc · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/deps.ts src/sigma/inspect.ts src/sigma/png.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/toolchain.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/compare.ts src/sigma/config.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/setup/discover.ts src/sigma/setup/setup.ts src/sigma/cli.ts · do not edit: npm run build

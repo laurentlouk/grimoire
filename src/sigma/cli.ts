@@ -75,8 +75,8 @@ import { SettleTimeoutError, imageHash, settle } from './capture/settle.ts'
 import { createFsStore } from './capture/store.ts'
 import { parseLeadingFreeze, transcodeClip } from './capture/transcode.ts'
 import { compareCaptures, explanationFor, formatReport, readExplanations } from './compare.ts'
-import { parseBuildConfig, parseCaptureConfig, readBuildConfig, readCaptureConfig } from './config.ts'
-import { findSigmaDeps, loadTypeScript, sigmaCacheDir } from './deps.ts'
+import { isWebCaptureConfig, parseBuildConfig, parseCaptureConfig, parseWebCaptureConfig, readBuildConfig, readCaptureConfig, readWebCaptureConfig } from './config.ts'
+import { browserConsentText, findSigmaDeps, installChromium, installedChromium, loadPlaywright, loadTypeScript, sigmaBrowsersDir, sigmaCacheDir } from './deps.ts'
 import { createHttpControl } from './drivers/rn/control.ts'
 import { createAndroidDevice, createIosDevice } from './drivers/rn/devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './drivers/rn/discover.ts'
@@ -149,6 +149,7 @@ export {
   imageHash,
   indexHtml,
   isAssetCdnUri,
+  isWebCaptureConfig,
   isRouteFile,
   jsonDifferences,
   laterItems,
@@ -176,6 +177,7 @@ export {
   parseLeadingFreeze,
   parseMotion,
   parseSimctlDevices,
+  parseWebCaptureConfig,
   prepareAndroid,
   prepareIos,
   quarantineExclusion,
@@ -187,6 +189,7 @@ export {
   readHubConfig,
   readPngSize,
   readTreeOf,
+  readWebCaptureConfig,
   repeatedImageRuns,
   resolveAnswers,
   routePathOf,
@@ -197,6 +200,7 @@ export {
   SettleTimeoutError,
   SetupAnswerError,
   setupQuestions,
+  sigmaBrowsersDir,
   sigmaCacheDir,
   spawnProcess,
   storyArea,
@@ -439,8 +443,36 @@ function setupMain(args: string[]): number {
   }
 }
 
+const INSTALL_BROWSER_USAGE = 'usage: sigma install-browser [--yes]\n'
+
+async function installBrowserMain(args: string[]): Promise<number> {
+  if (args.some((arg) => arg !== '--yes')) {
+    process.stderr.write(INSTALL_BROWSER_USAGE)
+    return 2
+  }
+  try {
+    const playwright = await loadPlaywright({ log: (line) => process.stderr.write(`sigma: ${line}\n`) })
+    const installed = installedChromium(playwright)
+    if (installed !== null) {
+      process.stdout.write(`Chromium is installed: ${installed}\n`)
+      return 0
+    }
+    if (!args.includes('--yes')) {
+      process.stdout.write(`Chromium is not installed. Capturing a web app needs it: ${browserConsentText()}\nRun again with --yes to download it.\n`)
+      return 1
+    }
+    installChromium((line) => process.stderr.write(`sigma: ${line}\n`))
+    process.stdout.write(`Chromium is installed: ${installedChromium(playwright) ?? playwright.chromium.executablePath()}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma install-browser: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
+  if (command === 'install-browser') return installBrowserMain(rest)
   if (command === 'compare') return compareMain(rest)
   if (command === 'build') return buildMain(rest)
   if (command === 'capture') return captureMain(rest)
@@ -449,7 +481,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
+    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare   two capture folders compared by content\n  discover  every app of a hub, read from its files\n  install-browser  Playwright's Chromium, downloaded after a yes\n  setup     the hub's sigma files drafted from a discovery, after its questions\n`,
   )
   return 2
 }

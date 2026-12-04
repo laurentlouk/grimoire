@@ -218,11 +218,112 @@ export function parseCaptureConfig(value: unknown, hub: string): SigmaCaptureCon
 
 /** Reads and checks the capture config at `file` (keys starting with `$` are comments); its paths are resolved from `hub`. */
 export function readCaptureConfig(file: string, hub: string): SigmaCaptureConfig {
-  let value: unknown
+  return parseCaptureConfig(readConfigJson(file), hub)
+}
+
+/** The JSON of a capture config file, or an error naming the file. */
+function readConfigJson(file: string): unknown {
   try {
-    value = JSON.parse(readFileSync(file, 'utf8'))
+    return JSON.parse(readFileSync(file, 'utf8'))
   } catch (error) {
     throw new Error(`cannot read the capture config ${file}: ${error instanceof Error ? error.message : String(error)}`)
   }
-  return parseCaptureConfig(value, hub)
+}
+
+/** One browser window a web app is captured in: its size in CSS pixels and its device pixel ratio. */
+export type WebViewport = { width: number; height: number; scale: number }
+
+/** What a capture of a web app reads (`sigma capture --config`, with `"platform": "web"`). */
+export type SigmaWebCaptureConfig = {
+  platform: 'web'
+  /**
+   * The app's own development server, which Sigma starts and stops: the command (run by the shell
+   * at the app root, `{port}` replaced by the port, which is also in `PORT`), the port (null: a free
+   * one), extra env vars, the path answered once it is up, and how long it may take.
+   */
+  server: { command: string; port: number | null; env: Record<string, string>; readyPath: string; readyTimeoutMs: number }
+  /** Every page is captured in each of these windows. */
+  viewports: WebViewport[]
+  /** The locale segment of the routes (`[lng]`) and the values it is captured with; null when the routes have none. */
+  locales: { segment: string; values: string[] } | null
+  /** Folders of the app left out of the board (creative development): a page that reaches one is not captured. */
+  exclude: string[]
+  /** Hosts other than the app's own: `allow`ed ones load, `ignore`d ones are blocked quietly (analytics), any other is blocked and fails the page. */
+  network: { allow: string[]; ignore: string[] }
+  settle: { intervalMs: number; timeoutMs: number; identical: number }
+  /** Where captures land unless `--out` says otherwise. Absolute once read. */
+  outDir: string
+}
+
+const WEB_CAPTURE_SHAPE: Shape = {
+  platform: 'string',
+  server: { command: 'string', port: nullable('number'), env: 'string{}', readyPath: 'string', readyTimeoutMs: 'number' },
+  viewports: [{ width: 'number', height: 'number', scale: 'number' }],
+  locales: nullable({ segment: 'string', values: 'string[]' }),
+  exclude: 'string[]',
+  network: { allow: 'string[]', ignore: 'string[]' },
+  settle: { intervalMs: 'number', timeoutMs: 'number', identical: 'number' },
+  outDir: 'string',
+}
+
+const recordOf = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {})
+
+/** Problems a well-shaped web capture config can still have: values out of range, empty lists, paths outside the app. */
+function webCaptureValueProblems(value: unknown): string[] {
+  const record = recordOf(value)
+  const server = recordOf(record['server'])
+  const settleValues = recordOf(record['settle'])
+  const locales = record['locales'] === null ? null : recordOf(record['locales'])
+  const wholeAtLeast = (number: unknown, min: number): boolean => typeof number !== 'number' || (Number.isInteger(number) && number >= min)
+  const atLeast = (at: string, number: unknown, min: number): string[] => (wholeAtLeast(number, min) ? [] : [`${at} must be a whole number of ${min} or more`])
+  const viewports = Array.isArray(record['viewports']) ? record['viewports'] : null
+  const port = server['port']
+  const exclude = Array.isArray(record['exclude']) ? record['exclude'] : []
+  return [
+    ...(typeof record['platform'] === 'string' && record['platform'] !== 'web' ? ["platform must be 'web'"] : []),
+    ...(server['command'] === '' ? ['server.command must not be empty'] : []),
+    ...(typeof port === 'number' && !(Number.isInteger(port) && port >= 1 && port <= 65535) ? ['server.port must be a whole number from 1 to 65535, or null for a free one'] : []),
+    ...(typeof server['readyPath'] === 'string' && !server['readyPath'].startsWith('/') ? ["server.readyPath must start with '/'"] : []),
+    ...atLeast('server.readyTimeoutMs', server['readyTimeoutMs'], 1),
+    ...(viewports !== null && viewports.length === 0 ? ['viewports must name at least one viewport'] : []),
+    ...(viewports ?? []).flatMap((viewport, index) => {
+      const size = recordOf(viewport)
+      const scale = size['scale']
+      return [
+        ...atLeast(`viewports[${index}].width`, size['width'], 1),
+        ...atLeast(`viewports[${index}].height`, size['height'], 1),
+        ...(typeof scale === 'number' && !(scale > 0) ? [`viewports[${index}].scale must be more than 0`] : []),
+      ]
+    }),
+    ...(locales !== null && typeof locales['segment'] === 'string' && !/^\[[^[\]./]+\]$/.test(locales['segment']) ? ["locales.segment must be a dynamic segment, like '[lng]'"] : []),
+    ...(locales !== null && Array.isArray(locales['values']) && locales['values'].length === 0 ? ['locales.values must name at least one locale'] : []),
+    ...exclude.flatMap((folder, index) =>
+      typeof folder === 'string' && (folder === '' || path.isAbsolute(folder) || folder.split('/').includes('..')) ? [`exclude[${index}] must be a folder of the app, relative to its root`] : [],
+    ),
+    ...atLeast('settle.intervalMs', settleValues['intervalMs'], 0),
+    ...atLeast('settle.timeoutMs', settleValues['timeoutMs'], 1),
+    ...atLeast('settle.identical', settleValues['identical'], 2),
+  ]
+}
+
+/** True when `value` is a web capture config (it says `"platform": "web"`), not a React Native one. */
+export const isWebCaptureConfig = (value: unknown): boolean => recordOf(value)['platform'] === 'web'
+
+/** The web capture config `value` stands for (its `$` comments dropped), outDir resolved from `hub`, or an error naming every problem in it. */
+export function parseWebCaptureConfig(value: unknown, hub: string): SigmaWebCaptureConfig {
+  const problems = [...shapeProblems(value, WEB_CAPTURE_SHAPE, ''), ...webCaptureValueProblems(value)]
+  if (problems.length > 0) throw new Error(`the web capture config is not valid:\n  ${problems.join('\n  ')}`)
+  const config = withoutComments(value) as SigmaWebCaptureConfig
+  return { ...config, outDir: path.resolve(hub, config.outDir) }
+}
+
+/** Reads and checks the web capture config at `file`; outDir is resolved from `hub`. */
+export function readWebCaptureConfig(file: string, hub: string): SigmaWebCaptureConfig {
+  return parseWebCaptureConfig(readConfigJson(file), hub)
+}
+
+/** The capture config at `file`, read as what it says it is: a web app's, or a React Native app's. */
+export function readAnyCaptureConfig(file: string, hub: string): { platform: 'web'; config: SigmaWebCaptureConfig } | { platform: 'native'; config: SigmaCaptureConfig } {
+  const value = readConfigJson(file)
+  return isWebCaptureConfig(value) ? { platform: 'web', config: parseWebCaptureConfig(value, hub) } : { platform: 'native', config: parseCaptureConfig(value, hub) }
 }

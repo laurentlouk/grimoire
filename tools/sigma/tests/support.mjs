@@ -20,7 +20,7 @@ export const SCREENS_APP = path.join(FIXTURES, 'screens-app')
 
 const NODE_MODULES = path.join(HERE, '..', 'node_modules')
 /** Sigma's dependencies and the tests' own (jsdom, the fixture apps' toolchain) are installed in tools/sigma. */
-export const HAS_DEPS = ['typescript', 'jsdom', 'tailwindcss', '@react-native/normalize-colors', '@types/react'].every((name) => existsSync(path.join(NODE_MODULES, name, 'package.json')))
+export const HAS_DEPS = ['typescript', 'playwright', 'jsdom', 'tailwindcss', '@react-native/normalize-colors', '@types/react'].every((name) => existsSync(path.join(NODE_MODULES, name, 'package.json')))
 /** The `skip` option of a test that needs them. */
 export const NEEDS_DEPS = HAS_DEPS ? false : "needs Sigma's dependencies: npm ci --prefix tools/sigma"
 
