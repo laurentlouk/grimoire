@@ -7454,7 +7454,7 @@ async function webSession(input
 //      is added; an existing one only grows (a new app appended, an exclusion added), its other
 //      keys and entries kept as the owner wrote them;
 //    • per app, `sigma/<name>/build.json` (what `sigma build` reads) and, for a React Native app
-//      with Storybook, `sigma/<name>/capture.json` (what `sigma capture` reads), drafted from the
+//      with Storybook or a web app, `sigma/<name>/capture.json` (what `sigma capture` reads), drafted from the
 //      discovery. What discovery cannot know gets a safe default and a line in the file's `$todo`.
 //      A file already there is compared with the draft and reported, never rewritten.
 //  Re-running setup is the update (spec D6): it rediscovers, reports what is new or gone against
@@ -7478,8 +7478,12 @@ const isStringList = (value) => Array.isArray(value) && value.every((item) => ty
 
 /** An app setup can draft for: there, and an app. */
 const isDraftable = (app) => app.present && app.kind !== 'none'
-/** A React Native app with Storybook is captured on devices today; any other app's capture comes later. */
+/** A React Native app with Storybook is captured on devices today; a React Native app without one comes later. */
 const capturesOnDevices = (app) => app.kind === 'react-native' && app.storybook !== null
+/** A web app is captured by the web driver, in Chromium. */
+const isWeb = (app) => app.kind === 'web-next' || app.kind === 'web-vite'
+/** An app setup drafts a capture config for. */
+const capturable = (app) => capturesOnDevices(app) || isWeb(app)
 
 // ── the hub's current block ──
 
@@ -7570,16 +7574,13 @@ function laterItems(scope) {
       topic: 'data',
       what: `${source.kind} ${source.client === null ? 'endpoint' : `via ${source.client}`}, ${source.seam.length === 0 ? 'no seam' : `seam ${source.seam.join(' ')}`}`,
     })),
-    ...(capturesOnDevices(app)
+    ...(capturable(app)
       ? []
       : [
           {
             app: app.name,
             topic: 'capture',
-            what:
-              app.kind === 'react-native'
-                ? 'a React Native app without Storybook is captured from its routes, a later slice: only its build config is drafted now'
-                : 'a web app is captured by the web driver, a later slice: only its build config is drafted now',
+            what: 'a React Native app without Storybook is captured from its routes, a later slice: only its build config is drafted now',
           },
         ]),
   ])
@@ -7683,7 +7684,7 @@ const titleOf = (name) => `${name.charAt(0).toUpperCase()}${name.slice(1)}`
 const TODO = 'TODO'
 
 /** The build config of `app`, valid for `readBuildConfig`; its `$todo` names what discovery could not know. */
-function draftBuildConfig(app, assets, snapshot) {
+function draftBuildConfig(app, assets, snapshot, exclude = []) {
   const todo = []
   const components = app.components ?? { dir: 'components', levels: [] }
   if (app.components === null) todo.push('components: no components folder was found; components.dir names one the app does not have')
@@ -7694,7 +7695,6 @@ function draftBuildConfig(app, assets, snapshot) {
   if (tokens.textStyles.length > 1) {
     todo.push(`tokens.textStyles: ${tokens.textStyles.length} candidates (${tokens.textStyles.map((style) => `${style.file}#${style.export}`).join(', ')}); the first is taken`)
   }
-  if (tokens.themeCss.length > 0) todo.push(`tokens: the Tailwind 4 @theme in ${tokens.themeCss.join(', ')} is not read by sigma build yet`)
   if (tokens.assetsDir === null) todo.push('tokens.assetsDir: no assets folder was found; it names one the app does not have')
   if (assets !== null) {
     todo.push("assets.builders: the app's asset address builders cannot be discovered; write a module beside this file that exports assetBuilders and name it here, or keep null")
@@ -7717,7 +7717,9 @@ function draftBuildConfig(app, assets, snapshot) {
       constantsDir: tokens.constantsDir,
       assetsDir: tokens.assetsDir ?? 'assets',
       rem: tokens.rem,
+      ...(isWeb(app) ? { themeCss: tokens.themeCss } : {}),
     },
+    ...(isWeb(app) ? { exclude: [...exclude].sort() } : {}),
     assets: assets === null ? null : { snapshot, builders: null },
     site: { title: `${title} · Sigma`, sampleText: title, storiesDir: app.storybook?.storiesDir ?? '.storybook/stories', assetFolders: [] },
   }
@@ -7753,6 +7755,45 @@ function draftCaptureConfig(app, answers, outDir, snapshot) {
       edgeToEdgeTitles: app.components?.levels.includes('templates') ? ['Templates/'] : [],
     },
     assets: assets === null ? null : { ...assets, snapshot },
+  }
+}
+
+/** The routes' locale segment, when one is named like one (`[lng]`, `[locale]`, `[lang]`). */
+const LOCALE_SEGMENT = /^\[(lng|locale|lang|language)\]$/
+
+/** The capture config of a web app, valid for `readWebCaptureConfig`; its `$todo` names what discovery could not know. */
+function draftWebCaptureConfig(app, hasDevScript, exclude, outDir) {
+  const todo = []
+  const framework = app.kind === 'web-vite' ? 'vite' : 'next dev'
+  if (!hasDevScript) todo.push(`server.command: the app's package.json has no dev script; \`npx ${framework}\` is the framework's own`)
+  if (app.routes === null) todo.push('routes: no file router was found; a capture lists no page until there is one')
+  const segment = app.routes?.dynamicSegments.find((candidate) => LOCALE_SEGMENT.test(candidate)) ?? null
+  if (segment !== null) todo.push(`locales.values: the values of ${segment} each page is captured in; 'en' is a guess`)
+  return {
+    $comment: `${app.name}'s capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
+    ...(todo.length > 0 ? { $todo: todo } : {}),
+    platform: 'web',
+    server: { command: hasDevScript ? 'npm run dev' : `npx ${framework}`, port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+    viewports: [
+      { width: 390, height: 844, scale: 2 },
+      { width: 1440, height: 900, scale: 1 },
+    ],
+    locales: segment === null ? null : { segment, values: ['en'] },
+    exclude: [...exclude].sort(),
+    network: { allow: [], ignore: [] },
+    settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },
+    outDir,
+  }
+}
+
+/** Whether the app's package.json has a `dev` script. */
+const hasDevScript = (root) => {
+  try {
+    const value = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const scripts = isRecord(value) ? value['scripts'] : undefined
+    return isRecord(scripts) && typeof scripts['dev'] === 'string'
+  } catch {
+    return false
   }
 }
 
@@ -7865,11 +7906,17 @@ function runSetup({ hub, discovery, only, answers, yes }) {
     const entry = entryOf(app.name)
     const excludedNow = app.creative.filter((candidate) => values.get(`creative.${app.name}.${candidate.folder}`) === 'exclude').map((candidate) => candidate.folder)
     const build = entry?.build ?? `sigma/${app.name}/build.json`
-    const capture = entry === undefined ? (capturesOnDevices(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
+    const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
     const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
-    const answersOf = appAnswersOf(app, values, recoveredAnswers(hub, entry))
-    files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
-    if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
+    const exclude = [...new Set([...(entry?.exclude ?? []), ...excludedNow])]
+    if (isWeb(app)) {
+      files.push(writeOrCompare(hub, build, draftBuildConfig(app, null, path.posix.relative(path.posix.dirname(build), snapshot), exclude)))
+      if (capture !== null) files.push(writeOrCompare(hub, capture, draftWebCaptureConfig(app, hasDevScript(appRoot(app)), exclude, `${out}/${app.name}`)))
+    } else {
+      const answersOf = appAnswersOf(app, values, recoveredAnswers(hub, entry))
+      files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
+      if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
+    }
     if (entry === undefined) {
       // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
       entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort() })
@@ -8040,6 +8087,7 @@ export {
   discoverPages,
   draftBuildConfig,
   draftCaptureConfig,
+  draftWebCaptureConfig,
   encodePng,
   evaluateCssLength,
   findBootedSimulator,
@@ -8442,4 +8490,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 07b1f476556b94ea4a5146ff69a3720bb6bc00edde6db55bba66aa8b6e4a8ebb · body 64bdfa28f770c6ba455ac06d123612cb2345ce81c5cd48c3d6c86cfa42b894ac · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/deps.ts src/sigma/inspect.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/config.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/setup/setup.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c4369b7d6584851b3d65279861136dd698526cdb009f2bc3522a5d9d489c7432 · body 0113206a3196125dcccb01a8f2ea780cfdc526b1ec8c6d6bbd1423fbfbcd67b0 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/deps.ts src/sigma/inspect.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/config.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/setup/setup.ts src/sigma/cli.ts · do not edit: npm run build

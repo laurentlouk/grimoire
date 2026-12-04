@@ -86,7 +86,6 @@ const HUB_LATER = [
   { app: 'mobile', topic: 'data', what: 'grpc via modules/stream-grpc, no seam' },
   { app: 'site', topic: 'data', what: 'sanity via next-sanity, seam NEXT_PUBLIC_SANITY_DATASET NEXT_PUBLIC_SANITY_PROJECT_ID' },
   { app: 'site', topic: 'data', what: 'graphql endpoint, seam API_GRAPHQL_URL' },
-  { app: 'site', topic: 'capture', what: 'a web app is captured by the web driver, a later slice: only its build config is drafted now' },
 ]
 
 const HUB_ANSWERS = {
@@ -143,22 +142,41 @@ const SITE_BUILD = {
   $comment: "site's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
   $todo: [
     'stories: the app has no Storybook; stories.dir and site.storiesDir name a folder it does not have',
-    'tokens: the Tailwind 4 @theme in src/styles/app.css is not read by sigma build yet',
   ],
   skipAtRoot: ['public'],
   components: { dir: 'src/components', levels: [] },
   routes: { dir: 'src/app' },
   stories: { dir: '.storybook', screensTitle: 'Screens' },
   importAlias: '@/',
-  tokens: { textStyles: null, appConfig: null, rootLayout: 'src/app/[lng]/layout.tsx', tailwindConfig: null, constantsDir: null, assetsDir: 'public', rem: 16 },
+  tokens: { textStyles: null, appConfig: null, rootLayout: 'src/app/[lng]/layout.tsx', tailwindConfig: null, constantsDir: null, assetsDir: 'public', rem: 16, themeCss: ['src/styles/app.css'] },
+  exclude: ['src/components/story'],
   assets: null,
   site: { title: 'Site · Sigma', sampleText: 'Site', storiesDir: '.storybook/stories', assetFolders: [] },
+}
+
+const SITE_CAPTURE = {
+  $comment: "site's capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.",
+  $todo: [
+    "server.command: the app's package.json has no dev script; `npx next dev` is the framework's own",
+    "locales.values: the values of [lng] each page is captured in; 'en' is a guess",
+  ],
+  platform: 'web',
+  server: { command: 'npx next dev', port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+  viewports: [
+    { width: 390, height: 844, scale: 2 },
+    { width: 1440, height: 900, scale: 1 },
+  ],
+  locales: { segment: '[lng]', values: ['en'] },
+  exclude: ['src/components/story'],
+  network: { allow: [], ignore: [] },
+  settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },
+  outDir: 'sigma/captures/site',
 }
 
 const HUB_BLOCK = {
   apps: [
     { name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] },
-    { name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: null, exclude: ['src/components/story'] },
+    { name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/story'] },
   ],
   out: 'sigma/captures',
   publish: { target: 'vercel', project: 'board' },
@@ -222,6 +240,7 @@ test('with answers, setup drafts each app’s files from the discovery and adds 
       { file: 'sigma/mobile/build.json', outcome: 'written', differences: [] },
       { file: 'sigma/mobile/capture.json', outcome: 'written', differences: [] },
       { file: 'sigma/site/build.json', outcome: 'written', differences: [] },
+      { file: 'sigma/site/capture.json', outcome: 'written', differences: [] },
     ],
     block: HUB_BLOCK,
     config: { file: path.join(hub, 'grimoire.config.json'), added: ['sigma'], changed: [], notApplied: [], written: true },
@@ -231,6 +250,8 @@ test('with answers, setup drafts each app’s files from the discovery and adds 
   assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/build.json')), MOBILE_BUILD)
   assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/capture.json')), MOBILE_CAPTURE)
   assert.deepEqual(readJson(path.join(hub, 'sigma/site/build.json')), SITE_BUILD)
+  assert.deepEqual(readJson(path.join(hub, 'sigma/site/capture.json')), SITE_CAPTURE)
+  assert.equal(sigma.readWebCaptureConfig(path.join(hub, 'sigma/site/capture.json'), hub).outDir, path.join(hub, 'sigma/captures/site'))
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), { repos: HUB_REPOS, sigma: HUB_BLOCK })
   // The drafts are valid for the commands that read them.
   assert.equal(sigma.readBuildConfig(path.join(hub, 'sigma/mobile/build.json')).tokens.rem, 14)
@@ -253,6 +274,7 @@ test('re-running setup with nothing new writes nothing: every file the same, the
     { file: 'sigma/mobile/build.json', outcome: 'same', differences: [] },
     { file: 'sigma/mobile/capture.json', outcome: 'same', differences: [] },
     { file: 'sigma/site/build.json', outcome: 'same', differences: [] },
+    { file: 'sigma/site/capture.json', outcome: 'same', differences: [] },
   ])
   assert.deepEqual(again.config, { file: path.join(hub, 'grimoire.config.json'), added: [], changed: [], notApplied: [], written: false })
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), { repos: HUB_REPOS, sigma: HUB_BLOCK })
@@ -269,16 +291,17 @@ test('the update: a new app is added, a gone one reported and kept, and an edite
   writeFileSync(path.join(hub, 'repositories/extra/src/main.ts'), "document.body.append('extra')\n")
   writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ repos: [...HUB_REPOS, { name: 'extra', path: 'repositories/extra' }], sigma: HUB_BLOCK }, null, 2))
 
-  const extraEntry = { name: 'extra', repo: 'extra', kind: 'web-vite', build: 'sigma/extra/build.json', capture: null, exclude: [] }
+  const extraEntry = { name: 'extra', repo: 'extra', kind: 'web-vite', build: 'sigma/extra/build.json', capture: 'sigma/extra/capture.json', exclude: [] }
   assert.deepEqual(report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'extra'] })])), {
     questions: [{ id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'extra'], default: ['mobile', 'extra'], app: null, when: null }],
-    later: [...HUB_LATER.slice(0, 2), { app: 'extra', topic: 'capture', what: 'a web app is captured by the web driver, a later slice: only its build config is drafted now' }],
+    later: HUB_LATER.slice(0, 2),
     dryRun: false,
     changes: { newApps: ['extra'], goneApps: ['site'], openCandidates: [], goneExclusions: [] },
     files: [
       { file: 'sigma/mobile/build.json', outcome: 'would-change', differences: ['site.title'] },
       { file: 'sigma/mobile/capture.json', outcome: 'same', differences: [] },
       { file: 'sigma/extra/build.json', outcome: 'written', differences: [] },
+      { file: 'sigma/extra/capture.json', outcome: 'written', differences: [] },
     ],
     block: { ...HUB_BLOCK, apps: [...HUB_BLOCK.apps, extraEntry] },
     config: { file: path.join(hub, 'grimoire.config.json'), added: [], changed: ['sigma.apps'], notApplied: [], written: true },
@@ -300,9 +323,25 @@ test('the update: a new app is added, a gone one reported and kept, and an edite
     routes: { dir: 'app' },
     stories: { dir: '.storybook', screensTitle: 'Screens' },
     importAlias: '@/',
-    tokens: { textStyles: null, appConfig: null, rootLayout: null, tailwindConfig: null, constantsDir: null, assetsDir: 'assets', rem: 16 },
+    tokens: { textStyles: null, appConfig: null, rootLayout: null, tailwindConfig: null, constantsDir: null, assetsDir: 'assets', rem: 16, themeCss: [] },
+    exclude: [],
     assets: null,
     site: { title: 'Extra · Sigma', sampleText: 'Extra', storiesDir: '.storybook/stories', assetFolders: [] },
+  })
+  assert.deepEqual(readJson(path.join(hub, 'sigma/extra/capture.json')), {
+    $comment: "extra's capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.",
+    $todo: ["server.command: the app's package.json has no dev script; `npx vite` is the framework's own", 'routes: no file router was found; a capture lists no page until there is one'],
+    platform: 'web',
+    server: { command: 'npx vite', port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+    viewports: [
+      { width: 390, height: 844, scale: 2 },
+      { width: 1440, height: 900, scale: 1 },
+    ],
+    locales: null,
+    exclude: [],
+    network: { allow: [], ignore: [] },
+    settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },
+    outDir: 'sigma/captures/extra',
   })
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), {
     repos: [...HUB_REPOS, { name: 'extra', path: 'repositories/extra' }],
@@ -437,9 +476,13 @@ test('--app sets up one app: its questions only, the others left out of the bloc
   const hub = copyOf('hub')
   const result = report(run(['--hub', hub, '--json', '--no-devices', '--app', 'site', '--answers', JSON.stringify({ publish: 'local', 'creative.site.src/components/card-3d': 'exclude', 'creative.site.src/components/story': 'exclude' })]))
   assert.deepEqual(result.questions.map((question) => question.id), ['publish', 'publish.project', 'publish.bucket', 'publish.region', 'creative.site.src/components/card-3d', 'creative.site.src/components/story'])
-  assert.deepEqual(result.files, [{ file: 'sigma/site/build.json', outcome: 'written', differences: [] }])
+  assert.deepEqual(result.files, [
+    { file: 'sigma/site/build.json', outcome: 'written', differences: [] },
+    { file: 'sigma/site/capture.json', outcome: 'written', differences: [] },
+  ])
+  assert.deepEqual(readJson(path.join(hub, 'sigma/site/capture.json')).exclude, ['src/components/card-3d', 'src/components/story'])
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')).sigma, {
-    apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: null, exclude: ['src/components/card-3d', 'src/components/story'] }],
+    apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/card-3d', 'src/components/story'] }],
     out: 'sigma/captures',
     publish: { target: 'local' },
   })

@@ -24,6 +24,16 @@ The first slice of Sigma, the design board built from a project's code (spec `do
   - It drafts each app's `sigma/<name>/build.json` and, for a React Native app with Storybook, `capture.json`. What discovery cannot know is a `$todo` in the file.
   - It never writes over a file: an existing one is compared with the draft and reported. It never edits an app: a missing hook is shown with CONTRACT.md's lines.
   - Run again, it is the update: new and gone apps are reported, and only what is new is asked.
+- **`sigma capture` for a web app** (a capture config with `"platform": "web"`): every page that needs no data, in each locale and viewport, in Playwright's Chromium.
+  - Sigma starts the app's own dev server and stops it, also on Ctrl-C. A production build of React stops the run: its component names are minified.
+  - The collector runs before the app's scripts and hooks React as React DevTools does. Server components are read from React 19's `_debugInfo`.
+  - A page with a dynamic segment other than the locale's, or that reaches a data source, is listed as not captured, "needs data (slice 4)". One that reaches an excluded folder (creative development) is listed too.
+  - Settling follows Playwright's screenshotter: animations fast-forwarded, the caret hidden, fonts and images loaded, then N identical full-page screenshots.
+- **`sigma install-browser`** says what Chromium would download (about 250 MB), and where; `--yes` downloads it. Playwright is pinned in Sigma's dependencies.
+- **`sigma build` for a web capture:** components extracted from the pages, each look a variant deduplicated by image and tree, with every state it is seen in.
+  - The routes are the screens, in sections from route groups; a page not captured shows why.
+  - Tokens come from the app's Tailwind 4 `@theme`, read with its own `@tailwindcss/node` (parsed otherwise). Fluid values (`clamp()`, `vw`) are resolved at each captured viewport.
+- **`sigma setup`** drafts a web app's capture config and its build config's `themeCss` and `exclude`.
 
 ## 0.62.1 — what the graph's outcome test and its three PRs taught
 

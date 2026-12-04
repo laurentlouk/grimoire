@@ -99,7 +99,7 @@ import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
 import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
-import { draftBuildConfig, draftCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
+import { draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
 import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
@@ -145,6 +145,7 @@ export {
   discoverPages,
   draftBuildConfig,
   draftCaptureConfig,
+  draftWebCaptureConfig,
   encodePng,
   evaluateCssLength,
   findBootedSimulator,

@@ -7,7 +7,7 @@
 //      is added; an existing one only grows (a new app appended, an exclusion added), its other
 //      keys and entries kept as the owner wrote them;
 //    • per app, `sigma/<name>/build.json` (what `sigma build` reads) and, for a React Native app
-//      with Storybook, `sigma/<name>/capture.json` (what `sigma capture` reads), drafted from the
+//      with Storybook or a web app, `sigma/<name>/capture.json` (what `sigma capture` reads), drafted from the
 //      discovery. What discovery cannot know gets a safe default and a line in the file's `$todo`.
 //      A file already there is compared with the draft and reported, never rewritten.
 //  Re-running setup is the update (spec D6): it rediscovers, reports what is new or gone against
@@ -37,8 +37,12 @@ const isStringList = (value: unknown): value is string[] => Array.isArray(value)
 
 /** An app setup can draft for: there, and an app. */
 const isDraftable = (app: DiscoveredApp): boolean => app.present && app.kind !== 'none'
-/** A React Native app with Storybook is captured on devices today; any other app's capture comes later. */
+/** A React Native app with Storybook is captured on devices today; a React Native app without one comes later. */
 const capturesOnDevices = (app: DiscoveredApp): boolean => app.kind === 'react-native' && app.storybook !== null
+/** A web app is captured by the web driver, in Chromium. */
+const isWeb = (app: DiscoveredApp): boolean => app.kind === 'web-next' || app.kind === 'web-vite'
+/** An app setup drafts a capture config for. */
+const capturable = (app: DiscoveredApp): boolean => capturesOnDevices(app) || isWeb(app)
 
 // ── the hub's current block ──
 
@@ -132,16 +136,13 @@ export function laterItems(scope: readonly DiscoveredApp[]): LaterItem[] {
       topic: 'data',
       what: `${source.kind} ${source.client === null ? 'endpoint' : `via ${source.client}`}, ${source.seam.length === 0 ? 'no seam' : `seam ${source.seam.join(' ')}`}`,
     })),
-    ...(capturesOnDevices(app)
+    ...(capturable(app)
       ? []
       : [
           {
             app: app.name,
             topic: 'capture' as const,
-            what:
-              app.kind === 'react-native'
-                ? 'a React Native app without Storybook is captured from its routes, a later slice: only its build config is drafted now'
-                : 'a web app is captured by the web driver, a later slice: only its build config is drafted now',
+            what: 'a React Native app without Storybook is captured from its routes, a later slice: only its build config is drafted now',
           },
         ]),
   ])
@@ -250,7 +251,7 @@ const titleOf = (name: string): string => `${name.charAt(0).toUpperCase()}${name
 const TODO = 'TODO'
 
 /** The build config of `app`, valid for `readBuildConfig`; its `$todo` names what discovery could not know. */
-export function draftBuildConfig(app: DiscoveredApp, assets: AssetsAnswer | null, snapshot: string): Record<string, unknown> {
+export function draftBuildConfig(app: DiscoveredApp, assets: AssetsAnswer | null, snapshot: string, exclude: readonly string[] = []): Record<string, unknown> {
   const todo: string[] = []
   const components = app.components ?? { dir: 'components', levels: [] }
   if (app.components === null) todo.push('components: no components folder was found; components.dir names one the app does not have')
@@ -261,7 +262,6 @@ export function draftBuildConfig(app: DiscoveredApp, assets: AssetsAnswer | null
   if (tokens.textStyles.length > 1) {
     todo.push(`tokens.textStyles: ${tokens.textStyles.length} candidates (${tokens.textStyles.map((style) => `${style.file}#${style.export}`).join(', ')}); the first is taken`)
   }
-  if (tokens.themeCss.length > 0) todo.push(`tokens: the Tailwind 4 @theme in ${tokens.themeCss.join(', ')} is not read by sigma build yet`)
   if (tokens.assetsDir === null) todo.push('tokens.assetsDir: no assets folder was found; it names one the app does not have')
   if (assets !== null) {
     todo.push("assets.builders: the app's asset address builders cannot be discovered; write a module beside this file that exports assetBuilders and name it here, or keep null")
@@ -284,7 +284,9 @@ export function draftBuildConfig(app: DiscoveredApp, assets: AssetsAnswer | null
       constantsDir: tokens.constantsDir,
       assetsDir: tokens.assetsDir ?? 'assets',
       rem: tokens.rem,
+      ...(isWeb(app) ? { themeCss: tokens.themeCss } : {}),
     },
+    ...(isWeb(app) ? { exclude: [...exclude].sort() } : {}),
     assets: assets === null ? null : { snapshot, builders: null },
     site: { title: `${title} · Sigma`, sampleText: title, storiesDir: app.storybook?.storiesDir ?? '.storybook/stories', assetFolders: [] },
   }
@@ -320,6 +322,45 @@ export function draftCaptureConfig(app: DiscoveredApp, answers: AppAnswers, outD
       edgeToEdgeTitles: app.components?.levels.includes('templates') ? ['Templates/'] : [],
     },
     assets: assets === null ? null : { ...assets, snapshot },
+  }
+}
+
+/** The routes' locale segment, when one is named like one (`[lng]`, `[locale]`, `[lang]`). */
+const LOCALE_SEGMENT = /^\[(lng|locale|lang|language)\]$/
+
+/** The capture config of a web app, valid for `readWebCaptureConfig`; its `$todo` names what discovery could not know. */
+export function draftWebCaptureConfig(app: DiscoveredApp, hasDevScript: boolean, exclude: readonly string[], outDir: string): Record<string, unknown> {
+  const todo: string[] = []
+  const framework = app.kind === 'web-vite' ? 'vite' : 'next dev'
+  if (!hasDevScript) todo.push(`server.command: the app's package.json has no dev script; \`npx ${framework}\` is the framework's own`)
+  if (app.routes === null) todo.push('routes: no file router was found; a capture lists no page until there is one')
+  const segment = app.routes?.dynamicSegments.find((candidate) => LOCALE_SEGMENT.test(candidate)) ?? null
+  if (segment !== null) todo.push(`locales.values: the values of ${segment} each page is captured in; 'en' is a guess`)
+  return {
+    $comment: `${app.name}'s capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
+    ...(todo.length > 0 ? { $todo: todo } : {}),
+    platform: 'web',
+    server: { command: hasDevScript ? 'npm run dev' : `npx ${framework}`, port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+    viewports: [
+      { width: 390, height: 844, scale: 2 },
+      { width: 1440, height: 900, scale: 1 },
+    ],
+    locales: segment === null ? null : { segment, values: ['en'] },
+    exclude: [...exclude].sort(),
+    network: { allow: [], ignore: [] },
+    settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },
+    outDir,
+  }
+}
+
+/** Whether the app's package.json has a `dev` script. */
+const hasDevScript = (root: string): boolean => {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const scripts = isRecord(value) ? value['scripts'] : undefined
+    return isRecord(scripts) && typeof scripts['dev'] === 'string'
+  } catch {
+    return false
   }
 }
 
@@ -443,11 +484,17 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
     const entry = entryOf(app.name)
     const excludedNow = app.creative.filter((candidate) => values.get(`creative.${app.name}.${candidate.folder}`) === 'exclude').map((candidate) => candidate.folder)
     const build = entry?.build ?? `sigma/${app.name}/build.json`
-    const capture = entry === undefined ? (capturesOnDevices(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
+    const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
     const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
-    const answersOf = appAnswersOf(app, values, recoveredAnswers(hub, entry))
-    files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
-    if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
+    const exclude = [...new Set([...(entry?.exclude ?? []), ...excludedNow])]
+    if (isWeb(app)) {
+      files.push(writeOrCompare(hub, build, draftBuildConfig(app, null, path.posix.relative(path.posix.dirname(build), snapshot), exclude)))
+      if (capture !== null) files.push(writeOrCompare(hub, capture, draftWebCaptureConfig(app, hasDevScript(appRoot(app)), exclude, `${out}/${app.name}`)))
+    } else {
+      const answersOf = appAnswersOf(app, values, recoveredAnswers(hub, entry))
+      files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
+      if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
+    }
     if (entry === undefined) {
       // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
       entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort() } satisfies SigmaAppEntry)

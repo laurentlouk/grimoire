@@ -31,6 +31,22 @@ Exit codes:
 - `1` when one is not.
 - `2` on a bad call, or a folder without `manifest.json`.
 
+## Capture a web app
+
+A web app's capture config says `"platform": "web"`. `sigma setup` drafts one for a Next or Vite app.
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs install-browser          # says what it would download, and where
+node <plugin root>/tools/sigma/sigma.mjs install-browser --yes    # only after the user said yes (~250 MB)
+node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <web capture config>
+node <plugin root>/tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config>
+```
+
+- **Ask before the download.** Chromium is about 250 MB. Run `install-browser` without `--yes`, show the user what it says, and pass `--yes` only after a yes.
+- **Sigma starts the app's dev server itself** and stops it at the end. It refuses a production build: component names are minified there.
+- **Each page is captured in each locale and viewport.** A page that needs data, or reaches a folder the board leaves out, is listed with why and not captured.
+- **The board's components come from the pages,** each look a variant, with every state it is seen in.
+
 ## Explain a difference, never hide it
 
 A difference between a reference and a new capture is a bug, until a reason says otherwise. Write the reason in the explanations file, a JSON list:
