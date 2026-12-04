@@ -953,17 +953,21 @@ body:has(.ds-viewport) {
   border-color: var(--bad);
 }
 .changed-shots {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+  align-items: start;
 }
 .changed-shot {
   margin: 0;
 }
+/* Before and after side by side, each at half the width; a long page is cut at its top. */
 .changed-shot img {
   display: block;
-  max-height: 520px;
-  max-width: 100%;
+  width: 100%;
+  max-height: 720px;
+  object-fit: cover;
+  object-position: top;
   border: 1px solid var(--line);
 }
 .changed-shot figcaption {

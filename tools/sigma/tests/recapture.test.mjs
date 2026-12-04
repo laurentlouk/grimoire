@@ -60,6 +60,8 @@ function writeHub() {
   const counts = { captured: 2, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json('sigma/captures/mobile/manifest.json', { version: 1, commit: 'c0ffee', treeHash: 'tree1', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
   for (const entry of stories) {
+    // The capture's journal: one result per story, stamped with the code version it was made from.
+    json(`sigma/captures/mobile/results/ios/${entry.id}.json`, { ...entry, versionKey: 'v1' })
     json(`sigma/captures/mobile/${entry.tree}`, { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
@@ -67,17 +69,22 @@ function writeHub() {
   return { hub, dir }
 }
 
-/** A capture that redraws every story `--only` matches with a new image, as a real one would after the edit. */
+/**
+ * A capture as a real one runs after the edit: every story `--only` matches redrawn with a new
+ * image and journalled under the new code version, and the manifest written from the journal's
+ * results of that version alone (capture/manifest.ts), so it holds only those.
+ */
 const fakeCapture = (dir, calls) => async (args) => {
   calls.push(args)
   const only = new RegExp(args[args.indexOf('--only') + 1])
   const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
-  for (const entry of manifest.stories) {
-    if (!only.test(entry.id)) continue
-    entry.image = { hash: `${entry.image.hash}-after`, width: 4, height: 4 }
+  const redrawn = manifest.stories.filter((entry) => only.test(entry.id)).map((entry) => ({ ...entry, image: { hash: `${entry.image.hash}-after`, width: 4, height: 4 } }))
+  for (const entry of redrawn) {
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
+    writeFileSync(path.join(dir, 'results', 'ios', `${entry.id}.json`), JSON.stringify({ ...entry, versionKey: 'v2' }))
   }
-  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest))
+  const counts = { captured: redrawn.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...manifest, commit: 'beef', treeHash: 'tree2', dirty: true, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories: redrawn }))
   return 0
 }
 
@@ -106,7 +113,7 @@ test('a dry run lists the states the change reaches (the Pill, and the tabs made
   ])
 })
 
-test('a recapture captures only the states reached, records each before and after, and rebuilds the board with a Changed view', { skip: NEEDS_DEPS }, async () => {
+test('a recapture captures only the states reached, keeps the others, records each before and after, and rebuilds the board with a Changed view', { skip: NEEDS_DEPS }, async () => {
   const { hub, dir } = writeHub()
   await sigma.runHubBuild({ hub })
   const calls = []
@@ -133,6 +140,24 @@ test('a recapture captures only the states reached, records each before and afte
     ],
   })
   assert.deepEqual(report.apps.map((app) => [app.name, app.captured, app.record]), [['mobile', true, path.join(dir, 'recaptures', 'latest.json')]])
+  // The states the change does not reach keep their capture: carried into the new code version.
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  assert.deepEqual(
+    { commit: manifest.commit, dirty: manifest.dirty, counts: manifest.platforms.ios.counts, images: manifest.stories.map((entry) => [entry.id, entry.image.hash]) },
+    {
+      commit: 'beef',
+      dirty: true,
+      counts: { captured: 2, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 },
+      images: [
+        ['atoms-pill--time', 'pill1'],
+        ['molecules-toggletabs--first-active', 'tabs1-after'],
+      ],
+    },
+  )
+  assert.deepEqual(
+    ['atoms-pill--time', 'molecules-toggletabs--first-active'].map((id) => JSON.parse(readFileSync(path.join(dir, 'results', 'ios', `${id}.json`), 'utf8')).versionKey),
+    ['v2', 'v2'],
+  )
   assert.equal(report.board, path.join(hub, 'sigma', 'captures', 'index.html'))
   // The app's board shows it.
   assert.match(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), /<script src="data\/changed.js"><\/script>\n<script src="changed.js"><\/script>/)
@@ -149,6 +174,18 @@ test('a change that reaches nothing captures nothing and leaves the last record'
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['utils/level-art.ts'], dryRun: false, capture: fakeCapture(dir, calls), now: () => AT })
   assert.deepEqual(calls, [])
   assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['utils/level-art.ts'], selection: { states: [], unreached: ['utils/level-art.ts'], unmapped: [] }, captured: false }])
+  assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
+})
+
+test('a capture that fails records nothing and rebuilds nothing: the report carries its exit code', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['components/molecules/toggle-tabs/toggle-tabs.tsx'], dryRun: false, capture: async () => 1, now: () => AT })
+  assert.deepEqual(
+    report.apps.map(({ name, captured, exit, record }) => ({ name, captured, exit, record })),
+    [{ name: 'mobile', captured: false, exit: 1, record: undefined }],
+  )
+  assert.equal(report.board, null)
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
 })
 

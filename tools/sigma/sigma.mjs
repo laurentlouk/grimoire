@@ -9679,8 +9679,9 @@ const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\
 //  1. The changed files: those that differ from a git ref (committed or not), and new files git
 //     does not ignore, from the app root. Or the files given.
 //  2. The states their imports reach (reach.ts), from the app's built board (its catalog).
-//  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder:
-//     the other states keep their records.
+//  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder.
+//     The other states keep their capture, carried into the new code version (out of the change's
+//     reach, it stands for it).
 //  4. Each state's image before and after, recorded in `<capture>/recaptures/latest.json`; the
 //     app's board is rebuilt with a Changed view, and the board of all apps after it.
 
@@ -9701,6 +9702,29 @@ function changedFiles(root, since) {
 }
 
 const readManifestOf = (app) => JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
+
+/**
+ * The capture writes the manifest of the new code version, which holds only the states it captured
+ * again. The others are, by the selection, out of the change's reach: their results stand for the
+ * new version too. They are stamped with it in the journal, and the manifest is written again from
+ * the journal, every state in it.
+ */
+function carryOver(captureDir, before, captured, selection) {
+  const store = createFsStore(captureDir)
+  const selected = new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key)))
+  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
+  if (versionKey === undefined) return captured
+  for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
+  const devices = Object.fromEntries(PLATFORMS.flatMap((platform) => {
+    const device = captured.platforms[platform]?.device ?? before.platforms[platform]?.device
+    return device === undefined ? [] : [[platform, device]]
+  }))
+  const manifest = buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices, results: PLATFORMS.flatMap((platform) => store.list(platform)) })
+  writeFileSync(path.join(captureDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  return manifest
+}
 
 /** Where an app's recapture is recorded. */
 const recaptureRecordFile = (captureDir) => path.join(captureDir, 'recaptures', 'latest.json')
@@ -9741,7 +9765,12 @@ async function runRecapture(options
     if (native.length === 1) args.push('--platform', native[0] ?? '')
     log(`${app.name}: capturing ${ids.length} states again: ${ids.join(', ')}`)
     const exit = await capture(args)
-    const after = readManifestOf(app)
+    if (exit !== 0) {
+      // A failed run may have stopped anywhere: no before and after is recorded from it.
+      reports.push({ name: app.name, changed, selection, captured: false, exit })
+      continue
+    }
+    const after = carryOver(app.captureDir, before, readManifestOf(app), selection)
     const record = {
       version: 1,
       at: now().toISOString(),
@@ -10557,4 +10586,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 faa3f766db20b0d661a9c3bc416a8458bbacfd846923508479adc9f1d42b25ae · body abacbe274489f62a04bb104170e9ae2dc11c1cd07a0c2e5f60b3ffdf4b2ecb9d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 41cfffeee55312186ceac803c368f67dadc1bf3ff5cf025f0557855049897cea · body 0abb07a1d9a13b230fcd5ce200db97d2d947f5215db9fc4e5adfad9807c974e4 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build

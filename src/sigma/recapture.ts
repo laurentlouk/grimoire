@@ -6,8 +6,9 @@
 //  1. The changed files: those that differ from a git ref (committed or not), and new files git
 //     does not ignore, from the app root. Or the files given.
 //  2. The states their imports reach (reach.ts), from the app's built board (its catalog).
-//  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder:
-//     the other states keep their records.
+//  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder.
+//     The other states keep their capture, carried into the new code version (out of the change's
+//     reach, it stands for it).
 //  4. Each state's image before and after, recorded in `<capture>/recaptures/latest.json`; the
 //     app's board is rebuilt with a Changed view, and the board of all apps after it.
 
@@ -18,7 +19,9 @@ import { runHubBuild } from './build.ts'
 import { readBuildConfig } from './config.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
 import { onlyPattern, recaptureSelection, type ReachCatalog, type RecaptureSelection } from './reach.ts'
-import { byCodePoint, type Manifest, type Platform, type StoryStatus } from './types.ts'
+import { createFsStore } from './capture/store.ts'
+import { buildManifest } from './capture/manifest.ts'
+import { PLATFORMS, byCodePoint, type Manifest, type Platform, type StoryStatus } from './types.ts'
 
 /** One recaptured state on one platform, as the Changed view shows it. */
 export type RecapturedState = {
@@ -46,7 +49,7 @@ export type RecaptureAppReport = {
   captured: boolean
   /** Why the app was left out. */
   skipped?: string
-  /** The capture's exit code, when it ran. */
+  /** The capture's exit code, when it ran; not 0: nothing was recorded. */
   exit?: number
   /** The record written, when it ran. */
   record?: string
@@ -70,6 +73,29 @@ export function changedFiles(root: string, since: string): string[] {
 }
 
 const readManifestOf = (app: HubApp): Manifest => JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+
+/**
+ * The capture writes the manifest of the new code version, which holds only the states it captured
+ * again. The others are, by the selection, out of the change's reach: their results stand for the
+ * new version too. They are stamped with it in the journal, and the manifest is written again from
+ * the journal, every state in it.
+ */
+function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection): Manifest {
+  const store = createFsStore(captureDir)
+  const selected = new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key)))
+  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
+  if (versionKey === undefined) return captured
+  for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
+  const devices = Object.fromEntries(PLATFORMS.flatMap((platform) => {
+    const device = captured.platforms[platform]?.device ?? before.platforms[platform]?.device
+    return device === undefined ? [] : [[platform, device]]
+  }))
+  const manifest = buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices, results: PLATFORMS.flatMap((platform) => store.list(platform)) })
+  writeFileSync(path.join(captureDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  return manifest
+}
 
 /** Where an app's recapture is recorded. */
 export const recaptureRecordFile = (captureDir: string): string => path.join(captureDir, 'recaptures', 'latest.json')
@@ -119,7 +145,12 @@ export async function runRecapture(options: {
     if (native.length === 1) args.push('--platform', native[0] ?? '')
     log(`${app.name}: capturing ${ids.length} states again: ${ids.join(', ')}`)
     const exit = await capture(args)
-    const after = readManifestOf(app)
+    if (exit !== 0) {
+      // A failed run may have stopped anywhere: no before and after is recorded from it.
+      reports.push({ name: app.name, changed, selection, captured: false, exit })
+      continue
+    }
+    const after = carryOver(app.captureDir, before, readManifestOf(app), selection)
     const record: RecaptureRecord = {
       version: 1,
       at: now().toISOString(),
