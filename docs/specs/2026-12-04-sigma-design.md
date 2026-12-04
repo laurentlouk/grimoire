@@ -98,6 +98,32 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 - Rejected:
   - **Copying the collector into every project from the start.** It is code to keep in sync in each app.
 
+**D8a. On React Native, the app keeps a small cooperation contract. It reaches Sigma's runtime through one optional `require`, never a plain import.** *(found in building slice 2, 2026-12-04)*
+- **Why.** The reference app already cooperates with its canvas from its own code:
+  - components hold their spinners and caret still during a capture;
+  - story fixtures answer GraphQL by operation name, or leave a query loading;
+  - the database opens in memory in capture mode;
+  - Storybook's preview registers the canvas decorator.
+  An app file that imports a Sigma module would break every build made without Sigma.
+- **The hook.** `.storybook/preview` holds `let sigma = null; try { sigma = require("@grimoire/sigma-runtime") } catch {}` and adds `sigma.decorator` when it is set.
+  - Metro bundles a `require` inside `try` as an optional dependency (`allowOptionalDependencies`, on in Expo's defaults). Without Sigma it resolves to nothing, and the app builds as before.
+  - Sigma's generated Metro config (`EXPO_OVERRIDE_METRO_CONFIG`, D8) resolves that name to Sigma's runtime through `resolver.resolveRequest`, watches its folder, and resolves its packages from the app's `node_modules`.
+  - Probed on the reference app, 2026-12-04: with the override, the bundle contains the runtime; without it, the bundle builds and does not.
+  - Metro's `getModulesRunBeforeMainModule` was probed first and rejected: it runs only modules already in the graph and never adds one.
+- **Sigma's runtime** holds the collector, the decorator, the network guard and the control-server client.
+- **The app's side** is plain values it owns:
+  - its capture flag (`EXPO_PUBLIC_*`, named in the config);
+  - the still props it spreads;
+  - its fixtures' answers, with `Symbol.for('sigma.still-loading')` for "still loading";
+  - its capture database.
+  None of it imports Sigma.
+- **The setup** shows the contract, writes nothing in the app without consent, and checks the hook on each run. A missing hook is reported with the line to add.
+- **The runtime's tests** need React Native. They run under the consuming app's Jest (its preset), as part of the local `sigma:verify`, never in grimoire's CI.
+- Rejected:
+  - **A plain import through a Metro alias.** Every build without Sigma breaks.
+  - **Running the runtime before the main module.** Metro does not add a module to the graph for that.
+  - **The whole runtime copied into the app** (D8's fallback). It is code to keep in sync in each app, so it stays the fallback.
+
 **D9. Sigma's code lives in grimoire. A project's board lives in its hub repo, not in each app.** *(owner)*
 - For the reference project, the hub is the project hub. It holds:
   - the `sigma` block of `grimoire.config.json`: apps, exclusions, devices, publish target;
