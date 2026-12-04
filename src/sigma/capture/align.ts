@@ -2,8 +2,10 @@
 //  sigma · measured boxes checked against the screenshot
 // ════════════════════════════════════════════════════════════════════════════
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { decodePng, type Raster } from '../png.ts'
-import type { Box, CollectedTree, TreeNode } from '../types.ts'
+import type { Box, CollectedTree, Manifest, TreeNode } from '../types.ts'
 
 export type Edges = { left: number; top: number; right: number; bottom: number }
 
@@ -125,3 +127,25 @@ export const alignmentReport = (png: Buffer, tree: CollectedTree): AlignmentRow[
   return rows
 }
 
+/**
+ * How far each measured box is from where its background colour really is in the screenshot
+ * (pixels), for the captured stories of `platform` whose id matches `pattern`, in a capture
+ * folder: a line per story, a line per element more than 2 pixels off, and the worst offset.
+ */
+export const alignmentLines = (captureDir: string, platform: string, pattern: RegExp): string[] => {
+  const manifest = JSON.parse(readFileSync(path.join(captureDir, 'manifest.json'), 'utf8')) as Manifest
+  const lines: string[] = []
+  let worst = 0
+  for (const entry of manifest.stories) {
+    if (entry.platform !== platform || entry.status !== 'captured' || !pattern.test(entry.id) || !entry.image || !entry.tree) continue
+    const tree = JSON.parse(readFileSync(path.join(captureDir, entry.tree), 'utf8')) as CollectedTree
+    const png = readFileSync(path.join(captureDir, 'images', `${entry.image.hash}.png`))
+    const rows = alignmentReport(png, tree).filter((row) => row.maxOffset !== null)
+    const max = Math.max(0, ...rows.map((row) => row.maxOffset as number))
+    worst = Math.max(worst, max)
+    lines.push(`${entry.platform} ${entry.id}: ${rows.length} elements located, max offset ${max}px (${entry.image.width}x${entry.image.height}px, scale ${tree.window.scale})`)
+    for (const row of rows.filter((r) => (r.maxOffset ?? 0) > 2)) lines.push(`  ${row.testID ?? '(no testID)'}: offset ${JSON.stringify(row.offset)}`)
+  }
+  lines.push(`worst offset over all: ${worst}px`)
+  return lines
+}

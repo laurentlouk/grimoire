@@ -73,7 +73,7 @@ test('sigma with no command names every command', () => {
     {
       status: 2,
       stderr:
-        "usage: sigma <command>\n\ncommands:\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n",
+        "usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n",
     },
   )
 })

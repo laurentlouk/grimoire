@@ -20,9 +20,20 @@
 //        into a capture folder (`<out>/manifest.json`). Exit 0 when done, 1 when the run failed or
 //        the app looked stuck, 2 on a bad call.
 //
+//  node tools/sigma/sigma.mjs assets --hub <dir> --config <capture config>
+//      → the asset bucket the capture config names, listed read-only with the user's own `aws` CLI
+//        into the snapshot `sigma build` reads. Exit 0 when written, 1 when the listing failed, 2 on
+//        a bad call.
+//
+//  node tools/sigma/sigma.mjs align <capture> <ios|android> <story id regex>
+//      → how far each measured box is from where its background colour shows in the screenshot.
+//
 //  Spec: docs/specs/2026-12-04-sigma-design.md.
 
-import { resolve } from 'node:path'
+import { execFile } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AssetImageError, assetKeyOf, isAssetCdnUri, parseAssetImageError } from './asset-cdn.ts'
 import { runBuild } from './build.ts'
@@ -37,7 +48,8 @@ import { storyId, storyNameFromExport } from './catalog/story-id.ts'
 import { texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
-import { alignmentReport } from './capture/align.ts'
+import { alignmentLines, alignmentReport } from './capture/align.ts'
+import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
 import { createClipRecording } from './capture/clip.ts'
 import { readGitInfo } from './capture/git.ts'
 import { TreeTimeoutError, captureAll, levelOf } from './capture/loop.ts'
@@ -69,6 +81,7 @@ import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
 export {
+  alignmentLines,
   alignmentReport,
   areaCandidateOf,
   AssetImageError,
@@ -85,6 +98,7 @@ export {
   compareCaptures,
   createAndroidDevice,
   createAndroidRecorder,
+  createAwsBucket,
   createClipRecording,
   createFsStore,
   createHttpControl,
@@ -112,6 +126,7 @@ export {
   isRouteFile,
   launchCommands,
   levelOf,
+  listAssetSnapshot,
   loadAssetBuilders,
   loadQuarantine,
   loadToolchain,
@@ -249,13 +264,81 @@ async function captureMain(args: string[]): Promise<number> {
   }
 }
 
+const ASSETS_USAGE = 'usage: sigma assets --hub <dir> --config <capture config>\n'
+
+async function assetsMain(args: string[]): Promise<number> {
+  const valueOf = (flag: string): string | undefined => {
+    const at = args.indexOf(flag)
+    return at >= 0 ? args[at + 1] : undefined
+  }
+  const hub = valueOf('--hub')
+  const configFile = valueOf('--config')
+  if (args.length !== 4 || hub === undefined || configFile === undefined || hub.startsWith('--') || configFile.startsWith('--')) {
+    process.stderr.write(ASSETS_USAGE)
+    return 2
+  }
+  let bucketName = ''
+  const scratch = mkdtempSync(join(tmpdir(), 'sigma-assets-'))
+  try {
+    const { assets } = readCaptureConfig(configFile, resolve(hub))
+    if (assets === null) throw new Error(`${configFile} names no asset bucket (its \`assets\` is null)`)
+    bucketName = assets.bucket
+    let headers = 0
+    const bucket = createAwsBucket({
+      name: assets.bucket,
+      region: assets.region,
+      exec: (awsArgs) =>
+        new Promise((done, fail) => {
+          execFile('aws', awsArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => (error ? fail(error) : done(stdout)))
+        }),
+      tempFile: () => join(scratch, `header-${headers++}`),
+      readOutFile: async (file) => readFileSync(file),
+    })
+    const snapshot = await listAssetSnapshot({ bucket, name: assets.bucket, region: assets.region, host: assets.host, now: () => new Date() })
+    mkdirSync(dirname(assets.snapshot), { recursive: true })
+    writeFileSync(assets.snapshot, `${JSON.stringify(snapshot, null, 2)}\n`)
+    const folders = new Set(snapshot.objects.map((object) => object.folder))
+    process.stdout.write(`${snapshot.objects.length} assets in ${folders.size} folders of s3://${assets.bucket} -> ${assets.snapshot}\n`)
+    return 0
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    process.stderr.write(
+      bucketName === ''
+        ? `sigma assets: ${reason}\n`
+        : `sigma assets: could not list s3://${bucketName}: ${reason}\nIt needs the aws CLI signed in with read access to the bucket.\n`,
+    )
+    return 1
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+const ALIGN_USAGE = 'usage: sigma align <capture> <ios|android> <story id regex>\n'
+
+function alignMain(args: string[]): number {
+  const [capture, platform, pattern] = args
+  if (args.length !== 3 || capture === undefined || pattern === undefined || (platform !== 'ios' && platform !== 'android')) {
+    process.stderr.write(ALIGN_USAGE)
+    return 2
+  }
+  try {
+    process.stdout.write(`${alignmentLines(resolve(capture), platform, new RegExp(pattern)).join('\n')}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma align: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'compare') return compareMain(rest)
   if (command === 'build') return buildMain(rest)
   if (command === 'capture') return captureMain(rest)
+  if (command === 'assets') return assetsMain(rest)
+  if (command === 'align') return alignMain(rest)
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n`,
+    `usage: sigma <command>\n\ncommands:\n  align     measured boxes checked against a capture's screenshots\n  assets    the asset bucket listed into its snapshot\n  build     the board of a capture folder, from the project's code\n  capture   every story of a React Native app, captured on its devices\n  compare   two capture folders compared by content\n`,
   )
   return 2
 }
