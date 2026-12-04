@@ -146,9 +146,45 @@ describe('createLauncher', () => {
     )
   })
 
-  it('fails the launch when the app does not take the project values', async () => {
-    const { launch } = launcherWith({ configure: async () => Promise.reject(new Error('no hook')) })
+  it('sends the project values again until the app takes them: a relaunched app can show a story before its runtime listens', async () => {
+    let calls = 0
+    const { launch, steps } = launcherWith({
+      configure: async () => {
+        calls += 1
+        if (calls <= 2) throw new Error('no answer within 10000 ms')
+      },
+    })
+    await launch()
+    assert.deepEqual(steps, [
+      'run xcrun simctl terminate UDID com.example.app',
+      'run xcrun simctl openurl UDID example://expo-development-client/',
+      'select atoms-pill--time',
+      `configure ${JSON.stringify(CHANNEL)}`,
+      'sleep 5000',
+      `configure ${JSON.stringify(CHANNEL)}`,
+      'sleep 5000',
+      `configure ${JSON.stringify(CHANNEL)}`,
+    ])
+  })
+
+  it("fails the first launch, with the channel's own reason (the missing hook), after 6 tries", async () => {
+    const { launch, steps } = launcherWith({ configure: async () => Promise.reject(new Error('no hook')) })
     await assert.rejects(launch(), { message: 'no hook' })
+    assert.equal(steps.filter((step) => step.startsWith('configure')).length, 6)
+  })
+
+  it('fails a relaunch of an app that took the values before as stuck, not as missing its hook', async () => {
+    let fail = false
+    const { launch } = launcherWith({
+      configure: async () => {
+        if (fail) throw new Error('no hook')
+      },
+    })
+    await launch()
+    fail = true
+    await assert.rejects(launch(), {
+      message: 'After a relaunch the app showed a story but did not take the project values in 6 tries: it answered them before, so it is still loading or stuck, not missing its Sigma hook (last: no hook)',
+    })
   })
 })
 

@@ -98,12 +98,19 @@ export const quarantineExclusion = (appRoot: string, quarantineFile: string | nu
 /** How long a relaunched app may take to show its first story: this many tries, this far apart. */
 const APP_WAIT_TRIES = 30
 const APP_WAIT_MS = 5000
+/**
+ * How many times the project's values are sent before the launch fails. A relaunched app can show
+ * a story before its runtime listens on the channel (seen on Android, story 581 of a full run).
+ */
+const CONFIGURE_TRIES = 6
 
 /**
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
  * app that was not running, is no error), then a select of the first story until the app shows
  * it (it connects to the control server a while after it launches), then the project's values
- * sent and applied. A relaunched app starts with none, so every launch sends them again.
+ * sent and applied. A relaunched app starts with none, so every launch sends them again, until it
+ * takes them. An app that never took them lacks the hook (the channel's reason says so); one that
+ * took them on an earlier launch is still loading or stuck, and the error says that instead.
  */
 export const createLauncher = (deps: {
   run: RunFn
@@ -113,20 +120,38 @@ export const createLauncher = (deps: {
   values: AppConfig
   firstStoryId: string | undefined
   sleep: (ms: number) => Promise<void>
-}): (() => Promise<void>) => async () => {
-  for (const [cmd, ...args] of deps.commands) await deps.run(cmd as string, args).catch(() => undefined)
-  const { firstStoryId } = deps
-  if (firstStoryId === undefined) return
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await deps.control.selectStory(firstStoryId)
-      break
-    } catch (error) {
-      if (attempt >= APP_WAIT_TRIES) throw error
-      await deps.sleep(APP_WAIT_MS)
+}): (() => Promise<void>) => {
+  let configuredBefore = false
+  return async () => {
+    for (const [cmd, ...args] of deps.commands) await deps.run(cmd as string, args).catch(() => undefined)
+    const { firstStoryId } = deps
+    if (firstStoryId === undefined) return
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await deps.control.selectStory(firstStoryId)
+        break
+      } catch (error) {
+        if (attempt >= APP_WAIT_TRIES) throw error
+        await deps.sleep(APP_WAIT_MS)
+      }
+    }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await deps.channel.configure(deps.values)
+        configuredBefore = true
+        return
+      } catch (error) {
+        if (attempt >= CONFIGURE_TRIES) {
+          if (!configuredBefore) throw error
+          const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
+          throw new Error(
+            `After a relaunch the app showed a story but did not take the project values in ${CONFIGURE_TRIES} tries: it answered them before, so it is still loading or stuck, not missing its Sigma hook (last: ${reason})`,
+          )
+        }
+        await deps.sleep(APP_WAIT_MS)
+      }
     }
   }
-  await deps.channel.configure(deps.values)
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
