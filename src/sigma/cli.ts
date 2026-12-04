@@ -103,6 +103,7 @@ import { draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetu
 import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
+import { findDeclarations } from './sources.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
 
@@ -151,6 +152,7 @@ export {
   encodePng,
   evaluateCssLength,
   findBootedSimulator,
+  findDeclarations,
   findEmulatorForAvd,
   findSigmaDeps,
   flattenTree,
