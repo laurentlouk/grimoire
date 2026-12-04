@@ -99,6 +99,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - That config loads the app's own `metro.config.js` and adds the collector before the main module.
   - Expo marks the variable internal and unstable (`@expo/cli` `instantiateMetro.js:245`), so the setup checks that it still works.
   - If it does not, the setup offers, with consent, a generated folder in the app. The folder has a "do not edit" header and the plugin version. The runner offers to resync it when the version drifts.
+  - *(amended in review, 2026-12-04)* The check is built: setup reports, and a capture refuses before starting Metro, when the app's `@expo/cli` no longer reads the variable. The consented fallback folder is **deferred**, tracked in its own ticket, until an Expo upgrade needs it.
 - **Storybook import** uses the project's existing stories as they are.
 - Rejected:
   - **Copying the collector into every project from the start.** It is code to keep in sync in each app.
