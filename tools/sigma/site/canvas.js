@@ -572,14 +572,17 @@
         });
       })
       .map(function (pr) {
-        return ctx.el("a", {
+        var props = {
           class: "badge also-changed",
-          href: pr.url,
-          target: "_blank",
-          rel: "noopener",
           text: "also changed in #" + pr.number,
           title: pr.title + ": open PR #" + pr.number + ", also changing this · computed " + when,
-        });
+        };
+        // Only an https address is linked: the PR list is data, and another scheme could run code.
+        if (!/^https:\/\//i.test(String(pr.url))) return ctx.el("span", props);
+        props.href = pr.url;
+        props.target = "_blank";
+        props.rel = "noopener";
+        return ctx.el("a", props);
       });
   }
 

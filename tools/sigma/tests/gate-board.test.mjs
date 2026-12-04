@@ -44,6 +44,19 @@ test("a component another open PR reaches carries the badge in its panel's head"
   assert.deepEqual(badgesIn(toggle.querySelector('.ds-panel-head')), [])
 })
 
+test('a PR whose address is not https is badged without a link: the board never links another scheme', { skip: NEEDS_DEPS }, () => {
+  const others = { ...OTHERS, prs: [{ ...OTHERS.prs[0], url: 'javascript:alert(1)' }, { ...OTHERS.prs[0], number: 16, url: 'http://github.example/acme/app/pull/16' }, { ...OTHERS.prs[0], number: 17, url: 'HTTPS://github.example/acme/app/pull/17' }] }
+  const doc = openSite(catalog(), FIXTURE_MANIFEST, '#/story/ios/atoms-pill--time', SITE_SETTINGS, null, others)
+  assert.deepEqual(
+    [...doc.querySelector('.story .bar').querySelectorAll('.also-changed')].map((node) => [node.tagName, node.textContent, node.getAttribute('href'), node.getAttribute('title')]),
+    [
+      ['SPAN', 'also changed in #12', null, TITLE(12, 'Pill padding')],
+      ['SPAN', 'also changed in #16', null, TITLE(16, 'Pill padding')],
+      ['A', 'also changed in #17', 'HTTPS://github.example/acme/app/pull/17', TITLE(17, 'Pill padding')],
+    ],
+  )
+})
+
 const BASELINE_RECORD = {
   version: 1,
   at: '2026-12-04T11:00:00.000Z',
