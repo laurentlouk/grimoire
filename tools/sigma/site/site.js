@@ -448,6 +448,78 @@
       return [pt(s.top), pt(s.right), pt(s.bottom), pt(s.left)].join(" ");
     }
 
+    /* The element's reference (refs.ts): sigma://<app>/<platform>/<state>#<element path>. */
+    function referenceOf(node) {
+      var site = window.SIGMA_SITE || {};
+      return (
+        "sigma://" +
+        encodeURIComponent(site.app || "app") +
+        "/" +
+        platform +
+        "/" +
+        encodeURIComponent(id) +
+        "#" +
+        node.path
+      );
+    }
+
+    /* One line a person reads: the nearest owner the app declares and where, what the element is. */
+    function summaryOf(node) {
+      var sources = data.sources || {};
+      var parts = [];
+      for (var at = node.owners.length - 1; at >= 0; at--) {
+        if (sources[node.owners[at]]) {
+          parts.push(node.owners[at], sources[node.owners[at]]);
+          break;
+        }
+      }
+      var what =
+        node.type + " " + pt(node.box.width) + "×" + pt(node.box.height) + unit(platform);
+      if (node.text) {
+        var text = node.text.replace(/\s+/g, " ").trim();
+        what +=
+          ' "' + (text.length > 40 ? text.slice(0, 37).trimEnd() + "…" : text) + '"';
+      }
+      parts.push(what);
+      return parts.join(" · ");
+    }
+
+    function copyText(text, done) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {});
+        return;
+      }
+      /* No clipboard API (an older browser, a page it refuses): a selected text field. */
+      var field = el("textarea", { readonly: "", "aria-hidden": "true" });
+      field.value = text;
+      field.style.position = "fixed";
+      field.style.opacity = "0";
+      document.body.appendChild(field);
+      field.focus();
+      field.select();
+      try {
+        if (document.execCommand("copy")) done();
+      } finally {
+        field.remove();
+      }
+    }
+
+    function copyForClaude(node) {
+      var reference = referenceOf(node);
+      var summary = summaryOf(node);
+      var copy = el("button", { type: "button", text: "Copy for Claude" });
+      copy.addEventListener("click", function () {
+        copyText(reference + "  " + summary, function () {
+          copy.textContent = "Copied";
+        });
+      });
+      return el("div", { class: "copy-ref" }, [
+        el("code", { text: reference }),
+        el("div", { class: "ref-summary muted", text: summary }),
+        copy,
+      ]);
+    }
+
     function renderPanel() {
       panel.textContent = "";
       var node =
@@ -471,6 +543,7 @@
           text: node.type + (node.testID ? " · testID " + node.testID : ""),
         }),
       );
+      panel.appendChild(copyForClaude(node));
 
       var chain = [];
       for (var pid = node.parent; pid !== null; pid = data.nodes[pid].parent)

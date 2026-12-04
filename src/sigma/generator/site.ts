@@ -6,6 +6,7 @@ import { texturePathIn } from '../catalog/texture-size.ts'
 import type { Catalog, Crop, Variant } from '../catalog/types.ts'
 import type { SigmaBuildConfig } from '../config.ts'
 import { flattenTree } from '../inspect.ts'
+import { findDeclarations } from '../sources.ts'
 import { cropRaster, decodePng, encodePng, type Raster } from '../png.ts'
 import type { CollectedTree, Manifest, ManifestStory } from '../types.ts'
 import { buildStoryIndex } from './story-index.ts'
@@ -20,6 +21,8 @@ export const storyDataScript = (key: string, data: unknown): string => `window.C
 export type SiteSettings = SigmaBuildConfig['site'] & {
   /** Points per rem, as the Tokens panel says a scale is drawn. */
   rem: number
+  /** The app's name in the hub's sigma block: what its elements' references start with (refs.ts). */
+  app?: string
 }
 
 const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -148,8 +151,12 @@ export const writeSite = (
   catalog: Catalog,
   options: {
     settings: SiteSettings
-    /** The app root and its bundled images' folder: the fonts and textures the Tokens panel draws with are copied from there. */
-    app?: { root: string; assetsDir: string }
+    /**
+     * The app root and its bundled images' folder: the fonts and textures the Tokens panel draws with
+     * are copied from there, and each story's owner components are found in its source (`file:line`,
+     * for "copy for Claude"), the folders `skipAtRoot` names left out.
+     */
+    app?: { root: string; assetsDir: string; skipAtRoot?: string[] }
   },
 ): void => {
   const manifest = readCaptureManifest(dir)
@@ -166,9 +173,14 @@ export const writeSite = (
   writeSiteFile(path.join(site, 'data', 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`)
   writeSiteFile(path.join(site, 'data', 'catalog.js'), `window.CANVAS_CATALOG=${safeJson(catalog)};\n`)
 
-  for (const story of manifest.stories) {
-    if (story.status !== 'captured' || !story.image || !story.tree) continue
-    const tree = JSON.parse(readFileSync(path.join(dir, story.tree), 'utf8')) as CollectedTree
+  const shown = manifest.stories.filter((story) => story.status === 'captured' && story.image !== null && story.tree !== null)
+  const readTree = (file: string): CollectedTree => JSON.parse(readFileSync(path.join(dir, file), 'utf8')) as CollectedTree
+  const sources = options.app ? declaredOwners(options.app.root, catalog, shown.map((story) => () => readTree(story.tree ?? '')), options.app.skipAtRoot ?? []) : new Map<string, string | null>()
+  for (const story of shown) {
+    if (!story.image || !story.tree) continue
+    const tree = readTree(story.tree)
+    const nodes = flattenTree(tree)
+    const owners = [...new Set(nodes.flatMap((node) => node.owners))].sort()
     writeSiteFile(
       path.join(site, 'data', 'story', story.platform, `${story.id}.js`),
       storyDataScript(`${story.platform}/${story.id}`, {
@@ -183,8 +195,23 @@ export const writeSite = (
           height: story.image.height,
         },
         window: tree.window,
-        nodes: flattenTree(tree),
+        nodes,
+        sources: Object.fromEntries(owners.filter((name) => sources.has(name)).map((name) => [name, sources.get(name) ?? null])),
       }),
     )
   }
+}
+
+/** Where every owner component the trees (each read when called) name is declared, as `file:line` (null when the app declares none): the catalog's file first. */
+function declaredOwners(root: string, catalog: Catalog, trees: (() => CollectedTree)[], skipAtRoot: string[]): Map<string, string | null> {
+  const names = new Set<string>()
+  const visit = (node: CollectedTree['root']): void => {
+    node.owners.forEach((name) => names.add(name))
+    node.children.forEach(visit)
+  }
+  // One tree in memory at a time: a capture holds thousands.
+  for (const tree of trees) visit(tree().root)
+  const prefer = new Map(catalog.components.map((component) => [component.name, component.file]))
+  const found = findDeclarations(root, names, { prefer, skipAtRoot })
+  return new Map([...found].map(([name, at]) => [name, at === null ? null : `${at.file}:${at.line}`]))
 }

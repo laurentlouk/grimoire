@@ -1,3 +1,4 @@
+import { elementPaths } from './refs.ts'
 import type { Box, CollectedTree, TreeNode } from './types.ts'
 
 type Sides = {
@@ -12,6 +13,8 @@ export type FlatNode = {
   id: number
   parent: number | null
   label: string
+  /** The element path of its reference (refs.ts): what "copy for Claude" copies. */
+  path: string
   type: string
   /** Window points. */
   box: Box
@@ -63,6 +66,7 @@ const sides = (style: Record<string, unknown>, family: 'padding' | 'margin'): Si
 /** Every element that has a box, parents before children, with a number each. */
 export const flattenTree = (tree: CollectedTree): FlatNode[] => {
   const scale = tree.window.scale
+  const paths = elementPaths(tree)
   const out: FlatNode[] = []
 
   const visit = (node: TreeNode, parent: number | null) => {
@@ -75,6 +79,7 @@ export const flattenTree = (tree: CollectedTree): FlatNode[] => {
         id,
         parent,
         label: node.testID ?? node.text ?? node.type,
+        path: paths.get(node) ?? '',
         type: node.type,
         box: node.box,
         pixels: {

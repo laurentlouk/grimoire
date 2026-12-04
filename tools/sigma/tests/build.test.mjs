@@ -59,8 +59,8 @@ test('the dependencies cache is the one GRIMOIRE_SIGMA_DEPS names, else a per-lo
 })
 
 test('sigma build without a capture, an app or a config prints its usage and exits 2', () => {
-  const usage = 'usage: sigma build <capture> --app <app root> --config <build config>\n'
-  for (const args of [['build'], ['build', 'cap'], ['build', 'cap', '--app', 'app'], ['build', 'cap', '--config', 'c.json'], ['build', 'cap', 'other', '--app', 'a', '--config', 'c'], ['build', 'cap', '--app', '--config', 'c']]) {
+  const usage = 'usage: sigma build <capture> --app <app root> --config <build config> [--name <app name>]\n       sigma build --hub <dir>\n'
+  for (const args of [['build'], ['build', 'cap'], ['build', 'cap', '--app', 'app'], ['build', 'cap', '--config', 'c.json'], ['build', 'cap', 'other', '--app', 'a', '--config', 'c'], ['build', 'cap', '--app', '--config', 'c'], ['build', 'cap', '--app', 'a', '--config', 'c', '--name'], ['build', '--hub'], ['build', '--hub', 'h', 'cap']]) {
     const r = run(args)
     assert.deepEqual({ status: r.status, stderr: r.stderr, stdout: r.stdout }, { status: 2, stderr: usage, stdout: '' }, args.join(' '))
   }
@@ -140,7 +140,7 @@ test('sigma build writes the board of a capture: the page with the project setti
   assert.equal(r.status, 0)
   assert.equal(r.stdout, `crops: 1 written, 0 already there, ${(readFileSync(path.join(dir, 'site', 'crops', readdirSync(path.join(dir, 'site', 'crops'))[0])).length / 1e6).toFixed(1)} MB\n${path.join(dir, 'site', 'index.html')}\n`)
 
-  assert.equal(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), sigma.indexHtml({ ...site, rem: 14 }))
+  assert.equal(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), sigma.indexHtml({ ...site, rem: 14, app: path.basename(dir) }))
   const catalog = JSON.parse(readFileSync(path.join(dir, 'site', 'data', 'catalog.json'), 'utf8'))
   assert.deepEqual(catalog.capture, { commit: 'c0ffee', treeHash: 'tree1', dirty: false })
   assert.equal(catalog.assets, null)

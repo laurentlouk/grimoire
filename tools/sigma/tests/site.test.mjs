@@ -146,11 +146,23 @@ test('writeSite writes the page, the story index and one data file per captured 
       image: { url: '../images/h1.png', width: 1206, height: 2622 },
       window: TREE.window,
       nodes: sigma.flattenTree(TREE),
+      sources: {},
     }),
   )
   assert.ok(story.includes('"label":"design-canvas-root"'))
   assert.ok(!story.includes('</script>'))
   assert.equal(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), expectedIndex(SITE_SETTINGS))
+})
+
+test("a story's data names where each owner component is declared, the catalog's file first, so the panel can say file:line", () => {
+  const dir = fixture()
+  const tree = { ...TREE, root: { ...TREE.root, owners: ['Pill'], children: [{ ...TREE.root, testID: null, owners: ['Pill', 'Text'], children: [] }, { ...TREE.root, testID: null, owners: ['Pill', 'Animated(Anonymous)'], children: [] }] } }
+  writeFileSync(path.join(dir, 'trees', 'ios', 'atoms-pill--time.json'), JSON.stringify(tree))
+  writeSite(dir, CATALOG, { settings: SITE_SETTINGS, app: { root: FIXTURE_APP, assetsDir: 'assets' } })
+  const story = readFileSync(path.join(dir, 'site', 'data', 'story', 'ios', 'atoms-pill--time.js'), 'utf8')
+  const data = JSON.parse(story.slice(story.indexOf(',') + 1, -3))
+  assert.deepEqual(data.sources, { 'Animated(Anonymous)': null, Pill: 'components/atoms/pill/pill.tsx:14', Text: 'components/atoms/text/text.tsx:8' })
+  assert.deepEqual(data.nodes.map((node) => node.path), ['@design-canvas-root', '@design-canvas-root/Text:RCTView', '@design-canvas-root/Animated(Anonymous):RCTView'])
 })
 
 test('writeSite writes the catalog as JSON for agents and as a script for the views', () => {

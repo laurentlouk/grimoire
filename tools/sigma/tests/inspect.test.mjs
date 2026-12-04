@@ -40,12 +40,13 @@ const TREE = {
 const noSides = { top: null, right: null, bottom: null, left: null }
 const noFont = { family: null, size: null, weight: null, lineHeight: null, letterSpacing: null }
 
-test('flattenTree lists every element with its parent, label and everything the inspect panel shows', () => {
+test('flattenTree lists every element with its parent, label, element path and everything the inspect panel shows', () => {
   assert.deepEqual(sigma.flattenTree(TREE), [
     {
       id: 0,
       parent: null,
       label: 'design-canvas-root',
+      path: '@design-canvas-root',
       type: 'RCTView',
       box: { x: 0, y: 60, width: 400, height: 700 },
       pixels: { left: 0, top: 180, width: 1200, height: 2100 },
@@ -64,6 +65,7 @@ test('flattenTree lists every element with its parent, label and everything the 
       id: 1,
       parent: 0,
       label: 'card',
+      path: '@card',
       type: 'RCTView',
       box: { x: 7, y: 80.3333, width: 386, height: 120 },
       pixels: { left: 21, top: 241, width: 1158, height: 360 },
@@ -82,6 +84,7 @@ test('flattenTree lists every element with its parent, label and everything the 
       id: 2,
       parent: 1,
       label: 'Messages',
+      path: '@card/Title:RCTText',
       type: 'RCTText',
       box: { x: 27, y: 94.3333, width: 100, height: 23 },
       pixels: { left: 81, top: 283, width: 300, height: 69 },

@@ -7,10 +7,15 @@
 //        platforms, catalog). Exit 0 when every difference is explained (or there is none),
 //        1 when one is not, 2 on a bad call. --json prints the list, each with its reason.
 //
-//  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config>
+//  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config> [--name <app name>]
 //      → the board of a capture folder: <capture>/site/ (open index.html from disk), the catalog
-//        at <capture>/site/data/catalog.json. The config lays the project out (config.ts). Exit 0
-//        when built, 1 when the build failed, 2 on a bad call.
+//        at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
+//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when built,
+//        1 when the build failed, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs build --hub <dir>
+//      → every captured app of the hub's sigma block built as above, then the board of them all,
+//        <out>/index.html (one tab per app) and <out>/board.json (components keyed by app and file).
 //
 //  node tools/sigma/sigma.mjs capture --hub <dir> --app <app root> --config <capture config>
 //                                     [--platform ios|android|both] [--resume] [--again] [--only <regex>] [--out <dir>]
@@ -54,10 +59,10 @@
 import { execFile } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AssetImageError, assetKeyOf, isAssetCdnUri, parseAssetImageError } from './asset-cdn.ts'
-import { runBuild } from './build.ts'
+import { runBuild, runHubBuild } from './build.ts'
 import { loadAssetBuilders, unionLiterals } from './catalog/asset-builders.ts'
 import { buildAssetCatalog } from './catalog/assets.ts'
 import { buildCatalog } from './catalog/build-catalog.ts'
@@ -101,6 +106,7 @@ import { startDevServer } from './drivers/web/server.ts'
 import { parseWebCaptureArgs, runWebCapture, WEB_CAPTURE_USAGE } from './drivers/web/run.ts'
 import { parseCssColor } from './css-color.ts'
 import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source.ts'
+import { boardHtml, boardIndex, writeBoard } from './generator/board.ts'
 import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops, writeSite } from './generator/site.ts'
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
@@ -127,6 +133,8 @@ export {
   alignmentLines,
   alignmentReport,
   areaCandidateOf,
+  boardHtml,
+  boardIndex,
   AssetImageError,
   assetKeyOf,
   buildAssetCatalog,
@@ -245,6 +253,7 @@ export {
   resolveElementPath,
   routePathOf,
   runBuild,
+  runHubBuild,
   runSetup,
   runWebCapture,
   scalesOf,
@@ -272,6 +281,7 @@ export {
   WEB_CSS_PROPERTIES,
   webCollectorScript,
   webTreeNode,
+  writeBoard,
   writeCrops,
   writeMetroOverride,
   writeSite,
@@ -330,24 +340,46 @@ function compareMain(args: string[]): number {
   }
 }
 
-const BUILD_USAGE = 'usage: sigma build <capture> --app <app root> --config <build config>\n'
+const BUILD_USAGE = 'usage: sigma build <capture> --app <app root> --config <build config> [--name <app name>]\n       sigma build --hub <dir>\n'
 
 async function buildMain(args: string[]): Promise<number> {
   const valueOf = (flag: string): string | undefined => {
     const at = args.indexOf(flag)
     return at >= 0 ? args[at + 1] : undefined
   }
+  const log = (line: string): void => {
+    process.stderr.write(`sigma build: ${line}\n`)
+  }
+  const hub = valueOf('--hub')
+  if (args.includes('--hub')) {
+    if (args.length !== 2 || hub === undefined || hub.startsWith('--')) {
+      process.stderr.write(BUILD_USAGE)
+      return 2
+    }
+    try {
+      const result = await runHubBuild({ hub, log })
+      for (const app of result.apps) process.stdout.write('missing' in app ? `${app.name}: not captured yet (no ${app.missing})\n` : `${app.name}: ${app.index}\n`)
+      process.stdout.write(`${result.board}\n`)
+      return 0
+    } catch (error) {
+      process.stderr.write(`sigma build: ${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
+  }
   const app = valueOf('--app')
   const configFile = valueOf('--config')
-  const dirs = args.filter((arg, index) => !arg.startsWith('--') && args[index - 1] !== '--app' && args[index - 1] !== '--config')
+  const name = valueOf('--name')
+  const takesValue = new Set(['--app', '--config', '--name'])
+  const dirs = args.filter((arg, index) => !arg.startsWith('--') && !takesValue.has(args[index - 1] ?? ''))
   const [capture] = dirs
-  if (dirs.length !== 1 || capture === undefined || app === undefined || configFile === undefined || app.startsWith('--') || configFile.startsWith('--')) {
+  if (dirs.length !== 1 || capture === undefined || app === undefined || configFile === undefined || app.startsWith('--') || configFile.startsWith('--') || (args.includes('--name') && (name === undefined || name.startsWith('--')))) {
     process.stderr.write(BUILD_USAGE)
     return 2
   }
   try {
     const config = readBuildConfig(configFile)
-    const result = await runBuild({ captureDir: capture, appRoot: app, config, log: (line) => process.stderr.write(`sigma build: ${line}\n`) })
+    // An app's name defaults to its build config's folder, as setup lays the hub out (sigma/<name>/build.json).
+    const result = await runBuild({ captureDir: capture, appRoot: app, config, name: name ?? basename(dirname(resolve(configFile))), log })
     const { crops } = result
     process.stdout.write(`crops: ${crops.written} written, ${crops.existing} already there, ${(crops.bytes / 1e6).toFixed(1)} MB\n${result.index}\n`)
     return 0

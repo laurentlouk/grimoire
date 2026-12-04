@@ -172,6 +172,26 @@ header.bar .grow {
   margin: 0 0 2px;
   word-break: break-word;
 }
+.copy-ref {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  display: grid;
+  gap: 6px;
+}
+.copy-ref code {
+  font-size: 11px;
+  word-break: break-all;
+  color: var(--accent);
+}
+.copy-ref .ref-summary {
+  font-size: 12px;
+  word-break: break-word;
+}
+.copy-ref button {
+  justify-self: start;
+}
 #panel h3 {
   font-size: 11px;
   text-transform: uppercase;
