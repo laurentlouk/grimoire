@@ -3,6 +3,7 @@
 //   Run:  node tools/sigma/tests/rn-route-channel.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { request as httpRequest } from 'node:http'
 import { sigma } from './support.mjs'
 
 const post = (channel, path, body) => fetch(`${channel.origin}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -72,6 +73,55 @@ test('an app that never says hello, and a request never answered, fail naming wh
     })
     await hello(channel, 'ios')
     await assert.rejects(channel.ask('ios', { type: 'sigma/collect', stateId: 'route-x' }, 50), { message: 'The ios app did not answer sigma/collect for route-x within 50 ms' })
+  } finally {
+    await channel.close()
+  }
+})
+
+/** A raw request to the channel, with the headers given: its status. */
+const rawRequest = (channel, method, path, headers, body = '') =>
+  new Promise((resolve, reject) => {
+    const request = httpRequest(`${channel.origin}${path}`, { method, headers }, (response) => {
+      response.resume()
+      response.on('end', () => resolve(response.statusCode))
+    })
+    request.on('error', reject)
+    request.end(body)
+  })
+
+test('a request from a browser tab (it carries an Origin) is refused on every path, and the app is not disturbed', async () => {
+  const channel = await sigma.startRouteChannel({ holdMs: 500 })
+  try {
+    const booted = channel.expectHello('ios')
+    const origin = { origin: 'http://evil.example', 'content-type': 'application/json' }
+    assert.equal(await rawRequest(channel, 'POST', '/sigma/hello', origin, JSON.stringify({ platform: 'ios' })), 403)
+    // The tab's hello started no session: the app's own does.
+    const session = await hello(channel, 'ios')
+    await booted.wait(1000)
+    assert.equal(await rawRequest(channel, 'GET', `/sigma/next?platform=ios&session=${session}`, origin), 403)
+    const asked = channel.ask('ios', { type: 'sigma/collect' }, 5000)
+    const request = await (await poll(channel, 'ios', session)).json()
+    assert.equal(await rawRequest(channel, 'POST', '/sigma/answer', origin, JSON.stringify({ session, requestId: request.requestId, treeJson: 'forged' })), 403)
+    assert.equal((await post(channel, '/sigma/answer', { session, requestId: request.requestId, treeJson: '{}' })).status, 204)
+    assert.deepEqual(await asked, { requestId: request.requestId, treeJson: '{}' })
+  } finally {
+    await channel.close()
+  }
+})
+
+test('a body past the cap is refused with 413 and never parsed: the request it claims to answer still waits', async () => {
+  const channel = await sigma.startRouteChannel({ holdMs: 500, maxBodyBytes: 1024 })
+  try {
+    const booted = channel.expectHello('android')
+    const session = await hello(channel, 'android')
+    await booted.wait(1000)
+    const asked = channel.ask('android', { type: 'sigma/collect' }, 5000)
+    const request = await (await poll(channel, 'android', session)).json()
+    const big = await post(channel, '/sigma/answer', { session, requestId: request.requestId, treeJson: 'x'.repeat(4096) })
+    assert.equal(big.status, 413)
+    assert.deepEqual(await big.json(), { error: 'the body is over 1024 bytes' })
+    assert.equal((await post(channel, '/sigma/answer', { session, requestId: request.requestId, treeJson: '{}' })).status, 204)
+    assert.deepEqual(await asked, { requestId: request.requestId, treeJson: '{}' })
   } finally {
     await channel.close()
   }

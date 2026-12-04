@@ -10,6 +10,8 @@
 //                                              within the hold, 409 for a session that is not current
 //    POST /sigma/answer {session, requestId, …} → 204; an answer from a stale session is dropped
 //  Only Node's built-ins: a long poll needs nothing more.
+//  A request that carries an Origin header comes from a browser tab, never the app: 403. A body past
+//  `maxBodyBytes` (64 MiB: a tree of a long screen fits many times) is refused with 413, unread.
 
 import { randomUUID } from 'node:crypto'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
@@ -37,11 +39,30 @@ export type RouteChannel = {
 const NATIVE_PLATFORMS: readonly NativePlatform[] = ['ios', 'android']
 const isNativePlatform = (value: unknown): value is NativePlatform => NATIVE_PLATFORMS.includes(value as NativePlatform)
 
-const readChannelBody = (request: IncomingMessage): Promise<Record<string, unknown>> =>
-  new Promise((resolve) => {
+/** The body was over the cap: answered 413, and the request goes no further. */
+class BodyTooLarge extends Error {}
+
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
+
+/** The JSON object a request carries (`{}` when it is not one); rejects with `BodyTooLarge` past `max` bytes, read no further. */
+const readChannelBody = (request: IncomingMessage, max: number): Promise<Record<string, unknown>> =>
+  new Promise((resolve, reject) => {
+    const declared = Number(request.headers['content-length'] ?? '0')
+    if (declared > max) return reject(new BodyTooLarge(`the body is over ${max} bytes`))
     const chunks: Buffer[] = []
-    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    let size = 0
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > max) {
+        request.removeAllListeners('data')
+        request.resume()
+        reject(new BodyTooLarge(`the body is over ${max} bytes`))
+        return
+      }
+      chunks.push(chunk)
+    })
     request.on('end', () => {
+      if (size > max) return
       try {
         const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         resolve(typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {})
@@ -65,8 +86,8 @@ const answerPoll = (response: ServerResponse, status: number, value?: unknown): 
 type Pending = { platform: NativePlatform; resolve: (answer: Record<string, unknown>) => void }
 type Waiting = { response: ServerResponse; timer: ReturnType<typeof setTimeout> }
 
-/** Starts the channel on a free port of 127.0.0.1. `holdMs`: how long a poll is held when there is nothing to hand out. */
-export async function startRouteChannel({ holdMs = 20000 }: { holdMs?: number } = {}): Promise<RouteChannel> {
+/** Starts the channel on a free port of 127.0.0.1. `holdMs`: how long a poll is held when there is nothing to hand out; `maxBodyBytes`: the largest body read. */
+export async function startRouteChannel({ holdMs = 20000, maxBodyBytes = DEFAULT_MAX_BODY_BYTES }: { holdMs?: number; maxBodyBytes?: number } = {}): Promise<RouteChannel> {
   const sessions = new Map<NativePlatform, string>()
   const hellos = new Map<NativePlatform, () => void>()
   const queues = new Map<NativePlatform, Record<string, unknown>[]>(NATIVE_PLATFORMS.map((platform) => [platform, []]))
@@ -86,8 +107,10 @@ export async function startRouteChannel({ holdMs = 20000 }: { holdMs?: number } 
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? '/', 'http://channel.invalid')
+    // The app's fetch sends no Origin; a page open in a browser does.
+    if (request.headers.origin !== undefined) return answerPoll(response, 403, { error: "a browser page may not use Sigma's route channel" })
     if (url.pathname === HELLO_PATH && request.method === 'POST') {
-      const { platform } = await readChannelBody(request)
+      const { platform } = await readChannelBody(request, maxBodyBytes)
       if (!isNativePlatform(platform)) return answerPoll(response, 400, { error: 'platform must be ios or android' })
       const session = randomUUID()
       sessions.set(platform, session)
@@ -119,7 +142,7 @@ export async function startRouteChannel({ holdMs = 20000 }: { holdMs?: number } 
       return
     }
     if (url.pathname === ANSWER_PATH && request.method === 'POST') {
-      const { session, ...answer } = await readChannelBody(request)
+      const { session, ...answer } = await readChannelBody(request, maxBodyBytes)
       const requestId = typeof answer['requestId'] === 'string' ? answer['requestId'] : ''
       const waiting = pending.get(requestId)
       if (waiting !== undefined && session === sessions.get(waiting.platform)) {
@@ -133,7 +156,12 @@ export async function startRouteChannel({ holdMs = 20000 }: { holdMs?: number } 
 
   const server = http.createServer((request, response) => {
     handle(request, response).catch((error: unknown) => {
-      if (!response.headersSent) answerPoll(response, 500, { error: error instanceof Error ? error.message : String(error) })
+      if (response.headersSent) return
+      if (error instanceof BodyTooLarge) {
+        response.setHeader('connection', 'close')
+        return answerPoll(response, 413, { error: error.message })
+      }
+      answerPoll(response, 500, { error: error instanceof Error ? error.message : String(error) })
     })
   })
   server.on('connection', (socket: Socket) => {

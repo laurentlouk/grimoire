@@ -8668,17 +8668,38 @@ const runCapture = async (options) => {
 //                                              within the hold, 409 for a session that is not current
 //    POST /sigma/answer {session, requestId, …} → 204; an answer from a stale session is dropped
 //  Only Node's built-ins: a long poll needs nothing more.
+//  A request that carries an Origin header comes from a browser tab, never the app: 403. A body past
+//  `maxBodyBytes` (64 MiB: a tree of a long screen fits many times) is refused with 413, unread.
 
 import http, { } from 'node:http'
 
 const NATIVE_PLATFORMS = ['ios', 'android']
 const isNativePlatform = (value) => NATIVE_PLATFORMS.includes(value)
 
-const readChannelBody = (request) =>
-  new Promise((resolve) => {
+/** The body was over the cap: answered 413, and the request goes no further. */
+class BodyTooLarge extends Error {}
+
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
+
+/** The JSON object a request carries (`{}` when it is not one); rejects with `BodyTooLarge` past `max` bytes, read no further. */
+const readChannelBody = (request, max) =>
+  new Promise((resolve, reject) => {
+    const declared = Number(request.headers['content-length'] ?? '0')
+    if (declared > max) return reject(new BodyTooLarge(`the body is over ${max} bytes`))
     const chunks = []
-    request.on('data', (chunk) => chunks.push(chunk))
+    let size = 0
+    request.on('data', (chunk) => {
+      size += chunk.length
+      if (size > max) {
+        request.removeAllListeners('data')
+        request.resume()
+        reject(new BodyTooLarge(`the body is over ${max} bytes`))
+        return
+      }
+      chunks.push(chunk)
+    })
     request.on('end', () => {
+      if (size > max) return
       try {
         const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         resolve(typeof value === 'object' && value !== null ? (value) : {})
@@ -8699,8 +8720,8 @@ const answerPoll = (response, status, value) => {
   response.end(JSON.stringify(value))
 }
 
-/** Starts the channel on a free port of 127.0.0.1. `holdMs`: how long a poll is held when there is nothing to hand out. */
-async function startRouteChannel({ holdMs = 20000 } = {}) {
+/** Starts the channel on a free port of 127.0.0.1. `holdMs`: how long a poll is held when there is nothing to hand out; `maxBodyBytes`: the largest body read. */
+async function startRouteChannel({ holdMs = 20000, maxBodyBytes = DEFAULT_MAX_BODY_BYTES } = {}) {
   const sessions = new Map()
   const hellos = new Map()
   const queues = new Map(NATIVE_PLATFORMS.map((platform) => [platform, []]))
@@ -8720,8 +8741,10 @@ async function startRouteChannel({ holdMs = 20000 } = {}) {
 
   const handle = async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://channel.invalid')
+    // The app's fetch sends no Origin; a page open in a browser does.
+    if (request.headers.origin !== undefined) return answerPoll(response, 403, { error: "a browser page may not use Sigma's route channel" })
     if (url.pathname === HELLO_PATH && request.method === 'POST') {
-      const { platform } = await readChannelBody(request)
+      const { platform } = await readChannelBody(request, maxBodyBytes)
       if (!isNativePlatform(platform)) return answerPoll(response, 400, { error: 'platform must be ios or android' })
       const session = randomUUID()
       sessions.set(platform, session)
@@ -8753,7 +8776,7 @@ async function startRouteChannel({ holdMs = 20000 } = {}) {
       return
     }
     if (url.pathname === ANSWER_PATH && request.method === 'POST') {
-      const { session, ...answer } = await readChannelBody(request)
+      const { session, ...answer } = await readChannelBody(request, maxBodyBytes)
       const requestId = typeof answer['requestId'] === 'string' ? answer['requestId'] : ''
       const waiting = pending.get(requestId)
       if (waiting !== undefined && session === sessions.get(waiting.platform)) {
@@ -8767,7 +8790,12 @@ async function startRouteChannel({ holdMs = 20000 } = {}) {
 
   const server = http.createServer((request, response) => {
     handle(request, response).catch((error) => {
-      if (!response.headersSent) answerPoll(response, 500, { error: error instanceof Error ? error.message : String(error) })
+      if (response.headersSent) return
+      if (error instanceof BodyTooLarge) {
+        response.setHeader('connection', 'close')
+        return answerPoll(response, 413, { error: error.message })
+      }
+      answerPoll(response, 500, { error: error instanceof Error ? error.message : String(error) })
     })
   })
   server.on('connection', (socket) => {
@@ -12525,4 +12553,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 3f76885302ae9a631e2b8cdb1b842f7e7116b25528592ab6d17b4b804855057e · body 85293c5ccb6e1229687ad1e17d38eb0f4d5d20395b109a38f17f070087a9ed69 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 4eec18e382ebb7203fdaa2f32da3aaae9052fe5e08d05fa2434fad9c96f6e331 · body c448f9b42d5a7e384e7765eb334164b49833b8e26a54add81ebe909628fc42fe · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
