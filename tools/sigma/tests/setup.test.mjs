@@ -161,6 +161,10 @@ const MOBILE_BUILD = {
 
 const MOBILE_CAPTURE = {
   $comment: "mobile's capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.",
+  $todo: [
+    'routes.scenarios: /profile/[id] has a dynamic segment; a scenario that opens it gives its value (params)',
+    "routes.project: a route that needs a session, or anything else set before it opens, needs the hub's project module (its prepare(values)) and a scenario whose prepare names it; none is drafted",
+  ],
   devices: { ios: 'iPhone 18 Pro', android: 'pixel_api36' },
   app: { bundleId: 'com.example.acme', scheme: 'acme' },
   metro: { env: { EXPO_PUBLIC_STORYBOOK_ENABLED: 'true' } },
@@ -172,6 +176,12 @@ const MOBILE_CAPTURE = {
   outDir: 'sigma/captures/mobile',
   channel: { assetHosts: ['cdn.example.com'], screenTitles: ['Screens/'], edgeToEdgeTitles: ['Templates/'] },
   assets: { bucket: 'acme-assets', region: 'eu-west-1', host: 'cdn.example.com', snapshot: 'sigma/mobile/assets.json' },
+  routes: {
+    $comment: "The app's own routes, captured without Storybook (sigma capture --source routes): each scenario opens the routes it names by deep link, its data replayed. Drafted: the routes no story renders.",
+    metro: { env: { EXPO_PUBLIC_STORYBOOK_ENABLED: 'false' } },
+    project: null,
+    scenarios: [{ name: 'default', pages: [{ route: '/settings', params: {} }], prepare: null }],
+  },
 }
 
 const SITE_BUILD = {
@@ -436,6 +446,7 @@ test('--yes takes every default: what discovery could not know is a TODO the fil
       'app.scheme: the app config names no deep-link scheme',
       'metro.env: no env var switching Storybook on was found in the code; name the one metro.config reads',
       "controlUrl: metro.config names no Storybook websockets port; 7007 is Storybook's default",
+      "routes.project: a route that needs a session, or anything else set before it opens, needs the hub's project module (its prepare(values)) and a scenario whose prepare names it; none is drafted",
     ],
     devices: { ios: 'TODO', android: 'TODO' },
     app: { bundleId: 'TODO', scheme: 'TODO' },
@@ -448,6 +459,12 @@ test('--yes takes every default: what discovery could not know is a TODO the fil
     outDir: 'sigma/captures/solo',
     channel: { assetHosts: [], screenTitles: ['Screens/'], edgeToEdgeTitles: [] },
     assets: null,
+    routes: {
+      $comment: "The app's own routes, captured without Storybook (sigma capture --source routes): each scenario opens the routes it names by deep link, its data replayed. Drafted: the routes no story renders.",
+      metro: { env: {} },
+      project: null,
+      scenarios: [{ name: 'default', pages: [{ route: '/', params: {} }, { route: '/settings', params: {} }], prepare: null }],
+    },
   })
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')), {
     sigma: {

@@ -245,6 +245,783 @@ const loadAssetBuilders = async (file) => {
   return loaded.assetBuilders
 }
 
+// ── src/sigma/data/keys.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · data · the key of a request, the same when it is recorded and when it is replayed
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A recorded answer is found again by its request's key (spec D7):
+//    • GraphQL: the operation's name and its variables, in canonical JSON (keys sorted at every
+//      depth), so `{id, locale}` and `{locale, id}` are one request. The name is the body's
+//      `operationName`, else the first one the document declares; an anonymous document is named by
+//      a hash of its text. A GET carries the same in its query string.
+//    • REST (any other protocol over HTTP): the method, the path from the seam's base URL, the query
+//      with its parameters sorted, and a hash of the body (canonical JSON when it is JSON).
+//  The key is also how a request is named to a person: a replay miss quotes it.
+
+import { createHash } from 'node:crypto'
+
+const sha256Hex = (text) => createHash('sha256').update(text).digest('hex')
+
+/** `value` as JSON with every object's keys sorted, at any depth. */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (typeof value === 'object' && value !== null) {
+    const record = value
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+const parseJsonOrNull = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/** The operation a GraphQL document declares first, or its anonymous name. */
+const operationOfDocument = (document) => {
+  const named = /\b(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(document)?.[1]
+  return named ?? `(anonymous ${sha256Hex(document.trim().replace(/\s+/g, ' ')).slice(0, 8)})`
+}
+
+/** The key of a GraphQL operation named `operation`, with `variables`. */
+const graphqlKey = (operation, variables) => `graphql ${operation} ${canonicalJson(variables ?? {})}`
+
+/** The key of a REST request; `bodyHash` is the first 16 hex of the canonical body's sha256, or null for no body. */
+const restKey = (method, path, query, bodyHash) => {
+  const sorted = new URLSearchParams(query)
+  sorted.sort()
+  const search = sorted.toString()
+  return `${method.toUpperCase()} ${path === '' ? '/' : path}${search === '' ? '' : `?${search}`}${bodyHash === null ? '' : ` body:${bodyHash}`}`
+}
+
+/** The hash a REST key carries for `body`: canonical JSON when it parses, the text as it is otherwise; null when there is none. */
+const bodyHashOf = (body) => {
+  if (body === undefined || body === null || body === '') return null
+  if (typeof body === 'string') {
+    const parsed = parseJsonOrNull(body)
+    return sha256Hex(parsed === undefined ? body : canonicalJson(parsed)).slice(0, 16)
+  }
+  return sha256Hex(canonicalJson(body)).slice(0, 16)
+}
+
+/** What a GraphQL request carries: its operation and variables, from a POST's JSON body or a GET's query; null when it is not one. */
+function graphqlOperationOf(request) {
+  let fields = null
+  if (request.method.toUpperCase() === 'GET') {
+    const params = new URLSearchParams(request.query)
+    const variables = params.get('variables')
+    fields = { query: params.get('query'), operationName: params.get('operationName'), variables: variables === null ? {} : parseJsonOrNull(variables) }
+  } else {
+    const parsed = parseJsonOrNull(request.body)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) fields = parsed
+  }
+  if (fields === null || typeof fields['query'] !== 'string') return null
+  const operation = typeof fields['operationName'] === 'string' && fields['operationName'] !== '' ? fields['operationName'] : operationOfDocument(fields['query'])
+  return { operation, variables: fields['variables'] ?? {} }
+}
+
+/** The key of `request` to a source of `kind`: a GraphQL source keys by operation, any other by REST's rule (as does a GraphQL source's request that carries no document). */
+function requestKey(kind, request) {
+  if (kind === 'graphql') {
+    const operation = graphqlOperationOf(request)
+    if (operation !== null) return graphqlKey(operation.operation, operation.variables)
+  }
+  return restKey(request.method, request.path, request.query, bodyHashOf(request.body))
+}
+
+// ── src/sigma/data/answers.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · data · the answers a source gives in one scenario, as stored on disk
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A source's store (the folder the owner chose at setup, spec D7) holds one folder per scenario,
+//  each with an `answers.json`:
+//
+//    <store>/default/answers.json   what the source answers unless a scenario says otherwise
+//    <store>/empty/answers.json     a scenario: its answers win over the default set's
+//    <store>/loading/answers.json   `"otherwise": "hold"`: what it does not list never answers
+//
+//  {
+//    "otherwise": "default",                       // or "hold"; "default" when left out
+//    "recorded": { "from": "http://localhost:8080/graphql", "at": "2026-12-04T10:00:00.000Z" },
+//    "answers": [
+//      { "request": { "operation": "Orbit", "variables": { "id": "o1" } },          // a GraphQL source
+//        "response": { "status": 200, "json": { "data": { "orbit": null } } } },
+//      { "request": { "method": "GET", "path": "/v1/posts", "query": "a=1" },        // any other source
+//        "response": { "status": 500, "text": "boom" } },
+//      { "request": { "method": "POST", "path": "/v1/search", "bodySha256": "bbd4cc666967b857" }, "hold": true }
+//    ]
+//  }
+//
+//  A response's body is one of `json`, `text` (UTF-8) or `base64`, or none. A REST request names
+//  its body by `body` (hand-written) or `bodySha256` (the recorder keeps the hash, never the body).
+//  The recorder writes this file, and a person can write one by hand: it is checked as strictly as
+//  a config, naming every problem.
+
+import { readFileSync } from 'node:fs'
+
+const DEFAULT_SCENARIO = 'default'
+const ANSWERS_FILE = 'answers.json'
+
+const isPlainRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Every problem `value` has as an answers file of a `kind` source. */
+function answersFileProblems(value, kind) {
+  if (!isPlainRecord(value)) return ['the file must hold an object']
+  const problems = []
+  const otherwise = value['otherwise']
+  if (otherwise !== undefined && otherwise !== 'default' && otherwise !== 'hold') problems.push("otherwise must be 'default' or 'hold'")
+  const recorded = value['recorded']
+  if (recorded !== undefined && !(isPlainRecord(recorded) && typeof recorded['from'] === 'string' && typeof recorded['at'] === 'string')) problems.push('recorded must be { from, at }, two strings')
+  for (const key of Object.keys(value)) if (!['otherwise', 'recorded', 'answers'].includes(key) && !key.startsWith('$')) problems.push(`${key} is not a setting`)
+  const answers = value['answers']
+  if (!Array.isArray(answers)) return [...problems, 'answers must be a list']
+  answers.forEach((entry, index) => {
+    const at = `answers[${index}]`
+    if (!isPlainRecord(entry)) return problems.push(`${at} must be an object`)
+    for (const key of Object.keys(entry)) if (!['request', 'response', 'hold'].includes(key) && !key.startsWith('$')) problems.push(`${at}.${key} is not a setting`)
+    const request = entry['request']
+    if (!isPlainRecord(request)) problems.push(`${at}.request must be an object`)
+    else if (kind === 'graphql') {
+      if (typeof request['operation'] !== 'string' || request['operation'] === '') problems.push(`${at}.request.operation must be a string`)
+      if (!isPlainRecord(request['variables'])) problems.push(`${at}.request.variables must be an object`)
+      for (const key of Object.keys(request)) if (!['operation', 'variables'].includes(key) && !key.startsWith('$')) problems.push(`${at}.request.${key} is not a setting`)
+    } else {
+      if (typeof request['method'] !== 'string' || !/^[A-Za-z]+$/.test(request['method'])) problems.push(`${at}.request.method must be an HTTP method`)
+      if (typeof request['path'] !== 'string' || !request['path'].startsWith('/')) problems.push(`${at}.request.path must start with '/'`)
+      if (request['query'] !== undefined && typeof request['query'] !== 'string') problems.push(`${at}.request.query must be a string`)
+      if (request['bodySha256'] !== undefined && !(typeof request['bodySha256'] === 'string' && /^[0-9a-f]{16}$/.test(request['bodySha256']))) problems.push(`${at}.request.bodySha256 must be 16 hex digits`)
+      if (request['body'] !== undefined && request['bodySha256'] !== undefined) problems.push(`${at}.request holds both body and bodySha256`)
+      for (const key of Object.keys(request)) if (!['method', 'path', 'query', 'body', 'bodySha256'].includes(key) && !key.startsWith('$')) problems.push(`${at}.request.${key} is not a setting`)
+    }
+    const response = entry['response']
+    if (response !== undefined) {
+      if (!isPlainRecord(response)) problems.push(`${at}.response must be an object`)
+      else {
+        const status = response['status']
+        if (!(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)) problems.push(`${at}.response.status must be a whole number from 100 to 599`)
+        const headers = response['headers']
+        if (headers !== undefined && !(isPlainRecord(headers) && Object.values(headers).every((inner) => typeof inner === 'string'))) problems.push(`${at}.response.headers must be an object of strings`)
+        const bodies = ['json', 'text', 'base64'].filter((key) => response[key] !== undefined)
+        if (bodies.length > 1) problems.push(`${at}.response holds more than one of json, text, base64`)
+        for (const key of ['text', 'base64']) if (response[key] !== undefined && typeof response[key] !== 'string') problems.push(`${at}.response.${key} must be a string`)
+        for (const key of Object.keys(response)) if (!['status', 'headers', 'json', 'text', 'base64'].includes(key) && !key.startsWith('$')) problems.push(`${at}.response.${key} is not a setting`)
+      }
+    }
+    const hold = entry['hold']
+    if (hold !== undefined && hold !== true) problems.push(`${at}.hold must be true`)
+    if (response === undefined && hold !== true) problems.push(`${at} needs a response or hold: true`)
+    if (response !== undefined && hold === true) problems.push(`${at} holds both a response and hold: true`)
+    return undefined
+  })
+  return problems
+}
+
+/** The key a stored request is found by: the one keys.ts gives the live request. */
+function storedRequestKey(request) {
+  if ('operation' in request) return graphqlKey(request.operation, request.variables)
+  return restKey(request.method, request.path, request.query ?? '', request.bodySha256 ?? bodyHashOf(request.body))
+}
+
+const DEFAULT_CONTENT_TYPE = { json: 'application/json', text: 'text/plain; charset=utf-8', base64: 'application/octet-stream' }
+
+/** The answer a stored response stands for: its headers lower-cased, a content type given when it names none. */
+function answerOf(response) {
+  const headers = Object.fromEntries(Object.entries(response.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]))
+  const body =
+    response.json !== undefined
+      ? Buffer.from(JSON.stringify(response.json))
+      : response.text !== undefined
+        ? Buffer.from(response.text, 'utf8')
+        : response.base64 !== undefined
+          ? Buffer.from(response.base64, 'base64')
+          : Buffer.alloc(0)
+  const kind = response.json !== undefined ? 'json' : response.text !== undefined ? 'text' : response.base64 !== undefined ? 'base64' : null
+  if (kind !== null && headers['content-type'] === undefined) headers['content-type'] = DEFAULT_CONTENT_TYPE[kind]
+  return { kind: 'answer', status: response.status, headers, body }
+}
+
+/** Reads and checks the answers file at `file`, for a `kind` source; null when there is none. */
+function readAnswersFile(file, kind) {
+  if (!existsSync(file)) return null
+  let value
+  try {
+    value = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (error) {
+    throw new Error(`${file} is not JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const problems = answersFileProblems(value, kind)
+  if (problems.length > 0) throw new Error(`${file} is not a valid answers file:\n  ${problems.join('\n  ')}`)
+  return value
+}
+
+const answersByKey = (file) =>
+  new Map((file?.answers ?? []).map((entry) => [storedRequestKey(entry.request), entry.hold === true || entry.response === undefined ? { kind: 'hold' } : answerOf(entry.response)]))
+
+/** Whether the store holds `scenario`'s answers file. */
+const holdsScenario = (store, scenario) => existsSync(path.join(store, scenario, ANSWERS_FILE))
+
+/**
+ * What a source answers in `scenario`: its own answers over the default set's, or, when it says
+ * `"otherwise": "hold"`, its own alone with every other request held. A scenario the store has no
+ * folder for is the default set alone.
+ */
+function loadAnswerSet(store, kind, scenario) {
+  const base = readAnswersFile(path.join(store, DEFAULT_SCENARIO, ANSWERS_FILE), kind)
+  const own = scenario === DEFAULT_SCENARIO ? base : readAnswersFile(path.join(store, scenario, ANSWERS_FILE), kind)
+  if (own?.otherwise === 'hold') return { answers: answersByKey(own), otherwise: 'hold' }
+  if (scenario === DEFAULT_SCENARIO || own === null) return { answers: answersByKey(base), otherwise: 'miss' }
+  return { answers: new Map([...answersByKey(base), ...answersByKey(own)]), otherwise: 'miss' }
+}
+
+// ── src/sigma/data/pii.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · data · personal data in a recording: found before it is written, redacted by rule
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A recording can hold personal data (spec D7): the backend answered for a real account. Before
+//  `sigma record` writes one, it applies the source's redaction rules to the answers, then scans
+//  what is left, requests and answers, for:
+//    • emails (an address in a reserved example domain, as a rule writes, is no one's);
+//    • phone numbers (international, French, North American);
+//    • tokens (JWT-shaped);
+//    • keys (known key shapes, private key blocks, or a value under a secret's name);
+//    • street addresses (a number then a street type, in English or French).
+//  A finding names where it is and shows only the first two characters of what it matched.
+//
+//  A rule replaces, in the answers only, either the value at a path (`$.data.user.email`,
+//  `$.data.users[*].email`, `$.data.user.*`) or every match of a pattern in every string. Requests
+//  are never redacted: a request's key is how its answer is found again at replay.
+
+
+const RESERVED_EMAIL_DOMAIN = /@(?:(?:[\w-]+\.)*example(?:\.(?:com|org|net))?|(?:[\w-]+\.)*(?:invalid|test|localhost))$/i
+
+const PII_PATTERNS = [
+  { kind: 'email', patterns: [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g] },
+  {
+    kind: 'phone',
+    patterns: [/(?<![\w+])(?:\+|00)[1-9]\d{0,2}(?:[\s.-]?\d){6,12}(?!\d)/g, /(?<![\d+])0[1-9](?:[\s.-]?\d{2}){4}(?!\d)/g, /(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)/g],
+  },
+  {
+    kind: 'address',
+    patterns: [
+      /\b\d{1,5}(?:\s?(?:bis|ter))?,?\s+(?:rue|avenue|av\.?|boulevard|bd|chemin|all[ée]e|impasse|place|quai|cours)\b(?:\s+[\wÀ-ÿ'-]+){0,4}/gi,
+      /\b\d{1,5}[A-Za-z]?\s+(?:[A-Z][\w'-]*\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Court|Ct)\b/g,
+    ],
+  },
+  { kind: 'token', patterns: [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g] },
+  {
+    kind: 'key',
+    patterns: [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g, /\bAKIA[0-9A-Z]{16}\b/g, /\bgh[pousr]_[A-Za-z0-9]{30,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
+  },
+]
+
+/** A field whose value is a secret whatever it looks like. */
+const SECRET_FIELD = /^(?:password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|token)$/i
+
+const sampleOf = (match) => `${match.slice(0, 2)}… (${match.length} characters)`
+
+/** The findings in one string at `path`: at most one per kind, its first match. */
+function findingsInString(text, field) {
+  const found = []
+  for (const { kind, patterns } of PII_PATTERNS) {
+    const match = patterns
+      .flatMap((pattern) => [...text.matchAll(pattern)].map((hit) => hit[0]))
+      .find((hit) => kind !== 'email' || !RESERVED_EMAIL_DOMAIN.test(hit))
+    if (match !== undefined) found.push({ kind, sample: sampleOf(match) })
+  }
+  if (field !== null && SECRET_FIELD.test(field) && text !== '' && !found.some((finding) => finding.kind === 'key' || finding.kind === 'token')) found.push({ kind: 'key', sample: sampleOf(text) })
+  return found
+}
+
+/** Every string leaf of a JSON value, with its path and the field it sits under. */
+function stringLeaves(value, at, field) {
+  if (typeof value === 'string') return [{ path: at, field, text: value }]
+  if (Array.isArray(value)) return value.flatMap((item, index) => stringLeaves(item, `${at}[${index}]`, field))
+  if (typeof value === 'object' && value !== null) return Object.entries(value).flatMap(([key, inner]) => stringLeaves(inner, `${at}.${key}`, key))
+  return []
+}
+
+const responseLeaves = (response) =>
+  response === undefined ? [] : response.json !== undefined ? stringLeaves(response.json, '$', null) : response.text !== undefined ? [{ path: '$text', field: null, text: response.text }] : []
+
+/** Every finding of personal data in `answers`, in order: per answer, its request then its response. */
+function scanForPersonalData(answers) {
+  return answers.flatMap((entry) => {
+    const answer = storedRequestKey(entry.request)
+    const request = entry.request
+    const requestLeaves =
+      'operation' in request
+        ? stringLeaves(request.variables, '$.variables', null)
+        : [...[...new URLSearchParams(request.query ?? '')].map(([name, value]) => ({ path: `$query.${name}`, field: name, text: value })), ...stringLeaves(request.body, '$body', null)]
+    const findingsAt = (where, leaves) =>
+      leaves.flatMap((leaf) => findingsInString(leaf.text, leaf.field).map((finding) => ({ answer, where, path: leaf.path, kind: finding.kind, sample: finding.sample })))
+    return [...findingsAt('request', requestLeaves), ...findingsAt('response', responseLeaves(entry.response))]
+  })
+}
+
+// ── redaction ──
+
+/** `$.a.b[*].c` → ['a', 'b', '*', 'c'] (`[n]` → 'n'); null when it is not such a path. */
+function parseRedactPath(text) {
+  if (!text.startsWith('$')) return null
+  const parts = []
+  const step = /\.([A-Za-z_$][\w$-]*|\*)|\[(\d+|\*)\]/y
+  step.lastIndex = 1
+  while (step.lastIndex < text.length) {
+    const at = step.lastIndex
+    const match = step.exec(text)
+    if (match === null || match.index !== at) return null
+    parts.push(match[1] ?? match[2] ?? '')
+  }
+  return parts.length === 0 ? null : parts
+}
+
+/** `value` with what `parts` reaches replaced by `replace`. */
+function replaceAtPath(value, parts, replace) {
+  if (parts.length === 0) return replace
+  const [head = '', ...rest] = parts
+  if (Array.isArray(value)) return value.map((item, index) => (head === '*' || head === String(index) ? replaceAtPath(item, rest, replace) : item))
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, head === '*' || head === key ? replaceAtPath(inner, rest, replace) : inner]))
+  }
+  return value
+}
+
+/** `value` with every match of `pattern` in its strings replaced. */
+const replaceInStrings = (value, pattern, replace) =>
+  typeof value === 'string'
+    ? value.replace(pattern, replace)
+    : Array.isArray(value)
+      ? value.map((item) => replaceInStrings(item, pattern, replace))
+      : typeof value === 'object' && value !== null
+        ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, replaceInStrings(inner, pattern, replace)]))
+        : value
+
+/** `answers` with `rules` applied to their responses, in order; the input is left as it was. */
+function redactAnswers(answers, rules) {
+  return answers.map((entry) => {
+    if (entry.response === undefined) return entry
+    let response = { ...entry.response }
+    for (const rule of rules) {
+      if ('path' in rule) {
+        const parts = parseRedactPath(rule.path)
+        if (parts !== null && response.json !== undefined) response = { ...response, json: replaceAtPath(response.json, parts, rule.replace) }
+      } else {
+        const pattern = new RegExp(rule.pattern, 'g')
+        if (response.json !== undefined) response = { ...response, json: replaceInStrings(response.json, pattern, rule.replace) }
+        if (response.text !== undefined) response = { ...response, text: response.text.replace(pattern, rule.replace) }
+      }
+    }
+    return { ...entry, response }
+  })
+}
+
+// ── src/sigma/data/data-config.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · data · each data source as the owner decided at setup, in the hub's sigma block
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  `sigma setup` asks, per data source discovery finds, whether Sigma may record it and redirect it
+//  (spec D7), and writes the answers into the app's entry of the hub's `sigma` block:
+//
+//    "data": {
+//      "api-graphql": {
+//        "kind": "graphql",
+//        "seam": "API_GRAPHQL_URL",      // the env var Sigma points at its fixture server; null: none
+//        "consent": true,                 // the owner's explicit yes; only then does sigma record run
+//        "from": "http://localhost:8080/graphql",   // the backend to record from; null: named at record time
+//        "store": "sigma/site/data/api-graphql",    // where its recordings live, from the hub (or absolute)
+//        "include": true,                 // whether captures replay it
+//        "devHosts": [],                  // dev backends whose names carry no dev label
+//        "redact": [{ "path": "$.data.user.email", "replace": "someone@example.invalid" }]
+//      }
+//    }
+//
+//  A source is named by its seam (API_GRAPHQL_URL → api-graphql), else by its client package, else
+//  by its kind: the same name on every run, whatever else the app reads.
+
+
+const DATA_KINDS = ['graphql', 'http', 'sanity', 'firebase', 'grpc']
+
+/** Whether a discovered source carries the app's data: a client or SDK, or a GraphQL endpoint. An env var read with plain fetch that is not GraphQL is a link (a store URL), not data. */
+const isDataSource = (source) => source.client !== null || source.kind === 'graphql'
+
+/** An env var that holds an address the source is reached at. */
+const isAddressVar = (name) => /_URL$|_URI$|_ENDPOINT$|_HOST$|GRAPHQL|GQL|_API$/.test(name)
+
+/**
+ * The env var Sigma can point at its fixture server, or null when the source has none. A GraphQL or
+ * REST source's address var is its seam; a CMS SDK is reached through its project id, not an
+ * address, so it has one only when the code passes it a host from an env var (Sanity's `apiHost`).
+ */
+function redirectSeamOf(source) {
+  if (source.kind === 'grpc' || source.kind === 'firebase') return null
+  if (source.kind === 'sanity') return source.seam.find((name) => /API_HOST$|_API_URL$/.test(name)) ?? null
+  return source.seam.find(isAddressVar) ?? null
+}
+
+/** What a source without a seam would need, for the owner (Sigma never edits the app). */
+function noSeamAdvice(source) {
+  if (source.kind === 'sanity') {
+    return `no seam: the Sanity client finds its API from its project id (${source.seam.join(', ') || 'no env var'}), so its address cannot be pointed elsewhere. It would need \`apiHost\` read from an env var (e.g. NEXT_PUBLIC_SANITY_API_HOST) with \`useProjectHostname: false\` in its createClient call (${source.files[0] ?? 'the client file'}); the app's owner decides`
+  }
+  if (source.kind === 'grpc') return 'no seam: a gRPC stream is not replayed by the fixture server (an HTTP one); its screens stay on Storybook states'
+  if (source.kind === 'firebase') return 'no seam: Firebase is reached through its SDK, which has no address env var here; its emulator would need the app to call connect*Emulator'
+  return `no seam: no env var holding its address was found (${source.seam.join(', ') || 'none read'}); it would need its base URL read from one`
+}
+
+/** A source's name in the sigma block: its seam (API_GRAPHQL_URL → api-graphql), else its client package, else its kind. */
+function dataSourceId(source) {
+  const seam = redirectSeamOf(source)
+  const base =
+    seam !== null
+      ? seam.replace(/^(NEXT_PUBLIC|EXPO_PUBLIC|VITE|REACT_APP)_/, '').replace(/_(URL|URI|ENDPOINT|HOST)$/, '')
+      : source.client !== null
+        ? source.client.replace(/^@/, '').split('/').pop() ?? source.kind
+        : source.kind
+  return base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || source.kind
+}
+
+const isPlain = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+const DATA_ENTRY_KEYS = ['kind', 'seam', 'consent', 'from', 'store', 'include', 'devHosts', 'redact']
+
+/** Every problem `value` has as an app's `data` block, each named from `at`. */
+function dataBlockProblems(value, at) {
+  if (!isPlain(value)) return [`${at} must be an object of data sources`]
+  return Object.entries(value).flatMap(([id, entry]) => {
+    const here = `${at}.${id}`
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return [`${here}: a source's name is lower-case letters, digits and -`]
+    if (!isPlain(entry)) return [`${here} must be an object`]
+    const problems = []
+    if (!DATA_KINDS.includes(entry['kind'])) problems.push(`${here}.kind must be one of ${DATA_KINDS.join(', ')}`)
+    if (entry['seam'] !== null && !(typeof entry['seam'] === 'string' && /^[A-Z][A-Z0-9_]*$/.test(entry['seam']))) problems.push(`${here}.seam must be an env var's name, or null`)
+    for (const key of ['consent', 'include']) if (typeof entry[key] !== 'boolean') problems.push(`${here}.${key} must be true or false`)
+    if (entry['from'] !== null && typeof entry['from'] !== 'string') problems.push(`${here}.from must be an address, or null`)
+    if (typeof entry['store'] !== 'string' || entry['store'] === '') problems.push(`${here}.store must be a folder`)
+    if (!(Array.isArray(entry['devHosts']) && entry['devHosts'].every((host) => typeof host === 'string' && host !== ''))) problems.push(`${here}.devHosts must be a list of host names`)
+    const redact = entry['redact']
+    if (!Array.isArray(redact)) problems.push(`${here}.redact must be a list`)
+    else {
+      redact.forEach((rule, index) => {
+        const ruleAt = `${here}.redact[${index}]`
+        if (!isPlain(rule)) return problems.push(`${ruleAt} must be an object`)
+        const hasPath = rule['path'] !== undefined
+        const hasPattern = rule['pattern'] !== undefined
+        if (hasPath === hasPattern) problems.push(`${ruleAt} names one of path or pattern`)
+        if (hasPath && (typeof rule['path'] !== 'string' || parseRedactPath(rule['path']) === null)) problems.push(`${ruleAt}.path must be a path like $.data.user.email or $.data.users[*].email`)
+        if (hasPattern) {
+          try {
+            new RegExp(String(rule['pattern']))
+            if (typeof rule['pattern'] !== 'string') problems.push(`${ruleAt}.pattern must be a string`)
+          } catch {
+            problems.push(`${ruleAt}.pattern is not a regular expression`)
+          }
+        }
+        if (typeof rule['replace'] !== 'string') problems.push(`${ruleAt}.replace must be a string`)
+        for (const key of Object.keys(rule)) if (!['path', 'pattern', 'replace'].includes(key) && !key.startsWith('$')) problems.push(`${ruleAt}.${key} is not a setting`)
+        return undefined
+      })
+    }
+    for (const key of Object.keys(entry)) if (!DATA_ENTRY_KEYS.includes(key) && !key.startsWith('$')) problems.push(`${here}.${key} is not a setting`)
+    if (entry['consent'] === false && entry['include'] === true) problems.push(`${here}.include needs consent: a source is replayed only after the owner's yes`)
+    return problems
+  })
+}
+
+/** The `data` block of an app entry, checked; an entry without one has no source decided yet. */
+function parseDataBlock(value, at) {
+  if (value === undefined) return {}
+  const problems = dataBlockProblems(value, at)
+  if (problems.length > 0) throw new Error(`the hub's sigma block is not valid:\n  ${problems.join('\n  ')}`)
+  return Object.fromEntries(Object.entries(value).map(([id, entry]) => [id, Object.fromEntries(Object.entries(entry).filter(([key]) => !key.startsWith('$')))]))
+}
+
+/** The hub's sigma block's app entries, raw; an error when the hub has no block. */
+function sigmaAppsOf(hub) {
+  const file = path.join(hub, 'grimoire.config.json')
+  let config
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (error) {
+    throw new Error(`cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const block = isPlain(config) ? config['sigma'] : undefined
+  if (!isPlain(block) || !Array.isArray(block['apps'])) throw new Error(`${file} has no sigma block with apps: run sigma setup`)
+  return block['apps'].filter(isPlain)
+}
+
+/** The data decisions of the hub's app `name`. */
+function readAppData(hub, name) {
+  const apps = sigmaAppsOf(hub)
+  const index = apps.findIndex((entry) => entry['name'] === name)
+  if (index < 0) throw new Error(`the hub's sigma block has no app ${name} (its apps: ${apps.map((entry) => String(entry['name'])).join(', ') || 'none'})`)
+  return parseDataBlock(apps[index]?.['data'], `sigma.apps[${index}].data`)
+}
+
+/** The data decisions of the app whose capture config is `configFile`, or null when no app of the hub's sigma block names that file (or the hub has no block). */
+function appDataForCapture(hub, configFile) {
+  let apps
+  try {
+    apps = sigmaAppsOf(hub)
+  } catch {
+    return null
+  }
+  const wanted = path.resolve(configFile)
+  const index = apps.findIndex((entry) => typeof entry['capture'] === 'string' && path.resolve(hub, entry['capture']) === wanted)
+  if (index < 0) return null
+  return { app: String(apps[index]?.['name']), data: parseDataBlock(apps[index]?.['data'], `sigma.apps[${index}].data`) }
+}
+
+/** Where a source's recordings live: its store, from the hub when relative. */
+const storeDirOf = (hub, entry) => path.resolve(hub, entry.store)
+
+/**
+ * The discovered sources the capture replays: the owner said yes and to include it, and the seam the
+ * block names is still the one the code reads. A decision whose source the code no longer has, or
+ * whose seam moved, is warned about and not replayed (setup's re-run asks again).
+ */
+function replayedSources(dataSources, data, warn) {
+  if (data === null) return []
+  const found = new Map(dataSources.map((source) => [dataSourceId(source), source]))
+  return Object.entries(data.entries).flatMap(([id, entry]) => {
+    if (!entry.consent || !entry.include || entry.seam === null) return []
+    const source = found.get(id)
+    if (source === undefined) {
+      warn(`data source ${id} is in the hub's sigma block but not in the app's code any more: not replayed (re-run sigma setup)`)
+      return []
+    }
+    const seam = redirectSeamOf(source)
+    if (seam !== entry.seam) {
+      warn(`data source ${id}: the code reads ${seam ?? 'no seam'}, the hub's sigma block names ${entry.seam}: not replayed (re-run sigma setup)`)
+      return []
+    }
+    return [{ id, kind: entry.kind, store: storeDirOf(data.hub, entry), seam }]
+  })
+}
+
+// ── src/sigma/drivers/web/states.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · web · the states of a web app: each page, in each locale and viewport
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A state is a page opened at a path, in a viewport: one per locale value when the route has the
+//  locale segment (`/[lng]/about` → `/en/about`, `/fr/about`). A page that needs data (it reaches a
+//  data source, or its path has another dynamic segment) is captured once per data scenario that
+//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
+//  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
+//  page is not captured, and is listed with why, when:
+//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • it reaches a data source captures do not replay: one with no seam, or one the owner has not
+//      said yes to;
+//    • no scenario names it, or a scenario leaves one of its dynamic segments without a value.
+//  What a page reaches is what it and its layouts import (discover.ts `discoverPages`).
+
+
+/** A path as the words of an id: `/en/about` → `en-about`, `/` → `index`, `/[lng]/post/[slug]` → `lng-post-slug`. */
+const slugOf = (path) => {
+  const words = path
+    .split('/')
+    .filter((segment) => segment !== '')
+    .map((segment) => segment.replace(/[^A-Za-z0-9_-]+/g, ''))
+    .filter((segment) => segment !== '')
+    .join('-')
+  return words === '' ? 'index' : words
+}
+
+/** The data sources a page reaches, each with the first of its files the page reaches. A URL constant read from env (`kind: http` without a client) is a link, not data. */
+const dataReached = (page, dataSources) =>
+  dataSources.flatMap((source) => {
+    const file = isDataSource(source) ? source.files.find((candidate) => page.reaches.includes(candidate)) : undefined
+    return file === undefined ? [] : [{ source, file }]
+  })
+
+/** A reached source as a reason names it: `graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts)`. */
+const describeReached = ({ source, file }) =>
+  `${source.kind} ${source.client === null ? `endpoint ${source.seam.join(' ')}` : `via ${source.client}`} (${file})`
+
+/** A route's dynamic segments other than the locale's: `[slug]`, `[...path]`, `[[...slug]]`. */
+const routeParamSegments = (route, locale) => route.split('/').filter((segment) => /^\[.+\]$/.test(segment) && segment !== locale)
+
+/** Why `page` is not captured at all, or null when it is (in no scenario, or in those naming it). */
+const skipReason = (page, input) => {
+  const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+  if (excluded !== undefined) return `reaches ${excluded}, left out of the board`
+  const reached = dataReached(page, input.dataSources)
+  const replayed = new Set(input.replay?.sources ?? [])
+  const unreplayed = reached.find((hit) => !replayed.has(dataSourceId(hit.source)))
+  if (unreplayed !== undefined) {
+    return redirectSeamOf(unreplayed.source) === null
+      ? `needs data (no seam): reaches ${describeReached(unreplayed)}`
+      : `needs data: reaches ${describeReached(unreplayed)}, which captures do not replay (sigma setup asks)`
+  }
+  const dynamic = routeParamSegments(page.route, input.locales?.segment)
+  if (reached.length === 0 && dynamic.length === 0) return null
+  if (scenariosOf(page, input).length > 0) return null
+  const why = reached.length > 0 ? `it reaches ${reached.map(describeReached).join(', ')}` : `its path has ${dynamic.join(' ')}`
+  return `needs data: no data scenario names ${page.route} (${why})`
+}
+
+/** The scenarios naming `page`, with their values for its segments; none for a page that needs no data. */
+const scenariosOf = (page, input) =>
+  (input.replay?.scenarios ?? []).flatMap((scenario) => scenario.pages.filter((named) => named.route === page.route).map((named) => ({ name: scenario.name, params: named.params })))
+
+/** `route` with its dynamic segments filled from `params`, or why it cannot be. */
+const fillRoute = (route, locale, params) => {
+  const parts = []
+  for (const segment of route.split('/')) {
+    const match = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segment)
+    if (match === null || segment === locale) {
+      parts.push(segment)
+      continue
+    }
+    const [, optional, catchAll, name = ''] = match
+    const values = params[name] ?? []
+    if (values.length === 0 && optional === undefined) return { problem: `gives no ${name} for ${route}` }
+    if (catchAll === undefined && values.length > 1) return { problem: `gives ${values.length} values for ${segment} of ${route}, which takes one` }
+    parts.push(...values.map((value) => encodeURIComponent(value)))
+  }
+  return { path: parts.join('/') || '/' }
+}
+
+/** Every state to capture, page by page (each locale, then each viewport, in the config's order), and the pages left out. */
+function planWebStates(input) {
+  const states = []
+  const skipped = []
+  for (const page of input.pages) {
+    const reason = skipReason(page, input)
+    if (reason !== null) {
+      skipped.push({ id: slugOf(page.route), title: `Pages${page.route}`, name: 'not captured', route: page.route, file: page.file, reason })
+      continue
+    }
+    const segment = input.locales?.segment
+    const locales = segment !== undefined && page.route.split('/').includes(segment) ? (input.locales?.values ?? []) : [null]
+    const needsData = dataReached(page, input.dataSources).length > 0 || routeParamSegments(page.route, segment).length > 0
+    const runs = []
+    for (const scenario of needsData ? scenariosOf(page, input) : [{ name: null, params: {} }]) {
+      const filled = fillRoute(page.route, segment, scenario.params)
+      if ('problem' in filled) {
+        skipped.push({ id: `${slugOf(page.route)}--${scenario.name ?? ''}`, title: `Pages${page.route}`, name: scenario.name ?? 'not captured', route: page.route, file: page.file, reason: `scenario ${scenario.name ?? ''} ${filled.problem}` })
+      } else runs.push({ scenario: scenario.name, route: filled.path })
+    }
+    for (const { scenario, route } of runs) {
+      for (const locale of locales) {
+        const path = locale === null || segment === undefined ? route : route.split('/').map((part) => (part === segment ? locale : part)).join('/')
+        for (const viewport of input.viewports) {
+          states.push({
+            id: `${slugOf(path)}--${scenario === null ? '' : `${scenario}--`}${viewport.width}x${viewport.height}`,
+            title: `Pages${page.route}`,
+            name: `${scenario === null ? '' : `${scenario} · `}${locale === null ? '' : `${locale} · `}${viewport.width}×${viewport.height}`,
+            route: page.route,
+            path,
+            file: page.file,
+            locale,
+            viewport,
+            scenario,
+          })
+        }
+      }
+    }
+  }
+  return { states, skipped }
+}
+
+// ── src/sigma/drivers/rn/route-states.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · React Native · the app's route states: each route opened by deep link, per scenario
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  A capture of the app's own routes (no Storybook) opens each expo-router route by deep link, once
+//  per route scenario of the capture config that names it (spec D3, D7): the scenario fills its
+//  dynamic segments, the fixture server answers its data from that scenario, and its `prepare`
+//  values go to the hub's project module (a session, say). A route is not captured, and is listed
+//  with why, when:
+//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • its own file uses the gRPC stream: the stream has no seam a capture can point at its fixture
+//      server, so its states come from Storybook stories (the board says so);
+//    • no route scenario names it (listed, not journalled: most routes need a session, which only a
+//      scenario's `prepare` gives), or a scenario leaves one of its dynamic segments without a value.
+//  Unlike a web page, a route is not left out for reaching a data source with no seam: what a route
+//  reaches through shared code says little on an app (a query cache, a helper that names the
+//  stream's types), and the capture's network guard names any request that leaves for elsewhere.
+
+
+/** A route file's id words: `app/(app)/(member-profile)/[id].tsx` → `app-member-profile-id` (routes folder `app`). */
+const routeWords = (file, routesDir) =>
+  file
+    .slice(routesDir.length + 1)
+    .replace(/\.[jt]sx?$/, '')
+    .split('/')
+    .map((segment) => segment.replace(/[^A-Za-z0-9_-]+/g, ''))
+    .filter((segment) => segment !== '')
+    .join('-')
+
+/** What every route state's id starts with: a quarantine entry with it is a route capture's. */
+const ROUTE_STATE_PREFIX = 'route-'
+
+/** The id of a route's state: `route-auth-login--signed-out`, or `route-auth-login` for the route itself. The catalog ties a state to its route file through it. */
+const routeStateId = (file, routesDir, scenario) => `${ROUTE_STATE_PREFIX}${routeWords(file, routesDir)}${scenario === null ? '' : `--${scenario}`}`
+
+/** The name a module exports by default (`export default function Settings`, `export default Welcome`), or null when it is anonymous or an expression. */
+const defaultExportName = (text) =>
+  /^export\s+default\s+(?:async\s+)?(?:function\s*\*?|class)\s+([A-Za-z_$][\w$]*)/m.exec(text)?.[1] ??
+  /^export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$/m.exec(text)?.[1] ??
+  null
+
+/** Every route state to capture, route by route (each scenario naming it, in the config's order), and the routes not captured. */
+function planRouteStates(input) {
+  const states = []
+  const skipped = []
+  const streams = input.dataSources.filter((source) => source.kind === 'grpc')
+  for (const page of input.pages) {
+    const title = `Routes${page.route}`
+    const skip = (reason, journal, scenario = null) => {
+      skipped.push({ id: routeStateId(page.file, input.routesDir, scenario), title, name: scenario ?? 'not captured', route: page.route, file: page.file, reason, journal })
+    }
+    const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+    if (excluded !== undefined) {
+      skip(`reaches ${excluded}, left out of the board`, true)
+      continue
+    }
+    const stream = streams.find((source) => source.files.includes(page.file))
+    if (stream !== undefined) {
+      skip(`needs the gRPC stream (${stream.client ?? 'grpc'}), which a capture does not replay (it has no seam): captured from its stories`, true)
+      continue
+    }
+    const naming = input.scenarios.flatMap((scenario) => scenario.pages.filter((named) => named.route === page.route).map((named) => ({ scenario, params: named.params })))
+    if (naming.length === 0) {
+      skip(`no route scenario names ${page.route}`, false)
+      continue
+    }
+    for (const { scenario, params } of naming) {
+      const filled = fillRoute(page.route, undefined, params)
+      if ('problem' in filled) {
+        skip(`scenario ${scenario.name} ${filled.problem}`, true, scenario.name)
+        continue
+      }
+      states.push({
+        id: routeStateId(page.file, input.routesDir, scenario.name),
+        title,
+        name: scenario.name,
+        route: page.route,
+        path: filled.path,
+        file: page.file,
+        scenario: scenario.name,
+        prepare: scenario.prepare,
+        screen: input.screenOf(page.file),
+      })
+    }
+  }
+  return { states, skipped }
+}
+
 // ── src/sigma/types.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · the shapes a capture folder holds
@@ -777,12 +1554,17 @@ const cropAround = (area, frame, scale) => {
 }
 
 /** The crop's rectangle in screenshot pixels. */
-const cropPixels = (crop) => ({
-  x: Math.round(crop.x * crop.scale),
-  y: Math.round(crop.y * crop.scale),
-  width: Math.round(crop.width * crop.scale),
-  height: Math.round(crop.height * crop.scale),
-})
+const cropPixels = (crop, image) => {
+  const x = Math.round(crop.x * crop.scale)
+  const y = Math.round(crop.y * crop.scale)
+  const width = Math.round(crop.width * crop.scale)
+  const height = Math.round(crop.height * crop.scale)
+  if (image === undefined) return { x, y, width, height }
+  // CSS pixels times a fractional scale can round one row or column past the screenshot's edge.
+  const left = Math.min(Math.max(x, 0), image.width)
+  const top = Math.min(Math.max(y, 0), image.height)
+  return { x: left, y: top, width: Math.min(width, image.width - left), height: Math.min(height, image.height - top) }
+}
 
 /** Where the crop of a screenshot lives under `site/`: content addressed. */
 const cropFileName = (imageHash, crop) => {
@@ -791,8 +1573,6 @@ const cropFileName = (imageHash, crop) => {
 }
 
 // ── src/sigma/catalog/declared-tokens.ts
-import { readFileSync } from 'node:fs'
-
 /**
  * The tokens the code declares on purpose: the text component's variants, the
  * fonts the app embeds, the colours the Tailwind config adds and the colour
@@ -1400,6 +2180,23 @@ const buildScreens = (input) => {
       reason: 'in the capture, but no story of that id was found in the source',
     })
 
+  // The states captured from the app's own routes (no Storybook): each is its route, by id.
+  for (const screen of screens) {
+    const own = routeStateId(screen.file, routesDir, null)
+    const states = new Map()
+    for (const story of manifest?.stories ?? []) {
+      if (story.id === own || story.id.startsWith(`${own}--`)) states.set(story.id, [...(states.get(story.id) ?? []), story])
+    }
+    for (const [storyId, captured] of [...states].sort(([a], [b]) => byCodePoint(a, b))) {
+      const captures = {}
+      for (const platform of PLATFORMS) {
+        const capture = screenCaptureOf(input, storyId, platform)
+        if (capture) captures[platform] = capture
+      }
+      screen.variants.push({ storyId, name: captured[0]?.name ?? storyId, exportName: '', storyFile: screen.file, mappedBy: 'route', captures })
+    }
+  }
+
   for (const screen of screens) screen.hasStory = screen.variants.length > 0
   const rank = (area) => (area === 'tabs' ? 0 : area === 'standalone' ? 1 : 2)
   screens.sort((a, b) => rank(a.area) - rank(b.area) || byCodePoint(a.area, b.area) || byCodePoint(a.route, b.route) || byCodePoint(a.file, b.file))
@@ -1585,8 +2382,6 @@ const texturePathIn = (appRoot, assetsDir, name) => {
 }
 
 // ── src/sigma/catalog/token-inventory.ts
-import { createHash } from 'node:crypto'
-
 /**
  * The token inventory: every font, text style, colour, paint,
  * radius, spacing and border width the captures draw, each named after the
@@ -2388,7 +3183,8 @@ const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, asset
     }
   }
   const titles = new Map()
-  for (const story of manifest?.stories ?? []) if (!seenStories.has(story.id) && !titles.has(story.id)) titles.set(story.id, story.title)
+  // A route state (the app's own route, captured without Storybook) is a screen's: catalog/screens.ts.
+  for (const story of manifest?.stories ?? []) if (!seenStories.has(story.id) && !titles.has(story.id) && !story.id.startsWith(ROUTE_STATE_PREFIX)) titles.set(story.id, story.title)
   for (const [id, title] of titles)
     unmatched.push({
       storyId: id,
@@ -3384,7 +4180,10 @@ function discoverApp(root, name, repo, skip = []) {
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
   const routeFiles = routeFilesOf(files, kind, pkg.deps)
   const routeList = routeFiles === null ? [] : sortedUnique(routeFiles.pages.map((page) => page.route))
-  const routes = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList) }
+  // A route a story renders: a story file that imports the route's file (what `sigma build` ties first).
+  const storyImports = new Set(sources.filter((source) => /\.stories\.[jt]sx?$/.test(source.file)).flatMap((source) => source.imports.map((spec) => resolveFrom(source.file, spec))))
+  const withStory = routeFiles === null ? [] : sortedUnique(routeFiles.pages.filter((page) => storyImports.has(page.file)).map((page) => page.route))
+  const routes = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory }
   const components = componentsOf(root)
   // A folder whose only sources are tests (a native library's) is not app code.
   const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file) && !isTestSource(file)).map((file) => file.split('/')[0] ?? ''))
@@ -3579,6 +4378,10 @@ function formatDiscovery(discovery) {
           : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${hookSummary(storybook)}`,
       )
       lines.push(routes === null ? '  routes: none' : `  routes: ${routes.routes.length} in ${routes.dir} (${routes.router})${routes.dynamicSegments.length > 0 ? `, dynamic ${routes.dynamicSegments.join(' ')}` : ''}`)
+      const withoutStory = routes === null || storybook === null ? [] : routes.routes.filter((route) => !routes.withStory.includes(route))
+      if (app.kind === 'react-native' && withoutStory.length > 0) {
+        lines.push(`  routes without a story: ${withoutStory.join(' ')} (captured from the route itself with a route scenario: sigma capture --source routes)`)
+      }
       lines.push(components === null ? '  components: none' : `  components: ${components.dir}${components.levels.length > 0 ? ` (${components.levels.join(', ')})` : ''}`)
       if (tokens !== null) {
         const parts = [
@@ -4143,7 +4946,7 @@ const buildWebCatalog = (options) => {
       const boxes = nodes.flatMap((node) => (node.box !== null && node.box.width > 0 && node.box.height > 0 ? [node.box] : []))
       if (boxes.length === 0 || inside.size === 0) continue
       const crop = cropAround(union(boxes), frame, tree.window.scale)
-      const pixels = cropRaster(rasterOf(story.image.hash), cropPixels(crop))
+      const pixels = cropRaster(rasterOf(story.image.hash), cropPixels(crop, rasterOf(story.image.hash)))
       const key = `${sha(Buffer.from(pixels.rgba))}:${sha(JSON.stringify(tops.map(lookOf)))}`
       const known = looks.get(entry) ?? []
       let look = known.find((candidate) => candidate.key === key)
@@ -5157,7 +5960,7 @@ const writeCrops = (
         continue
       }
       raster ??= decodePng(readFileSync(path.join(dir, 'images', `${hash}.png`)))
-      const png = encodePng(cropRaster(raster, cropPixels(crop)))
+      const png = encodePng(cropRaster(raster, cropPixels(crop, raster)))
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, png)
       result.written += 1
@@ -7187,781 +7990,6 @@ const createAndroidRecorder = (
     }
   },
 })
-
-// ── src/sigma/data/keys.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · data · the key of a request, the same when it is recorded and when it is replayed
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A recorded answer is found again by its request's key (spec D7):
-//    • GraphQL: the operation's name and its variables, in canonical JSON (keys sorted at every
-//      depth), so `{id, locale}` and `{locale, id}` are one request. The name is the body's
-//      `operationName`, else the first one the document declares; an anonymous document is named by
-//      a hash of its text. A GET carries the same in its query string.
-//    • REST (any other protocol over HTTP): the method, the path from the seam's base URL, the query
-//      with its parameters sorted, and a hash of the body (canonical JSON when it is JSON).
-//  The key is also how a request is named to a person: a replay miss quotes it.
-
-
-const sha256Hex = (text) => createHash('sha256').update(text).digest('hex')
-
-/** `value` as JSON with every object's keys sorted, at any depth. */
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
-  if (typeof value === 'object' && value !== null) {
-    const record = value
-    const keys = Object.keys(record)
-      .filter((key) => record[key] !== undefined)
-      .sort()
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value) ?? 'null'
-}
-
-const parseJsonOrNull = (text) => {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
-}
-
-/** The operation a GraphQL document declares first, or its anonymous name. */
-const operationOfDocument = (document) => {
-  const named = /\b(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(document)?.[1]
-  return named ?? `(anonymous ${sha256Hex(document.trim().replace(/\s+/g, ' ')).slice(0, 8)})`
-}
-
-/** The key of a GraphQL operation named `operation`, with `variables`. */
-const graphqlKey = (operation, variables) => `graphql ${operation} ${canonicalJson(variables ?? {})}`
-
-/** The key of a REST request; `bodyHash` is the first 16 hex of the canonical body's sha256, or null for no body. */
-const restKey = (method, path, query, bodyHash) => {
-  const sorted = new URLSearchParams(query)
-  sorted.sort()
-  const search = sorted.toString()
-  return `${method.toUpperCase()} ${path === '' ? '/' : path}${search === '' ? '' : `?${search}`}${bodyHash === null ? '' : ` body:${bodyHash}`}`
-}
-
-/** The hash a REST key carries for `body`: canonical JSON when it parses, the text as it is otherwise; null when there is none. */
-const bodyHashOf = (body) => {
-  if (body === undefined || body === null || body === '') return null
-  if (typeof body === 'string') {
-    const parsed = parseJsonOrNull(body)
-    return sha256Hex(parsed === undefined ? body : canonicalJson(parsed)).slice(0, 16)
-  }
-  return sha256Hex(canonicalJson(body)).slice(0, 16)
-}
-
-/** What a GraphQL request carries: its operation and variables, from a POST's JSON body or a GET's query; null when it is not one. */
-function graphqlOperationOf(request) {
-  let fields = null
-  if (request.method.toUpperCase() === 'GET') {
-    const params = new URLSearchParams(request.query)
-    const variables = params.get('variables')
-    fields = { query: params.get('query'), operationName: params.get('operationName'), variables: variables === null ? {} : parseJsonOrNull(variables) }
-  } else {
-    const parsed = parseJsonOrNull(request.body)
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) fields = parsed
-  }
-  if (fields === null || typeof fields['query'] !== 'string') return null
-  const operation = typeof fields['operationName'] === 'string' && fields['operationName'] !== '' ? fields['operationName'] : operationOfDocument(fields['query'])
-  return { operation, variables: fields['variables'] ?? {} }
-}
-
-/** The key of `request` to a source of `kind`: a GraphQL source keys by operation, any other by REST's rule (as does a GraphQL source's request that carries no document). */
-function requestKey(kind, request) {
-  if (kind === 'graphql') {
-    const operation = graphqlOperationOf(request)
-    if (operation !== null) return graphqlKey(operation.operation, operation.variables)
-  }
-  return restKey(request.method, request.path, request.query, bodyHashOf(request.body))
-}
-
-// ── src/sigma/data/answers.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · data · the answers a source gives in one scenario, as stored on disk
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A source's store (the folder the owner chose at setup, spec D7) holds one folder per scenario,
-//  each with an `answers.json`:
-//
-//    <store>/default/answers.json   what the source answers unless a scenario says otherwise
-//    <store>/empty/answers.json     a scenario: its answers win over the default set's
-//    <store>/loading/answers.json   `"otherwise": "hold"`: what it does not list never answers
-//
-//  {
-//    "otherwise": "default",                       // or "hold"; "default" when left out
-//    "recorded": { "from": "http://localhost:8080/graphql", "at": "2026-12-04T10:00:00.000Z" },
-//    "answers": [
-//      { "request": { "operation": "Orbit", "variables": { "id": "o1" } },          // a GraphQL source
-//        "response": { "status": 200, "json": { "data": { "orbit": null } } } },
-//      { "request": { "method": "GET", "path": "/v1/posts", "query": "a=1" },        // any other source
-//        "response": { "status": 500, "text": "boom" } },
-//      { "request": { "method": "POST", "path": "/v1/search", "bodySha256": "bbd4cc666967b857" }, "hold": true }
-//    ]
-//  }
-//
-//  A response's body is one of `json`, `text` (UTF-8) or `base64`, or none. A REST request names
-//  its body by `body` (hand-written) or `bodySha256` (the recorder keeps the hash, never the body).
-//  The recorder writes this file, and a person can write one by hand: it is checked as strictly as
-//  a config, naming every problem.
-
-
-const DEFAULT_SCENARIO = 'default'
-const ANSWERS_FILE = 'answers.json'
-
-const isPlainRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-/** Every problem `value` has as an answers file of a `kind` source. */
-function answersFileProblems(value, kind) {
-  if (!isPlainRecord(value)) return ['the file must hold an object']
-  const problems = []
-  const otherwise = value['otherwise']
-  if (otherwise !== undefined && otherwise !== 'default' && otherwise !== 'hold') problems.push("otherwise must be 'default' or 'hold'")
-  const recorded = value['recorded']
-  if (recorded !== undefined && !(isPlainRecord(recorded) && typeof recorded['from'] === 'string' && typeof recorded['at'] === 'string')) problems.push('recorded must be { from, at }, two strings')
-  for (const key of Object.keys(value)) if (!['otherwise', 'recorded', 'answers'].includes(key) && !key.startsWith('$')) problems.push(`${key} is not a setting`)
-  const answers = value['answers']
-  if (!Array.isArray(answers)) return [...problems, 'answers must be a list']
-  answers.forEach((entry, index) => {
-    const at = `answers[${index}]`
-    if (!isPlainRecord(entry)) return problems.push(`${at} must be an object`)
-    for (const key of Object.keys(entry)) if (!['request', 'response', 'hold'].includes(key) && !key.startsWith('$')) problems.push(`${at}.${key} is not a setting`)
-    const request = entry['request']
-    if (!isPlainRecord(request)) problems.push(`${at}.request must be an object`)
-    else if (kind === 'graphql') {
-      if (typeof request['operation'] !== 'string' || request['operation'] === '') problems.push(`${at}.request.operation must be a string`)
-      if (!isPlainRecord(request['variables'])) problems.push(`${at}.request.variables must be an object`)
-      for (const key of Object.keys(request)) if (!['operation', 'variables'].includes(key) && !key.startsWith('$')) problems.push(`${at}.request.${key} is not a setting`)
-    } else {
-      if (typeof request['method'] !== 'string' || !/^[A-Za-z]+$/.test(request['method'])) problems.push(`${at}.request.method must be an HTTP method`)
-      if (typeof request['path'] !== 'string' || !request['path'].startsWith('/')) problems.push(`${at}.request.path must start with '/'`)
-      if (request['query'] !== undefined && typeof request['query'] !== 'string') problems.push(`${at}.request.query must be a string`)
-      if (request['bodySha256'] !== undefined && !(typeof request['bodySha256'] === 'string' && /^[0-9a-f]{16}$/.test(request['bodySha256']))) problems.push(`${at}.request.bodySha256 must be 16 hex digits`)
-      if (request['body'] !== undefined && request['bodySha256'] !== undefined) problems.push(`${at}.request holds both body and bodySha256`)
-      for (const key of Object.keys(request)) if (!['method', 'path', 'query', 'body', 'bodySha256'].includes(key) && !key.startsWith('$')) problems.push(`${at}.request.${key} is not a setting`)
-    }
-    const response = entry['response']
-    if (response !== undefined) {
-      if (!isPlainRecord(response)) problems.push(`${at}.response must be an object`)
-      else {
-        const status = response['status']
-        if (!(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)) problems.push(`${at}.response.status must be a whole number from 100 to 599`)
-        const headers = response['headers']
-        if (headers !== undefined && !(isPlainRecord(headers) && Object.values(headers).every((inner) => typeof inner === 'string'))) problems.push(`${at}.response.headers must be an object of strings`)
-        const bodies = ['json', 'text', 'base64'].filter((key) => response[key] !== undefined)
-        if (bodies.length > 1) problems.push(`${at}.response holds more than one of json, text, base64`)
-        for (const key of ['text', 'base64']) if (response[key] !== undefined && typeof response[key] !== 'string') problems.push(`${at}.response.${key} must be a string`)
-        for (const key of Object.keys(response)) if (!['status', 'headers', 'json', 'text', 'base64'].includes(key) && !key.startsWith('$')) problems.push(`${at}.response.${key} is not a setting`)
-      }
-    }
-    const hold = entry['hold']
-    if (hold !== undefined && hold !== true) problems.push(`${at}.hold must be true`)
-    if (response === undefined && hold !== true) problems.push(`${at} needs a response or hold: true`)
-    if (response !== undefined && hold === true) problems.push(`${at} holds both a response and hold: true`)
-    return undefined
-  })
-  return problems
-}
-
-/** The key a stored request is found by: the one keys.ts gives the live request. */
-function storedRequestKey(request) {
-  if ('operation' in request) return graphqlKey(request.operation, request.variables)
-  return restKey(request.method, request.path, request.query ?? '', request.bodySha256 ?? bodyHashOf(request.body))
-}
-
-const DEFAULT_CONTENT_TYPE = { json: 'application/json', text: 'text/plain; charset=utf-8', base64: 'application/octet-stream' }
-
-/** The answer a stored response stands for: its headers lower-cased, a content type given when it names none. */
-function answerOf(response) {
-  const headers = Object.fromEntries(Object.entries(response.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]))
-  const body =
-    response.json !== undefined
-      ? Buffer.from(JSON.stringify(response.json))
-      : response.text !== undefined
-        ? Buffer.from(response.text, 'utf8')
-        : response.base64 !== undefined
-          ? Buffer.from(response.base64, 'base64')
-          : Buffer.alloc(0)
-  const kind = response.json !== undefined ? 'json' : response.text !== undefined ? 'text' : response.base64 !== undefined ? 'base64' : null
-  if (kind !== null && headers['content-type'] === undefined) headers['content-type'] = DEFAULT_CONTENT_TYPE[kind]
-  return { kind: 'answer', status: response.status, headers, body }
-}
-
-/** Reads and checks the answers file at `file`, for a `kind` source; null when there is none. */
-function readAnswersFile(file, kind) {
-  if (!existsSync(file)) return null
-  let value
-  try {
-    value = JSON.parse(readFileSync(file, 'utf8'))
-  } catch (error) {
-    throw new Error(`${file} is not JSON: ${error instanceof Error ? error.message : String(error)}`)
-  }
-  const problems = answersFileProblems(value, kind)
-  if (problems.length > 0) throw new Error(`${file} is not a valid answers file:\n  ${problems.join('\n  ')}`)
-  return value
-}
-
-const answersByKey = (file) =>
-  new Map((file?.answers ?? []).map((entry) => [storedRequestKey(entry.request), entry.hold === true || entry.response === undefined ? { kind: 'hold' } : answerOf(entry.response)]))
-
-/** Whether the store holds `scenario`'s answers file. */
-const holdsScenario = (store, scenario) => existsSync(path.join(store, scenario, ANSWERS_FILE))
-
-/**
- * What a source answers in `scenario`: its own answers over the default set's, or, when it says
- * `"otherwise": "hold"`, its own alone with every other request held. A scenario the store has no
- * folder for is the default set alone.
- */
-function loadAnswerSet(store, kind, scenario) {
-  const base = readAnswersFile(path.join(store, DEFAULT_SCENARIO, ANSWERS_FILE), kind)
-  const own = scenario === DEFAULT_SCENARIO ? base : readAnswersFile(path.join(store, scenario, ANSWERS_FILE), kind)
-  if (own?.otherwise === 'hold') return { answers: answersByKey(own), otherwise: 'hold' }
-  if (scenario === DEFAULT_SCENARIO || own === null) return { answers: answersByKey(base), otherwise: 'miss' }
-  return { answers: new Map([...answersByKey(base), ...answersByKey(own)]), otherwise: 'miss' }
-}
-
-// ── src/sigma/data/pii.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · data · personal data in a recording: found before it is written, redacted by rule
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A recording can hold personal data (spec D7): the backend answered for a real account. Before
-//  `sigma record` writes one, it applies the source's redaction rules to the answers, then scans
-//  what is left, requests and answers, for:
-//    • emails (an address in a reserved example domain, as a rule writes, is no one's);
-//    • phone numbers (international, French, North American);
-//    • tokens (JWT-shaped);
-//    • keys (known key shapes, private key blocks, or a value under a secret's name);
-//    • street addresses (a number then a street type, in English or French).
-//  A finding names where it is and shows only the first two characters of what it matched.
-//
-//  A rule replaces, in the answers only, either the value at a path (`$.data.user.email`,
-//  `$.data.users[*].email`, `$.data.user.*`) or every match of a pattern in every string. Requests
-//  are never redacted: a request's key is how its answer is found again at replay.
-
-
-const RESERVED_EMAIL_DOMAIN = /@(?:(?:[\w-]+\.)*example(?:\.(?:com|org|net))?|(?:[\w-]+\.)*(?:invalid|test|localhost))$/i
-
-const PII_PATTERNS = [
-  { kind: 'email', patterns: [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g] },
-  {
-    kind: 'phone',
-    patterns: [/(?<![\w+])(?:\+|00)[1-9]\d{0,2}(?:[\s.-]?\d){6,12}(?!\d)/g, /(?<![\d+])0[1-9](?:[\s.-]?\d{2}){4}(?!\d)/g, /(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)/g],
-  },
-  {
-    kind: 'address',
-    patterns: [
-      /\b\d{1,5}(?:\s?(?:bis|ter))?,?\s+(?:rue|avenue|av\.?|boulevard|bd|chemin|all[ée]e|impasse|place|quai|cours)\b(?:\s+[\wÀ-ÿ'-]+){0,4}/gi,
-      /\b\d{1,5}[A-Za-z]?\s+(?:[A-Z][\w'-]*\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Court|Ct)\b/g,
-    ],
-  },
-  { kind: 'token', patterns: [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g] },
-  {
-    kind: 'key',
-    patterns: [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g, /\bAKIA[0-9A-Z]{16}\b/g, /\bgh[pousr]_[A-Za-z0-9]{30,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
-  },
-]
-
-/** A field whose value is a secret whatever it looks like. */
-const SECRET_FIELD = /^(?:password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|token)$/i
-
-const sampleOf = (match) => `${match.slice(0, 2)}… (${match.length} characters)`
-
-/** The findings in one string at `path`: at most one per kind, its first match. */
-function findingsInString(text, field) {
-  const found = []
-  for (const { kind, patterns } of PII_PATTERNS) {
-    const match = patterns
-      .flatMap((pattern) => [...text.matchAll(pattern)].map((hit) => hit[0]))
-      .find((hit) => kind !== 'email' || !RESERVED_EMAIL_DOMAIN.test(hit))
-    if (match !== undefined) found.push({ kind, sample: sampleOf(match) })
-  }
-  if (field !== null && SECRET_FIELD.test(field) && text !== '' && !found.some((finding) => finding.kind === 'key' || finding.kind === 'token')) found.push({ kind: 'key', sample: sampleOf(text) })
-  return found
-}
-
-/** Every string leaf of a JSON value, with its path and the field it sits under. */
-function stringLeaves(value, at, field) {
-  if (typeof value === 'string') return [{ path: at, field, text: value }]
-  if (Array.isArray(value)) return value.flatMap((item, index) => stringLeaves(item, `${at}[${index}]`, field))
-  if (typeof value === 'object' && value !== null) return Object.entries(value).flatMap(([key, inner]) => stringLeaves(inner, `${at}.${key}`, key))
-  return []
-}
-
-const responseLeaves = (response) =>
-  response === undefined ? [] : response.json !== undefined ? stringLeaves(response.json, '$', null) : response.text !== undefined ? [{ path: '$text', field: null, text: response.text }] : []
-
-/** Every finding of personal data in `answers`, in order: per answer, its request then its response. */
-function scanForPersonalData(answers) {
-  return answers.flatMap((entry) => {
-    const answer = storedRequestKey(entry.request)
-    const request = entry.request
-    const requestLeaves =
-      'operation' in request
-        ? stringLeaves(request.variables, '$.variables', null)
-        : [...[...new URLSearchParams(request.query ?? '')].map(([name, value]) => ({ path: `$query.${name}`, field: name, text: value })), ...stringLeaves(request.body, '$body', null)]
-    const findingsAt = (where, leaves) =>
-      leaves.flatMap((leaf) => findingsInString(leaf.text, leaf.field).map((finding) => ({ answer, where, path: leaf.path, kind: finding.kind, sample: finding.sample })))
-    return [...findingsAt('request', requestLeaves), ...findingsAt('response', responseLeaves(entry.response))]
-  })
-}
-
-// ── redaction ──
-
-/** `$.a.b[*].c` → ['a', 'b', '*', 'c'] (`[n]` → 'n'); null when it is not such a path. */
-function parseRedactPath(text) {
-  if (!text.startsWith('$')) return null
-  const parts = []
-  const step = /\.([A-Za-z_$][\w$-]*|\*)|\[(\d+|\*)\]/y
-  step.lastIndex = 1
-  while (step.lastIndex < text.length) {
-    const at = step.lastIndex
-    const match = step.exec(text)
-    if (match === null || match.index !== at) return null
-    parts.push(match[1] ?? match[2] ?? '')
-  }
-  return parts.length === 0 ? null : parts
-}
-
-/** `value` with what `parts` reaches replaced by `replace`. */
-function replaceAtPath(value, parts, replace) {
-  if (parts.length === 0) return replace
-  const [head = '', ...rest] = parts
-  if (Array.isArray(value)) return value.map((item, index) => (head === '*' || head === String(index) ? replaceAtPath(item, rest, replace) : item))
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, head === '*' || head === key ? replaceAtPath(inner, rest, replace) : inner]))
-  }
-  return value
-}
-
-/** `value` with every match of `pattern` in its strings replaced. */
-const replaceInStrings = (value, pattern, replace) =>
-  typeof value === 'string'
-    ? value.replace(pattern, replace)
-    : Array.isArray(value)
-      ? value.map((item) => replaceInStrings(item, pattern, replace))
-      : typeof value === 'object' && value !== null
-        ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, replaceInStrings(inner, pattern, replace)]))
-        : value
-
-/** `answers` with `rules` applied to their responses, in order; the input is left as it was. */
-function redactAnswers(answers, rules) {
-  return answers.map((entry) => {
-    if (entry.response === undefined) return entry
-    let response = { ...entry.response }
-    for (const rule of rules) {
-      if ('path' in rule) {
-        const parts = parseRedactPath(rule.path)
-        if (parts !== null && response.json !== undefined) response = { ...response, json: replaceAtPath(response.json, parts, rule.replace) }
-      } else {
-        const pattern = new RegExp(rule.pattern, 'g')
-        if (response.json !== undefined) response = { ...response, json: replaceInStrings(response.json, pattern, rule.replace) }
-        if (response.text !== undefined) response = { ...response, text: response.text.replace(pattern, rule.replace) }
-      }
-    }
-    return { ...entry, response }
-  })
-}
-
-// ── src/sigma/data/data-config.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · data · each data source as the owner decided at setup, in the hub's sigma block
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  `sigma setup` asks, per data source discovery finds, whether Sigma may record it and redirect it
-//  (spec D7), and writes the answers into the app's entry of the hub's `sigma` block:
-//
-//    "data": {
-//      "api-graphql": {
-//        "kind": "graphql",
-//        "seam": "API_GRAPHQL_URL",      // the env var Sigma points at its fixture server; null: none
-//        "consent": true,                 // the owner's explicit yes; only then does sigma record run
-//        "from": "http://localhost:8080/graphql",   // the backend to record from; null: named at record time
-//        "store": "sigma/site/data/api-graphql",    // where its recordings live, from the hub (or absolute)
-//        "include": true,                 // whether captures replay it
-//        "devHosts": [],                  // dev backends whose names carry no dev label
-//        "redact": [{ "path": "$.data.user.email", "replace": "someone@example.invalid" }]
-//      }
-//    }
-//
-//  A source is named by its seam (API_GRAPHQL_URL → api-graphql), else by its client package, else
-//  by its kind: the same name on every run, whatever else the app reads.
-
-
-const DATA_KINDS = ['graphql', 'http', 'sanity', 'firebase', 'grpc']
-
-/** Whether a discovered source carries the app's data: a client or SDK, or a GraphQL endpoint. An env var read with plain fetch that is not GraphQL is a link (a store URL), not data. */
-const isDataSource = (source) => source.client !== null || source.kind === 'graphql'
-
-/** An env var that holds an address the source is reached at. */
-const isAddressVar = (name) => /_URL$|_URI$|_ENDPOINT$|_HOST$|GRAPHQL|GQL|_API$/.test(name)
-
-/**
- * The env var Sigma can point at its fixture server, or null when the source has none. A GraphQL or
- * REST source's address var is its seam; a CMS SDK is reached through its project id, not an
- * address, so it has one only when the code passes it a host from an env var (Sanity's `apiHost`).
- */
-function redirectSeamOf(source) {
-  if (source.kind === 'grpc' || source.kind === 'firebase') return null
-  if (source.kind === 'sanity') return source.seam.find((name) => /API_HOST$|_API_URL$/.test(name)) ?? null
-  return source.seam.find(isAddressVar) ?? null
-}
-
-/** What a source without a seam would need, for the owner (Sigma never edits the app). */
-function noSeamAdvice(source) {
-  if (source.kind === 'sanity') {
-    return `no seam: the Sanity client finds its API from its project id (${source.seam.join(', ') || 'no env var'}), so its address cannot be pointed elsewhere. It would need \`apiHost\` read from an env var (e.g. NEXT_PUBLIC_SANITY_API_HOST) with \`useProjectHostname: false\` in its createClient call (${source.files[0] ?? 'the client file'}); the app's owner decides`
-  }
-  if (source.kind === 'grpc') return 'no seam: a gRPC stream is not replayed by the fixture server (an HTTP one); its screens stay on Storybook states'
-  if (source.kind === 'firebase') return 'no seam: Firebase is reached through its SDK, which has no address env var here; its emulator would need the app to call connect*Emulator'
-  return `no seam: no env var holding its address was found (${source.seam.join(', ') || 'none read'}); it would need its base URL read from one`
-}
-
-/** A source's name in the sigma block: its seam (API_GRAPHQL_URL → api-graphql), else its client package, else its kind. */
-function dataSourceId(source) {
-  const seam = redirectSeamOf(source)
-  const base =
-    seam !== null
-      ? seam.replace(/^(NEXT_PUBLIC|EXPO_PUBLIC|VITE|REACT_APP)_/, '').replace(/_(URL|URI|ENDPOINT|HOST)$/, '')
-      : source.client !== null
-        ? source.client.replace(/^@/, '').split('/').pop() ?? source.kind
-        : source.kind
-  return base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || source.kind
-}
-
-const isPlain = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
-const DATA_ENTRY_KEYS = ['kind', 'seam', 'consent', 'from', 'store', 'include', 'devHosts', 'redact']
-
-/** Every problem `value` has as an app's `data` block, each named from `at`. */
-function dataBlockProblems(value, at) {
-  if (!isPlain(value)) return [`${at} must be an object of data sources`]
-  return Object.entries(value).flatMap(([id, entry]) => {
-    const here = `${at}.${id}`
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return [`${here}: a source's name is lower-case letters, digits and -`]
-    if (!isPlain(entry)) return [`${here} must be an object`]
-    const problems = []
-    if (!DATA_KINDS.includes(entry['kind'])) problems.push(`${here}.kind must be one of ${DATA_KINDS.join(', ')}`)
-    if (entry['seam'] !== null && !(typeof entry['seam'] === 'string' && /^[A-Z][A-Z0-9_]*$/.test(entry['seam']))) problems.push(`${here}.seam must be an env var's name, or null`)
-    for (const key of ['consent', 'include']) if (typeof entry[key] !== 'boolean') problems.push(`${here}.${key} must be true or false`)
-    if (entry['from'] !== null && typeof entry['from'] !== 'string') problems.push(`${here}.from must be an address, or null`)
-    if (typeof entry['store'] !== 'string' || entry['store'] === '') problems.push(`${here}.store must be a folder`)
-    if (!(Array.isArray(entry['devHosts']) && entry['devHosts'].every((host) => typeof host === 'string' && host !== ''))) problems.push(`${here}.devHosts must be a list of host names`)
-    const redact = entry['redact']
-    if (!Array.isArray(redact)) problems.push(`${here}.redact must be a list`)
-    else {
-      redact.forEach((rule, index) => {
-        const ruleAt = `${here}.redact[${index}]`
-        if (!isPlain(rule)) return problems.push(`${ruleAt} must be an object`)
-        const hasPath = rule['path'] !== undefined
-        const hasPattern = rule['pattern'] !== undefined
-        if (hasPath === hasPattern) problems.push(`${ruleAt} names one of path or pattern`)
-        if (hasPath && (typeof rule['path'] !== 'string' || parseRedactPath(rule['path']) === null)) problems.push(`${ruleAt}.path must be a path like $.data.user.email or $.data.users[*].email`)
-        if (hasPattern) {
-          try {
-            new RegExp(String(rule['pattern']))
-            if (typeof rule['pattern'] !== 'string') problems.push(`${ruleAt}.pattern must be a string`)
-          } catch {
-            problems.push(`${ruleAt}.pattern is not a regular expression`)
-          }
-        }
-        if (typeof rule['replace'] !== 'string') problems.push(`${ruleAt}.replace must be a string`)
-        for (const key of Object.keys(rule)) if (!['path', 'pattern', 'replace'].includes(key) && !key.startsWith('$')) problems.push(`${ruleAt}.${key} is not a setting`)
-        return undefined
-      })
-    }
-    for (const key of Object.keys(entry)) if (!DATA_ENTRY_KEYS.includes(key) && !key.startsWith('$')) problems.push(`${here}.${key} is not a setting`)
-    if (entry['consent'] === false && entry['include'] === true) problems.push(`${here}.include needs consent: a source is replayed only after the owner's yes`)
-    return problems
-  })
-}
-
-/** The `data` block of an app entry, checked; an entry without one has no source decided yet. */
-function parseDataBlock(value, at) {
-  if (value === undefined) return {}
-  const problems = dataBlockProblems(value, at)
-  if (problems.length > 0) throw new Error(`the hub's sigma block is not valid:\n  ${problems.join('\n  ')}`)
-  return Object.fromEntries(Object.entries(value).map(([id, entry]) => [id, Object.fromEntries(Object.entries(entry).filter(([key]) => !key.startsWith('$')))]))
-}
-
-/** The hub's sigma block's app entries, raw; an error when the hub has no block. */
-function sigmaAppsOf(hub) {
-  const file = path.join(hub, 'grimoire.config.json')
-  let config
-  try {
-    config = JSON.parse(readFileSync(file, 'utf8'))
-  } catch (error) {
-    throw new Error(`cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`)
-  }
-  const block = isPlain(config) ? config['sigma'] : undefined
-  if (!isPlain(block) || !Array.isArray(block['apps'])) throw new Error(`${file} has no sigma block with apps: run sigma setup`)
-  return block['apps'].filter(isPlain)
-}
-
-/** The data decisions of the hub's app `name`. */
-function readAppData(hub, name) {
-  const apps = sigmaAppsOf(hub)
-  const index = apps.findIndex((entry) => entry['name'] === name)
-  if (index < 0) throw new Error(`the hub's sigma block has no app ${name} (its apps: ${apps.map((entry) => String(entry['name'])).join(', ') || 'none'})`)
-  return parseDataBlock(apps[index]?.['data'], `sigma.apps[${index}].data`)
-}
-
-/** The data decisions of the app whose capture config is `configFile`, or null when no app of the hub's sigma block names that file (or the hub has no block). */
-function appDataForCapture(hub, configFile) {
-  let apps
-  try {
-    apps = sigmaAppsOf(hub)
-  } catch {
-    return null
-  }
-  const wanted = path.resolve(configFile)
-  const index = apps.findIndex((entry) => typeof entry['capture'] === 'string' && path.resolve(hub, entry['capture']) === wanted)
-  if (index < 0) return null
-  return { app: String(apps[index]?.['name']), data: parseDataBlock(apps[index]?.['data'], `sigma.apps[${index}].data`) }
-}
-
-/** Where a source's recordings live: its store, from the hub when relative. */
-const storeDirOf = (hub, entry) => path.resolve(hub, entry.store)
-
-/**
- * The discovered sources the capture replays: the owner said yes and to include it, and the seam the
- * block names is still the one the code reads. A decision whose source the code no longer has, or
- * whose seam moved, is warned about and not replayed (setup's re-run asks again).
- */
-function replayedSources(dataSources, data, warn) {
-  if (data === null) return []
-  const found = new Map(dataSources.map((source) => [dataSourceId(source), source]))
-  return Object.entries(data.entries).flatMap(([id, entry]) => {
-    if (!entry.consent || !entry.include || entry.seam === null) return []
-    const source = found.get(id)
-    if (source === undefined) {
-      warn(`data source ${id} is in the hub's sigma block but not in the app's code any more: not replayed (re-run sigma setup)`)
-      return []
-    }
-    const seam = redirectSeamOf(source)
-    if (seam !== entry.seam) {
-      warn(`data source ${id}: the code reads ${seam ?? 'no seam'}, the hub's sigma block names ${entry.seam}: not replayed (re-run sigma setup)`)
-      return []
-    }
-    return [{ id, kind: entry.kind, store: storeDirOf(data.hub, entry), seam }]
-  })
-}
-
-// ── src/sigma/drivers/web/states.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · web · the states of a web app: each page, in each locale and viewport
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A state is a page opened at a path, in a viewport: one per locale value when the route has the
-//  locale segment (`/[lng]/about` → `/en/about`, `/fr/about`). A page that needs data (it reaches a
-//  data source, or its path has another dynamic segment) is captured once per data scenario that
-//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
-//  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
-//  page is not captured, and is listed with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
-//    • it reaches a data source captures do not replay: one with no seam, or one the owner has not
-//      said yes to;
-//    • no scenario names it, or a scenario leaves one of its dynamic segments without a value.
-//  What a page reaches is what it and its layouts import (discover.ts `discoverPages`).
-
-
-/** A path as the words of an id: `/en/about` → `en-about`, `/` → `index`, `/[lng]/post/[slug]` → `lng-post-slug`. */
-const slugOf = (path) => {
-  const words = path
-    .split('/')
-    .filter((segment) => segment !== '')
-    .map((segment) => segment.replace(/[^A-Za-z0-9_-]+/g, ''))
-    .filter((segment) => segment !== '')
-    .join('-')
-  return words === '' ? 'index' : words
-}
-
-/** The data sources a page reaches, each with the first of its files the page reaches. A URL constant read from env (`kind: http` without a client) is a link, not data. */
-const dataReached = (page, dataSources) =>
-  dataSources.flatMap((source) => {
-    const file = isDataSource(source) ? source.files.find((candidate) => page.reaches.includes(candidate)) : undefined
-    return file === undefined ? [] : [{ source, file }]
-  })
-
-/** A reached source as a reason names it: `graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts)`. */
-const describeReached = ({ source, file }) =>
-  `${source.kind} ${source.client === null ? `endpoint ${source.seam.join(' ')}` : `via ${source.client}`} (${file})`
-
-/** A route's dynamic segments other than the locale's: `[slug]`, `[...path]`, `[[...slug]]`. */
-const routeParamSegments = (route, locale) => route.split('/').filter((segment) => /^\[.+\]$/.test(segment) && segment !== locale)
-
-/** Why `page` is not captured at all, or null when it is (in no scenario, or in those naming it). */
-const skipReason = (page, input) => {
-  const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
-  if (excluded !== undefined) return `reaches ${excluded}, left out of the board`
-  const reached = dataReached(page, input.dataSources)
-  const replayed = new Set(input.replay?.sources ?? [])
-  const unreplayed = reached.find((hit) => !replayed.has(dataSourceId(hit.source)))
-  if (unreplayed !== undefined) {
-    return redirectSeamOf(unreplayed.source) === null
-      ? `needs data (no seam): reaches ${describeReached(unreplayed)}`
-      : `needs data: reaches ${describeReached(unreplayed)}, which captures do not replay (sigma setup asks)`
-  }
-  const dynamic = routeParamSegments(page.route, input.locales?.segment)
-  if (reached.length === 0 && dynamic.length === 0) return null
-  if (scenariosOf(page, input).length > 0) return null
-  const why = reached.length > 0 ? `it reaches ${reached.map(describeReached).join(', ')}` : `its path has ${dynamic.join(' ')}`
-  return `needs data: no data scenario names ${page.route} (${why})`
-}
-
-/** The scenarios naming `page`, with their values for its segments; none for a page that needs no data. */
-const scenariosOf = (page, input) =>
-  (input.replay?.scenarios ?? []).flatMap((scenario) => scenario.pages.filter((named) => named.route === page.route).map((named) => ({ name: scenario.name, params: named.params })))
-
-/** `route` with its dynamic segments filled from `params`, or why it cannot be. */
-const fillRoute = (route, locale, params) => {
-  const parts = []
-  for (const segment of route.split('/')) {
-    const match = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segment)
-    if (match === null || segment === locale) {
-      parts.push(segment)
-      continue
-    }
-    const [, optional, catchAll, name = ''] = match
-    const values = params[name] ?? []
-    if (values.length === 0 && optional === undefined) return { problem: `gives no ${name} for ${route}` }
-    if (catchAll === undefined && values.length > 1) return { problem: `gives ${values.length} values for ${segment} of ${route}, which takes one` }
-    parts.push(...values.map((value) => encodeURIComponent(value)))
-  }
-  return { path: parts.join('/') || '/' }
-}
-
-/** Every state to capture, page by page (each locale, then each viewport, in the config's order), and the pages left out. */
-function planWebStates(input) {
-  const states = []
-  const skipped = []
-  for (const page of input.pages) {
-    const reason = skipReason(page, input)
-    if (reason !== null) {
-      skipped.push({ id: slugOf(page.route), title: `Pages${page.route}`, name: 'not captured', route: page.route, file: page.file, reason })
-      continue
-    }
-    const segment = input.locales?.segment
-    const locales = segment !== undefined && page.route.split('/').includes(segment) ? (input.locales?.values ?? []) : [null]
-    const needsData = dataReached(page, input.dataSources).length > 0 || routeParamSegments(page.route, segment).length > 0
-    const runs = []
-    for (const scenario of needsData ? scenariosOf(page, input) : [{ name: null, params: {} }]) {
-      const filled = fillRoute(page.route, segment, scenario.params)
-      if ('problem' in filled) {
-        skipped.push({ id: `${slugOf(page.route)}--${scenario.name ?? ''}`, title: `Pages${page.route}`, name: scenario.name ?? 'not captured', route: page.route, file: page.file, reason: `scenario ${scenario.name ?? ''} ${filled.problem}` })
-      } else runs.push({ scenario: scenario.name, route: filled.path })
-    }
-    for (const { scenario, route } of runs) {
-      for (const locale of locales) {
-        const path = locale === null || segment === undefined ? route : route.split('/').map((part) => (part === segment ? locale : part)).join('/')
-        for (const viewport of input.viewports) {
-          states.push({
-            id: `${slugOf(path)}--${scenario === null ? '' : `${scenario}--`}${viewport.width}x${viewport.height}`,
-            title: `Pages${page.route}`,
-            name: `${scenario === null ? '' : `${scenario} · `}${locale === null ? '' : `${locale} · `}${viewport.width}×${viewport.height}`,
-            route: page.route,
-            path,
-            file: page.file,
-            locale,
-            viewport,
-            scenario,
-          })
-        }
-      }
-    }
-  }
-  return { states, skipped }
-}
-
-// ── src/sigma/drivers/rn/route-states.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · React Native · the app's route states: each route opened by deep link, per scenario
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  A capture of the app's own routes (no Storybook) opens each expo-router route by deep link, once
-//  per route scenario of the capture config that names it (spec D3, D7): the scenario fills its
-//  dynamic segments, the fixture server answers its data from that scenario, and its `prepare`
-//  values go to the hub's project module (a session, say). A route is not captured, and is listed
-//  with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
-//    • its own file uses the gRPC stream: the stream has no seam a capture can point at its fixture
-//      server, so its states come from Storybook stories (the board says so);
-//    • no route scenario names it (listed, not journalled: most routes need a session, which only a
-//      scenario's `prepare` gives), or a scenario leaves one of its dynamic segments without a value.
-//  Unlike a web page, a route is not left out for reaching a data source with no seam: what a route
-//  reaches through shared code says little on an app (a query cache, a helper that names the
-//  stream's types), and the capture's network guard names any request that leaves for elsewhere.
-
-
-/** A route file's id words: `app/(app)/(member-profile)/[id].tsx` → `app-member-profile-id` (routes folder `app`). */
-const routeWords = (file, routesDir) =>
-  file
-    .slice(routesDir.length + 1)
-    .replace(/\.[jt]sx?$/, '')
-    .split('/')
-    .map((segment) => segment.replace(/[^A-Za-z0-9_-]+/g, ''))
-    .filter((segment) => segment !== '')
-    .join('-')
-
-/** What every route state's id starts with: a quarantine entry with it is a route capture's. */
-const ROUTE_STATE_PREFIX = 'route-'
-
-/** The id of a route's state: `route-auth-login--signed-out`, or `route-auth-login` for the route itself. The catalog ties a state to its route file through it. */
-const routeStateId = (file, routesDir, scenario) => `${ROUTE_STATE_PREFIX}${routeWords(file, routesDir)}${scenario === null ? '' : `--${scenario}`}`
-
-/** The name a module exports by default (`export default function Settings`, `export default Welcome`), or null when it is anonymous or an expression. */
-const defaultExportName = (text) =>
-  /^export\s+default\s+(?:async\s+)?(?:function\s*\*?|class)\s+([A-Za-z_$][\w$]*)/m.exec(text)?.[1] ??
-  /^export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$/m.exec(text)?.[1] ??
-  null
-
-/** Every route state to capture, route by route (each scenario naming it, in the config's order), and the routes not captured. */
-function planRouteStates(input) {
-  const states = []
-  const skipped = []
-  const streams = input.dataSources.filter((source) => source.kind === 'grpc')
-  for (const page of input.pages) {
-    const title = `Routes${page.route}`
-    const skip = (reason, journal, scenario = null) => {
-      skipped.push({ id: routeStateId(page.file, input.routesDir, scenario), title, name: scenario ?? 'not captured', route: page.route, file: page.file, reason, journal })
-    }
-    const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
-    if (excluded !== undefined) {
-      skip(`reaches ${excluded}, left out of the board`, true)
-      continue
-    }
-    const stream = streams.find((source) => source.files.includes(page.file))
-    if (stream !== undefined) {
-      skip(`needs the gRPC stream (${stream.client ?? 'grpc'}), which a capture does not replay (it has no seam): captured from its stories`, true)
-      continue
-    }
-    const naming = input.scenarios.flatMap((scenario) => scenario.pages.filter((named) => named.route === page.route).map((named) => ({ scenario, params: named.params })))
-    if (naming.length === 0) {
-      skip(`no route scenario names ${page.route}`, false)
-      continue
-    }
-    for (const { scenario, params } of naming) {
-      const filled = fillRoute(page.route, undefined, params)
-      if ('problem' in filled) {
-        skip(`scenario ${scenario.name} ${filled.problem}`, true, scenario.name)
-        continue
-      }
-      states.push({
-        id: routeStateId(page.file, input.routesDir, scenario.name),
-        title,
-        name: scenario.name,
-        route: page.route,
-        path: filled.path,
-        file: page.file,
-        scenario: scenario.name,
-        prepare: scenario.prepare,
-        screen: input.screenOf(page.file),
-      })
-    }
-  }
-  return { states, skipped }
-}
 
 // ── src/sigma/drivers/rn/spawn.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -10376,6 +10404,12 @@ function draftCaptureConfig(app, answers, outDir, snapshot) {
   const port = app.native?.controlPort ?? null
   if (port === null) todo.push(`controlUrl: metro.config names no Storybook websockets port; ${STORYBOOK_CONTROL_PORT} is Storybook's default`)
   const { assets } = answers
+  // The routes no story renders, opened from the app's own root (spec D3): the board's gaps.
+  const gaps = (app.routes?.routes ?? []).filter((route) => !(app.routes?.withStory ?? []).includes(route))
+  const dynamic = gaps.filter((route) => /\[[^\]]+\]/.test(route))
+  if (dynamic.length > 0) todo.push(`routes.scenarios: ${dynamic.join(' ')} ${dynamic.length === 1 ? 'has a dynamic segment' : 'have dynamic segments'}; a scenario that opens ${dynamic.length === 1 ? 'it' : 'one'} gives its value (params)`)
+  todo.push("routes.project: a route that needs a session, or anything else set before it opens, needs the hub's project module (its prepare(values)) and a scenario whose prepare names it; none is drafted")
+  const drafted = gaps.filter((route) => !dynamic.includes(route))
   return {
     $comment: `${app.name}'s capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
     ...(todo.length > 0 ? { $todo: todo } : {}),
@@ -10394,6 +10428,12 @@ function draftCaptureConfig(app, answers, outDir, snapshot) {
       edgeToEdgeTitles: app.components?.levels.includes('templates') ? ['Templates/'] : [],
     },
     assets: assets === null ? null : { ...assets, snapshot },
+    routes: {
+      $comment: "The app's own routes, captured without Storybook (sigma capture --source routes): each scenario opens the routes it names by deep link, its data replayed. Drafted: the routes no story renders.",
+      metro: { env: Object.fromEntries(storybookEnv.map((name) => [name, 'false'])) },
+      project: null,
+      scenarios: drafted.length === 0 ? [] : [{ name: 'default', pages: drafted.map((route) => ({ route, params: {} })), prepare: null }],
+    },
   }
 }
 
@@ -12227,4 +12267,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 282e2957fa3d6149ed78a7b5d66c87d695afdc6a28ef1a18a786d9e4e5d70551 · body 9803c3a66e50d4000068e1c1946da3ab6df541bfe9509fafb3da7d82522b40dd · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d8ed833633bed9ee69fcacb319769c20922445aa6a8aaeac45edefbaf3c8b454 · body 474d7f0aab1b2d83698b8dd9596741f95ba76c995db675f7c571c2a86b413b39 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

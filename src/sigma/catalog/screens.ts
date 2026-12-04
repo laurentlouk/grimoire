@@ -5,6 +5,7 @@ import type { Project } from './project.ts'
 import { areaCandidateOf, groupsOf, isRouteFile, presentationsOf, routePathOf } from './routes.ts'
 import type { FoundStoryFile } from './stories.ts'
 import type { ComponentEntry, ScreenCapture, ScreenCatalog, ScreenEntry, ScreenModal, ScreenVariant, UnmatchedStory } from './types.ts'
+import { routeStateId } from '../drivers/rn/route-states.ts'
 import { valueImports } from './usage.ts'
 
 /** A component is a modal or a sheet when its name says so. */
@@ -225,6 +226,23 @@ export const buildScreens = (input: ScreensInput): ScreenCatalog => {
       storyFile: '',
       reason: 'in the capture, but no story of that id was found in the source',
     })
+
+  // The states captured from the app's own routes (no Storybook): each is its route, by id.
+  for (const screen of screens) {
+    const own = routeStateId(screen.file, routesDir, null)
+    const states = new Map<string, ManifestStory[]>()
+    for (const story of manifest?.stories ?? []) {
+      if (story.id === own || story.id.startsWith(`${own}--`)) states.set(story.id, [...(states.get(story.id) ?? []), story])
+    }
+    for (const [storyId, captured] of [...states].sort(([a], [b]) => byCodePoint(a, b))) {
+      const captures: ScreenVariant['captures'] = {}
+      for (const platform of PLATFORMS) {
+        const capture = screenCaptureOf(input, storyId, platform)
+        if (capture) captures[platform] = capture
+      }
+      screen.variants.push({ storyId, name: captured[0]?.name ?? storyId, exportName: '', storyFile: screen.file, mappedBy: 'route', captures })
+    }
+  }
 
   for (const screen of screens) screen.hasStory = screen.variants.length > 0
   const rank = (area: string): number => (area === 'tabs' ? 0 : area === 'standalone' ? 1 : 2)

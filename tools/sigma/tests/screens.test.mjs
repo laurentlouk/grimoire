@@ -5,7 +5,7 @@
 // dependencies (npm ci --prefix tools/sigma).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { catalogOf, FIXTURE_LAYOUT, NEEDS_DEPS, SCREENS_APP, SCREENS_MANIFEST } from './support.mjs'
+import { catalogOf, FIXTURE_LAYOUT, NEEDS_DEPS, SCREENS_APP, SCREENS_MANIFEST, story } from './support.mjs'
 
 const ROOT = SCREENS_APP
 
@@ -257,4 +257,39 @@ test('reads the routes from the folder the config names', { skip: NEEDS_DEPS }, 
   const none = catalogOf({ root: ROOT, layout: { ...FIXTURE_LAYOUT, routes: { dir: 'pages' } } }).screens
   assert.deepEqual(none.screens, [])
   assert.deepEqual(none.summary, { screens: 0, withStory: 0, withoutStory: 0, modalRoutes: 0, variants: 0, unmatchedStories: 6 })
+})
+
+// ─── route states: the app's own routes captured without Storybook ───
+
+test("a route state captured from the app's own route fills its screen: a variant tied by the route itself, so the gaps shrink", { skip: NEEDS_DEPS }, () => {
+  const manifest = {
+    ...SCREENS_MANIFEST,
+    stories: [
+      ...SCREENS_MANIFEST.stories,
+      story('route-auth-login--signed-out', 'Routes/auth/login', 'signed-out', 'ios', { status: 'captured', hash: 'loginios' }),
+      story('route-auth-login--signed-out', 'Routes/auth/login', 'signed-out', 'android', { status: 'failed' }),
+      story('route-app-tabs-chat', 'Routes/chat', 'not captured', 'ios', { status: 'quarantined' }),
+    ],
+  }
+  const catalog = catalogOf({ root: ROOT, manifest, treeOf: () => TREE })
+  const built = catalog.screens
+  // A route state is a screen's, not a story the component catalog misses.
+  assert.deepEqual(catalog.unmatchedStories.filter((s) => s.storyId.startsWith('route-')), [])
+  const at = (route) => built.screens.find((s) => s.route === route)
+  assert.deepEqual(at('/auth/login').variants, [
+    {
+      storyId: 'route-auth-login--signed-out',
+      name: 'signed-out',
+      exportName: '',
+      storyFile: 'app/auth/login.tsx',
+      mappedBy: 'route',
+      captures: { ios: captured('loginios'), android: { status: 'failed', imageHash: null, window: null } },
+    },
+  ])
+  assert.equal(at('/auth/login').hasStory, true)
+  assert.deepEqual(
+    at('/chat').variants.map((v) => [v.storyId, v.mappedBy, v.captures.ios?.status]),
+    [['route-app-tabs-chat', 'route', 'quarantined']],
+  )
+  assert.deepEqual(built.summary, { screens: 9, withStory: 6, withoutStory: 3, modalRoutes: 2, variants: 7, unmatchedStories: 3 })
 })

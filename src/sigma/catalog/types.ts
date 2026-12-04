@@ -158,7 +158,8 @@ export type ScreenVariant = {
   /**
    * How the story was tied to the route: `imports-route` (its file imports the
    * route's module) or `shares-components` (the route reaches the most of the
-   * components its file imports); on the web, `route`: the state is the route itself.
+   * components its file imports); `route`: the state is the route itself (a web page, or a React
+   * Native route captured without Storybook).
    */
   mappedBy: 'imports-route' | 'shares-components' | 'route'
   captures: Partial<Record<Platform, ScreenCapture>>

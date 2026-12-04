@@ -372,6 +372,12 @@ export function draftCaptureConfig(app: DiscoveredApp, answers: AppAnswers, outD
   const port = app.native?.controlPort ?? null
   if (port === null) todo.push(`controlUrl: metro.config names no Storybook websockets port; ${STORYBOOK_CONTROL_PORT} is Storybook's default`)
   const { assets } = answers
+  // The routes no story renders, opened from the app's own root (spec D3): the board's gaps.
+  const gaps = (app.routes?.routes ?? []).filter((route) => !(app.routes?.withStory ?? []).includes(route))
+  const dynamic = gaps.filter((route) => /\[[^\]]+\]/.test(route))
+  if (dynamic.length > 0) todo.push(`routes.scenarios: ${dynamic.join(' ')} ${dynamic.length === 1 ? 'has a dynamic segment' : 'have dynamic segments'}; a scenario that opens ${dynamic.length === 1 ? 'it' : 'one'} gives its value (params)`)
+  todo.push("routes.project: a route that needs a session, or anything else set before it opens, needs the hub's project module (its prepare(values)) and a scenario whose prepare names it; none is drafted")
+  const drafted = gaps.filter((route) => !dynamic.includes(route))
   return {
     $comment: `${app.name}'s capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
     ...(todo.length > 0 ? { $todo: todo } : {}),
@@ -390,6 +396,12 @@ export function draftCaptureConfig(app: DiscoveredApp, answers: AppAnswers, outD
       edgeToEdgeTitles: app.components?.levels.includes('templates') ? ['Templates/'] : [],
     },
     assets: assets === null ? null : { ...assets, snapshot },
+    routes: {
+      $comment: "The app's own routes, captured without Storybook (sigma capture --source routes): each scenario opens the routes it names by deep link, its data replayed. Drafted: the routes no story renders.",
+      metro: { env: Object.fromEntries(storybookEnv.map((name) => [name, 'false'])) },
+      project: null,
+      scenarios: drafted.length === 0 ? [] : [{ name: 'default', pages: drafted.map((route) => ({ route, params: {} })), prepare: null }],
+    },
   }
 }
 

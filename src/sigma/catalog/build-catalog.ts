@@ -1,6 +1,7 @@
 import type TS from 'typescript'
 import { assetKeyOf } from '../asset-cdn.ts'
 import type { SigmaBuildConfig } from '../config.ts'
+import { ROUTE_STATE_PREFIX } from '../drivers/rn/route-states.ts'
 import type { Toolchain } from '../toolchain.ts'
 import { ts } from '../ts-api.ts'
 import { PLATFORMS, type CollectedTree, type Manifest, type ManifestStory, type Platform } from '../types.ts'
@@ -274,7 +275,8 @@ export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets
     }
   }
   const titles = new Map<string, string>()
-  for (const story of manifest?.stories ?? []) if (!seenStories.has(story.id) && !titles.has(story.id)) titles.set(story.id, story.title)
+  // A route state (the app's own route, captured without Storybook) is a screen's: catalog/screens.ts.
+  for (const story of manifest?.stories ?? []) if (!seenStories.has(story.id) && !titles.has(story.id) && !story.id.startsWith(ROUTE_STATE_PREFIX)) titles.set(story.id, story.title)
   for (const [id, title] of titles)
     unmatched.push({
       storyId: id,

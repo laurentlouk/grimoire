@@ -1034,7 +1034,10 @@ function discoverApp(root, name, repo, skip = []) {
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
   const routeFiles = routeFilesOf(files, kind, pkg.deps)
   const routeList = routeFiles === null ? [] : sortedUnique(routeFiles.pages.map((page) => page.route))
-  const routes = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList) }
+  // A route a story renders: a story file that imports the route's file (what `sigma build` ties first).
+  const storyImports = new Set(sources.filter((source) => /\.stories\.[jt]sx?$/.test(source.file)).flatMap((source) => source.imports.map((spec) => resolveFrom(source.file, spec))))
+  const withStory = routeFiles === null ? [] : sortedUnique(routeFiles.pages.filter((page) => storyImports.has(page.file)).map((page) => page.route))
+  const routes = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory }
   const components = componentsOf(root)
   // A folder whose only sources are tests (a native library's) is not app code.
   const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file) && !isTestSource(file)).map((file) => file.split('/')[0] ?? ''))
@@ -1229,6 +1232,10 @@ function formatDiscovery(discovery) {
           : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${hookSummary(storybook)}`,
       )
       lines.push(routes === null ? '  routes: none' : `  routes: ${routes.routes.length} in ${routes.dir} (${routes.router})${routes.dynamicSegments.length > 0 ? `, dynamic ${routes.dynamicSegments.join(' ')}` : ''}`)
+      const withoutStory = routes === null || storybook === null ? [] : routes.routes.filter((route) => !routes.withStory.includes(route))
+      if (app.kind === 'react-native' && withoutStory.length > 0) {
+        lines.push(`  routes without a story: ${withoutStory.join(' ')} (captured from the route itself with a route scenario: sigma capture --source routes)`)
+      }
       lines.push(components === null ? '  components: none' : `  components: ${components.dir}${components.levels.length > 0 ? ` (${components.levels.join(', ')})` : ''}`)
       if (tokens !== null) {
         const parts = [
@@ -2229,4 +2236,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 41f9e6087cac1d2974634d7cde43ab393cfe2bc27b402239d448a426c9676358 · body 4b0b42c29b62263f8221582ada1f111252632662c704eae5fd95a83e8d792b99 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 f3c3e63320559ca44de55c38dccc0b8e1d329f68fb51f327f3dfdca786f60417 · body 43c91534566459574ed492f29c6f7a49128f0f38aed92244e8ad82c5da166a96 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

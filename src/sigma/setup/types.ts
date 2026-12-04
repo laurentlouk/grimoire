@@ -44,6 +44,8 @@ export type DiscoveredRoutes = {
   routes: string[]
   /** The dynamic segments those paths hold, sorted, each once. */
   dynamicSegments: string[]
+  /** The routes a story renders (a story file imports the route's file), sorted: the others are the board's gaps, which route states fill. */
+  withStory: string[]
 }
 
 export type DiscoveredTokens = {

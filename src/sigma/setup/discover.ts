@@ -571,7 +571,10 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
   const routeFiles = routeFilesOf(files, kind, pkg.deps)
   const routeList = routeFiles === null ? [] : sortedUnique(routeFiles.pages.map((page) => page.route))
-  const routes: DiscoveredRoutes | null = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList) }
+  // A route a story renders: a story file that imports the route's file (what `sigma build` ties first).
+  const storyImports = new Set(sources.filter((source) => /\.stories\.[jt]sx?$/.test(source.file)).flatMap((source) => source.imports.map((spec) => resolveFrom(source.file, spec))))
+  const withStory = routeFiles === null ? [] : sortedUnique(routeFiles.pages.filter((page) => storyImports.has(page.file)).map((page) => page.route))
+  const routes: DiscoveredRoutes | null = routeFiles === null ? null : { dir: routeFiles.dir, router: routeFiles.router, routes: routeList, dynamicSegments: dynamicSegmentsOf(routeList), withStory }
   const components = componentsOf(root)
   // A folder whose only sources are tests (a native library's) is not app code.
   const codeDirs = new Set(files.filter((file) => file.includes('/') && SOURCE_FILE.test(file) && !isTestSource(file)).map((file) => file.split('/')[0] ?? ''))
@@ -769,6 +772,10 @@ export function formatDiscovery(discovery: SigmaDiscovery): string {
           : `  storybook: ${storybook.main}, ${plural(storybook.stories.length, 'story glob')}${hookSummary(storybook)}`,
       )
       lines.push(routes === null ? '  routes: none' : `  routes: ${routes.routes.length} in ${routes.dir} (${routes.router})${routes.dynamicSegments.length > 0 ? `, dynamic ${routes.dynamicSegments.join(' ')}` : ''}`)
+      const withoutStory = routes === null || storybook === null ? [] : routes.routes.filter((route) => !routes.withStory.includes(route))
+      if (app.kind === 'react-native' && withoutStory.length > 0) {
+        lines.push(`  routes without a story: ${withoutStory.join(' ')} (captured from the route itself with a route scenario: sigma capture --source routes)`)
+      }
       lines.push(components === null ? '  components: none' : `  components: ${components.dir}${components.levels.length > 0 ? ` (${components.levels.join(', ')})` : ''}`)
       if (tokens !== null) {
         const parts = [
