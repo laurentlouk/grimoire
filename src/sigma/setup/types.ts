@@ -209,7 +209,7 @@ export type SetupReport = {
   /** What config-merge did to the hub's grimoire.config.json: the paths it added, the approved changes, those it left, and whether it wrote. */
   config: { file: string; added: string[]; changed: string[]; notApplied: string[]; written: boolean } | null
   /** React Native apps with Storybook: whether Sigma's hook is complete, the file holding it, and what is missing. */
-  hooks: { app: string; preview: string | null; present: boolean; file: string | null; missing: string[] }[]
+  hooks: { app: string; preview: string | null; present: boolean; file: string | null; missing: string[]; expo: { honoured: boolean; reason: string | null } }[]
   /** The hook's lines from CONTRACT.md, when an app lacks it. */
   hookLines: string | null
 }

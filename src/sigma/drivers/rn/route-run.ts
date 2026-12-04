@@ -26,7 +26,7 @@ import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
 import { discoverPages } from '../../setup/discover.ts'
 import { reverseCommands } from './launch.ts'
-import { freePort, type Metro, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
+import { freePort, metroOverrideHonoured, type Metro, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
 import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
 import { defaultExportName, planRouteStates, ROUTE_STATE_PREFIX } from './route-states.ts'
@@ -115,6 +115,8 @@ export const runRouteCapture = async (options: {
     channel = await startRouteChannel()
     const open = channel
     const seams = replaying === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, replaying.urlOf(source.id)]))
+    const expo = metroOverrideHonoured(appRoot)
+    if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
     const overrideConfig = writeMetroOverride({
       appRoot,
       runtimeDir: options.runtimeDir,

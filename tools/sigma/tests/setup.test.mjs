@@ -273,7 +273,7 @@ test('without answers, setup returns its questions and what comes later, and wri
     files: [],
     block: null,
     config: null,
-    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true, file: '.storybook/preview.tsx', missing: [] }],
+    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true, file: '.storybook/preview.tsx', missing: [], expo: { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" } }],
     hookLines: null,
   })
   assert.deepEqual(filesUnder(hub), before)
@@ -304,7 +304,7 @@ test('with answers, setup drafts each app’s files from the discovery and adds 
     ],
     block: HUB_BLOCK,
     config: { file: path.join(hub, 'grimoire.config.json'), added: ['sigma'], changed: [], notApplied: [], written: true },
-    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true, file: '.storybook/preview.tsx', missing: [] }],
+    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true, file: '.storybook/preview.tsx', missing: [], expo: { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" } }],
     hookLines: null,
   })
   assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/build.json')), MOBILE_BUILD)
@@ -363,7 +363,7 @@ test('the update: a new app is added, a gone one reported and kept, and an edite
     ],
     block: { ...HUB_BLOCK, apps: [...HUB_BLOCK.apps, extraEntry] },
     config: { file: path.join(hub, 'grimoire.config.json'), added: [], changed: ['sigma.apps'], notApplied: [], written: true },
-    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true, file: '.storybook/preview.tsx', missing: [] }],
+    hooks: [{ app: 'mobile', preview: '.storybook/preview.tsx', present: true, file: '.storybook/preview.tsx', missing: [], expo: { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" } }],
     hookLines: null,
   })
   assert.deepEqual(readJson(path.join(hub, 'sigma/mobile/build.json')), edited)
@@ -423,7 +423,7 @@ test('--yes takes every default: what discovery could not know is a TODO the fil
     { file: 'sigma/solo/build.json', outcome: 'written', differences: [] },
     { file: 'sigma/solo/capture.json', outcome: 'written', differences: [] },
   ])
-  assert.deepEqual(result.hooks, [{ app: 'solo', preview: '.storybook/preview.tsx', present: false, file: null, missing: SOLO_HOOK_MISSING }])
+  assert.deepEqual(result.hooks, [{ app: 'solo', preview: '.storybook/preview.tsx', present: false, file: null, missing: SOLO_HOOK_MISSING, expo: { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" } }])
   assert.equal(result.hookLines, HOOK_LINES)
   assert.deepEqual(readJson(path.join(hub, 'sigma/solo/build.json')), {
     $comment: "solo's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
@@ -510,6 +510,8 @@ test('the questions in text, the hook to add, and the later items', () => {
       "assets.solo (text, for solo): solo's asset CDN, as `<bucket> <region> <host>` (sigma assets lists the bucket, a capture waits for the host's images), or empty for none.",
       '  default: (empty)',
       '',
+      "solo: the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro.",
+      '',
       "solo: Sigma's hook is not complete (tools/sigma/app/CONTRACT.md, setup never edits an app). Missing:",
       ...SOLO_HOOK_MISSING.map((line) => `  - ${line}`),
       'The hook, in .storybook/preview or in a module it imports:',
@@ -525,7 +527,7 @@ test("a hook in a module the preview imports is reported there", () => {
   writeFileSync(path.join(hub, 'src', 'sigma.ts'), 'let runtime = null;\ntry { runtime = require("@grimoire/sigma-runtime"); } catch {}\nexport const SIGMA = runtime;\n')
   writeFileSync(path.join(hub, '.storybook', 'preview.tsx'), 'import { SIGMA } from "../src/sigma";\nconst preview = { decorators: [...(SIGMA ? [SIGMA.decorator] : [])] };\nexport default preview;\n')
   const result = report(run(['--hub', hub, '--json', '--no-devices']))
-  assert.deepEqual([result.hooks, result.hookLines], [[{ app: 'solo', preview: '.storybook/preview.tsx', present: true, file: 'src/sigma.ts', missing: [] }], null])
+  assert.deepEqual([result.hooks, result.hookLines], [[{ app: 'solo', preview: '.storybook/preview.tsx', present: true, file: 'src/sigma.ts', missing: [], expo: { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" } }], null])
   const text = run(['--hub', hub, '--no-devices'])
   assert.match(text.stdout, /\nsolo: Sigma's hook is in src\/sigma\.ts, which \.storybook\/preview\.tsx imports\.\n$/)
 })

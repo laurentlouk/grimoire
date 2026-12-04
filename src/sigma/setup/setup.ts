@@ -19,6 +19,7 @@
 //  Without answers (and without --yes) setup returns its questions and writes nothing: the skill
 //  asks the owner, then calls setup again with `--answers`.
 
+import { metroOverrideHonoured } from '../drivers/rn/metro.ts'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -554,7 +555,7 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
   const hookApps = scope.filter(capturesOnDevices)
   const hooks = hookApps.map((app) => {
     const hook = app.storybook?.sigmaHook ?? null
-    return { app: app.name, preview: app.storybook?.preview ?? null, present: hook?.present === true, file: hook?.file ?? null, missing: hook?.missing ?? [] }
+    return { app: app.name, preview: app.storybook?.preview ?? null, present: hook?.present === true, file: hook?.file ?? null, missing: hook?.missing ?? [], expo: metroOverrideHonoured(appRoot(app)) }
   })
   const hookLines = hooks.some((hook) => !hook.present) ? hookLinesOf(readFileSync(path.join(GRIMOIRE_ROOT, 'tools', 'sigma', 'app', 'CONTRACT.md'), 'utf8')) : null
   const base = { questions, later: laterItems(scope), changes, hooks, hookLines }
@@ -691,6 +692,7 @@ export function formatSetupReport(report: SetupReport): string {
     sections.push(["Later, not asked now (a React Native app's data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):", ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
   }
   for (const hook of report.hooks) {
+    if (!hook.expo.honoured) sections.push(`${hook.app}: ${hook.expo.reason ?? ''}.`)
     if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.file === hook.preview ? hook.preview : `${hook.file ?? ''}, which ${hook.preview ?? ''} imports`}.`)
     else {
       sections.push(

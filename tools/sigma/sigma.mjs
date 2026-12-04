@@ -7825,6 +7825,29 @@ const writeMetroOverride = ({ appRoot, runtimeDir, dir, run = { mode: 'stories' 
   return file
 }
 
+/**
+ * Whether the app's Expo still reads `EXPO_OVERRIDE_METRO_CONFIG`, which Sigma's generated Metro
+ * config rides on (spec D8). Expo marks it internal, so an upgrade may drop it: read the CLI's Metro
+ * sources for the name rather than trust a version range.
+ */
+const metroOverrideHonoured = (appRoot) => {
+  let cliPackage
+  try {
+    cliPackage = createRequire(path.join(appRoot, 'package.json')).resolve('@expo/cli/package.json')
+  } catch {
+    return { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" }
+  }
+  const cliDir = path.dirname(cliPackage)
+  const version = (JSON.parse(readFileSync(cliPackage, 'utf8'))).version ?? 'unknown'
+  const metroDir = path.join(cliDir, 'build', 'src', 'start', 'server', 'metro')
+  const sources = existsSync(metroDir) ? readdirSync(metroDir).filter((file) => file.endsWith('.js')) : []
+  if (sources.some((file) => readFileSync(path.join(metroDir, file), 'utf8').includes('EXPO_OVERRIDE_METRO_CONFIG'))) return { honoured: true, reason: null }
+  return {
+    honoured: false,
+    reason: `@expo/cli ${version} no longer reads EXPO_OVERRIDE_METRO_CONFIG, which Sigma's Metro config rides on (spec D8): the in-app fallback folder is not built yet, so a capture cannot run on this Expo`,
+  }
+}
+
 /** Metro's environment: the caller's, the app's own switches (from the capture config), and the generated config. */
 const metroEnv = (base, overrideConfig, appEnv) => ({
   ...base,
@@ -8402,6 +8425,8 @@ const runCapture = async (options) => {
   const quarantine = (config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => !held.id.startsWith(ROUTE_STATE_PREFIX))
   const only = args.only === null ? null : new RegExp(args.only)
 
+  const expo = metroOverrideHonoured(appRoot)
+  if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
   log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
@@ -9015,6 +9040,8 @@ const runRouteCapture = async (options
     channel = await startRouteChannel()
     const open = channel
     const seams = replaying === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, replaying.urlOf(source.id)]))
+    const expo = metroOverrideHonoured(appRoot)
+    if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
     const overrideConfig = writeMetroOverride({
       appRoot,
       runtimeDir: options.runtimeDir,
@@ -10641,7 +10668,7 @@ function runSetup({ hub, discovery, only, answers, yes }) {
   const hookApps = scope.filter(capturesOnDevices)
   const hooks = hookApps.map((app) => {
     const hook = app.storybook?.sigmaHook ?? null
-    return { app: app.name, preview: app.storybook?.preview ?? null, present: hook?.present === true, file: hook?.file ?? null, missing: hook?.missing ?? [] }
+    return { app: app.name, preview: app.storybook?.preview ?? null, present: hook?.present === true, file: hook?.file ?? null, missing: hook?.missing ?? [], expo: metroOverrideHonoured(appRoot(app)) }
   })
   const hookLines = hooks.some((hook) => !hook.present) ? hookLinesOf(readFileSync(path.join(GRIMOIRE_ROOT, 'tools', 'sigma', 'app', 'CONTRACT.md'), 'utf8')) : null
   const base = { questions, later: laterItems(scope), changes, hooks, hookLines }
@@ -10778,6 +10805,7 @@ function formatSetupReport(report) {
     sections.push(["Later, not asked now (a React Native app's data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):", ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
   }
   for (const hook of report.hooks) {
+    if (!hook.expo.honoured) sections.push(`${hook.app}: ${hook.expo.reason ?? ''}.`)
     if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.file === hook.preview ? hook.preview : `${hook.file ?? ''}, which ${hook.preview ?? ''} imports`}.`)
     else {
       sections.push(
@@ -11725,6 +11753,7 @@ export {
   loadTypeScript,
   MAX_MOTION_SECONDS,
   metroEnv,
+  metroOverrideHonoured,
   metroOverrideSource,
   missingHookMessage,
   openProject,
@@ -12345,4 +12374,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0f1ffd13e8c8fd46ec77ff50bda3eef9ad51ffe00d67c89925fd62af2144e429 · body c370e265848a724ba8beb781881bd097d7abd0dea33b9800f12a95d8efd2d4fe · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 2e93bda04239fa5f17df2568a4245d3a00cc807d3f18072e3494d42fd50e5572 · body 3543ba494102fbd6909a79860b7289605d7735da5b52bba7e4326b99978441f3 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

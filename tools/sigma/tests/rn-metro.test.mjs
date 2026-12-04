@@ -2,7 +2,7 @@
 //   Run:  node tools/sigma/tests/rn-metro.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -192,4 +192,36 @@ test('metroEnv points Expo at the generated config, keeps the caller env and add
     EXPO_OVERRIDE_METRO_CONFIG: '/cache/metro.config.js',
     CI: '1',
   })
+})
+
+test("the app's Expo is checked for the variable Sigma's Metro config rides on: honoured, gone, or no Expo at all", () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'sigma-expo-'))
+  try {
+    const appWith = (source) => {
+      const app = path.join(root, `app-${Math.random().toString(36).slice(2)}`)
+      mkdirSync(app, { recursive: true })
+      writeFileSync(path.join(app, 'package.json'), '{"name":"app"}')
+      if (source !== null) {
+        const metroDir = path.join(app, 'node_modules', '@expo', 'cli', 'build', 'src', 'start', 'server', 'metro')
+        mkdirSync(metroDir, { recursive: true })
+        writeFileSync(path.join(app, 'node_modules', '@expo', 'cli', 'package.json'), '{"name":"@expo/cli","version":"58.1.23"}')
+        writeFileSync(path.join(metroDir, 'instantiateMetro.js'), source)
+      }
+      return app
+    }
+    assert.deepEqual(
+      [
+        sigma.metroOverrideHonoured(appWith('const c = loadUserConfig({ overrideConfigPath: env.EXPO_OVERRIDE_METRO_CONFIG })')),
+        sigma.metroOverrideHonoured(appWith('const c = loadUserConfig({ projectRoot })')),
+        sigma.metroOverrideHonoured(appWith(null)),
+      ],
+      [
+        { honoured: true, reason: null },
+        { honoured: false, reason: "@expo/cli 58.1.23 no longer reads EXPO_OVERRIDE_METRO_CONFIG, which Sigma's Metro config rides on (spec D8): the in-app fallback folder is not built yet, so a capture cannot run on this Expo" },
+        { honoured: false, reason: 'the app has no @expo/cli: Sigma captures a React Native app through Expo\'s Metro' },
+      ],
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

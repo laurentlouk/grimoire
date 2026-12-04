@@ -30,7 +30,7 @@ import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
 import { launchCommands, type LaunchTarget } from './launch.ts'
-import { freePort, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
+import { freePort, metroOverrideHonoured, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
 import { prepareAndroid, prepareIos, type Restore } from './prepare-device.ts'
 import type { AppConfig } from './protocol.ts'
 import { createAndroidRecorder, createIosRecorder } from './record.ts'
@@ -223,6 +223,8 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   const quarantine = (config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => !held.id.startsWith(ROUTE_STATE_PREFIX))
   const only = args.only === null ? null : new RegExp(args.only)
 
+  const expo = metroOverrideHonoured(appRoot)
+  if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
   log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)

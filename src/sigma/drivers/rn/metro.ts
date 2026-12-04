@@ -10,7 +10,8 @@
 //  it always did.
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import path from 'node:path'
 
@@ -122,6 +123,29 @@ export const writeMetroOverride = ({ appRoot, runtimeDir, dir, run = { mode: 'st
   const watch = run.mode === 'routes' && run.project !== null ? [path.dirname(run.project)] : []
   writeFileSync(file, metroOverrideSource({ appRoot, runtimeDir, runFile, watch }))
   return file
+}
+
+/**
+ * Whether the app's Expo still reads `EXPO_OVERRIDE_METRO_CONFIG`, which Sigma's generated Metro
+ * config rides on (spec D8). Expo marks it internal, so an upgrade may drop it: read the CLI's Metro
+ * sources for the name rather than trust a version range.
+ */
+export const metroOverrideHonoured = (appRoot: string): { honoured: boolean; reason: string | null } => {
+  let cliPackage: string
+  try {
+    cliPackage = createRequire(path.join(appRoot, 'package.json')).resolve('@expo/cli/package.json')
+  } catch {
+    return { honoured: false, reason: "the app has no @expo/cli: Sigma captures a React Native app through Expo's Metro" }
+  }
+  const cliDir = path.dirname(cliPackage)
+  const version = (JSON.parse(readFileSync(cliPackage, 'utf8')) as { version?: string }).version ?? 'unknown'
+  const metroDir = path.join(cliDir, 'build', 'src', 'start', 'server', 'metro')
+  const sources = existsSync(metroDir) ? readdirSync(metroDir).filter((file) => file.endsWith('.js')) : []
+  if (sources.some((file) => readFileSync(path.join(metroDir, file), 'utf8').includes('EXPO_OVERRIDE_METRO_CONFIG'))) return { honoured: true, reason: null }
+  return {
+    honoured: false,
+    reason: `@expo/cli ${version} no longer reads EXPO_OVERRIDE_METRO_CONFIG, which Sigma's Metro config rides on (spec D8): the in-app fallback folder is not built yet, so a capture cannot run on this Expo`,
+  }
 }
 
 /** Metro's environment: the caller's, the app's own switches (from the capture config), and the generated config. */
