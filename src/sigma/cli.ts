@@ -102,6 +102,7 @@ import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, f
 import { draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
 import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
+import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
 
@@ -146,6 +147,7 @@ export {
   draftBuildConfig,
   draftCaptureConfig,
   draftWebCaptureConfig,
+  elementPaths,
   encodePng,
   evaluateCssLength,
   findBootedSimulator,
@@ -155,6 +157,7 @@ export {
   fluidTokens,
   fontFacesOf,
   formatDiscovery,
+  formatRef,
   formatReport,
   formatSetupReport,
   freePort,
@@ -196,6 +199,7 @@ export {
   parseCaptureConfig,
   parseLeadingFreeze,
   parseMotion,
+  parseRef,
   parseSimctlDevices,
   parseThemeTokens,
   parseWebCaptureArgs,
@@ -215,6 +219,7 @@ export {
   readWebCaptureConfig,
   repeatedImageRuns,
   resolveAnswers,
+  resolveElementPath,
   routePathOf,
   runBuild,
   runSetup,
