@@ -94,11 +94,9 @@ async function record(argv: string[], io: { out: (text: string) => void; err: (t
   const scenarioDir = path.join(storeDir, scenario)
   const shown = (file: string): string => path.relative(hub, file) || '.'
   const proxy = await startRecordingProxy({ from, kind: entry.kind, port: port ?? 0 })
-  io.out(`sigma record: recording ${id} (${entry.kind}) from ${from} into ${shown(scenarioDir)}\n`)
-  io.out(`Point the app's ${entry.seam ?? 'data source'} at ${proxy.origin} and open the pages of scenario ${scenario}; Ctrl-C ends the recording.\n`)
-  io.out(`proxy: ${proxy.origin}\n`)
-
-  await new Promise<void>((resolve) => {
+  // Ctrl-C ends the recording: its handler is in place before the line that says so is printed, so a
+  // Ctrl-C sent as soon as it is read never meets the default handler, which would kill the run unsaved.
+  const stopped = new Promise<void>((resolve) => {
     const done = (): void => {
       process.off('SIGINT', done)
       process.off('SIGTERM', done)
@@ -109,6 +107,10 @@ async function record(argv: string[], io: { out: (text: string) => void; err: (t
     process.on('SIGINT', done)
     process.on('SIGTERM', done)
   })
+  io.out(`sigma record: recording ${id} (${entry.kind}) from ${from} into ${shown(scenarioDir)}\n`)
+  io.out(`Point the app's ${entry.seam ?? 'data source'} at ${proxy.origin} and open the pages of scenario ${scenario}; Ctrl-C ends the recording.\n`)
+  io.out(`proxy: ${proxy.origin}\n`)
+  await stopped
   const { answers, skipped } = proxy.recorded()
   await proxy.close()
   for (const line of skipped) io.out(`not recorded: ${line}\n`)
