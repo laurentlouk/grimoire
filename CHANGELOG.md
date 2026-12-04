@@ -56,6 +56,7 @@ The first slice of Sigma, the design board built from a project's code (spec `do
 - **Sigma's React Native hook may live in a module the preview imports** (`utils/sigma.ts`): `discover` and `setup` follow the preview's imports, and name what is missing (the optional `require` inside a `try`, the preview's import of it, its decorator). A `require` outside a `try`, or an `import`, is refused.
 - **`sigma setup` records a kept creative-development candidate** as well as an excluded one, in the app's `creative` map (`include` or `exclude`; `exclude` stays the list capture and build read), so a re-run asks only about new candidates. A block written before reads its excludes as decided.
 - **`sigma record`** installs its Ctrl-C handler before printing that Ctrl-C ends the recording: a Ctrl-C sent at once no longer kills the run unsaved.
+- **A web capture installs its Ctrl-C handler before it starts anything.** A Ctrl-C while the dev server is still starting stops it and what it started (`next dev`'s children), instead of leaving them running; the run ends with 130.
 - **The `sigma` skill** describes everything Sigma does now: setup and update, capture, data, the board, copy for Claude, recapture, the gate and its hook, compare.
 
 ## 0.62.1 — what the graph's outcome test and its three PRs taught

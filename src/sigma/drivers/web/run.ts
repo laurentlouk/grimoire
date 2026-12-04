@@ -185,34 +185,39 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
   log(`${states.length} states to capture, ${skipped.length} pages not captured, code version ${git.versionKey}`)
   for (const page of skipped) log(`  not captured: ${page.route}: ${page.reason}`)
 
-  // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
-  const fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
-  if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
-  for (const scenario of replay.scenarios) {
-    if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
-  }
-  const seams = fixture === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, fixture.urlOf(source.id)]))
-  let server: Awaited<ReturnType<typeof startDevServer>>
-  try {
-    server = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log })
-  } catch (error) {
-    await fixture?.close()
-    throw error
-  }
-  const ownHost = hostOf(server.origin)
+  // Ctrl-C or a kill stops whatever has started by then, the dev server included while it is still
+  // starting: the handler is in place before anything starts.
+  const starting = new AbortController()
+  let fixture: FixtureServer | null = null
+  let server: Awaited<ReturnType<typeof startDevServer>> | null = null
   let browser: Awaited<ReturnType<typeof playwright.chromium.launch>> | null = null
   const stopAll = async (): Promise<void> => {
+    starting.abort()
     await browser?.close().catch(() => undefined)
-    await server.stop()
+    await server?.stop()
     await fixture?.close()
   }
+  let interrupted = false
   const onSignal = (): void => {
+    interrupted = true
     void stopAll().finally(() => process.exit(130))
   }
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
 
   try {
+    // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
+    for (const scenario of replay.scenarios) {
+      if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
+    }
+    const fixtureOrigin = fixture
+    const seams = fixtureOrigin === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, fixtureOrigin.urlOf(source.id)]))
+    const started = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log, signal: starting.signal })
+    server = started
+    const ownHost = hostOf(started.origin)
+
     browser = await playwright.chromium.launch({ headless: true })
     const device = `Chromium ${browser.version()}`
     const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
@@ -237,7 +242,7 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
         serviceWorkers: 'block',
         ...(fixture === null ? {} : { extraHTTPHeaders: { 'cache-control': 'no-cache' } }),
       })
-      const session = await webSession({ context, origin: server.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
+      const session = await webSession({ context, origin: started.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
       try {
         await captureAll({
           stories: [...here.map(toStory), ...held.map(toStory)],
@@ -272,6 +277,11 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
     if (summary) log(`web: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
     return 0
   } catch (error) {
+    // Interrupted: what failed is what the interrupt stopped, and the run ends as an interrupt.
+    if (interrupted) {
+      await stopAll()
+      process.exit(130)
+    }
     warn(`the web capture stopped: ${error instanceof Error ? error.message : String(error)}`)
     throw error
   } finally {

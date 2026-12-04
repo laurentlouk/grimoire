@@ -40,14 +40,19 @@ const signalGroup = (child: ChildProcess, signal: NodeJS.Signals): void => {
   }
 }
 
-/** Starts the app's dev server as the config says and resolves once it answers. */
-export async function startDevServer({ appRoot, server, log }: { appRoot: string; server: SigmaWebCaptureConfig['server']; log: (line: string) => void }): Promise<DevServer> {
+/**
+ * Starts the app's dev server as the config says and resolves once it answers. `signal` stops it
+ * while it starts (Ctrl-C before it is ready): the server and what it started are stopped, and the
+ * start rejects.
+ */
+export async function startDevServer({ appRoot, server, log, signal }: { appRoot: string; server: SigmaWebCaptureConfig['server']; log: (line: string) => void; signal?: AbortSignal }): Promise<DevServer> {
   if (process.env.NODE_ENV === 'production' || server.env['NODE_ENV'] === 'production') {
     throw new Error('NODE_ENV is production: a production build minifies component names, so Sigma captures the development server only')
   }
   if (server.port !== null && (await isTaken(server.port))) throw new Error(`port ${server.port} is already in use: stop what listens there, or set server.port to null for a free one`)
   const port = server.port ?? (await freePort())
   const command = server.command.replaceAll('{port}', String(port))
+  if (signal?.aborted) throw new Error(`the dev server (${command}) was stopped before it started`)
   const origin = `http://localhost:${port}`
   log(`Starting the dev server on ${port}: ${command}`)
   const child = spawn('/bin/sh', ['-c', command], { cwd: appRoot, env: { ...process.env, ...server.env, PORT: String(port) }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -74,20 +79,37 @@ export async function startDevServer({ appRoot, server, log }: { appRoot: string
     }
   }
 
-  const started = Date.now()
-  for (;;) {
-    if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
-    try {
-      const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
-      if (answer.status < 500) break
-    } catch {
-      // Not listening yet, or still compiling.
-    }
-    if (Date.now() - started > server.readyTimeoutMs) {
-      await stop()
-      throw new Error(`the dev server (${command}) did not answer ${origin}${server.readyPath} within ${server.readyTimeoutMs} ms: ${output.trim().slice(-600)}`)
-    }
-    await waitMs(250)
+  // Stopped at once, not at the next poll: a Ctrl-C must not leave the server running.
+  const onAbort = (): void => {
+    void stop()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    await untilAnswering()
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
   return { origin, stop }
+
+  async function untilAnswering(): Promise<void> {
+    const started = Date.now()
+    for (;;) {
+      if (signal?.aborted) {
+        await stop()
+        throw new Error(`the dev server (${command}) was stopped while it started`)
+      }
+      if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
+      try {
+        const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
+        if (answer.status < 500) break
+      } catch {
+        // Not listening yet, or still compiling.
+      }
+      if (Date.now() - started > server.readyTimeoutMs) {
+        await stop()
+        throw new Error(`the dev server (${command}) did not answer ${origin}${server.readyPath} within ${server.readyTimeoutMs} ms: ${output.trim().slice(-600)}`)
+      }
+      await waitMs(250)
+    }
+  }
 }

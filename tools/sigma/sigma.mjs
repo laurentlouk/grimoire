@@ -8682,14 +8682,19 @@ const signalGroup = (child, signal) => {
   }
 }
 
-/** Starts the app's dev server as the config says and resolves once it answers. */
-async function startDevServer({ appRoot, server, log }) {
+/**
+ * Starts the app's dev server as the config says and resolves once it answers. `signal` stops it
+ * while it starts (Ctrl-C before it is ready): the server and what it started are stopped, and the
+ * start rejects.
+ */
+async function startDevServer({ appRoot, server, log, signal }) {
   if (process.env.NODE_ENV === 'production' || server.env['NODE_ENV'] === 'production') {
     throw new Error('NODE_ENV is production: a production build minifies component names, so Sigma captures the development server only')
   }
   if (server.port !== null && (await isTaken(server.port))) throw new Error(`port ${server.port} is already in use: stop what listens there, or set server.port to null for a free one`)
   const port = server.port ?? (await freePort())
   const command = server.command.replaceAll('{port}', String(port))
+  if (signal?.aborted) throw new Error(`the dev server (${command}) was stopped before it started`)
   const origin = `http://localhost:${port}`
   log(`Starting the dev server on ${port}: ${command}`)
   const child = spawn('/bin/sh', ['-c', command], { cwd: appRoot, env: { ...process.env, ...server.env, PORT: String(port) }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -8716,22 +8721,39 @@ async function startDevServer({ appRoot, server, log }) {
     }
   }
 
-  const started = Date.now()
-  for (;;) {
-    if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
-    try {
-      const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
-      if (answer.status < 500) break
-    } catch {
-      // Not listening yet, or still compiling.
-    }
-    if (Date.now() - started > server.readyTimeoutMs) {
-      await stop()
-      throw new Error(`the dev server (${command}) did not answer ${origin}${server.readyPath} within ${server.readyTimeoutMs} ms: ${output.trim().slice(-600)}`)
-    }
-    await waitMs(250)
+  // Stopped at once, not at the next poll: a Ctrl-C must not leave the server running.
+  const onAbort = () => {
+    void stop()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    await untilAnswering()
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
   return { origin, stop }
+
+  async function untilAnswering() {
+    const started = Date.now()
+    for (;;) {
+      if (signal?.aborted) {
+        await stop()
+        throw new Error(`the dev server (${command}) was stopped while it started`)
+      }
+      if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
+      try {
+        const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
+        if (answer.status < 500) break
+      } catch {
+        // Not listening yet, or still compiling.
+      }
+      if (Date.now() - started > server.readyTimeoutMs) {
+        await stop()
+        throw new Error(`the dev server (${command}) did not answer ${origin}${server.readyPath} within ${server.readyTimeoutMs} ms: ${output.trim().slice(-600)}`)
+      }
+      await waitMs(250)
+    }
+  }
 }
 
 // ── src/sigma/data/fixture-server.ts
@@ -9027,34 +9049,39 @@ const runWebCapture = async (options) => {
   log(`${states.length} states to capture, ${skipped.length} pages not captured, code version ${git.versionKey}`)
   for (const page of skipped) log(`  not captured: ${page.route}: ${page.reason}`)
 
-  // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
-  const fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
-  if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
-  for (const scenario of replay.scenarios) {
-    if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
-  }
-  const seams = fixture === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, fixture.urlOf(source.id)]))
-  let server
-  try {
-    server = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log })
-  } catch (error) {
-    await fixture?.close()
-    throw error
-  }
-  const ownHost = hostOf(server.origin)
+  // Ctrl-C or a kill stops whatever has started by then, the dev server included while it is still
+  // starting: the handler is in place before anything starts.
+  const starting = new AbortController()
+  let fixture = null
+  let server = null
   let browser = null
   const stopAll = async () => {
+    starting.abort()
     await browser?.close().catch(() => undefined)
-    await server.stop()
+    await server?.stop()
     await fixture?.close()
   }
+  let interrupted = false
   const onSignal = () => {
+    interrupted = true
     void stopAll().finally(() => process.exit(130))
   }
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
 
   try {
+    // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
+    for (const scenario of replay.scenarios) {
+      if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
+    }
+    const fixtureOrigin = fixture
+    const seams = fixtureOrigin === null ? {} : Object.fromEntries(replayed.map((source) => [source.seam, fixtureOrigin.urlOf(source.id)]))
+    const started = await startDevServer({ appRoot, server: { ...config.server, env: { ...config.server.env, ...seams } }, log, signal: starting.signal })
+    server = started
+    const ownHost = hostOf(started.origin)
+
     browser = await playwright.chromium.launch({ headless: true })
     const device = `Chromium ${browser.version()}`
     const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
@@ -9079,7 +9106,7 @@ const runWebCapture = async (options) => {
         serviceWorkers: 'block',
         ...(fixture === null ? {} : { extraHTTPHeaders: { 'cache-control': 'no-cache' } }),
       })
-      const session = await webSession({ context, origin: server.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
+      const session = await webSession({ context, origin: started.origin, ownHost, config, viewport, ownComponents, states: here, fixture })
       try {
         await captureAll({
           stories: [...here.map(toStory), ...held.map(toStory)],
@@ -9114,6 +9141,11 @@ const runWebCapture = async (options) => {
     if (summary) log(`web: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
     return 0
   } catch (error) {
+    // Interrupted: what failed is what the interrupt stopped, and the run ends as an interrupt.
+    if (interrupted) {
+      await stopAll()
+      process.exit(130)
+    }
     warn(`the web capture stopped: ${error instanceof Error ? error.message : String(error)}`)
     throw error
   } finally {
@@ -11565,4 +11597,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 24cf2f5440f39e8eeb6c220afa3f006bba9bd72e3fa40d4897e4cd12cd622e4a · body af151d4bcffe281b8c1eea0dff6fda2d0d0a4abd4b2f59de79c332499a8d148d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c7ab91c991f373515703d10100cd32233f515d89f78a927e6b1413ca5888cacd · body ba32d992728477549690a57ee2e219ed9dd0255fafc138418d3fef1d7b1634e9 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/data/fixture-server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

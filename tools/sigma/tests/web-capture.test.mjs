@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { FIXTURES, HAS_DEPS, sigma } from './support.mjs'
+import { spawn } from 'node:child_process'
+import { FIXTURES, HAS_DEPS, SIGMA, sigma } from './support.mjs'
 
 const WEB_APP = path.join(FIXTURES, 'web-app')
 const HAS_CHROMIUM = HAS_DEPS && sigma.installedChromium(await sigma.loadPlaywright({ install: false })) !== null
@@ -98,4 +99,34 @@ test('a web capture refuses a production build: the run stops and names it', { s
   await assert.rejects(sigma.runWebCapture({ args: { ...argsFor(out), only: 'about' }, config: configFor(out, { FIXTURE_BUNDLE_TYPE: '0' }), log: () => undefined, warn: () => undefined }), {
     message: '/en/about was drawn by a production build of React: component names are minified there, so Sigma captures a development build only (the dev server)',
   })
+})
+
+test('Ctrl-C while the dev server is still starting stops it, what it started included, and ends the run with 130', { skip: NEEDS_CHROMIUM, timeout: 60000 }, async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-interrupt-'))
+  const pids = path.join(dir, 'pids')
+  // A server that starts a child and never answers its ready path.
+  const command = `node -e "setInterval(() => {}, 1000)" & echo $! > ${pids}; node -e "setInterval(() => {}, 1000)"`
+  const config = { ...configFor(path.join(dir, 'out')), server: { command, port: null, env: {}, readyPath: '/terms', readyTimeoutMs: 50000 } }
+  const script = `import * as sigma from ${JSON.stringify(SIGMA)}
+await sigma.runWebCapture({ args: ${JSON.stringify(argsFor(path.join(dir, 'out')))}, config: ${JSON.stringify(config)}, log: () => undefined, warn: () => undefined })`
+  const run = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' })
+  const exited = new Promise((resolve) => run.once('exit', (code) => resolve(code)))
+  const until = Date.now() + 30000
+  while (!(existsSync(pids) && readFileSync(pids, 'utf8').trim() !== '')) {
+    if (Date.now() > until) assert.fail('the dev server never started')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const child = Number(readFileSync(pids, 'utf8').trim())
+  run.kill('SIGINT')
+  assert.equal(await exited, 130)
+  const gone = Date.now() + 10000
+  for (;;) {
+    try {
+      process.kill(child, 0)
+    } catch {
+      break
+    }
+    if (Date.now() > gone) assert.fail(`the dev server's child ${child} is still running`)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
 })

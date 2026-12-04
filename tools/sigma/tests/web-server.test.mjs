@@ -3,7 +3,9 @@
 //   Run:  node tools/sigma/tests/web-server.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURES, sigma } from './support.mjs'
 
@@ -55,4 +57,43 @@ test('startDevServer refuses a port already taken, and a production NODE_ENV', a
   await assert.rejects(sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, env: { NODE_ENV: 'production' } }, log: () => undefined }), {
     message: 'NODE_ENV is production: a production build minifies component names, so Sigma captures the development server only',
   })
+})
+
+/** Whether a process is alive. */
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const waitFor = async (check, ms = 10000) => {
+  const until = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > until) throw new Error('timed out waiting')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+test('startDevServer stops a server that is still starting when its signal aborts, children included, and rejects', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-server-'))
+  const pids = path.join(dir, 'pids')
+  // A shell that starts a child (a CSS watcher, say) and never answers its ready path.
+  const command = `node -e "setInterval(() => {}, 1000)" & echo $! > ${pids}; node -e "setInterval(() => {}, 1000)"`
+  const controller = new AbortController()
+  const starting = sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command }, log: () => undefined, signal: controller.signal })
+  await waitFor(() => existsSync(pids) && readFileSync(pids, 'utf8').trim() !== '')
+  const child = Number(readFileSync(pids, 'utf8').trim())
+  assert.equal(alive(child), true)
+  controller.abort()
+  await assert.rejects(starting, { message: `the dev server (${command}) was stopped while it started` })
+  await waitFor(() => !alive(child))
+})
+
+test('startDevServer refuses to start when its signal is already aborted', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(sigma.startDevServer({ appRoot: WEB_APP, server: SERVER, log: () => undefined, signal: controller.signal }), { message: 'the dev server (node server.mjs) was stopped before it started' })
 })
