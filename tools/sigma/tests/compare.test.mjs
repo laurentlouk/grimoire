@@ -178,3 +178,12 @@ test('the CLI exits 0 when equal, 1 on an unexplained difference, 0 once it is e
   assert.equal(missing.status, 2)
   assert.match(missing.stderr, /no manifest\.json in .*nope/)
 }))
+
+test('the CLI stops quietly when what reads its report closes early (`| head -1`), with no EPIPE trace', () => withDirs((ref, cap) => {
+  writeCapture(ref, base())
+  const many = base()
+  many.stories = Array.from({ length: 4000 }, (_, i) => story(`atoms-x--s${i}`, 'ios', `h${i}`))
+  writeCapture(cap, many)
+  const result = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${SIGMA}" compare "${ref}" "${cap}" | head -1`], { encoding: 'utf8' })
+  assert.deepEqual([result.stdout, result.stderr], ['4002 differences, 4002 unexplained\n', ''])
+}))

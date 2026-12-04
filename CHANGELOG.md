@@ -1,9 +1,25 @@
 # Changelog
 
-## 0.63.0 — Sigma begins: two captures compared by content
+## 0.63.0 — Sigma: the project's design board, built from its code
 
-The first slice of Sigma, the design board built from a project's code (spec `docs/specs/2026-12-04-sigma-design.md`, plan `docs/plans/2026-12-04-sigma-plan.md`). Sigma will replace the reference project's design canvas, and Figma in the long run. This release ships the judge every later slice is measured by.
+Sigma replaces a project's design canvas, and Figma in the long run. It is a read-only board of what each app really renders (React Native, web, or both), set up by grimoire and changed only through Claude. Spec `docs/specs/2026-12-04-sigma-design.md`, plan `docs/plans/2026-12-04-sigma-plan.md`.
 
+**Parity with the reference project's design canvas.** The canvas and Sigma made same-day full captures of the reference app, on iOS and Android, with the same counts: 734 captured, 0 failed, 61 quarantined, 12 rendering nothing and 23 clips on each.
+- `sigma compare --explained` exits 0: 397 differences, 0 unexplained.
+- The canvas differs from itself across two runs in more stories than Sigma differs from it.
+- On two stories, the canvas's earlier capture was a black screen and Sigma shows the right one.
+
+- **`sigma capture` for a React Native app.** Every Storybook story, on its pinned iOS simulator and Android emulator:
+  - settled until three screenshots match;
+  - quarantine respected;
+  - motion clips recorded;
+  - `--resume` and `--again` supported;
+  - a repeated-image check run on the whole set.
+  - **Metro and the runtime.** Metro starts through `EXPO_OVERRIDE_METRO_CONFIG` with a config Sigma generates, which resolves the app's one optional `require("@grimoire/sigma-runtime")` (spec D8a). `tools/sigma/app/` is that runtime: the decorator, the collector and the network guard, with `CONTRACT.md` for the app's side.
+  - **Project values.** The runner sends them with `sigma/configure` after every launch. It retries until a relaunched app takes them: a relaunched Android app can show a story before its runtime listens.
+- **`sigma build`** turns a capture folder and the app's code into the board: screens, components, the design system (fonts, text styles, colours, paints, radii, spacing, borders, divergences) and assets. The project's layout comes from a typed build config.
+  - Rebuilt from the canvas's own capture, the catalog is byte-identical.
+  - A crop that rounds past a screenshot's edge is clamped to the image.
 - **`sigma compare <reference> <capture>`** (`tools/sigma/sigma.mjs`, built from `src/sigma/`). It compares two capture folders by content, and lists every difference by section:
   - stories missing or extra, per platform;
   - image hashes;
@@ -13,7 +29,6 @@ The first slice of Sigma, the design board built from a project's code (spec `do
 - **What a run stamps is ignored:** the commit, the tree hash, the version key, timings, and tree paths.
 - **Exit codes:** 1 on any difference not listed in `--explained <file>`, and `--json` for the list.
 - **Checked on the reference project's canvas capture** (1,590 stories, 499 components): no difference with itself, and exactly three with a copy where one image, one token and one tree node were altered.
-- **The `sigma` skill**, with `compare` only.
 - **`npm test`** runs `tools/sigma/tests`.
 - **`sigma discover --hub <dir>`** reads every app of a hub from its files and writes nothing: the repos `grimoire.config.json` lists, and the hub itself when it is an app.
   - It reports each app's kind, its Storybook and Sigma's hook, its routes with their dynamic segments, its components and atomic levels, and its token files.
@@ -44,6 +59,7 @@ The first slice of Sigma, the design board built from a project's code (spec `do
   - The inspect panel shows it with a one-line summary (the nearest owner the app declares, its `file:line`, what the element is) and a **Copy for Claude** button.
   - **The `sigma` MCP server** (`tools/sigma/mcp.mjs`, in `.mcp.json` beside the graph's) resolves it. `sigma_resolve` answers the component, its `file:line`, the owners chain, the computed style, the box and a crop of the screenshot. `sigma_find` searches components and elements, `sigma_states` lists the states a change reaches, `sigma_status` what the hub has. Each call is logged in `.grimoire/sigma/calls.jsonl`.
 - **`sigma build --hub <dir>`: one board for every app of the hub.** Each captured app of the `sigma` block is built, then `<out>/index.html` shows them with one tab per app. `board.json` keys every component by app and source file, so two apps' same-named components never merge. A single app's build is unchanged, and the reference capture's catalog and story index are byte-identical. `--name` names it, by default after its build config's folder.
+  - The board is titled by the `sigma` block's `title`, else by the hub's folder.
 - **`sigma recapture` and `sigma states`.** The files changed since a git ref reach states through the app's import graph (relative imports, tsconfig `paths`, platform files, Storybook's preview, a page's layouts; a token file reaches every state). `recapture` captures those alone, keeps the others' capture for the new code version, records each state before and after, and rebuilds the boards with a **Changed** view. On the reference app, a change to `components/molecules/button/button.tsx` reaches 179 of its 795 stories; on the webapp, a padding change to the delete-account form recaptured its 4 states in 18 s.
 - **`sigma gate --hub <dir> [--app <name>] [--lock-wait <s>]` (spec D12):** a UI PR's board captured, published and stamped on its committed tree, as the hub's other stamp gates hold.
   - It refuses a dirty tree in each app repo concerned, and takes a machine-global lock (`/tmp/grimoire-sigma-gate.lock`, `SIGMA_GATE_LOCK_DIR`), waiting up to `--lock-wait`, breaking a dead holder's lock, and printing `BLOCKED` with the holder past the wait.
@@ -63,6 +79,8 @@ The first slice of Sigma, the design board built from a project's code (spec `do
   - **The gRPC stream is not replayed**, measured: its address is compiled into the native client (`option_env!` in its Rust config), so there is no seam. A route whose own file uses the stream stays on its stories, and the board says "needs the gRPC stream …: captured from its stories". What a route reaches through shared code does not decide it: 48 of the reference app's 53 routes reach the stream client that way.
   - **The runtime's route mode** (CONTRACT.md) needs no new line in the app: the same optional require, reached from the app's normal root. It reads the app's root through React DevTools' hook (a development build), lets the channel and the fixture server through its guard, and blocks and names anything else.
   - **`sigma discover`** marks the routes a story renders and lists the others; **`sigma setup`** drafts the `routes` block with a `default` scenario of the routes no story renders, the dynamic ones and the project module left as `$todo`.
+  - A route's screen is found under expo-router's name for it, `Welcome(./auth/index.tsx)`.
+  - Checked on the reference app: its `/auth` screen, signed out, captured on iOS and Android, past the analytics consent screen through the hub's project module.
 - **A web capture installs its Ctrl-C handler before it starts anything.** A Ctrl-C while the dev server is still starting stops it and what it started (`next dev`'s children), instead of leaving them running; the run ends with 130.
 - **The `sigma` skill** describes everything Sigma does now: setup and update, capture, data, the board, copy for Claude, recapture, the gate and its hook, compare.
 

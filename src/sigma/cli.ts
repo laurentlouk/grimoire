@@ -846,4 +846,15 @@ async function main(argv: string[]): Promise<number> {
   return 2
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
+/** A reader that closes early (`| head`) is no error: what it wanted is written. */
+const quietOnClosedPipe = (stream: NodeJS.WriteStream): void => {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EPIPE') process.exit(process.exitCode ?? 0)
+    throw error
+  })
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  quietOnClosedPipe(process.stdout)
+  process.exitCode = await main(process.argv.slice(2))
+}
