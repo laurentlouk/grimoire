@@ -19,7 +19,7 @@ import { parseArgs } from 'node:util'
 import { ANSWERS_FILE, type AnswersFile } from './answers.ts'
 import { readAppData, storeDirOf } from './data-config.ts'
 import { redactAnswers, scanForPersonalData } from './pii.ts'
-import { recordingRefusal, startRecordingProxy } from './record.ts'
+import { recordedFrom, recordingRefusal, startRecordingProxy } from './record.ts'
 
 export const RECORD_USAGE = 'usage: sigma record --hub <dir> --app <name> --source <id> --scenario <name> [--from <url>] [--accept-findings] [--port <n>] [--seconds <n>]\n'
 
@@ -107,7 +107,7 @@ async function record(argv: string[], io: { out: (text: string) => void; err: (t
     process.on('SIGINT', done)
     process.on('SIGTERM', done)
   })
-  io.out(`sigma record: recording ${id} (${entry.kind}) from ${from} into ${shown(scenarioDir)}\n`)
+  io.out(`sigma record: recording ${id} (${entry.kind}) from ${recordedFrom(from)} into ${shown(scenarioDir)}\n`)
   io.out(`Point the app's ${entry.seam ?? 'data source'} at ${proxy.origin} and open the pages of scenario ${scenario}; Ctrl-C ends the recording.\n`)
   io.out(`proxy: ${proxy.origin}\n`)
   await stopped
@@ -136,7 +136,7 @@ async function record(argv: string[], io: { out: (text: string) => void; err: (t
     )
     return 1
   }
-  const file: AnswersFile = { recorded: { from, at: new Date().toISOString() }, answers: redacted }
+  const file: AnswersFile = { recorded: { from: recordedFrom(from), at: new Date().toISOString() }, answers: redacted }
   const answersFile = path.join(scenarioDir, ANSWERS_FILE)
   writeFileSync(answersFile, `${JSON.stringify(file, null, 2)}\n`)
   const scan = findings.length === 0 ? 'no personal data found' : `${countOf(findings.length, 'finding', 'findings')} of personal data accepted: findings.json beside it`

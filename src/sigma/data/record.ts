@@ -13,6 +13,8 @@
 //      production;
 //    • only an answer's status, content type and body are kept, never a request header, a cookie or
 //      a REST request's body (its hash is the key);
+//    • the backend's address is shown and stored without its user, password, query or fragment, and
+//      a line about a request names its path without its query;
 //    • a GraphQL source keeps GraphQL operations only (anything else is forwarded, and listed).
 
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
@@ -40,6 +42,12 @@ export function recordingRefusal(url: string, devHosts: readonly string[]): stri
   const labels = hostname.split('.').slice(0, -1)
   if (labels.some((label) => TEST_ENVIRONMENT_LABELS.has(label) || label.split('-').some((part) => TEST_ENVIRONMENT_LABELS.has(part)))) return null
   return `${hostname} is not a local or dev backend: Sigma records only from localhost, *.localhost, *.test, or a host labelled dev, staging, test, qa, sandbox or preview, never production. A dev backend under another name can be listed in the source's devHosts.`
+}
+
+/** `url` as it is shown and stored: without its user and password, query or fragment, which can hold secrets. */
+export function recordedFrom(url: string): string {
+  const parsed = new URL(url)
+  return `${parsed.origin}${parsed.pathname}`
 }
 
 export type RecordingProxy = {
@@ -102,14 +110,14 @@ export async function startRecordingProxy({ from, kind, port = 0 }: { from: stri
     }
     headers.set('accept-encoding', 'identity')
     const incoming = { method, path: url.pathname, query: url.search.slice(1), body: body.toString('utf8') }
-    const named = `${method} ${url.pathname}${url.search}`
+    const named = `${method} ${url.pathname}`
     let answer: Response
     try {
       answer = await fetch(forwardTo, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body, redirect: 'manual' })
     } catch (error) {
       skipped.push(`${named}: the backend did not answer (${error instanceof Error ? error.message : String(error)})`)
       response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`sigma record: ${forwardTo} did not answer`)
+      response.end(`sigma record: ${target.origin}${basePath}${relative} did not answer`)
       return
     }
     const answerBody = Buffer.from(await answer.arrayBuffer())

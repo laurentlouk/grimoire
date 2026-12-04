@@ -143,7 +143,7 @@ import { selectScenario, startFixtureServer, takeMisses } from './data/fixture-s
 import { canonicalJson, requestKey } from './data/keys.ts'
 import { appDataForCapture, dataSourceId, isDataSource, noSeamAdvice, parseDataBlock, readAppData, redirectSeamOf } from './data/data-config.ts'
 import { redactAnswers, scanForPersonalData } from './data/pii.ts'
-import { recordingRefusal, startRecordingProxy } from './data/record.ts'
+import { recordedFrom, recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
 import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
 import { runGate, type GateReport } from './gate/gate.ts'
@@ -337,6 +337,7 @@ export {
   parseDataBlock,
   readAnswersFile,
   readAppData,
+  recordedFrom,
   recordingRefusal,
   redactAnswers,
   redirectSeamOf,

@@ -10153,6 +10153,8 @@ async function webSession(input
 //      production;
 //    • only an answer's status, content type and body are kept, never a request header, a cookie or
 //      a REST request's body (its hash is the key);
+//    • the backend's address is shown and stored without its user, password, query or fragment, and
+//      a line about a request names its path without its query;
 //    • a GraphQL source keeps GraphQL operations only (anything else is forwarded, and listed).
 
 
@@ -10175,6 +10177,12 @@ function recordingRefusal(url, devHosts) {
   const labels = hostname.split('.').slice(0, -1)
   if (labels.some((label) => TEST_ENVIRONMENT_LABELS.has(label) || label.split('-').some((part) => TEST_ENVIRONMENT_LABELS.has(part)))) return null
   return `${hostname} is not a local or dev backend: Sigma records only from localhost, *.localhost, *.test, or a host labelled dev, staging, test, qa, sandbox or preview, never production. A dev backend under another name can be listed in the source's devHosts.`
+}
+
+/** `url` as it is shown and stored: without its user and password, query or fragment, which can hold secrets. */
+function recordedFrom(url) {
+  const parsed = new URL(url)
+  return `${parsed.origin}${parsed.pathname}`
 }
 
 /** Headers that belong to one hop, or to the body's encoding, which fetch undoes: never passed on. */
@@ -10229,14 +10237,14 @@ async function startRecordingProxy({ from, kind, port = 0 }) {
     }
     headers.set('accept-encoding', 'identity')
     const incoming = { method, path: url.pathname, query: url.search.slice(1), body: body.toString('utf8') }
-    const named = `${method} ${url.pathname}${url.search}`
+    const named = `${method} ${url.pathname}`
     let answer
     try {
       answer = await fetch(forwardTo, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body, redirect: 'manual' })
     } catch (error) {
       skipped.push(`${named}: the backend did not answer (${error instanceof Error ? error.message : String(error)})`)
       response.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`sigma record: ${forwardTo} did not answer`)
+      response.end(`sigma record: ${target.origin}${basePath}${relative} did not answer`)
       return
     }
     const answerBody = Buffer.from(await answer.arrayBuffer())
@@ -11233,7 +11241,7 @@ async function record(argv, io) {
     process.on('SIGINT', done)
     process.on('SIGTERM', done)
   })
-  io.out(`sigma record: recording ${id} (${entry.kind}) from ${from} into ${shown(scenarioDir)}\n`)
+  io.out(`sigma record: recording ${id} (${entry.kind}) from ${recordedFrom(from)} into ${shown(scenarioDir)}\n`)
   io.out(`Point the app's ${entry.seam ?? 'data source'} at ${proxy.origin} and open the pages of scenario ${scenario}; Ctrl-C ends the recording.\n`)
   io.out(`proxy: ${proxy.origin}\n`)
   await stopped
@@ -11262,7 +11270,7 @@ async function record(argv, io) {
     )
     return 1
   }
-  const file = { recorded: { from, at: new Date().toISOString() }, answers: redacted }
+  const file = { recorded: { from: recordedFrom(from), at: new Date().toISOString() }, answers: redacted }
   const answersFile = path.join(scenarioDir, ANSWERS_FILE)
   writeFileSync(answersFile, `${JSON.stringify(file, null, 2)}\n`)
   const scan = findings.length === 0 ? 'no personal data found' : `${countOf(findings.length, 'finding', 'findings')} of personal data accepted: findings.json beside it`
@@ -12025,6 +12033,7 @@ export {
   parseDataBlock,
   readAnswersFile,
   readAppData,
+  recordedFrom,
   recordingRefusal,
   redactAnswers,
   redirectSeamOf,
@@ -12553,4 +12562,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 4eec18e382ebb7203fdaa2f32da3aaae9052fe5e08d05fa2434fad9c96f6e331 · body c448f9b42d5a7e384e7765eb334164b49833b8e26a54add81ebe909628fc42fe · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 34acd31be13f966f05491232e6184f20d683dd3088d1f377b7930fe26d0bb28d · body 51450f19f4fc44ee3d9d01866bc6de4b41499287ca3e2165205a6b0eb03182d6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

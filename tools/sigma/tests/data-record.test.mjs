@@ -381,3 +381,24 @@ test('sigma record with nothing asked writes nothing', { timeout: 20000 }, async
   assert.equal(empty.stderr, 'sigma record: nothing was recorded: no request reached the proxy\n')
   assert.equal(existsSync(path.join(hub, 'sigma')), false)
 })
+
+test('the backend is named, logged and stored without its user, password, query or fragment', { timeout: 30000 }, async () => {
+  assert.equal(sigma.recordedFrom('http://ada:s3cret@localhost:8080/graphql?token=abc#here'), 'http://localhost:8080/graphql')
+  assert.equal(sigma.recordedFrom('https://staging.example.com'), 'https://staging.example.com/')
+  const backend = await startBackend()
+  try {
+    const hub = hubWith(ENTRY)
+    const port = new URL(backend.url).port
+    const from = `http://ada:s3cret@127.0.0.1:${port}/graphql?token=abc`
+    const result = await record(['--hub', hub, '--app', 'site', '--source', 'api-graphql', '--from', from, '--scenario', 'filled', '--accept-findings'], (proxyUrl) => askOrbit(proxyUrl, 'o1'))
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, new RegExp(`^sigma record: recording api-graphql \\(graphql\\) from http://127\\.0\\.0\\.1:${port}/graphql into `, 'm'))
+    const file = JSON.parse(readFileSync(path.join(hub, 'sigma', 'site', 'data', 'api-graphql', 'filled', 'answers.json'), 'utf8'))
+    assert.equal(file.recorded.from, `http://127.0.0.1:${port}/graphql`)
+    assert.doesNotMatch(`${result.stdout}${result.stderr}${JSON.stringify(file)}`, /s3cret|token=abc/)
+    // The backend was asked at its path, and never sent the user and password.
+    assert.deepEqual(backend.asked.map((call) => [call.url, call.authorization]), [['/graphql', null]])
+  } finally {
+    await backend.close()
+  }
+})
