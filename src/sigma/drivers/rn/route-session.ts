@@ -47,7 +47,9 @@ type Answer = { error?: string; treeJson?: string | null; issues?: StoryIssues }
 const SCREEN_POLL_MS = 500
 
 /** Whether any element of the tree is drawn by the component `screen`. */
-const shows = (node: TreeNode, screen: string): boolean => node.owners.includes(screen) || node.children.some((child) => shows(child, screen))
+/** Whether an owner is the component `screen`: expo-router names a route's screen with its file, `Welcome(./auth/index.tsx)`. */
+const isScreen = (owner: string, screen: string): boolean => owner === screen || owner.startsWith(`${screen}(`)
+const shows = (node: TreeNode, screen: string): boolean => node.owners.some((owner) => isScreen(owner, screen)) || node.children.some((child) => shows(child, screen))
 
 /** Opens and collects the route states of one device, one at a time. */
 export function createRouteSession(deps: RouteSessionDeps): { open(id: string): Promise<void>; collect(id: string): Promise<Collected> } {

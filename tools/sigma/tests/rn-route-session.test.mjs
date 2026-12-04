@@ -88,6 +88,19 @@ test('collecting returns the tree and what the state did, once the screen is the
   assert.deepEqual(await session.collect(LOGIN.id), { tree, issues: ISSUES })
 })
 
+test("expo-router names a route's screen with its file, Welcome(./auth/index.tsx): that owner is the route's screen, a look-alike name is not", async () => {
+  const shown = treeOf(LOGIN.id, ['ExpoRoot', 'Route(auth)', 'Login(./auth/login.tsx)'])
+  const { session } = harness({ collects: [shown, shown] })
+  await session.open(LOGIN.id)
+  assert.deepEqual(await session.collect(LOGIN.id), { tree: shown, issues: ISSUES })
+
+  const lookAlike = treeOf('x', ['ExpoRoot', 'LoginForm(./auth/form.tsx)', 'LoginButton'])
+  await assert.rejects(harness({ collects: Array.from({ length: 20 }, () => lookAlike) }).session.open(LOGIN.id), {
+    name: 'StateFailedError',
+    failureClass: 'redirected',
+  })
+})
+
 test('a screen that never shows fails the state as redirected, naming the screen the route exports', async () => {
   const welcome = treeOf('x', ['ExpoRoot', 'Welcome'])
   const { session } = harness({ collects: Array.from({ length: 20 }, () => welcome) })
