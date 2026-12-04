@@ -7852,743 +7852,6 @@ async function webSession(input
   }
 }
 
-// ── src/sigma/setup/setup.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · setup · a discovery turned into the hub's files, only after its questions are answered
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  Setup asks, then writes in the hub only (spec D9), never in an app repo, and never over a file:
-//    • the `sigma` block of grimoire.config.json, through scripts/config-merge.mjs: an absent block
-//      is added; an existing one only grows (a new app appended, an exclusion added), its other
-//      keys and entries kept as the owner wrote them;
-//    • per app, `sigma/<name>/build.json` (what `sigma build` reads) and, for a React Native app
-//      with Storybook or a web app, `sigma/<name>/capture.json` (what `sigma capture` reads), drafted from the
-//      discovery. What discovery cannot know gets a safe default and a line in the file's `$todo`.
-//      A file already there is compared with the draft and reported, never rewritten.
-//  Re-running setup is the update (spec D6): it rediscovers, reports what is new or gone against
-//  the block, asks only what is new (an app, a creative-development candidate not excluded yet),
-//  and recovers an existing app's answers from its capture config, so a draft differs from the
-//  file only where the project did.
-//
-//  Without answers (and without --yes) setup returns its questions and writes nothing: the skill
-//  asks the owner, then calls setup again with `--answers`.
-
-
-/** A refusal of the call or its answers: the command exits 2. */
-class SetupAnswerError extends Error {}
-
-const DEFAULT_OUT = 'sigma/captures'
-const STORYBOOK_CONTROL_PORT = 7007
-const PUBLISH_TARGETS = ['local', 'vercel', 's3']
-
-const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
-const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string')
-
-/** An app setup can draft for: there, and an app. */
-const isDraftable = (app) => app.present && app.kind !== 'none'
-/** A React Native app with Storybook is captured on devices today; a React Native app without one comes later. */
-const capturesOnDevices = (app) => app.kind === 'react-native' && app.storybook !== null
-/** A web app is captured by the web driver, in Chromium. */
-const isWeb = (app) => app.kind === 'web-next' || app.kind === 'web-vite'
-/** An app setup drafts a capture config for. */
-const capturable = (app) => capturesOnDevices(app) || isWeb(app)
-
-// ── the hub's current block ──
-
-function existingBlockOf(value) {
-  if (value === undefined || value === null) return null
-  const problems = []
-  if (!isRecord(value)) throw new Error('the sigma block of grimoire.config.json must be an object')
-  const apps = Array.isArray(value['apps']) ? value['apps'] : []
-  if (!Array.isArray(value['apps'])) problems.push('apps must be a list')
-  apps.forEach((entry, index) => {
-    if (!isRecord(entry)) return problems.push(`apps[${index}] must be an object`)
-    for (const key of ['name', 'repo', 'kind', 'build']) if (typeof entry[key] !== 'string') problems.push(`apps[${index}].${key} must be a string`)
-    if (entry['capture'] !== null && typeof entry['capture'] !== 'string') problems.push(`apps[${index}].capture must be a string or null`)
-    if (!isStringList(entry['exclude'])) problems.push(`apps[${index}].exclude must be a list of strings`)
-    return undefined
-  })
-  if (problems.length > 0) throw new Error(`the sigma block of grimoire.config.json is not valid:\n  ${problems.join('\n  ')}`)
-  return { raw: value, apps: apps }
-}
-
-// ── questions ──
-
-const PUBLISH_PROMPT = 'Where is the board published: local (no account), vercel or s3? Creating the hosting project is an account action, done later with your go-ahead.'
-
-const question = (id, kind, prompt, rest = {}) => ({
-  id,
-  kind,
-  prompt,
-  options: [],
-  default: null,
-  app: null,
-  when: null,
-  ...rest,
-})
-
-/** The questions for this run: the apps, the publish target when the hub has no block, then per app what is new. */
-function setupQuestions(discovery, scope, existing, only) {
-  const questions = []
-  const names = scope.map((app) => app.name)
-  if (only === null) questions.push(question('apps', 'multi', 'Which apps does the board cover?', { options: names, default: names }))
-  if (existing === null) {
-    questions.push(
-      question('publish', 'choice', PUBLISH_PROMPT, { options: PUBLISH_TARGETS, default: 'local' }),
-      question('publish.project', 'text', 'The Vercel project the board is published to.', { when: { id: 'publish', equals: 'vercel' } }),
-      question('publish.bucket', 'text', 'The S3 bucket the board is published to.', { when: { id: 'publish', equals: 's3' } }),
-      question('publish.region', 'text', "The S3 bucket's region.", { when: { id: 'publish', equals: 's3' } }),
-    )
-  }
-  for (const app of scope) {
-    const entry = existing?.apps.find((candidate) => candidate.name === app.name)
-    const { name } = app
-    if (entry === undefined && capturesOnDevices(app)) {
-      const devices = discovery.devices
-      questions.push(
-        question(`devices.${name}.ios`, 'text', `The iOS simulator ${name} is captured on.`, { options: devices?.ios ?? [], default: devices?.defaults.ios ?? null, app: name }),
-        question(`devices.${name}.android`, 'text', `The Android virtual device (AVD) ${name} is captured on.`, { options: devices?.android ?? [], default: devices?.defaults.android ?? null, app: name }),
-      )
-      if (app.native?.bundleId == null) questions.push(question(`app.${name}.bundleId`, 'text', `${name}'s iOS bundle identifier (its app config names none).`, { app: name }))
-      if (app.native?.scheme == null) questions.push(question(`app.${name}.scheme`, 'text', `${name}'s deep-link scheme (its app config names none).`, { app: name }))
-      questions.push(
-        question(`assets.${name}`, 'text', `${name}'s asset CDN, as \`<bucket> <region> <host>\` (sigma assets lists the bucket, a capture waits for the host's images), or empty for none.`, {
-          default: '',
-          app: name,
-        }),
-      )
-    }
-    const excluded = new Set(entry?.exclude ?? [])
-    for (const candidate of app.creative.filter((creative) => !excluded.has(creative.folder))) {
-      const reached = candidate.routes.length > 0 ? `; reached by ${candidate.routes.join(', ')}` : ''
-      questions.push(
-        question(
-          `creative.${name}.${candidate.folder}`,
-          'choice',
-          `Does the board include ${candidate.folder} of ${name}? It is creative development (${candidate.signals.join(', ')}${reached}), which can pollute the board.`,
-          { options: ['exclude', 'include'], default: 'exclude', app: name },
-        ),
-      )
-    }
-  }
-  return questions
-}
-
-/** What setup lists for later: each data source (consented when Sigma records it, spec D7), and each app whose capture is a later slice. */
-function laterItems(scope) {
-  return scope.flatMap((app) => [
-    ...app.dataSources.map((source) => ({
-      app: app.name,
-      topic: 'data',
-      what: `${source.kind} ${source.client === null ? 'endpoint' : `via ${source.client}`}, ${source.seam.length === 0 ? 'no seam' : `seam ${source.seam.join(' ')}`}`,
-    })),
-    ...(capturable(app)
-      ? []
-      : [
-          {
-            app: app.name,
-            topic: 'capture',
-            what: 'a React Native app without Storybook is captured from its routes, a later slice: only its build config is drafted now',
-          },
-        ]),
-  ])
-}
-
-// ── answers ──
-
-const ASSETS_ANSWER = /^\S+\s+\S+\s+\S+$/
-
-/** The value of every question that applies, from the answers (and, with `yes`, the defaults); every problem named at once. */
-function resolveAnswers(questions, answers, yes, scopeNames) {
-  const problems = []
-  const byId = new Map(questions.map((asked) => [asked.id, asked]))
-  for (const id of Object.keys(answers)) if (!byId.has(id)) problems.push(`${id} is not a question`)
-  const valid = new Map()
-  for (const asked of questions) {
-    const given = answers[asked.id]
-    if (given === undefined) continue
-    if (asked.kind === 'multi') {
-      if (!isStringList(given)) {
-        problems.push(`${asked.id} must be a list of strings`)
-        continue
-      }
-      const unknown = given.filter((item) => !asked.options.includes(item))
-      for (const item of unknown) problems.push(`${asked.id}: ${item} is not one of ${asked.options.join(', ')}`)
-      if (given.length === 0) problems.push(`${asked.id}: choose at least one`)
-      valid.set(asked.id, given.filter((item) => asked.options.includes(item)))
-    } else if (typeof given !== 'string') problems.push(`${asked.id} must be a string`)
-    else if (asked.kind === 'choice' && !asked.options.includes(given)) problems.push(`${asked.id}: ${given} is not one of ${asked.options.join(', ')}`)
-    else if (asked.id.startsWith('assets.') && given.trim() !== '' && !ASSETS_ANSWER.test(given.trim())) problems.push(`${asked.id} must be \`<bucket> <region> <host>\` or empty`)
-    else valid.set(asked.id, given)
-  }
-  const effective = (asked) => (asked === undefined ? undefined : (valid.get(asked.id) ?? (yes ? asked.default : undefined)))
-  const appsValue = byId.has('apps') ? effective(byId.get('apps')) : scopeNames
-  const selected = new Set(Array.isArray(appsValue) ? appsValue : [])
-  const values = new Map()
-  for (const asked of questions) {
-    if (asked.app !== null && !selected.has(asked.app)) continue
-    if (asked.when !== null && effective(byId.get(asked.when.id)) !== asked.when.equals) continue
-    const value = valid.get(asked.id)
-    if (value !== undefined) values.set(asked.id, value)
-    else if (answers[asked.id] !== undefined) continue // refused above
-    else if (yes && !(asked.default === null && asked.id.startsWith('publish.'))) values.set(asked.id, asked.default)
-    else problems.push(`${asked.id} has no answer`)
-  }
-  if (problems.length > 0) throw new SetupAnswerError(`the answers are not complete:\n  ${problems.join('\n  ')}`)
-  if (!values.has('apps')) values.set('apps', [...selected])
-  return values
-}
-
-// ── one app's answers ──
-
-const parseAssetsAnswer = (value) => {
-  const [bucket, region, host] = (value ?? '').trim().split(/\s+/)
-  return bucket && region && host ? { bucket, region, host } : null
-}
-
-/** An existing app's answers, read back from its capture config: what setup does not ask again. */
-function recoveredAnswers(hub, entry) {
-  if (entry === undefined || entry.capture === null) return {}
-  let value
-  try {
-    value = JSON.parse(readFileSync(path.join(hub, entry.capture), 'utf8'))
-  } catch {
-    return {}
-  }
-  if (!isRecord(value)) return {}
-  const text = (record, key) => (isRecord(record) && typeof record[key] === 'string' ? (record[key]) : undefined)
-  const assets = value['assets']
-  return {
-    ...(text(value['devices'], 'ios') === undefined ? {} : { ios: text(value['devices'], 'ios') }),
-    ...(text(value['devices'], 'android') === undefined ? {} : { android: text(value['devices'], 'android') }),
-    ...(text(value['app'], 'bundleId') === undefined ? {} : { bundleId: text(value['app'], 'bundleId') }),
-    ...(text(value['app'], 'scheme') === undefined ? {} : { scheme: text(value['app'], 'scheme') }),
-    assets: isRecord(assets) && typeof assets['bucket'] === 'string' && typeof assets['region'] === 'string' && typeof assets['host'] === 'string' ? { bucket: assets['bucket'], region: assets['region'], host: assets['host'] } : null,
-  }
-}
-
-function appAnswersOf(app, values, recovered) {
-  const asked = (id) => {
-    const value = values.get(id)
-    return Array.isArray(value) ? undefined : value
-  }
-  const pick = (id, fallback) => {
-    const value = asked(id)
-    return value !== undefined ? value : (fallback ?? null)
-  }
-  const assetsValue = asked(`assets.${app.name}`)
-  return {
-    ios: pick(`devices.${app.name}.ios`, recovered.ios),
-    android: pick(`devices.${app.name}.android`, recovered.android),
-    bundleId: app.native?.bundleId ?? pick(`app.${app.name}.bundleId`, recovered.bundleId),
-    scheme: app.native?.scheme ?? pick(`app.${app.name}.scheme`, recovered.scheme),
-    assets: assetsValue !== undefined ? parseAssetsAnswer(assetsValue) : (recovered.assets ?? null),
-  }
-}
-
-// ── the drafts ──
-
-const titleOf = (name) => `${name.charAt(0).toUpperCase()}${name.slice(1)}`
-const TODO = 'TODO'
-
-/** The build config of `app`, valid for `readBuildConfig`; its `$todo` names what discovery could not know. */
-function draftBuildConfig(app, assets, snapshot, exclude = []) {
-  const todo = []
-  const components = app.components ?? { dir: 'components', levels: [] }
-  if (app.components === null) todo.push('components: no components folder was found; components.dir names one the app does not have')
-  if (app.routes === null) todo.push('routes: no file router was found; routes.dir names a folder the app does not have')
-  if (app.storybook === null) todo.push('stories: the app has no Storybook; stories.dir and site.storiesDir name a folder it does not have')
-  if (app.importAlias === null) todo.push('importAlias: tsconfig names no path alias; @/ is a guess')
-  const tokens = app.tokens ?? { tailwindConfig: null, themeCss: [], textStyles: [], constantsDir: null, appConfig: null, rootLayout: null, assetsDir: null, nativewind: false, rem: 16 }
-  if (tokens.textStyles.length > 1) {
-    todo.push(`tokens.textStyles: ${tokens.textStyles.length} candidates (${tokens.textStyles.map((style) => `${style.file}#${style.export}`).join(', ')}); the first is taken`)
-  }
-  if (tokens.assetsDir === null) todo.push('tokens.assetsDir: no assets folder was found; it names one the app does not have')
-  if (assets !== null) {
-    todo.push("assets.builders: the app's asset address builders cannot be discovered; write a module beside this file that exports assetBuilders and name it here, or keep null")
-    todo.push('site.assetFolders: the order and headings of the asset folders on the board; empty shows them by name')
-  }
-  const title = titleOf(app.native?.name ?? app.name)
-  return {
-    $comment: `${app.name}'s layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.`,
-    ...(todo.length > 0 ? { $todo: todo } : {}),
-    skipAtRoot: app.nonCodeDirs,
-    components,
-    routes: { dir: app.routes?.dir ?? 'app' },
-    stories: { dir: app.storybook?.configDir ?? '.storybook', screensTitle: 'Screens' },
-    importAlias: app.importAlias ?? '@/',
-    tokens: {
-      textStyles: tokens.textStyles[0] ?? null,
-      appConfig: tokens.appConfig,
-      rootLayout: tokens.rootLayout,
-      tailwindConfig: tokens.tailwindConfig,
-      constantsDir: tokens.constantsDir,
-      assetsDir: tokens.assetsDir ?? 'assets',
-      rem: tokens.rem,
-      ...(isWeb(app) ? { themeCss: tokens.themeCss } : {}),
-    },
-    ...(isWeb(app) ? { exclude: [...exclude].sort() } : {}),
-    assets: assets === null ? null : { snapshot, builders: null },
-    site: { title: `${title} · Sigma`, sampleText: title, storiesDir: app.storybook?.storiesDir ?? '.storybook/stories', assetFolders: [] },
-  }
-}
-
-/** The capture config of a React Native app with Storybook, valid for `readCaptureConfig`; its `$todo` names what discovery could not know. */
-function draftCaptureConfig(app, answers, outDir, snapshot) {
-  const todo = []
-  if (answers.ios === null) todo.push('devices.ios: no simulator was chosen; name one (sigma discover lists them)')
-  if (answers.android === null) todo.push('devices.android: no Android virtual device was chosen; name one (sigma discover lists them)')
-  if (answers.bundleId === null) todo.push('app.bundleId: the app config names no iOS bundle identifier')
-  if (answers.scheme === null) todo.push('app.scheme: the app config names no deep-link scheme')
-  const storybookEnv = app.native?.storybookEnv ?? []
-  if (storybookEnv.length === 0) todo.push('metro.env: no env var switching Storybook on was found in the code; name the one metro.config reads')
-  const port = app.native?.controlPort ?? null
-  if (port === null) todo.push(`controlUrl: metro.config names no Storybook websockets port; ${STORYBOOK_CONTROL_PORT} is Storybook's default`)
-  const { assets } = answers
-  return {
-    $comment: `${app.name}'s capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
-    ...(todo.length > 0 ? { $todo: todo } : {}),
-    devices: { ios: answers.ios ?? TODO, android: answers.android ?? TODO },
-    app: { bundleId: answers.bundleId ?? TODO, scheme: answers.scheme ?? TODO },
-    metro: { env: Object.fromEntries(storybookEnv.map((name) => [name, 'true'])) },
-    controlUrl: `http://localhost:${port ?? STORYBOOK_CONTROL_PORT}`,
-    settle: { intervalMs: 150, timeoutMs: 10000, identical: 3 },
-    treeTimeoutMs: 10000,
-    restartEvery: 100,
-    quarantineFile: null,
-    outDir,
-    channel: {
-      assetHosts: assets === null ? [] : [assets.host],
-      screenTitles: ['Screens/'],
-      edgeToEdgeTitles: app.components?.levels.includes('templates') ? ['Templates/'] : [],
-    },
-    assets: assets === null ? null : { ...assets, snapshot },
-  }
-}
-
-/** The routes' locale segment, when one is named like one (`[lng]`, `[locale]`, `[lang]`). */
-const LOCALE_SEGMENT = /^\[(lng|locale|lang|language)\]$/
-
-/** The capture config of a web app, valid for `readWebCaptureConfig`; its `$todo` names what discovery could not know. */
-function draftWebCaptureConfig(app, hasDevScript, exclude, outDir) {
-  const todo = []
-  const framework = app.kind === 'web-vite' ? 'vite' : 'next dev'
-  if (!hasDevScript) todo.push(`server.command: the app's package.json has no dev script; \`npx ${framework}\` is the framework's own`)
-  if (app.routes === null) todo.push('routes: no file router was found; a capture lists no page until there is one')
-  const segment = app.routes?.dynamicSegments.find((candidate) => LOCALE_SEGMENT.test(candidate)) ?? null
-  if (segment !== null) todo.push(`locales.values: the values of ${segment} each page is captured in; 'en' is a guess`)
-  return {
-    $comment: `${app.name}'s capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
-    ...(todo.length > 0 ? { $todo: todo } : {}),
-    platform: 'web',
-    server: { command: hasDevScript ? 'npm run dev' : `npx ${framework}`, port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
-    viewports: [
-      { width: 390, height: 844, scale: 2 },
-      { width: 1440, height: 900, scale: 1 },
-    ],
-    locales: segment === null ? null : { segment, values: ['en'] },
-    exclude: [...exclude].sort(),
-    network: { allow: [], ignore: [] },
-    settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },
-    outDir,
-  }
-}
-
-/** Whether the app's package.json has a `dev` script. */
-const hasDevScript = (root) => {
-  try {
-    const value = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-    const scripts = isRecord(value) ? value['scripts'] : undefined
-    return isRecord(scripts) && typeof scripts['dev'] === 'string'
-  } catch {
-    return false
-  }
-}
-
-// ── files ──
-
-/** `value` without its `$` comments, at any depth. */
-const withoutDollarKeys = (value) =>
-  Array.isArray(value)
-    ? value.map(withoutDollarKeys)
-    : isRecord(value)
-      ? Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('$')).map(([key, inner]) => [key, withoutDollarKeys(inner)]))
-      : value
-
-/** The dotted paths where `current` and `proposed` differ; a list differs whole. */
-function jsonDifferences(current, proposed, at = '') {
-  if (isRecord(current) && isRecord(proposed)) {
-    const keys = [...new Set([...Object.keys(current), ...Object.keys(proposed)])]
-    return keys.flatMap((key) => jsonDifferences(current[key], proposed[key], at === '' ? key : `${at}.${key}`))
-  }
-  return JSON.stringify(current) === JSON.stringify(proposed) ? [] : [at === '' ? '(the whole file)' : at]
-}
-
-/** Writes `value` at `file` (relative to the hub) when nothing is there; otherwise compares it, ignoring `$` comments. */
-function writeOrCompare(hub, file, value) {
-  const absolute = path.join(hub, file)
-  if (!existsSync(absolute)) {
-    mkdirSync(path.dirname(absolute), { recursive: true })
-    writeFileSync(absolute, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' })
-    return { file, outcome: 'written', differences: [] }
-  }
-  let current
-  try {
-    current = JSON.parse(readFileSync(absolute, 'utf8'))
-  } catch {
-    return { file, outcome: 'would-change', differences: ['(the file is not JSON)'] }
-  }
-  const differences = jsonDifferences(withoutDollarKeys(current), withoutDollarKeys(value))
-  return { file, outcome: differences.length === 0 ? 'same' : 'would-change', differences }
-}
-
-/** The hook's lines, as tools/sigma/app/CONTRACT.md shows them under "The hook". */
-function hookLinesOf(contract) {
-  const section = contract.slice(contract.indexOf('## The hook'))
-  const block = /```tsx\n([\s\S]*?)\n```/.exec(section)?.[1]
-  if (block === undefined) throw new Error("tools/sigma/app/CONTRACT.md shows no hook under '## The hook'")
-  return block
-}
-
-// ── grimoire.config.json ──
-
-/** Merges `block` into the hub's grimoire.config.json through config-merge: added when absent, only `sigma.apps` approved when it grows. */
-function mergeBlock(hub, block, approveApps) {
-  const file = path.join(hub, 'grimoire.config.json')
-  const scratch = mkdtempSync(path.join(tmpdir(), 'sigma-setup-'))
-  try {
-    const proposed = path.join(scratch, 'proposed.json')
-    writeFileSync(proposed, `${JSON.stringify({ sigma: block }, null, 2)}\n`)
-    const args = [path.join(GRIMOIRE_ROOT, 'scripts', 'config-merge.mjs'), '--current', file, '--proposed', proposed, '--write', '--json', ...(approveApps ? ['--approve', 'sigma.apps'] : [])]
-    let out
-    try {
-      out = execFileSync(process.execPath, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch (error) {
-      const stderr = isRecord(error) && typeof error['stderr'] === 'string' ? error['stderr'].trim() : String(error)
-      throw new Error(`config-merge could not merge the sigma block: ${stderr}`)
-    }
-    const merged = JSON.parse(out)
-    return {
-      file,
-      added: merged.added.map((item) => item.path),
-      changed: merged.changed.filter((item) => item.approved).map((item) => item.path),
-      notApplied: merged.changed.filter((item) => !item.approved).map((item) => item.path),
-      written: merged.written !== null,
-    }
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
-}
-
-// ── the run ──
-
-function runSetup({ hub, discovery, only, answers, yes }) {
-  const existing = existingBlockOf(readHubConfig(hub)['sigma'])
-  const draftable = discovery.apps.filter(isDraftable)
-  if (only !== null && !draftable.some((app) => app.name === only)) {
-    throw new SetupAnswerError(`no app ${only} in the hub (its apps: ${draftable.map((app) => app.name).join(', ') || 'none'})`)
-  }
-  const scope = only === null ? draftable : draftable.filter((app) => app.name === only)
-  const questions = setupQuestions(discovery, scope, existing, only)
-  const entryOf = (name) => existing?.apps.find((entry) => entry.name === name)
-  const appRoot = (app) => path.resolve(hub, app.repo)
-  const changes = {
-    newApps: scope.filter((app) => entryOf(app.name) === undefined).map((app) => app.name),
-    goneApps: (existing?.apps ?? []).filter((entry) => !draftable.some((app) => app.name === entry.name)).map((entry) => entry.name),
-    openCandidates: scope.flatMap((app) => app.creative.filter((candidate) => !(entryOf(app.name)?.exclude ?? []).includes(candidate.folder)).map((candidate) => ({ app: app.name, folder: candidate.folder }))),
-    goneExclusions: draftable.flatMap((app) => (entryOf(app.name)?.exclude ?? []).filter((folder) => !existsSync(path.join(appRoot(app), folder))).map((folder) => ({ app: app.name, folder }))),
-  }
-  const hookApps = scope.filter(capturesOnDevices)
-  const hooks = hookApps.map((app) => ({ app: app.name, preview: app.storybook?.preview ?? null, present: app.storybook?.sigmaHook === true }))
-  const hookLines = hooks.some((hook) => !hook.present) ? hookLinesOf(readFileSync(path.join(GRIMOIRE_ROOT, 'tools', 'sigma', 'app', 'CONTRACT.md'), 'utf8')) : null
-  const base = { questions, later: laterItems(scope), changes, hooks, hookLines }
-  if (answers === null && !yes) return { ...base, dryRun: true, files: [], block: null, config: null }
-
-  const values = resolveAnswers(questions, answers ?? {}, yes, scope.map((app) => app.name))
-  const chosen = values.get('apps')
-  const selected = scope.filter((app) => Array.isArray(chosen) && chosen.includes(app.name))
-  const out = existing !== null && typeof existing.raw['out'] === 'string' ? existing.raw['out'] : DEFAULT_OUT
-  const files = []
-  const entries = (existing?.apps ?? []).map((entry) => ({ ...entry }))
-  for (const app of selected) {
-    const entry = entryOf(app.name)
-    const excludedNow = app.creative.filter((candidate) => values.get(`creative.${app.name}.${candidate.folder}`) === 'exclude').map((candidate) => candidate.folder)
-    const build = entry?.build ?? `sigma/${app.name}/build.json`
-    const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
-    const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
-    const exclude = [...new Set([...(entry?.exclude ?? []), ...excludedNow])]
-    if (isWeb(app)) {
-      files.push(writeOrCompare(hub, build, draftBuildConfig(app, null, path.posix.relative(path.posix.dirname(build), snapshot), exclude)))
-      if (capture !== null) files.push(writeOrCompare(hub, capture, draftWebCaptureConfig(app, hasDevScript(appRoot(app)), exclude, `${out}/${app.name}`)))
-    } else {
-      const answersOf = appAnswersOf(app, values, recoveredAnswers(hub, entry))
-      files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
-      if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
-    }
-    if (entry === undefined) {
-      // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
-      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort() })
-    } else {
-      const at = entries.findIndex((candidate) => candidate['name'] === app.name)
-      const added = excludedNow.filter((folder) => !entry.exclude.includes(folder))
-      if (at >= 0 && added.length > 0) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()] }
-    }
-  }
-  const existingPublish = existing?.raw['publish']
-  const publish = isRecord(existingPublish) ? (existingPublish) : publishOf(values)
-  const block = { apps: entries, out, publish }
-  const config = mergeBlock(hub, block, existing !== null)
-  return { ...base, dryRun: false, files, block, config }
-}
-
-function publishOf(values) {
-  const text = (id) => {
-    const value = values.get(id)
-    return typeof value === 'string' ? value : ''
-  }
-  const target = text('publish')
-  if (target === 'vercel') return { target, project: text('publish.project') }
-  if (target === 's3') return { target, bucket: text('publish.bucket'), region: text('publish.region') }
-  return { target: 'local' }
-}
-
-// ── the text ──
-
-const formatQuestion = (asked) => {
-  const qualifiers = [asked.kind, ...(asked.when === null ? [] : [`when ${asked.when.id} is ${asked.when.equals}`]), ...(asked.app === null ? [] : [`for ${asked.app}`])]
-  const shown = Array.isArray(asked.default) ? asked.default.join(', ') : asked.default
-  const defaultText = shown === null ? 'no default' : `default: ${shown === '' ? '(empty)' : shown}`
-  return [`${asked.id} (${qualifiers.join(', ')}): ${asked.prompt}`, `  ${asked.options.length > 0 ? `options: ${asked.options.join(', ')}; ` : ''}${defaultText}`]
-}
-
-/** The report, for a reader: what was written or would be asked, what comes later, the hooks. */
-function formatSetupReport(report) {
-  const sections = []
-  if (report.dryRun) {
-    sections.push("sigma setup: nothing written. Answer these with --answers '<json>' (an object keyed by id), or take every default with --yes.")
-    if (report.questions.length > 0) sections.push(report.questions.flatMap(formatQuestion).join('\n'))
-  } else {
-    sections.push(
-      report.files
-        .map((file) =>
-          file.outcome === 'written'
-            ? `wrote ${file.file}`
-            : file.outcome === 'same'
-              ? `kept ${file.file}: the same as the draft`
-              : `would change ${file.file}: ${file.differences.join(', ')} (not written: edit it by hand, or delete it and re-run setup)`,
-        )
-        .join('\n'),
-    )
-    const { config } = report
-    if (config !== null) {
-      const parts = [...(config.added.length > 0 ? [`added ${config.added.join(', ')}`] : []), ...(config.changed.length > 0 ? [`changed ${config.changed.join(', ')}`] : []), ...(config.notApplied.length > 0 ? [`left ${config.notApplied.join(', ')}`] : [])]
-      sections.push(`${config.file}: ${config.written ? parts.join('; ') : 'already holds this sigma block'}`)
-    }
-  }
-  const { changes } = report
-  const changeLines = [
-    ...(changes.newApps.length > 0 && !report.dryRun ? [`new apps: ${changes.newApps.join(', ')}`] : []),
-    ...(changes.goneApps.length > 0 ? [`gone apps (kept in the block): ${changes.goneApps.join(', ')}`] : []),
-    ...changes.goneExclusions.map((gone) => `gone: ${gone.app} excludes ${gone.folder}, which no longer exists`),
-  ]
-  if (changeLines.length > 0) sections.push(changeLines.join('\n'))
-  if (report.later.length > 0) {
-    sections.push(['Later, not asked now (a data source is consented when Sigma records it, spec D7):', ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
-  }
-  for (const hook of report.hooks) {
-    if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.preview}.`)
-    else {
-      const where = hook.preview === null ? 'the app has no .storybook/preview file' : `missing from ${hook.preview}`
-      sections.push(`${hook.app}: Sigma's hook is ${where}. Add it (tools/sigma/app/CONTRACT.md); setup never edits an app:\n\n${report.hookLines ?? ''}`)
-    }
-  }
-  return `${sections.join('\n\n')}\n`
-}
-
-// ── src/sigma/reach.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · what a change reaches: the states to capture again
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  An edit changes files. A captured state (a story, a page) shows what its entry files reach
-//  through their imports: a story its stories file (and Storybook's preview, which decorates every
-//  story), a web page its page file and every layout above it. So the states to capture again are
-//  those whose entries reach a changed file. A token file (the Tailwind config, a theme stylesheet)
-//  reaches every state.
-//
-//  The import graph is read as text, without a compiler, as an over-approximation: an import in a
-//  comment still counts, which only ever captures more, never less.
-
-
-const REACH_SKIPPED = new Set(['node_modules', '.git', '.next', '.expo', '.turbo', '.vercel', 'dist', 'build', 'coverage', 'Pods', '.worktrees', '.grimoire'])
-const REACH_NATIVE = new Set(['ios', 'android'])
-const REACH_SOURCE = /\.(tsx?|jsx?|mjs|cjs)$/
-const REACH_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs']
-/** React Native and Expo pick `x.ios.tsx` over `x.tsx` per platform: an import of `./x` may load any of them. */
-const REACH_PLATFORM_SUFFIXES = ['', '.ios', '.android', '.native', '.web']
-const IMPORT_PATTERNS = [/(?:^|[^.\w$])(?:import|export)\s[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])import\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g]
-
-function appFiles(root, skipAtRoot) {
-  const found = []
-  const visit = (dir) => {
-    let entries
-    try {
-      entries = readdirSync(path.join(root, dir), { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      const rel = dir === '' ? entry.name : `${dir}/${entry.name}`
-      if (entry.isDirectory()) {
-        if (REACH_SKIPPED.has(entry.name) || (dir === '' && (REACH_NATIVE.has(entry.name) || skipAtRoot.has(entry.name)))) continue
-        visit(rel)
-      } else if (entry.isFile()) found.push(rel)
-    }
-  }
-  visit('')
-  return found.sort(byCodePoint)
-}
-
-/** `tsconfig.json` read leniently: its comments and trailing commas dropped. Null when there is none or it cannot be read. */
-function readTsconfig(root) {
-  try {
-    const text = readFileSync(path.join(root, 'tsconfig.json'), 'utf8')
-      .replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_all, quoted) => quoted ?? '')
-      .replace(/,(\s*[}\]])/g, '$1')
-    const value = JSON.parse(text)
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : null
-  } catch {
-    return null
-  }
-}
-
-/** The aliases imports go through: tsconfig's `paths` (`@/*` to `./src/*`), then the build config's import alias for the app root. */
-function importAliases(root, importAlias) {
-  const options = readTsconfig(root)?.['compilerOptions']
-  const record = (typeof options === 'object' && options !== null ? options : {})
-  const baseUrl = typeof record['baseUrl'] === 'string' ? record['baseUrl'] : '.'
-  const paths = (typeof record['paths'] === 'object' && record['paths'] !== null ? record['paths'] : {})
-  const aliases = []
-  for (const [key, targets] of Object.entries(paths)) {
-    if (!key.endsWith('/*') || !Array.isArray(targets)) continue
-    const dirs = targets.filter((target) => typeof target === 'string' && target.endsWith('/*')).map((target) => path.posix.normalize(path.posix.join(baseUrl, target.slice(0, -2))))
-    if (dirs.length > 0) aliases.push({ prefix: key.slice(0, -1), dirs })
-  }
-  if (importAlias !== null && importAlias !== '' && !aliases.some((alias) => alias.prefix === importAlias)) aliases.push({ prefix: importAlias, dirs: ['.'] })
-  return aliases.sort((a, b) => b.prefix.length - a.prefix.length)
-}
-
-/** The app files an import of `base` (a path from the root, without a known extension) may load. */
-function candidatesOf(base, files) {
-  if (files.has(base)) return [base]
-  const withExtension = (stem) => REACH_EXTENSIONS.flatMap((extension) => REACH_PLATFORM_SUFFIXES.map((suffix) => `${stem}${suffix}${extension}`)).filter((file) => files.has(file))
-  const direct = withExtension(base)
-  return direct.length > 0 ? direct : withExtension(`${base}/index`)
-}
-
-/** The app's import graph, from `root`: relative imports and those through an alias (tsconfig's `paths`, else the build config's `@/` for the app root); packages are left out. */
-function buildImportGraph(root, options) {
-  const list = appFiles(root, new Set(options.skipAtRoot))
-  const files = new Set(list)
-  const aliases = importAliases(root, options.importAlias)
-  const imports = new Map()
-  for (const file of list) {
-    if (!REACH_SOURCE.test(file)) continue
-    let text
-    try {
-      text = readFileSync(path.join(root, file), 'utf8')
-    } catch {
-      continue
-    }
-    const targets = new Set()
-    for (const pattern of IMPORT_PATTERNS) {
-      for (const match of text.matchAll(pattern)) {
-        const specifier = match[1] ?? ''
-        const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
-        const bases = specifier.startsWith('.')
-          ? [path.posix.join(path.posix.dirname(file), specifier)]
-          : alias === undefined
-            ? []
-            : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
-        for (const base of bases.map((entry) => path.posix.normalize(entry))) {
-          if (base.startsWith('..')) continue
-          for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
-        }
-      }
-    }
-    imports.set(file, [...targets].sort(byCodePoint))
-  }
-  return { files, imports }
-}
-
-/** The changed files and every file that imports one of them, directly or not. */
-function dependentsOf(graph, changed) {
-  const importers = new Map()
-  for (const [file, targets] of graph.imports) for (const target of targets) importers.set(target, [...(importers.get(target) ?? []), file])
-  const reached = new Set(changed)
-  const queue = [...changed]
-  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    for (const importer of importers.get(next) ?? []) {
-      if (reached.has(importer)) continue
-      reached.add(importer)
-      queue.push(importer)
-    }
-  }
-  return reached
-}
-
-/** A web page's layouts and templates, from its folder up to the routes folder. */
-const layoutsAbove = (page, routesDir, files) => {
-  const found = []
-  for (let dir = path.posix.dirname(page); ; dir = path.posix.dirname(dir)) {
-    for (const name of ['layout', 'template']) for (const extension of REACH_EXTENSIONS) if (files.has(`${dir}/${name}${extension}`)) found.push(`${dir}/${name}${extension}`)
-    if (dir === routesDir || dir === '.' || !dir.startsWith(routesDir)) break
-  }
-  return found
-}
-
-/** The states of the capture whose imports reach the changed files (paths relative to the app root). */
-function recaptureSelection(input) {
-  const { root, layout, catalog, manifest } = input
-  const changed = [...new Set(input.changed)].sort(byCodePoint)
-  const graph = buildImportGraph(root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot })
-  const routesDir = path.posix.normalize(layout.routes.dir)
-  const previews = [...graph.files].filter((file) => path.posix.dirname(file) === path.posix.normalize(layout.stories.dir) && /^preview\.[cm]?[jt]sx?$/.test(path.posix.basename(file)))
-  const entries = new Map()
-  const add = (id, files) => {
-    entries.set(id, new Set([...(entries.get(id) ?? []), ...files]))
-  }
-  for (const component of catalog.components) for (const variant of component.variants) add(variant.storyId, [variant.storyFile, ...previews])
-  for (const story of catalog.unmatchedStories) add(story.storyId, [story.storyFile, ...previews])
-  for (const screen of catalog.screens.screens)
-    for (const variant of screen.variants) add(variant.storyId, variant.mappedBy === 'route' ? [screen.file, ...layoutsAbove(screen.file, routesDir, graph.files)] : [variant.storyFile, ...previews])
-  const tokenFiles = new Set([layout.tokens.tailwindConfig, ...(layout.tokens.themeCss ?? [])].filter((file) => typeof file === 'string').map((file) => path.posix.normalize(file)))
-  const everywhere = changed.filter((file) => tokenFiles.has(file))
-  // Per changed file, every file that reaches it.
-  const reachedBy = new Map(changed.map((file) => [file, dependentsOf(graph, [file])]))
-
-  const platformsOf = new Map()
-  for (const story of manifest.stories) platformsOf.set(story.id, [...(platformsOf.get(story.id) ?? []), story.platform])
-  const states = []
-  const unmapped = []
-  const reaching = new Set()
-  for (const [id, platforms] of [...platformsOf].sort(([a], [b]) => byCodePoint(a, b))) {
-    const own = entries.get(id)
-    if (own === undefined) {
-      unmapped.push(id)
-      continue
-    }
-    const via = changed.filter((file) => everywhere.includes(file) || [...own].some((entry) => reachedBy.get(file)?.has(entry)))
-    if (via.length === 0) continue
-    via.forEach((file) => reaching.add(file))
-    states.push({ id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via })
-  }
-  return { states, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
-}
-
-/** A regular expression matching exactly these ids, for a capture's `--only`. */
-const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
-
 // ── src/sigma/data/keys.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · data · the key of a request, the same when it is recorded and when it is replayed
@@ -8821,153 +8084,6 @@ function loadAnswerSet(store, kind, scenario) {
   if (own?.otherwise === 'hold') return { answers: answersByKey(own), otherwise: 'hold' }
   if (scenario === DEFAULT_SCENARIO || own === null) return { answers: answersByKey(base), otherwise: 'miss' }
   return { answers: new Map([...answersByKey(base), ...answersByKey(own)]), otherwise: 'miss' }
-}
-
-// ── src/sigma/data/fixture-server.ts
-// ════════════════════════════════════════════════════════════════════════════
-//  sigma · data · the fixture server: recorded answers replayed, one scenario at a time
-// ════════════════════════════════════════════════════════════════════════════
-//
-//  Sigma starts one per capture run (spec D7). Each data source is mounted at `/<source id>`: the
-//  capture points the source's seam (its env var) there, so the app asks Sigma instead of its
-//  backend, and its pages are drawn from the same answers at every capture.
-//
-//  It is driven over HTTP, so it serves the same way in Sigma's process or out of it:
-//    PUT /__sigma/scenario  {"scenario": "empty"}  → 204 once every source's answers are loaded;
-//                                                    404 when no source holds that scenario, 400
-//                                                    when an answers file is not valid
-//    GET /__sigma/misses                           → the requests answered by no recording since
-//                                                    the last call, as { source, scenario, request }
-//  A miss is answered 502 (a GraphQL source gets a GraphQL error body), so the app fails as it
-//  would on a broken backend, and the capture fails the state, naming the request. A held request
-//  (a still-loading scenario) is never answered; closing the server ends it.
-
-import http, { } from 'node:http'
-
-const CONTROL_SCENARIO = '/__sigma/scenario'
-const CONTROL_MISSES = '/__sigma/misses'
-
-const readBody = (request) =>
-  new Promise((resolve, reject) => {
-    const chunks = []
-    request.on('data', (chunk) => chunks.push(chunk))
-    request.on('end', () => resolve(Buffer.concat(chunks)))
-    request.on('error', reject)
-  })
-
-const sendJson = (response, status, value) => {
-  response.writeHead(status, { 'content-type': 'application/json' })
-  response.end(JSON.stringify(value))
-}
-
-/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
-async function startFixtureServer({ sources, port = 0 }) {
-  const byId = new Map(sources.map((source) => [source.id, source]))
-  let scenario = DEFAULT_SCENARIO
-  let sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
-  let misses = []
-  const sockets = new Set()
-
-  const select = (name) => {
-    if (name !== DEFAULT_SCENARIO && !sources.some((source) => holdsScenario(source.store, name))) {
-      return { status: 404, message: `the fixture server has no scenario ${name}: no source holds ${name}/answers.json (${sources.map((source) => source.id).join(', ')})` }
-    }
-    try {
-      sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, name)]))
-    } catch (error) {
-      return { status: 400, message: error instanceof Error ? error.message : String(error) }
-    }
-    scenario = name
-    misses = []
-    return { status: 204, message: '' }
-  }
-
-  const handle = async (request, response) => {
-    const url = new URL(request.url ?? '/', 'http://fixture.invalid')
-    const body = await readBody(request)
-    if (url.pathname === CONTROL_SCENARIO && request.method === 'PUT') {
-      let name
-      try {
-        name = (JSON.parse(body.toString('utf8')))['scenario']
-      } catch {
-        name = undefined
-      }
-      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
-        response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
-        response.end('the body must be {"scenario": "<name>"}, a name of letters, digits, - and _')
-        return
-      }
-      const outcome = select(name)
-      response.writeHead(outcome.status, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(outcome.message)
-      return
-    }
-    if (url.pathname === CONTROL_MISSES && request.method === 'GET') {
-      const taken = misses
-      misses = []
-      sendJson(response, 200, taken)
-      return
-    }
-    const [, id = '', ...rest] = url.pathname.split('/')
-    const source = byId.get(id)
-    if (source === undefined) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`no data source is mounted at /${id} (the fixture server mounts ${sources.map((known) => `/${known.id}`).join(', ')})`)
-      return
-    }
-    const key = requestKey(source.kind, { method: request.method ?? 'GET', path: `/${rest.join('/')}`, query: url.search.slice(1), body: body.toString('utf8') })
-    const set = sets.get(source.id)
-    const answer = set?.answers.get(key)
-    if (answer?.kind === 'hold' || (answer === undefined && set?.otherwise === 'hold')) return // never answered: still loading
-    if (answer === undefined) {
-      misses.push({ source: source.id, scenario, request: key })
-      const message = `sigma replay-miss: no recorded answer for ${key} in scenario ${scenario} of ${source.id}`
-      sendJson(response, 502, source.kind === 'graphql' ? { errors: [{ message }] } : { error: message })
-      return
-    }
-    response.writeHead(answer.status, answer.headers)
-    response.end(answer.body)
-  }
-
-  const server = http.createServer((request, response) => {
-    handle(request, response).catch((error) => {
-      if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`the fixture server failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
-  })
-  server.on('connection', (socket) => {
-    sockets.add(socket)
-    socket.on('close', () => sockets.delete(socket))
-  })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve())
-  })
-  const address = server.address()
-  if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
-  const origin = `http://127.0.0.1:${address.port}`
-  return {
-    origin,
-    urlOf: (id) => `${origin}/${id}`,
-    close: () =>
-      new Promise((resolve) => {
-        for (const socket of sockets) socket.destroy()
-        server.close(() => resolve())
-      }),
-  }
-}
-
-/** Tells the fixture server at `origin` to answer from `scenario`; throws its reason when it cannot. */
-async function selectScenario(origin, scenario) {
-  const answer = await fetch(`${origin}${CONTROL_SCENARIO}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario }) })
-  if (answer.status !== 204) throw new Error(await answer.text())
-}
-
-/** The requests the fixture server at `origin` had no answer for since it was last asked. */
-async function takeMisses(origin) {
-  const answer = await fetch(`${origin}${CONTROL_MISSES}`)
-  if (!answer.ok) throw new Error(`the fixture server answered ${answer.status} for its misses`)
-  return (await answer.json())
 }
 
 // ── src/sigma/data/pii.ts
@@ -9290,6 +8406,7 @@ const storeDirOf = (hub, entry) => path.resolve(hub, entry.store)
 //      a REST request's body (its hash is the key);
 //    • a GraphQL source keeps GraphQL operations only (anything else is forwarded, and listed).
 
+import http, { } from 'node:http'
 
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 const TEST_ENVIRONMENT_LABELS = new Set(['dev', 'staging', 'stage', 'test', 'qa', 'sandbox', 'preview'])
@@ -9428,6 +8545,966 @@ async function startRecordingProxy({ from, kind, port = 0 }) {
         server.close(() => resolve())
       }),
   }
+}
+
+// ── src/sigma/setup/setup.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · setup · a discovery turned into the hub's files, only after its questions are answered
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Setup asks, then writes in the hub only (spec D9), never in an app repo, and never over a file:
+//    • the `sigma` block of grimoire.config.json, through scripts/config-merge.mjs: an absent block
+//      is added; an existing one only grows (a new app appended, an exclusion added), its other
+//      keys and entries kept as the owner wrote them;
+//    • per app, `sigma/<name>/build.json` (what `sigma build` reads) and, for a React Native app
+//      with Storybook or a web app, `sigma/<name>/capture.json` (what `sigma capture` reads), drafted from the
+//      discovery. What discovery cannot know gets a safe default and a line in the file's `$todo`.
+//      A file already there is compared with the draft and reported, never rewritten.
+//  Re-running setup is the update (spec D6): it rediscovers, reports what is new or gone against
+//  the block, asks only what is new (an app, a creative-development candidate not excluded yet),
+//  and recovers an existing app's answers from its capture config, so a draft differs from the
+//  file only where the project did.
+//
+//  Without answers (and without --yes) setup returns its questions and writes nothing: the skill
+//  asks the owner, then calls setup again with `--answers`.
+
+
+/** A refusal of the call or its answers: the command exits 2. */
+class SetupAnswerError extends Error {}
+
+const DEFAULT_OUT = 'sigma/captures'
+const STORYBOOK_CONTROL_PORT = 7007
+const PUBLISH_TARGETS = ['local', 'vercel', 's3']
+
+const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string')
+
+/** An app setup can draft for: there, and an app. */
+const isDraftable = (app) => app.present && app.kind !== 'none'
+/** A React Native app with Storybook is captured on devices today; a React Native app without one comes later. */
+const capturesOnDevices = (app) => app.kind === 'react-native' && app.storybook !== null
+/** A web app is captured by the web driver, in Chromium. */
+const isWeb = (app) => app.kind === 'web-next' || app.kind === 'web-vite'
+/** An app setup drafts a capture config for. */
+const capturable = (app) => capturesOnDevices(app) || isWeb(app)
+
+// ── the hub's current block ──
+
+function existingBlockOf(value) {
+  if (value === undefined || value === null) return null
+  const problems = []
+  if (!isRecord(value)) throw new Error('the sigma block of grimoire.config.json must be an object')
+  const apps = Array.isArray(value['apps']) ? value['apps'] : []
+  if (!Array.isArray(value['apps'])) problems.push('apps must be a list')
+  apps.forEach((entry, index) => {
+    if (!isRecord(entry)) return problems.push(`apps[${index}] must be an object`)
+    for (const key of ['name', 'repo', 'kind', 'build']) if (typeof entry[key] !== 'string') problems.push(`apps[${index}].${key} must be a string`)
+    if (entry['capture'] !== null && typeof entry['capture'] !== 'string') problems.push(`apps[${index}].capture must be a string or null`)
+    if (!isStringList(entry['exclude'])) problems.push(`apps[${index}].exclude must be a list of strings`)
+    if (entry['data'] !== undefined) problems.push(...dataBlockProblems(entry['data'], `apps[${index}].data`))
+    return undefined
+  })
+  if (problems.length > 0) throw new Error(`the sigma block of grimoire.config.json is not valid:\n  ${problems.join('\n  ')}`)
+  return { raw: value, apps: apps }
+}
+
+// ── questions ──
+
+const PUBLISH_PROMPT = 'Where is the board published: local (no account), vercel or s3? Creating the hosting project is an account action, done later with your go-ahead.'
+
+const question = (id, kind, prompt, rest = {}) => ({
+  id,
+  kind,
+  prompt,
+  options: [],
+  default: null,
+  app: null,
+  when: null,
+  ...rest,
+})
+
+/** The questions for this run: the apps, the publish target when the hub has no block, then per app what is new. */
+function setupQuestions(discovery, scope, existing, only) {
+  const questions = []
+  const names = scope.map((app) => app.name)
+  if (only === null) questions.push(question('apps', 'multi', 'Which apps does the board cover?', { options: names, default: names }))
+  if (existing === null) {
+    questions.push(
+      question('publish', 'choice', PUBLISH_PROMPT, { options: PUBLISH_TARGETS, default: 'local' }),
+      question('publish.project', 'text', 'The Vercel project the board is published to.', { when: { id: 'publish', equals: 'vercel' } }),
+      question('publish.bucket', 'text', 'The S3 bucket the board is published to.', { when: { id: 'publish', equals: 's3' } }),
+      question('publish.region', 'text', "The S3 bucket's region.", { when: { id: 'publish', equals: 's3' } }),
+    )
+  }
+  for (const app of scope) {
+    const entry = existing?.apps.find((candidate) => candidate.name === app.name)
+    const { name } = app
+    if (entry === undefined && capturesOnDevices(app)) {
+      const devices = discovery.devices
+      questions.push(
+        question(`devices.${name}.ios`, 'text', `The iOS simulator ${name} is captured on.`, { options: devices?.ios ?? [], default: devices?.defaults.ios ?? null, app: name }),
+        question(`devices.${name}.android`, 'text', `The Android virtual device (AVD) ${name} is captured on.`, { options: devices?.android ?? [], default: devices?.defaults.android ?? null, app: name }),
+      )
+      if (app.native?.bundleId == null) questions.push(question(`app.${name}.bundleId`, 'text', `${name}'s iOS bundle identifier (its app config names none).`, { app: name }))
+      if (app.native?.scheme == null) questions.push(question(`app.${name}.scheme`, 'text', `${name}'s deep-link scheme (its app config names none).`, { app: name }))
+      questions.push(
+        question(`assets.${name}`, 'text', `${name}'s asset CDN, as \`<bucket> <region> <host>\` (sigma assets lists the bucket, a capture waits for the host's images), or empty for none.`, {
+          default: '',
+          app: name,
+        }),
+      )
+    }
+    const excluded = new Set(entry?.exclude ?? [])
+    for (const candidate of app.creative.filter((creative) => !excluded.has(creative.folder))) {
+      const reached = candidate.routes.length > 0 ? `; reached by ${candidate.routes.join(', ')}` : ''
+      questions.push(
+        question(
+          `creative.${name}.${candidate.folder}`,
+          'choice',
+          `Does the board include ${candidate.folder} of ${name}? It is creative development (${candidate.signals.join(', ')}${reached}), which can pollute the board.`,
+          { options: ['exclude', 'include'], default: 'exclude', app: name },
+        ),
+      )
+    }
+    for (const { id, source, seam } of askedSources(app, entry)) {
+      const consent = `data.${name}.${id}.consent`
+      const when = { id: consent, equals: 'yes' }
+      questions.push(
+        question(
+          consent,
+          'choice',
+          `May Sigma record ${name}'s ${source.kind} source (${seam}) from a local or dev backend you name, and replay it at each capture by pointing ${seam} at its own fixture server? Nothing is recorded or redirected without a yes; recordings are scanned for personal data before they are written.`,
+          { options: ['no', 'yes'], default: 'no', app: name },
+        ),
+        question(`data.${name}.${id}.from`, 'text', `The local or dev backend ${name}'s ${id} is recorded from (an address; a production host is refused), or empty to name it when recording.`, { default: '', app: name, when }),
+        question(`data.${name}.${id}.store`, 'text', `Where ${name}'s ${id} recordings are stored, from the hub. They can hold personal data: a folder git ignores keeps them out of commits.`, {
+          default: defaultStoreOf(name, id),
+          app: name,
+          when,
+        }),
+        question(`data.${name}.${id}.include`, 'choice', `Do captures replay ${name}'s ${id}, capturing the pages that reach it in each data scenario?`, { options: ['yes', 'no'], default: 'yes', app: name, when }),
+      )
+    }
+  }
+  return questions
+}
+
+/** Where a source's recordings are stored unless the owner says otherwise. */
+const defaultStoreOf = (app, id) => `sigma/${app}/data/${id}`
+
+/**
+ * The data sources setup asks about for `app` (spec D7): a web app's sources that carry its data
+ * and have a seam Sigma can point at its fixture server, and that the block has no decision for yet.
+ * A React Native app's are listed for later: its screens are captured from Storybook today.
+ */
+function askedSources(app, entry) {
+  if (!isWeb(app)) return []
+  const decided = isRecord(entry?.['data']) ? entry['data'] : {}
+  return app.dataSources.flatMap((source) => {
+    const seam = redirectSeamOf(source)
+    const id = dataSourceId(source)
+    return isDataSource(source) && seam !== null && decided[id] === undefined ? [{ id, source, seam }] : []
+  })
+}
+
+/**
+ * What setup lists for later: each data source it does not ask about (spec D7): a web app's source
+ * with no seam, with what it would need; a React Native app's sources, captured from Storybook today.
+ * A web app's source with a seam is asked about instead, and once decided is in the block. Then each
+ * app whose capture is a later slice.
+ */
+function laterItems(scope) {
+  return scope.flatMap((app) => [
+    ...app.dataSources
+      .filter((source) => !isWeb(app) || !isDataSource(source) || redirectSeamOf(source) === null)
+      .map((source) => {
+        const via = `${source.kind} ${source.client === null ? 'endpoint' : `via ${source.client}`}`
+        const seam = isWeb(app) && isDataSource(source) ? noSeamAdvice(source) : source.seam.length === 0 ? 'no seam' : `seam ${source.seam.join(' ')}`
+        return { app: app.name, topic: 'data', what: `${via}, ${seam}` }
+      }),
+    ...(capturable(app)
+      ? []
+      : [
+          {
+            app: app.name,
+            topic: 'capture',
+            what: 'a React Native app without Storybook is captured from its routes, a later slice: only its build config is drafted now',
+          },
+        ]),
+  ])
+}
+
+// ── answers ──
+
+const ASSETS_ANSWER = /^\S+\s+\S+\s+\S+$/
+
+/** The value of every question that applies, from the answers (and, with `yes`, the defaults); every problem named at once. */
+function resolveAnswers(questions, answers, yes, scopeNames) {
+  const problems = []
+  const byId = new Map(questions.map((asked) => [asked.id, asked]))
+  for (const id of Object.keys(answers)) if (!byId.has(id)) problems.push(`${id} is not a question`)
+  const valid = new Map()
+  for (const asked of questions) {
+    const given = answers[asked.id]
+    if (given === undefined) continue
+    if (asked.kind === 'multi') {
+      if (!isStringList(given)) {
+        problems.push(`${asked.id} must be a list of strings`)
+        continue
+      }
+      const unknown = given.filter((item) => !asked.options.includes(item))
+      for (const item of unknown) problems.push(`${asked.id}: ${item} is not one of ${asked.options.join(', ')}`)
+      if (given.length === 0) problems.push(`${asked.id}: choose at least one`)
+      valid.set(asked.id, given.filter((item) => asked.options.includes(item)))
+    } else if (typeof given !== 'string') problems.push(`${asked.id} must be a string`)
+    else if (asked.kind === 'choice' && !asked.options.includes(given)) problems.push(`${asked.id}: ${given} is not one of ${asked.options.join(', ')}`)
+    else if (asked.id.startsWith('assets.') && given.trim() !== '' && !ASSETS_ANSWER.test(given.trim())) problems.push(`${asked.id} must be \`<bucket> <region> <host>\` or empty`)
+    else if (/^data\..+\.from$/.test(asked.id) && given.trim() !== '' && recordingRefusal(given.trim(), []) !== null) problems.push(`${asked.id}: ${recordingRefusal(given.trim(), []) ?? ''}`)
+    else if (/^data\..+\.store$/.test(asked.id) && given.trim() === '') problems.push(`${asked.id} must name a folder`)
+    else valid.set(asked.id, given)
+  }
+  const effective = (asked) => (asked === undefined ? undefined : (valid.get(asked.id) ?? (yes ? asked.default : undefined)))
+  const appsValue = byId.has('apps') ? effective(byId.get('apps')) : scopeNames
+  const selected = new Set(Array.isArray(appsValue) ? appsValue : [])
+  const values = new Map()
+  for (const asked of questions) {
+    if (asked.app !== null && !selected.has(asked.app)) continue
+    if (asked.when !== null && effective(byId.get(asked.when.id)) !== asked.when.equals) continue
+    const value = valid.get(asked.id)
+    if (value !== undefined) values.set(asked.id, value)
+    else if (answers[asked.id] !== undefined) continue // refused above
+    else if (yes && !(asked.default === null && asked.id.startsWith('publish.'))) values.set(asked.id, asked.default)
+    else problems.push(`${asked.id} has no answer`)
+  }
+  if (problems.length > 0) throw new SetupAnswerError(`the answers are not complete:\n  ${problems.join('\n  ')}`)
+  if (!values.has('apps')) values.set('apps', [...selected])
+  return values
+}
+
+// ── one app's answers ──
+
+const parseAssetsAnswer = (value) => {
+  const [bucket, region, host] = (value ?? '').trim().split(/\s+/)
+  return bucket && region && host ? { bucket, region, host } : null
+}
+
+/** An existing app's answers, read back from its capture config: what setup does not ask again. */
+function recoveredAnswers(hub, entry) {
+  if (entry === undefined || entry.capture === null) return {}
+  let value
+  try {
+    value = JSON.parse(readFileSync(path.join(hub, entry.capture), 'utf8'))
+  } catch {
+    return {}
+  }
+  if (!isRecord(value)) return {}
+  const text = (record, key) => (isRecord(record) && typeof record[key] === 'string' ? (record[key]) : undefined)
+  const assets = value['assets']
+  return {
+    ...(text(value['devices'], 'ios') === undefined ? {} : { ios: text(value['devices'], 'ios') }),
+    ...(text(value['devices'], 'android') === undefined ? {} : { android: text(value['devices'], 'android') }),
+    ...(text(value['app'], 'bundleId') === undefined ? {} : { bundleId: text(value['app'], 'bundleId') }),
+    ...(text(value['app'], 'scheme') === undefined ? {} : { scheme: text(value['app'], 'scheme') }),
+    assets: isRecord(assets) && typeof assets['bucket'] === 'string' && typeof assets['region'] === 'string' && typeof assets['host'] === 'string' ? { bucket: assets['bucket'], region: assets['region'], host: assets['host'] } : null,
+  }
+}
+
+function appAnswersOf(app, values, recovered) {
+  const asked = (id) => {
+    const value = values.get(id)
+    return Array.isArray(value) ? undefined : value
+  }
+  const pick = (id, fallback) => {
+    const value = asked(id)
+    return value !== undefined ? value : (fallback ?? null)
+  }
+  const assetsValue = asked(`assets.${app.name}`)
+  return {
+    ios: pick(`devices.${app.name}.ios`, recovered.ios),
+    android: pick(`devices.${app.name}.android`, recovered.android),
+    bundleId: app.native?.bundleId ?? pick(`app.${app.name}.bundleId`, recovered.bundleId),
+    scheme: app.native?.scheme ?? pick(`app.${app.name}.scheme`, recovered.scheme),
+    assets: assetsValue !== undefined ? parseAssetsAnswer(assetsValue) : (recovered.assets ?? null),
+  }
+}
+
+// ── the drafts ──
+
+const titleOf = (name) => `${name.charAt(0).toUpperCase()}${name.slice(1)}`
+const TODO = 'TODO'
+
+/** The build config of `app`, valid for `readBuildConfig`; its `$todo` names what discovery could not know. */
+function draftBuildConfig(app, assets, snapshot, exclude = []) {
+  const todo = []
+  const components = app.components ?? { dir: 'components', levels: [] }
+  if (app.components === null) todo.push('components: no components folder was found; components.dir names one the app does not have')
+  if (app.routes === null) todo.push('routes: no file router was found; routes.dir names a folder the app does not have')
+  if (app.storybook === null) todo.push('stories: the app has no Storybook; stories.dir and site.storiesDir name a folder it does not have')
+  if (app.importAlias === null) todo.push('importAlias: tsconfig names no path alias; @/ is a guess')
+  const tokens = app.tokens ?? { tailwindConfig: null, themeCss: [], textStyles: [], constantsDir: null, appConfig: null, rootLayout: null, assetsDir: null, nativewind: false, rem: 16 }
+  if (tokens.textStyles.length > 1) {
+    todo.push(`tokens.textStyles: ${tokens.textStyles.length} candidates (${tokens.textStyles.map((style) => `${style.file}#${style.export}`).join(', ')}); the first is taken`)
+  }
+  if (tokens.assetsDir === null) todo.push('tokens.assetsDir: no assets folder was found; it names one the app does not have')
+  if (assets !== null) {
+    todo.push("assets.builders: the app's asset address builders cannot be discovered; write a module beside this file that exports assetBuilders and name it here, or keep null")
+    todo.push('site.assetFolders: the order and headings of the asset folders on the board; empty shows them by name')
+  }
+  const title = titleOf(app.native?.name ?? app.name)
+  return {
+    $comment: `${app.name}'s layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.`,
+    ...(todo.length > 0 ? { $todo: todo } : {}),
+    skipAtRoot: app.nonCodeDirs,
+    components,
+    routes: { dir: app.routes?.dir ?? 'app' },
+    stories: { dir: app.storybook?.configDir ?? '.storybook', screensTitle: 'Screens' },
+    importAlias: app.importAlias ?? '@/',
+    tokens: {
+      textStyles: tokens.textStyles[0] ?? null,
+      appConfig: tokens.appConfig,
+      rootLayout: tokens.rootLayout,
+      tailwindConfig: tokens.tailwindConfig,
+      constantsDir: tokens.constantsDir,
+      assetsDir: tokens.assetsDir ?? 'assets',
+      rem: tokens.rem,
+      ...(isWeb(app) ? { themeCss: tokens.themeCss } : {}),
+    },
+    ...(isWeb(app) ? { exclude: [...exclude].sort() } : {}),
+    assets: assets === null ? null : { snapshot, builders: null },
+    site: { title: `${title} · Sigma`, sampleText: title, storiesDir: app.storybook?.storiesDir ?? '.storybook/stories', assetFolders: [] },
+  }
+}
+
+/** The capture config of a React Native app with Storybook, valid for `readCaptureConfig`; its `$todo` names what discovery could not know. */
+function draftCaptureConfig(app, answers, outDir, snapshot) {
+  const todo = []
+  if (answers.ios === null) todo.push('devices.ios: no simulator was chosen; name one (sigma discover lists them)')
+  if (answers.android === null) todo.push('devices.android: no Android virtual device was chosen; name one (sigma discover lists them)')
+  if (answers.bundleId === null) todo.push('app.bundleId: the app config names no iOS bundle identifier')
+  if (answers.scheme === null) todo.push('app.scheme: the app config names no deep-link scheme')
+  const storybookEnv = app.native?.storybookEnv ?? []
+  if (storybookEnv.length === 0) todo.push('metro.env: no env var switching Storybook on was found in the code; name the one metro.config reads')
+  const port = app.native?.controlPort ?? null
+  if (port === null) todo.push(`controlUrl: metro.config names no Storybook websockets port; ${STORYBOOK_CONTROL_PORT} is Storybook's default`)
+  const { assets } = answers
+  return {
+    $comment: `${app.name}'s capture config for grimoire's sigma capture, drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
+    ...(todo.length > 0 ? { $todo: todo } : {}),
+    devices: { ios: answers.ios ?? TODO, android: answers.android ?? TODO },
+    app: { bundleId: answers.bundleId ?? TODO, scheme: answers.scheme ?? TODO },
+    metro: { env: Object.fromEntries(storybookEnv.map((name) => [name, 'true'])) },
+    controlUrl: `http://localhost:${port ?? STORYBOOK_CONTROL_PORT}`,
+    settle: { intervalMs: 150, timeoutMs: 10000, identical: 3 },
+    treeTimeoutMs: 10000,
+    restartEvery: 100,
+    quarantineFile: null,
+    outDir,
+    channel: {
+      assetHosts: assets === null ? [] : [assets.host],
+      screenTitles: ['Screens/'],
+      edgeToEdgeTitles: app.components?.levels.includes('templates') ? ['Templates/'] : [],
+    },
+    assets: assets === null ? null : { ...assets, snapshot },
+  }
+}
+
+/** The routes' locale segment, when one is named like one (`[lng]`, `[locale]`, `[lang]`). */
+const LOCALE_SEGMENT = /^\[(lng|locale|lang|language)\]$/
+
+/** The capture config of a web app, valid for `readWebCaptureConfig`; its `$todo` names what discovery could not know. */
+function draftWebCaptureConfig(app, hasDevScript, exclude, outDir) {
+  const todo = []
+  const framework = app.kind === 'web-vite' ? 'vite' : 'next dev'
+  if (!hasDevScript) todo.push(`server.command: the app's package.json has no dev script; \`npx ${framework}\` is the framework's own`)
+  if (app.routes === null) todo.push('routes: no file router was found; a capture lists no page until there is one')
+  const segment = app.routes?.dynamicSegments.find((candidate) => LOCALE_SEGMENT.test(candidate)) ?? null
+  if (segment !== null) todo.push(`locales.values: the values of ${segment} each page is captured in; 'en' is a guess`)
+  return {
+    $comment: `${app.name}'s capture config for grimoire's sigma capture (the web driver), drafted by sigma setup from what sigma discover found. Relative paths resolve from the hub.`,
+    ...(todo.length > 0 ? { $todo: todo } : {}),
+    platform: 'web',
+    server: { command: hasDevScript ? 'npm run dev' : `npx ${framework}`, port: null, env: {}, readyPath: '/', readyTimeoutMs: 180000 },
+    viewports: [
+      { width: 390, height: 844, scale: 2 },
+      { width: 1440, height: 900, scale: 1 },
+    ],
+    locales: segment === null ? null : { segment, values: ['en'] },
+    exclude: [...exclude].sort(),
+    network: { allow: [], ignore: [] },
+    settle: { intervalMs: 200, timeoutMs: 20000, identical: 3 },
+    outDir,
+  }
+}
+
+/** Whether the app's package.json has a `dev` script. */
+const hasDevScript = (root) => {
+  try {
+    const value = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const scripts = isRecord(value) ? value['scripts'] : undefined
+    return isRecord(scripts) && typeof scripts['dev'] === 'string'
+  } catch {
+    return false
+  }
+}
+
+// ── files ──
+
+/** `value` without its `$` comments, at any depth. */
+const withoutDollarKeys = (value) =>
+  Array.isArray(value)
+    ? value.map(withoutDollarKeys)
+    : isRecord(value)
+      ? Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('$')).map(([key, inner]) => [key, withoutDollarKeys(inner)]))
+      : value
+
+/** The dotted paths where `current` and `proposed` differ; a list differs whole. */
+function jsonDifferences(current, proposed, at = '') {
+  if (isRecord(current) && isRecord(proposed)) {
+    const keys = [...new Set([...Object.keys(current), ...Object.keys(proposed)])]
+    return keys.flatMap((key) => jsonDifferences(current[key], proposed[key], at === '' ? key : `${at}.${key}`))
+  }
+  return JSON.stringify(current) === JSON.stringify(proposed) ? [] : [at === '' ? '(the whole file)' : at]
+}
+
+/** Writes `value` at `file` (relative to the hub) when nothing is there; otherwise compares it, ignoring `$` comments. */
+function writeOrCompare(hub, file, value) {
+  const absolute = path.join(hub, file)
+  if (!existsSync(absolute)) {
+    mkdirSync(path.dirname(absolute), { recursive: true })
+    writeFileSync(absolute, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' })
+    return { file, outcome: 'written', differences: [] }
+  }
+  let current
+  try {
+    current = JSON.parse(readFileSync(absolute, 'utf8'))
+  } catch {
+    return { file, outcome: 'would-change', differences: ['(the file is not JSON)'] }
+  }
+  const differences = jsonDifferences(withoutDollarKeys(current), withoutDollarKeys(value))
+  return { file, outcome: differences.length === 0 ? 'same' : 'would-change', differences }
+}
+
+/** The hook's lines, as tools/sigma/app/CONTRACT.md shows them under "The hook". */
+function hookLinesOf(contract) {
+  const section = contract.slice(contract.indexOf('## The hook'))
+  const block = /```tsx\n([\s\S]*?)\n```/.exec(section)?.[1]
+  if (block === undefined) throw new Error("tools/sigma/app/CONTRACT.md shows no hook under '## The hook'")
+  return block
+}
+
+// ── grimoire.config.json ──
+
+/** Merges `block` into the hub's grimoire.config.json through config-merge: added when absent, only `sigma.apps` approved when it grows. */
+function mergeBlock(hub, block, approveApps) {
+  const file = path.join(hub, 'grimoire.config.json')
+  const scratch = mkdtempSync(path.join(tmpdir(), 'sigma-setup-'))
+  try {
+    const proposed = path.join(scratch, 'proposed.json')
+    writeFileSync(proposed, `${JSON.stringify({ sigma: block }, null, 2)}\n`)
+    const args = [path.join(GRIMOIRE_ROOT, 'scripts', 'config-merge.mjs'), '--current', file, '--proposed', proposed, '--write', '--json', ...(approveApps ? ['--approve', 'sigma.apps'] : [])]
+    let out
+    try {
+      out = execFileSync(process.execPath, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      const stderr = isRecord(error) && typeof error['stderr'] === 'string' ? error['stderr'].trim() : String(error)
+      throw new Error(`config-merge could not merge the sigma block: ${stderr}`)
+    }
+    const merged = JSON.parse(out)
+    return {
+      file,
+      added: merged.added.map((item) => item.path),
+      changed: merged.changed.filter((item) => item.approved).map((item) => item.path),
+      notApplied: merged.changed.filter((item) => !item.approved).map((item) => item.path),
+      written: merged.written !== null,
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+// ── the run ──
+
+function runSetup({ hub, discovery, only, answers, yes }) {
+  const existing = existingBlockOf(readHubConfig(hub)['sigma'])
+  const draftable = discovery.apps.filter(isDraftable)
+  if (only !== null && !draftable.some((app) => app.name === only)) {
+    throw new SetupAnswerError(`no app ${only} in the hub (its apps: ${draftable.map((app) => app.name).join(', ') || 'none'})`)
+  }
+  const scope = only === null ? draftable : draftable.filter((app) => app.name === only)
+  const questions = setupQuestions(discovery, scope, existing, only)
+  const entryOf = (name) => existing?.apps.find((entry) => entry.name === name)
+  const appRoot = (app) => path.resolve(hub, app.repo)
+  const changes = {
+    newApps: scope.filter((app) => entryOf(app.name) === undefined).map((app) => app.name),
+    goneApps: (existing?.apps ?? []).filter((entry) => !draftable.some((app) => app.name === entry.name)).map((entry) => entry.name),
+    openCandidates: scope.flatMap((app) => app.creative.filter((candidate) => !(entryOf(app.name)?.exclude ?? []).includes(candidate.folder)).map((candidate) => ({ app: app.name, folder: candidate.folder }))),
+    goneExclusions: draftable.flatMap((app) => (entryOf(app.name)?.exclude ?? []).filter((folder) => !existsSync(path.join(appRoot(app), folder))).map((folder) => ({ app: app.name, folder }))),
+  }
+  const hookApps = scope.filter(capturesOnDevices)
+  const hooks = hookApps.map((app) => ({ app: app.name, preview: app.storybook?.preview ?? null, present: app.storybook?.sigmaHook === true }))
+  const hookLines = hooks.some((hook) => !hook.present) ? hookLinesOf(readFileSync(path.join(GRIMOIRE_ROOT, 'tools', 'sigma', 'app', 'CONTRACT.md'), 'utf8')) : null
+  const base = { questions, later: laterItems(scope), changes, hooks, hookLines }
+  if (answers === null && !yes) return { ...base, dryRun: true, files: [], block: null, config: null }
+
+  const values = resolveAnswers(questions, answers ?? {}, yes, scope.map((app) => app.name))
+  const chosen = values.get('apps')
+  const selected = scope.filter((app) => Array.isArray(chosen) && chosen.includes(app.name))
+  const out = existing !== null && typeof existing.raw['out'] === 'string' ? existing.raw['out'] : DEFAULT_OUT
+  const files = []
+  const entries = (existing?.apps ?? []).map((entry) => ({ ...entry }))
+  for (const app of selected) {
+    const entry = entryOf(app.name)
+    const excludedNow = app.creative.filter((candidate) => values.get(`creative.${app.name}.${candidate.folder}`) === 'exclude').map((candidate) => candidate.folder)
+    const build = entry?.build ?? `sigma/${app.name}/build.json`
+    const capture = entry === undefined ? (capturable(app) ? `sigma/${app.name}/capture.json` : null) : entry.capture
+    const snapshot = path.posix.join(path.posix.dirname(capture ?? build), 'assets.json')
+    const exclude = [...new Set([...(entry?.exclude ?? []), ...excludedNow])]
+    if (isWeb(app)) {
+      files.push(writeOrCompare(hub, build, draftBuildConfig(app, null, path.posix.relative(path.posix.dirname(build), snapshot), exclude)))
+      if (capture !== null) files.push(writeOrCompare(hub, capture, draftWebCaptureConfig(app, hasDevScript(appRoot(app)), exclude, `${out}/${app.name}`)))
+    } else {
+      const answersOf = appAnswersOf(app, values, recoveredAnswers(hub, entry))
+      files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
+      if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
+    }
+    const decided = dataDecisionsOf(app, entry, values)
+    const data = Object.keys(decided).length === 0 ? {} : { data: { ...(isRecord(entry?.['data']) ? entry['data'] : {}), ...decided } }
+    if (entry === undefined) {
+      // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
+      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort(), ...data })
+    } else {
+      const at = entries.findIndex((candidate) => candidate['name'] === app.name)
+      const added = excludedNow.filter((folder) => !entry.exclude.includes(folder))
+      if (at >= 0 && (added.length > 0 || Object.keys(decided).length > 0)) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()], ...data }
+    }
+  }
+  const existingPublish = existing?.raw['publish']
+  const publish = isRecord(existingPublish) ? (existingPublish) : publishOf(values)
+  const block = { apps: entries, out, publish }
+  const config = mergeBlock(hub, block, existing !== null)
+  return { ...base, dryRun: false, files, block, config }
+}
+
+/** The decisions this run's answers make about `app`'s data sources: a yes with its backend, store and choice, or a no (recorded, so it is not asked again). */
+function dataDecisionsOf(app, entry, values) {
+  const text = (id) => {
+    const value = values.get(id)
+    return typeof value === 'string' ? value.trim() : null
+  }
+  return Object.fromEntries(
+    askedSources(app, entry).flatMap(({ id, source, seam }) => {
+      const at = `data.${app.name}.${id}`
+      const consent = text(`${at}.consent`)
+      if (consent === null) return []
+      const yes = consent === 'yes'
+      const from = yes ? text(`${at}.from`) : null
+      const decision = {
+        kind: source.kind,
+        seam,
+        consent: yes,
+        from: from === '' ? null : from,
+        store: (yes ? text(`${at}.store`) : null) ?? defaultStoreOf(app.name, id),
+        include: yes && text(`${at}.include`) === 'yes',
+        devHosts: [],
+        redact: [],
+      }
+      return [[id, decision]]
+    }),
+  )
+}
+
+function publishOf(values) {
+  const text = (id) => {
+    const value = values.get(id)
+    return typeof value === 'string' ? value : ''
+  }
+  const target = text('publish')
+  if (target === 'vercel') return { target, project: text('publish.project') }
+  if (target === 's3') return { target, bucket: text('publish.bucket'), region: text('publish.region') }
+  return { target: 'local' }
+}
+
+// ── the text ──
+
+const formatQuestion = (asked) => {
+  const qualifiers = [asked.kind, ...(asked.when === null ? [] : [`when ${asked.when.id} is ${asked.when.equals}`]), ...(asked.app === null ? [] : [`for ${asked.app}`])]
+  const shown = Array.isArray(asked.default) ? asked.default.join(', ') : asked.default
+  const defaultText = shown === null ? 'no default' : `default: ${shown === '' ? '(empty)' : shown}`
+  return [`${asked.id} (${qualifiers.join(', ')}): ${asked.prompt}`, `  ${asked.options.length > 0 ? `options: ${asked.options.join(', ')}; ` : ''}${defaultText}`]
+}
+
+/** The report, for a reader: what was written or would be asked, what comes later, the hooks. */
+function formatSetupReport(report) {
+  const sections = []
+  if (report.dryRun) {
+    sections.push("sigma setup: nothing written. Answer these with --answers '<json>' (an object keyed by id), or take every default with --yes.")
+    if (report.questions.length > 0) sections.push(report.questions.flatMap(formatQuestion).join('\n'))
+  } else {
+    sections.push(
+      report.files
+        .map((file) =>
+          file.outcome === 'written'
+            ? `wrote ${file.file}`
+            : file.outcome === 'same'
+              ? `kept ${file.file}: the same as the draft`
+              : `would change ${file.file}: ${file.differences.join(', ')} (not written: edit it by hand, or delete it and re-run setup)`,
+        )
+        .join('\n'),
+    )
+    const { config } = report
+    if (config !== null) {
+      const parts = [...(config.added.length > 0 ? [`added ${config.added.join(', ')}`] : []), ...(config.changed.length > 0 ? [`changed ${config.changed.join(', ')}`] : []), ...(config.notApplied.length > 0 ? [`left ${config.notApplied.join(', ')}`] : [])]
+      sections.push(`${config.file}: ${config.written ? parts.join('; ') : 'already holds this sigma block'}`)
+    }
+  }
+  const { changes } = report
+  const changeLines = [
+    ...(changes.newApps.length > 0 && !report.dryRun ? [`new apps: ${changes.newApps.join(', ')}`] : []),
+    ...(changes.goneApps.length > 0 ? [`gone apps (kept in the block): ${changes.goneApps.join(', ')}`] : []),
+    ...changes.goneExclusions.map((gone) => `gone: ${gone.app} excludes ${gone.folder}, which no longer exists`),
+  ]
+  if (changeLines.length > 0) sections.push(changeLines.join('\n'))
+  if (report.later.length > 0) {
+    sections.push(["Later, not asked now (a React Native app's data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):", ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
+  }
+  for (const hook of report.hooks) {
+    if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.preview}.`)
+    else {
+      const where = hook.preview === null ? 'the app has no .storybook/preview file' : `missing from ${hook.preview}`
+      sections.push(`${hook.app}: Sigma's hook is ${where}. Add it (tools/sigma/app/CONTRACT.md); setup never edits an app:\n\n${report.hookLines ?? ''}`)
+    }
+  }
+  return `${sections.join('\n\n')}\n`
+}
+
+// ── src/sigma/reach.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · what a change reaches: the states to capture again
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  An edit changes files. A captured state (a story, a page) shows what its entry files reach
+//  through their imports: a story its stories file (and Storybook's preview, which decorates every
+//  story), a web page its page file and every layout above it. So the states to capture again are
+//  those whose entries reach a changed file. A token file (the Tailwind config, a theme stylesheet)
+//  reaches every state.
+//
+//  The import graph is read as text, without a compiler, as an over-approximation: an import in a
+//  comment still counts, which only ever captures more, never less.
+
+
+const REACH_SKIPPED = new Set(['node_modules', '.git', '.next', '.expo', '.turbo', '.vercel', 'dist', 'build', 'coverage', 'Pods', '.worktrees', '.grimoire'])
+const REACH_NATIVE = new Set(['ios', 'android'])
+const REACH_SOURCE = /\.(tsx?|jsx?|mjs|cjs)$/
+const REACH_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs']
+/** React Native and Expo pick `x.ios.tsx` over `x.tsx` per platform: an import of `./x` may load any of them. */
+const REACH_PLATFORM_SUFFIXES = ['', '.ios', '.android', '.native', '.web']
+const IMPORT_PATTERNS = [/(?:^|[^.\w$])(?:import|export)\s[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])import\s*['"]([^'"]+)['"]/g, /(?:^|[^.\w$])(?:require|import)\s*\(\s*['"]([^'"]+)['"]\s*\)/g]
+
+function appFiles(root, skipAtRoot) {
+  const found = []
+  const visit = (dir) => {
+    let entries
+    try {
+      entries = readdirSync(path.join(root, dir), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const rel = dir === '' ? entry.name : `${dir}/${entry.name}`
+      if (entry.isDirectory()) {
+        if (REACH_SKIPPED.has(entry.name) || (dir === '' && (REACH_NATIVE.has(entry.name) || skipAtRoot.has(entry.name)))) continue
+        visit(rel)
+      } else if (entry.isFile()) found.push(rel)
+    }
+  }
+  visit('')
+  return found.sort(byCodePoint)
+}
+
+/** `tsconfig.json` read leniently: its comments and trailing commas dropped. Null when there is none or it cannot be read. */
+function readTsconfig(root) {
+  try {
+    const text = readFileSync(path.join(root, 'tsconfig.json'), 'utf8')
+      .replace(/("(?:[^"\\]|\\.)*")|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_all, quoted) => quoted ?? '')
+      .replace(/,(\s*[}\]])/g, '$1')
+    const value = JSON.parse(text)
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : null
+  } catch {
+    return null
+  }
+}
+
+/** The aliases imports go through: tsconfig's `paths` (`@/*` to `./src/*`), then the build config's import alias for the app root. */
+function importAliases(root, importAlias) {
+  const options = readTsconfig(root)?.['compilerOptions']
+  const record = (typeof options === 'object' && options !== null ? options : {})
+  const baseUrl = typeof record['baseUrl'] === 'string' ? record['baseUrl'] : '.'
+  const paths = (typeof record['paths'] === 'object' && record['paths'] !== null ? record['paths'] : {})
+  const aliases = []
+  for (const [key, targets] of Object.entries(paths)) {
+    if (!key.endsWith('/*') || !Array.isArray(targets)) continue
+    const dirs = targets.filter((target) => typeof target === 'string' && target.endsWith('/*')).map((target) => path.posix.normalize(path.posix.join(baseUrl, target.slice(0, -2))))
+    if (dirs.length > 0) aliases.push({ prefix: key.slice(0, -1), dirs })
+  }
+  if (importAlias !== null && importAlias !== '' && !aliases.some((alias) => alias.prefix === importAlias)) aliases.push({ prefix: importAlias, dirs: ['.'] })
+  return aliases.sort((a, b) => b.prefix.length - a.prefix.length)
+}
+
+/** The app files an import of `base` (a path from the root, without a known extension) may load. */
+function candidatesOf(base, files) {
+  if (files.has(base)) return [base]
+  const withExtension = (stem) => REACH_EXTENSIONS.flatMap((extension) => REACH_PLATFORM_SUFFIXES.map((suffix) => `${stem}${suffix}${extension}`)).filter((file) => files.has(file))
+  const direct = withExtension(base)
+  return direct.length > 0 ? direct : withExtension(`${base}/index`)
+}
+
+/** The app's import graph, from `root`: relative imports and those through an alias (tsconfig's `paths`, else the build config's `@/` for the app root); packages are left out. */
+function buildImportGraph(root, options) {
+  const list = appFiles(root, new Set(options.skipAtRoot))
+  const files = new Set(list)
+  const aliases = importAliases(root, options.importAlias)
+  const imports = new Map()
+  for (const file of list) {
+    if (!REACH_SOURCE.test(file)) continue
+    let text
+    try {
+      text = readFileSync(path.join(root, file), 'utf8')
+    } catch {
+      continue
+    }
+    const targets = new Set()
+    for (const pattern of IMPORT_PATTERNS) {
+      for (const match of text.matchAll(pattern)) {
+        const specifier = match[1] ?? ''
+        const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
+        const bases = specifier.startsWith('.')
+          ? [path.posix.join(path.posix.dirname(file), specifier)]
+          : alias === undefined
+            ? []
+            : alias.dirs.map((dir) => path.posix.join(dir, specifier.slice(alias.prefix.length)))
+        for (const base of bases.map((entry) => path.posix.normalize(entry))) {
+          if (base.startsWith('..')) continue
+          for (const target of candidatesOf(base, files)) if (target !== file) targets.add(target)
+        }
+      }
+    }
+    imports.set(file, [...targets].sort(byCodePoint))
+  }
+  return { files, imports }
+}
+
+/** The changed files and every file that imports one of them, directly or not. */
+function dependentsOf(graph, changed) {
+  const importers = new Map()
+  for (const [file, targets] of graph.imports) for (const target of targets) importers.set(target, [...(importers.get(target) ?? []), file])
+  const reached = new Set(changed)
+  const queue = [...changed]
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const importer of importers.get(next) ?? []) {
+      if (reached.has(importer)) continue
+      reached.add(importer)
+      queue.push(importer)
+    }
+  }
+  return reached
+}
+
+/** A web page's layouts and templates, from its folder up to the routes folder. */
+const layoutsAbove = (page, routesDir, files) => {
+  const found = []
+  for (let dir = path.posix.dirname(page); ; dir = path.posix.dirname(dir)) {
+    for (const name of ['layout', 'template']) for (const extension of REACH_EXTENSIONS) if (files.has(`${dir}/${name}${extension}`)) found.push(`${dir}/${name}${extension}`)
+    if (dir === routesDir || dir === '.' || !dir.startsWith(routesDir)) break
+  }
+  return found
+}
+
+/** The states of the capture whose imports reach the changed files (paths relative to the app root). */
+function recaptureSelection(input) {
+  const { root, layout, catalog, manifest } = input
+  const changed = [...new Set(input.changed)].sort(byCodePoint)
+  const graph = buildImportGraph(root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot })
+  const routesDir = path.posix.normalize(layout.routes.dir)
+  const previews = [...graph.files].filter((file) => path.posix.dirname(file) === path.posix.normalize(layout.stories.dir) && /^preview\.[cm]?[jt]sx?$/.test(path.posix.basename(file)))
+  const entries = new Map()
+  const add = (id, files) => {
+    entries.set(id, new Set([...(entries.get(id) ?? []), ...files]))
+  }
+  for (const component of catalog.components) for (const variant of component.variants) add(variant.storyId, [variant.storyFile, ...previews])
+  for (const story of catalog.unmatchedStories) add(story.storyId, [story.storyFile, ...previews])
+  for (const screen of catalog.screens.screens)
+    for (const variant of screen.variants) add(variant.storyId, variant.mappedBy === 'route' ? [screen.file, ...layoutsAbove(screen.file, routesDir, graph.files)] : [variant.storyFile, ...previews])
+  const tokenFiles = new Set([layout.tokens.tailwindConfig, ...(layout.tokens.themeCss ?? [])].filter((file) => typeof file === 'string').map((file) => path.posix.normalize(file)))
+  const everywhere = changed.filter((file) => tokenFiles.has(file))
+  // Per changed file, every file that reaches it.
+  const reachedBy = new Map(changed.map((file) => [file, dependentsOf(graph, [file])]))
+
+  const platformsOf = new Map()
+  for (const story of manifest.stories) platformsOf.set(story.id, [...(platformsOf.get(story.id) ?? []), story.platform])
+  const states = []
+  const unmapped = []
+  const reaching = new Set()
+  for (const [id, platforms] of [...platformsOf].sort(([a], [b]) => byCodePoint(a, b))) {
+    const own = entries.get(id)
+    if (own === undefined) {
+      unmapped.push(id)
+      continue
+    }
+    const via = changed.filter((file) => everywhere.includes(file) || [...own].some((entry) => reachedBy.get(file)?.has(entry)))
+    if (via.length === 0) continue
+    via.forEach((file) => reaching.add(file))
+    states.push({ id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via })
+  }
+  return { states, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
+}
+
+/** A regular expression matching exactly these ids, for a capture's `--only`. */
+const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`
+
+// ── src/sigma/data/fixture-server.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · data · the fixture server: recorded answers replayed, one scenario at a time
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Sigma starts one per capture run (spec D7). Each data source is mounted at `/<source id>`: the
+//  capture points the source's seam (its env var) there, so the app asks Sigma instead of its
+//  backend, and its pages are drawn from the same answers at every capture.
+//
+//  It is driven over HTTP, so it serves the same way in Sigma's process or out of it:
+//    PUT /__sigma/scenario  {"scenario": "empty"}  → 204 once every source's answers are loaded;
+//                                                    404 when no source holds that scenario, 400
+//                                                    when an answers file is not valid
+//    GET /__sigma/misses                           → the requests answered by no recording since
+//                                                    the last call, as { source, scenario, request }
+//  A miss is answered 502 (a GraphQL source gets a GraphQL error body), so the app fails as it
+//  would on a broken backend, and the capture fails the state, naming the request. A held request
+//  (a still-loading scenario) is never answered; closing the server ends it.
+
+
+const CONTROL_SCENARIO = '/__sigma/scenario'
+const CONTROL_MISSES = '/__sigma/misses'
+
+const readBody = (request) =>
+  new Promise((resolve, reject) => {
+    const chunks = []
+    request.on('data', (chunk) => chunks.push(chunk))
+    request.on('end', () => resolve(Buffer.concat(chunks)))
+    request.on('error', reject)
+  })
+
+const sendJson = (response, status, value) => {
+  response.writeHead(status, { 'content-type': 'application/json' })
+  response.end(JSON.stringify(value))
+}
+
+/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
+async function startFixtureServer({ sources, port = 0 }) {
+  const byId = new Map(sources.map((source) => [source.id, source]))
+  let scenario = DEFAULT_SCENARIO
+  let sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
+  let misses = []
+  const sockets = new Set()
+
+  const select = (name) => {
+    if (name !== DEFAULT_SCENARIO && !sources.some((source) => holdsScenario(source.store, name))) {
+      return { status: 404, message: `the fixture server has no scenario ${name}: no source holds ${name}/answers.json (${sources.map((source) => source.id).join(', ')})` }
+    }
+    try {
+      sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, name)]))
+    } catch (error) {
+      return { status: 400, message: error instanceof Error ? error.message : String(error) }
+    }
+    scenario = name
+    misses = []
+    return { status: 204, message: '' }
+  }
+
+  const handle = async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://fixture.invalid')
+    const body = await readBody(request)
+    if (url.pathname === CONTROL_SCENARIO && request.method === 'PUT') {
+      let name
+      try {
+        name = (JSON.parse(body.toString('utf8')))['scenario']
+      } catch {
+        name = undefined
+      }
+      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
+        response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('the body must be {"scenario": "<name>"}, a name of letters, digits, - and _')
+        return
+      }
+      const outcome = select(name)
+      response.writeHead(outcome.status, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(outcome.message)
+      return
+    }
+    if (url.pathname === CONTROL_MISSES && request.method === 'GET') {
+      const taken = misses
+      misses = []
+      sendJson(response, 200, taken)
+      return
+    }
+    const [, id = '', ...rest] = url.pathname.split('/')
+    const source = byId.get(id)
+    if (source === undefined) {
+      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(`no data source is mounted at /${id} (the fixture server mounts ${sources.map((known) => `/${known.id}`).join(', ')})`)
+      return
+    }
+    const key = requestKey(source.kind, { method: request.method ?? 'GET', path: `/${rest.join('/')}`, query: url.search.slice(1), body: body.toString('utf8') })
+    const set = sets.get(source.id)
+    const answer = set?.answers.get(key)
+    if (answer?.kind === 'hold' || (answer === undefined && set?.otherwise === 'hold')) return // never answered: still loading
+    if (answer === undefined) {
+      misses.push({ source: source.id, scenario, request: key })
+      const message = `sigma replay-miss: no recorded answer for ${key} in scenario ${scenario} of ${source.id}`
+      sendJson(response, 502, source.kind === 'graphql' ? { errors: [{ message }] } : { error: message })
+      return
+    }
+    response.writeHead(answer.status, answer.headers)
+    response.end(answer.body)
+  }
+
+  const server = http.createServer((request, response) => {
+    handle(request, response).catch((error) => {
+      if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end(`the fixture server failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
+  const origin = `http://127.0.0.1:${address.port}`
+  return {
+    origin,
+    urlOf: (id) => `${origin}/${id}`,
+    close: () =>
+      new Promise((resolve) => {
+        for (const socket of sockets) socket.destroy()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+/** Tells the fixture server at `origin` to answer from `scenario`; throws its reason when it cannot. */
+async function selectScenario(origin, scenario) {
+  const answer = await fetch(`${origin}${CONTROL_SCENARIO}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario }) })
+  if (answer.status !== 204) throw new Error(await answer.text())
+}
+
+/** The requests the fixture server at `origin` had no answer for since it was last asked. */
+async function takeMisses(origin) {
+  const answer = await fetch(`${origin}${CONTROL_MISSES}`)
+  if (!answer.ok) throw new Error(`the fixture server answered ${answer.status} for its misses`)
+  return (await answer.json())
 }
 
 // ── src/sigma/data/record-command.ts
@@ -10133,4 +10210,4 @@ async function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2))
-// grimoire build · sha256 02fce42a6b58c8d4c726d6520ae0aedb8c20847880f5e65ad1a9b3960a31d992 · body 5ef9a3d582e3cff2c987113a588868a0b7b27a952210fed91f7b78db55dbabe8 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/fixture-server.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/data/record.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 1fbcc9c39528f674761d11d04d1a0625e6572f0f5b2ed06f46a866a60403949d · body 607e5b27768a7f5417f18dff52ea46f29dae728b6f0c69d063b0a409cd33d5ae · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/states.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/reach.ts src/sigma/data/fixture-server.ts src/sigma/data/record-command.ts src/sigma/cli.ts · do not edit: npm run build

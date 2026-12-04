@@ -55,6 +55,34 @@ const assetsQuestion = (app) => ({
   when: null,
 })
 
+/** The questions setup asks about a web app's data source that has a seam (spec D7). */
+const dataQuestions = (app, id, described, seam) => {
+  const consent = `data.${app}.${id}.consent`
+  const when = { id: consent, equals: 'yes' }
+  return [
+    {
+      id: consent,
+      kind: 'choice',
+      prompt: `May Sigma record ${app}'s ${described} from a local or dev backend you name, and replay it at each capture by pointing ${seam} at its own fixture server? Nothing is recorded or redirected without a yes; recordings are scanned for personal data before they are written.`,
+      options: ['no', 'yes'],
+      default: 'no',
+      app,
+      when: null,
+    },
+    { id: `data.${app}.${id}.from`, kind: 'text', prompt: `The local or dev backend ${app}'s ${id} is recorded from (an address; a production host is refused), or empty to name it when recording.`, options: [], default: '', app, when },
+    {
+      id: `data.${app}.${id}.store`,
+      kind: 'text',
+      prompt: `Where ${app}'s ${id} recordings are stored, from the hub. They can hold personal data: a folder git ignores keeps them out of commits.`,
+      options: [],
+      default: `sigma/${app}/data/${id}`,
+      app,
+      when,
+    },
+    { id: `data.${app}.${id}.include`, kind: 'choice', prompt: `Do captures replay ${app}'s ${id}, capturing the pages that reach it in each data scenario?`, options: ['yes', 'no'], default: 'yes', app, when },
+  ]
+}
+
 const HUB_QUESTIONS = [
   { id: 'apps', kind: 'multi', prompt: 'Which apps does the board cover?', options: ['mobile', 'site'], default: ['mobile', 'site'], app: null, when: null },
   ...PUBLISH_QUESTIONS,
@@ -79,13 +107,17 @@ const HUB_QUESTIONS = [
     app: 'site',
     when: null,
   },
+  ...dataQuestions('site', 'api-graphql', 'graphql source (API_GRAPHQL_URL)', 'API_GRAPHQL_URL'),
 ]
 
 const HUB_LATER = [
   { app: 'mobile', topic: 'data', what: 'graphql via @tanstack/react-query, seam EXPO_PUBLIC_GRAPHQL_API' },
   { app: 'mobile', topic: 'data', what: 'grpc via modules/stream-grpc, no seam' },
-  { app: 'site', topic: 'data', what: 'sanity via next-sanity, seam NEXT_PUBLIC_SANITY_DATASET NEXT_PUBLIC_SANITY_PROJECT_ID' },
-  { app: 'site', topic: 'data', what: 'graphql endpoint, seam API_GRAPHQL_URL' },
+  {
+    app: 'site',
+    topic: 'data',
+    what: "sanity via next-sanity, no seam: the Sanity client finds its API from its project id (NEXT_PUBLIC_SANITY_DATASET, NEXT_PUBLIC_SANITY_PROJECT_ID), so its address cannot be pointed elsewhere. It would need `apiHost` read from an env var (e.g. NEXT_PUBLIC_SANITY_API_HOST) with `useProjectHostname: false` in its createClient call (src/sanity/client.ts); the app's owner decides",
+  },
 ]
 
 const HUB_ANSWERS = {
@@ -97,7 +129,11 @@ const HUB_ANSWERS = {
   'assets.mobile': 'acme-assets eu-west-1 cdn.example.com',
   'creative.site.src/components/story': 'exclude',
   'creative.site.src/components/card-3d': 'include',
+  'data.site.api-graphql.consent': 'no',
 }
+
+/** A source the owner said no to: recorded as declined, so a re-run does not ask again. */
+const DECLINED = { kind: 'graphql', seam: 'API_GRAPHQL_URL', consent: false, from: null, store: 'sigma/site/data/api-graphql', include: false, devHosts: [], redact: [] }
 
 const MOBILE_BUILD = {
   $comment: "mobile's layout for grimoire's sigma build, drafted by sigma setup from what sigma discover found. Paths are relative to the app root, except the asset files, relative to this file.",
@@ -176,7 +212,7 @@ const SITE_CAPTURE = {
 const HUB_BLOCK = {
   apps: [
     { name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] },
-    { name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/story'] },
+    { name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/story'], data: { 'api-graphql': DECLINED } },
   ],
   out: 'sigma/captures',
   publish: { target: 'vercel', project: 'board' },
@@ -474,19 +510,84 @@ test('missing, unknown and invalid answers are refused, naming each, and nothing
 
 test('--app sets up one app: its questions only, the others left out of the block', () => {
   const hub = copyOf('hub')
-  const result = report(run(['--hub', hub, '--json', '--no-devices', '--app', 'site', '--answers', JSON.stringify({ publish: 'local', 'creative.site.src/components/card-3d': 'exclude', 'creative.site.src/components/story': 'exclude' })]))
-  assert.deepEqual(result.questions.map((question) => question.id), ['publish', 'publish.project', 'publish.bucket', 'publish.region', 'creative.site.src/components/card-3d', 'creative.site.src/components/story'])
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--app', 'site', '--answers', JSON.stringify({ publish: 'local', 'creative.site.src/components/card-3d': 'exclude', 'creative.site.src/components/story': 'exclude', 'data.site.api-graphql.consent': 'no' })]))
+  assert.deepEqual(result.questions.map((question) => question.id), [
+    'publish',
+    'publish.project',
+    'publish.bucket',
+    'publish.region',
+    'creative.site.src/components/card-3d',
+    'creative.site.src/components/story',
+    'data.site.api-graphql.consent',
+    'data.site.api-graphql.from',
+    'data.site.api-graphql.store',
+    'data.site.api-graphql.include',
+  ])
   assert.deepEqual(result.files, [
     { file: 'sigma/site/build.json', outcome: 'written', differences: [] },
     { file: 'sigma/site/capture.json', outcome: 'written', differences: [] },
   ])
   assert.deepEqual(readJson(path.join(hub, 'sigma/site/capture.json')).exclude, ['src/components/card-3d', 'src/components/story'])
   assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')).sigma, {
-    apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/card-3d', 'src/components/story'] }],
+    apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: ['src/components/card-3d', 'src/components/story'], data: { 'api-graphql': DECLINED } }],
     out: 'sigma/captures',
     publish: { target: 'local' },
   })
   const unknown = run(['--hub', hub, '--app', 'nope', '--yes'])
   assert.deepEqual([unknown.status, unknown.stderr], [2, 'sigma setup: no app nope in the hub (its apps: mobile, site)\n'])
   assert.equal(existsSync(path.join(hub, 'sigma', 'mobile')), false)
+})
+
+test("a yes to a data source records the owner's consent, backend, store and choice in the block; a production backend is refused; a re-run does not ask again", () => {
+  const hub = copyOf('hub')
+  const answers = { ...HUB_ANSWERS, 'data.site.api-graphql.consent': 'yes', 'data.site.api-graphql.from': 'https://api.example.com/graphql', 'data.site.api-graphql.store': '../recordings/site', 'data.site.api-graphql.include': 'yes' }
+  const production = run(['--hub', hub, '--no-devices', '--answers', JSON.stringify(answers)])
+  assert.deepEqual([production.status, production.stderr], [
+    2,
+    "sigma setup: the answers are not complete:\n  data.site.api-graphql.from: api.example.com is not a local or dev backend: Sigma records only from localhost, *.localhost, *.test, or a host labelled dev, staging, test, qa, sandbox or preview, never production. A dev backend under another name can be listed in the source's devHosts.\n",
+  ])
+  assert.equal(existsSync(path.join(hub, 'sigma')), false)
+
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ ...answers, 'data.site.api-graphql.from': 'http://localhost:4000/graphql' })]))
+  const site = result.block.apps.find((app) => app.name === 'site')
+  assert.deepEqual(site.data, {
+    'api-graphql': { kind: 'graphql', seam: 'API_GRAPHQL_URL', consent: true, from: 'http://localhost:4000/graphql', store: '../recordings/site', include: true, devHosts: [], redact: [] },
+  })
+  assert.deepEqual(readJson(path.join(hub, 'grimoire.config.json')).sigma.apps[1].data, site.data)
+  // What record and capture read back.
+  assert.deepEqual(sigma.readAppData(hub, 'site'), site.data)
+  assert.deepEqual(sigma.appDataForCapture(hub, path.join(hub, 'sigma/site/capture.json')), { app: 'site', data: site.data })
+
+  // An empty backend is named at record time.
+  const later = copyOf('hub')
+  report(run(['--hub', later, '--json', '--no-devices', '--answers', JSON.stringify({ ...answers, 'data.site.api-graphql.from': '' })]))
+  assert.equal(sigma.readAppData(later, 'site')['api-graphql'].from, null)
+
+  // Asked once: a re-run has nothing to ask about it, and lists it no more.
+  const again = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify({ apps: ['mobile', 'site'], 'creative.site.src/components/card-3d': 'include' })]))
+  assert.deepEqual(again.questions.map((question) => question.id), ['apps', 'creative.site.src/components/card-3d'])
+  assert.deepEqual(again.later, HUB_LATER)
+  assert.equal(again.config.written, false)
+})
+
+test('--yes never says yes for the owner: every data source is recorded as declined', () => {
+  const hub = copyOf('hub')
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--yes']))
+  assert.deepEqual(result.block.apps.find((app) => app.name === 'site').data, { 'api-graphql': DECLINED })
+})
+
+test('in text, the sources not asked about are listed for later, with what each lacks', () => {
+  const hub = copyOf('hub')
+  const result = run(['--hub', hub, '--no-devices'])
+  assert.equal(result.status, 0)
+  const later = result.stdout.slice(result.stdout.indexOf('Later, not asked now'))
+  assert.equal(
+    later.split('\n\n')[0],
+    [
+      'Later, not asked now (a React Native app\'s data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):',
+      '  mobile: data: graphql via @tanstack/react-query, seam EXPO_PUBLIC_GRAPHQL_API',
+      '  mobile: data: grpc via modules/stream-grpc, no seam',
+      `  site: data: ${HUB_LATER[2].what}`,
+    ].join('\n'),
+  )
 })

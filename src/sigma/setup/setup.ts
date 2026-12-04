@@ -22,8 +22,10 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { dataBlockProblems, dataSourceId, isDataSource, noSeamAdvice, redirectSeamOf, type SigmaDataEntry } from '../data/data-config.ts'
+import { recordingRefusal } from '../data/record.ts'
 import { GRIMOIRE_ROOT, readHubConfig } from './discover.ts'
-import type { DiscoveredApp, FileOutcome, LaterItem, PublishTarget, SetupAnswers, SetupQuestion, SetupReport, SigmaAppEntry, SigmaBlock, SigmaDiscovery } from './types.ts'
+import type { DataSource, DiscoveredApp, FileOutcome, LaterItem, PublishTarget, SetupAnswers, SetupQuestion, SetupReport, SigmaAppEntry, SigmaBlock, SigmaDiscovery } from './types.ts'
 
 /** A refusal of the call or its answers: the command exits 2. */
 export class SetupAnswerError extends Error {}
@@ -60,6 +62,7 @@ function existingBlockOf(value: unknown): ExistingBlock | null {
     for (const key of ['name', 'repo', 'kind', 'build']) if (typeof entry[key] !== 'string') problems.push(`apps[${index}].${key} must be a string`)
     if (entry['capture'] !== null && typeof entry['capture'] !== 'string') problems.push(`apps[${index}].capture must be a string or null`)
     if (!isStringList(entry['exclude'])) problems.push(`apps[${index}].exclude must be a list of strings`)
+    if (entry['data'] !== undefined) problems.push(...dataBlockProblems(entry['data'], `apps[${index}].data`))
     return undefined
   })
   if (problems.length > 0) throw new Error(`the sigma block of grimoire.config.json is not valid:\n  ${problems.join('\n  ')}`)
@@ -124,18 +127,62 @@ export function setupQuestions(discovery: SigmaDiscovery, scope: readonly Discov
         ),
       )
     }
+    for (const { id, source, seam } of askedSources(app, entry)) {
+      const consent = `data.${name}.${id}.consent`
+      const when = { id: consent, equals: 'yes' }
+      questions.push(
+        question(
+          consent,
+          'choice',
+          `May Sigma record ${name}'s ${source.kind} source (${seam}) from a local or dev backend you name, and replay it at each capture by pointing ${seam} at its own fixture server? Nothing is recorded or redirected without a yes; recordings are scanned for personal data before they are written.`,
+          { options: ['no', 'yes'], default: 'no', app: name },
+        ),
+        question(`data.${name}.${id}.from`, 'text', `The local or dev backend ${name}'s ${id} is recorded from (an address; a production host is refused), or empty to name it when recording.`, { default: '', app: name, when }),
+        question(`data.${name}.${id}.store`, 'text', `Where ${name}'s ${id} recordings are stored, from the hub. They can hold personal data: a folder git ignores keeps them out of commits.`, {
+          default: defaultStoreOf(name, id),
+          app: name,
+          when,
+        }),
+        question(`data.${name}.${id}.include`, 'choice', `Do captures replay ${name}'s ${id}, capturing the pages that reach it in each data scenario?`, { options: ['yes', 'no'], default: 'yes', app: name, when }),
+      )
+    }
   }
   return questions
 }
 
-/** What setup lists for later: each data source (consented when Sigma records it, spec D7), and each app whose capture is a later slice. */
+/** Where a source's recordings are stored unless the owner says otherwise. */
+const defaultStoreOf = (app: string, id: string): string => `sigma/${app}/data/${id}`
+
+/**
+ * The data sources setup asks about for `app` (spec D7): a web app's sources that carry its data
+ * and have a seam Sigma can point at its fixture server, and that the block has no decision for yet.
+ * A React Native app's are listed for later: its screens are captured from Storybook today.
+ */
+function askedSources(app: DiscoveredApp, entry: Record<string, unknown> | undefined): { id: string; source: DataSource; seam: string }[] {
+  if (!isWeb(app)) return []
+  const decided = isRecord(entry?.['data']) ? entry['data'] : {}
+  return app.dataSources.flatMap((source) => {
+    const seam = redirectSeamOf(source)
+    const id = dataSourceId(source)
+    return isDataSource(source) && seam !== null && decided[id] === undefined ? [{ id, source, seam }] : []
+  })
+}
+
+/**
+ * What setup lists for later: each data source it does not ask about (spec D7): a web app's source
+ * with no seam, with what it would need; a React Native app's sources, captured from Storybook today.
+ * A web app's source with a seam is asked about instead, and once decided is in the block. Then each
+ * app whose capture is a later slice.
+ */
 export function laterItems(scope: readonly DiscoveredApp[]): LaterItem[] {
   return scope.flatMap((app): LaterItem[] => [
-    ...app.dataSources.map((source): LaterItem => ({
-      app: app.name,
-      topic: 'data',
-      what: `${source.kind} ${source.client === null ? 'endpoint' : `via ${source.client}`}, ${source.seam.length === 0 ? 'no seam' : `seam ${source.seam.join(' ')}`}`,
-    })),
+    ...app.dataSources
+      .filter((source) => !isWeb(app) || !isDataSource(source) || redirectSeamOf(source) === null)
+      .map((source): LaterItem => {
+        const via = `${source.kind} ${source.client === null ? 'endpoint' : `via ${source.client}`}`
+        const seam = isWeb(app) && isDataSource(source) ? noSeamAdvice(source) : source.seam.length === 0 ? 'no seam' : `seam ${source.seam.join(' ')}`
+        return { app: app.name, topic: 'data', what: `${via}, ${seam}` }
+      }),
     ...(capturable(app)
       ? []
       : [
@@ -175,6 +222,8 @@ export function resolveAnswers(questions: readonly SetupQuestion[], answers: Set
     } else if (typeof given !== 'string') problems.push(`${asked.id} must be a string`)
     else if (asked.kind === 'choice' && !asked.options.includes(given)) problems.push(`${asked.id}: ${given} is not one of ${asked.options.join(', ')}`)
     else if (asked.id.startsWith('assets.') && given.trim() !== '' && !ASSETS_ANSWER.test(given.trim())) problems.push(`${asked.id} must be \`<bucket> <region> <host>\` or empty`)
+    else if (/^data\..+\.from$/.test(asked.id) && given.trim() !== '' && recordingRefusal(given.trim(), []) !== null) problems.push(`${asked.id}: ${recordingRefusal(given.trim(), []) ?? ''}`)
+    else if (/^data\..+\.store$/.test(asked.id) && given.trim() === '') problems.push(`${asked.id} must name a folder`)
     else valid.set(asked.id, given)
   }
   const effective = (asked: SetupQuestion | undefined): string | string[] | null | undefined => (asked === undefined ? undefined : (valid.get(asked.id) ?? (yes ? asked.default : undefined)))
@@ -495,13 +544,15 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
       files.push(writeOrCompare(hub, build, draftBuildConfig(app, capture === null ? null : answersOf.assets, path.posix.relative(path.posix.dirname(build), snapshot))))
       if (capture !== null) files.push(writeOrCompare(hub, capture, draftCaptureConfig(app, answersOf, `${out}/${app.name}`, snapshot)))
     }
+    const decided = dataDecisionsOf(app, entry, values)
+    const data = Object.keys(decided).length === 0 ? {} : { data: { ...(isRecord(entry?.['data']) ? entry['data'] : {}), ...decided } }
     if (entry === undefined) {
       // The repo is the name grimoire.config.json gives it (an app's name is its repo's), or `.` for the hub itself.
-      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort() } satisfies SigmaAppEntry)
+      entries.push({ name: app.name, repo: app.repo === '.' ? '.' : app.name, kind: app.kind, build, capture, exclude: [...excludedNow].sort(), ...data })
     } else {
       const at = entries.findIndex((candidate) => candidate['name'] === app.name)
       const added = excludedNow.filter((folder) => !entry.exclude.includes(folder))
-      if (at >= 0 && added.length > 0) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()] }
+      if (at >= 0 && (added.length > 0 || Object.keys(decided).length > 0)) entries[at] = { ...entry, exclude: [...entry.exclude, ...added.sort()], ...data }
     }
   }
   const existingPublish = existing?.raw['publish']
@@ -509,6 +560,34 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
   const block = { apps: entries, out, publish } as SigmaBlock
   const config = mergeBlock(hub, block, existing !== null)
   return { ...base, dryRun: false, files, block, config }
+}
+
+/** The decisions this run's answers make about `app`'s data sources: a yes with its backend, store and choice, or a no (recorded, so it is not asked again). */
+function dataDecisionsOf(app: DiscoveredApp, entry: Record<string, unknown> | undefined, values: Values): Record<string, SigmaDataEntry> {
+  const text = (id: string): string | null => {
+    const value = values.get(id)
+    return typeof value === 'string' ? value.trim() : null
+  }
+  return Object.fromEntries(
+    askedSources(app, entry).flatMap(({ id, source, seam }) => {
+      const at = `data.${app.name}.${id}`
+      const consent = text(`${at}.consent`)
+      if (consent === null) return []
+      const yes = consent === 'yes'
+      const from = yes ? text(`${at}.from`) : null
+      const decision: SigmaDataEntry = {
+        kind: source.kind,
+        seam,
+        consent: yes,
+        from: from === '' ? null : from,
+        store: (yes ? text(`${at}.store`) : null) ?? defaultStoreOf(app.name, id),
+        include: yes && text(`${at}.include`) === 'yes',
+        devHosts: [],
+        redact: [],
+      }
+      return [[id, decision]]
+    }),
+  )
 }
 
 function publishOf(values: Values): PublishTarget {
@@ -563,7 +642,7 @@ export function formatSetupReport(report: SetupReport): string {
   ]
   if (changeLines.length > 0) sections.push(changeLines.join('\n'))
   if (report.later.length > 0) {
-    sections.push(['Later, not asked now (a data source is consented when Sigma records it, spec D7):', ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
+    sections.push(["Later, not asked now (a React Native app's data comes with its screens from routes; a source with no seam stays out until the app exposes one, spec D7):", ...report.later.map((item) => `  ${item.app}: ${item.topic}: ${item.what}`)].join('\n'))
   }
   for (const hook of report.hooks) {
     if (hook.present) sections.push(`${hook.app}: Sigma's hook is in ${hook.preview}.`)
