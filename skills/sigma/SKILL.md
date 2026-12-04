@@ -10,7 +10,7 @@ Sigma replaces Figma in the long run: a read-only board of what each app really 
 What it does, each in a section below:
 
 - **Set up** a hub, and run setup again to update it.
-- **Capture** each app: a React Native app's Storybook stories on its pinned devices, a web app's pages in Chromium.
+- **Capture** each app: a React Native app's Storybook stories and its own routes on its pinned devices, a web app's pages in Chromium.
 - **Data**, recorded once with the owner's yes, then replayed at every capture.
 - **One board for every app**, with a "copy for Claude" reference on every element.
 - **Recapture** only what a change reaches, and show before and after.
@@ -35,10 +35,15 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 ## Capture a React Native app
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <capture config> [--platform ios|android|both]
+node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --config <capture config> [--platform ios|android|both] [--source stories|routes|all]
 ```
 
 - **Every Storybook story** is captured on the pinned simulator and emulator, through Metro started with Sigma's runtime.
+- **The app's own routes** are captured too when the capture config has a `routes` block (`--source routes` for them alone). Metro runs the app's normal root, Storybook off, its data seams pointed at Sigma's fixture server. Each state is a cold app: prepared by the hub's project module (`routes.project`, its `prepare(values)`), then its route opened by deep link.
+  - **A route is captured once per route scenario that names it** (`routes.scenarios`: the routes, their segments' values, the `prepare` values). Setup drafts one `default` scenario with the routes no story renders.
+  - **A route that needs a session** needs a scenario whose `prepare` the project module turns into one. Without it the app goes to sign-in, and the state fails as `redirected`.
+  - **A route whose file uses the gRPC stream** stays on its stories: the stream has no seam to replay. The board says so.
+  - Show the owner CONTRACT.md's route-mode section before writing a project module: it is the project's code, in the hub, never in the app.
 - **Never start a capture while another one uses the simulators or Metro.**
 
 ## Capture a web app

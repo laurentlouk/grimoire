@@ -195,6 +195,7 @@ The spec's six slices, with its first one split in two: the comparison ships fir
 - **gRPC streams** are recorded and replayed, or the screens that need them stay on Storybook states. The slice decides from a measured attempt (spec, edge cases).
 - **The reference project:** app screens without a story appear. The Screens view's gaps shrink.
 - **Demo:** an app screen with no story is on the board.
+- **Built (2026-12-04):** `sigma capture --source routes`, the capture config's `routes` block (route scenarios, the hub's project module), the runtime's route mode (CONTRACT.md). The gRPC stream has no seam (its address is compiled into the native client): its routes stay on stories (spec D7). Device verification is the orchestrator's run.
 
 ## After v1
 

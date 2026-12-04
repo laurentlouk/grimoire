@@ -66,6 +66,27 @@ Over the Storybook channel, relayed by the control server.
 - `sigma/collect`: the element tree and the story's issues. Answered by `sigma/tree`.
 - `sigma/motion`: motion on or off for one story. Answered by `sigma/motion-done`.
 
+## Route mode: the app's own routes, without Storybook
+
+`sigma capture --source routes` captures the app's expo-router routes (spec D3, D7). It needs **no line beyond the hook above**.
+
+- **The app's normal root must reach the hook module as it loads.** Any module the root layout imports, directly or not, may hold the two lines (the reference app's `constants/db.ts` imports `utils/sigma.ts`). If none does, add the same two lines to the root layout: nothing else.
+- **What Sigma sets up.** Metro starts on the app's normal root (its Storybook switch off, from the capture config's `routes.metro.env`), each replayed data seam (`EXPO_PUBLIC_*`) pointed at Sigma's fixture server; Expo inlines them as it bundles. Sigma's generated Metro config resolves `@grimoire/sigma-runtime/run` to a run module it writes: the runner's channel, the fixture server, and the hub's project module.
+- **The runtime, in route mode:**
+  - lets requests to the channel and the fixture server through the guard; any other `fetch` or `XMLHttpRequest` is blocked and recorded, as in a story capture;
+  - polls the runner's channel over HTTP (`POST /sigma/hello`, `GET /sigma/next`, `POST /sigma/answer`), through the app's own `fetch` taken before the guard;
+  - walks the tree from the app's root, read through React DevTools' global hook, which a development build installs (React Native's `setUpReactDevTools`). A build without it is refused, named;
+  - prepares each state through the hub's project module before its route opens.
+- **The hub's project module** (the capture config's `routes.project`) is the project's code, in the hub, bundled into the app for the run only. It may import the app's modules through the app's alias. It exports `prepare(values)`, called with the route scenario's `prepare` values (or `null`) once the app has started: a session, a consent already given. It must also keep native clients the guard cannot see offline (a gRPC stream).
+- **Each state starts from a cold app:** relaunched, configured, prepared, then its route opened by deep link (`<scheme>://<path>`). It is open once the app shows the component the route file exports by default; else it fails as `redirected`.
+- **Motion:** the system's Reduce Motion reads as on. Reanimated's is not forced (no decorator renders its config); the settle loop waits for animations to end.
+
+The runner sends, in route mode:
+
+- `sigma/configure`: as above.
+- `sigma/prepare`: `{ stateId, values }`. The guard's record starts afresh for the state, then the project module prepares it. Answered with the request id, or the error.
+- `sigma/collect`: `{ stateId }`. Answered with the tree walked from the app's root and the state's issues.
+
 ## Optional packages
 
 The runtime loads these only if the app has them.

@@ -83,6 +83,11 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 - **Guards:**
   - Recording never targets production, only a local or dev backend the owner names.
   - Recordings can hold personal data: the setup asks where they are stored and flags what must be scrubbed before they are committed.
+- **A gRPC stream is not replayed (decided in slice 7 from a measured attempt, 2026-12-04).** The reference app's stream runs in a native client (`native_client_lib`, Rust) whose address is built in at compile time (`option_env!("GRPC_PROTOCOL" | "GRPC_DOMAIN" | "GRPC_PORT")` in its `src/config.rs`); the JavaScript side passes a token and ids, never an address. There is no seam to point at a fixture server short of rebuilding the native binary, and a fixture server would have to speak TLS gRPC over HTTP/2 besides. So:
+  - a route whose own file uses the stream client is not captured from the route; the board says "needs the gRPC stream …: captured from its stories". On the reference app that is one route (`chat/direct/[userId]`);
+  - what a route reaches through shared code does not decide it: 48 of the reference app's 53 routes reach the stream client transitively (an alert helper, a message type), sign-in included;
+  - signed-out routes never start the stream (it needs a session). A signed-in route state does, against the backend the dev client was built with, outside the JavaScript guard: the hub's project module must keep it offline (CONTRACT.md, route mode).
+- **A route capture replays the same sources as the web's:** each seam the owner said yes to is pointed at the fixture server through Metro's env (Expo inlines `EXPO_PUBLIC_*` as it bundles). A query cache over the app's own fetcher (`@tanstack/react-query`) reaches the backend through that fetcher's seam, so it is no source of its own; any request to elsewhere is blocked and named by the guard.
 - Rejected:
   - **The real local backend at every capture.** It is heavy (the reference project's stack takes about 15 min), and its data moves between captures.
   - **Code-level mocks** (MSW in the app). They put a mock into the project.
@@ -111,7 +116,9 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Sigma's generated Metro config (`EXPO_OVERRIDE_METRO_CONFIG`, D8) resolves that name to Sigma's runtime through `resolver.resolveRequest`, watches its folder, and resolves its packages from the app's `node_modules`.
   - Probed on the reference app, 2026-12-04: with the override, the bundle contains the runtime; without it, the bundle builds and does not.
   - Metro's `getModulesRunBeforeMainModule` was probed first and rejected: it runs only modules already in the graph and never adds one.
-- **Sigma's runtime** holds the collector, the decorator, the network guard and the control-server client.
+- **Route mode needs no new line in the app** *(slice 7, 2026-12-04).* A capture of the app's own routes (no Storybook) loads the runtime through the same optional `require`, reached from the app's normal root: any module the root imports may hold the two lines (the reference app's `constants/db.ts` imports `utils/sigma.ts`); an app whose root reaches none adds the two lines to its root layout. Sigma's Metro config also resolves `@grimoire/sigma-runtime/run` to a module it writes per run (the runner's channel, the fixture server, the hub's project module); the runtime then polls the runner over plain HTTP, walks the tree from the app's root through React DevTools' global hook (a development build), and lets the fixture server through its guard.
+  - **The hub's project module** (code in the hub, bundled for the run only, the D9 split) prepares each state from the scenario's values: a session seeded through the app's own stores, never an edit of the app. Probed on the reference app, 2026-12-04: a hub module importing `@/context/identifier` is bundled with the app's alias resolved.
+- **Sigma's runtime** holds the collector, the decorator, the network guard, the control-server client and the route-mode channel client.
 - **The app's side** is plain values it owns:
   - capture mode, which is `sigma !== null`: loaded means a capture run, and no flag is read;
   - the still props it spreads;
@@ -206,7 +213,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
    - **Demo:** Claude changes a button's padding from a copied reference, and the board shows before and after.
 5. **Gate, PR diff and other open PRs.**
    - **Demo:** `gh pr create` on a UI change is blocked without a stamp. The PR board shows before and after, plus a badge for another PR touching the same component.
-6. **The RN app's screens without Storybook.** Routes plus replayed data, as on the web.
+6. **The RN app's screens without Storybook.** Routes plus replayed data, as on the web (built as the plan's slice 7: `sigma capture --source routes`).
    - **Demo:** an app screen with no story appears on the board.
 
 Then, outside v1: comments, flows and motion (the reference project's S6 and S7), and Figma retirement.
@@ -215,7 +222,8 @@ Then, outside v1: comments, flows and motion (the reference project's S6 and S7)
 
 - **Non-deterministic screens** (clocks, random, animations, fonts loading late) never settle. The settle loop's timeout fails the state, naming it, as in the reference project's canvas. Replayed data and the frozen clock are the cure, not a looser threshold.
 - **A recording goes stale** when the API changes. A replay miss fails the state, naming the request; the update re-records with consent.
-- **gRPC streams** (the RN app) are harder to record and replay than request/response. Slice 6 must prove it, or keep those screens on Storybook states.
+- **gRPC streams** (the RN app) are harder to record and replay than request/response. Slice 7 measured it: the stream's address is compiled into the native client, so there is no seam, and the screens that use it stay on Storybook states, the board saying so (D7).
+- **A route opened without what it needs** (a session) goes elsewhere, to sign-in. A route state is open only once the app shows the component its file exports by default; else it fails as `redirected`, naming it.
 - **`EXPO_OVERRIDE_METRO_CONFIG` disappears** in an Expo upgrade. The setup's check fails loudly and falls back to the consented generated folder (D8).
 - **Production builds minify component names.** The web driver captures only development builds and refuses otherwise.
 - **The same component, different looks.** Variants are deduplicated by image and tree; theme, locale and viewport are part of a state's identity.
