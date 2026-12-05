@@ -1,0 +1,15 @@
+{
+  "name": "grimoire-sigma-deps",
+  "private": true,
+  "description": "Run-time dependencies of Sigma: the TypeScript compiler API, which reads the project's components, stories and routes, and Playwright, which drives Chromium to capture a web app (the browser itself is downloaded only after the owner says yes: sigma install-browser). Not installed with the plugin: src/sigma/deps.ts installs it on first build into a per-user cache (npm ci --omit=dev against this lockfile), or uses tools/sigma/node_modules when present (CI, development). The dev dependencies are for the tests only: jsdom opens the built site as a browser would, and the fixture apps under tests/fixtures resolve from here what a real app resolves from its own node_modules (React's types, Tailwind, React Native's colour parser).",
+  "dependencies": {
+    "playwright": "1.65.1",
+    "typescript": "6.0.3"
+  },
+  "devDependencies": {
+    "@react-native/normalize-colors": "0.88.1",
+    "@types/react": "19.3.3",
+    "jsdom": "26.1.0",
+    "tailwindcss": "3.4.19"
+  }
+}

@@ -2,7 +2,7 @@
   "name": "grimoire",
   "private": true,
   "type": "module",
-  "description": "Repo tooling for the grimoire plugin: tests, the drift check, the eval generator, the log renderer, the harness manifest, the journal writer's and the ship lock's files, the engine build the Workflow tool runs, the TypeScript build (src/ into the files the runtimes run), the code graph CLI, the public map's builder, and the pre-push check. No runtime dependency: TypeScript and Node's types are dev dependencies, for the type check only (the build erases types with Node's own stripper); the graph's parser runtime lives in tools/graph/package.json.",
+  "description": "Repo tooling for the grimoire plugin: tests, the drift check, the eval generator, the log renderer, the harness manifest, the journal writer's and the ship lock's files, the engine build the Workflow tool runs, the TypeScript build (src/ into the files the runtimes run), the code graph CLI, the public map's builder, the pre-push check, and Sigma's local verification behind its stamp (sigma:verify). No runtime dependency: TypeScript and Node's types are dev dependencies, for the type check only (the build erases types with Node's own stripper); the graph's parser runtime lives in tools/graph/package.json.",
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
@@ -20,6 +20,7 @@
     "graph": "node --no-warnings tools/graph/graph.mjs",
     "site": "node --no-warnings scripts/build-site.mjs",
     "site:check": "node --no-warnings scripts/build-site.mjs --check",
+    "sigma:verify": "node scripts/sigma-verify.mjs",
     "hooks": "git config core.hooksPath .githooks"
   },
   "engines": {

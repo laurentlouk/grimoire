@@ -1,0 +1,11 @@
+{
+  "$comment": "Sigma, the design board tool, built as ES modules (.mjs) into tools/sigma/: Node's own types, at the version .nvmrc runs. The TypeScript compiler API's types come from Sigma's own pinned run-time dependency (npm ci --prefix tools/sigma), the version the build loads: they are erased, the built file imports nothing from it.",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "paths": { "typescript": ["../../tools/sigma/node_modules/typescript/lib/typescript.d.ts"] }
+  },
+  "include": ["**/*.ts"]
+}

@@ -3,3 +3,4 @@
 .grimoire/
 node_modules/
 _site/
+tools/sigma/.verify-green

@@ -2,6 +2,9 @@
   "$comment": "What scripts/build-ts.mjs builds: each entry (a .ts file, from src/) into the file its runtime reads (from the repository root). runtime: workflow (a Workflow tool script, .js) or node (an ES module, .mjs). Optional: comments (keep | strip, default keep), executable (default false), maxBytes. See src/README.md.",
   "targets": [
     { "entry": "workflows/stages/reconcile/main.ts", "out": "workflows/dist/reconcile.js", "runtime": "workflow" },
-    { "entry": "scripts/project-config.ts", "out": "scripts/project-config.mjs", "runtime": "node" }
+    { "entry": "scripts/project-config.ts", "out": "scripts/project-config.mjs", "runtime": "node" },
+    { "entry": "sigma/cli.ts", "out": "tools/sigma/sigma.mjs", "runtime": "node", "executable": true },
+    { "entry": "sigma/mcp/server.ts", "out": "tools/sigma/mcp.mjs", "runtime": "node", "executable": true },
+    { "entry": "sigma/hooks/require-sigma-gate.ts", "out": "tools/sigma/hooks/require-sigma-gate.mjs", "runtime": "node", "executable": true }
   ]
 }

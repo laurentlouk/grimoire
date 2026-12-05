@@ -1,0 +1,330 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · React Native · a capture run: Metro, each device, every story, the manifest
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Starts Metro itself (the app's config plus Sigma's runtime, its own free port, cache cleared),
+//  relaunches the dev client on it, sends the app the project's values, pins the status bar and
+//  the animations, captures each story until N screenshots in a row match, and writes
+//  `<out>/manifest.json`. The iPhone simulator must be booted and the Android emulator running.
+//  `resume` skips stories already captured from this code; `again` captures again and marks any
+//  story whose image changed as unstable.
+
+import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { parseArgs } from 'node:util'
+import { createClipRecording, type ScreenRecorder } from '../../capture/clip.ts'
+import { readGitInfo } from '../../capture/git.ts'
+import { captureAll } from '../../capture/loop.ts'
+import { buildManifest, clipReport, repeatedImageRuns } from '../../capture/manifest.ts'
+import { loadQuarantine } from '../../capture/quarantine.ts'
+import { createFsStore } from '../../capture/store.ts'
+import { transcodeClip } from '../../capture/transcode.ts'
+import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
+import type { SigmaCaptureConfig } from '../../config.ts'
+import type { NativePlatform } from '../../types.ts'
+import { createHttpControl } from './control.ts'
+import { createAndroidDevice, createIosDevice } from './devices.ts'
+import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
+import { launchCommands, type LaunchTarget } from './launch.ts'
+import { freePort, metroOverrideHonoured, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
+import { prepareAndroid, prepareIos, type Restore } from './prepare-device.ts'
+import type { AppConfig } from './protocol.ts'
+import { createAndroidRecorder, createIosRecorder } from './record.ts'
+import { ROUTE_STATE_PREFIX } from './route-states.ts'
+import { spawnProcess } from './spawn.ts'
+import { type AppChannel, createWsTreeSource, type WebSocketCtor } from './tree-source.ts'
+
+export const CAPTURE_USAGE =
+  'usage: sigma capture --hub <dir> --app <app root> --config <capture config> [--platform ios|android|both] [--source stories|routes|all] [--resume] [--again] [--only <regex>] [--out <dir>]\n'
+
+export type CaptureArgs = {
+  hub: string
+  app: string
+  config: string
+  platforms: NativePlatform[]
+  resume: boolean
+  again: boolean
+  /** A regular expression on story ids: only those are captured. */
+  only: string | null
+  /** Where captures land, instead of the config's `outDir`. */
+  out: string | null
+  /** What is captured: the Storybook stories, the app's own routes (the config's `routes`), or both (routes only when the config has them). */
+  source: 'stories' | 'routes' | 'all'
+}
+
+/** The command line of `sigma capture`, checked; throws naming what is wrong. */
+export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      hub: { type: 'string' },
+      app: { type: 'string' },
+      config: { type: 'string' },
+      platform: { type: 'string', default: 'both' },
+      source: { type: 'string', default: 'all' },
+      out: { type: 'string' },
+      only: { type: 'string' },
+      resume: { type: 'boolean', default: false },
+      again: { type: 'boolean', default: false },
+    },
+  })
+  const [extra] = positionals
+  if (extra !== undefined) throw new Error(`unexpected argument ${extra}`)
+  const { hub, app, config } = values
+  if (hub === undefined) throw new Error('--hub is required')
+  if (app === undefined) throw new Error('--app is required')
+  if (config === undefined) throw new Error('--config is required')
+  const platforms: NativePlatform[] | null =
+    values.platform === 'both' ? ['ios', 'android'] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
+  if (platforms === null) throw new Error('--platform must be ios, android or both')
+  const only = values.only ?? null
+  if (only !== null) {
+    try {
+      new RegExp(only)
+    } catch {
+      throw new Error(`--only is not a regular expression: ${only}`)
+    }
+  }
+  const source = values.source
+  if (source !== 'stories' && source !== 'routes' && source !== 'all') throw new Error('--source must be stories, routes or all')
+  return { hub, app, config, platforms, resume: values.resume, again: values.again, only, out: values.out ?? null, source }
+}
+
+/** The quarantine file as git names it in the app's repository (relative to the app), or null when the app does not hold it. */
+export const quarantineExclusion = (appRoot: string, quarantineFile: string | null): string | null => {
+  if (quarantineFile === null) return null
+  const relative = path.relative(path.resolve(appRoot), path.resolve(quarantineFile))
+  return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/')
+}
+
+/** How long a relaunched app may take to show its first story: this many tries, this far apart. */
+const APP_WAIT_TRIES = 30
+const APP_WAIT_MS = 5000
+/**
+ * How many times the project's values are sent before the launch fails. A relaunched app can show
+ * a story before its runtime listens on the channel (seen on Android, story 581 of a full run).
+ */
+const CONFIGURE_TRIES = 6
+
+/**
+ * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
+ * app that was not running, is no error), then a select of the first story until the app shows
+ * it (it connects to the control server a while after it launches), then the project's values
+ * sent and applied. A relaunched app starts with none, so every launch sends them again, until it
+ * takes them. An app that never took them lacks the hook (the channel's reason says so); one that
+ * took them on an earlier launch is still loading or stuck, and the error says that instead.
+ */
+export const createLauncher = (deps: {
+  run: RunFn
+  commands: string[][]
+  control: ControlClient
+  channel: Pick<AppChannel, 'configure'>
+  values: AppConfig
+  firstStoryId: string | undefined
+  sleep: (ms: number) => Promise<void>
+}): (() => Promise<void>) => {
+  let configuredBefore = false
+  return async () => {
+    for (const [cmd, ...args] of deps.commands) await deps.run(cmd as string, args).catch(() => undefined)
+    const { firstStoryId } = deps
+    if (firstStoryId === undefined) return
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await deps.control.selectStory(firstStoryId)
+        break
+      } catch (error) {
+        if (attempt >= APP_WAIT_TRIES) throw error
+        await deps.sleep(APP_WAIT_MS)
+      }
+    }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await deps.channel.configure(deps.values)
+        configuredBefore = true
+        return
+      } catch (error) {
+        if (attempt >= CONFIGURE_TRIES) {
+          if (!configuredBefore) throw error
+          const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
+          throw new Error(
+            `After a relaunch the app showed a story but did not take the project values in ${CONFIGURE_TRIES} tries: it answered them before, so it is still loading or stuck, not missing its Sigma hook (last: ${reason})`,
+          )
+        }
+        await deps.sleep(APP_WAIT_MS)
+      }
+    }
+  }
+}
+
+export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** A scratch file the device tools write to, deleted once read. */
+export const scratchFile = (name = 'screenshot.png'): ScratchFile => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-shot-'))
+  const file = path.join(dir, name)
+  return {
+    path: file,
+    take: async () => {
+      const bytes = readFileSync(file)
+      rmSync(dir, { recursive: true, force: true })
+      return bytes
+    },
+  }
+}
+
+/** A pinned device, found running: its driver, its screen recorder, the launch commands, and how to prepare it (status bar, animations). */
+export type Target = { launchTarget: LaunchTarget; device: DeviceDriver; recorder: ScreenRecorder; commands: string[][]; prepare: () => Promise<Restore> }
+
+export const resolveTarget = async (platform: NativePlatform, metroPort: number, config: SigmaCaptureConfig, runIn: RunFn): Promise<Target> => {
+  if (platform === 'ios') {
+    const label = config.devices.ios
+    const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
+    return {
+      launchTarget: { platform, udid },
+      device: createIosDevice({ udid, label }, runIn, scratchFile),
+      recorder: createIosRecorder({ udid }, spawnProcess, scratchFile),
+      commands: launchCommands({ platform, udid }, metroPort, config.app),
+      prepare: () => prepareIos(udid, runIn),
+    }
+  }
+  const label = config.devices.android
+  const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
+  return {
+    launchTarget: { platform, serial },
+    device: createAndroidDevice({ serial, label }, runIn),
+    recorder: createAndroidRecorder({ serial }, spawnProcess, runIn, pause, scratchFile),
+    commands: launchCommands({ platform, serial }, metroPort, config.app),
+    prepare: () => prepareAndroid(serial, runIn),
+  }
+}
+
+/**
+ * Captures every story of the app on the pinned devices. Returns the process exit code: 1 when
+ * stories in a row show the same image (the app was probably stuck), else 0.
+ */
+export const runCapture = async (options: { args: CaptureArgs; config: SigmaCaptureConfig; runtimeDir: string; cacheDir: string; log: (line: string) => void; warn: (line: string) => void }): Promise<number> => {
+  const { args, config, log, warn } = options
+  const appRoot = path.resolve(args.app)
+  const runIn: RunFn = (cmd, cmdArgs) =>
+    new Promise((resolve, reject) => {
+      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
+
+  const outDir = args.out === null ? config.outDir : path.resolve(args.out)
+  mkdirSync(outDir, { recursive: true })
+  const store = createFsStore(outDir)
+  const git = await readGitInfo(runIn, quarantineExclusion(appRoot, config.quarantineFile))
+  // A route state's entry (`route-…`) belongs to the route capture (route-run.ts).
+  const quarantine = (config.quarantineFile === null ? [] : loadQuarantine(config.quarantineFile)).filter((held) => !held.id.startsWith(ROUTE_STATE_PREFIX))
+  const only = args.only === null ? null : new RegExp(args.only)
+
+  const expo = metroOverrideHonoured(appRoot)
+  if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
+  const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
+  const metroPort = await freePort()
+  log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
+  const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
+  // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
+  // route capture may follow in the same process, with its own.
+  // A signal puts back the device the run prepared (animations, the demo status bar) before it exits.
+  const interrupt = createInterrupt({ stop: () => metro.stop(), exit: (code) => process.exit(code), warn, restoreTimeoutMs: RESTORE_ON_INTERRUPT_MS })
+  const onSignal = (): void => {
+    void interrupt.interrupt()
+  }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
+  const control = createHttpControl(config.controlUrl, fetch)
+
+  try {
+    const index = await control.listStories()
+    const stories = index.filter((entry) => !only || only.test(entry.id))
+    log(`${stories.length} stories, code version ${git.versionKey}`)
+
+    for (const platform of args.platforms) {
+      const target = await resolveTarget(platform, metroPort, config, runIn)
+      const [terminate] = target.commands
+      // Registered before the device changes, so a signal during the preparation still undoes it.
+      const preparing = target.prepare()
+      interrupt.preparing(
+        preparing.then((undo) => async () => {
+          await undo()
+          if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
+        }),
+      )
+      await preparing
+      try {
+        const channel = createWsTreeSource({
+          url: config.controlUrl.replace(/^http/, 'ws'),
+          platform,
+          // Node's global WebSocket has the DOM's richer handler signatures.
+          WebSocketImpl: WebSocket as unknown as WebSocketCtor,
+          timeoutMs: config.treeTimeoutMs,
+          newRequestId: () => randomUUID(),
+        })
+        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, firstStoryId: stories[0]?.id, sleep: pause })
+        await launchApp()
+        await captureAll({
+          stories,
+          indexIds: index.map((entry) => entry.id),
+          quarantine,
+          ...(config.quarantineFile === null ? {} : { quarantineLabel: path.basename(config.quarantineFile) }),
+          control,
+          device: target.device,
+          trees: channel,
+          clips: createClipRecording({
+            recorder: target.recorder,
+            trees: channel,
+            transcode: (raw, motion) => transcodeClip({ raw, motion, run: runIn, scratch: scratchFile }),
+            store,
+            sleep: pause,
+          }),
+          store,
+          versionKey: git.versionKey,
+          settle: config.settle,
+          sleep: pause,
+          now: () => Date.now(),
+          recover: launchApp,
+          relaunchAfterClip: platform === 'android',
+          restartEvery: config.restartEvery,
+          resume: args.resume,
+          again: args.again,
+          onProgress: (result, at, total) =>
+            log(
+              `[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`,
+            ),
+        })
+      } finally {
+        // The restore a signal would wait for, rather than exit under.
+        await interrupt.restore().catch((error: unknown) => warn(`restore failed: ${error instanceof Error ? error.message : String(error)}`))
+      }
+    }
+  } finally {
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    metro.stop()
+  }
+
+  const manifest = buildManifest({
+    git,
+    // The reference devices are pinned in config, whichever ran this time.
+    devices: { ios: config.devices.ios, android: config.devices.android },
+    results: [...store.list('ios'), ...store.list('android')],
+  })
+  writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  const stuck = repeatedImageRuns(manifest.stories)
+  for (const group of stuck) {
+    warn(
+      `${group.platform}: ${group.ids.length} stories in a row show the same image ${group.hash} (${group.ids[0]} to ${group.ids[group.ids.length - 1]}): the app was probably stuck on one screen`,
+    )
+  }
+  for (const [platform, summary] of Object.entries(manifest.platforms)) {
+    log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s (+${summary.clipSeconds} s recording clips) on ${summary.device}`)
+  }
+  for (const line of clipReport(manifest.stories)) log(line)
+  return stuck.length > 0 ? 1 : 0
+}

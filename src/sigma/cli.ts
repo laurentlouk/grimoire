@@ -1,0 +1,868 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma — the project's design board, built from its code
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  node tools/sigma/sigma.mjs compare <reference> <capture> [--explained <file>] [--json]
+//      → every difference between two capture folders, by content (stories, images, trees,
+//        platforms, catalog). Exit 0 when every difference is explained (or there is none),
+//        1 when one is not, 2 on a bad call. --json prints the list, each with its reason.
+//
+//  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config> [--name <app name>]
+//      → the board of a capture folder: <capture>/site/ (open index.html from disk), the catalog
+//        at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
+//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when built,
+//        1 when the build failed, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs build --hub <dir>
+//      → every captured app of the hub's sigma block built as above, then the board of them all,
+//        <out>/index.html (one tab per app) and <out>/board.json (components keyed by app and file).
+//
+//  node tools/sigma/sigma.mjs capture --hub <dir> --app <app root> --config <capture config>
+//                                     [--platform ios|android|both] [--resume] [--again] [--only <regex>] [--out <dir>]
+//      → every Storybook story of a React Native app captured on the pinned simulator and emulator:
+//        Metro started on the app's own config plus Sigma's runtime, the app sent the project's
+//        values, each story settled, its tree read, its clip recorded when it moves, all journalled
+//        into a capture folder (`<out>/manifest.json`). Exit 0 when done, 1 when the run failed or
+//        the app looked stuck, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs assets --hub <dir> --config <capture config>
+//      → the asset bucket the capture config names, listed read-only with the user's own `aws` CLI
+//        into the snapshot `sigma build` reads. Exit 0 when written, 1 when the listing failed, 2 on
+//        a bad call.
+//
+//  node tools/sigma/sigma.mjs align <capture> <ios|android> <story id regex>
+//      → how far each measured box is from where its background colour shows in the screenshot.
+//
+//  node tools/sigma/sigma.mjs discover --hub <dir> [--json] [--no-devices]
+//      → every app of the hub (the repos its grimoire.config.json lists, and the hub itself when it
+//        is one): its kind, Storybook and Sigma's hook, routes, components, tokens, data sources and
+//        creative-development candidates, plus the simulators and AVDs a capture can pin (listed,
+//        never booted; --no-devices skips them). Writes nothing. Exit 0, 1 when the hub cannot be
+//        read, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs setup --hub <dir> [--app <name>] [--yes] [--answers <json|file>] [--json] [--no-devices]
+//      → the discovery turned into the hub's files: the `sigma` block of grimoire.config.json
+//        (through scripts/config-merge.mjs, only ever growing) and each app's sigma/<name>/build.json
+//        and, for a React Native app with Storybook, capture.json. Without --answers or --yes it
+//        prints its questions and writes nothing. It never writes over a file (an existing one is
+//        compared with the draft), never edits an app (a missing Sigma hook is shown with the lines
+//        to add), and re-run it is the update. Exit 0, 1 when it failed, 2 on a bad call or answers.
+//
+//  node tools/sigma/sigma.mjs record --hub <dir> --app <name> --source <id> --scenario <name> [--from <url>] [--accept-findings]
+//      → one scenario of one data source recorded through a proxy, from a local or dev backend only,
+//        and only when the hub's sigma block records the owner's consent; personal data is scanned
+//        for (after the source's redact rules) and blocks the write until accepted. Exit 0 when
+//        written, 1 when nothing was, 2 on a bad call or a refusal.
+//
+//  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
+//      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
+//        the states their imports reach, captured again alone (`capture --only`), each before and
+//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt with a Changed
+//        view. A changed file that reaches no state yet may still change what renders (package.json,
+//        a config) is warned about on stderr: the states not captured again keep their old capture.
+//        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
+//
+//  node tools/sigma/sigma.mjs states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]
+//      → recapture's selection alone, as JSON: per app, the changed files, the states they reach, the
+//        files that reach none, and (`mayRender`) those of them that may still change what renders.
+//
+//  Spec: docs/specs/2026-12-04-sigma-design.md.
+
+import { execFile, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { AssetImageError, assetKeyOf, isAssetCdnUri, parseAssetImageError } from './asset-cdn.ts'
+import { runBuild, runHubBuild } from './build.ts'
+import { loadAssetBuilders, unionLiterals } from './catalog/asset-builders.ts'
+import { buildAssetCatalog } from './catalog/assets.ts'
+import { buildCatalog } from './catalog/build-catalog.ts'
+import { cropFileName, cropOf, cropPixels } from './catalog/crop.ts'
+import { colorConstantsOf, fontFacesOf, readDeclaredTokens, tailwindColorsOf, textStylesOf } from './catalog/declared-tokens.ts'
+import { openProject } from './catalog/project.ts'
+import { areaCandidateOf, groupsOf, isRouteFile, routePathOf } from './catalog/routes.ts'
+import { storyId, storyNameFromExport } from './catalog/story-id.ts'
+import { texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
+import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
+import { tokensOf } from './catalog/tokens.ts'
+import { buildWebCatalog } from './catalog/web-catalog.ts'
+import { evaluateCssLength, fluidTokens, loadWebToolchain, parseThemeTokens } from './catalog/web-theme.ts'
+import { alignmentLines, alignmentReport } from './capture/align.ts'
+import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
+import { createClipRecording } from './capture/clip.ts'
+import { readGitInfo } from './capture/git.ts'
+import { StateFailedError, TreeTimeoutError, captureAll, levelOf } from './capture/loop.ts'
+import { buildManifest, clipReport, repeatedImageRuns } from './capture/manifest.ts'
+import { MAX_MOTION_SECONDS, parseMotion } from './capture/motion.ts'
+import { loadQuarantine } from './capture/quarantine.ts'
+import { SettleTimeoutError, imageHash, settle } from './capture/settle.ts'
+import { createFsStore } from './capture/store.ts'
+import { parseLeadingFreeze, transcodeClip } from './capture/transcode.ts'
+import { compareCaptures, explanationFor, formatReport, readExplanations } from './compare.ts'
+import { isWebCaptureConfig, parseBuildConfig, parseCaptureConfig, parseWebCaptureConfig, readBuildConfig, readCaptureConfig, readWebCaptureConfig } from './config.ts'
+import { browserConsentText, findSigmaDeps, installChromium, installedChromium, loadPlaywright, loadTypeScript, sigmaBrowsersDir, sigmaCacheDir } from './deps.ts'
+import { createHttpControl } from './drivers/rn/control.ts'
+import { createAndroidDevice, createIosDevice } from './drivers/rn/devices.ts'
+import { findBootedSimulator, findEmulatorForAvd } from './drivers/rn/discover.ts'
+import { deepLinkCommand, launchCommands, reverseCommands } from './drivers/rn/launch.ts'
+import { freePort, metroEnv, metroOverrideHonoured, metroOverrideSource, runModuleSource, writeMetroOverride } from './drivers/rn/metro.ts'
+import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
+import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
+import { CAPTURE_USAGE, createLauncher, parseCaptureArgs, quarantineExclusion, runCapture } from './drivers/rn/run.ts'
+import { createInterrupt } from './drivers/rn/interrupt.ts'
+import { startRouteChannel } from './drivers/rn/route-channel.ts'
+import { createRouteSession } from './drivers/rn/route-session.ts'
+import { runRouteCapture } from './drivers/rn/route-run.ts'
+import { defaultExportName, planRouteStates, routeStateId } from './drivers/rn/route-states.ts'
+import { spawnProcess } from './drivers/rn/spawn.ts'
+import { WEB_CSS_PROPERTIES, webCollectorScript } from './drivers/web/collector.ts'
+import { parseCssGradients, webTreeNode } from './drivers/web/tree.ts'
+import { planWebStates } from './drivers/web/states.ts'
+import { startDevServer } from './drivers/web/server.ts'
+import { parseWebCaptureArgs, runWebCapture, WEB_CAPTURE_USAGE } from './drivers/web/run.ts'
+import { parseCssColor } from './css-color.ts'
+import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source.ts'
+import { boardHtml, boardIndex, writeBoard } from './generator/board.ts'
+import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops, writeSite } from './generator/site.ts'
+import { buildStoryIndex } from './generator/story-index.ts'
+import { flattenTree } from './inspect.ts'
+import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
+import { draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
+import type { SetupAnswers } from './setup/types.ts'
+import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
+import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
+import { findDeclarations } from './sources.ts'
+import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection, renderingUnreached } from './reach.ts'
+import { hubApp, readHub } from './hub.ts'
+import { changedFiles, runRecapture } from './recapture.ts'
+import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
+import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
+import { loadAnswerSet, readAnswersFile, storedRequestKey } from './data/answers.ts'
+import { selectScenario, startFixtureServer, takeMisses } from './data/fixture-server.ts'
+import { canonicalJson, requestKey } from './data/keys.ts'
+import { appDataForCapture, dataSourceId, isDataSource, noSeamAdvice, parseDataBlock, readAppData, redirectSeamOf } from './data/data-config.ts'
+import { redactAnswers, scanForPersonalData } from './data/pii.ts'
+import { recordedFrom, recordingRefusal, startRecordingProxy } from './data/record.ts'
+import { runRecordCommand } from './data/record-command.ts'
+import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
+import { runGate, type GateReport } from './gate/gate.ts'
+import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
+import { changesSince, excludeLocally, mergeBase, repoState } from './gate/repo.ts'
+import type { GhRunner } from './gate/others.ts'
+import { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
+import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
+import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
+
+// The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
+export {
+  alignmentLines,
+  alignmentReport,
+  areaCandidateOf,
+  boardHtml,
+  boardIndex,
+  AssetImageError,
+  assetKeyOf,
+  buildAssetCatalog,
+  buildCatalog,
+  buildImportGraph,
+  buildManifest,
+  buildStoryIndex,
+  buildTokenInventory,
+  changedFiles,
+  buildWebCatalog,
+  captureAll,
+  clipReport,
+  colorConstantsOf,
+  colorId,
+  componentNamesOf,
+  compareCaptures,
+  createAndroidDevice,
+  createAndroidRecorder,
+  createAwsBucket,
+  createClipRecording,
+  createFsStore,
+  createHttpControl,
+  createIosDevice,
+  createIosRecorder,
+  createLauncher,
+  createInterrupt,
+  createRouteSession,
+  createWsTreeSource,
+  cropFileName,
+  cropOf,
+  cropPixels,
+  cropRaster,
+  defaultExportName,
+  decodePng,
+  deepLinkCommand,
+  dependentsOf,
+  devicesOf,
+  discoverApp,
+  discoverHub,
+  discoverPages,
+  draftBuildConfig,
+  draftCaptureConfig,
+  draftWebCaptureConfig,
+  elementPaths,
+  encodePng,
+  evaluateCssLength,
+  findBootedSimulator,
+  findDeclarations,
+  findEmulatorForAvd,
+  findSigmaDeps,
+  flattenTree,
+  fluidTokens,
+  fontFacesOf,
+  formatDiscovery,
+  formatRef,
+  formatReport,
+  formatSetupReport,
+  freePort,
+  groupsOf,
+  hasVisibleContent,
+  hookLinesOf,
+  hubApp,
+  imageHash,
+  indexHtml,
+  isAssetCdnUri,
+  installedChromium,
+  isWebCaptureConfig,
+  isRouteFile,
+  jsonDifferences,
+  laterItems,
+  launchCommands,
+  levelOf,
+  listAssetSnapshot,
+  listDeviceInventory,
+  loadAssetBuilders,
+  loadPlaywright,
+  loadQuarantine,
+  loadToolchain,
+  loadWebToolchain,
+  loadTypeScript,
+  MAX_MOTION_SECONDS,
+  metroEnv,
+  metroOverrideHonoured,
+  metroOverrideSource,
+  missingHookMessage,
+  openProject,
+  onlyPattern,
+  ownerResolver,
+  paintedNodes,
+  paletteOf,
+  parseAssetImageError,
+  parseAvds,
+  parseCssColor,
+  parseCssGradients,
+  parseBuildConfig,
+  parseCaptureArgs,
+  parseCaptureConfig,
+  parseLeadingFreeze,
+  parseMotion,
+  parseRef,
+  parseSimctlDevices,
+  parseThemeTokens,
+  parseWebCaptureArgs,
+  parseWebCaptureConfig,
+  planRouteStates,
+  planWebStates,
+  prepareAndroid,
+  prepareIos,
+  quarantineExclusion,
+  readBuildConfig,
+  readCaptureConfig,
+  readCaptureManifest,
+  readDeclaredTokens,
+  readGitInfo,
+  readHub,
+  readHubConfig,
+  readPngSize,
+  readTreeOf,
+  readWebCaptureConfig,
+  recaptureSelection,
+  renderingUnreached,
+  repeatedImageRuns,
+  resolveAnswers,
+  resolveElementPath,
+  reverseCommands,
+  routePathOf,
+  routeStateId,
+  runModuleSource,
+  runBuild,
+  runHubBuild,
+  runRecapture,
+  runSetup,
+  runWebCapture,
+  scalesOf,
+  settle,
+  SettleTimeoutError,
+  SetupAnswerError,
+  setupQuestions,
+  sigmaBrowsersDir,
+  sigmaCacheDir,
+  spawnProcess,
+  startDevServer,
+  startRouteChannel,
+  StateFailedError,
+  storyArea,
+  storyDataScript,
+  storyId,
+  storyNameFromExport,
+  tailwindColorsOf,
+  textStylesOf,
+  texturePathIn,
+  textureSizeIn,
+  tokensOf,
+  transcodeClip,
+  TreeTimeoutError,
+  unionLiterals,
+  WEB_CSS_PROPERTIES,
+  webCollectorScript,
+  webTreeNode,
+  writeBoard,
+  writeCrops,
+  writeMetroOverride,
+  writeSite,
+}
+
+// Replayed data (spec D7): the fixture server, recording, the personal-data scan, the data config.
+export {
+  appDataForCapture,
+  canonicalJson,
+  dataSourceId,
+  isDataSource,
+  loadAnswerSet,
+  noSeamAdvice,
+  parseDataBlock,
+  readAnswersFile,
+  readAppData,
+  recordedFrom,
+  recordingRefusal,
+  redactAnswers,
+  redirectSeamOf,
+  requestKey,
+  scanForPersonalData,
+  selectScenario,
+  startFixtureServer,
+  startRecordingProxy,
+  storedRequestKey,
+  takeMisses,
+}
+
+// The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
+export { changesSince, excludeLocally, mergeBase, publishBoard, repoState, runGate, urlSlug }
+export { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline }
+export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
+export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
+
+const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
+
+function compareMain(args: string[]): number {
+  const at = args.indexOf('--explained')
+  const explainedFile = at >= 0 ? args[at + 1] : undefined
+  if (at >= 0 && explainedFile === undefined) {
+    process.stderr.write(COMPARE_USAGE)
+    return 2
+  }
+  const json = args.includes('--json')
+  const dirs = args.filter((arg, index) => arg !== '--json' && arg !== '--explained' && !(at >= 0 && index === at + 1))
+  const [reference, capture] = dirs
+  if (dirs.length !== 2 || reference === undefined || capture === undefined) {
+    process.stderr.write(COMPARE_USAGE)
+    return 2
+  }
+  try {
+    const explanations = explainedFile === undefined ? [] : readExplanations(explainedFile)
+    const differences = compareCaptures(resolve(reference), resolve(capture))
+    const out = json
+      ? `${JSON.stringify(differences.map((difference) => ({ ...difference, explained: explanationFor(difference, explanations) })), null, 2)}\n`
+      : formatReport(differences, explanations)
+    process.stdout.write(out)
+    return differences.some((difference) => explanationFor(difference, explanations) === null) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma compare: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 2
+  }
+}
+
+const BUILD_USAGE = 'usage: sigma build <capture> --app <app root> --config <build config> [--name <app name>]\n       sigma build --hub <dir>\n'
+
+async function buildMain(args: string[]): Promise<number> {
+  const valueOf = (flag: string): string | undefined => {
+    const at = args.indexOf(flag)
+    return at >= 0 ? args[at + 1] : undefined
+  }
+  const log = (line: string): void => {
+    process.stderr.write(`sigma build: ${line}\n`)
+  }
+  const hub = valueOf('--hub')
+  if (args.includes('--hub')) {
+    if (args.length !== 2 || hub === undefined || hub.startsWith('--')) {
+      process.stderr.write(BUILD_USAGE)
+      return 2
+    }
+    try {
+      // At each build, the other open PRs of each app's repo badge what they reach (spec D12).
+      const result = await runHubBuild({ hub, log, others: { gh: realGh, now: () => new Date() } })
+      for (const app of result.apps) process.stdout.write('missing' in app ? `${app.name}: not captured yet (no ${app.missing})\n` : `${app.name}: ${app.index}\n`)
+      process.stdout.write(`${result.board}\n`)
+      return 0
+    } catch (error) {
+      process.stderr.write(`sigma build: ${error instanceof Error ? error.message : String(error)}\n`)
+      return 1
+    }
+  }
+  const app = valueOf('--app')
+  const configFile = valueOf('--config')
+  const name = valueOf('--name')
+  const takesValue = new Set(['--app', '--config', '--name'])
+  const dirs = args.filter((arg, index) => !arg.startsWith('--') && !takesValue.has(args[index - 1] ?? ''))
+  const [capture] = dirs
+  if (dirs.length !== 1 || capture === undefined || app === undefined || configFile === undefined || app.startsWith('--') || configFile.startsWith('--') || (args.includes('--name') && (name === undefined || name.startsWith('--')))) {
+    process.stderr.write(BUILD_USAGE)
+    return 2
+  }
+  try {
+    const config = readBuildConfig(configFile)
+    // An app's name defaults to its build config's folder, as setup lays the hub out (sigma/<name>/build.json).
+    const result = await runBuild({ captureDir: capture, appRoot: app, config, name: name ?? basename(dirname(resolve(configFile))), log })
+    const { crops } = result
+    process.stdout.write(`crops: ${crops.written} written, ${crops.existing} already there, ${(crops.bytes / 1e6).toFixed(1)} MB\n${result.index}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma build: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/** Sigma's React Native runtime, beside this built file: what the generated Metro config resolves the app's hook to. */
+const RUNTIME_DIR = fileURLToPath(new URL('./app', import.meta.url))
+
+/** `sigma capture` on a web capture config (it says `"platform": "web"`): every page of the app in Chromium. */
+async function webCaptureMain(args: string[], configFile: string, hub: string): Promise<number> {
+  let parsed: ReturnType<typeof parseWebCaptureArgs>
+  try {
+    parsed = parseWebCaptureArgs(args)
+  } catch (error) {
+    process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n${WEB_CAPTURE_USAGE}`)
+    return 2
+  }
+  try {
+    const config = readWebCaptureConfig(configFile, resolve(hub))
+    // The owner's data decisions: the hub's sigma block entry whose capture config this is.
+    const found = appDataForCapture(resolve(hub), configFile)
+    const data = found === null ? null : { hub: resolve(hub), entries: found.data }
+    return await runWebCapture({ args: parsed, config, data, log: (line) => process.stdout.write(`${line}\n`), warn: (line) => process.stderr.write(`${line}\n`) })
+  } catch (error) {
+    process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/** The JSON at `file`, or undefined when it cannot be read: the readers name the problem. */
+const peekJson = (file: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+async function captureMain(args: string[]): Promise<number> {
+  const configAt = args.indexOf('--config')
+  const hubAt = args.indexOf('--hub')
+  const configFile = configAt >= 0 ? args[configAt + 1] : undefined
+  const hub = hubAt >= 0 ? args[hubAt + 1] : undefined
+  if (configFile !== undefined && hub !== undefined && isWebCaptureConfig(peekJson(configFile))) return webCaptureMain(args, configFile, hub)
+  let parsed: ReturnType<typeof parseCaptureArgs>
+  try {
+    parsed = parseCaptureArgs(args)
+  } catch (error) {
+    process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n${CAPTURE_USAGE}`)
+    return 2
+  }
+  try {
+    const config = readCaptureConfig(parsed.config, resolve(parsed.hub))
+    const common = {
+      args: parsed,
+      config,
+      runtimeDir: RUNTIME_DIR,
+      cacheDir: sigmaCacheDir(),
+      log: (line: string) => process.stdout.write(`${line}\n`),
+      warn: (line: string) => process.stderr.write(`${line}\n`),
+    }
+    // Stories first (Storybook's Metro), then the app's own routes (its normal root): one capture folder.
+    const stories = parsed.source === 'routes' ? 0 : await runCapture(common)
+    if (parsed.source === 'stories' || (parsed.source === 'all' && config.routes === undefined)) return stories
+    const found = appDataForCapture(resolve(parsed.hub), parsed.config)
+    const routes = await runRouteCapture({ ...common, data: found === null ? null : { hub: resolve(parsed.hub), entries: found.data } })
+    return Math.max(stories, routes)
+  } catch (error) {
+    process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+const ASSETS_USAGE = 'usage: sigma assets --hub <dir> --config <capture config>\n'
+
+async function assetsMain(args: string[]): Promise<number> {
+  const valueOf = (flag: string): string | undefined => {
+    const at = args.indexOf(flag)
+    return at >= 0 ? args[at + 1] : undefined
+  }
+  const hub = valueOf('--hub')
+  const configFile = valueOf('--config')
+  if (args.length !== 4 || hub === undefined || configFile === undefined || hub.startsWith('--') || configFile.startsWith('--')) {
+    process.stderr.write(ASSETS_USAGE)
+    return 2
+  }
+  let bucketName = ''
+  const scratch = mkdtempSync(join(tmpdir(), 'sigma-assets-'))
+  try {
+    const { assets } = readCaptureConfig(configFile, resolve(hub))
+    if (assets === null) throw new Error(`${configFile} names no asset bucket (its \`assets\` is null)`)
+    bucketName = assets.bucket
+    let headers = 0
+    const bucket = createAwsBucket({
+      name: assets.bucket,
+      region: assets.region,
+      exec: (awsArgs) =>
+        new Promise((done, fail) => {
+          execFile('aws', awsArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 }, (error, stdout) => (error ? fail(error) : done(stdout)))
+        }),
+      tempFile: () => join(scratch, `header-${headers++}`),
+      readOutFile: async (file) => readFileSync(file),
+    })
+    const snapshot = await listAssetSnapshot({ bucket, name: assets.bucket, region: assets.region, host: assets.host, now: () => new Date() })
+    mkdirSync(dirname(assets.snapshot), { recursive: true })
+    writeFileSync(assets.snapshot, `${JSON.stringify(snapshot, null, 2)}\n`)
+    const folders = new Set(snapshot.objects.map((object) => object.folder))
+    process.stdout.write(`${snapshot.objects.length} assets in ${folders.size} folders of s3://${assets.bucket} -> ${assets.snapshot}\n`)
+    return 0
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    process.stderr.write(
+      bucketName === ''
+        ? `sigma assets: ${reason}\n`
+        : `sigma assets: could not list s3://${bucketName}: ${reason}\nIt needs the aws CLI signed in with read access to the bucket.\n`,
+    )
+    return 1
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+const ALIGN_USAGE = 'usage: sigma align <capture> <ios|android> <story id regex>\n'
+
+function alignMain(args: string[]): number {
+  const [capture, platform, pattern] = args
+  if (args.length !== 3 || capture === undefined || pattern === undefined || (platform !== 'ios' && platform !== 'android')) {
+    process.stderr.write(ALIGN_USAGE)
+    return 2
+  }
+  try {
+    process.stdout.write(`${alignmentLines(resolve(capture), platform, new RegExp(pattern)).join('\n')}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma align: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+const DISCOVER_USAGE = 'usage: sigma discover --hub <dir> [--json] [--no-devices]\n'
+
+function discoverMain(args: string[]): number {
+  const at = args.indexOf('--hub')
+  const hub = at >= 0 ? args[at + 1] : undefined
+  const flags = args.filter((_arg, index) => index !== at && index !== at + 1)
+  if (hub === undefined || hub.startsWith('--') || flags.some((flag) => flag !== '--json' && flag !== '--no-devices')) {
+    process.stderr.write(DISCOVER_USAGE)
+    return 2
+  }
+  try {
+    const discovery = discoverHub(resolve(hub), { inventory: flags.includes('--no-devices') ? null : listDeviceInventory() })
+    process.stdout.write(flags.includes('--json') ? `${JSON.stringify(discovery, null, 2)}\n` : formatDiscovery(discovery))
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma discover: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+const SETUP_USAGE = 'usage: sigma setup --hub <dir> [--app <name>] [--yes] [--answers <json|file>] [--json] [--no-devices]\n'
+
+/** `--answers`: inline JSON (it starts with `{`), else a file holding it; an object of strings and lists of strings. */
+function readAnswers(value: string): SetupAnswers {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(value, 'utf8'))
+  } catch {
+    throw new SetupAnswerError('--answers is neither JSON nor a readable file')
+  }
+  const fits = (item: unknown): boolean => typeof item === 'string' || (Array.isArray(item) && item.every((inner) => typeof inner === 'string'))
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || !Object.values(parsed).every(fits)) {
+    throw new SetupAnswerError('--answers must be a JSON object of strings and lists of strings, keyed by question id')
+  }
+  return parsed as SetupAnswers
+}
+
+function setupMain(args: string[]): number {
+  const takesValue = new Set(['--hub', '--app', '--answers'])
+  const flags = new Set(['--yes', '--json', '--no-devices'])
+  const given = new Map<string, string>()
+  const switches = new Set<string>()
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? ''
+    const value = args[at + 1]
+    if (takesValue.has(arg) && value !== undefined && !value.startsWith('--')) {
+      given.set(arg, value)
+      at++
+    } else if (flags.has(arg)) switches.add(arg)
+    else {
+      process.stderr.write(SETUP_USAGE)
+      return 2
+    }
+  }
+  const hub = given.get('--hub')
+  if (hub === undefined) {
+    process.stderr.write(SETUP_USAGE)
+    return 2
+  }
+  try {
+    const answersArg = given.get('--answers')
+    const answers = answersArg === undefined ? null : readAnswers(answersArg)
+    const root = resolve(hub)
+    const discovery = discoverHub(root, { inventory: switches.has('--no-devices') ? null : listDeviceInventory() })
+    const report = runSetup({ hub: root, discovery, only: given.get('--app') ?? null, answers, yes: switches.has('--yes') })
+    process.stdout.write(switches.has('--json') ? `${JSON.stringify(report, null, 2)}\n` : formatSetupReport(report))
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma setup: ${error instanceof Error ? error.message : String(error)}\n`)
+    return error instanceof SetupAnswerError ? 2 : 1
+  }
+}
+
+const INSTALL_BROWSER_USAGE = 'usage: sigma install-browser [--yes]\n'
+
+async function installBrowserMain(args: string[]): Promise<number> {
+  if (args.some((arg) => arg !== '--yes')) {
+    process.stderr.write(INSTALL_BROWSER_USAGE)
+    return 2
+  }
+  try {
+    const playwright = await loadPlaywright({ log: (line) => process.stderr.write(`sigma: ${line}\n`) })
+    const installed = installedChromium(playwright)
+    if (installed !== null) {
+      process.stdout.write(`Chromium is installed: ${installed}\n`)
+      return 0
+    }
+    if (!args.includes('--yes')) {
+      process.stdout.write(`Chromium is not installed. Capturing a web app needs it: ${browserConsentText()}\nRun again with --yes to download it.\n`)
+      return 1
+    }
+    installChromium((line) => process.stderr.write(`sigma: ${line}\n`))
+    process.stdout.write(`Chromium is installed: ${installedChromium(playwright) ?? playwright.chromium.executablePath()}\n`)
+    return 0
+  } catch (error) {
+    process.stderr.write(`sigma install-browser: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'
+const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]\n'
+
+/** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. */
+async function recaptureMain(args: string[], statesOnly: boolean): Promise<number> {
+  const usage = statesOnly ? STATES_USAGE : RECAPTURE_USAGE
+  const takesValue = new Set(['--hub', '--app', '--since', '--files'])
+  const given = new Map<string, string>()
+  let dryRun = statesOnly
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? ''
+    const value = args[at + 1]
+    if (takesValue.has(arg) && value !== undefined && !value.startsWith('--')) {
+      given.set(arg, value)
+      at++
+    } else if (arg === '--dry-run' && !statesOnly) dryRun = true
+    else {
+      process.stderr.write(usage)
+      return 2
+    }
+  }
+  const hub = given.get('--hub')
+  if (hub === undefined) {
+    process.stderr.write(usage)
+    return 2
+  }
+  try {
+    const files = given.get('--files')
+    const report = await runRecapture({
+      hub,
+      app: given.get('--app') ?? null,
+      since: given.get('--since') ?? 'HEAD',
+      files: files === undefined ? null : files.split(',').map((file) => file.trim()).filter((file) => file !== ''),
+      dryRun,
+      // The capture runs as its own command, its output shown as it goes.
+      capture: captureCommand,
+      now: () => new Date(),
+      others: { gh: realGh, now: () => new Date() },
+      log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
+    })
+    if (statesOnly) {
+      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) }]))
+      process.stdout.write(`${JSON.stringify(out, null, 2)}\n`)
+      return 0
+    }
+    for (const app of report.apps) {
+      const reached = app.selection === null ? `skipped: ${app.skipped ?? ''}` : `${app.changed.length} changed files reach ${app.selection.states.length} states`
+      const outcome = app.captured ? `, captured again, recorded in ${app.record ?? ''}` : app.exit !== undefined ? `, the capture failed (exit ${app.exit}): nothing recorded` : ''
+      process.stdout.write(`${app.name}: ${reached}${outcome}\n`)
+      for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
+    }
+    if (report.board !== null) process.stdout.write(`${report.board}\n`)
+    return report.apps.some((app) => app.exit !== undefined && app.exit !== 0) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma ${statesOnly ? 'states' : 'recapture'}: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/** Runs a program, its output kept; `missing` when it is not installed. Never through a shell. */
+const runProgram = (file: string, args: string[], cwd: string | undefined): Promise<ExecResult> =>
+  new Promise((done) => {
+    let stdout = ''
+    let stderr = ''
+    const child = spawn(file, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
+    child.on('error', (error: NodeJS.ErrnoException) => done({ code: null, stdout, stderr: error.message, missing: error.code === 'ENOENT' }))
+    child.on('close', (code) => done({ code, stdout, stderr }))
+  })
+
+/** The user's own gh (SIGMA_GH names another, a test's fake). */
+const realGh: GhRunner = async (args, cwd) => {
+  const result = await runProgram(process.env['SIGMA_GH'] ?? 'gh', args, cwd)
+  return { ...result, missing: result.missing === true }
+}
+const realExec: Exec = (file, args, options) => runProgram(file, args, options.cwd)
+
+/** `sigma capture` run as its own command, its output shown as it goes. */
+const captureCommand = (captureArgs: string[]): Promise<number> =>
+  new Promise((done) => {
+    spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
+  })
+
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>]\n'
+
+/** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
+async function gateMain(args: string[]): Promise<number> {
+  const given = new Map<string, string>()
+  for (let at = 0; at < args.length; at += 2) {
+    const flag = args[at] ?? ''
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(GATE_USAGE)
+      return 2
+    }
+    given.set(flag, value)
+  }
+  const hub = given.get('--hub')
+  const lockWait = Number(given.get('--lock-wait') ?? '0')
+  if (hub === undefined || !Number.isFinite(lockWait) || lockWait < 0) {
+    process.stderr.write(GATE_USAGE)
+    return 2
+  }
+  let report: GateReport
+  try {
+    report = await runGate({
+      hub,
+      app: given.get('--app') ?? null,
+      lockWait,
+      lockDir: gateLockDir(process.env),
+      pid: process.pid,
+      capture: captureCommand,
+      gh: realGh,
+      exec: realExec,
+      now: () => new Date(),
+      log: (line) => process.stderr.write(`sigma gate: ${line}\n`),
+    })
+  } catch (error) {
+    process.stderr.write(`sigma gate: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+  for (const note of report.notes) process.stderr.write(`sigma gate: note: ${note}\n`)
+  for (const warning of report.warnings) process.stderr.write(warning)
+  if (report.status !== 'stamped') {
+    process.stderr.write(`sigma gate: ${report.message}\n`)
+    return 1
+  }
+  for (const app of report.apps) process.stdout.write(`${app.name}: ${app.mode === 'recapture' ? 'captured again where the PR reaches, against the baseline' : 'captured whole'}\n`)
+  for (const stamp of report.stamps) process.stdout.write(`stamped ${stamp.file} (tree ${stamp.tree})\n`)
+  process.stdout.write(`preview: ${report.preview ?? ''}\n`)
+  return 0
+}
+
+const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>]\n'
+
+/** `sigma baseline`: main's board recorded as each app's baseline. */
+function baselineMain(args: string[]): number {
+  const given = new Map<string, string>()
+  for (let at = 0; at < args.length; at += 2) {
+    const flag = args[at] ?? ''
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--ref'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(BASELINE_USAGE)
+      return 2
+    }
+    given.set(flag, value)
+  }
+  const hub = given.get('--hub')
+  if (hub === undefined) {
+    process.stderr.write(BASELINE_USAGE)
+    return 2
+  }
+  try {
+    const report = runBaseline({ hub, app: given.get('--app') ?? null, ref: given.get('--ref') ?? 'main', now: () => new Date() })
+    for (const app of report.apps) process.stdout.write('recorded' in app ? `${app.name}: baseline recorded in ${app.recorded}\n` : `${app.name}: skipped: ${app.skipped}\n`)
+    return report.apps.some((app) => 'skipped' in app) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma baseline: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [command, ...rest] = argv
+  if (command === 'install-browser') return installBrowserMain(rest)
+  if (command === 'compare') return compareMain(rest)
+  if (command === 'build') return buildMain(rest)
+  if (command === 'capture') return captureMain(rest)
+  if (command === 'assets') return assetsMain(rest)
+  if (command === 'align') return alignMain(rest)
+  if (command === 'discover') return discoverMain(rest)
+  if (command === 'setup') return setupMain(rest)
+  if (command === 'recapture') return recaptureMain(rest, false)
+  if (command === 'states') return recaptureMain(rest, true)
+  if (command === 'baseline') return baselineMain(rest)
+  if (command === 'gate') return gateMain(rest)
+  if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
+  process.stderr.write(
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
+  )
+  return 2
+}
+
+/** A reader that closes early (`| head`) is no error: what it wanted is written. */
+const quietOnClosedPipe = (stream: NodeJS.WriteStream): void => {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EPIPE') process.exit(process.exitCode ?? 0)
+    throw error
+  })
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  quietOnClosedPipe(process.stdout)
+  process.exitCode = await main(process.argv.slice(2))
+}

@@ -1,0 +1,96 @@
+// grimoire · what the gate's tests share: the fixture app copied into a git repo of its own (its
+// toolchain linked from tools/sigma/node_modules), a hub over it with a capture of two iOS stories,
+// a fake capture that redraws what `--only` matches, and a fake gh.
+import { execFileSync } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { FIXTURE_APP, fixtureConfig, story, testPng } from './support.mjs'
+
+const NODE_MODULES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'node_modules')
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+
+export const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+/** The fixture app in a git repo of its own, committed on `main`. */
+export function appRepo() {
+  const root = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-gate-app-')), 'app')
+  cpSync(FIXTURE_APP, root, { recursive: true })
+  symlinkSync(NODE_MODULES, path.join(root, 'node_modules'))
+  writeFileSync(path.join(root, '.gitignore'), 'node_modules\n')
+  git(root, 'init', '-q', '-b', 'main')
+  git(root, 'add', '.')
+  git(root, 'commit', '-qm', 'main')
+  return root
+}
+
+const json = (file, value) => {
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, `${JSON.stringify(value)}\n`)
+}
+
+export const STORY_IDS = ['atoms-pill--time', 'molecules-toggletabs--first-active']
+
+/** One captured iOS story, its image named `hash`. */
+const captured = (id, hash) => {
+  const [title, name] = id === 'atoms-pill--time' ? ['Atoms/Pill', 'Time'] : ['Molecules/ToggleTabs', 'First Active']
+  const entry = story(id, title, name, 'ios', { status: 'captured', hash })
+  entry.image = { hash, width: 4, height: 4 }
+  return entry
+}
+
+/** Writes a capture of the two stories into `dir`, as made from the app repo's HEAD, each image `<id>@<suffix>`. */
+export function writeCapture(dir, app, { suffix = 'main', versionKey = 'v1' } = {}) {
+  const stories = STORY_IDS.map((id) => captured(id, `${id}@${suffix}`))
+  const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  for (const entry of stories) {
+    json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey })
+    json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
+  }
+}
+
+/** A hub over the app repo, with its sigma block; `publish` its target. */
+export function hubOver(app, { publish = { target: 'local' }, entry = {} } = {}) {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-gate-hub-'))
+  json(path.join(hub, 'grimoire.config.json'), {
+    repos: [{ name: 'mobile', path: app }],
+    sigma: { apps: [{ name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [], ...entry }], out: 'sigma/captures', publish },
+  })
+  json(path.join(hub, 'sigma', 'mobile', 'build.json'), fixtureConfig())
+  json(path.join(hub, 'sigma', 'mobile', 'capture.json'), { outDir: 'sigma/captures/mobile' })
+  return { hub, dir: path.join(hub, 'sigma', 'captures', 'mobile'), out: path.join(hub, 'sigma', 'captures') }
+}
+
+/**
+ * A capture as `sigma capture` runs it on the app's current code: with `--only`, the matching
+ * stories redrawn (image `<id>@<suffix>`) and the manifest of the new version holding only them;
+ * without, every story redrawn.
+ */
+export const fakeCapture = (dir, app, calls, suffix = 'pr') => async (args) => {
+  calls.push(args)
+  const at = args.indexOf('--only')
+  const only = at >= 0 ? new RegExp(args[at + 1]) : null
+  const ids = STORY_IDS.filter((id) => only === null || only.test(id))
+  const stories = ids.map((id) => captured(id, `${id}@${suffix}`))
+  for (const entry of stories) {
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
+    json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: `v-${suffix}` })
+    json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+  }
+  const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  return 0
+}
+
+/** A gh that answers `answer` (a list of PRs, as `gh pr list --json` prints them) and records its calls. */
+export const fakeGh = (prs, calls = []) => async (args, cwd) => {
+  calls.push({ args, cwd })
+  return { code: 0, stdout: JSON.stringify(prs), stderr: '', missing: false }
+}
+
+export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))

@@ -9,6 +9,16 @@
       "env": {
         "GRIMOIRE_PROJECT_DIR": "${CLAUDE_PROJECT_DIR:-}"
       }
+    },
+    "sigma": {
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "${CLAUDE_PLUGIN_ROOT}/tools/sigma/mcp.mjs"
+      ],
+      "env": {
+        "GRIMOIRE_PROJECT_DIR": "${CLAUDE_PROJECT_DIR:-}"
+      }
     }
   }
 }

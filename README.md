@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-23-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-24-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -99,6 +99,7 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /grimoire:architecture  # an architecture diagram the code backs: drafted from the graph, refined from the code, checked
 /grimoire:data-model    # the data model map refined: lineage across stores, stores no extractor reads, every claim checked
 /grimoire:user-flows    # the product from the user's side: what they see, what moves them, the rules they must never break, checked
+/grimoire:sigma       # the design board built from the code: set up, capture, the board, copy for Claude, gate a UI PR
 /grimoire:manager    # the briefing: what is urgent, what to decide, what to hand to AI, ranked from the tracker
 /grimoire:explore    # after a release: use the app like a user from its feature map, file each bug it reproduces
 /grimoire:help       # not sure what comes next: reads where the project stands and names one skill
@@ -356,6 +357,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/architecture`](skills/architecture/SKILL.md) | An architecture diagram the code backs: drafted from the graph, refined by reading the code, checked against the index |
 | [`skills/data-model`](skills/data-model/SKILL.md) | The data model map refined with what no file declares (lineage across stores, relations no foreign key states, index purposes, local and production declarations of one table, stores no extractor reads), each claim cited and re-checked |
 | [`skills/user-flows`](skills/user-flows/SKILL.md) | The product from the user's side: what they see, what moves them, the rules they must never break, each step tied to the code and checked |
+| [`skills/sigma`](skills/sigma/SKILL.md) | Sigma, the design board built from the code: set up, capture each app, build the board, copy an element for Claude, recapture what a change reaches, gate a UI PR, compare two captures |
 | [`skills/explore`](skills/explore/SKILL.md) | After a release: use the build like a user from its feature map, and file each bug it reproduces |
 | [`skills/manager`](skills/manager/SKILL.md) | The briefing: tracker issues ranked and grouped by what the team owes, by read-only scouts and a tested script |
 | [`skills/help`](skills/help/SKILL.md) | Which skill next: reads where the project stands (setup, specs, plans, open PRs, loop runs) and names one, read-only |

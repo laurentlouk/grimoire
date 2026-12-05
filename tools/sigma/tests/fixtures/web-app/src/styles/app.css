@@ -1,0 +1,8 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-ink: #111827;
+  --color-paper: #fafafa;
+  --text-hero: clamp(32px, 6vw, 72px);
+  --text-hero--line-height: 1.1;
+}

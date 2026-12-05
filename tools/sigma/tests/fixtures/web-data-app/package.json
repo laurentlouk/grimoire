@@ -1,0 +1,13 @@
+{
+  "name": "web-data-fixture",
+  "private": true,
+  "scripts": {
+    "dev": "node server.mjs"
+  },
+  "dependencies": {
+    "next": "16.0.0",
+    "next-sanity": "11.0.0",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  }
+}

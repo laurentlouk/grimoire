@@ -25,8 +25,10 @@ jobs:
         with:
           node-version-file: .nvmrc
       # The repo has no runtime dependency; only the code graph's parser runtime is installed, for its tests
-      # and for the engine's and the TypeScript build's token proofs.
+      # and for the engine's and the TypeScript build's token proofs, and Sigma's (the TypeScript compiler API,
+      # and the toolchains its fixture apps resolve), for its tests.
       - run: npm ci --prefix tools/graph --no-audit --no-fund --ignore-scripts
+      - run: npm ci --prefix tools/sigma --no-audit --no-fund --ignore-scripts
       - run: npm test
       # every change that ships bumps the plugin version: compared with the PR's base, else main
       - run: npm run check
@@ -49,8 +51,11 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             tools/graph/package-lock.json
+            tools/sigma/package-lock.json
       - run: npm ci --no-audit --no-fund --ignore-scripts
       - run: npm ci --prefix tools/graph --no-audit --no-fund --ignore-scripts
+      # Sigma's sources type against its pinned TypeScript compiler API (src/sigma/tsconfig.json).
+      - run: npm ci --prefix tools/sigma --no-audit --no-fund --ignore-scripts
       - run: npm run typecheck
       - run: npm run build
       - name: The build changed nothing

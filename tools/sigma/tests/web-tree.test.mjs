@@ -1,0 +1,311 @@
+// grimoire · tests for the web tree: what the collector read in the page, mapped to the tree contract
+// the board reads (the React Native collector's), and the CSS colours and gradients it holds.
+//   Run:  node tools/sigma/tests/web-tree.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { sigma } from './support.mjs'
+
+const { parseCssColor, parseCssGradients, webTreeNode } = sigma
+
+const hex = (value) => (value === null ? null : `#${(value >>> 0).toString(16).padStart(8, '0')}`)
+
+test('parseCssColor reads what a browser computes: rgb and rgba, hex, oklch, oklab, color(srgb), transparent', () => {
+  assert.deepEqual(
+    [
+      'rgb(93, 230, 196)',
+      'rgba(0, 0, 0, 0.5)',
+      'rgb(0 0 0 / 25%)',
+      '#5de6c4',
+      '#fff',
+      '#11223380',
+      'oklch(63.7% 0.237 25.331)',
+      'oklch(0.637 0.237 25.331 / 0.5)',
+      'oklab(0.5 0 0)',
+      'oklab(1 0 0 / 0.1)',
+      'color(srgb 1 0.5 0)',
+      'color(srgb 1 0.5 0 / 0.5)',
+      'transparent',
+      'currentcolor',
+      'not a colour',
+    ].map((text) => hex(parseCssColor(text))),
+    ['#5de6c4ff', '#00000080', '#00000040', '#5de6c4ff', '#ffffffff', '#11223380', '#fb2c36ff', '#fb2c3680', '#636363ff', '#ffffff1a', '#ff8000ff', '#ff800080', '#00000000', null, null],
+  )
+})
+
+test('parseCssGradients reads every gradient of a background-image, its geometry as svg attributes in the box', () => {
+  assert.deepEqual(parseCssGradients('linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255))'), [
+    {
+      kind: 'linear',
+      paint: 'fill',
+      units: 'objectBoundingBox',
+      transform: null,
+      x1: '0',
+      y1: '0.5',
+      x2: '1',
+      y2: '0.5',
+      stops: [
+        { offset: 0, color: 'rgb(255, 0, 0)', opacity: 1 },
+        { offset: 1, color: 'rgb(0, 0, 255)', opacity: 1 },
+      ],
+    },
+  ])
+  assert.deepEqual(
+    parseCssGradients('linear-gradient(to right in oklab, oklch(0.7 0.1 200) 0%, rgba(0, 0, 0, 0.5) 25%, rgb(1, 2, 3)), url("http://localhost:4317/noise.png"), radial-gradient(circle at 50% 0%, rgb(255, 255, 255), rgba(0, 0, 0, 0))'),
+    [
+      {
+        kind: 'linear',
+        paint: 'fill',
+        units: 'objectBoundingBox',
+        transform: null,
+        x1: '0',
+        y1: '0.5',
+        x2: '1',
+        y2: '0.5',
+        stops: [
+          { offset: 0, color: 'oklch(0.7 0.1 200)', opacity: 1 },
+          { offset: 0.25, color: 'rgba(0, 0, 0, 0.5)', opacity: 1 },
+          { offset: 1, color: 'rgb(1, 2, 3)', opacity: 1 },
+        ],
+      },
+      {
+        kind: 'radial',
+        paint: 'fill',
+        units: 'objectBoundingBox',
+        transform: null,
+        cx: '50%',
+        cy: '0%',
+        rx: '50%',
+        ry: '50%',
+        fx: null,
+        fy: null,
+        stops: [
+          { offset: 0, color: 'rgb(255, 255, 255)', opacity: 1 },
+          { offset: 1, color: 'rgba(0, 0, 0, 0)', opacity: 1 },
+        ],
+      },
+    ],
+  )
+  assert.deepEqual(
+    parseCssGradients('linear-gradient(rgb(0, 0, 0), rgb(9, 9, 9) 40%, rgb(1, 1, 1), rgb(2, 2, 2))').map((gradient) => [gradient.x1, gradient.y1, gradient.x2, gradient.y2, gradient.stops.map((stop) => stop.offset)]),
+    [['0.5', '0', '0.5', '1', [0, 0.4, 0.7, 1]]],
+    'no angle is to bottom; a stop without a position sits halfway between its neighbours',
+  )
+  assert.deepEqual(parseCssGradients('none'), [])
+})
+
+/** A raw element as the collector reads it: every whitelisted style at the browser's default. */
+const raw = (overrides = {}, css = {}) => ({
+  tag: 'div',
+  testID: null,
+  className: null,
+  text: null,
+  owners: [],
+  box: { x: 0, y: 0, width: 100, height: 40 },
+  src: null,
+  children: [],
+  ...overrides,
+  css: {
+    display: 'block',
+    visibility: 'visible',
+    opacity: '1',
+    'overflow-x': 'visible',
+    'overflow-y': 'visible',
+    color: 'rgb(0, 0, 0)',
+    'background-color': 'rgba(0, 0, 0, 0)',
+    'background-image': 'none',
+    'border-top-width': '0px',
+    'border-right-width': '0px',
+    'border-bottom-width': '0px',
+    'border-left-width': '0px',
+    'border-top-style': 'none',
+    'border-right-style': 'none',
+    'border-bottom-style': 'none',
+    'border-left-style': 'none',
+    'border-top-color': 'rgb(0, 0, 0)',
+    'border-right-color': 'rgb(0, 0, 0)',
+    'border-bottom-color': 'rgb(0, 0, 0)',
+    'border-left-color': 'rgb(0, 0, 0)',
+    'border-top-left-radius': '0px',
+    'border-top-right-radius': '0px',
+    'border-bottom-right-radius': '0px',
+    'border-bottom-left-radius': '0px',
+    'padding-top': '0px',
+    'padding-right': '0px',
+    'padding-bottom': '0px',
+    'padding-left': '0px',
+    'margin-top': '0px',
+    'margin-right': '0px',
+    'margin-bottom': '0px',
+    'margin-left': '0px',
+    'row-gap': 'normal',
+    'column-gap': 'normal',
+    'font-family': 'Inter, "Inter Fallback", sans-serif',
+    'font-size': '16px',
+    'font-weight': '400',
+    'font-style': 'normal',
+    'line-height': 'normal',
+    'letter-spacing': 'normal',
+    'box-shadow': 'none',
+    ...css,
+  },
+})
+
+const OPTIONS = { ownComponents: new Set(['Page', 'Button', 'Card']), origin: 'http://localhost:4317' }
+
+test('webTreeNode maps a box to the React Native keys the board reads: equal sides as one, defaults left out', () => {
+  const node = webTreeNode(
+    raw(
+      { className: 'card', testID: 'card', owners: [{ name: 'Router', key: 1 }, { name: 'Page', key: 2 }, { name: 'Card', key: 7 }] },
+      {
+        'background-color': 'rgb(11, 16, 32)',
+        'border-top-width': '1px',
+        'border-right-width': '1px',
+        'border-bottom-width': '1px',
+        'border-left-width': '1px',
+        'border-top-style': 'solid',
+        'border-right-style': 'solid',
+        'border-bottom-style': 'solid',
+        'border-left-style': 'solid',
+        'border-top-color': 'oklch(0.7 0.1 200)',
+        'border-right-color': 'oklch(0.7 0.1 200)',
+        'border-bottom-color': 'oklch(0.7 0.1 200)',
+        'border-left-color': 'oklch(0.7 0.1 200)',
+        'border-top-left-radius': '16px',
+        'border-top-right-radius': '16px',
+        'border-bottom-right-radius': '16px',
+        'border-bottom-left-radius': '16px',
+        'padding-top': '8px',
+        'padding-right': '16px',
+        'padding-bottom': '8px',
+        'padding-left': '16px',
+        'margin-top': '-4px',
+        'row-gap': '12px',
+        'column-gap': '12px',
+        opacity: '0.8',
+        'overflow-x': 'hidden',
+        'overflow-y': 'hidden',
+        'box-shadow': 'rgba(0, 0, 0, 0.1) 0px 1px 2px 0px',
+      },
+    ),
+    OPTIONS,
+  )
+  assert.deepEqual(node, {
+    type: 'div',
+    testID: 'card',
+    className: 'card',
+    style: {
+      backgroundColor: 'rgb(11, 16, 32)',
+      borderWidth: 1,
+      borderColor: 'oklch(0.7 0.1 200)',
+      borderRadius: 16,
+      paddingTop: 8,
+      paddingRight: 16,
+      paddingBottom: 8,
+      paddingLeft: 16,
+      marginTop: -4,
+      gap: 12,
+      opacity: 0.8,
+      overflow: 'hidden',
+      boxShadow: 'rgba(0, 0, 0, 0.1) 0px 1px 2px 0px',
+    },
+    text: null,
+    owners: ['Page', 'Card'],
+    ownerKeys: [2, 7],
+    box: { x: 0, y: 0, width: 100, height: 40 },
+    children: [],
+  })
+})
+
+test("webTreeNode gives a text element its text style and colour, and a box without text neither", () => {
+  const heading = raw(
+    { tag: 'h1', text: 'Contact', owners: [{ name: 'Page', key: 2 }] },
+    { color: 'rgb(5, 6, 10)', 'font-size': '48px', 'font-weight': '700', 'line-height': '48px', 'letter-spacing': '-1.68px', 'font-family': '"Montserrat", "Montserrat Fallback"', 'font-style': 'italic' },
+  )
+  const wrapper = raw({ owners: [{ name: 'Page', key: 2 }], children: [heading] }, { color: 'rgb(5, 6, 10)', 'font-size': '48px' })
+  assert.deepEqual(webTreeNode(wrapper, OPTIONS), {
+    type: 'div',
+    testID: null,
+    className: null,
+    style: {},
+    text: null,
+    owners: ['Page'],
+    ownerKeys: [2],
+    box: { x: 0, y: 0, width: 100, height: 40 },
+    children: [
+      {
+        type: 'h1',
+        testID: null,
+        className: null,
+        style: { color: 'rgb(5, 6, 10)', fontFamily: 'Montserrat', fontSize: 48, fontWeight: '700', fontStyle: 'italic', lineHeight: 48, letterSpacing: -1.68 },
+        text: 'Contact',
+        owners: ['Page'],
+        ownerKeys: [2],
+        box: { x: 0, y: 0, width: 100, height: 40 },
+        children: [],
+      },
+    ],
+  })
+})
+
+test('webTreeNode keeps sides that differ apart, and names images and gradients, same-origin addresses as paths', () => {
+  const node = webTreeNode(
+    raw(
+      { tag: 'img', src: 'http://localhost:4317/_next/image?url=%2Flogo.png&w=64&q=75' },
+      {
+        'border-bottom-width': '2px',
+        'border-bottom-style': 'solid',
+        'border-bottom-color': 'rgb(255, 0, 0)',
+        'border-top-left-radius': '9999px',
+        'border-top-right-radius': '3.35544e+07px',
+        'margin-left': '24px',
+        'margin-right': '24px',
+        'row-gap': '8px',
+        'column-gap': '4px',
+        'background-image': 'linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)), url("https://cdn.example.com/a.png"), url("http://localhost:4317/noise.png")',
+      },
+    ),
+    OPTIONS,
+  )
+  assert.deepEqual(node, {
+    type: 'img',
+    testID: null,
+    className: null,
+    style: {
+      borderBottomWidth: 2,
+      borderBottomColor: 'rgb(255, 0, 0)',
+      borderTopLeftRadius: 9999,
+      borderTopRightRadius: 9999,
+      marginRight: 24,
+      marginLeft: 24,
+      rowGap: 8,
+      columnGap: 4,
+    },
+    images: ['/_next/image?url=%2Flogo.png&w=64&q=75', 'https://cdn.example.com/a.png', '/noise.png'],
+    gradients: [
+      {
+        kind: 'linear',
+        paint: 'fill',
+        units: 'objectBoundingBox',
+        transform: null,
+        x1: '0',
+        y1: '0.5',
+        x2: '1',
+        y2: '0.5',
+        stops: [
+          { offset: 0, color: 'rgb(255, 0, 0)', opacity: 1 },
+          { offset: 1, color: 'rgb(0, 0, 255)', opacity: 1 },
+        ],
+      },
+    ],
+    text: null,
+    owners: [],
+    ownerKeys: [],
+    box: { x: 0, y: 0, width: 100, height: 40 },
+    children: [],
+  })
+})
+
+test('webTreeNode keeps every owner when the app names none, and a hidden element says so', () => {
+  const node = webTreeNode(raw({ owners: [{ name: 'Router', key: 1 }, { name: 'Page', key: 2 }] }, { visibility: 'hidden' }), { ownComponents: null, origin: 'http://localhost:4317' })
+  assert.deepEqual({ owners: node.owners, ownerKeys: node.ownerKeys, style: node.style }, { owners: ['Router', 'Page'], ownerKeys: [1, 2], style: { visibility: 'hidden' } })
+})
