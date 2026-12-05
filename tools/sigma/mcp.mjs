@@ -2332,4 +2332,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 b9a1894d499264c98ac52bf7c91659179a854b8c726ab0953030205ff836c2e9 · body b81b62b6919ac4db5785eb6263f728b2e6f9355575801c558d3a7b47d761540f · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 4ace16c24f6108685707fc14acee442a87553267ca87ff6c9914b4768ec80ad2 · body b81b62b6919ac4db5785eb6263f728b2e6f9355575801c558d3a7b47d761540f · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

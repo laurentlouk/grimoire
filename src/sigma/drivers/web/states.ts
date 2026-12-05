@@ -13,7 +13,8 @@
 //    • it reaches a data source captures do not replay: one with no seam, or one the owner has not
 //      said yes to;
 //    • no scenario names it, or a scenario leaves one of its dynamic segments without a value.
-//  What a page reaches is what it and its layouts import (discover.ts `discoverPages`).
+//  What a page reaches is what it and its layouts import, transitively; what it renders is what they
+//  import directly (discover.ts `discoverPages`).
 
 import type { WebViewport } from '../../config.ts'
 import { dataSourceId, isDataSource, redirectSeamOf } from '../../data/data-config.ts'
