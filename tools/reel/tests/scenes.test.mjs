@@ -1,0 +1,52 @@
+// grimoire · tests for reel's scene pages (src/reel/scenes.ts): every scene kind's page holds no
+// http: or https: URL and links nothing, grimoire's look is the system font stack, and a look's
+// tokens are CSS variables the templates read.
+//   Run:  node tools/reel/tests/scenes.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { FIXTURES, reel } from './support.mjs'
+
+const storyboard = JSON.parse(readFileSync(path.join(FIXTURES, 'every-kind.json'), 'utf8'))
+
+/** Every scene's page, with its line's captions timed as if it were silent. */
+function pages(look) {
+  const scenes = reel.planScenes(storyboard, FIXTURES)
+  return scenes.map((t) => {
+    if (t.scene.say) t.parts = reel.silentParts(t.scene.say)
+    return { t, html: reel.sceneHtml(storyboard, t, storyboard.chapters.length, look) }
+  })
+}
+
+test('every scene kind renders with no http: or https: URL in its page', () => {
+  const all = pages()
+  assert.deepEqual([...new Set(all.map(({ t }) => t.scene.kind))].sort(), [...reel.SCENE_KINDS].sort(), 'the fixture holds every scene kind')
+  for (const { t, html } of all) {
+    assert.doesNotMatch(html, /https?:/i, `${t.path} (${t.scene.kind})`)
+    assert.doesNotMatch(html, /<link\b|@import|@font-face|\burl\(/i, `${t.path} (${t.scene.kind}) loads nothing`)
+  }
+})
+
+test('grimoire\'s look is the system font stack, and its tokens are CSS variables the templates read', () => {
+  assert.match(reel.lookCss(reel.GRIMOIRE_LOOK), /--sans:ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif/)
+  assert.match(reel.lookCss(reel.GRIMOIRE_LOOK), /--serif:ui-serif, "New York", "Iowan Old Style", Georgia, serif/)
+  const plain = pages()
+  const other = pages({ ...reel.GRIMOIRE_LOOK, bg: '#ffffff', red: '#123456', serif: 'Fraunces, serif' })
+  for (const [i, { t, html }] of plain.entries()) {
+    assert.match(html, /font:400 32px\/1\.35 var\(--sans\)/, t.path)
+    // another look changes the tokens only: the page past its :root is the same
+    const body = (h) => h.slice(h.indexOf('}', h.indexOf(':root{')))
+    assert.equal(body(other[i].html), body(html), `${t.path}: only the tokens change`)
+    assert.match(other[i].html, /--bg:#ffffff;.*--red:#123456;.*--serif:Fraunces, serif/)
+  }
+})
+
+test('a line\'s captions are on its page, timed from when the line starts', () => {
+  const flow = pages().find(({ t }) => t.scene.kind === 'flow')
+  // the line starts at VOICE_AT (0.45 s): its one sentence shows then
+  assert.match(flow.html, /<p class="cap"><span class="last" style="--a:0\.450s;--b:2\.108s">This line fails \(fail\)\.<\/span><\/p>/)
+  assert.match(flow.html, /<b>Marco<\/b><span>Architect<\/span>/)
+  const noCaptions = reel.sceneHtml({ ...storyboard, captions: false }, flow.t, 3)
+  assert.doesNotMatch(noCaptions, /class="cap"/)
+})

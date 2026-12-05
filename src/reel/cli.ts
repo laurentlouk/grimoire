@@ -1,0 +1,397 @@
+#!/usr/bin/env node
+// ════════════════════════════════════════════════════════════════════════════
+//  reel — grimoire's video engine: a storyboard (reel.json) rendered into an MP4
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  node tools/reel/reel.mjs render <reel.json> <out.mp4>
+//      → the storyboard checked (a field that breaks the schema is refused with its path), then:
+//        the voices (Kokoro through grimoire-voice's kokoro-say.py --batch, cached per line in
+//        <user cache>/grimoire/reel/voices), each scene's length, its page (HTML and CSS templates),
+//        the capture of the frames that move only (Chrome, the engine holding the clock), one segment
+//        per scene (FFmpeg holds the last frame, places the recorded clips, fades), then the voices
+//        laid and the chapters written. The MP4 is written under a temporary name and renamed at the
+//        end; <out.mp4>.report.json names the silent lines, every fallback and the tools' versions.
+//        A line with no voice renders silent, with its caption. Exit 0 when written, 1 when the render
+//        failed, 2 on a bad call or a refused storyboard.
+//
+//  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
+//      → a page scrolled to given places at given times, every frame captured, as a clip.
+//
+//  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
+//  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
+//  The machine is shared: a render or a walk first waits while any lock file named in
+//  REEL_WAIT_LOCKS (a colon-separated list) exists. FFmpeg runs with -threads 4, Kokoro with 4.
+//  REEL_KEEP_WORK=1 keeps the render's work folder (its pages and frames) and prints where.
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
+import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
+import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
+import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
+import type { Reel, Timed } from './types.ts'
+import { KOKORO_ENV, KOKORO_SCRIPT, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
+
+export {
+  CLIP_AT,
+  DEFAULT_PERSONAS,
+  FPS,
+  GRIMOIRE_LOOK,
+  KOKORO_ENV,
+  KOKORO_SCRIPT,
+  SCENE_KINDS,
+  VOICE_AT,
+  chapterSpans,
+  checkReel,
+  checkWalk,
+  ffmetadata,
+  findChrome,
+  findKokoro,
+  framePlan,
+  holdList,
+  lineKey,
+  lookCss,
+  personasOf,
+  readCached,
+  runBatch,
+  sceneHtml,
+  sceneSeconds,
+  sentences,
+  sigmaBrowsersDir,
+  silentParts,
+  voiceCacheDir,
+  voiceScenes,
+  wavSeconds,
+}
+
+const USAGE = 'usage: reel render <reel.json> <out.mp4>\n       reel walk <walk.json> <out.mp4>'
+const THREADS = '4' // FFmpeg's threads: the machine is shared
+
+type Log = (line: string) => void
+const stderrLog: Log = (line) => process.stderr.write(`${line}\n`)
+
+/** Where a render writes its report: beside the MP4, as `<out>.report.json`. */
+export const reportPath = (out: string): string => `${out}.report.json`
+
+/** The lock files REEL_WAIT_LOCKS names: a colon-separated list. */
+export const lockPaths = (env: NodeJS.ProcessEnv): string[] =>
+  (env.REEL_WAIT_LOCKS ?? '')
+    .split(':')
+    .map((p) => p.trim())
+    .filter(Boolean)
+
+/** Resolves once none of `paths` exists, checking every `pollMs`: another session's heavy run holds the machine meanwhile. */
+export async function waitForLocks(paths: readonly string[], { pollMs = 2000, log = stderrLog }: { pollMs?: number; log?: Log } = {}): Promise<void> {
+  let said = ''
+  for (;;) {
+    const held = paths.filter((p) => existsSync(p))
+    if (held.length === 0) return
+    const now = held.join(', ')
+    if (now !== said) log(`reel: waiting: ${now} ${held.length === 1 ? 'is' : 'are'} held by another heavy run (REEL_WAIT_LOCKS); checking every ${pollMs >= 1000 ? `${pollMs / 1000} s` : `${pollMs} ms`}`)
+    said = now
+    await new Promise((r) => setTimeout(r, pollMs))
+  }
+}
+
+function ffmpeg(args: string[]): void {
+  const r = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (r.error) throw new Error(`FFmpeg did not run (${r.error.message}): install it, e.g. brew install ffmpeg`)
+  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr.trim()}\n  ffmpeg ${args.join(' ')}`)
+}
+
+const probeSeconds = (file: string): number => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim())
+
+/** FFmpeg's version, from its first line: ffmpeg version 4.4.8 …. */
+function ffmpegVersion(): string {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-version'], { encoding: 'utf8' })
+  return /ffmpeg version (\S+)/.exec(r.stdout ?? '')?.[1] ?? 'unknown'
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+const sinceMs = (t0: number): number => Math.round(performance.now() - t0)
+const even = (v: number): number => Math.max(2, Math.round(v / 2) * 2)
+const ffColor = (css: string): string => (/^#[0-9a-f]{6}$/i.test(css) ? `0x${css.slice(1)}` : 'black')
+
+/** The scenes in reel order, each with its persona and its clips' files (from the storyboard's folder), before any timing. */
+export function planScenes(reel: Reel, base: string): Timed[] {
+  const personas = personasOf(reel)
+  const out: Timed[] = []
+  reel.chapters.forEach((chapter, c) =>
+    chapter.scenes.forEach((scene, s) => {
+      const clips: Timed['clips'] = []
+      if (scene.kind === 'compare') clips.push({ slot: 'a', file: resolve(base, scene.a.clip), sec: 0 }, { slot: 'b', file: resolve(base, scene.b.clip), sec: 0 })
+      if (scene.kind === 'clip') clips.push({ slot: 'clip', file: resolve(base, scene.clip), sec: 0 })
+      const persona = personas.find((p) => p.id === scene.persona)
+      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, frames: 0, start: 0 })
+    }),
+  )
+  return out
+}
+
+/** A scene's clip fields, for a missing file's message. */
+const clipPath = (t: Timed, slot: string): string => `${t.path}.${t.scene.kind === 'compare' ? `${slot}.clip` : 'clip'}`
+
+type Slot = { name: string; x: number; y: number; w: number; h: number }
+type Fallback = { what: string; used: string; why: string }
+
+/** Renders a storyboard into an MP4 and its report. Resolves to the exit code. */
+export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog }: { env?: NodeJS.ProcessEnv; log?: Log } = {}): Promise<number> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(reelFile, 'utf8'))
+  } catch (error) {
+    log(`reel: ${reelFile} cannot be read: ${(error as Error).message}`)
+    return 2
+  }
+  const { reel, problems } = checkReel(raw)
+  if (!reel) {
+    log(`reel: ${reelFile} is refused:\n  ${problems.join('\n  ')}`)
+    return 2
+  }
+  const out = resolve(outArg)
+  if (!out.endsWith('.mp4')) {
+    log(`reel: ${outArg}: the output is an .mp4 file\n${USAGE}`)
+    return 2
+  }
+  const scenes = planScenes(reel, dirname(resolve(reelFile)))
+  const missing = scenes.flatMap((t) => t.clips.filter((k) => !existsSync(k.file)).map((k) => `${clipPath(t, k.slot)}: no such file ${k.file}`))
+  if (missing.length > 0) {
+    log(`reel: ${reelFile} is refused:\n  ${missing.join('\n  ')}`)
+    return 2
+  }
+  await waitForLocks(lockPaths(env), { log })
+
+  const fps = reel.fps ?? FPS
+  const width = reel.width ?? PAGE_WIDTH
+  const height = reel.height ?? PAGE_HEIGHT
+  const scale = width / PAGE_WIDTH
+  const look = GRIMOIRE_LOOK
+  const t0 = performance.now()
+  const work = mkdtempSync(join(tmpdir(), 'reel-render-'))
+  mkdirSync(dirname(out), { recursive: true })
+  const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
+  const fallbacks: Fallback[] = []
+  try {
+    for (const t of scenes) for (const k of t.clips) k.sec = probeSeconds(k.file)
+
+    // The voices, then each scene's length.
+    const tv = performance.now()
+    const voices = await voiceScenes(scenes, { env, work, log })
+    if (voices.why) fallbacks.push({ what: 'voices', used: 'silent lines, with their captions', why: voices.why })
+    const voiceMs = sinceMs(tv)
+    const total = layout(scenes, fps)
+
+    // The capture: only the frames where something moves.
+    const tc = performance.now()
+    const chrome = findChrome(env)
+    if (chrome.source === 'sigma') fallbacks.push({ what: 'chrome', used: chrome.path, why: 'no system Chrome: Sigma\'s Chromium instead' })
+    const browser = await Browser.launch(chrome.path)
+    const slots = new Map<number, Slot[]>()
+    let captured = 0
+    let chromeVersion = ''
+    try {
+      chromeVersion = await browser.version()
+      const page = await browser.newPage(PAGE_WIDTH, PAGE_HEIGHT)
+      for (const t of scenes) {
+        const id = pad2(t.n)
+        const file = join(work, 'scenes', `${id}.html`)
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, sceneHtml(reel, t, reel.chapters.length, look))
+        await page.goto(pathToFileURL(file).href)
+        const info = await page.eval<{ end: number; spans: [number, number][] }>('window.__reel.ready()')
+        if (t.clips.length > 0) {
+          // A slot's place is read once everything has settled, then the clock goes back to 0.
+          await page.eval('window.__reel.seek(1e7)')
+          slots.set(t.n, await page.eval<Slot[]>('window.__reel.slots()'))
+        }
+        const frames = framePlan({ frames: t.frames, fps, spans: info.spans, end: info.end })
+        const dir = join(work, 'frames', id)
+        mkdirSync(dir, { recursive: true })
+        for (const f of frames) {
+          await page.eval(`window.__reel.seek(${(f * 1000) / fps})`)
+          writeFileSync(join(dir, frameName(f)), await page.shot({ width: PAGE_WIDTH, height: PAGE_HEIGHT, scale }))
+        }
+        writeFileSync(join(dir, 'frames.txt'), holdList(frames, t.frames, fps))
+        captured += frames.length
+        if (page.requests.length > 0) throw new Error(`${t.path} (a ${t.scene.kind} scene) made a network request: ${page.requests.join(', ')}. A scene loads nothing from the network.`)
+        log(`reel: scene ${t.n + 1}/${scenes.length} captured (${frames.length} of ${t.frames} frames)`)
+      }
+    } finally {
+      await browser.close()
+    }
+    const captureMs = sinceMs(tc)
+
+    // The assembly: one segment per scene, then joined, the voices laid and the chapters written.
+    const te = performance.now()
+    mkdirSync(join(work, 'seg'), { recursive: true })
+    for (const t of scenes) {
+      const id = pad2(t.n)
+      const sec = t.frames / fps
+      const inputs = ['-f', 'concat', '-safe', '0', '-i', join(work, 'frames', id, 'frames.txt')]
+      let graph = `[0:v]fps=${fps},tpad=stop_mode=clone:stop=${fps},setpts=PTS-STARTPTS[b0]`
+      const own = slots.get(t.n) ?? []
+      t.clips.forEach((k, i) => {
+        const s = own.find((x) => x.name === k.slot)
+        if (!s) throw new Error(`${t.path}: its page has no slot named ${k.slot}`)
+        const [x, y, w, h] = [Math.round(s.x * scale), Math.round(s.y * scale), even(s.w * scale), even(s.h * scale)]
+        inputs.push('-i', k.file)
+        graph += `;[${i + 1}:v]fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},setpts=PTS-STARTPTS+${CLIP_AT}/TB[c${i}]`
+        graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat[b${i + 1}]`
+      })
+      graph += `;[b${t.clips.length}]fade=t=in:st=0:d=0.12,fade=t=out:st=${Math.max(0, sec - 0.16).toFixed(3)}:d=0.16,format=yuv420p[v]`
+      ffmpeg([...inputs, '-filter_complex', graph, '-map', '[v]', '-frames:v', String(t.frames), '-r', String(fps), '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'animation', '-crf', '20', '-threads', THREADS, join(work, 'seg', `${id}.mp4`)])
+      const wav = join(work, 'seg', `${id}.wav`)
+      if (t.voice !== undefined && t.silent === undefined) ffmpeg(['-i', t.voice, '-af', `adelay=${Math.round(VOICE_AT * 1000)},apad`, '-t', sec.toFixed(6), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
+      else ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', sec.toFixed(6), '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
+    }
+    const list = (ext: string) => {
+      const f = join(work, `list-${ext}.txt`)
+      writeFileSync(f, scenes.map((t) => `file '${join(work, 'seg', `${pad2(t.n)}.${ext}`)}'`).join('\n'))
+      return f
+    }
+    ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4'), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
+    ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('wav'), '-c', 'copy', '-threads', THREADS, join(work, 'audio.wav')])
+    const chapters = chapterSpans(scenes, reel.chapters.map((c) => c.title), fps)
+    writeFileSync(join(work, 'meta.txt'), ffmetadata(reel.title, chapters))
+    ffmpeg(['-i', join(work, 'video.mp4'), '-i', join(work, 'audio.wav'), '-i', join(work, 'meta.txt'), '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', '-threads', THREADS, temp])
+    const encodeMs = sinceMs(te)
+    renameSync(temp, out)
+
+    const kokoro = findKokoro(env)
+    const silent = scenes.filter((t) => t.silent !== undefined).map((t) => ({ scene: t.path, n: t.n, persona: t.persona?.name ?? null, line: t.scene.say ?? '', why: t.silent ?? '' }))
+    const report = {
+      schema: 1,
+      reel: reel.title,
+      storyboard: resolve(reelFile),
+      out,
+      seconds: Number((total / fps).toFixed(3)),
+      frames: total,
+      fps,
+      width,
+      height,
+      captured,
+      capturedShare: Number((captured / Math.max(1, total)).toFixed(3)),
+      look: look.name,
+      chapters: chapters.map((c) => ({ title: c.title, start: c.start / 1000, end: c.end / 1000 })),
+      scenes: scenes.map((t) => ({
+        n: t.n,
+        scene: t.path,
+        chapter: reel.chapters[t.chapter]?.title ?? '',
+        kind: t.scene.kind,
+        persona: t.persona?.name ?? null,
+        start: Number((t.start / fps).toFixed(3)),
+        sec: Number((t.frames / fps).toFixed(3)),
+        say: t.scene.say ?? null,
+        voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kokoro' : 'silent',
+      })),
+      silent,
+      fallbacks,
+      tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kokoro: 'why' in kokoro ? null : kokoro.version },
+      voices: { made: voices.made, cached: voices.cached },
+      ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, total: sinceMs(t0) },
+      bytes: statSync(out).size,
+    }
+    const reportFile = reportPath(out)
+    writeFileSync(`${reportFile}.part`, `${JSON.stringify(report, null, 1)}\n`)
+    renameSync(`${reportFile}.part`, reportFile)
+    for (const s of silent) log(`reel: silent line: ${s.scene} (${s.persona ?? 'no persona'}): ${s.why}`)
+    for (const f of fallbacks) log(`reel: fallback: ${f.what}: ${f.used} (${f.why})`)
+    const m = Math.floor(report.seconds / 60)
+    const sec = (report.seconds - m * 60).toFixed(1).padStart(4, '0')
+    console.log(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
+    return 0
+  } catch (error) {
+    log(`reel: the render failed: ${(error as Error).message}`)
+    return 1
+  } finally {
+    rmSync(temp, { force: true })
+    if (env.REEL_KEEP_WORK === '1') log(`reel: the work folder is kept: ${work}`)
+    else rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+}
+
+/** Records a walk through a page as a clip. Resolves to the exit code. */
+export async function walk(walkFile: string, outArg: string, { env = process.env, log = stderrLog }: { env?: NodeJS.ProcessEnv; log?: Log } = {}): Promise<number> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(walkFile, 'utf8'))
+  } catch (error) {
+    log(`reel: ${walkFile} cannot be read: ${(error as Error).message}`)
+    return 2
+  }
+  const { walk: w, problems } = checkWalk(raw)
+  if (!w) {
+    log(`reel: ${walkFile} is refused:\n  ${problems.join('\n  ')}`)
+    return 2
+  }
+  const out = resolve(outArg)
+  if (!out.endsWith('.mp4')) {
+    log(`reel: ${outArg}: the output is an .mp4 file\n${USAGE}`)
+    return 2
+  }
+  await waitForLocks(lockPaths(env), { log })
+  const fps = w.fps ?? FPS
+  const url = /^[a-z]+:/.test(w.url) ? w.url : pathToFileURL(resolve(dirname(resolve(walkFile)), w.url)).href
+  const dir = mkdtempSync(join(tmpdir(), 'reel-walk-'))
+  mkdirSync(dirname(out), { recursive: true })
+  const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
+  try {
+    const browser = await Browser.launch(findChrome(env).path)
+    try {
+      const page = await browser.newPage(w.width, w.height)
+      await page.goto(url)
+      await page.eval('document.fonts.ready.then(()=>new Promise(r=>setTimeout(r,400)))')
+      const ys: number[] = []
+      for (const s of w.steps) {
+        ys.push(typeof s.to === 'number' ? s.to : await page.eval<number>(`(()=>{const e=document.querySelector(${JSON.stringify(s.to)});return e?Math.max(0,e.getBoundingClientRect().top+scrollY-${s.offset ?? 24}):0})()`))
+      }
+      const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
+      const yAt = (t: number): number => {
+        const st = w.steps
+        if (t <= (st[0]?.at ?? 0)) return ys[0] ?? 0
+        for (let i = 1; i < st.length; i++) {
+          const a = st[i - 1]?.at ?? 0
+          const b = st[i]?.at ?? 0
+          if (t <= b) return (ys[i - 1] ?? 0) + ((ys[i] ?? 0) - (ys[i - 1] ?? 0)) * ease((t - a) / (b - a))
+        }
+        return ys.at(-1) ?? 0
+      }
+      const n = Math.round(w.seconds * fps)
+      for (let f = 0; f < n; f++) {
+        await page.eval(`(scrollTo(0,${yAt(f / fps).toFixed(1)}),new Promise(r=>requestAnimationFrame(r)))`)
+        writeFileSync(join(dir, frameName(f)), await page.shot({ width: w.width, height: w.height, quality: 90 }))
+      }
+    } finally {
+      await browser.close()
+    }
+    ffmpeg(['-framerate', String(fps), '-i', join(dir, '%05d.jpg'), '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-threads', THREADS, temp])
+    renameSync(temp, out)
+    console.log(`reel: wrote ${out} (${probeSeconds(out).toFixed(2)} s)`)
+    return 0
+  } catch (error) {
+    log(`reel: the walk failed: ${(error as Error).message}`)
+    return 1
+  } finally {
+    rmSync(temp, { force: true })
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** The command line. Resolves to the exit code. */
+export async function main(argv: readonly string[]): Promise<number> {
+  const [cmd, a, b, ...rest] = argv
+  if (cmd === 'render' && a && b && rest.length === 0) return render(a, b)
+  if (cmd === 'walk' && a && b && rest.length === 0) return walk(a, b)
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    console.log(USAGE)
+    return 0
+  }
+  stderrLog(USAGE)
+  return 2
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2))
+}

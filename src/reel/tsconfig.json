@@ -1,0 +1,10 @@
+{
+  "$comment": "reel, the video engine, built as an ES module (.mjs) into tools/reel/: Node's own types, at the version .nvmrc runs. It imports Node's built-ins only.",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}
