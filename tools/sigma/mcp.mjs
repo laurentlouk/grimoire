@@ -1103,10 +1103,15 @@ function discoverPages(root) {
     }
     return [...seen].sort()
   }
+  const directOf = (starts) => [...new Set([...starts, ...starts.flatMap((file) => importsOf.get(file) ?? [])])].sort()
   const appSources = sources.filter((source) => source.file.includes('/') && !TOOLING_AT_ROOT.has(source.file.split('/')[0] ?? ''))
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
   return {
-    pages: routeFiles.pages.map((page) => ({ route: page.route, file: page.file, reaches: reachOf([page.file, ...wrappers(page.file)]) })).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
+    pages: routeFiles.pages
+      .map((page) => {
+        const starts = [page.file, ...wrappers(page.file)]
+        return { route: page.route, file: page.file, reaches: reachOf(starts), renders: directOf(starts) }
+      }).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
   }
@@ -2327,4 +2332,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 322e4cdb7932a114b16eb8a11a2fa0899c181b9c9284b60ea453c4240478c3fb · body 2bceffcd28457d10502ae7f7daf77ea4df26c6443595dc66e8df5c15a9a83ebe · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 4ace16c24f6108685707fc14acee442a87553267ca87ff6c9914b4768ec80ad2 · body b81b62b6919ac4db5785eb6263f728b2e6f9355575801c558d3a7b47d761540f · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

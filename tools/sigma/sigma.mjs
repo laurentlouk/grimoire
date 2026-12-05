@@ -885,11 +885,13 @@ function replayedSources(dataSources, data, warn) {
 //  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
 //  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
 //  page is not captured, and is listed with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • it renders from a folder the board leaves out (creative development, the setup's answer): it,
+//      or one of its layouts, imports that folder directly. Shared UI borrowing a helper from it does not count;
 //    • it reaches a data source captures do not replay: one with no seam, or one the owner has not
 //      said yes to;
 //    • no scenario names it, or a scenario leaves one of its dynamic segments without a value.
-//  What a page reaches is what it and its layouts import (discover.ts `discoverPages`).
+//  What a page reaches is what it and its layouts import, transitively; what it renders is what they
+//  import directly (discover.ts `discoverPages`).
 
 
 /** A path as the words of an id: `/en/about` → `en-about`, `/` → `index`, `/[lng]/post/[slug]` → `lng-post-slug`. */
@@ -919,7 +921,7 @@ const routeParamSegments = (route, locale) => route.split('/').filter((segment) 
 
 /** Why `page` is not captured at all, or null when it is (in no scenario, or in those naming it). */
 const skipReason = (page, input) => {
-  const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+  const excluded = input.exclude.find((folder) => page.renders.some((file) => file === folder || file.startsWith(`${folder}/`)))
   if (excluded !== undefined) return `reaches ${excluded}, left out of the board`
   const reached = dataReached(page, input.dataSources)
   const replayed = new Set(input.replay?.sources ?? [])
@@ -1010,7 +1012,8 @@ function planWebStates(input) {
 //  dynamic segments, the fixture server answers its data from that scenario, and its `prepare`
 //  values go to the hub's project module (a session, say). A route is not captured, and is listed
 //  with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • it renders from a folder the board leaves out (creative development, the setup's answer):
+//      its file imports that folder directly;
 //    • its own file uses the gRPC stream: the stream has no seam a capture can point at its fixture
 //      server, so its states come from Storybook stories (the board says so);
 //    • no route scenario names it (listed, not journalled: most routes need a session, which only a
@@ -1052,7 +1055,7 @@ function planRouteStates(input) {
     const skip = (reason, journal, scenario = null) => {
       skipped.push({ id: routeStateId(page.file, input.routesDir, scenario), title, name: scenario ?? 'not captured', route: page.route, file: page.file, reason, journal })
     }
-    const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+    const excluded = input.exclude.find((folder) => page.renders.some((file) => file === folder || file.startsWith(`${folder}/`)))
     if (excluded !== undefined) {
       skip(`reaches ${excluded}, left out of the board`, true)
       continue
@@ -4316,10 +4319,15 @@ function discoverPages(root) {
     }
     return [...seen].sort()
   }
+  const directOf = (starts) => [...new Set([...starts, ...starts.flatMap((file) => importsOf.get(file) ?? [])])].sort()
   const appSources = sources.filter((source) => source.file.includes('/') && !TOOLING_AT_ROOT.has(source.file.split('/')[0] ?? ''))
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
   return {
-    pages: routeFiles.pages.map((page) => ({ route: page.route, file: page.file, reaches: reachOf([page.file, ...wrappers(page.file)]) })).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
+    pages: routeFiles.pages
+      .map((page) => {
+        const starts = [page.file, ...wrappers(page.file)]
+        return { route: page.route, file: page.file, reaches: reachOf(starts), renders: directOf(starts) }
+      }).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
   }
@@ -12596,4 +12604,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0af07d8656a505b8124983c6fb5823b6f27340c5971110c2325b869b30c23c95 · body df63f2743e52dbd2735dc1639ce1f1a8fb0393ab5c15622e2f323f5348f876f0 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 b0eff5b2eb55c7a5b325e4a2b033606ed728d6f02ebb1b783c05bb8e168e80e3 · body bfb0f03af88489dbb111279c97806456c94e25abd702645d149087a20e55865b · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

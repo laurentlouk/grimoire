@@ -296,7 +296,7 @@ export type SigmaWebCaptureConfig = {
   viewports: WebViewport[]
   /** The locale segment of the routes (`[lng]`) and the values it is captured with; null when the routes have none. */
   locales: { segment: string; values: string[] } | null
-  /** Folders of the app left out of the board (creative development): a page that reaches one is not captured. */
+  /** Folders of the app left out of the board (creative development): a page that renders from one (it or its layouts import it directly) is not captured. */
   exclude: string[]
   /** Hosts other than the app's own: `allow`ed ones load, `ignore`d ones are blocked quietly (analytics), any other is blocked and fails the page. */
   network: { allow: string[]; ignore: string[] }

@@ -7,7 +7,8 @@
 //  dynamic segments, the fixture server answers its data from that scenario, and its `prepare`
 //  values go to the hub's project module (a session, say). A route is not captured, and is listed
 //  with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • it renders from a folder the board leaves out (creative development, the setup's answer):
+//      its file imports that folder directly;
 //    • its own file uses the gRPC stream: the stream has no seam a capture can point at its fixture
 //      server, so its states come from Storybook stories (the board says so);
 //    • no route scenario names it (listed, not journalled: most routes need a session, which only a
@@ -87,7 +88,7 @@ export function planRouteStates(input: RoutePlanInput): { states: RouteState[]; 
     const skip = (reason: string, journal: boolean, scenario: string | null = null): void => {
       skipped.push({ id: routeStateId(page.file, input.routesDir, scenario), title, name: scenario ?? 'not captured', route: page.route, file: page.file, reason, journal })
     }
-    const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+    const excluded = input.exclude.find((folder) => page.renders.some((file) => file === folder || file.startsWith(`${folder}/`)))
     if (excluded !== undefined) {
       skip(`reaches ${excluded}, left out of the board`, true)
       continue
