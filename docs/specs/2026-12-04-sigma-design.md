@@ -220,6 +220,8 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 
 Then, outside v1: comments, flows and motion (the reference project's S6 and S7), and Figma retirement.
 
+> **Note, 5 December 2026:** the code has motion clips for React Native stories. They shipped with the capture core. A story whose `parameters.designCanvas.motion` asks for one records a clip of up to 8 s on its device. FFmpeg transcodes the clip into `<capture>/clips/` (`src/sigma/capture/motion.ts`, `src/sigma/capture/clip.ts`, `src/sigma/drivers/rn/record.ts`). Web pages record none. Found by the dark factory videos roast (`docs/specs/2026-12-05-dark-factory-videos-design.md`).
+
 ## Edge cases and failure modes
 
 - **Non-deterministic screens** (clocks, random, animations, fonts loading late) never settle. The settle loop's timeout fails the state, naming it, as in the reference project's canvas. Replayed data and the frozen clock are the cure, not a looser threshold.
