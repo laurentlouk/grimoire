@@ -598,8 +598,13 @@ export function discoverApp(root: string, name: string, repo: string, skip: read
 
 // ── a web app's pages, and what each reaches ──
 
-/** One page of a file router, with every app file it reaches through imports, its layouts' included. */
-export type DiscoveredPage = { route: string; file: string; reaches: string[] }
+/**
+ * One page of a file router: every app file it reaches through imports, its layouts' included
+ * (`reaches`), and the files it renders: itself, its layouts, and what they import directly
+ * (`renders`). A folder left out of the board leaves out a page that renders from it, not one whose
+ * shared UI borrows a helper from it.
+ */
+export type DiscoveredPage = { route: string; file: string; reaches: string[]; renders: string[] }
 
 /**
  * Every page of the app at `root` (sorted by route), its data sources and its router's folder: what
@@ -643,10 +648,15 @@ export function discoverPages(root: string): { pages: DiscoveredPage[]; dataSour
     }
     return [...seen].sort()
   }
+  const directOf = (starts: string[]): string[] => [...new Set([...starts, ...starts.flatMap((file) => importsOf.get(file) ?? [])])].sort()
   const appSources = sources.filter((source) => source.file.includes('/') && !TOOLING_AT_ROOT.has(source.file.split('/')[0] ?? ''))
   const localModules = files.filter((file) => /(^|\/)(package|expo-module\.config)\.json$/.test(file) && file.includes('/')).map((file) => path.posix.dirname(file))
   return {
-    pages: routeFiles.pages.map((page) => ({ route: page.route, file: page.file, reaches: reachOf([page.file, ...wrappers(page.file)]) })).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
+    pages: routeFiles.pages
+      .map((page) => {
+        const starts = [page.file, ...wrappers(page.file)]
+        return { route: page.route, file: page.file, reaches: reachOf(starts), renders: directOf(starts) }
+      }).sort((a, b) => a.route.localeCompare(b.route) || a.file.localeCompare(b.file)),
     dataSources: dataSourcesOf(appSources, resolveFrom, localModules),
     routesDir: routeFiles.dir,
   }

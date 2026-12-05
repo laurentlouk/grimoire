@@ -87,7 +87,7 @@ export function planRouteStates(input: RoutePlanInput): { states: RouteState[]; 
     const skip = (reason: string, journal: boolean, scenario: string | null = null): void => {
       skipped.push({ id: routeStateId(page.file, input.routesDir, scenario), title, name: scenario ?? 'not captured', route: page.route, file: page.file, reason, journal })
     }
-    const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+    const excluded = input.exclude.find((folder) => page.renders.some((file) => file === folder || file.startsWith(`${folder}/`)))
     if (excluded !== undefined) {
       skip(`reaches ${excluded}, left out of the board`, true)
       continue

@@ -7,12 +7,12 @@ import path from 'node:path'
 import { FIXTURES, sigma } from './support.mjs'
 
 const PAGES = [
-  { route: '/', file: 'app/(app)/(tabs)/index.tsx', reaches: ['app/(app)/(tabs)/index.tsx', 'hooks/use-fetcher.ts'] },
-  { route: '/[id]', file: 'app/(app)/(member-profile)/[id].tsx', reaches: ['app/(app)/(member-profile)/[id].tsx', 'hooks/use-fetcher.ts'] },
-  { route: '/auth', file: 'app/auth/index.tsx', reaches: ['app/auth/index.tsx'] },
-  { route: '/auth/login', file: 'app/auth/login.tsx', reaches: ['app/auth/login.tsx', 'hooks/use-fetcher.ts', 'modules/stream/index.ts'] },
-  { route: '/chat/direct/[userId]', file: 'app/(app)/chat/direct/[userId].tsx', reaches: ['app/(app)/chat/direct/[userId].tsx', 'modules/stream/index.ts'] },
-  { route: '/gallery', file: 'app/(app)/gallery.tsx', reaches: ['app/(app)/gallery.tsx', 'components/canvas/scene.tsx'] },
+  { route: '/', file: 'app/(app)/(tabs)/index.tsx', reaches: ['app/(app)/(tabs)/index.tsx', 'hooks/use-fetcher.ts'], renders: ['app/(app)/(tabs)/index.tsx', 'hooks/use-fetcher.ts'] },
+  { route: '/[id]', file: 'app/(app)/(member-profile)/[id].tsx', reaches: ['app/(app)/(member-profile)/[id].tsx', 'hooks/use-fetcher.ts'], renders: ['app/(app)/(member-profile)/[id].tsx', 'hooks/use-fetcher.ts'] },
+  { route: '/auth', file: 'app/auth/index.tsx', reaches: ['app/auth/index.tsx'], renders: ['app/auth/index.tsx'] },
+  { route: '/auth/login', file: 'app/auth/login.tsx', reaches: ['app/auth/login.tsx', 'hooks/use-fetcher.ts', 'modules/stream/index.ts'], renders: ['app/auth/login.tsx', 'hooks/use-fetcher.ts'] },
+  { route: '/chat/direct/[userId]', file: 'app/(app)/chat/direct/[userId].tsx', reaches: ['app/(app)/chat/direct/[userId].tsx', 'modules/stream/index.ts'], renders: ['app/(app)/chat/direct/[userId].tsx', 'modules/stream/index.ts'] },
+  { route: '/gallery', file: 'app/(app)/gallery.tsx', reaches: ['app/(app)/gallery.tsx', 'components/canvas/scene.tsx'], renders: ['app/(app)/gallery.tsx', 'components/canvas/scene.tsx'] },
 ]
 const DATA_SOURCES = [
   { kind: 'graphql', client: null, seam: ['EXPO_PUBLIC_GRAPHQL_API'], files: ['hooks/use-fetcher.ts'] },
@@ -68,6 +68,15 @@ test('a route no scenario names is listed, not journalled: the setup drafts the 
 test('a route that only reaches the stream through shared code is captured: only a route file using the stream itself needs it', () => {
   const plan = sigma.planRouteStates({ pages: PAGES.slice(3, 4), routesDir: 'app', dataSources: DATA_SOURCES, scenarios: SCENARIOS, exclude: [], screenOf: () => null })
   assert.deepEqual(plan.states.map((state) => state.id), ['route-auth-login--signed-out'])
+})
+
+test('a route whose shared UI only borrows from a left-out folder is captured: only a route importing that folder itself is creative development', () => {
+  const borrowing = { route: '/auth', file: 'app/auth/index.tsx', reaches: ['app/auth/index.tsx', 'components/card.tsx', 'components/canvas/tilt.ts'], renders: ['app/auth/index.tsx', 'components/card.tsx'] }
+  const plan = sigma.planRouteStates({ pages: [borrowing, PAGES[5]], routesDir: 'app', dataSources: DATA_SOURCES, scenarios: SCENARIOS, exclude: ['components/canvas'], screenOf: (file) => SCREENS[file] ?? null })
+  assert.deepEqual(plan, {
+    states: [{ id: 'route-auth-index--signed-out', title: 'Routes/auth', name: 'signed-out', route: '/auth', path: '/auth', file: 'app/auth/index.tsx', scenario: 'signed-out', prepare: null, screen: 'Welcome' }],
+    skipped: [{ id: 'route-app-gallery', title: 'Routes/gallery', name: 'not captured', route: '/gallery', file: 'app/(app)/gallery.tsx', reason: 'reaches components/canvas, left out of the board', journal: true }],
+  })
 })
 
 test('defaultExportName reads the name a route file exports by default, the screen a capture looks for', () => {

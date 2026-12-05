@@ -70,6 +70,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Storybook, if any, is found from `.storybook/main.*`.
 - **Creative development** is what the setup recognises, or the owner names: WebGL canvases, scroll-driven stories, illustration components. The setup asks whether to include it. It may pollute the board.
 - For the reference project: the webapp's scroll story and its characters are excluded. All the UI is kept (buttons, fields, cards), including the UI used inside the site.
+- A page is left out when it renders from a left-out folder: it, or one of its layouts, imports that folder directly. A page whose shared UI only borrows a helper from it is kept (amended 2026-12-05, 0.63.1: the reference project's profile share page was hidden because its card imports the story's pointer tilt).
 
 **D6. The setup also updates.** *(owner)*
 - Run again, it rediscovers apps, routes, components and data sources. It re-imports changed Storybook stories and shows what is new or gone before writing anything.

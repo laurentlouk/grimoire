@@ -10,24 +10,32 @@ const WEB_APP = path.join(FIXTURES, 'web-app')
 const PHONE = { width: 390, height: 844, scale: 2 }
 const DESKTOP = { width: 1440, height: 900, scale: 1 }
 
-test('discoverPages lists every page with what it and its layouts import, and the data sources', () => {
+test('discoverPages lists every page with what it and its layouts import (reaches: transitively, renders: directly), and the data sources', () => {
   const { pages, dataSources } = sigma.discoverPages(WEB_APP)
+  const layout = 'src/app/[lng]/layout.tsx'
+  const css = 'src/styles/app.css'
   assert.deepEqual(pages, [
-    { route: '/[lng]', file: 'src/app/[lng]/page.tsx', reaches: ['src/app/[lng]/layout.tsx', 'src/app/[lng]/page.tsx', 'src/components/story/stage.tsx', 'src/styles/app.css'] },
+    { route: '/[lng]', file: 'src/app/[lng]/page.tsx', reaches: [layout, 'src/app/[lng]/page.tsx', 'src/components/story/stage.tsx', css], renders: [layout, 'src/app/[lng]/page.tsx', 'src/components/story/stage.tsx', css] },
     {
       route: '/[lng]/about',
       file: 'src/app/[lng]/about/page.tsx',
-      reaches: ['src/app/[lng]/about/page.tsx', 'src/app/[lng]/layout.tsx', 'src/components/button.tsx', 'src/components/container.tsx', 'src/components/heading.tsx', 'src/styles/app.css'],
+      reaches: ['src/app/[lng]/about/page.tsx', layout, 'src/components/button.tsx', 'src/components/container.tsx', 'src/components/heading.tsx', 'src/components/story/tilt.ts', css],
+      renders: ['src/app/[lng]/about/page.tsx', layout, 'src/components/button.tsx', 'src/components/container.tsx', 'src/components/heading.tsx', css],
     },
-    { route: '/[lng]/news', file: 'src/app/[lng]/news/page.tsx', reaches: ['src/app/[lng]/layout.tsx', 'src/app/[lng]/news/page.tsx', 'src/sanity/client.ts', 'src/styles/app.css'] },
-    { route: '/[lng]/old', file: 'src/app/[lng]/old/page.tsx', reaches: ['src/app/[lng]/layout.tsx', 'src/app/[lng]/old/page.tsx', 'src/styles/app.css'] },
-    { route: '/[lng]/post/[slug]', file: 'src/app/[lng]/post/[slug]/page.tsx', reaches: ['src/app/[lng]/layout.tsx', 'src/app/[lng]/post/[slug]/page.tsx', 'src/styles/app.css'] },
-    { route: '/terms', file: 'src/app/(legal)/terms/page.tsx', reaches: ['src/app/(legal)/terms/page.tsx', 'src/components/button.tsx', 'src/components/heading.tsx'] },
+    { route: '/[lng]/news', file: 'src/app/[lng]/news/page.tsx', reaches: [layout, 'src/app/[lng]/news/page.tsx', 'src/sanity/client.ts', css], renders: [layout, 'src/app/[lng]/news/page.tsx', 'src/sanity/client.ts', css] },
+    { route: '/[lng]/old', file: 'src/app/[lng]/old/page.tsx', reaches: [layout, 'src/app/[lng]/old/page.tsx', css], renders: [layout, 'src/app/[lng]/old/page.tsx', css] },
+    { route: '/[lng]/post/[slug]', file: 'src/app/[lng]/post/[slug]/page.tsx', reaches: [layout, 'src/app/[lng]/post/[slug]/page.tsx', css], renders: [layout, 'src/app/[lng]/post/[slug]/page.tsx', css] },
+    {
+      route: '/terms',
+      file: 'src/app/(legal)/terms/page.tsx',
+      reaches: ['src/app/(legal)/terms/page.tsx', 'src/components/button.tsx', 'src/components/heading.tsx', 'src/components/story/tilt.ts'],
+      renders: ['src/app/(legal)/terms/page.tsx', 'src/components/button.tsx', 'src/components/heading.tsx'],
+    },
   ])
   assert.deepEqual(dataSources, [{ kind: 'sanity', client: 'next-sanity', seam: ['NEXT_PUBLIC_SANITY_PROJECT_ID'], files: ['src/sanity/client.ts'] }])
 })
 
-test('planWebStates captures each page without data in each locale and viewport, and lists the rest with why', () => {
+test('planWebStates captures each page without data in each locale and viewport (a page whose shared UI borrows from a left-out folder included), and lists the rest with why', () => {
   const { pages, dataSources } = sigma.discoverPages(WEB_APP)
   const plan = sigma.planWebStates({ pages, dataSources, locales: { segment: '[lng]', values: ['en', 'fr'] }, viewports: [PHONE, DESKTOP], exclude: ['src/components/story'] })
   const state = (route, file, locale, viewport) => {
@@ -76,7 +84,7 @@ test('planWebStates captures each page without data in each locale and viewport,
 
 test('planWebStates lists a page with a locale segment as not captured when the config names no locales', () => {
   const plan = sigma.planWebStates({
-    pages: [{ route: '/[lng]/about', file: 'src/app/[lng]/about/page.tsx', reaches: ['src/app/[lng]/about/page.tsx'] }],
+    pages: [{ route: '/[lng]/about', file: 'src/app/[lng]/about/page.tsx', reaches: ['src/app/[lng]/about/page.tsx'], renders: ['src/app/[lng]/about/page.tsx'] }],
     dataSources: [],
     locales: null,
     viewports: [PHONE],
@@ -154,8 +162,8 @@ test('a page reaching a source captures do not replay, or named by no scenario, 
   const plan = sigma.planWebStates({
     ...base,
     pages: [
-      { route: '/docs/[...path]', file: 'src/app/docs/[...path]/page.tsx', reaches: [] },
-      { route: '/u/[id]', file: 'src/app/u/[id]/page.tsx', reaches: [] },
+      { route: '/docs/[...path]', file: 'src/app/docs/[...path]/page.tsx', reaches: [], renders: [] },
+      { route: '/u/[id]', file: 'src/app/u/[id]/page.tsx', reaches: [], renders: [] },
     ],
     replay: { sources: [], scenarios: [{ name: 'filled', pages: [{ route: '/docs/[...path]', params: { path: ['a', 'b c'] } }, { route: '/u/[id]', params: { id: ['1', '2'] } }] }, { name: 'none', pages: [{ route: '/docs/[...path]', params: { path: [] } }] }] },
   })

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.63.1 — Sigma: a folder left out of the board leaves out only the pages that render from it
+
+A page was left out of the board when anything it reached, at any depth, sat in a folder the owner left out (creative development). Shared UI that borrows a helper from such a folder then hid every page using it: in the reference project, the profile share page was left out because its card imports the scroll story's pointer tilt.
+
+- A discovered page now carries `renders` next to `reaches`: itself, its layouts and templates, and what they import directly.
+- Web pages and React Native routes are left out only when they render from a left-out folder. The board still leaves out the page built on the creative development itself, and keeps all the UI, as spec D5 says.
+
 ## 0.63.0 — Sigma: the project's design board, built from its code
 
 Sigma replaces a project's design canvas, and Figma in the long run. It is a read-only board of what each app really renders (React Native, web, or both), set up by grimoire and changed only through Claude. Spec `docs/specs/2026-12-04-sigma-design.md`, plan `docs/plans/2026-12-04-sigma-plan.md`.

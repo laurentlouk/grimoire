@@ -8,7 +8,8 @@
 //  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
 //  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
 //  page is not captured, and is listed with why, when:
-//    • it reaches a folder the board leaves out (creative development, the setup's answer);
+//    • it renders from a folder the board leaves out (creative development, the setup's answer): it,
+//      or one of its layouts, imports that folder directly. Shared UI borrowing a helper from it does not count;
 //    • it reaches a data source captures do not replay: one with no seam, or one the owner has not
 //      said yes to;
 //    • no scenario names it, or a scenario leaves one of its dynamic segments without a value.
@@ -76,7 +77,7 @@ const routeParamSegments = (route: string, locale: string | undefined): string[]
 
 /** Why `page` is not captured at all, or null when it is (in no scenario, or in those naming it). */
 const skipReason = (page: DiscoveredPage, input: PlanInput): string | null => {
-  const excluded = input.exclude.find((folder) => page.reaches.some((file) => file === folder || file.startsWith(`${folder}/`)))
+  const excluded = input.exclude.find((folder) => page.renders.some((file) => file === folder || file.startsWith(`${folder}/`)))
   if (excluded !== undefined) return `reaches ${excluded}, left out of the board`
   const reached = dataReached(page, input.dataSources)
   const replayed = new Set(input.replay?.sources ?? [])
