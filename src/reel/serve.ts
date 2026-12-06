@@ -30,15 +30,17 @@
 // What it reaches: the reels folder only. A path's segments are decoded one by one; `.`, `..`, a
 // slash or a backslash inside one is refused, and so is any file whose real path (symlinks resolved)
 // leaves the folder's real path. Only MP4s, images and JSON are served from it.
-// How it writes: one writer per process. Writes run one after the other, each reading notes.json
-// afresh, writing notes.json.<pid>.part, then renaming it over notes.json. A notes.json that does not
-// parse is never written over.
+// How it writes: one writer per process, one write after the other, each reading notes.json afresh,
+// writing notes.json.<pid>.<random>.part where no file is (a link there is never followed), then
+// renaming it over notes.json. A notes.json that does not parse, or holds 2000 notes, is not written.
 // The page loads nothing from the network: its own files only, under a content security policy.
-import { createReadStream, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { constants, createReadStream, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { dirname, extname, join, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
 export const SERVE_USAGE = 'reel serve [--root <dir>] [--port <n>]'
@@ -54,7 +56,16 @@ const SERVE_SITE_TYPES: Record<string, string> = { '.html': 'text/html; charset=
 export const SERVE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 const SERVE_MAX_BODY = 64 * 1024
+/** Past this much, a body too big is no longer read to its end: the 413 goes at once. */
+const SERVE_MAX_DRAIN = 1024 * 1024
 const SERVE_MAX_TEXT = 4000
+const SERVE_MAX_NOTES = 2000
+
+/**
+ * How the .part file is created: write only, and only where no file is (O_EXCL). O_NOFOLLOW refuses
+ * a link even where O_EXCL would not apply.
+ */
+const SERVE_PART_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
 
 const SERVE_WRONG_HOST = 'wrong host: this server answers 127.0.0.1 and localhost at its own port only'
 const SERVE_FOREIGN_WRITE = "refused: a write comes from this server's own page only"
@@ -66,7 +77,8 @@ type ServeCard = ServeJson & { id: string; group: string; text: string; missing:
 type ServeChapter = { id: string; title: string; cards: ServeCard[] }
 type ServeNote = { id: string; at: string; text: string; moment: number | null; chapter: string | null; card: string | null; about: string | null }
 type ServeChoice = { choice: 'keep' | 'remove'; at: string; kind: string | null; task: string | null; text: string }
-type ServeNotes = { schema: 1; reel: string; notes: ServeNote[]; choices: Record<string, ServeChoice>; [key: string]: unknown }
+/** notes.json. An entry of `notes` that is not a note (one typed by hand) is kept as it is. */
+type ServeNotes = { schema: 1; reel: string; notes: unknown[]; choices: Record<string, ServeChoice>; [key: string]: unknown }
 
 /** A refusal or an answer that ends a request: its status and its error. */
 class ServeStop extends Error {
@@ -133,8 +145,9 @@ function serveChaptersOf(raw: unknown): ServeChapter[] | null {
 const serveKeepable = (card: ServeCard): boolean => card.group === 'added' && !card.missing
 
 /**
- * notes.json as it stands, or a fresh one; throws ServeStop 409 when it does not parse. Any other key
- * it holds (one a later step wrote) is kept as it is.
+ * notes.json as it stands, or a fresh one. Throws ServeStop 409 when it does not parse, or when its
+ * `notes` is no list or its `choices` no object. Every entry of `notes`, and any other key it holds
+ * (one a later step wrote), is kept as it is.
  */
 function serveNotesOf(text: string | null, id: string): ServeNotes {
   if (text === null) return { schema: 1, reel: id, notes: [], choices: {} }
@@ -145,14 +158,10 @@ function serveNotesOf(text: string | null, id: string): ServeNotes {
     throw new ServeStop(409, `notes.json does not parse (${(error as Error).message}): fix it by hand; nothing was written`)
   }
   if (!serveIsObject(raw)) throw new ServeStop(409, 'notes.json does not parse (it is not a JSON object): fix it by hand; nothing was written')
-  const { schema: _schema, reel: _reel, notes, choices, ...rest } = raw
-  return {
-    schema: 1,
-    reel: id,
-    notes: Array.isArray(notes) ? (notes.filter(serveIsObject) as unknown as ServeNote[]) : [],
-    choices: serveIsObject(choices) ? (choices as unknown as Record<string, ServeChoice>) : {},
-    ...rest,
-  }
+  const { schema: _schema, reel: _reel, notes = [], choices = {}, ...rest } = raw
+  if (!Array.isArray(notes)) throw new ServeStop(409, 'notes.json\'s "notes" is not a list: fix it by hand; nothing was written')
+  if (!serveIsObject(choices)) throw new ServeStop(409, 'notes.json\'s "choices" is not an object: fix it by hand; nothing was written')
+  return { schema: 1, reel: id, notes, choices: choices as unknown as Record<string, ServeChoice>, ...rest }
 }
 
 /** Everything a reel's page shows. */
@@ -225,7 +234,7 @@ function serveListEntry(dir: string, id: string) {
   let notes = { notes: 0, choices: 0 }
   try {
     const doc = serveNotesOf(serveReadText(dir, 'notes.json', []), id)
-    notes = { notes: doc.notes.length, choices: Object.keys(doc.choices).length }
+    notes = { notes: doc.notes.filter(serveIsObject).length, choices: Object.keys(doc.choices).length }
   } catch {
     // a broken notes.json: the reel's page says so
   }
@@ -280,9 +289,10 @@ export function serveRange(header: string | undefined, size: number): { start: n
 
 /**
  * Serves the reels of `root` on 127.0.0.1 at `port` (0: any free one). Resolves once it listens:
- * its address, and `close`, which stops it once the writes under way are on disk.
+ * its address, and `close`, which stops it once the writes under way are on disk. `suffix` gives the
+ * random part of each .part file's name: a test fixes it, to plant a file there.
  */
-export async function serveReels({ root, port = 0, log = () => {} }: { root: string; port?: number; log?: (line: string) => void }): Promise<{ url: string; port: number; dir: string; close: () => Promise<void> }> {
+export async function serveReels({ root, port = 0, log = () => {}, suffix = () => randomBytes(8).toString('hex') }: { root: string; port?: number; log?: (line: string) => void; suffix?: () => string }): Promise<{ url: string; port: number; dir: string; close: () => Promise<void> }> {
   const reelsDir = join(root, '.grimoire', 'reels')
   const siteFiles = new Set(readdirSync(SERVE_SITE).filter((f) => SERVE_SITE_TYPES[extname(f)] && statSync(join(SERVE_SITE, f)).isFile()))
   let actual = port
@@ -320,9 +330,9 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
     'cross-origin-resource-policy': 'same-origin',
     ...extra,
   })
-  const send = (res: ServerResponse, status: number, body: unknown, method = 'GET') => {
+  const send = (res: ServerResponse, status: number, body: unknown, method = 'GET', extra: Record<string, string> = {}) => {
     const text = JSON.stringify(body)
-    res.writeHead(status, headers('application/json; charset=utf-8', { 'content-length': Buffer.byteLength(text) }))
+    res.writeHead(status, headers('application/json; charset=utf-8', { 'content-length': Buffer.byteLength(text), ...extra }))
     res.end(method === 'HEAD' ? undefined : text)
   }
   const sendPage = (res: ServerResponse, file: string, method: string) => {
@@ -346,26 +356,33 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
       res.end()
       return
     }
-    const stream = createReadStream(file, { start, end })
-    stream.on('error', () => res.destroy())
-    stream.pipe(res)
+    // a request cut short (a seek, a closed tab) destroys the file's stream too, and so closes the file
+    pipeline(createReadStream(file, { start, end }), res, () => {})
   }
+  /**
+   * A request's body. One over SERVE_MAX_BODY is a 413, kept from memory: it is read to its end
+   * first, so the answer reaches the browser before the connection closes; past SERVE_MAX_DRAIN, the
+   * 413 goes at once.
+   */
   const readBody = (req: IncomingMessage): Promise<string> =>
     new Promise((ok, fail) => {
       const chunks: Buffer[] = []
+      const tooBig = () => fail(new ServeStop(413, `a write is ${SERVE_MAX_BODY / 1024} KB at most`))
       let n = 0
       req.on('data', (c: Buffer) => {
         n += c.length
-        if (n > SERVE_MAX_BODY) {
-          fail(new ServeStop(413, `a write is ${SERVE_MAX_BODY / 1024} KB at most`))
-          req.destroy()
-        } else chunks.push(c)
+        if (n <= SERVE_MAX_BODY) chunks.push(c)
+        else if (n > SERVE_MAX_DRAIN) {
+          req.pause()
+          tooBig()
+        }
       })
-      req.on('end', () => ok(Buffer.concat(chunks).toString('utf8')))
+      req.on('end', () => (n > SERVE_MAX_BODY ? tooBig() : ok(Buffer.concat(chunks).toString('utf8'))))
       req.on('error', fail)
     })
   const bodyOf = async (req: IncomingMessage): Promise<unknown> => {
-    if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new ServeStop(415, 'a write is JSON (application/json) only')
+    // application/json, with or without parameters (; charset=utf-8): never application/json-foo
+    if (!/^application\/json\s*(?:;.*)?$/i.test(req.headers['content-type'] ?? '')) throw new ServeStop(415, 'a write is JSON (application/json) only')
     const text = await readBody(req)
     try {
       return JSON.parse(text)
@@ -377,10 +394,14 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
   /**
    * Reads notes.json afresh, changes it, writes it through a .part file renamed over it; one write at
    * a time. Resolves to the new notes.json and what `change` returned; a throw in `change` writes nothing.
+   * The .part file has a random name and is created only where no file is: a link planted there, or
+   * any file, refuses the write (409) and is left as it was. The reel's folder must still be a folder,
+   * not a link to one.
    */
   const writeNotes = <T>(dir: string, id: string, change: (doc: ServeNotes, cards: ServeChapter[]) => T): Promise<{ doc: ServeNotes; value: T }> =>
     serial(async () => {
       const file = join(dir, 'notes.json')
+      if (!(await lstat(dir)).isDirectory()) throw new ServeStop(403, SERVE_OUTSIDE)
       if (existsSync(file) && !serveInside(realpathSync(file), dir)) throw new ServeStop(403, SERVE_OUTSIDE)
       let text: string | null = null
       try {
@@ -390,9 +411,21 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
       }
       const doc = serveNotesOf(text, id)
       const value = change(doc, serveChaptersOf(serveReadJson(dir, 'cards.json', [])) ?? [])
-      const part = `${file}.${process.pid}.part`
-      await writeFile(part, `${JSON.stringify(doc, null, 1)}\n`)
-      await rename(part, file)
+      const part = `${file}.${process.pid}.${suffix()}.part`
+      try {
+        await writeFile(part, `${JSON.stringify(doc, null, 1)}\n`, { flag: SERVE_PART_FLAGS })
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'EEXIST' || code === 'ELOOP') throw new ServeStop(409, `${basename(part)} is in the way of the write, in the reel's folder: nothing was written`)
+        await unlink(part).catch(() => {}) // created, then the write failed: no .part left behind
+        throw error
+      }
+      try {
+        await rename(part, file)
+      } catch (error) {
+        await unlink(part).catch(() => {})
+        throw error
+      }
       return { doc, value }
     })
 
@@ -413,7 +446,8 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
       const chapter = chapterId === null ? (where ?? null) : chapters.find((c) => c.id === chapterId)
       if (!chapter && chapterId !== null) throw new ServeStop(400, `no chapter ${String(chapterId)} in this reel`)
       if (where && chapter && where.id !== chapter.id) throw new ServeStop(400, `card ${String(cardId)} is not in chapter ${String(chapterId)}`)
-      const last = Math.max(0, ...d.notes.map((n) => Number(/^note-(\d+)$/.exec(String(n.id))?.[1] ?? 0)))
+      if (d.notes.length >= SERVE_MAX_NOTES) throw new ServeStop(409, `this reel holds ${SERVE_MAX_NOTES} notes, the most it takes: nothing was written`)
+      const last = Math.max(0, ...d.notes.map((n) => (serveIsObject(n) ? Number(/^note-(\d+)$/.exec(String(n.id))?.[1] ?? 0) : 0)))
       const made: ServeNote = { id: `note-${last + 1}`, at: new Date().toISOString(), text, moment: moment === null ? null : Math.round((moment as number) * 1000) / 1000, chapter: chapter?.id ?? null, card: card?.id ?? null, about: card?.text ?? chapter?.title ?? null }
       d.notes.push(made)
       return made
@@ -510,7 +544,8 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
   const server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => {
       if (res.headersSent) return res.destroy()
-      if (error instanceof ServeStop) return send(res, error.status, { error: error.message }, req.method)
+      // a 413 closes its connection once it is answered: the rest of the body is not read
+      if (error instanceof ServeStop) return send(res, error.status, { error: error.message }, req.method, error.status === 413 ? { connection: 'close' } : {})
       log(`reel: the review page failed on ${req.method} ${req.url}: ${(error as Error).message}`)
       send(res, 500, { error: 'the server failed: its terminal says why' })
     })
@@ -536,8 +571,12 @@ export async function serveReels({ root, port = 0, log = () => {} }: { root: str
   }
 }
 
-/** `reel serve …` (argv after `serve`). Serves until SIGINT or SIGTERM; resolves to the exit code. */
-export async function serveMain(argv: readonly string[], { cwd = process.cwd(), log = (line: string) => process.stderr.write(`${line}\n`), print = (line: string) => console.log(line) }: { cwd?: string; log?: (line: string) => void; print?: (line: string) => void } = {}): Promise<number> {
+/**
+ * `reel serve …` (argv after `serve`). Serves until SIGINT or SIGTERM; resolves to the exit code.
+ * REEL_SERVE_PART_SUFFIX (letters, digits and dashes) fixes the random part of each .part file's name:
+ * for a test only, which plants a file at that name.
+ */
+export async function serveMain(argv: readonly string[], { cwd = process.cwd(), env = process.env, log = (line: string) => process.stderr.write(`${line}\n`), print = (line: string) => console.log(line) }: { cwd?: string; env?: NodeJS.ProcessEnv; log?: (line: string) => void; print?: (line: string) => void } = {}): Promise<number> {
   const opts: Record<string, string> = {}
   const bad = (why: string) => {
     log(`reel: ${why}\nusage: ${SERVE_USAGE}`)
@@ -555,9 +594,11 @@ export async function serveMain(argv: readonly string[], { cwd = process.cwd(), 
   if (!/^\d+$/.test(opts['--port'] ?? '0') || port > 65535) return bad(`--port: a port from 0 to 65535, not "${opts['--port']}"`)
   const rootArg = resolve(cwd, opts['--root'] ?? '.')
   if (!existsSync(rootArg) || !statSync(rootArg).isDirectory()) return bad(`--root ${rootArg}: no such folder`)
+  const fixed = env.REEL_SERVE_PART_SUFFIX || undefined
+  if (fixed !== undefined && !/^[a-z0-9-]{1,32}$/i.test(fixed)) return bad(`REEL_SERVE_PART_SUFFIX: letters, digits and dashes, 32 at most, not "${fixed}"`)
   let served: Awaited<ReturnType<typeof serveReels>>
   try {
-    served = await serveReels({ root: realpathSync(rootArg), port, log })
+    served = await serveReels({ root: realpathSync(rootArg), port, log, ...(fixed ? { suffix: () => fixed } : {}) })
   } catch (error) {
     const e = error as NodeJS.ErrnoException
     log(e.code === 'EADDRINUSE' ? `reel: port ${port} is taken: give another with --port, or 0 for any free one` : `reel: the review page could not start: ${e.message}`)

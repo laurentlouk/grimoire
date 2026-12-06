@@ -2,8 +2,9 @@
 // Two views: the list of reels at /, and a reel's page at /reel/<id>:
 //   • its video, played by chapter: a strip of its chapters, the one playing marked, and a switch that
 //     pauses at the end of each chapter;
-//   • each chapter's cards under it: a click on a card seeks to its moment, and makes it what the next
-//     note is about;
+//   • each chapter's cards under it: a click on a card seeks to its moment without playing (a paused
+//     video stays on it, so a note is saved at that moment), and makes it what the next note is about;
+//     a chapter's button seeks and plays;
 //   • a note box, saved to the reel's notes.json;
 //   • "keep" or "remove" on each item added without a plan line.
 // It asks its own server only, and loads nothing else: no network, no outside script, font or style.
@@ -58,10 +59,11 @@ ${why ? `<p class="${why[0]}">${esc(why[1])}</p>` : ''}${card.missing ? `<p clas
 </article>`
 }
 
-/** The saved notes, oldest first. */
+/** The saved notes, oldest first; an entry of notes.json that is not a note (typed by hand) is passed over. */
 export function notesHtml(doc) {
-  if (!doc.notes.length) return '<li class="none">No note yet.</li>'
-  return doc.notes
+  const notes = doc.notes.filter((n) => typeof n === 'object' && n !== null && !Array.isArray(n))
+  if (!notes.length) return '<li class="none">No note yet.</li>'
+  return notes
     .map((n) => {
       const at = typeof n.moment === 'number' ? `<button class="seek moment" type="button" data-at="${num(n.moment)}">${clock(n.moment)}</button>` : ''
       return `<li data-note="${esc(n.id)}">${at}<span class="text">${esc(n.text)}</span>${n.about ? `<span class="about">on ${esc(n.about)}</span>` : ''}</li>`
@@ -78,12 +80,12 @@ export function reelHtml(view) {
     ? `<video id="video" src="${esc(view.video)}" controls preload="metadata" playsinline></video>`
     : '<div class="no-video">No MP4 in this reel\'s folder yet.</div>'
   const strip = timed && chapters.length
-    ? `<div class="strip" role="group" aria-label="Chapters">${chapters.map((c, n) => `<button class="seg" type="button" data-chapter="${esc(c.id)}" data-at="${num(c.start)}" data-share="${num(Math.max(0.001, c.end - c.start))}" title="${n + 1}. ${esc(c.title)} · ${clock(c.start)}">${n + 1}</button>`).join('')}</div>`
+    ? `<div class="strip" role="group" aria-label="Chapters">${chapters.map((c, n) => `<button class="seg" type="button" data-chapter="${esc(c.id)}" data-at="${num(c.start)}" data-play="true" data-share="${num(Math.max(0.001, c.end - c.start))}" title="${n + 1}. ${esc(c.title)} · ${clock(c.start)}">${n + 1}</button>`).join('')}</div>`
     : ''
   const missing = view.missing.length ? `<ul class="missing-list">${view.missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>` : ''
   const sections = chapters
     .map((c, n) => {
-      const head = `<h2><button class="seek chapter-seek" type="button" data-chapter="${esc(c.id)}" data-at="${num(c.start)}"${typeof c.start === 'number' ? '' : ' disabled'}><span class="n">${n + 1}</span>${esc(c.title)}</button>${typeof c.start === 'number' ? `<span class="span">${clock(c.start)}–${clock(c.end)}</span>` : ''}</h2>`
+      const head = `<h2><button class="seek chapter-seek" type="button" data-chapter="${esc(c.id)}" data-at="${num(c.start)}" data-play="true"${typeof c.start === 'number' ? '' : ' disabled'}><span class="n">${n + 1}</span>${esc(c.title)}</button>${typeof c.start === 'number' ? `<span class="span">${clock(c.start)}–${clock(c.end)}</span>` : ''}</h2>`
       const cards = c.cards.length ? c.cards.map((card) => cardHtml(card, c, choices[card.id])).join('\n') : '<p class="none">No card in this chapter.</p>'
       return `<section class="chapter" data-chapter="${esc(c.id)}" data-start="${num(c.start)}" data-end="${num(c.end)}">\n${head}\n${cards}\n</section>`
     })
@@ -146,10 +148,11 @@ async function openReel(app, id) {
     $('#about').textContent = next ? next.label : 'the whole video'
     $('#about-clear').hidden = !next
   }
-  const seek = (at) => {
+  // to a moment; `play` (a chapter's button) plays from there, else a paused video stays paused
+  const seek = (at, play) => {
     if (!video || !Number.isFinite(at)) return
     video.currentTime = at
-    void video.play().catch(() => {})
+    if (play) void video.play().catch(() => {})
   }
 
   // played by chapter: the one playing marked, and a pause at its end when asked
@@ -229,7 +232,7 @@ async function openReel(app, id) {
       const chapter = view.chapters.find((c) => c.id === card.dataset.chapter)
       const item = chapter?.cards.find((c) => c.id === card.dataset.card)
       setAbout({ card: card.dataset.card, label: item ? item.text : card.dataset.card })
-      seek(Number.parseFloat(card.dataset.at))
+      seek(Number.parseFloat(card.dataset.at), false)
       return
     }
     const seeker = target.closest('button[data-at]')
@@ -238,7 +241,7 @@ async function openReel(app, id) {
         const chapter = view.chapters.find((c) => c.id === seeker.dataset.chapter)
         setAbout({ chapter: seeker.dataset.chapter, label: `the chapter ${chapter?.title ?? seeker.dataset.chapter}` })
       }
-      seek(Number.parseFloat(seeker.dataset.at))
+      seek(Number.parseFloat(seeker.dataset.at), seeker.dataset.play === 'true')
       return
     }
     if (target.closest('#about-clear')) setAbout(null)
@@ -272,9 +275,11 @@ async function openReel(app, id) {
 
 function boot() {
   const app = document.getElementById('app')
-  const m = /^\/reel\/([^/]+)\/?$/.exec(location.pathname)
-  const open = m ? openReel(app, decodeURIComponent(m[1])) : openList(app)
-  open.catch((error) => {
+  // any failure is shown, a reel id that does not decode too: the page never stays on "Loading…"
+  new Promise((ok) => {
+    const m = /^\/reel\/([^/]+)\/?$/.exec(location.pathname)
+    ok(m ? openReel(app, decodeURIComponent(m[1])) : openList(app))
+  }).catch((error) => {
     app.innerHTML = `<header class="bar"><a class="back" href="/">← Reels</a><h1>This page could not load</h1></header><p class="error">${esc(error.message)}</p>`
   })
 }

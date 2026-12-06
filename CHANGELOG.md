@@ -6,13 +6,17 @@
 
 - **`reel serve [--root <dir>] [--port <n>]`** (`src/reel/serve.ts`) serves `<root>/.grimoire/reels` on 127.0.0.1, at any free port by default. It prints the page's address and serves until Ctrl-C, once the writes under way are on disk.
   - **The list,** at `/`: every reel folder, the newest first, with its title, length, chapters, cards and notes.
-  - **A reel's page,** at `/reel/<id>`: the video, a strip of its chapters with the one playing marked, and a switch that pauses at the end of each chapter. Under each chapter, its cards from `cards.json`. A click on a card seeks to its moment: its scene's start in the render report (`<mp4>.report.json`), else its chapter's start for a card shown on the page only. The card also becomes what the next note is about.
+  - **A reel's page,** at `/reel/<id>`: the video, a strip of its chapters with the one playing marked, and a switch that pauses at the end of each chapter. Under each chapter, its cards from `cards.json`. A click on a card seeks to its moment: its scene's start in the render report (`<mp4>.report.json`), else its chapter's start for a card shown on the page only. It does not play, so a paused video stays on that moment and a note is saved at it; a chapter's button seeks and plays. The card also becomes what the next note is about.
   - **Notes,** typed in the note box, with the video's moment, and the card or chapter they are about.
   - **Keep or remove,** on each item added without a plan line (the `added` cards that name an item, not a gap). Pressing the chosen one again takes it back.
-  - **The MP4** is served with HTTP Range (206), so the video seeks. A reel's folder serves its MP4s, images and JSON only.
+  - **The MP4** is served with HTTP Range (206), so the video seeks. A request cut short, by a seek or a closed tab, closes its file. A reel's folder serves its MP4s, images and JSON only.
+  - A reel id in the address that does not decode is shown as an error: the page never stays on "Loading…".
 - **`notes.json`,** beside the reel: `{ schema: 1, reel, notes: [{ id, at, text, moment, chapter, card, about }], choices: { <card id>: { choice, at, kind, task, text } } }`.
-  - **One writer:** writes run one after the other in the process. Each reads `notes.json` afresh, writes `notes.json.<pid>.part`, then renames it over. Two notes sent at once both land.
-  - A `notes.json` that does not parse is never written over: the write is refused (409) and the page says so. Any other key in it is kept.
+  - **One writer:** writes run one after the other in the process. Each reads `notes.json` afresh, writes `notes.json.<pid>.<random>.part`, then renames it over. Two notes sent at once both land.
+  - **The `.part` file** is created only where no file is (`O_EXCL`, `O_NOFOLLOW`), in a reel folder that is still a folder. A link planted at its name is never followed: the write is refused (409) and the link left as it was.
+  - A `notes.json` that does not parse, whose `notes` is no list or whose `choices` is no object, is never written over: the write is refused (409) and the page says so. Any other key in it, and any entry of `notes` that is not a note, is kept.
+  - **2000 notes** at most per reel: the next one is refused (409), and `notes.json` is left as it is.
+  - **A write** is `application/json` exactly, with or without parameters (415 otherwise). One over 64 KB is answered 413, with `Connection: close`: its body is read to its end first, so the answer reaches the browser.
   - A note's routing by its size (D15) is a later step: this page only records it.
 - **Who may ask:**
   - It listens on 127.0.0.1 only.
@@ -22,6 +26,7 @@
 - **The page,** `tools/reel/site/` (`index.html`, `review.css`, `review.js`), is static files, committed as they are. It loads nothing from the network: its own files only, in the system font stack, under a content security policy that admits nothing else. Every text from a run is escaped.
 - **The architecture diagram** draws the engine reading the prototypes and saving the notes (reel → knowledge), and its note names the review page.
 - **Tests,** `tools/reel/tests/serve.test.mjs`: the list, a reel's page with its chapters and cards (the API and the page's own markup), a note saved, keep or remove, a non-local `Host`, a foreign `Origin`, paths that leave the folder, two and eight notes at once, HTTP Range, and a page that loads nothing.
+  - Then, from the review: a link planted at the `.part` name, requests for the MP4 cut short (the server's descriptors on it counted back to none), unknown entries of `notes`, the 2000-note cap, a body too big or not `application/json`, a card click that does not play, and a reel id that does not decode.
 
 ## 0.69.0 — Pinned tools: a Chrome, FFmpeg, Node or Kokoro update never quietly changes a video
 
