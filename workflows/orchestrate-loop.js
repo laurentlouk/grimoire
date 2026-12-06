@@ -3550,6 +3550,10 @@ function failureDetail(r) {
 // settles. The implementer's own words for a task it could not do; the findings that failed its
 // review or its precheck (`review.gating`); what the integrate step said; or the harness error.
 // A landed task has none (null).
+// A repository's terminal slot (0.75.0) settles through it too: a `terminal` event that did not pass
+// carries the sweep's gating findings, or the lenses that never answered; a `gate` event that is not
+// a landed one carries the failing step and the gate's own words, a gate that returned nothing, or
+// the reason a slot that could not ship reports.
 const REASON_CHARS = 300
 function settleReason(r) {
   if (landed(r)) return null
@@ -3563,6 +3567,14 @@ function settleReason(r) {
   else if (r.status === 'ERROR') why = str(r.error)
   else if (r.status === 'MERGE_CONFLICT' || r.status === 'FENCED') why = r.integrate ? [str(r.integrate.status), str(r.integrate.detail)].filter(Boolean).join(': ') : 'the integrate dispatch returned nothing'
   else if (r.status === 'REVIEWERS_UNAVAILABLE') why = str(review.summary) || 'every reviewer returned nothing'
+  else if (r.status === 'SHIP_FAILED') why = str(r.reason)
+  else if (r.status === 'GATE_FAILED') {
+    // a null gate: its dispatch returned nothing, or the whole slot ended without a result (final wave)
+    const g = r.gate
+    const said = g && (str(g.summary) || str(g.concerns) || str(g.question))
+    why = !g ? 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
+      : `${str(g.failedStep) ? `the ${g.failedStep} step failed` : `the gate returned ${str(g.status) || 'no status'}`}${said ? `: ${said}` : ''}`
+  }
   // a review stage that ended on its findings names them; one that ended otherwise (a fix the
   // implementer could not make, a guard that refused the fix) says so in its summary
   else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
@@ -7862,7 +7874,7 @@ function settle(r) {
   // unlanded — its dependents wait, a gated repo stays ungated — and the run halts at
   // quiescence; re-invoking once reviewers dispatch again resumes it.
   if (r.status === 'SHIP_FAILED') {
-    emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: '' })
+    emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: '', reason: settleReason(r) })
     gateHold.add(r.repo) // never re-dispatched on the same tree; a replan that lands new work releases it
     ungatedReasons[r.repo] = r.reason
     lastFailure.set(r.id, { kind: 'harness', status: r.status })
@@ -7870,7 +7882,7 @@ function settle(r) {
     return
   }
   if (r.status === 'REVIEWERS_UNAVAILABLE') {
-    if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE' })
+    if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE', reason: settleReason(r) })
     else {
       pendingById.delete(r.id)
       emit('settle', { task: r.id, repo: r.repo, status: r.status, reason: settleReason(r) })
@@ -7880,8 +7892,10 @@ function settle(r) {
     return
   }
   if (r.gateStep) {
-    if (/:final$/.test(r.id)) emit('terminal', { repo: r.repo, verdict: r.status === 'TERMINAL_REVIEW_FAILED' ? 'FAIL' : 'PASS' })
-    else emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: r.prUrl || '' })
+    // the cause of a slot that failed (settleReason); a green one has none
+    const why = r.status === 'GATE_FAILED' || r.status === 'TERMINAL_REVIEW_FAILED' ? settleReason(r) : null
+    if (/:final$/.test(r.id)) emit('terminal', { repo: r.repo, verdict: r.status === 'TERMINAL_REVIEW_FAILED' ? 'FAIL' : 'PASS', ...(why ? { reason: why } : {}) })
+    else emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: r.prUrl || '', ...(why ? { reason: why } : {}) })
     if (r.status === 'GATE_FAILED' || r.status === 'TERMINAL_REVIEW_FAILED') {
       // the sweep/gate caught what per-task review did not → replannable, and a CODE failure:
       // the repair a replan queues for it escalates like any other code failure

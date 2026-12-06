@@ -26,6 +26,7 @@ const EXPECTED = [
   27, // flow: its line fails, so it is silent, read at 2.6 words a second: 1.538 s, so 2.738 s
   36, // compare: the longest clip, 2 s, from 1 s, its last frame held 0.6 s: 3.6 s
   26, // clip: 1 s, so 2.6 s
+  25, // stills: no line, and two phone screens, which do not pan
   25, // status
   25, // stats
   25, // ask: one sentence
@@ -38,6 +39,7 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
   mkdirSync(path.join(dir, 'clips'))
   makeClip(path.join(dir, 'clips', 'a.mp4'), 1)
   makeClip(path.join(dir, 'clips', 'b.mp4'), 2)
+  cpSync(path.join(FIXTURES, 'sigma', 'capture', 'images'), path.join(dir, 'sigma', 'capture', 'images'), { recursive: true })
   const out = path.join(dir, 'out', 'every-kind.mp4')
   const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ REEL_KEEP_WORK: '1' }))
   assert.equal(r.code, 0, r.stderr)
@@ -58,12 +60,12 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.equal(p.streams.filter((s) => s.codec_type === 'audio').length, 1)
     assert.deepEqual(
       p.chapters.map((c) => [c.tags.title, Number(c.start_time), Number(c.end_time)]),
-      [['The opening', 0, 5.9], ['The middle; with = and #', 5.9, 20.3], ['The close', 20.3, 30.3]],
+      [['The opening', 0, 5.9], ['The middle; with = and #', 5.9, 22.8], ['The close', 22.8, 32.8]],
     )
 
     // the silent line: named in the report, with its reason, and its caption still on its page
     assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kokoro failed on this line: the fake voice fails on (fail)' }])
-    assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, 'kokoro', null])
+    assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, null, 'kokoro', null])
     assert.match(readFileSync(path.join(work, 'scenes', '04.html'), 'utf8'), /<p class="cap"><span class="last"[^>]*>This line fails \(fail\)\.<\/span>/)
     assert.deepEqual(report.fallbacks, [])
     assert.equal(report.tools.node, process.version)
@@ -210,4 +212,58 @@ test('a walk records a page, scrolled step by step, as a clip', { skip, timeout:
   assert.ok(Math.abs(Number(p.format.duration) - 1.5) < 0.1, `${p.format.duration} s`)
   assert.deepEqual(p.streams.map((s) => [s.codec_type, s.width, s.height]), [['video', 320, 180]])
   assert.equal(existsSync(path.join(dir, `.walk.${r.child.pid}.part.mp4`)), false)
+})
+
+/** A clip of one flat colour, `size` (WxH), 1 s long. */
+function flatClip(file, size, color) {
+  const r = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=${color}:size=${size}:rate=10`, '-t', '1', '-pix_fmt', 'yuv420p', '-threads', '4', file], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`ffmpeg could not make ${file}: ${r.stderr}`)
+}
+
+/** The tallest run of blue pixels in any column of the frame at `at` seconds: the height a blue clip takes on screen. */
+function blueHeight(file, at, [w, h]) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(at), '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '4', '-'], { maxBuffer: w * h * 3 + 1024 })
+  if (r.status !== 0) throw new Error(`ffmpeg could not read a frame of ${file}: ${r.stderr}`)
+  let tallest = 0
+  for (let x = 0; x < w; x++) {
+    let n = 0
+    for (let y = 0; y < h; y++) {
+      const i = (y * w + x) * 3
+      if (r.stdout[i + 2] > 170 && r.stdout[i] < 90 && r.stdout[i + 1] < 90) n++
+    }
+    tallest = Math.max(tallest, n)
+  }
+  return tallest
+}
+
+test('a portrait clip takes the stage\'s full height; a landscape clip keeps its wide slot', { skip, timeout: 120000 }, async () => {
+  const dir = temp('portrait')
+  mkdirSync(path.join(dir, 'clips'))
+  flatClip(path.join(dir, 'clips', 'tall.mp4'), '300x660', 'blue')
+  flatClip(path.join(dir, 'clips', 'wide.mp4'), '640x400', 'blue')
+  const scene = (heading, clip) => ({ kind: 'clip', heading, clip, notes: ['A note'] })
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Clips', fps: 10, width: 640, height: 360, chapters: [{ id: 'clips', title: 'Clips', scenes: [scene('A phone', 'clips/tall.mp4'), scene('A page', 'clips/wide.mp4')] }] }))
+  const out = path.join(dir, 'clips.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv())
+  assert.equal(r.code, 0, r.stderr)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  // a frame late in each scene: the clip has played and holds its last frame
+  const [tall, wide] = report.scenes.map((s) => blueHeight(out, s.start + s.sec - 0.4, [640, 360]))
+  // the slot runs from below the chapter's track to above the captions: 785 of the page's 1080 rows
+  assert.ok(tall >= 255, `the portrait clip is ${tall} rows of 360 high`)
+  // the wide slot is 920 × 575 on the page: a 16:10 clip fills its height, 575 of 1080 rows
+  assert.ok(Math.abs(wide - 192) <= 4, `the landscape clip is ${wide} rows of 360 high`)
+})
+
+test('a work folder whose path holds a quote still joins its scenes', { skip, timeout: 120000 }, async () => {
+  const dir = temp('quote')
+  const tmp = path.join(dir, "it's here")
+  mkdirSync(tmp)
+  const scene = (heading) => ({ kind: 'points', heading, points: ['One', 'Two'] })
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Quoted', fps: 10, width: 320, height: 180, chapters: [{ id: 'one', title: 'One', scenes: [scene('First'), scene('Second')] }] }))
+  const out = path.join(dir, 'quoted.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ TMPDIR: tmp }))
+  assert.equal(r.code, 0, r.stderr)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  assert.ok(Math.abs(Number(probe(out).format.duration) - report.seconds) < 0.1, `${probe(out).format.duration} s, not ${report.seconds} s`)
 })

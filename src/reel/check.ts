@@ -36,6 +36,8 @@ const ENGINE_FILE = fileURLToPath(import.meta.url)
 /** The reference's clips: FFmpeg's test sources, made at each check, one per clip the reel names. */
 const REFERENCE_SOURCES = ['testsrc', 'testsrc2', 'smptebars']
 const REFERENCE_CLIP_SECONDS = 1
+/** The reference's still pictures: one frame of a test source each, made at each check; a phone screen, then a full-length page that pans. */
+const REFERENCE_STILL_SIZES = ['180x320', '120x480']
 const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
@@ -186,7 +188,16 @@ function clipsOf(reel: Reel): string[] {
   return [...clips]
 }
 
-/** Renders the reference reel in `work`, its clips made first by FFmpeg's test sources. Resolves to the MP4 and its scenes, from the render's report. */
+/** The still pictures a storyboard names: each stills scene's two. */
+function stillsOf(reel: Reel): string[] {
+  const stills = new Set<string>()
+  for (const chapter of reel.chapters)
+    for (const scene of chapter.scenes)
+      if (scene.kind === 'stills') for (const side of [scene.a, scene.b]) if (side.image !== undefined) stills.add(side.image)
+  return [...stills]
+}
+
+/** Renders the reference reel in `work`, its clips and still pictures made first by FFmpeg's test sources. Resolves to the MP4 and its scenes, from the render's report. */
 async function renderReference(work: string, render: RenderReel, env: NodeJS.ProcessEnv, reelFile: string): Promise<{ file: string; fps: number; scenes: ReferenceScene[] }> {
   const reel = JSON.parse(readFileSync(reelFile, 'utf8')) as Reel
   const copy = join(work, 'reference.json')
@@ -197,6 +208,12 @@ async function renderReference(work: string, render: RenderReel, env: NodeJS.Pro
     const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
     await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=320x180:rate=10`, '-t', String(REFERENCE_CLIP_SECONDS), '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-threads', PIN_THREADS, file], env)
   }
+  for (const [i, still] of stillsOf(reel).entries()) {
+    const file = join(work, still)
+    mkdirSync(dirname(file), { recursive: true })
+    const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
+    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=${REFERENCE_STILL_SIZES[i % REFERENCE_STILL_SIZES.length]}:rate=10`, '-frames:v', '1', '-threads', PIN_THREADS, file], env)
+  }
   const file = join(work, STORED_MP4)
   const code = await render(copy, file)
   if (code !== 0) throw new Error(`the reference render failed (exit ${code})`)
@@ -205,18 +222,23 @@ async function renderReference(work: string, render: RenderReel, env: NodeJS.Pro
   return { file, fps: report.fps, scenes }
 }
 
-/** Copies a file into place under a temporary name, then renames it: a reader never sees half of it. */
-function placeFile(from: string, to: string): void {
-  const part = join(dirname(to), `.${process.pid}.${Date.now()}.part`)
+/**
+ * Puts a file into place under a temporary name, then renames it: a reader never sees half of it. The
+ * part is removed whatever happens, the write or the rename failing, or a stop.
+ */
+function placeAtomic(to: string, part: string, write: (part: string) => void): void {
   holdPath(part)
   try {
-    copyFileSync(from, part)
+    write(part)
     renameSync(part, to)
   } finally {
     rmSync(part, { force: true })
     dropPath(part)
   }
 }
+
+/** Copies a file into place, through placeAtomic. */
+const placeFile = (from: string, to: string): void => placeAtomic(to, join(dirname(to), `.${process.pid}.${Date.now()}.part`), (part) => copyFileSync(from, part))
 
 /** tools.json, when it holds a record; null when there is none, or it cannot be read. */
 export function readPinned(env: NodeJS.ProcessEnv): PinnedTools | null {
@@ -236,9 +258,7 @@ function storeReference(env: NodeJS.ProcessEnv, fresh: { file: string; fps: numb
   mkdirSync(dir, { recursive: true })
   placeFile(fresh.file, join(dir, STORED_MP4))
   const pinned: PinnedTools = { schema: 1, checked: now.toISOString(), tools, engine, reference: { file: STORED_MP4, fps: fresh.fps, scenes: fresh.scenes } }
-  const part = `${toolsFile(env)}.${process.pid}.part`
-  writeFileSync(part, `${JSON.stringify(pinned, null, 1)}\n`)
-  renameSync(part, toolsFile(env))
+  placeAtomic(toolsFile(env), `${toolsFile(env)}.${process.pid}.part`, (part) => writeFileSync(part, `${JSON.stringify(pinned, null, 1)}\n`))
   rmSync(join(dir, FAILED_MP4), { force: true })
   return pinned
 }
@@ -362,8 +382,7 @@ export async function checkBeforeRender({ env, log, render, wait, storyboard, ti
     },
   }
   mkdirSync(dirname(report), { recursive: true })
-  writeFileSync(`${report}.part`, `${JSON.stringify(stopped, null, 1)}\n`)
-  renameSync(`${report}.part`, report)
+  placeAtomic(report, `${report}.${process.pid}.part`, (part) => writeFileSync(part, `${JSON.stringify(stopped, null, 1)}\n`))
   log(`reel: the render is stopped: the tools check failed (${changesLine(result.changes)}). The report: ${report}`)
   return 1
 }

@@ -7,9 +7,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { HAS_FFMPEG, fakeFfmpeg, fakeVoiceHome, needs, reel, temp } from './support.mjs'
+import { HAS_FFMPEG, ROOT, fakeFfmpeg, fakeVoiceHome, needs, reel, temp } from './support.mjs'
+
+test('the reference reel holds every scene kind, once, and holds as a storyboard', () => {
+  const reference = JSON.parse(readFileSync(path.join(ROOT, 'tools', 'reel', 'reference.json'), 'utf8'))
+  const kinds = reference.chapters.flatMap((c) => c.scenes.map((s) => s.kind))
+  assert.deepEqual([...kinds].sort(), [...reel.SCENE_KINDS].sort())
+  assert.deepEqual(reel.checkReel(reference).problems, [])
+})
 
 test('the versions come from fake binaries: Chrome from REEL_CHROME, FFmpeg from PATH, Kokoro from installed.json', () => {
   const bin = fakeFfmpeg('9.1-fake', null)
@@ -116,4 +123,12 @@ test('a changed version whose frames differ fails: the tool and the scene named,
     reel.verdictLine(failed, env),
     /^reel check: failed: chrome changed \(Google Chrome 158\.0\.1 → Google Chrome 159\.0\.1\), and 1 of 2 scenes of the reference differ from the stored ones: chapters\[0\]\.scenes\[1\] \(bars\): SSIM 0\.\d{4}, under 0\.98\. Nothing is recorded\. .* The fix is a grimoire change\. To accept the new frames as they are, remove .*tools\.json: the next check stores them as the reference\.$/,
   )
+})
+
+test('a record that cannot be written fails the check, and leaves no part file behind', { skip }, async () => {
+  const { env, base } = checking()
+  // tools.json is a folder: the record is written under its part name, and the rename fails
+  mkdirSync(reel.toolsFile(env), { recursive: true })
+  await assert.rejects(reel.checkTools({ ...base, render: standIn().render, versions: V1 }))
+  assert.deepEqual(readdirSync(path.dirname(reel.toolsFile(env))).filter((f) => f.endsWith('.part')), [])
 })

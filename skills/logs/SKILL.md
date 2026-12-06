@@ -110,6 +110,7 @@ Where each answer lives:
   - None of these moved anything, and none is a failed push.
   - After a green gate, the `seal` event says whether the ready PR's state marker was exact (`already`), put back, or could not be checked (`step`, `round`).
 - **"What did the terminal sweep say about the API?"** → `terminal` and `gate` events for that repo.
+  - From 0.75.0, one that failed has a `reason`: the sweep's gating findings, or the gate's failing step and what it said.
 - **"Which reviewer's findings got overturned?"** → `verify` events. Each string in `reasons` starts with the persona's name.
 
 When you answer:
