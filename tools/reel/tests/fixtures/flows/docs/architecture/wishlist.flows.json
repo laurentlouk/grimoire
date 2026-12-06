@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "title": "Wishlist: what you keep for later",
+  "summary": "Reached, with a film field that names no scheme.",
+  "states": [
+    { "id": "wishlist", "label": "Your wishlist", "start": true, "end": true, "sources": ["ios/Shop/WishlistView.swift:9"] }
+  ],
+  "film": { "test": "ShopUITests/WishlistFlowTests/testWishlist", "project": "ios/Shop.xcodeproj" }
+}

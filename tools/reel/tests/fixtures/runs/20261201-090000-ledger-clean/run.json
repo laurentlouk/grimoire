@@ -1,0 +1,1 @@
+{"runId":"20261201-090000-ledger-clean","attempt":1,"project":"acme/ledger#12","startedAt":"2026-12-01T09:00:00Z","updatedAt":"2026-12-01T09:25:10Z","status":"done","summary":{"done":3,"failed":0,"stillRunning":0,"recovered":0,"blocked":0,"prs":1,"replans":0,"halt":null}}

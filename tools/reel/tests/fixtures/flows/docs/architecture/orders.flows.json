@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "title": "Orders: what you bought",
+  "summary": "A screen named by its route: only the code graph's index ties it to its file.",
+  "states": [
+    { "id": "orders", "label": "Your orders", "start": true, "end": true, "screen": "/orders" }
+  ]
+}

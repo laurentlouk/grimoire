@@ -1,0 +1,1 @@
+{ "url": "http://127.0.0.1:3000/", "width": 1280, "height": 720, "seconds": 6, "steps": [{ "at": 0, "to": 0 }, { "at": 3, "to": "#results" }] }

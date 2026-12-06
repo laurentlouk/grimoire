@@ -1,0 +1,1 @@
+{"runId":"20261015-080000-ledger-old","attempt":1,"project":"acme/ledger#12","startedAt":"2026-10-15T08:00:00Z","updatedAt":"2026-10-15T08:40:00Z","status":"halted","summary":{"done":1,"failed":1,"blocked":0,"prs":0,"replans":0,"halt":{"reason":"budget: the run reached its cost cap","kind":"budget"}}}

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "title": "Broken: a map with no start",
+  "states": [
+    { "id": "lost", "label": "Somewhere", "sources": ["ios/Shop/CartView.swift:8"] }
+  ]
+}

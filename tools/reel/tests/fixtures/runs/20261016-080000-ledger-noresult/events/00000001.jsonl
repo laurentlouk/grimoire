@@ -1,0 +1,9 @@
+{"seq":1,"type":"run.start","at":"2026-10-16T08:00:00Z","attempt":1,"project":"acme/ledger#12","mode":"execute","knobs":{}}
+{"seq":2,"type":"dispatch","at":"2026-10-16T08:01:00Z","attempt":1,"task":"#51","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":3,"type":"review","at":"2026-10-16T08:20:00Z","attempt":1,"task":"#51","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":2,"round":0}
+{"seq":4,"type":"settle","at":"2026-10-16T08:20:00Z","attempt":1,"task":"#51","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":5,"type":"dispatch","at":"2026-10-16T08:21:00Z","attempt":1,"task":"#52","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":2}
+{"seq":6,"type":"review","at":"2026-10-16T08:45:00Z","attempt":1,"task":"#52","stage":"spec","persona":"Spec Hawk","verdict":"FAIL","gating":1,"advisory":0,"round":0}
+{"seq":7,"type":"settle","at":"2026-10-16T08:45:00Z","attempt":1,"task":"#52","repo":"ledger","status":"SPEC_FAILED","reason":"the spec review found the export skips empty months"}
+{"seq":8,"type":"ship","at":"2026-10-16T08:50:00Z","attempt":1,"repo":"ledger","mode":"land","pushed":true,"prUrl":"https://github.com/acme/ledger/pull/53","draft":true}
+{"seq":9,"type":"run.end","at":"2026-10-16T08:50:00Z","attempt":1,"status":"done","done":1,"failed":1,"blocked":2,"prs":0}

@@ -15,6 +15,8 @@
 //      several sessions), from the checkout's project dir and its nested worktrees, and ignores
 //      other runs and malformed files
 //    • a dispatch label is attributed to its kind, task, repo and review lens
+//    • a transcript's first and last time (the agent's own messages when read for a bill), and each
+//      dispatch of a bill with both: video out's task times
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
@@ -28,6 +30,7 @@ let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
 const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m}${JSON.stringify(a) === JSON.stringify(b) ? '' : ` — got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`}`)
 const section = (t) => console.log(`\n── ${t}`)
+const line = (o) => JSON.stringify(o)
 
 const ROOT = mkdtempSync(join(tmpdir(), 'grimoire-economy-'))
 try {
@@ -106,6 +109,33 @@ try {
   eq(bill.total.usage.output, 84 + 10 * 2 + 100 * 2, 'and its usage')
   eq(runBill('nope', { claudeDir: CLAUDE, roots: [WS] }), { runId: 'nope', workflows: [], dispatches: [], total: { usage: { input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, requests: 0 }, effective: 0 } }, 'a run with no transcripts: an empty bill')
   eq(runBill('R1', { claudeDir: join(ROOT, 'no-such-dir'), roots: [WS] }).dispatches, [], 'a missing claude dir: an empty bill')
+
+  section('times: a transcript\'s first and last, and each dispatch\'s (video out\'s task times)')
+  {
+    const at = (s) => `2026-12-01T08:${s}Z`
+    const timed = [
+      line({ type: 'user', timestamp: at('31:00.000'), message: { content: 'the brief' } }),
+      line({ type: 'assistant', timestamp: at('31:04.000'), message: { id: 't1', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } } }),
+      line({ type: 'user', timestamp: at('35:10.000'), message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } }),
+      line({ type: 'assistant', timestamp: at('39:30.500'), message: { id: 't2', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } } }),
+      line({ type: 'attachment', timestamp: at('39:31.000'), attachment: { type: 'note' } }),
+    ]
+    writeAgent(dir, 'timed', timed, { agentType: 'x', description: 'impl:#7', model: 'sonnet' })
+    const full = readTranscript(join(dir, 'agent-timed.jsonl'))
+    eq([full.firstAt, full.lastAt], [at('31:00.000'), at('39:31.000')], 'a transcript read in full: its first and last line\'s times')
+    const own = readTranscript(join(dir, 'agent-timed.jsonl'), { usageOnly: true })
+    eq([own.firstAt, own.lastAt], [at('31:04.000'), at('39:30.500')], 'usageOnly: the agent\'s own first and last message')
+    eq([readTranscript(join(dir, 'agent-bare.jsonl')).lastAt, readTranscript(join(dir, 'missing.jsonl')).lastAt], [null, null], 'no time on any line, or no file: null')
+
+    const CT = join(ROOT, 'claude-times')
+    const agents = writeWorkflow(join(CT, 'projects', slugOf('/ws/times')), 's1', 'wf_t', 'RT')
+    writeAgent(agents, 'i1', timed, { agentType: 'x', description: 'impl:#7', model: 'sonnet' })
+    writeAgent(agents, 'f1', [line({ type: 'assistant', timestamp: at('41:00.000'), message: { id: 'f', model: 'claude-opus-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } } }), line({ type: 'assistant', timestamp: at('44:15.000'), message: { id: 'g', model: 'claude-opus-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } } })], { agentType: 'x', description: 'fix:#7:quality#2', model: 'opus' })
+    writeAgent(agents, 'n1', ['{"type":"assistant","message":{"id":"n","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}'], { agentType: 'x', description: 'journal#1', model: 'haiku' })
+    const times = Object.fromEntries(runBill('RT', { claudeDir: CT, roots: ['/ws/times'] }).dispatches.map((d) => [d.label, [d.firstAt, d.lastAt]]))
+    eq(times, { 'fix:#7:quality#2': [at('41:00.000'), at('44:15.000')], 'impl:#7': [at('31:04.000'), at('39:30.500')], 'journal#1': [null, null] },
+      'runBill: each dispatch carries its implementer\'s first and last message (null when its lines hold no time)')
+  }
 
   section('attribution')
   const ctx = { tasks: new Set(['T1', 'api:final']), repos: new Set(['api']) }

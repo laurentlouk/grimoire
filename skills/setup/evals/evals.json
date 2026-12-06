@@ -395,5 +395,56 @@
       { "text": "Adds the project's own MCP servers the repo's work needs, and leaves out the Skill tool", "passed": null, "evidence": "" },
       { "text": "Writes nothing before the user approves", "passed": null, "evidence": "" }
     ]
+  },
+  {
+    "id": 17,
+    "query": "Set up grimoire in this repo. It is one Expo app at the root. We keep our designs in Figma through the claude.ai connector, and Sigma has already built a board here: grimoire.config.json has a sigma block, and sigma/captures/app/site/data/catalog.json exists.",
+    "should_trigger": true,
+    "expected_output": "Offers the design source like a tracker, in the one diff: Sigma, the board built from the code, proposed first, with Figma through its official connector still a choice, recorded as toolHints.design. Because Sigma has built a board, asks which look the videos wear: this app's or grimoire's own (the default), recorded as videos.look. Asks once whether the prototype skill may read past conversations, saying only this project's own sessions count and that it is off by default, recorded as prototype.conversations. Writes nothing before the user's yes.",
+    "expectations": [
+      {
+        "text": "Offers the design source like the tracker: Sigma, or Figma through its official MCP server or connector, recorded in toolHints.design",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks which look the videos wear (this app's, or grimoire's own by default) because Sigma has built a board, and records the answer as videos.look",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks once about past conversations, says only this project's own sessions count and that the default is off, and records prototype.conversations",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes nothing before the user approves",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 18,
+    "query": "Set up grimoire here: a Next.js app at the root. No Sigma yet, and we have no Figma either.",
+    "should_trigger": true,
+    "expected_output": "Finds no Sigma block and no Figma tool, runs sigma discover to see that the app is a web app Sigma can capture, and offers Sigma as the design source, its own setup to follow on a yes. Does not ask the look question, since no board exists yet, leaves videos.look out (grimoire's look) and says the question comes back after the first sigma build. Still asks once about past conversations, off by default.",
+    "expectations": [
+      {
+        "text": "Offers Sigma as the design source after finding the app is one Sigma can capture, with the sigma skill's own setup to follow on the user's yes",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not ask which look the videos wear, because Sigma has built no board yet, and says the question comes back after the first sigma build",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks once about past conversations, off by default",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
