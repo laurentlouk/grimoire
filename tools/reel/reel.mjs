@@ -469,16 +469,34 @@ const FPS = 30
 /** The scenes' layout size, in CSS pixels: a video of another 16:9 size is the same page, scaled. */
 const PAGE_WIDTH = 1920
 const PAGE_HEIGHT = 1080
-/** Seconds into a scene when its line starts: once the scene has begun to appear. */
-const VOICE_AT = 0.45
+/** Seconds a move of the camera lasts: a pan, a push or a pull from one beat to the next. */
+const MOVE = 1.1
+/** Seconds a chapter's title beat lasts, with no voice, before the camera pushes into its first beat. */
+const TITLE_BEAT = 1.6
+/** Seconds into a beat when its line starts: as the camera settles from its move. */
+const VOICE_AT = 0.9
+/** Seconds into a beat with a move when its words or its screen start to show: before the camera parks, so they come into focus with it. */
+const REVEAL_AT = 0.7
+/** Seconds from a beat's reveal until its heading is in: the heading's rise. */
+const HEADING_IN = 0.8
+/** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
+const DIAGRAM_IN = 0.5
+/** Seconds a screen's fade lasts, from its reveal. */
+const SCREEN_IN = 0.4
 /** Seconds of breath after a line. */
 const TAIL = 0.75
-/** The shortest scene, in seconds. */
+/** The shortest scene, in seconds: its move included. */
 const MIN_SCENE = 2.5
-/** Seconds into a scene when a clip starts: once its slot has settled. */
-const CLIP_AT = 1.0
+/** Seconds into a beat when a clip starts: once the camera has parked and its screen has shown. */
+const CLIP_AT = 1.3
 /** Seconds a clip's last frame stays before the scene ends. */
 const CLIP_TAIL = 0.6
+/** The diagrams and charts (spec D4): flat and still, one plain fade once the camera parks, and only ever panned onto. */
+const DIAGRAM_KINDS = ['flow', 'bars', 'stats', 'html']
+/** The screens (spec D5): a picture or a clip, full frame above the captions. */
+const SCREEN_KINDS = ['stills', 'clip', 'compare']
+const isDiagram = (kind) => (DIAGRAM_KINDS).includes(kind)
+const isScreen = (kind) => (SCREEN_KINDS).includes(kind)
 /** Seconds between two sentences of a line: each batch job asks kokoro-say.py for it, and a silent line's captions keep it. */
 const SENTENCE_GAP = 0.22
 /** A silent line's reading pace, in words per second: about Kokoro's own at speed 1. */
@@ -510,9 +528,9 @@ function silentParts(line) {
 const round3 = (x) => Math.round(x * 1000) / 1000
 
 /**
- * A scene's length in seconds: as long as its line (from VOICE_AT, with a breath after) or its
- * longest clip (from CLIP_AT, its last frame held a moment), and never less than its hold or the
- * shortest scene.
+ * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath
+ * after) or its longest clip (from CLIP_AT, its last frame held a moment), and never less than its
+ * hold or the shortest scene.
  */
 function sceneSeconds({ voiceSec, clipSecs, hold }) {
   const voice = voiceSec > 0 ? VOICE_AT + voiceSec + TAIL : 0
@@ -520,14 +538,35 @@ function sceneSeconds({ voiceSec, clipSecs, hold }) {
   return Math.max(MIN_SCENE, hold ?? 0, voice, clip)
 }
 
-/** Gives every scene its length in frames and its first frame in the reel; returns the reel's length in frames. */
+/** Seconds into a beat when its body starts to show: its words and its screen before the camera parks, a diagram once it has. A chapter's first beat shows at once. */
+function revealAt(kind, moves) {
+  if (!moves) return 0
+  return isDiagram(kind) ? MOVE : REVEAL_AT
+}
+
+/** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade, a screen's, done). */
+function settledAt(kind, moves) {
+  const takes = isDiagram(kind) ? DIAGRAM_IN : isScreen(kind) ? SCREEN_IN : HEADING_IN
+  return Math.max(moves ? MOVE : 0, revealAt(kind, moves) + takes)
+}
+
+/**
+ * Gives every scene its first frame in the reel, its length in frames, its chapter's title beat
+ * (`lead`, its chapter's first scene only), whether a move opens its beat, and the frame it settles
+ * at. A compare plays A then B, so it lasts both clips. Returns the reel's length in frames.
+ */
 function layout(scenes, fps) {
   let start = 0
-  for (const t of scenes) {
-    t.frames = Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs: t.clips.map((k) => k.sec), hold: t.scene.hold }) * fps)
+  scenes.forEach((t, i) => {
+    const opens = scenes[i - 1]?.chapter !== t.chapter
+    t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
+    t.moves = !opens || t.lead > 0
+    const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
+    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold }) * fps)
     t.start = start
+    t.settled = start + t.lead + Math.round(settledAt(t.scene.kind, t.moves) * fps)
     start += t.frames
-  }
+  })
   return start
 }
 
@@ -5768,7 +5807,9 @@ export {
   KOKORO_ENV,
   KOKORO_SCRIPT,
   LOOK_USAGE,
+  MOVE,
   SCENE_KINDS,
+  TITLE_BEAT,
   VOICE_AT,
   batchTimeoutMs,
   chapterSpans,
@@ -5782,6 +5823,7 @@ export {
   holdChild,
   holdList,
   killNow,
+  layout,
   lchOf,
   lineKey,
   lookCss,
@@ -5928,7 +5970,7 @@ export function planScenes(reel, base) {
       if (scene.kind === 'clip') clips.push({ slot: 'clip', file: resolve(base, scene.clip), sec: 0 })
       const stills = scene.kind === 'stills' ? [{ slot: 'a', image: scene.a.image }, { slot: 'b', image: scene.b.image }].flatMap(({ slot, image }) => (image === undefined ? [] : [{ slot, file: resolve(base, image) }])) : []
       const persona = personas.find((p) => p.id === scene.persona)
-      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, ...(stills.length ? { stills } : {}), frames: 0, start: 0 })
+      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, ...(stills.length ? { stills } : {}), frames: 0, start: 0, lead: 0, moves: false, settled: 0 })
     }),
   )
   return out
@@ -6255,4 +6297,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 49ef311c3f81f7d0a65961268ad29014fa42750d81c3d2e50f066bd576beae36 · body 6077cb599ee3db0169095a7462b8ad0106645b6592dc78950b67f1a5825ba6ab · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 078bd20c7b9d0c269bd543d7a0f54a7b5ede80c53baeee83248c3164b9835555 · body 532386b3ae4bd2512835e951161d729e6e3aa29fb41e4009b171f3985d332e2b · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

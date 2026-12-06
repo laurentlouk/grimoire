@@ -1,21 +1,44 @@
-// reel · the timing: each scene's length from its line, its clips and its hold, then which frames
-// are captured. Pure functions: no file, no clock.
-import type { Part, Timed } from './types.ts'
+// reel · the timing: each scene's length from its line, its clips and its hold, its beat's move and
+// when it settles, then which frames are captured. Pure functions: no file, no clock.
+//
+// A chapter is one page, a stage the camera moves across (stage.ts). Each scene is a beat on it. Its
+// time opens with the move that brings the camera to it, except the chapter's first beat. A chapter
+// that does not open on a title scene opens on its own title beat. That beat's frames are its first
+// scene's `lead`, so the scenes still tile the video and a chapter starts at its title.
+import type { Part, Scene, Timed } from './types.ts'
 
 export const FPS = 30
 /** The scenes' layout size, in CSS pixels: a video of another 16:9 size is the same page, scaled. */
 export const PAGE_WIDTH = 1920
 export const PAGE_HEIGHT = 1080
-/** Seconds into a scene when its line starts: once the scene has begun to appear. */
-export const VOICE_AT = 0.45
+/** Seconds a move of the camera lasts: a pan, a push or a pull from one beat to the next. */
+export const MOVE = 1.1
+/** Seconds a chapter's title beat lasts, with no voice, before the camera pushes into its first beat. */
+export const TITLE_BEAT = 1.6
+/** Seconds into a beat when its line starts: as the camera settles from its move. */
+export const VOICE_AT = 0.9
+/** Seconds into a beat with a move when its words or its screen start to show: before the camera parks, so they come into focus with it. */
+export const REVEAL_AT = 0.7
+/** Seconds from a beat's reveal until its heading is in: the heading's rise. */
+export const HEADING_IN = 0.8
+/** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
+export const DIAGRAM_IN = 0.5
+/** Seconds a screen's fade lasts, from its reveal. */
+export const SCREEN_IN = 0.4
 /** Seconds of breath after a line. */
 const TAIL = 0.75
-/** The shortest scene, in seconds. */
+/** The shortest scene, in seconds: its move included. */
 const MIN_SCENE = 2.5
-/** Seconds into a scene when a clip starts: once its slot has settled. */
-export const CLIP_AT = 1.0
+/** Seconds into a beat when a clip starts: once the camera has parked and its screen has shown. */
+export const CLIP_AT = 1.3
 /** Seconds a clip's last frame stays before the scene ends. */
 const CLIP_TAIL = 0.6
+/** The diagrams and charts (spec D4): flat and still, one plain fade once the camera parks, and only ever panned onto. */
+export const DIAGRAM_KINDS: readonly Scene['kind'][] = ['flow', 'bars', 'stats', 'html']
+/** The screens (spec D5): a picture or a clip, full frame above the captions. */
+export const SCREEN_KINDS: readonly Scene['kind'][] = ['stills', 'clip', 'compare']
+export const isDiagram = (kind: string): boolean => (DIAGRAM_KINDS as readonly string[]).includes(kind)
+export const isScreen = (kind: string): boolean => (SCREEN_KINDS as readonly string[]).includes(kind)
 /** Seconds between two sentences of a line: each batch job asks kokoro-say.py for it, and a silent line's captions keep it. */
 export const SENTENCE_GAP = 0.22
 /** A silent line's reading pace, in words per second: about Kokoro's own at speed 1. */
@@ -47,9 +70,9 @@ export function silentParts(line: string): Part[] {
 const round3 = (x: number): number => Math.round(x * 1000) / 1000
 
 /**
- * A scene's length in seconds: as long as its line (from VOICE_AT, with a breath after) or its
- * longest clip (from CLIP_AT, its last frame held a moment), and never less than its hold or the
- * shortest scene.
+ * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath
+ * after) or its longest clip (from CLIP_AT, its last frame held a moment), and never less than its
+ * hold or the shortest scene.
  */
 export function sceneSeconds({ voiceSec, clipSecs, hold }: { voiceSec: number; clipSecs: readonly number[]; hold?: number }): number {
   const voice = voiceSec > 0 ? VOICE_AT + voiceSec + TAIL : 0
@@ -57,14 +80,35 @@ export function sceneSeconds({ voiceSec, clipSecs, hold }: { voiceSec: number; c
   return Math.max(MIN_SCENE, hold ?? 0, voice, clip)
 }
 
-/** Gives every scene its length in frames and its first frame in the reel; returns the reel's length in frames. */
+/** Seconds into a beat when its body starts to show: its words and its screen before the camera parks, a diagram once it has. A chapter's first beat shows at once. */
+export function revealAt(kind: Scene['kind'], moves: boolean): number {
+  if (!moves) return 0
+  return isDiagram(kind) ? MOVE : REVEAL_AT
+}
+
+/** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade, a screen's, done). */
+export function settledAt(kind: Scene['kind'], moves: boolean): number {
+  const takes = isDiagram(kind) ? DIAGRAM_IN : isScreen(kind) ? SCREEN_IN : HEADING_IN
+  return Math.max(moves ? MOVE : 0, revealAt(kind, moves) + takes)
+}
+
+/**
+ * Gives every scene its first frame in the reel, its length in frames, its chapter's title beat
+ * (`lead`, its chapter's first scene only), whether a move opens its beat, and the frame it settles
+ * at. A compare plays A then B, so it lasts both clips. Returns the reel's length in frames.
+ */
 export function layout(scenes: Timed[], fps: number): number {
   let start = 0
-  for (const t of scenes) {
-    t.frames = Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs: t.clips.map((k) => k.sec), hold: t.scene.hold }) * fps)
+  scenes.forEach((t, i) => {
+    const opens = scenes[i - 1]?.chapter !== t.chapter
+    t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
+    t.moves = !opens || t.lead > 0
+    const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
+    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold }) * fps)
     t.start = start
+    t.settled = start + t.lead + Math.round(settledAt(t.scene.kind, t.moves) * fps)
     start += t.frames
-  }
+  })
   return start
 }
 

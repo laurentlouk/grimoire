@@ -74,7 +74,7 @@ import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stoppin
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
-import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
+import { CLIP_AT, FPS, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
@@ -95,7 +95,9 @@ export {
   KOKORO_ENV,
   KOKORO_SCRIPT,
   LOOK_USAGE,
+  MOVE,
   SCENE_KINDS,
+  TITLE_BEAT,
   VOICE_AT,
   batchTimeoutMs,
   chapterSpans,
@@ -109,6 +111,7 @@ export {
   holdChild,
   holdList,
   killNow,
+  layout,
   lchOf,
   lineKey,
   lookCss,
@@ -256,7 +259,7 @@ export function planScenes(reel: Reel, base: string): Timed[] {
       if (scene.kind === 'clip') clips.push({ slot: 'clip', file: resolve(base, scene.clip), sec: 0 })
       const stills = scene.kind === 'stills' ? [{ slot: 'a', image: scene.a.image }, { slot: 'b', image: scene.b.image }].flatMap(({ slot, image }) => (image === undefined ? [] : [{ slot, file: resolve(base, image) }])) : []
       const persona = personas.find((p) => p.id === scene.persona)
-      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, ...(stills.length ? { stills } : {}), frames: 0, start: 0 })
+      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, ...(stills.length ? { stills } : {}), frames: 0, start: 0, lead: 0, moves: false, settled: 0 })
     }),
   )
   return out
