@@ -1137,7 +1137,11 @@ ${(task.files || []).length ? `Files it was pointed at:\n${(task.files || []).ma
 
 const trim = (s, n) => {
   const t = String(s || '').replace(/\s+/g, ' ').trim()
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t
+  return t.length > n ? `${cutUnits(t, n - 1)}…` : t
+}
+function cutUnits(t, n) {
+  const c = t.slice(0, n)
+  return /[\uD800-\uDBFF]$/.test(c) ? c.slice(0, -1) : c
 }
 function gatePrompt(task, gate, hits, landedHere = [], ship = {}) {
   const cond = gate && gate.when && Array.isArray(gate.when.pathsMatching) && gate.when.pathsMatching.length
@@ -2803,7 +2807,7 @@ function settleReason(r) {
   else if (r.status === 'GATE_FAILED') {
     const g = r.gate
     const said = g && (str(g.summary) || str(g.concerns) || str(g.question))
-    why = !g ? 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
+    why = !g ? str(r.error) || 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
       : `${str(g.failedStep) ? `the ${g.failedStep} step failed` : `the gate returned ${str(g.status) || 'no status'}`}${said ? `: ${said}` : ''}`
   }
   else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
@@ -2883,7 +2887,7 @@ function noteCost(r) {
   if (Number.isInteger(r.costSoFar) && r.costSoFar >= 0) costSoFar = Math.max(costSoFar ?? 0, r.costSoFar)
   else costIsBlind(`a journal flush returned no cost; the cost script is looked for at ${costScript()}${PLUGIN_ROOT ? ' (no transcripts of this run under the Claude config dir, or the script failed)' : ', and an engine copy holds workflows/ only: pass pluginRoot'}`)
 }
-const clip = (v) => (typeof v === 'string' && v.length > 300 ? v.slice(0, 297) + '…' : v)
+const clip = (v) => (typeof v === 'string' && v.length > 300 ? cutUnits(v, 297) + '…' : v)
 function emit(type, data) {
   if (!journal.enabled) return
   const ev = { seq: ++journal.seq, type, tok: spentTokens(), at: '__AT__', attempt: '__ATTEMPT__' }
@@ -4785,7 +4789,7 @@ async function runFast(task, resolved, range, early) {
     return { verdict: 'PASS', findings, advisory, summary: `FAST: ${gate.length} blocking finding(s) fixed in one round; the guard verified the fix` }
   }
   guardChecks.reReviewed++
-  return { verdict: 'FAIL', specGated, findings, advisory, summary: `FAST: the guard did not pass the fix — ${g ? (g.reason || g.decision).slice(0, 200) : 'guard died'}` }
+  return { verdict: 'FAIL', specGated, findings, advisory, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
 }
 function raiseAfterBuild(task, impl, early, authChange) {
   if (task.policySource === 'default' || POLICY_CFG.allowBelowFloor) return
@@ -6347,6 +6351,14 @@ function fenceHeld() {
 const STILL_RUNNING = { stillRunning: true }
 const openSlots = new Map()
 const slotFailed = (f) => f.status === 'GATE_FAILED' || f.status === 'TERMINAL_REVIEW_FAILED'
+const slotDeaths = new Map()
+const slotDeath = (repo) => slotDeaths.get(repo) || 'the terminal slot ended without a result'
+const deadSlot = (repo) => {
+  const reason = slotDeath(repo)
+  slotDeaths.delete(repo)
+  emit('terminal', { repo, verdict: 'DIED', reason })
+  return { id: `${repo}:gate`, repo, gateStep: true, status: 'GATE_FAILED', gate: null, error: reason }
+}
 async function finalWave(finals) {
   const out = finals.map(() => STILL_RUNNING)
   const done = new Set()
@@ -6361,7 +6373,10 @@ async function finalWave(finals) {
   }
   const all = parallel(
     finals.map((repo, i) => () => {
-      const p = terminalSlot(repo).then(end(repo, i), () => end(repo, i)(null))
+      const p = terminalSlot(repo).then(end(repo, i), (e) => {
+        slotDeaths.set(repo, trim(scrubPaths(`the terminal slot failed: ${String((e && e.message) || e)}`), REASON_CHARS))
+        return end(repo, i)(null)
+      })
       openSlots.set(repo, p)
       return p
     }),
@@ -6378,8 +6393,7 @@ async function finalWave(finals) {
   }
 }
 function bookLateSlot(repo, r) {
-  if (!r) emit('terminal', { repo, verdict: 'DIED' })
-  const res = r || { id: `${repo}:gate`, repo, gateStep: true, status: 'GATE_FAILED', gate: null }
+  const res = r || deadSlot(repo)
   log(`◎ ${repo}: its terminal slot returned after its final wave — ${res.status}${res.prUrl ? ` · ${res.prUrl}` : ''}${dispatchClosed ? ' (recorded; the run had stopped dispatching)' : ''}`)
   settle(res)
   if (dispatchClosed) {
@@ -6669,8 +6683,7 @@ while (true) {
       .map((r, i) => {
         if (r === STILL_RUNNING) return null
         if (r || !finals[i]) return r
-        emit('terminal', { repo: finals[i], verdict: 'DIED' })
-        return { id: `${finals[i]}:gate`, repo: finals[i], gateStep: true, status: 'GATE_FAILED', gate: null }
+        return deadSlot(finals[i])
       })
       .filter(Boolean)
       .forEach(settle)
@@ -7161,4 +7174,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 60951eb6bb38642834850b016202c10cd9970935edfeb1be227e353ecbee9440 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 2b82030665aff3111d7589671901df06438af58f6e8ed5711a18ace0d88af149 · do not edit: scripts/build-engine.mjs

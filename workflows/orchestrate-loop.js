@@ -1437,7 +1437,13 @@ ${(task.files || []).length ? `Files it was pointed at:\n${(task.files || []).ma
 // that linked no issue, so merging it would have closed none.
 const trim = (s, n) => {
   const t = String(s || '').replace(/\s+/g, ' ').trim()
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t
+  return t.length > n ? `${cutUnits(t, n - 1)}…` : t
+}
+// The first n UTF-16 units of t, less the first half of a character the cut would split: a lone
+// surrogate is not text (the journal's UTF-8 turns it into U+FFFD).
+function cutUnits(t, n) {
+  const c = t.slice(0, n)
+  return /[\uD800-\uDBFF]$/.test(c) ? c.slice(0, -1) : c
 }
 // `ship` = {draftPrUrl, readyPrUrl, marker, lock, model}: the draft PR the loop opened as tasks landed
 // (incremental delivery) — or the PR an earlier terminal slot of this run already marked ready, which
@@ -3553,7 +3559,7 @@ function failureDetail(r) {
 // A repository's terminal slot (0.75.0) settles through it too: a `terminal` event that did not pass
 // carries the sweep's gating findings, or the lenses that never answered; a `gate` event that is not
 // a landed one carries the failing step and the gate's own words, a gate that returned nothing, or
-// the reason a slot that could not ship reports.
+// the reason a slot that could not ship reports. A slot that died (0.76.0) carries what it threw.
 const REASON_CHARS = 300
 function settleReason(r) {
   if (landed(r)) return null
@@ -3569,10 +3575,10 @@ function settleReason(r) {
   else if (r.status === 'REVIEWERS_UNAVAILABLE') why = str(review.summary) || 'every reviewer returned nothing'
   else if (r.status === 'SHIP_FAILED') why = str(r.reason)
   else if (r.status === 'GATE_FAILED') {
-    // a null gate: its dispatch returned nothing, or the whole slot ended without a result (final wave)
+    // a null gate: its dispatch returned nothing, or the whole slot died (final wave: `error` says how)
     const g = r.gate
     const said = g && (str(g.summary) || str(g.concerns) || str(g.question))
-    why = !g ? 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
+    why = !g ? str(r.error) || 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
       : `${str(g.failedStep) ? `the ${g.failedStep} step failed` : `the gate returned ${str(g.status) || 'no status'}`}${said ? `: ${said}` : ''}`
   }
   // a review stage that ended on its findings names them; one that ended otherwise (a fix the
@@ -3682,7 +3688,7 @@ function noteCost(r) {
 }
 // A string field, or each string of an array field, past 300 characters is cut. The causes are
 // built within it (settle's `reason`, fix's `issues`: settleReason, fixIssues), so none is cut here.
-const clip = (v) => (typeof v === 'string' && v.length > 300 ? v.slice(0, 297) + '…' : v)
+const clip = (v) => (typeof v === 'string' && v.length > 300 ? cutUnits(v, 297) + '…' : v)
 function emit(type, data) {
   if (!journal.enabled) return
   const ev = { seq: ++journal.seq, type, tok: spentTokens(), at: '__AT__', attempt: '__ATTEMPT__' }
@@ -6177,7 +6183,7 @@ async function runFast(task, resolved, range, early) {
     return { verdict: 'PASS', findings, advisory, summary: `FAST: ${gate.length} blocking finding(s) fixed in one round; the guard verified the fix` }
   }
   guardChecks.reReviewed++
-  return { verdict: 'FAIL', specGated, findings, advisory, summary: `FAST: the guard did not pass the fix — ${g ? (g.reason || g.decision).slice(0, 200) : 'guard died'}` }
+  return { verdict: 'FAIL', specGated, findings, advisory, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
 }
 // The router classified the DECLARED files. What the implementer changed is classified again before
 // the panel: a changed file on a floor (an issue that declared nothing, or a build past its footprint)
@@ -8176,6 +8182,17 @@ const STILL_RUNNING = { stillRunning: true }
 // opens a PR — it must never run twice), and its result is booked when it arrives.
 const openSlots = new Map()
 const slotFailed = (f) => f.status === 'GATE_FAILED' || f.status === 'TERMINAL_REVIEW_FAILED' // a failure of a terminal slot, not of a task
+// repo → what its terminal slot threw, path-scrubbed and clipped: the cause its DIED event and its
+// GATE_FAILED settle carry, until the slot is booked (a late slot is booked after its wave).
+const slotDeaths = new Map()
+const slotDeath = (repo) => slotDeaths.get(repo) || 'the terminal slot ended without a result'
+// A slot that died, booked as the dead-gate result: GATE_FAILED with no gate, and the cause.
+const deadSlot = (repo) => {
+  const reason = slotDeath(repo)
+  slotDeaths.delete(repo) // booked once: a later slot of this repo dies with its own cause
+  emit('terminal', { repo, verdict: 'DIED', reason })
+  return { id: `${repo}:gate`, repo, gateStep: true, status: 'GATE_FAILED', gate: null, error: reason }
+}
 async function finalWave(finals) {
   const out = finals.map(() => STILL_RUNNING)
   const done = new Set()
@@ -8191,7 +8208,10 @@ async function finalWave(finals) {
   }
   const all = parallel(
     finals.map((repo, i) => () => {
-      const p = terminalSlot(repo).then(end(repo, i), () => end(repo, i)(null))
+      const p = terminalSlot(repo).then(end(repo, i), (e) => {
+        slotDeaths.set(repo, trim(scrubPaths(`the terminal slot failed: ${String((e && e.message) || e)}`), REASON_CHARS))
+        return end(repo, i)(null)
+      })
       openSlots.set(repo, p)
       return p
     }),
@@ -8211,8 +8231,7 @@ async function finalWave(finals) {
 // PR, ungatedRepos) and wake the loop. Once the loop is over nothing acts on it, but it is still
 // this run's result: it leaves stillRunning, lands in the result and is flushed to the journal.
 function bookLateSlot(repo, r) {
-  if (!r) emit('terminal', { repo, verdict: 'DIED' })
-  const res = r || { id: `${repo}:gate`, repo, gateStep: true, status: 'GATE_FAILED', gate: null }
+  const res = r || deadSlot(repo)
   log(`◎ ${repo}: its terminal slot returned after its final wave — ${res.status}${res.prUrl ? ` · ${res.prUrl}` : ''}${dispatchClosed ? ' (recorded; the run had stopped dispatching)' : ''}`)
   settle(res)
   if (dispatchClosed) {
@@ -8584,8 +8603,7 @@ while (true) {
       .map((r, i) => {
         if (r === STILL_RUNNING) return null
         if (r || !finals[i]) return r
-        emit('terminal', { repo: finals[i], verdict: 'DIED' })
-        return { id: `${finals[i]}:gate`, repo: finals[i], gateStep: true, status: 'GATE_FAILED', gate: null }
+        return deadSlot(finals[i])
       })
       .filter(Boolean)
       .forEach(settle)

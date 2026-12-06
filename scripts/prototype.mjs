@@ -137,6 +137,12 @@ export function checkPrototype(doc, id, picked) {
     if (!Number.isInteger(x.slices) || x.slices < 0) bad.push(`${at}.slices: the number of slices in its spec`)
     if (!Number.isInteger(x.built) || x.built < 0 || !(x.built <= x.slices)) bad.push(`${at}.built: an integer from 0 to slices (${x.slices})`)
     if (x.stoppedBy !== null && !STOPPED_BY.includes(x.stoppedBy)) bad.push(`${at}.stoppedBy: null, or one of ${STOPPED_BY.join(', ')}`)
+    // the build is over when check reads prototype.json: a variant that built every slice was not
+    // stopped, and one short of its slices says what stopped it
+    else if (Number.isInteger(x.slices) && Number.isInteger(x.built) && x.built >= 0 && x.built <= x.slices) {
+      if (x.built === x.slices && x.stoppedBy !== null) bad.push(`${at}.stoppedBy: null, since all ${x.slices} slices are built`)
+      if (x.built < x.slices && x.stoppedBy === null) bad.push(`${at}.stoppedBy: what stopped it at ${x.built} of ${x.slices} slices: ${STOPPED_BY.slice(0, -1).join(', ')} or ${STOPPED_BY.at(-1)}`)
+    }
     if (x.reason != null && typeof x.reason !== 'string') bad.push(`${at}.reason: one line, or null`)
     if (typeof x.minutes !== 'number' || !(x.minutes >= 0)) bad.push(`${at}.minutes: the wall-clock minutes spent so far`)
     if (!Number.isInteger(x.outputTokens) || x.outputTokens < 0) bad.push(`${at}.outputTokens: the output tokens spent so far`)

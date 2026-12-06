@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { HAS_FFMPEG, ROOT, fakeFfmpeg, fakeVoiceHome, needs, reel, temp } from './support.mjs'
+import { HAS_FFMPEG, ROOT, fakeFfmpeg, fakeVoiceHome, needs, reel, renderEnv, runCli, temp } from './support.mjs'
 
 test('the reference reel holds every scene kind, once, and holds as a storyboard', () => {
   const reference = JSON.parse(readFileSync(path.join(ROOT, 'tools', 'reel', 'reference.json'), 'utf8'))
@@ -28,9 +28,23 @@ test('the versions come from fake binaries: Chrome from REEL_CHROME, FFmpeg from
   assert.equal(reel.toolVersions(env).node, process.version)
   // no Kokoro is a version too: none
   assert.equal(reel.toolVersions({ ...env, GRIMOIRE_VOICE_HOME: temp('no-voice') }).kokoro, null)
-  // no FFmpeg, or no Chrome: the check cannot run, and says what is missing
-  assert.throws(() => reel.toolVersions({ ...env, PATH: temp('empty') }), /FFmpeg did not run .*: install it/)
-  assert.throws(() => reel.toolVersions({ ...env, REEL_CHROME: path.join(bin, 'none') }), /REEL_CHROME names .*none, which does not exist/)
+  // no FFmpeg, or no Chrome: the check cannot run, and says what is missing and how to install it
+  assert.throws(() => reel.toolVersions({ ...env, PATH: temp('empty') }), { message: 'FFmpeg is not installed (no ffmpeg on PATH): install it, e.g. brew install ffmpeg' })
+  assert.throws(() => reel.toolVersions({ ...env, REEL_CHROME: path.join(bin, 'none') }), /^Error: REEL_CHROME names .*none, which does not exist$/)
+  // both missing: both named, in one message, so one install round fixes both
+  assert.throws(() => reel.toolVersions({ ...env, PATH: temp('empty'), REEL_CHROME: path.join(bin, 'none') }),
+    /^Error: REEL_CHROME names .*none, which does not exist; FFmpeg is not installed \(no ffmpeg on PATH\): install it, e\.g\. brew install ffmpeg$/)
+})
+
+test('reel check with a tool missing: one line that names it and how to install it, exit 1, and nothing rendered or recorded', async () => {
+  const env = renderEnv({ PATH: temp('empty'), REEL_CHROME: path.join(temp('no-chrome'), 'chrome') })
+  const r = await runCli(['check'], env)
+  assert.equal(r.code, 1)
+  assert.equal(r.stdout, '')
+  const lines = r.stderr.trim().split('\n')
+  assert.equal(lines.length, 1, r.stderr)
+  assert.match(lines[0], /^reel check: a tool is missing: REEL_CHROME names \S+, which does not exist; FFmpeg is not installed \(no ffmpeg on PATH\): install it, e\.g\. brew install ffmpeg$/)
+  assert.equal(existsSync(path.dirname(reel.toolsFile(env))), false, 'no tools.json and no reference')
 })
 
 test('FFmpeg\'s SSIM summary line is parsed: its All value, the last one when there are two', () => {
