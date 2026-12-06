@@ -19,7 +19,8 @@ const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')) } cat
 const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (isObj(x) && typeof x.text === 'string' ? x.text : '')).filter(Boolean).join(' ') : '')
 
 /**
- * {calls, usage, model, badLines} of one transcript file; a missing file reads as empty. With
+ * {calls, usage, model, badLines, firstAt, lastAt, prompt} of one transcript file; a missing file
+ * reads as empty. firstAt and lastAt are the first and last time among the lines read. With
  * `usageOnly` (what a bill needs), only assistant lines are parsed and no calls or tool deltas are
  * read: the user lines, which carry the tool results, are most of a transcript's bytes. A line is
  * an assistant line when it holds `"type":"assistant"` unescaped; quoted inside a tool result it is
@@ -43,14 +44,15 @@ function parse(text, mode) {
   const calls = []
   const byToolId = new Map()
   const deferred = []
-  let badLines = 0, anon = 0, firstAt = null, prompt = null
+  let badLines = 0, anon = 0, firstAt = null, lastAt = null, prompt = null
   for (const line of text.split('\n')) {
     if (!line.trim()) continue
     if (mode !== 'full' && !line.includes('"type":"assistant"') && !(mode === 'calls' && line.includes('"deferred_tools_delta"'))) continue
     let e
     try { e = JSON.parse(line) } catch { badLines++; continue }
     if (!isObj(e)) { badLines++; continue }
-    if (firstAt === null && typeof e.timestamp === 'string') firstAt = e.timestamp
+    // the first and last time among the lines read: under usageOnly, the agent's own messages
+    if (typeof e.timestamp === 'string') { if (firstAt === null) firstAt = e.timestamp; lastAt = e.timestamp }
     // the first user message is the prompt the agent was given (the loop's brief)
     if (prompt === null && e.type === 'user' && isObj(e.message)) {
       const c = e.message.content
@@ -97,7 +99,7 @@ function parse(text, mode) {
   for (const md of modelById.values()) counts.set(md, (counts.get(md) || 0) + 1)
   let model = null, best = 0
   for (const [md, c] of counts) if (c > best) { model = md; best = c }
-  return { calls, usage, model, badLines, firstAt, prompt, deferredDeltas: deferred }
+  return { calls, usage, model, badLines, firstAt, lastAt, prompt, deferredDeltas: deferred }
 }
 
 /** A subagent transcript plus its .meta.json (label = the dispatch description) and loaded tools

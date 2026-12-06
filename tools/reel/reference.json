@@ -1,0 +1,38 @@
+{
+ "title": "The reference reel",
+ "fps": 10,
+ "width": 640,
+ "height": 360,
+ "chapters": [
+  {
+   "id": "words",
+   "title": "Words",
+   "scenes": [
+    { "kind": "title", "persona": "po", "tab": "Reference", "heading": "Every scene *kind*, once", "sub": "Rendered when a tool changes, then compared frame by frame" },
+    { "kind": "points", "persona": "design", "label": "Points", "heading": "What the check covers", "points": ["*Chrome* draws the pages", "FFmpeg encodes them", "Node runs the engine"], "pill": { "text": "Silent", "tone": "violet" } },
+    { "kind": "decision", "persona": "arch", "label": "D16", "question": "When does the reference render?", "choice": "Only when a version changed", "why": ["Reading four versions is cheap", "A render takes seconds"], "rejected": [{ "name": "Before every render", "why": "too slow" }], "oneWay": false }
+   ]
+  },
+  {
+   "id": "numbers",
+   "title": "Numbers",
+   "scenes": [
+    { "kind": "bars", "persona": "lead", "heading": "Seconds per render", "rows": [{ "label": "The reference", "value": 9.5, "tone": "green" }, { "label": "Video out", "value": 240, "tone": "amber" }] },
+    { "kind": "flow", "heading": "The check", "steps": [{ "title": "Versions", "note": "tools.json" }, { "title": "Reference", "note": "only on a change" }, { "title": "SSIM", "note": "0.98 or above" }, { "title": "You", "you": true }] },
+    { "kind": "stats", "heading": "The floor", "items": [{ "value": "0.98", "label": "SSIM", "tone": "green" }, { "value": "12", "label": "scenes" }, { "value": "4", "unit": "tools", "label": "pinned", "tone": "amber" }] }
+   ]
+  },
+  {
+   "id": "motion",
+   "title": "Motion",
+   "scenes": [
+    { "kind": "compare", "heading": "Before and after", "a": { "label": "Before", "clip": "clips/a.mp4" }, "b": { "label": "After", "clip": "clips/b.mp4" } },
+    { "kind": "clip", "heading": "A clip", "clip": "clips/a.mp4", "notes": ["FFmpeg's test pattern"] },
+    { "kind": "stills", "label": "Screens", "heading": "A screen before and after", "a": { "label": "Before", "image": "stills/a.png" }, "b": { "label": "After", "image": "stills/b.png" } },
+    { "kind": "status", "heading": "Status", "rows": [{ "mark": "done", "text": "Recorded" }, { "mark": "missing", "text": "Compared", "why": "only on a change" }, { "mark": "stop", "text": "Stopped below the floor" }] },
+    { "kind": "ask", "persona": "qa", "heading": "Your call", "items": ["Keep the new versions", "Fix grimoire"], "footer": "The check decides nothing else" },
+    { "kind": "html", "html": "<h2 class=\"in\">Free <em>html</em></h2>", "css": "h2{color:var(--amber)}" }
+   ]
+  }
+ ]
+}

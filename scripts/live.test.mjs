@@ -21,8 +21,8 @@
 //    • the stuck watch: its mode, and its verdicts of the last hour, newest first, at most 5
 //    • a corrupt chunk, run.json, cache, turn state or briefing still prints valid JSON, exit 0;
 //      a part that throws is null and counted in `errors`
-//    • the canary: ticket text written in a briefing, a journal, a checkpoint, landed.jsonl, a
-//      close note or a judge's reason never reaches the output
+//    • the canary: ticket text written in a briefing, a journal (a settle's reason and a fix's issues
+//      among it), a checkpoint, landed.jsonl, a close note or a judge's reason never reaches the output
 //    • 5 runs × 2000 events: the CLI answers within 300 ms
 //    • hooks/scripts/live-pointer.sh writes the plugin root to <project>/.grimoire/live/plugin-root,
 //      never in the plugin folder or $HOME, silent and exit 0 whatever happens; in a linked git
@@ -142,9 +142,9 @@ try {
       { type: 'precheck', task: 'T3', verdict: 'PASS', problems: [] },
       { type: 'settle', task: 'T3', repo: 'api', status: 'DONE' },
       { type: 'dispatch', task: 'T6', repo: 'web', agent: 'web-engineer', model: 'haiku', lane: 'direct', cycle: 1 },
-      { type: 'settle', task: 'T6', repo: 'web', status: 'BLOCKED' },
+      { type: 'settle', task: 'T6', repo: 'web', status: 'BLOCKED', reason: CANARY },
       { type: 'dispatch', task: 'T7', repo: 'api', agent: 'api-engineer', model: 'sonnet', lane: 'direct', cycle: 1 },
-      { type: 'settle', task: 'T7', repo: 'api', status: 'REVIEW_FAILED' },
+      { type: 'settle', task: 'T7', repo: 'api', status: 'REVIEW_FAILED', reason: CANARY },
       { type: 'dispatch', task: 'T1', repo: 'api', agent: 'api-engineer', model: 'sonnet', lane: 'direct', cycle: 2 },
       { type: 'precheck', task: 'T1', verdict: 'FAIL', problems: [`a.ts:3 — ${CANARY}`] },
       { type: 'review', task: 'T1', stage: 'spec', persona: 'spec-hawk', verdict: 'FAIL', gating: 2, advisory: 1, round: 1, reason: CANARY },
@@ -152,7 +152,7 @@ try {
       { type: 'replan', n: 1, decision: 'REVISE', cause: 'code', reason: CANARY, requeued: 1, learnings: [CANARY] },
       { type: 'stuck', agent: 'a1', agentType: 'api-engineer', repo: 'api', action: 'would-redirect', confidence: 0.91, reason: CANARY },
       { type: 'dispatch', task: 'T2', repo: 'web', agent: 'web-engineer', model: 'haiku', lane: 'worktree', cycle: 2 },
-      { type: 'fix', task: 'T1', stage: 'spec', round: 1, model: 'sonnet', findings: 1 },
+      { type: 'fix', task: 'T1', stage: 'spec', round: 1, model: 'sonnet', findings: 1, issues: [CANARY] },
       { type: 'escalate', task: 'T1', from: 'sonnet', to: 'opus', reason: CANARY },
       { type: 'budget', spent: 1700000, cap: 2000000, action: 'warn' },
       { type: 'landed.flush', n: 1 },

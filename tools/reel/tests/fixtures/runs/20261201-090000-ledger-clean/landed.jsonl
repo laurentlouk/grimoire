@@ -1,0 +1,3 @@
+{"attempt":1,"at":"2026-12-01T09:09:40Z","id":"#13","repo":"ledger","status":"DONE_PENDING_GATE","ticket":"13","title":"Parse the ledger (src/ledger.js)","files":["src/ledger.js","test/ledger.test.js"],"declared":["src/ledger.js","test/ledger.test.js"]}
+{"attempt":1,"at":"2026-12-01T09:09:40Z","id":"#14","repo":"ledger","status":"DONE_PENDING_GATE","ticket":"14","title":"Format money (src/money.js)","files":["src/money.js","test/money.test.js"],"declared":["src/money.js","test/money.test.js"]}
+{"attempt":1,"at":"2026-12-01T09:09:40Z","id":"#15","repo":"ledger","status":"DONE_PENDING_GATE","ticket":"15","title":"Summarize a month (src/summary.js)","files":["src/summary.js","test/summary.test.js"],"declared":["src/summary.js","test/summary.test.js"]}

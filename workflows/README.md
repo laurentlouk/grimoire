@@ -656,6 +656,8 @@ header.
 | `guard` | — | not read by the loop: the `PreToolUse` guard hook's config (`hooks/README.md`) |
 | `graph` | `{enabled: true}` | not read by the loop: the code graph's config, `{enabled, repos?, dir: '.grimoire/graph', exclude?, maxFileKB: 512}` (`tools/graph/README.md`); scouts use it for research, never for what code does |
 | `manager` | — | not read by the loop: the manager briefing's config (`skills/manager/SKILL.md`), bound and probed by `/grimoire:setup` (its manager section), `{sources: [{id, category: 'tracker' \| 'prs' \| 'runs', kind, hint?, readOnly?: 'endpoint' \| 'flag' \| 'admin-group' \| 'permission-rule' \| 'guard', scope?, verifiedAt?}], urgent: {priorityAtMost: 2, dueWithinDays: 2, blocksAtLeast: 2, stalledDays: 5}, priorityLabels? (label → 0–4, case-insensitive; replaces the defaults priority: urgent/high/medium/low, P0–P3, critical), repoLabels?, maxItemsPerSource: 200, schedule?: {kind: 'desktop-task' \| 'cron', when, taskId?, verifiedAt?}, share: null \| {kind: 'linear-document' \| 'github-issue' \| 'slack-canvas', target, hint?}, budgetUsd: null}` (below) |
+| `prototype` | `{maxMinutes: 60, maxOutputTokens: 500000, conversations: false}` | not read by the loop: the prototype skill's cap and its one opt-in (`skills/prototype/SKILL.md`), `{maxMinutes, maxOutputTokens, conversations}` (below) |
+| `videos` | `{look: 'grimoire', personas: []}` | not read by the loop: what the videos wear and who speaks in them (`tools/reel`), `{look: 'grimoire' \| <app name>, personas: [{id, name, role, voice, color, speed?}]}`, set by `/grimoire:setup` (below) |
 
 **`manager`**, field by field:
 
@@ -692,6 +694,41 @@ header.
   desktop task takes none.
 
 Without the block, `/grimoire:manager` reads the tracker from `toolHints.tracker`.
+
+**`prototype`**, field by field. `/grimoire:prototype` reads it through `scripts/project-config.mjs`,
+and a missing field takes its default.
+
+- `maxMinutes` (60) and `maxOutputTokens` (500000) cap each variant, A and B apart. Time runs
+  from the variant's first dispatch. Output tokens are the sum of its dispatch results' usage.
+  Both are compared before each slice, so a variant ends at most one slice past either.
+- `conversations` (false) makes past conversations a source of the self-roast. A read-only
+  `codebase-scout` then searches this project's own sessions under `~/.claude/projects/`, and
+  each answer cites the session and its date. It stays off until the owner turns it on.
+  `/grimoire:setup` asks it once.
+
+**`videos`**, field by field. A missing field takes its default.
+
+- `look` (`'grimoire'`) is what the videos wear: grimoire's own look, or an app's name from the
+  `sigma` block. Setup asks it only once Sigma has built a board.
+  - For an app, the step that renders first maps the app's design system onto the scene tokens:
+    `node <plugin root>/tools/reel/reel.mjs look --catalog <capture>/site/data/catalog.json --root <the app's repository> --out <reel folder>/look.json`.
+    The capture folder and the repository come from the app's entry in the `sigma` block.
+  - Then `reel render <reel.json> <out.mp4> --look <look.json>` renders in it.
+  - The mapping is the design's D14: the background, the panel, the ink, the muted ink, the rule,
+    the accent, the four tones by hue, and the faces from the repository's own font files (8 MB
+    each at most).
+  - Each tone, the accent and the muted ink get their own on-colour, for a pill's text and a mark:
+    the app's text colour that reads best on it, else pure black or white.
+  - Every text pair holds 4.5:1. When the ink fails it on the background, the surfaces fall back to
+    grimoire's. The accent and the tones on the background are shown in the contrasts, with no floor.
+    Every fallback is named in `look.json` and again in the render's report.
+- `personas` (`[]`) changes the five voices of the videos: Ava, Iris, Marc, Leo and Nora.
+  - Each entry is `{id, name, role, voice, color, speed?}`: `voice` is a Kokoro voice id
+    (`af_heart`), `speed` from 0.5 to 2.
+  - An entry replaces the default of the same `id` (`po`, `design`, `arch`, `lead`, `qa`), or
+    adds a persona.
+  - The step that writes a storyboard copies the list into its `personas`, which the engine
+    already reads that way.
 
 ## How a run flows
 
@@ -1898,6 +1935,15 @@ Every decision is an event.
 
 - `budget` has `kind: 'cost'` for maxCost, `'judge'` when the stuck judges' budget stops them.
 - `replan` carries the `cause` and `halt` its `kind`.
+- `settle` carries `reason` (from 0.65.0) when its status is not a landed one. It says why the task
+  did not land, in one line of at most 300 characters: the implementer's concerns, the findings
+  that failed its review or precheck, or the harness error.
+- `fix` carries `issues` (from 0.65.0): the gating findings' issue texts, at most five, each at most
+  160 characters. `findings` still counts them all.
+- `gate` and `terminal` carry `reason` (from 0.75.0) when the repository's slot failed, built and
+  clipped as `settle`'s. A failed gate gives its failing step and what the gate said, or says the
+  gate returned nothing. A slot that could not ship gives the reason it reports. A failed terminal
+  sweep gives its gating findings; one whose lenses never answered names them. A green slot has none.
 
 **Events added along the way:**
 

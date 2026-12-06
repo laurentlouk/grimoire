@@ -1,5 +1,266 @@
 # Changelog
 
+## 0.75.0 — The logs page shows why: a task's reason, a fix round's issues, and a failed gate's or sweep's cause
+
+Since 0.65.0 the journal records why a task did not land and what each fix round was for, but the logs page printed neither. A repository's gate and terminal sweep recorded no cause at all.
+
+- **The logs page prints the causes** (`scripts/render-logs.mjs`), in the timeline and in each task's drill-down:
+  - a `settle` that did not land reads `api → BLOCKED: <reason>`;
+  - a `fix` reads `quality r1 · sonnet · 2 finding(s) — <issue>; <issue>`, its issues joined as the page joins any list;
+  - a failed `gate` or `terminal` event reads its `reason` after its status or verdict.
+  - A landed settle, a green gate, a passing sweep and a fix with no `issues` read exactly as before.
+- **`gate` and `terminal` gain `reason`** when the repository's slot failed. The engine builds it in `settleReason`, so it is clipped and path-scrubbed like a settle's:
+  - a failed gate (`GATE_FAILED`): the failing step and what the gate said (`the gate step failed: 2 tests fail …`), or that the gate dispatch or the slot returned nothing;
+  - a slot that could not ship (`SHIP_FAILED`): the reason it already reported in `ungatedReasons`;
+  - a failed terminal sweep (`FAIL`): its gating findings, each after its file and line;
+  - a sweep whose reviewers never answered (`UNAVAILABLE`): the lenses that returned nothing.
+  - A green slot's events have none. A `terminal` event of `DIED` has none either: the error of a slot that threw is dropped before it is booked.
+- **Docs**: the journal's section of `workflows/README.md` names the new field, and the logs skill points to it for "what did the terminal sweep say?".
+- **Tests**: `scripts/render-logs.test.mjs` renders each cause on the page, and checks that the lines without one are unchanged. `workflows/tests/journal-causes.test.mjs` drives a failed gate command, a gate that returns nothing, a push that fails, a failed sweep, a sweep whose reviewers never answer, and a green slot.
+
+## 0.74.0 — The reel engine: the minors its reviews kept
+
+- **A stale clip is filmed again.** A flow's clip older than the run's last landing (`landed.jsonl`'s time) shows the app before the run's last change. `reel facts out` now counts it as not filmed (`stale: true` in the flows facts). Its row says "filmed before the run's last change", and its `reel: film:` command is printed again. The signal is the files' times: a run folder copied without them may ask for its films again.
+- **`reel film ios` runs xcodebuild with `NSUnbufferedIO=YES`.** Into a pipe, xcodebuild's output could come in blocks, late. The test case's start was then timed late, and the clip lost the start of the flow.
+- **A portrait clip takes the stage's full height.** A clip taller than it is wide, a phone's screen, has a slot of its own shape: 785 of the page's 1080 rows, from below the chapter's track to above the captions, with its label, heading and notes beside it. It was fitted into the 920 × 575 landscape slot before. The render reads each clip's size with ffprobe, a clip turned a quarter with its sides swapped.
+- **A clip or a picture outside the storyboard's folder is refused** before anything runs: `…clip: ../x.mp4 lies outside the storyboard's folder`. It applies to a path written with `..`, an absolute path, and a link inside the folder that points out of it, the rule `film.walk` already follows.
+- **FFmpeg's concat lists escape a quote in a path.** A render whose temporary folder's path holds a `'` failed when it joined its scenes.
+- **`reel check` leaves no part file behind.** When writing `tools.json`, the stopped render's report or the stored reference fails, its `.part` file is removed.
+- **A reference render prints no `reel: wrote` line on stdout.** The line went to stdout, before `reel check`'s verdict or a render's own line. It now goes to stderr with the render's progress.
+
+
+## 0.73.0 — Video in, the pick gate and the factory skill
+
+The dark factory runs end to end: two prototypes pitched in video in, the owner's pick recorded by one hook and enforced by another, then the build and video out. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D8, D9, D17, and D12's video in half), slice 7 of the plan (#171, under #164).
+
+- **The pick gate** (`hooks/scripts/pick-gate.mjs`, `PreToolUse` on `Workflow`) refuses a build launched on a prototype's spec until the owner's pick names its variant.
+  - A spec is prototype-born when it sits in `docs/prototypes/<id>/`, or carries the marker `<!-- grimoire:prototype <id> <a|b> -->`. Its variant is the marker's, else its name.
+  - It needs `docs/prototypes/<id>/pick.json` with `prototype` equal to `<id>` and `pick` equal to the variant. Otherwise it exits 2 with one `grimoire pick gate:` line that names the missing pick.
+  - Any other spec, and a launch with no `specPath`, passes at once.
+  - It reads a pick only in `<root>/docs/prototypes/<id>`, the folder the guard protects. The guard's pick rule and both hooks take their roots from one function (`hooks/scripts/pick-roots.mjs`): `CLAUDE_PROJECT_DIR` when absolute, else the payload's `cwd`, and its repository's worktrees.
+  - The id must be a folder name (letters, digits, `.`, `_`, `-`; never `.` or `..`). A spec whose id or folder fails is refused, and so is a marker that names another id than its folder. An `args.root` outside the project is ignored.
+  - It fails closed: a variant, a folder or a pick it cannot read is refused, and so is a broken marker. Its wrapper refuses a launch that names a spec when `node` is missing or fails.
+- **The pick record** (`hooks/scripts/pick-record.mjs`, `PostToolUse` on `AskUserQuestion`) writes `pick.json` from the owner's answer.
+  - It acts on a question headed `Factory pick` whose text names `docs/prototypes/<id>`. Its wrapper answers every other question without starting `node`.
+  - The answer is an offered label (`A`, `B`, `Neither`, in any case), or a typed answer that starts with one: `Neither: too slow`. Notes also come from the answer's annotations.
+  - It writes `{ schema: 1, prototype, pick, notes, at, via: "AskUserQuestion" }` atomically, only in `<root>/docs/prototypes/<id>`: a folder named anywhere else records nothing. A factory pick it cannot read writes nothing and exits 2, so the session asks again.
+  - Neither hook has a switch. Their five files, with `pick-roots.mjs`, join the harness manifest's `SURFACE`.
+- **The guard refuses every tool's write to `docs/prototypes/*/pick.json`**, before it reads the config: `guard.enabled: false` and `GRIMOIRE_GUARD_ALLOW=1` leave the rule on.
+  - Write, Edit, MultiEdit and NotebookEdit are refused, in every linked worktree and through a symlink.
+  - So is a Bash write: a redirection, `tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `sed -i`, `perl -i`, `dd of=`, `touch`, `truncate`, `curl -o` and `wget -O`. The shell tokenizer now keeps each output redirection's target for it.
+  - Every Bash command is parsed, so a name split by quotes (`"pick".json`) is read whole. A path built at run time (`$X.json`, `pick.$(…)`, `p*.json`) is refused when its name could become `pick.json` and its folder is, or reads, `docs/prototypes/<id>` in the project. A literal name in a built folder passes: `docs/prototypes/$ID/a-design.md`.
+  - The rule fails closed: its own error, on a call that mentions `prototypes` or `pick`, refuses the call, and `guard.sh` with no `node` refuses a call that mentions `docs/prototypes`.
+  - Reads, `git add` and a copy elsewhere pass. An interpreter's own write, and a variable holding the whole folder, are not seen (`hooks/README.md`, Limits).
+- **The hook payloads are provisional.** `hooks/scripts/fixtures/pick-*.json` follow Claude Code's documented hook input; D9's probe has not captured a real one yet.
+- **`reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]`** makes video in's `facts.json`, `skeleton.json` and `cards.json` (`src/reel/facts-in.ts`), in `.grimoire/reels/<id>-in/`.
+  - D8's nine chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call.
+  - Sourced decisions and recommendations each have their own mark and list. B's runner-ups have theirs too.
+  - At most three one-way doors are shown as red decision scenes, the least sure first. The rest are on the review page.
+  - The bill is the median output tokens and minutes per finished task of this machine's run journals, times each variant's slices. The journals are the workspace's own, and each loop launch Claude Code recorded. The spec's risks, non-goals and slices come with it.
+  - With `--sigma`, each variant's screens come from its own worktree: `sigma states --since <base>` and the board its capture left there. Nothing is captured, and the states both variants reach are set side by side, still and in motion.
+  - The base reaches `sigma states` only as Sigma's recap reads it (`sigmaBaseOf`): a base that starts with `-` or holds a space is named, and never passed.
+  - No B, a stopped or failed variant, no journal and no hub are each said. A folder with no decision log exits 2.
+- **The `factory` skill** (`skills/factory/SKILL.md`) chains the steps (D17). It runs the prototype skill, then Sigma's capture in each worktree, then video in with its narrator (`skills/factory/narrate.md`).
+  - It asks the pick with `AskUserQuestion` in the form the hook reads, and never writes `pick.json` itself.
+  - On A or B it runs `to-plan`, `to-issues` and `orchestrate`, and executes with no second question unless the preview's estimate is over 1.5 times video in's.
+  - On neither, the notes go back to the prototype skill, in a new folder `<id>-2`.
+  - Then video out, and the review page, where each note is routed by its size.
+- **Orchestrate** counts the factory's launch after a recorded pick as the clear yes to execute.
+- **Both narrator briefs** (`skills/factory/narrate.md`, `skills/orchestrate/narrate.md`) now say that a scene's words speak of its own rows only. In the demo, a chapter spread over two scenes got the first scene's story on the second.
+- **The review page** gives video in's groups and kinds their tones: a recommendation amber, a runner-up violet.
+  - A card's click now seeks 0.8 s past its scene's start, past the fade-in from black, so the paused video shows the scene and a note is saved inside it.
+- **Docs:** the architecture diagram gains the `pick-gate` component and its two lines (A2, A6, A7, A8). The README and the site map list the factory skill.
+- **Tests:** `hooks/scripts/pick-gate.test.mjs` (both hooks through their wrappers, with and without `node`, folders outside the project, a linked worktree, ids that climb out, a cwd in another repository, and the guard refusing a write wherever the gate trusts a pick), the guard's pick-file cases (on, off, with the override set, names built at run time, an injected fault, no `node`), and `tools/reel/tests/facts-in.test.mjs` (fixture prototypes, a fake `sigma` in each worktree, a base read as an option).
+
+## 0.72.0 — Motion: a native iOS flow filmed on the simulator, a web flow walked, both in video out
+
+Video out's "See it run" now films the user flows a run reaches. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D13), slice 9 of the plan (#173, under #164).
+
+- **`reel film ios --project <path> --scheme <name> --test <flow test> --device <name> --out <clip.mp4>`** films a native iOS flow while its UI test replays it (`src/reel/film.ts`). Filming again replays the test and costs no tokens.
+  1. The simulator is found by its name, its UDID, or `booted`. One that is shut down is booted first, as `xcodebuild` would boot it.
+  2. `xcrun simctl io <udid> recordVideo --codec=h264` starts. The film waits for the recorder's own "Recording started", printed once its first frame is processed: `REEL_FILM_START_TIMEOUT` seconds at most, 60 by default.
+  3. `xcodebuild test -only-testing:<flow test>` replays the flow on that simulator, with parallel testing off so no clone of it runs the test instead. `REEL_FILM_TIMEOUT` caps it, 30 minutes by default.
+  4. SIGINT stops the recording, and the film waits until `simctl` exits: the movie is then finalized.
+  5. FFmpeg trims the movie to the test case's span, from its "started" line to its "passed" line, in H.264 at `-threads 4`. The clip is written under a temporary name, then renamed.
+  - **A failed test** stops the recording too, keeps no clip, and names the failure: the `error:` lines and the failed test cases.
+  - **A recorder that never starts** times out, named, and the test never runs.
+  - **Nothing is left behind:** every child runs in its own process group and is held, so SIGINT or SIGTERM kills them all and removes the work folder and the partial clip. The film first waits on `REEL_WAIT_LOCKS`, as a render does. A group stays held after its leader exits, while a helper it left still runs, so the helper is killed too. This holds for Chrome's group as well.
+  - Exit 0 when the clip is stored, 1 when the film failed, 2 on a bad call.
+- **A web flow is a walk:** slice 1's `reel walk`, with one walk file per filmed flow.
+- **`reel facts out` chooses the flows to film** (`src/reel/flows.ts`). A flow is one user flows map, `docs/architecture/<name>.flows.json`.
+  - The run reaches a flow when a file it changed (`landed.jsonl`) is a source of one of its states or steps, a state's screen file, or a path of a state's feature. These are the states and steps `graph.mjs flows touched` names, through the same library, loaded from beside the engine.
+  - A screen named by its route is tied to its file by the code graph's index only, read as it is and never refreshed. Without the index, the facts say how many such screens went unmatched.
+  - **How a map is filmed** is its new optional `film` field, documented in the format's header (`tools/graph/lib/flows.mjs`) and in the `user-flows` skill. The graph's check ignores it.
+    - `{ "test": "<target>/<class>/<method>", "project": "<path>.xcodeproj", "scheme": "<name>", "device"?: "<simulator>" }` for a native iOS app. Without `device`, `REEL_DEVICE` names the simulator, else the booted one.
+    - `{ "walk": "<file>.walk.json" }` for a web app, from the map's folder, checked as a walk.
+    - Both paths stay inside the project. One outside it, or a link out of it, is a refused `film` field.
+  - Each reached flow with a film has its clip at `<reel folder>/clips/<id>.mp4`. `facts.json`'s new `flows` holds the command that films it, and facts out prints it as a `reel: film:` line.
+  - **A clip on disk is a clip scene** in "See it run", spoken by the designer. A flow not filmed yet is a row until its clip exists.
+  - **A flow with neither a test nor a walk is a row,** and `missing` names the missing UI test. A refused `film` field, a map that does not validate, and an index the routes needed are named there too.
+  - No map, no landed files, or no flow reached: "See it run" says which.
+- **The orchestrate skill** films between the facts and the narrator: it runs each `reel film:` command, then the facts again.
+  - With slice 5's `--sigma`, each run of the facts recaptures. So the skill gives `--sigma` to the last run only, the one whose facts go to the narrator.
+- **The to-plan skill,** for a native iOS repository: a UI-test task for each filmed flow that has none. The task writes an XCUITest that replays the flow and names it in the map's `film` field.
+- **Tests:**
+  - `tools/reel/tests/film.test.mjs`: a fake `xcrun` and a fake `xcodebuild` on `PATH`, each writing what it did to a journal. The recording starts before the test and stops after it, and the clip is trimmed and stored. A failed test keeps no clip. A recorder that never starts times out. A shut-down simulator is booted, and a missing one is named. SIGTERM mid-test leaves nothing behind.
+  - `tools/reel/tests/flows.test.mjs`: a fixture project of seven maps (`fixtures/flows`). The flows are chosen right: reached by a source, a step's code or a screen's file, or not reached; with a test, a walk, neither, or a refused `film` field, including a path outside the project. A clip on disk becomes a clip scene.
+  - `tools/reel/tests/held.test.mjs`: a process group that outlives its leader is still killed, by `killNow` and by `stopAll`.
+
+## 0.71.0 — Video out shows what changed on screen: each changed state before and after, from Sigma
+
+Slice 5 of the dark factory's videos (#169, under #164). Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D12, video out's half), slice 5 of the plan. It reaches R13.
+
+- **`reel facts out --sigma <hub>`** fills "What changed on screen" from Sigma (`src/reel/sigma-screens.ts`). Sigma runs through its CLI, and its files are read. For each app of the hub's `sigma` block:
+  - **its checkout is the run's:** on the run branch `landed.jsonl` names for its repository (each landed record now keeps its `runBranch`), with no uncommitted change to a tracked file;
+  - **the base is the recap's,** as `change-review.mjs recap --base <baseBranch>` recorded it (a ref, or the commit of `<ref> @ <sha>`). The run folder itself records none;
+  - **`sigma states --since <base>`** says which captured states the run's changes reach. With none, the chapter says so, and names a changed file that may still change what renders;
+  - **then the recapture:** the engine waits on the machine (`REEL_WAIT_LOCKS`), takes Sigma's gate lock as Sigma's own gate does, and runs `sigma recapture --since <base>`. The lock is `/tmp/grimoire-sigma-gate.lock`, or `SIGMA_GATE_LOCK_DIR`. It waits behind a live holder for `REEL_WAIT_TIMEOUT` minutes at most, and breaks a dead holder's lock. A gate never starts mid-recapture;
+  - **its record,** `<capture>/recaptures/latest.json`, must be this recapture's (its `since` and its time). An earlier record is never read as this one.
+  - **a signal stops it cleanly.** Each Sigma call leads its own process group, held with the gate lock while this process owns it. A SIGINT or SIGTERM kills the group, the capture under it included, removes the lock, and exits 130 or 143. No recapture runs on outside the lock.
+  - **an app named like an option** (a name starting with `-`) never reaches Sigma's command line: the chapter names it as a bad config value.
+- **A new scene kind, `stills`:** two pictures side by side, each under its label, carried in the page as `data:` URLs, so a page still loads nothing. An empty side is a dashed frame. A picture taller than three times its width is a full-length page: it pans from its top to its bottom over the scene. A picture over 16 MB is never carried: its side is a dashed frame that says so.
+- **The chapter:** each changed state is a `stills` scene, before and after, at most six of them. A state with no earlier picture is a new state only when the board held no such state before the recapture. Otherwise it says "no earlier picture", with its last capture's status. A React Native story with motion adds its clip, from `<capture>/clips/<hash>.mp4`, right after its state. The rest are rows: a failed capture with its cause from the manifest, the states captured again and unchanged, and every why.
+- **The pictures and clips are copied beside the reel,** under `screens/`, so the storyboard names them by relative path. Each changed item keeps its shot in `facts.json` (`screen`: the app, platform, state, files, whether it is new, and its scene). A picture over 16 MB is refused there, with its size, so a render never sees it. A copy that fails (a full disk, a permission) is named in the chapter, and facts out still writes.
+- **When Sigma has nothing, the chapter says why,** and nothing is guessed: no hub given, no `sigma` block, an app of kind `none`, a checkout off the run branch, a run that landed nothing in that repository, no base recorded, a board not built, a busy machine, a gate lock still held, a failed recapture.
+- **The reference reel** (`tools/reel/reference.json`) gains a `stills` scene. `reel check` makes its two pictures from FFmpeg's test patterns: a phone screen, and a full-length page that pans. The engine's hash changes, so the next check stores the reference again.
+- **`skills/sigma/SKILL.md`:** one line on the motion clips a React Native story records (the spec's docs-drift item).
+- **`skills/orchestrate/SKILL.md`:** video out's first step runs after the recap, which records the base, and passes `--sigma <workspace>` when the workspace's config has a `sigma` block.
+- **Tests:** `tools/reel/tests/sigma-screens.test.mjs` runs `reel facts out --sigma` with a fake `sigma` (`REEL_SIGMA`) on a fixture capture (`tools/reel/tests/fixtures/sigma/capture`: `latest.json`, small PNGs, one clip). It checks the scenes, the copied files, the gate lock held through the recapture only, and each why. A signal mid-recapture kills the fake and its child, removes the lock, and exits 130 or 143. A picture over 16 MB, an unreadable one, a state with no earlier picture and an app named like an option are named. `scenes.test.mjs` covers the `stills` template: both pictures in the page, the empty side, the pan, and a picture over 16 MB left out. The every-kind storyboard and the reference reel hold a `stills` scene, and `check.test.mjs` asserts the reference holds every scene kind once.
+- **A live recapture needs** the hub's board built, and for a web app Sigma's Chromium, which Sigma asks for itself.
+
+## 0.70.0 — The review page: watch a reel by chapter, and leave notes beside it
+
+`reel serve` serves the reels on this machine as a local page. The owner watches each video by chapter, with its cards under each chapter, leaves notes, and keeps or removes each item added without a plan line. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D15), slice 4 of the plan (#168, under #164).
+
+- **`reel serve [--root <dir>] [--port <n>]`** (`src/reel/serve.ts`) serves `<root>/.grimoire/reels` on 127.0.0.1, at any free port by default. It prints the page's address and serves until Ctrl-C, once the writes under way are on disk.
+  - **The list,** at `/`: every reel folder, the newest first, with its title, length, chapters, cards and notes.
+  - **A reel's page,** at `/reel/<id>`: the video, a strip of its chapters with the one playing marked, and a switch that pauses at the end of each chapter. Under each chapter, its cards from `cards.json`. A click on a card seeks to its moment: its scene's start in the render report (`<mp4>.report.json`), else its chapter's start for a card shown on the page only. It does not play, so a paused video stays on that moment and a note is saved at it; a chapter's button seeks and plays. The card also becomes what the next note is about.
+  - **Notes,** typed in the note box, with the video's moment, and the card or chapter they are about.
+  - **Keep or remove,** on each item added without a plan line (the `added` cards that name an item, not a gap). Pressing the chosen one again takes it back.
+  - **The MP4** is served with HTTP Range (206), so the video seeks. A request cut short, by a seek or a closed tab, closes its file. A reel's folder serves its MP4s, images and JSON only.
+  - A reel id in the address that does not decode is shown as an error: the page never stays on "Loading…".
+- **`notes.json`,** beside the reel: `{ schema: 1, reel, notes: [{ id, at, text, moment, chapter, card, about }], choices: { <card id>: { choice, at, kind, task, text } } }`.
+  - **One writer:** writes run one after the other in the process. Each reads `notes.json` afresh, writes `notes.json.<pid>.<random>.part`, then renames it over. Two notes sent at once both land.
+  - **The `.part` file** is created only where no file is (`O_EXCL`, `O_NOFOLLOW`), in a reel folder that is still a folder. A link planted at its name is never followed: the write is refused (409) and the link left as it was.
+  - A `notes.json` that does not parse, whose `notes` is no list or whose `choices` is no object, is never written over: the write is refused (409) and the page says so. Any other key in it, and any entry of `notes` that is not a note, is kept.
+  - **2000 notes** at most per reel: the next one is refused (409), and `notes.json` is left as it is.
+  - **A write** is `application/json` exactly, with or without parameters (415 otherwise). One over 64 KB is answered 413, with `Connection: close`: its body is read to its end first, so the answer reaches the browser.
+  - A note's routing by its size (D15) is a later step: this page only records it.
+- **Who may ask:**
+  - It listens on 127.0.0.1 only.
+  - A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` is refused, which stops DNS rebinding.
+  - A write must carry the server's own `Origin` and a JSON body, and any request from another origin is refused. No CORS header is ever sent, and every answer says `Cross-Origin-Resource-Policy: same-origin`.
+- **What it reaches:** the reels folder only. Each path segment is decoded alone. A `.` or `..` segment, or one holding a slash or a backslash once decoded, is refused, and so is a file whose real path leaves the folder through a symlink. A reel's `cards.json`, report or `notes.json` that is a symlink out of it is never read, nor written through.
+- **The page,** `tools/reel/site/` (`index.html`, `review.css`, `review.js`), is static files, committed as they are. It loads nothing from the network: its own files only, in the system font stack, under a content security policy that admits nothing else. Every text from a run is escaped.
+- **The architecture diagram** draws the engine reading the prototypes and saving the notes (reel → knowledge), and its note names the review page.
+- **Tests,** `tools/reel/tests/serve.test.mjs`: the list, a reel's page with its chapters and cards (the API and the page's own markup), a note saved, keep or remove, a non-local `Host`, a foreign `Origin`, paths that leave the folder, two and eight notes at once, HTTP Range, and a page that loads nothing.
+  - Then, from the review: a link planted at the `.part` name, requests for the MP4 cut short (the server's descriptors on it counted back to none), unknown entries of `notes`, the 2000-note cap, a body too big or not `application/json`, a card click that does not play, and a reel id that does not decode.
+
+
+## 0.69.0 — Pinned tools: a Chrome, FFmpeg, Node or Kokoro update never quietly changes a video
+
+The last slice of the dark factory's videos (#174, under #164). Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D16), slice 10 of the plan. Chrome updates itself, so an update cannot be stopped: the check detects it instead.
+
+- **`reel check`** records the versions of the tools a render runs, in `<user cache>/grimoire/reel/tools.json`:
+  - Chrome's, as it prints it, for the Chrome a render finds (`REEL_CHROME`, the system's, or Sigma's Chromium);
+  - FFmpeg's, from `ffmpeg -version`;
+  - Node's, the one running the engine;
+  - Kokoro's, from grimoire-voice's `installed.json` (none when it is not installed).
+- **The reference reel,** `tools/reel/reference.json`: every scene kind once, silent, 640 × 360 at 10 fps. Its two clips are FFmpeg's test patterns, made at each check. It renders in about 15 s on the owner's Mac.
+- **The first check stores it,** as `reference.mp4` beside `tools.json`.
+- **When a version changes,** the reference renders again. Each scene's frames are compared with the stored ones through FFmpeg's `ssim` filter, and the summary line's `All` value is the scene's mean SSIM.
+  - At 0.98 or above for every scene, the new versions are recorded, and the new frames become the reference.
+  - Below, the check fails. It names the tools that changed and the scenes that differ, with their SSIM. A scene whose length or kind changed differs too.
+  - On a failure nothing is recorded. The new frames are kept as `reference.failed.mp4`, to watch beside the reference. The fix is a grimoire change.
+- **Grimoire's own engine is pinned too,** by a hash of `tools/reel/reel.mjs` and `reference.json`. When it changes and the tools did not, the reference is rendered and stored again: the tools are those last checked. When both changed, a failed verdict says a difference may be the engine's own.
+- **`reel render` runs the same check first,** once its wait on `REEL_WAIT_LOCKS` is over. Reading the four versions takes a fraction of a second, and the reference renders only when something changed.
+  - A failed check stops the render, and no MP4 is written.
+  - `<out.mp4>.report.json` then says `written: false`, and names the tools and the scenes in `check.changed` and `check.differ`.
+- **Exit codes:** `reel check` exits 0 when the tools are unchanged, stored or passed, and 1 when the check failed or could not run (no Chrome, no FFmpeg).
+- **Lifting a failure without a fix is the owner's call:** removing `tools.json` makes the next check store the reference again.
+- **A limit:** the reference is silent. A Kokoro update is recorded and renders the reference again, but the voices themselves are not compared.
+- **Tests:**
+  - `tools/reel/tests/check.test.mjs`: fake binaries on `PATH` print the versions, FFmpeg's SSIM line is parsed, and the check's course runs on a stand-in render.
+  - `tools/reel/tests/check-render.test.mjs` (`SERIAL`): real renders through the CLI. A fake FFmpeg on `PATH` prints another version and runs the real one. A stored reference whose frames differ stops `reel render`.
+  - The test environment records the machine's tools as checked, so the other render tests render no reference.
+
+## 0.68.0 — The videos can wear the company's look, and setup asks for the design source
+
+The dark factory's videos can now wear an app's own look, read from Sigma's catalog of its design system. Setup asks three new questions: the design source, the look, and whether past conversations count. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D3, D5, D12, D14), slice 8 of the plan.
+
+- **`reel look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]`** maps an app's design system onto the scene tokens (`src/reel/look.ts`). The templates never change; only their tokens do. From the catalog's token inventory:
+  - the background: the most used opaque background colour, so a translucent scrim is passed over;
+  - the panel: the next opaque background, not saturated, that the ink reads on;
+  - the ink: the most used text colour, the background's own colour left out (white text on a light app's buttons is never its ink);
+  - the muted ink: the next text colour, not saturated, that reads on the background;
+  - the rule: the most used border colour;
+  - the accent: the most used saturated tint or background colour (chroma 30 or more);
+  - the four tones: the palette's colour nearest each one's hue, within 30°;
+  - the on-colours: what a pill's text or a mark is drawn in, one for each tone, the accent and the muted ink. Each is the app's text colour that reads best on its fill (the background, the ink, or white on its buttons), else pure black or white, named as a fallback. One of those two reads at 4.58:1 or more on any colour. A light amber beside a dark violet therefore gets dark text on the one and light text on the other;
+  - the faces: the most used text style's font file for the body, and the most used bold style's for the headings.
+- **The contrast floor.** Every text pair holds 4.5:1: the ink on the background and on the panel, the muted ink on the background, and each on-colour on its fill. When the ink fails it on the background, the background, the ink and the surfaces read against them fall back to grimoire's, and the accent and tones stay the app's. A pair that still ended under the floor would be named as a fallback. The contrasts also show the accent and each tone on the background, with no floor (D14).
+- **The templates** draw each pill and each mark in the on-colour of its own tone (`--on-red`, `--on-slate`, `--on-amber`, `--on-green`, `--on-violet`, `--on-mute`). Grimoire's own look draws its background on every tone. Its title tab is therefore dark on the coral now (5.8:1) instead of white (3.1:1).
+- **The faces** come from the repository's own font files (TrueType, OpenType, WOFF or WOFF2), checked by their first bytes, kept inside the repository and 8 MB at most. A render checks each face again from the look's root and the face's file: the path written in `look.json` is never trusted, and a face that fails is never embedded. Each file covers a range of weights, so the browser never thickens a face itself. A render embeds them in each page as `data:` URLs, so a page still loads nothing from the network. A missing face falls back to the system font stack.
+- **Every fallback is named**, with what took its place and why: in `look.json`, on the command line, and in the render's report.
+- **`reel render <reel.json> <out.mp4> --look <look.json>`** renders in the look. The report adds the look file, each face with whether Chrome loaded it, and the contrasts. A face Chrome refuses is named as a fallback. A look file that is not one is refused before the render waits or starts anything.
+- **Config:** `videos` in `grimoire.config.example.json`, documented in `workflows/README.md`. `look` is `"grimoire"` (the default) or an app's name from the `sigma` block. `personas` changes the five default voices by `id`.
+- **`skills/setup/SKILL.md`** asks three questions, inside the one diff:
+  - the design source, offered like a tracker: Sigma, the board built from the code, or Figma through its official MCP server, recorded as `toolHints.design`;
+  - the look, asked only once Sigma has built a board, recorded as `videos.look`;
+  - whether the prototype skill may read past conversations, recorded as `prototype.conversations`. It is off by default. Only this project's own session folders count, matched exactly: its own and its worktrees'.
+  - Two new evals cover them.
+- **Tests:** `tools/reel/tests/look.test.mjs` maps five fixture catalogs (a dark app, a light app, an app with no saturated colour, an app whose ink fails the floor, an app with a missing face) to their tokens, faces and fallbacks, and covers `reel look`'s command line and a look file a render refuses. It also covers a light tone beside a dark one, every text pair at the floor, a face over 8 MB, and a look file's faces checked again. `tools/reel/tests/look-render.test.mjs` (`SERIAL`) renders in a look with a real font copied from the machine at run time, reads the app's background back from a frame, and names the face Chrome refused.
+
+## 0.67.0 — Video out: a finished run told as a video, from its files
+
+`reel facts out` reads a finished run's folder and writes the facts, the storyboard's skeleton and the review page's cards. A narrator writes the words only, `reel narrated` checks it changed nothing else, and `reel render` makes the MP4. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D2, D10, D11's times, D18), slice 3 of the plan.
+
+- **`reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]`** writes `facts.json`, `skeleton.json` and `cards.json` to `<root>/.grimoire/reels/<runId>-out/`. It reads `run.json`, the journal's events, `landed.jsonl`, `preview.json`, `result.json`, the recap (`.grimoire/changes/<runId>/recap.json` by default) and the transcripts.
+- **The classification is a script's,** one pure function, by D10's rules: what went well, what went wrong, what was hard, what was added without a plan line, the changes to the plan, quality, and the bill. Each item keeps its cause and the file it came from, with the event's sequence number.
+  - A run under the preview's estimate went well only when it ended without a halt: a halted run being quick is no success.
+  - A task's files are counted as declared or changed: `landed.jsonl` holds both in one list, and a declared file may be untouched.
+- **What the folder lacks is said, never guessed.** A run older than 0.65.0 shows each failure without its cause and says why. A run with no `result.json` falls back to `run.json`'s summary and the events. No preview, no recap or no transcripts each name what is then unknown. A cost script that throws while it reads the transcripts is such a gap too, never a failed call.
+- **The skeleton** holds video out's ten chapters in D10's order, every row, mark, number and tone filled from the facts, and every word empty. A scene shows at most four rows and a group at most eight items, the rest on the review page. A long run's items go by slice, the run's own (a halt, a replan) first. `cards.json` holds every item under its chapter, with the scene that shows it.
+  - **Your call** lists what waits for the owner by what it needs: the decisions first (decide, resume, keep or remove, acknowledge), then the pull requests, then the advisory notes and the recap. More than two pull requests of one kind share one row. Past six rows, the scene shows five and how many more calls are on the review page: none is cut without a word.
+  - A row's first word is capitalised only when it is one of the engine's own: a cause, a tool's name or a path stays as written.
+- **`reel narrated <skeleton> <reel>`** refuses any change outside the words (`say`, `heading`, `sub`, `label`, `points`): an edited number, a dropped or added scene or chapter, a new order. Each refusal names its path. A word left empty is refused too.
+- **The narrator's brief,** `skills/orchestrate/narrate.md`: words only, in the five personas' voices, in English, each number taken from the scene or the facts. It runs `reel narrated` before it returns.
+- **Each task's start and end** come from the transcripts: `scripts/economy/transcript.mjs` keeps a transcript's last time beside its first, and `runBill` gives each dispatch both. A task runs from its implementer's first message to its last fix's last one. The run's wall-clock is each session's span, else the journal's.
+- **The orchestrate skill** makes video out after the recap, unasked for a factory run (its spec carries the prototype marker) and on request otherwise: facts, the narrator, `reel narrated`, then the render in the background. A refusal, or a `reel.json` missing or not JSON, sends the narrator again once; a second one stops video out and says why.
+- **The architecture diagram** draws the skills running the engine and the engine reading the run journal.
+
+
+## 0.66.0 — The prototype skill: two throwaway prototypes, A and B, from a self-roast that asks nothing
+
+`/grimoire:prototype <intent>` answers a design's questions from what the project already knows, then builds two prototypes for the owner to pick from. Run alone, it stops at A, B and the decision log. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D5, D6, D7), slice 6 of the plan.
+
+- **The self-roast.** It runs the roast's ladder with the owner's rung replaced: the docs and the memory, then the code and its history, then past decisions, then past conversations when they are on, else a recommendation. It asks the owner nothing.
+- **The decision log,** `docs/prototypes/<id>/decisions.json`. Every answer names its source (`doc`, `code`, `decision`, `memory`, `note`, `conversation`) with a `path:line`, a session and its date, or a note and its date. A recommendation carries a confidence and the places checked and found silent. `skills/prototype/decisions.schema.json` describes it and `prototype.json`.
+- **`scripts/prototype.mjs`:**
+  - `check <dir>` refuses an answer with no source, a recommendation with no confidence, checked list or runner-up, a variant spec without its marker (`<!-- grimoire:prototype <id> <variant> -->`), a B spec where there is no B, and a `prototype.json` that disagrees with the log.
+  - `variants <dir>` picks the one to three recommendations where B takes the runner-up: the least sure first, one-way doors first among equals. With no recommendation, there is no B.
+- **The two builds.** A takes every recommendation, and B the runner-up where `variants` says. The repository's owning team agent builds each one slice by slice, on `proto/<id>-a` and `proto/<id>-b` in its own worktree, both at once. The brief is `skills/prototype/build.md`: fake data, stand-ins for outside services, a smoke check, and no tracker issues. The branches are never merged or pushed.
+- **The cap.** Each variant stops starting slices once it reaches `prototype.maxMinutes` (60) or `prototype.maxOutputTokens` (500000), summed from its dispatch results' usage, and `prototype.json` records how far it got.
+- **Past conversations** are a source only when `prototype.conversations` is on (off by default): a read-only `codebase-scout` searches this project's own sessions under `~/.claude/projects/`, and each answer cites the session and its date.
+- **Config:** `grimoire.config.example.json` gains `prototype`, documented in `workflows/README.md`. The README and the public map list the skill.
+
+## 0.65.0 — the journal records why a task did not land, and what each fix round was for
+
+A run's journal said that a task failed and that a fix round ran, never why. A report made from the journal after the run had no cause to show. This is the journal's half of decision D11 in the dark factory's design (`docs/specs/2026-12-05-dark-factory-videos-design.md`), slice 2 of its plan.
+
+- **`settle` gains `reason`** when its status is not a landed one. It is the text the engine holds when it settles, in one line of at most 300 characters, with paths made relative to the checkout:
+  - a task its implementer could not do (`BLOCKED`, `NEEDS_CONTEXT`): its concerns, its question, else its summary;
+  - a review or a precheck that failed it (`SPEC_FAILED`, `QUALITY_FAILED`, `PRECHECK_FAILED`): the findings that gated it, each after its file and line. The review keeps them as `gating`, verified, so a finding the verifier overturned is never named;
+  - a review stage that ended otherwise, on a fix the implementer could not make or a guard that refused the fix: the stage's summary;
+  - a harness failure: what the integrate step said (`MERGE_CONFLICT`, `FENCED`), the error (`ERROR`), an agent that returned nothing (`DIED`), or the lens that never answered (`REVIEWERS_UNAVAILABLE`).
+  - A landed task's `settle` has none, even one that landed with concerns.
+- **`fix` gains `issues`**: the gating findings' issue texts, at most five, each clipped to 160 characters. `findings` still counts them all.
+- **Both fit `emit`'s clip** of 300 characters a string, so the journal holds them as they were built.
+- **No time field.** The engine has no clock. Each task's times come from the transcripts, in slice 3.
+- **The readers read the new journal as before.** `scripts/live.mjs` still prints neither field. `scripts/render-logs.mjs` keeps both in the page's data, where the search finds them, but its timeline does not print them yet. `scripts/policy-counterfactual.mjs` reads the statuses and the fix rounds as before. Each one's test now runs on a journal with the new fields.
+- **Docs**: the journal's section of `workflows/README.md` names both fields, and the logs skill answers "why did it fail?" from the last `settle`.
+- **Tests**: `workflows/tests/journal-causes.test.mjs` drives the engine with stubbed agents and reads each journal flush's events. It covers a blocked task, a failing review gate with seven findings and the fix round it bought, a failing precheck, an agent that returned nothing, reviewers that never answered, and landed tasks.
+
 ## 0.64.0 — reel: grimoire's own video engine renders a storyboard
 
 The first slice of the dark factory's videos (#165, under #164): a pitch video before a build, and a report video after it. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D1, D3, D4), plan `docs/plans/2026-12-05-dark-factory-videos-plan.md`. The engine is the spike's, copied in from the main checkout's prototype, never imported.
@@ -38,6 +299,7 @@ The first slice of the dark factory's videos (#165, under #164): a pitch video b
   - **`npm run reel:verify`** (`scripts/reel-verify.mjs`, modelled on `sigma:verify`) runs them with `REEL_VERIFY=1`, so nothing may skip. On a clean tree, it stamps `tools/reel/.verify-green`.
 - **The diagram** draws the video engine inside the plugin's boundary (`docs/architecture/grimoire.architecture.json`, delta A1).
 - **Demo:** the spike's `video-in.json`, rendered from the repository with Kokoro's voices. It runs 3:29.9, with 11 scenes, 5 chapters and 11 voiced lines. 967 of its 6,297 frames were captured, in 2.5 minutes on the owner's Mac.
+
 
 ## 0.63.1 — Sigma: a folder left out of the board leaves out only the pages that render from it
 

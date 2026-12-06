@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "grimoire/skills/prototype/decisions.schema.json",
+  "title": "Prototype decision log and prototype.json",
+  "description": "The two files the prototype skill writes in docs/prototypes/<id>/, whose folder name is the prototype's id (<date>-<topic>, -2 for a round after a pick of neither). decisions.json is the self-roast's log: every question it answered, the source that settled it or the mark of a recommendation. prototype.json is the run: the intent, the cap, and how far each variant got. scripts/prototype.mjs check validates both with a hand-written check of these rules, plus what a schema cannot say: ids unique, prototype equal to the folder's name, a conversation's or a note's ref dated, built at most slices, and variants.b.differsOn equal to what scripts/prototype.mjs variants picks. Every text field is data for the owner and for video in: it is escaped, never run.",
+  "anyOf": [{ "$ref": "#/$defs/decisionLog" }, { "$ref": "#/$defs/prototype" }],
+  "$defs": {
+    "id": {
+      "description": "A name with no space, as the variant specs' marker needs: <!-- grimoire:prototype <id> <variant> -->.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+    },
+    "text": { "type": "string", "pattern": "\\S" },
+    "decisionLog": {
+      "description": "docs/prototypes/<id>/decisions.json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "prototype", "intent", "decisions"],
+      "properties": {
+        "schema": { "const": 1 },
+        "prototype": { "description": "The folder's name.", "$ref": "#/$defs/id" },
+        "intent": { "description": "The owner's intent, as given to /grimoire:prototype.", "$ref": "#/$defs/text" },
+        "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/decision" } }
+      }
+    },
+    "decision": {
+      "description": "One question the self-roast answered. A recommendation (source.kind recommendation) also carries a confidence, what was checked, and at least one option: options[0] is the runner-up that B takes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "answer", "options", "source", "oneWay"],
+      "properties": {
+        "id": { "description": "Unique in the log: d1, d2 and so on.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" },
+        "question": { "$ref": "#/$defs/text" },
+        "answer": { "description": "What A builds.", "$ref": "#/$defs/text" },
+        "options": {
+          "description": "The options not taken, best first, each with why it was rejected. For a recommendation, the first is the runner-up.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["option", "rejected"],
+            "properties": { "option": { "$ref": "#/$defs/text" }, "rejected": { "description": "Why it was not taken.", "$ref": "#/$defs/text" } }
+          }
+        },
+        "source": { "$ref": "#/$defs/source" },
+        "confidence": { "description": "A recommendation's only: how sure the skill is.", "enum": ["low", "medium", "high"] },
+        "oneWay": { "description": "true when the choice is hard to undo once built: a stored format, a public interface, a vendor.", "type": "boolean" },
+        "owner": { "description": "true when only the owner could have settled it: a cost, a vendor, a priority.", "type": "boolean" }
+      },
+      "if": { "properties": { "source": { "properties": { "kind": { "const": "recommendation" } } } } },
+      "then": { "required": ["confidence"], "properties": { "options": { "minItems": 1 } } }
+    },
+    "source": {
+      "description": "Where the answer comes from: the first rung of the ladder that settled it (skills/prototype/SKILL.md).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["doc", "code", "decision", "memory", "note", "conversation", "recommendation"] },
+        "ref": { "description": "What settled it: a path:line, a commit, a session and its date (conversation), or the note and its date (note).", "$ref": "#/$defs/text" },
+        "checked": { "description": "A recommendation's: each place checked and found silent.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } }
+      },
+      "if": { "properties": { "kind": { "const": "recommendation" } } },
+      "then": { "required": ["checked"] },
+      "else": { "required": ["ref"] }
+    },
+    "prototype": {
+      "description": "docs/prototypes/<id>/prototype.json, written before the first build and updated after each slice.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "prototype", "intent", "base", "caps", "variants"],
+      "properties": {
+        "schema": { "const": 1 },
+        "prototype": { "description": "The folder's name.", "$ref": "#/$defs/id" },
+        "intent": { "$ref": "#/$defs/text" },
+        "repo": { "description": "The repos[].name the variants are built in, or null for a single-repository project.", "type": ["string", "null"] },
+        "base": { "description": "The commit both branches start from.", "$ref": "#/$defs/text" },
+        "caps": {
+          "description": "The cap each variant ran under (prototype.maxMinutes and prototype.maxOutputTokens).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxMinutes", "maxOutputTokens"],
+          "properties": { "maxMinutes": { "type": "number", "exclusiveMinimum": 0 }, "maxOutputTokens": { "type": "integer", "minimum": 1 } }
+        },
+        "variants": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["a", "b"],
+          "properties": {
+            "a": { "$ref": "#/$defs/variant" },
+            "b": { "description": "null when the log holds no recommendation: there is no B.", "anyOf": [{ "$ref": "#/$defs/variant" }, { "type": "null" }] }
+          }
+        },
+        "sigma": { "description": "The factory's Sigma references for video in; null when the skill runs alone.", "type": ["object", "null"] }
+      }
+    },
+    "variant": {
+      "description": "One variant's build: proto/<id>-a or proto/<id>-b, local only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["branch", "spec", "slices", "built", "stoppedBy", "minutes", "outputTokens", "smoke"],
+      "properties": {
+        "branch": { "description": "proto/<id>-<variant>: never merged, never pushed, deleted only on the owner's yes.", "type": "string" },
+        "spec": { "description": "a-design.md or b-design.md.", "type": "string" },
+        "worktree": { "description": "Where the owner tries it.", "type": ["string", "null"] },
+        "slices": { "description": "The slices its spec lists.", "type": "integer", "minimum": 0 },
+        "built": { "description": "The slices built so far, at most slices.", "type": "integer", "minimum": 0 },
+        "stoppedBy": { "description": "null while it builds and once every slice is built; else what ended it.", "enum": [null, "maxMinutes", "maxOutputTokens", "failed"] },
+        "reason": { "description": "Why it stopped, in one line.", "type": ["string", "null"] },
+        "minutes": { "description": "Wall-clock minutes since its first dispatch.", "type": "number", "minimum": 0 },
+        "outputTokens": { "description": "The sum of its dispatch results' output tokens.", "type": "integer", "minimum": 0 },
+        "smoke": { "description": "The last smoke check's result.", "enum": ["passed", "failed", "not-run"] },
+        "differsOn": { "description": "B's only: the decision ids where it takes the runner-up, as scripts/prototype.mjs variants picks them.", "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

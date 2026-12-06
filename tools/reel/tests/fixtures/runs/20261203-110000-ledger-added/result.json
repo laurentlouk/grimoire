@@ -1,0 +1,1 @@
+{"done":[{"id":"#31","repo":"ledger"},{"id":"#32","repo":"ledger"}],"needsAttention":[],"recovered":[],"blocked":[],"advisoryNotes":[],"ungatedRepos":[],"ungatedReasons":{},"prs":[{"id":"ledger:final","repo":"ledger","pr":"https://github.com/acme/ledger/pull/34"}],"draftPrs":{},"replans":0,"learnings":[],"halt":null,"overturnedFindings":[],"telemetry":{}}

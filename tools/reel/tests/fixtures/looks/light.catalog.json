@@ -1,0 +1,441 @@
+{
+ "version": 1,
+ "capture": {
+  "commit": "0000000000000000000000000000000000000000",
+  "treeHash": "0000000000000000000000000000000000000000",
+  "dirty": false
+ },
+ "summary": {
+  "components": 0,
+  "withStory": 0,
+  "withoutStory": 0,
+  "stories": 0,
+  "unmatchedStories": 0,
+  "byLevel": {}
+ },
+ "components": [],
+ "unmatchedStories": [],
+ "screens": {
+  "summary": {
+   "screens": 0,
+   "withStory": 0,
+   "withoutStory": 0,
+   "modalRoutes": 0,
+   "variants": 0,
+   "unmatchedStories": 0
+  },
+  "screens": [],
+  "unmatchedStories": []
+ },
+ "assets": null,
+ "tokens": {
+  "paints": [],
+  "radii": [],
+  "spacing": [],
+  "borderWidths": [],
+  "divergences": [],
+  "fonts": [
+   {
+    "file": "assets/fonts/Manrope-Regular.ttf",
+    "family": "Manrope",
+    "weight": 400,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   },
+   {
+    "file": "assets/fonts/Manrope-Bold.otf",
+    "family": "Manrope",
+    "weight": 700,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   }
+  ],
+  "textStyles": [
+   {
+    "id": "Manrope|15|400||",
+    "style": {
+     "fontFamily": "Manrope",
+     "fontSize": 15,
+     "fontWeight": "400",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Manrope-Regular.ttf",
+    "sample": "Invoices",
+    "use": {
+     "count": {
+      "ios": 380
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "Manrope|24|700||",
+    "style": {
+     "fontFamily": "Manrope",
+     "fontSize": 24,
+     "fontWeight": "700",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Manrope-Bold.otf",
+    "sample": "March",
+    "use": {
+     "count": {
+      "ios": 70
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "Manrope|13|400||",
+    "style": {
+     "fontFamily": "Manrope",
+     "fontSize": 13,
+     "fontWeight": "400",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Manrope-Regular.ttf",
+    "sample": "Paid",
+    "use": {
+     "count": {
+      "ios": 60
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   }
+  ],
+  "colors": [
+   {
+    "id": "#ffffffff",
+    "spellings": [
+     "#ffffff"
+    ],
+    "names": [],
+    "roles": [
+     "background",
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 225,
+      "android": 225
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#111827ff",
+    "spellings": [
+     "#111827"
+    ],
+    "names": [
+     {
+      "name": "gray-900",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 190,
+      "android": 190
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#2563ebff",
+    "spellings": [
+     "#2563eb"
+    ],
+    "names": [
+     {
+      "name": "blue-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background",
+     "text",
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 100,
+      "android": 100
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#e5e7ebff",
+    "spellings": [
+     "#e5e7eb"
+    ],
+    "names": [
+     {
+      "name": "gray-200",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "border"
+    ],
+    "use": {
+     "count": {
+      "ios": 75,
+      "android": 75
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#f3f4f6ff",
+    "spellings": [
+     "#f3f4f6"
+    ],
+    "names": [
+     {
+      "name": "gray-100",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 60,
+      "android": 60
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#6b7280ff",
+    "spellings": [
+     "#6b7280"
+    ],
+    "names": [
+     {
+      "name": "gray-500",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 50,
+      "android": 50
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#16a34aff",
+    "spellings": [
+     "#16a34a"
+    ],
+    "names": [
+     {
+      "name": "green-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 20,
+      "android": 20
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#d97706ff",
+    "spellings": [
+     "#d97706"
+    ],
+    "names": [
+     {
+      "name": "amber-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 15,
+      "android": 15
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#0891b2ff",
+    "spellings": [
+     "#0891b2"
+    ],
+    "names": [
+     {
+      "name": "cyan-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 10,
+      "android": 10
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#7c3aedff",
+    "spellings": [
+     "#7c3aed"
+    ],
+    "names": [
+     {
+      "name": "violet-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 8,
+      "android": 7
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   }
+  ]
+ }
+}

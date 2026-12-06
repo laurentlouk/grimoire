@@ -1,0 +1,5 @@
+{"seq":12,"type":"review","at":"2026-12-01T09:21:10Z","attempt":1,"task":"#15","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":13,"type":"settle","at":"2026-12-01T09:21:10Z","attempt":1,"task":"#15","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":14,"type":"gate","at":"2026-12-01T09:25:05Z","attempt":1,"repo":"ledger","status":"DONE"}
+{"seq":15,"type":"ship","at":"2026-12-01T09:25:05Z","attempt":1,"repo":"ledger","mode":"land","pushed":true,"prUrl":"https://github.com/acme/ledger/pull/16","draft":false}
+{"seq":16,"type":"run.end","at":"2026-12-01T09:25:10Z","attempt":1,"status":"done","done":3,"failed":0,"blocked":0,"prs":1}

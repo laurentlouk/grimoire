@@ -1,0 +1,1 @@
+{"runId":"20261202-100000-ledger-rough","attempt":1,"project":"acme/ledger#12","startedAt":"2026-12-02T10:00:00Z","updatedAt":"2026-12-02T12:30:00Z","status":"halted","summary":{"done":2,"failed":1,"stillRunning":0,"recovered":0,"blocked":1,"prs":0,"replans":2,"halt":{"reason":"owner: #22 needs the owner's rounding rule","kind":"owner"}}}

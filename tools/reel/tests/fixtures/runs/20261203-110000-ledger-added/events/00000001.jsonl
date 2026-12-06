@@ -1,0 +1,9 @@
+{"seq":1,"type":"run.start","at":"2026-12-03T11:00:00Z","attempt":1,"project":"acme/ledger#12","mode":"execute","knobs":{}}
+{"seq":2,"type":"dispatch","at":"2026-12-03T11:01:00Z","attempt":1,"task":"#31","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":3,"type":"dispatch","at":"2026-12-03T11:01:00Z","attempt":1,"task":"#32","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":4,"type":"review","at":"2026-12-03T11:15:00Z","attempt":1,"task":"#31","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":5,"type":"settle","at":"2026-12-03T11:15:00Z","attempt":1,"task":"#31","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":6,"type":"review","at":"2026-12-03T11:18:00Z","attempt":1,"task":"#32","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":7,"type":"settle","at":"2026-12-03T11:18:00Z","attempt":1,"task":"#32","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":8,"type":"gate","at":"2026-12-03T11:30:00Z","attempt":1,"repo":"ledger","status":"DONE"}
+{"seq":9,"type":"run.end","at":"2026-12-03T11:30:00Z","attempt":1,"status":"done","done":2,"failed":0,"blocked":0,"prs":1}
