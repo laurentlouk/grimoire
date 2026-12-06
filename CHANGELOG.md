@@ -12,7 +12,7 @@ Video out's "See it run" now films the user flows a run reaches. Spec `docs/spec
   5. FFmpeg trims the movie to the test case's span, from its "started" line to its "passed" line, in H.264 at `-threads 4`. The clip is written under a temporary name, then renamed.
   - **A failed test** stops the recording too, keeps no clip, and names the failure: the `error:` lines and the failed test cases.
   - **A recorder that never starts** times out, named, and the test never runs.
-  - **Nothing is left behind:** every child runs in its own process group and is held, so SIGINT or SIGTERM kills them all and removes the work folder and the partial clip. The film first waits on `REEL_WAIT_LOCKS`, as a render does.
+  - **Nothing is left behind:** every child runs in its own process group and is held, so SIGINT or SIGTERM kills them all and removes the work folder and the partial clip. The film first waits on `REEL_WAIT_LOCKS`, as a render does. A group stays held after its leader exits, while a helper it left still runs, so the helper is killed too. This holds for Chrome's group as well.
   - Exit 0 when the clip is stored, 1 when the film failed, 2 on a bad call.
 - **A web flow is a walk:** slice 1's `reel walk`, with one walk file per filmed flow.
 - **`reel facts out` chooses the flows to film** (`src/reel/flows.ts`). A flow is one user flows map, `docs/architecture/<name>.flows.json`.
@@ -21,6 +21,7 @@ Video out's "See it run" now films the user flows a run reaches. Spec `docs/spec
   - **How a map is filmed** is its new optional `film` field, documented in the format's header (`tools/graph/lib/flows.mjs`) and in the `user-flows` skill. The graph's check ignores it.
     - `{ "test": "<target>/<class>/<method>", "project": "<path>.xcodeproj", "scheme": "<name>", "device"?: "<simulator>" }` for a native iOS app. Without `device`, `REEL_DEVICE` names the simulator, else the booted one.
     - `{ "walk": "<file>.walk.json" }` for a web app, from the map's folder, checked as a walk.
+    - Both paths stay inside the project. One outside it, or a link out of it, is a refused `film` field.
   - Each reached flow with a film has its clip at `<reel folder>/clips/<id>.mp4`. `facts.json`'s new `flows` holds the command that films it, and facts out prints it as a `reel: film:` line.
   - **A clip on disk is a clip scene** in "See it run", spoken by the designer. A flow not filmed yet is a row until its clip exists.
   - **A flow with neither a test nor a walk is a row,** and `missing` names the missing UI test. A refused `film` field, a map that does not validate, and an index the routes needed are named there too.
@@ -29,7 +30,8 @@ Video out's "See it run" now films the user flows a run reaches. Spec `docs/spec
 - **The to-plan skill,** for a native iOS repository: a UI-test task for each filmed flow that has none. The task writes an XCUITest that replays the flow and names it in the map's `film` field.
 - **Tests:**
   - `tools/reel/tests/film.test.mjs`: a fake `xcrun` and a fake `xcodebuild` on `PATH`, each writing what it did to a journal. The recording starts before the test and stops after it, and the clip is trimmed and stored. A failed test keeps no clip. A recorder that never starts times out. A shut-down simulator is booted, and a missing one is named. SIGTERM mid-test leaves nothing behind.
-  - `tools/reel/tests/flows.test.mjs`: a fixture project of seven maps (`fixtures/flows`). The flows are chosen right: reached by a source, a step's code or a screen's file, or not reached; with a test, a walk, neither, or a refused `film` field. A clip on disk becomes a clip scene.
+  - `tools/reel/tests/flows.test.mjs`: a fixture project of seven maps (`fixtures/flows`). The flows are chosen right: reached by a source, a step's code or a screen's file, or not reached; with a test, a walk, neither, or a refused `film` field, including a path outside the project. A clip on disk becomes a clip scene.
+  - `tools/reel/tests/held.test.mjs`: a process group that outlives its leader is still killed, by `killNow` and by `stopAll`.
 
 ## 0.71.0 — Video out shows what changed on screen: each changed state before and after, from Sigma
 

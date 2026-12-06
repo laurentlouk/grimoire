@@ -10,21 +10,41 @@ let stoppedBy = null
 
 const ended = (child) => child.exitCode !== null || child.signalCode !== null
 
-/** Kills a child at once: with its whole process group when it leads one (Chrome and its helpers). */
-function killNow(child) {
-  if (ended(child)) return
+/** Whether a process group still has a member: its id cannot be taken by another group while it does. */
+function groupLives(pid) {
   try {
-    if (heldChildren.get(child) && child.pid) process.kill(-child.pid, 'SIGKILL')
-    else child.kill('SIGKILL')
+    process.kill(-pid, 0)
+    return true
   } catch {
-    child.kill('SIGKILL')
+    return false
   }
 }
 
-/** Holds a child until it exits. `group`: it was spawned detached, and leads a process group. */
+/**
+ * Kills a child at once: with its whole process group when it leads one (Chrome and its helpers). The
+ * group is killed even once the child has exited, as a helper it left behind can still be running.
+ */
+function killNow(child) {
+  if (heldChildren.get(child) && child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // the group has no member left
+    }
+    if (ended(child)) heldChildren.delete(child)
+  }
+  if (!ended(child)) child.kill('SIGKILL')
+}
+
+/**
+ * Holds a child until it exits. `group`: it was spawned detached, and leads a process group. A group
+ * that outlives its leader stays held, until `killNow` or `stopAll` kills it.
+ */
 function holdChild(child, group = false) {
   heldChildren.set(child, group)
-  child.once('exit', () => heldChildren.delete(child))
+  child.once('exit', () => {
+    if (!group || !child.pid || !groupLives(child.pid)) heldChildren.delete(child)
+  })
 }
 
 /** Holds a folder or a file until `dropPath`: a signal removes it. */
@@ -2172,6 +2192,19 @@ const flowObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(
 const flowText = (v) => typeof v === 'string' && v.trim() !== ''
 /** A path as the facts show it: from the root, with forward slashes. */
 const flowShown = (file, root) => relative(root, file).split('\\').join('/') || '.'
+/** Whether a path lies outside the root: as written, or once its links are followed (when it exists). */
+function flowOutside(file, root) {
+  const out = (from, to) => {
+    const r = relative(from, to)
+    return r === '' || r === '..' || r.startsWith(`..${sep}`) || isAbsolute(r)
+  }
+  if (out(resolve(root), resolve(file))) return true
+  try {
+    return out(realpathSync(root), realpathSync(file))
+  } catch {
+    return false // not there: the caller says so
+  }
+}
 /** A screen named by its file rather than its route: a path with a folder and an extension. */
 const flowIsFile = (screen) => /\//.test(screen.replace(/^[^:/]+:/, '')) && /\.[A-Za-z0-9]+$/.test(screen)
 
@@ -2190,6 +2223,7 @@ function flowFilmOf(raw, { mapDir, root }) {
     if (!flowText(raw.walk)) return refuse('film.walk: must be the walk file, from the map\'s folder')
     const file = resolve(mapDir, raw.walk)
     const shown = flowShown(file, root)
+    if (flowOutside(file, root)) return refuse(`film.walk: ${raw.walk} lies outside the project`)
     let parsed
     try {
       parsed = JSON.parse(readFileSync(file, 'utf8'))
@@ -2202,6 +2236,7 @@ function flowFilmOf(raw, { mapDir, root }) {
   for (const key of ['test', 'project', 'scheme']) if (raw[key] === undefined) return refuse(`film.${key}: is missing`)
   if (!flowText(raw.test) || !/^[^/\s]+\/[^/\s]+(\/[^/\s]+)?$/.test(raw.test)) return refuse('film.test: the UI test as -only-testing names it, <target>/<class>[/<method>]')
   if (!flowText(raw.project) || !/\.(xcodeproj|xcworkspace)\/?$/.test(raw.project)) return refuse('film.project: must name an .xcodeproj or an .xcworkspace, from the root')
+  if (flowOutside(resolve(root, raw.project), root)) return refuse(`film.project: ${raw.project} lies outside the project`)
   if (!existsSync(resolve(root, raw.project))) return refuse(`film.project: no such project ${raw.project}`)
   if (!flowText(raw.scheme)) return refuse('film.scheme: must be the scheme that runs the UI test')
   if (raw.device !== undefined && !flowText(raw.device)) return refuse('film.device: must be a simulator\'s name or UDID')
@@ -4945,7 +4980,9 @@ export {
   findChrome,
   findKokoro,
   framePlan,
+  holdChild,
   holdList,
+  killNow,
   lchOf,
   lineKey,
   lookCss,
@@ -4961,6 +4998,7 @@ export {
   sentences,
   sigmaBrowsersDir,
   silentParts,
+  stopAll,
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
@@ -5387,4 +5425,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 22fc1e39b5cabc70380e622225417e5d0c76eedbee5d2b30af5ed0d285728ce6 · body 9fa0862964c9ee8b716c8e56728fa85682cb79664ed00774f9b01435e9fecd87 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 1b9a140485cc0d0aca5ef996f243e4b1910499fc8259b9bf0ac46be9f209d4ab · body e68f2c2b7ab6d44529910956dbd3cbbc680bf8c3746132bee797a81cb8e6438a · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

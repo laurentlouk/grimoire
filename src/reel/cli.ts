@@ -65,7 +65,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkBeforeRender, checkCommand, checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine } from './check.ts'
 import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
-import { dropPath, holdChild, holdPath, stopOnSignals, stopping } from './held.ts'
+import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stopping } from './held.ts'
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
@@ -99,7 +99,9 @@ export {
   findChrome,
   findKokoro,
   framePlan,
+  holdChild,
   holdList,
+  killNow,
   lchOf,
   lineKey,
   lookCss,
@@ -115,6 +117,7 @@ export {
   sentences,
   sigmaBrowsersDir,
   silentParts,
+  stopAll,
   voiceCacheDir,
   voiceScenes,
   wavSeconds,

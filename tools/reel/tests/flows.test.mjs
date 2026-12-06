@@ -8,11 +8,12 @@
 //     is on disk it is a clip scene in "See it run";
 //   • a reached map with neither, or with a film field that is refused, is a row, and the missing test
 //     is named; a map that does not validate is named and never chosen;
+//   • a film field's project or walk that lies outside the project, or links out of it, is refused;
 //   • no landed.jsonl: the changed files are not known; no map reached: said.
 //   Run:  node tools/reel/tests/flows.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, REEL, reel, runCli, temp } from './support.mjs'
 
@@ -174,4 +175,33 @@ test('a map\'s own simulator, and a walk file that is missing or refused, are re
     'film.walk: docs/architecture/bad.walk.json is refused: width and height: must be even (the video\'s colour format halves them)',
   ])
   assert.deepEqual([profile.command, search.command, wishlist.command], [null, null, null])
+})
+
+test('a film\'s project or walk outside the project is refused, and so is a walk that links out of it', async () => {
+  const p = project()
+  const arch = path.join(p.root, 'docs', 'architecture')
+  const outside = temp('outside')
+  mkdirSync(path.join(outside, 'Other.xcodeproj'), { recursive: true })
+  const far = path.join(outside, 'far.walk.json')
+  writeFileSync(far, JSON.stringify({ url: 'http://127.0.0.1:3000/', width: 1280, height: 720, seconds: 2, steps: [{ at: 0, to: 0 }] }))
+  symlinkSync(far, path.join(arch, 'linked.walk.json'))
+  const edit = (name, film) => {
+    const file = path.join(arch, `${name}.flows.json`)
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), film }))
+  }
+  const upProject = path.relative(p.root, path.join(outside, 'Other.xcodeproj'))
+  const upWalk = path.relative(arch, far)
+  edit('checkout', { test: TEST, project: upProject, scheme: 'Shop' })
+  edit('profile', { walk: 'linked.walk.json' })
+  edit('search', { walk: upWalk })
+  edit('wishlist', { test: TEST, project: path.join(outside, 'Other.xcodeproj'), scheme: 'Shop' })
+  const { facts } = await factsOut(p)
+  const [checkout, profile, search, wishlist] = facts.flows.flows
+  assert.deepEqual([checkout.problem, profile.problem, search.problem, wishlist.problem], [
+    `film.project: ${upProject} lies outside the project`,
+    'film.walk: linked.walk.json lies outside the project',
+    `film.walk: ${upWalk} lies outside the project`,
+    `film.project: ${path.join(outside, 'Other.xcodeproj')} lies outside the project`,
+  ])
+  assert.deepEqual([checkout.command, profile.command, search.command, wishlist.command], [null, null, null, null])
 })

@@ -15,8 +15,8 @@
 // Each reached flow with a film has its clip at <reel folder>/clips/<id>.mp4 and the command that films
 // it. A clip on disk is a clip scene; a flow not filmed yet, or with no film, is a row, and the facts'
 // `missing` names what it lacks: its film, or a UI test.
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkWalk } from './types.ts'
 import type { ClipScene } from './types.ts'
@@ -72,6 +72,19 @@ const flowObject = (v: unknown): v is Record<string, unknown> => typeof v === 'o
 const flowText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
 /** A path as the facts show it: from the root, with forward slashes. */
 const flowShown = (file: string, root: string): string => relative(root, file).split('\\').join('/') || '.'
+/** Whether a path lies outside the root: as written, or once its links are followed (when it exists). */
+function flowOutside(file: string, root: string): boolean {
+  const out = (from: string, to: string) => {
+    const r = relative(from, to)
+    return r === '' || r === '..' || r.startsWith(`..${sep}`) || isAbsolute(r)
+  }
+  if (out(resolve(root), resolve(file))) return true
+  try {
+    return out(realpathSync(root), realpathSync(file))
+  } catch {
+    return false // not there: the caller says so
+  }
+}
 /** A screen named by its file rather than its route: a path with a folder and an extension. */
 const flowIsFile = (screen: string): boolean => /\//.test(screen.replace(/^[^:/]+:/, '')) && /\.[A-Za-z0-9]+$/.test(screen)
 
@@ -90,6 +103,7 @@ export function flowFilmOf(raw: unknown, { mapDir, root }: { mapDir: string; roo
     if (!flowText(raw.walk)) return refuse('film.walk: must be the walk file, from the map\'s folder')
     const file = resolve(mapDir, raw.walk)
     const shown = flowShown(file, root)
+    if (flowOutside(file, root)) return refuse(`film.walk: ${raw.walk} lies outside the project`)
     let parsed: unknown
     try {
       parsed = JSON.parse(readFileSync(file, 'utf8'))
@@ -102,6 +116,7 @@ export function flowFilmOf(raw: unknown, { mapDir, root }: { mapDir: string; roo
   for (const key of ['test', 'project', 'scheme']) if (raw[key] === undefined) return refuse(`film.${key}: is missing`)
   if (!flowText(raw.test) || !/^[^/\s]+\/[^/\s]+(\/[^/\s]+)?$/.test(raw.test)) return refuse('film.test: the UI test as -only-testing names it, <target>/<class>[/<method>]')
   if (!flowText(raw.project) || !/\.(xcodeproj|xcworkspace)\/?$/.test(raw.project)) return refuse('film.project: must name an .xcodeproj or an .xcworkspace, from the root')
+  if (flowOutside(resolve(root, raw.project), root)) return refuse(`film.project: ${raw.project} lies outside the project`)
   if (!existsSync(resolve(root, raw.project))) return refuse(`film.project: no such project ${raw.project}`)
   if (!flowText(raw.scheme)) return refuse('film.scheme: must be the scheme that runs the UI test')
   if (raw.device !== undefined && !flowText(raw.device)) return refuse('film.device: must be a simulator\'s name or UDID')

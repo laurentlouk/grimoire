@@ -56,6 +56,8 @@ How video out films the journey, when a run reaches it. The optional `film` fiel
 | A native iOS app | `{ "test": "<target>/<class>/<method>", "project": "<path>.xcodeproj", "scheme": "<name>" }`: its UI test, replayed on the simulator. The project's path is from the project root. |
 | A web app | `{ "walk": "<name>.walk.json" }`: a walk file in `reel walk`'s format, from the map's folder. |
 
+Both paths stay inside the project: one outside it, or a link out of it, is refused.
+
 The check ignores the field. A flow a run reaches with no `film` shows only a row in video out, which names the missing test.
 
 ### About 20 steps per map
