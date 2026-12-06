@@ -13,8 +13,8 @@
 //   GET  /api/reels                   { dir, reels: [{ id, title, video, seconds, chapters, cards, notes, choices, updated }] }
 //   GET  /api/reels/<id>              { id, title, video, seconds, chapters: [{ id, title, start, end, cards }], notes, missing }
 //                                     each card as cards.json holds it, with `at` (its moment, in seconds:
-//                                     its scene's start in the render report, else its chapter's) and
-//                                     `keepable` (an item added without a plan line)
+//                                     when its scene settles in the render report, else its scene's start,
+//                                     else its chapter's) and `keepable` (an item added without a plan line)
 //   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image or JSON
 //   POST /api/reels/<id>/notes        { text, chapter?, card?, moment? } → 201 { note, notes }
 //   POST /api/reels/<id>/choices      { card, choice: "keep" | "remove" | null } → 200 { notes }
@@ -204,7 +204,7 @@ function serveReelView(dir: string, id: string) {
         ...span,
         cards: c.cards.map((card) => {
           const scene = card.path ? scenes.find((s) => s.scene === card.path) : undefined
-          return { ...card, at: serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card) }
+          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card) }
         }),
       }
     }),

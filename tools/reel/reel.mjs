@@ -5427,8 +5427,8 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
 //   GET  /api/reels                   { dir, reels: [{ id, title, video, seconds, chapters, cards, notes, choices, updated }] }
 //   GET  /api/reels/<id>              { id, title, video, seconds, chapters: [{ id, title, start, end, cards }], notes, missing }
 //                                     each card as cards.json holds it, with `at` (its moment, in seconds:
-//                                     its scene's start in the render report, else its chapter's) and
-//                                     `keepable` (an item added without a plan line)
+//                                     when its scene settles in the render report, else its scene's start,
+//                                     else its chapter's) and `keepable` (an item added without a plan line)
 //   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image or JSON
 //   POST /api/reels/<id>/notes        { text, chapter?, card?, moment? } → 201 { note, notes }
 //   POST /api/reels/<id>/choices      { card, choice: "keep" | "remove" | null } → 200 { notes }
@@ -5607,7 +5607,7 @@ function serveReelView(dir, id) {
         ...span,
         cards: c.cards.map((card) => {
           const scene = card.path ? scenes.find((s) => s.scene === card.path) : undefined
-          return { ...card, at: serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card) }
+          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card) }
         }),
       }
     }),
@@ -6623,4 +6623,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 9533c217f63317bb814e126a2795c57c7a4eff44ea6f94f2de3b1b150ba4a73c · body fc76c9bbd1a14649bce9ddcff0915505c40e661628930c5717ae1ff9c157e53b · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 5c740d17676e3df21b50b897ab763f920e076fe2cdf47fc0d00625e604bcb0c9 · body 4b0d6b9724f083a1a554726a3582da1460a6994a0511a82c2649e341f5d5ac9e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
