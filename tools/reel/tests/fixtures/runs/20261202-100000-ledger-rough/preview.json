@@ -1,0 +1,1 @@
+{"preview":true,"estimate":{"tasks":4,"hours":{"low":1,"high":2}},"plan":[{"slice":1,"label":"Rules","issues":[{"id":"#21","repo":"ledger","title":"Read fee rules"},{"id":"#22","repo":"ledger","title":"Round fees"}]},{"slice":2,"label":"Storage","issues":[{"id":"#23","repo":"ledger","title":"Store fees"},{"id":"#24","repo":"ledger","title":"Report fees"}]}],"maxCost":2000000}

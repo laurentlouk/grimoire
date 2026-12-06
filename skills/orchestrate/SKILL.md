@@ -431,6 +431,27 @@ A crystallize PR is the review surface for what the harness learned. Nothing in 
 
 When PRs shipped and none of the above holds, crystallize did not finish, and the `note` says so. Run the `crystallize` skill by hand over those PRs, checking each replanner learning against the journal before keeping it.
 
+### Last, video out: for a factory run, or when the user asks
+
+Video out tells the run as a video, made from its files after the recap. Make it without asking for a factory run: the spec the run was built from carries the marker `<!-- grimoire:prototype <id> <variant> -->`. For any other run, make it only when the user asks.
+
+1. Run `node <plugin root>/tools/reel/reel.mjs facts out --run <telemetry.dir>/<runId> --root <workspace>`.
+   - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<runId>-out/`. Call that folder `<dir>`.
+   - A script classifies every item, never a model. It prints what the run folder lacks.
+2. Dispatch the narrator once, as one Agent call:
+   - `subagent_type: "general-purpose"`, `model: "sonnet"`;
+   - the prompt: a header naming the plugin root, `<dir>/skeleton.json`, `<dir>/facts.json` and `<dir>/reel.json`, then `<plugin root>/skills/orchestrate/narrate.md`, verbatim.
+
+   It writes the words only.
+3. Run `node <plugin root>/tools/reel/reel.mjs narrated <dir>/skeleton.json <dir>/reel.json`.
+   - Exit 0: go on.
+   - Exit 1: send the narrator again, once, with the paths it printed in the header.
+   - A second refusal stops video out. Report the paths.
+4. Run `node <plugin root>/tools/reel/reel.mjs render <dir>/reel.json <dir>/video-out.mp4` in the background.
+   - It takes minutes. It first waits while a lock file named in `REEL_WAIT_LOCKS` exists.
+   - Without Kokoro, it renders silent, with captions.
+5. Report the MP4's path, its report (`video-out.mp4.report.json`), and the `missing` list of `facts.json`. `cards.json` holds every item, the ones no scene shows included.
+
 ## Related
 
 `adaptive-replanning` explains why the loop replanned or halted. `crystallize` explains what it learned. `logs` shows every decision the run made. `workflows/README.md` has the diagrams.

@@ -27,6 +27,7 @@ const SERIAL = new Set([
   'scripts/live.test.mjs', // the snapshot's 300 ms budget, measured on a real process
   'tools/reel/tests/render.test.mjs', // a real render: Chrome and FFmpeg, on a shared machine
   'tools/reel/tests/kokoro.test.mjs', // the real Kokoro model, at 4 threads
+  'tools/reel/tests/video-out-render.test.mjs', // video out rendered: Chrome and FFmpeg, on a shared machine
 ])
 // The loop-durability files that drive real git sandboxes and shells for most of the suite's time.
 // `--fast` leaves them out for quick local iteration; CI and `npm test` always run them.

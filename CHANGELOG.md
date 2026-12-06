@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.67.0 — Video out: a finished run told as a video, from its files
+
+`reel facts out` reads a finished run's folder and writes the facts, the storyboard's skeleton and the review page's cards. A narrator writes the words only, `reel narrated` checks it changed nothing else, and `reel render` makes the MP4. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D2, D10, D11's times, D18), slice 3 of the plan.
+
+- **`reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]`** writes `facts.json`, `skeleton.json` and `cards.json` to `<root>/.grimoire/reels/<runId>-out/`. It reads `run.json`, the journal's events, `landed.jsonl`, `preview.json`, `result.json`, the recap (`.grimoire/changes/<runId>/recap.json` by default) and the transcripts.
+- **The classification is a script's,** one pure function, by D10's rules: what went well, what went wrong, what was hard, what was added without a plan line, the changes to the plan, quality, and the bill. Each item keeps its cause and the file it came from, with the event's sequence number.
+- **What the folder lacks is said, never guessed.** A run older than 0.65.0 shows each failure without its cause and says why. A run with no `result.json` falls back to `run.json`'s summary and the events. No preview, no recap or no transcripts each name what is then unknown.
+- **The skeleton** holds video out's ten chapters in D10's order, every row, mark, number and tone filled from the facts, and every word empty. A scene shows at most four rows and a group at most eight items, the rest on the review page. A long run's items go by slice, the run's own (a halt, a replan) first. `cards.json` holds every item under its chapter, with the scene that shows it.
+- **`reel narrated <skeleton> <reel>`** refuses any change outside the words (`say`, `heading`, `sub`, `label`, `points`): an edited number, a dropped or added scene or chapter, a new order. Each refusal names its path. A word left empty is refused too.
+- **The narrator's brief,** `skills/orchestrate/narrate.md`: words only, in the five personas' voices, in English, each number taken from the scene or the facts. It runs `reel narrated` before it returns.
+- **Each task's start and end** come from the transcripts: `scripts/economy/transcript.mjs` keeps a transcript's last time beside its first, and `runBill` gives each dispatch both. A task runs from its implementer's first message to its last fix's last one. The run's wall-clock is each session's span, else the journal's.
+- **The orchestrate skill** makes video out after the recap, unasked for a factory run (its spec carries the prototype marker) and on request otherwise: facts, the narrator, `reel narrated`, then the render in the background.
+- **The architecture diagram** draws the skills running the engine and the engine reading the run journal.
+
 ## 0.66.0 — The prototype skill: two throwaway prototypes, A and B, from a self-roast that asks nothing
 
 `/grimoire:prototype <intent>` answers a design's questions from what the project already knows, then builds two prototypes for the owner to pick from. Run alone, it stops at A, B and the decision log. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D5, D6, D7), slice 6 of the plan.

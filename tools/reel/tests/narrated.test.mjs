@@ -1,0 +1,85 @@
+// grimoire · tests for `reel narrated` (src/reel/narrated.ts): the narrator's storyboard holds when only
+// its words changed (an optional word may be left out), and is refused, with each path, when a number
+// was edited, a scene dropped or repeated, a chapter moved, or a word left empty. A bad call exits 2.
+//   Run:  node tools/reel/tests/narrated.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { FIXTURES, runCli, temp } from './support.mjs'
+
+const RUN = '20261201-090000-ledger-clean'
+const WORDS = ['say', 'heading', 'sub', 'label']
+
+/** Video out's skeleton of the clean fixture run, written by `reel facts out`. */
+async function skeletonFile() {
+  const root = temp('narrated')
+  const r = await runCli(['facts', 'out', '--run', path.join(FIXTURES, 'runs', RUN), '--root', root], { ...process.env, CLAUDE_CONFIG_DIR: temp('claude') })
+  assert.equal(r.code, 0, r.stderr)
+  return { root, skeleton: path.join(root, '.grimoire', 'reels', `${RUN}-out`, 'skeleton.json') }
+}
+
+/** The skeleton with every empty word filled, as a narrator would. */
+function placeholderWords(skeleton) {
+  const reel = structuredClone(skeleton)
+  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of WORDS) if (scene[key] === '') scene[key] = `Placeholder ${key} for ${scene.id}.`
+  return reel
+}
+
+async function narrated(skeleton, reel) {
+  const file = path.join(path.dirname(skeleton), 'reel.json')
+  writeFileSync(file, JSON.stringify(reel))
+  return runCli(['narrated', skeleton, file], process.env)
+}
+
+test('words only: the storyboard holds, an optional word left out included', async () => {
+  const { skeleton } = await skeletonFile()
+  const reel = placeholderWords(JSON.parse(readFileSync(skeleton, 'utf8')))
+  delete reel.chapters[0].scenes[0].sub
+  delete reel.chapters[3].scenes[0].label
+  delete reel.chapters[4].scenes[0].say
+  const r = await narrated(skeleton, reel)
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /reel\.json holds: only the words changed/)
+})
+
+test('a change outside the words is refused with its path', async () => {
+  const { skeleton } = await skeletonFile()
+  const words = placeholderWords(JSON.parse(readFileSync(skeleton, 'utf8')))
+  const cases = [
+    ['an edited number', (r) => (r.chapters[0].scenes[1].items[0].value = '4'), ['chapters[0].scenes[1].items[0].value: changed from "3" to "4"']],
+    ['a dropped scene', (r) => r.chapters[5].scenes.splice(1, 1), ['chapters[5].scenes[1]: scene wrong-1 was dropped']],
+    ['a repeated scene', (r) => r.chapters[3].scenes.push(structuredClone(r.chapters[3].scenes[0])), ['chapters[3].scenes[1]: scene built-1 is repeated']],
+    [
+      'a reordered chapter',
+      (r) => r.chapters.splice(1, 2, r.chapters[2], r.chapters[1]),
+      ['chapters[1]: chapter screens moved (it was chapters[2])', 'chapters[2]: chapter run moved (it was chapters[1])'],
+    ],
+    ['a word left empty', (r) => (r.chapters[8].scenes[1].heading = ''), ['chapters[8].scenes[1].heading: must be a non-empty string']],
+  ]
+  for (const [what, change, paths] of cases) {
+    const reel = structuredClone(words)
+    change(reel)
+    const r = await narrated(skeleton, reel)
+    assert.equal(r.code, 1, what)
+    assert.match(r.stderr, /reel\.json is refused: \d+ changes? outside the words, or a storyboard that does not hold:/, what)
+    const listed = r.stderr.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim())
+    assert.deepEqual(listed, paths, what)
+  }
+})
+
+test('a bad call exits 2', async () => {
+  const { skeleton } = await skeletonFile()
+  const broken = path.join(path.dirname(skeleton), 'broken.json')
+  writeFileSync(broken, '{ not json')
+  const cases = [
+    [['narrated', skeleton], /narrated takes the skeleton and the narrated storyboard\nusage: reel narrated <skeleton\.json> <reel\.json>/],
+    [['narrated', skeleton, path.join(path.dirname(skeleton), 'nope.json')], /nope\.json: no such file/],
+    [['narrated', skeleton, broken], /broken\.json: does not read as JSON/],
+  ]
+  for (const [args, message] of cases) {
+    const r = await runCli(args, process.env)
+    assert.equal(r.code, 2, args.join(' '))
+    assert.match(r.stderr, message)
+  }
+})

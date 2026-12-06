@@ -18,6 +18,12 @@
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
 //
+//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>]
+//      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts).
+//
+//  node tools/reel/reel.mjs narrated <skeleton.json> <reel.json>
+//      → the narrator's storyboard checked against its skeleton: only the words may change (narrated.ts).
+//
 //  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
 //  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
 //  The machine is shared: a render or a walk first waits while any lock file named in
@@ -37,6 +43,8 @@ import { dropPath, holdChild, holdPath, stopOnSignals, stopping } from './held.t
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
 import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
+import { factsOutMain } from './facts-out.ts'
+import { narratedMain } from './narrated.ts'
 import type { Reel, Timed } from './types.ts'
 import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
 
@@ -74,7 +82,7 @@ export {
   wavSeconds,
 }
 
-const USAGE = 'usage: reel render <reel.json> <out.mp4>\n       reel walk <walk.json> <out.mp4>'
+const USAGE = 'usage: reel render <reel.json> <out.mp4>\n       reel walk <walk.json> <out.mp4>\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>'
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -453,6 +461,8 @@ export async function main(argv: readonly string[]): Promise<number> {
     stopOnSignals(stderrLog)
     return run(a, b)
   }
+  if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2))
+  if (cmd === 'narrated') return narratedMain(argv.slice(1))
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
     console.log(USAGE)
     return 0
