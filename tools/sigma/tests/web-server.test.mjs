@@ -28,6 +28,27 @@ test('startDevServer starts the app on a free port, waits until it answers, and 
   assert.equal(await isListening(port), false)
 })
 
+// The shell stays the group's leader when it cannot exec the command (`npm run dev`, or here a
+// command then `:`). It dies at the SIGTERM at once, while the server it started is still closing:
+// stop() resolves only once the whole group is gone, so the port is free when it does.
+test('startDevServer stops the whole process group: a server behind a shell, slow to close, no longer listens once stop resolves', async () => {
+  const server = await sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command: 'node server.mjs; :', env: { FIXTURE_CLOSE_MS: '400' } }, log: () => undefined })
+  const port = Number(new URL(server.origin).port)
+  assert.equal((await fetch(`${server.origin}/terms`)).status, 200)
+  await server.stop()
+  assert.equal(await isListening(port), false, 'the server the shell started still listens after stop()')
+})
+
+test('startDevServer stops what the shell left behind, even once the shell itself has exited', async () => {
+  const server = await sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command: 'node server.mjs & sleep 0.3; exit 0' }, log: () => undefined })
+  const port = Number(new URL(server.origin).port)
+  assert.equal((await fetch(`${server.origin}/terms`)).status, 200)
+  await new Promise((resolve) => setTimeout(resolve, 600)) // the shell has exited; the server it started still runs
+  assert.equal(await isListening(port), true, 'the server outlives its shell')
+  await server.stop()
+  assert.equal(await isListening(port), false, 'stop() leaves no server listening once its shell has exited')
+})
+
 test('startDevServer puts the port in the command and in PORT', async () => {
   const port = await sigma.freePort()
   const server = await sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command: 'PORT={port} node server.mjs', port, env: { PORT: '1' } }, log: () => undefined })
