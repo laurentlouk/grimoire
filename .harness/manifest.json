@@ -1,17 +1,22 @@
 {
   "schema": 1,
   "name": "grimoire",
-  "version": "0.69.0",
+  "version": "0.75.0",
   "host": "claude-code",
   "files": {
     ".harness/mcp-policy.json": "d57309b867091f465875d339e7ae2aabd3d675e756cef394cb8887cc450a291c",
     ".mcp.json": "51a102c981401503eb5082f1e8d67e35805dde76ff4ac375f1d9c48b1bd5d157",
-    "hooks/hooks.json": "94cb436ff724513fdb2ea42403f33a1d2bc4f17cb20707a968450e027b45f900",
-    "hooks/scripts/guard.sh": "62b809b6738af5b06654b6855f1f73cab62e67c0a6048afe35962ce025850d3c",
-    "hooks/scripts/guard.mjs": "9c7c1976101f1a3a202ab38410ed82622f91f1d31132502b117833defd5cdf70",
+    "hooks/hooks.json": "ef9307fb62fda1491ef1b48a53200816c144258f05b7eb8b065dffeebe597f86",
+    "hooks/scripts/guard.sh": "3104244bd116b2e4e5ff9bd94bd086e4aa16b25374c99f1923e2d2bdbbe31868",
+    "hooks/scripts/guard.mjs": "127cc1b1a64a31f2d225bc5a877b38f659ac3e7b2773e6703ecf86294e558899",
     "hooks/scripts/graph-refresh.sh": "1c6d2a808e4998a35eb0c2a2d02c20e00ddd3e2820df05796d17fe62959fd0ea",
     "hooks/scripts/economy.sh": "472ae44b100aff9fb75449f27f7d443bdef599e8167aefc0f70bdac487a720c7",
     "hooks/scripts/economy.mjs": "45a94e11ef0c11c241179184586ce00f8307f7c8ec66dde6677715f369d4cad2",
+    "hooks/scripts/pick-gate.sh": "eee635aae3e740f35a3f4c2c829481fc3059058fcd9d063e8b1603e4ec949326",
+    "hooks/scripts/pick-gate.mjs": "3e0a56d67876a9096b7eaa09f4574cfe702bfe9a0332d6374963f3bc1ed56f5b",
+    "hooks/scripts/pick-record.sh": "800aebf0e9e7f30786d5427dfaa3b872be548dd757849c9a234b55177fe7b4d3",
+    "hooks/scripts/pick-record.mjs": "c05308dc5b8ad417ab7e66f23b077a149ca84de74cd3c028aff1b1b3c08440b4",
+    "hooks/scripts/pick-roots.mjs": "7d56c8d9448564a6af2a52d59ac89fafc5954be6ba58c1d9af73f09fc0d566db",
     "scripts/project-config.mjs": "9c7f67fc520fcdff7ed85da9f6a58222bff444237b1c28bd1463da8b4371d46c"
   }
 }

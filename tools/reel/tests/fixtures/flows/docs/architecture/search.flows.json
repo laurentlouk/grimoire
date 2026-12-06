@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "title": "Search: from the home page to the results",
+  "summary": "A web flow with a walk file: the run changes the results page, a screen named by its file.",
+  "states": [
+    { "id": "home", "label": "The home page", "start": true, "screen": "web/app/page.tsx" },
+    { "id": "results", "label": "Products that match", "end": true, "screen": "web/app/search/page.tsx" }
+  ],
+  "steps": [
+    { "from": "home", "to": "results", "label": "you search for a product" }
+  ],
+  "film": { "walk": "search.walk.json" }
+}

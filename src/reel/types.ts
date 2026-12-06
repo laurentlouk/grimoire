@@ -37,6 +37,10 @@ export type FlowScene = Base & { kind: 'flow'; label?: string; heading: string; 
 export type Clip = { label: string; clip: string }
 export type CompareScene = Base & { kind: 'compare'; label?: string; heading: string; a: Clip; b: Clip }
 export type ClipScene = Base & { kind: 'clip'; label?: string; heading: string; clip: string; notes?: string[] }
+/** One side of a stills scene: its label, and its picture (a PNG, from the storyboard's folder). No image: an empty frame, its label saying why. */
+export type Still = { label: string; image?: string }
+/** Two pictures side by side: a screen before and after a change, or A and B. */
+export type StillsScene = Base & { kind: 'stills'; label?: string; heading: string; a: Still; b: Still }
 export type Mark = 'done' | 'other' | 'missing' | 'extra' | 'hard' | 'stop'
 const MARKS: readonly Mark[] = ['done', 'other', 'missing', 'extra', 'hard', 'stop']
 export type StatusScene = Base & { kind: 'status'; label?: string; heading: string; rows: { mark: Mark; text: string; why?: string }[] }
@@ -44,7 +48,7 @@ export type StatsScene = Base & { kind: 'stats'; label?: string; heading?: strin
 export type AskScene = Base & { kind: 'ask'; heading: string; items: string[]; footer?: string }
 export type HtmlScene = Base & { kind: 'html'; html: string; css?: string }
 
-export type Scene = TitleScene | PointsScene | DecisionScene | BarsScene | FlowScene | CompareScene | ClipScene | StatusScene | StatsScene | AskScene | HtmlScene
+export type Scene = TitleScene | PointsScene | DecisionScene | BarsScene | FlowScene | CompareScene | ClipScene | StillsScene | StatusScene | StatsScene | AskScene | HtmlScene
 
 export type Chapter = { id: string; title: string; scenes: Scene[] }
 
@@ -72,7 +76,8 @@ export type Timed = {
   silent?: string // why a line has no voice
   voiceSec: number // how long the line lasts: its wav, or its reading time when silent
   parts: Part[] // when each sentence is spoken
-  clips: { slot: string; file: string; sec: number }[]
+  clips: { slot: string; file: string; sec: number; w?: number; h?: number }[] // w, h: the clip's picture, once probed
+  stills?: { slot: string; file: string }[] // a stills scene's pictures, from the storyboard's folder: the page carries them
   frames: number // the scene's length in frames
   start: number // its first frame in the reel
 }
@@ -153,6 +158,7 @@ const voiceId: Field = (value, at, out) => {
 }
 const personaField = shape({ id: text, name: text, role: text, voice: voiceId, color: text }, { speed: numberIn(0.5, 2) })
 const clipField = shape({ label: text, clip: text })
+const stillField = shape({ label: text }, { image: text })
 const sceneBase = { id: text, persona: text, say: text, hold: numberIn(0, 600) }
 
 /** Each scene kind's fields: required, then optional (the base's `id`, `persona`, `say` and `hold` are optional everywhere). */
@@ -164,6 +170,7 @@ const KINDS: Record<Scene['kind'], [Record<string, Field>, Record<string, Field>
   flow: [{ heading: text, steps: listOf(shape({ title: text }, { note: text, you: flag }), 1) }, { label: text }],
   compare: [{ heading: text, a: clipField, b: clipField }, { label: text }],
   clip: [{ heading: text, clip: text }, { label: text, notes: listOf(text) }],
+  stills: [{ heading: text, a: stillField, b: stillField }, { label: text }],
   status: [{ heading: text, rows: listOf(shape({ mark: oneOf(MARKS), text }, { why: text }), 1) }, { label: text }],
   stats: [{ items: listOf(shape({ value: text, label: text }, { unit: text, tone: oneOf(TONES) }), 1) }, { label: text, heading: text }],
   ask: [{ heading: text, items: listOf(text, 1) }, { footer: text }],
