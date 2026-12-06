@@ -256,7 +256,7 @@ import { resolve, join, dirname, basename, sep, relative, isAbsolute, posix } fr
 import { spawnSync, execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { loadRuns, runOutcome, closeRun, CLOSE_REASONS, STALE_HOURS } from './render-logs.mjs'
+import { loadRuns, runOutcome, closeRun, maskedLine, CLOSE_REASONS, STALE_HOURS } from './render-logs.mjs'
 import { CONFIG_FILE, configLayers, loadConfig, mainCheckout } from './project-config.mjs'
 
 const HOUR = 3600000
@@ -391,6 +391,7 @@ const FIELDS = {
   // a grimoire run's (kind run, written by readRuns)
   needsAttention: nullable((v) => (Number.isInteger(v) && v >= 0 ? null : fail('expected a whole number, 0 or more'))),
   haltReason: nullable(C.string),
+  masked: nullable(C.string),
   runIssues: nullable(C.refs),
   runPrs: nullable(C.refs),
 }
@@ -515,7 +516,7 @@ function normalize(it, labels) {
     hasAcceptanceCriteria: it.hasAcceptanceCriteria ?? null, linkedPr: it.linkedPr || null, labels: [...(it.labels ?? [])],
     bucketHint: it.bucketHint ?? null, nextStep: it.nextStep ?? null,
     reviewDecision: it.reviewDecision ?? null, checks: it.checks ?? null, reviewRequested: it.reviewRequested ?? null, isDraft: it.isDraft ?? null,
-    needsAttention: it.needsAttention ?? null, haltReason: it.haltReason ?? null,
+    needsAttention: it.needsAttention ?? null, haltReason: it.haltReason ?? null, masked: it.masked ?? null,
     runIssues: [...(it.runIssues ?? [])], runPrs: [...(it.runPrs ?? [])],
   }
 }
@@ -719,12 +720,13 @@ export function placePr(it) {
 }
 
 // A grimoire run (readRuns), from its fields alone: halted; still "running" with no journal write for
-// STALE_HOURS (its session most likely died); or drained with tasks that need attention: Do. Still
+// STALE_HOURS (its session most likely died); or drained with tasks that need attention, or with a
+// credential masked in its records (an agent read a live one: rotate it): Do. Still
 // writing its journal: Waiting on others; drained with nothing pending: Not now (readRuns leaves both
 // out). Never counted urgent.
 export function placeRun(it, ctx) {
   const n = it.needsAttention ?? 0
-  const attention = n > 0 ? [`${plural(n, 'task')} need${n === 1 ? 's' : ''} attention`] : []
+  const attention = [...(n > 0 ? [`${plural(n, 'task')} need${n === 1 ? 's' : ''} attention`] : []), ...(it.masked ? [`${it.masked} — rotate them`] : [])]
   // halted or stale, with nothing it names still open: offer to close it rather than resume it
   const orClose = (p) => {
     const hint = finishedOutside(it, ctx)
@@ -737,7 +739,7 @@ export function placeRun(it, ctx) {
     return { group: 'waiting', reasons: ['running', ...attention] }
   }
   const state = it.nativeState ?? 'finished'
-  return n > 0 ? { group: 'do', reasons: [`${state}, ${attention[0]}`] } : { group: 'notnow', reasons: [`${state}, nothing pending`] }
+  return attention.length ? { group: 'do', reasons: [`${state}, ${attention[0]}`, ...attention.slice(1)] } : { group: 'notnow', reasons: [`${state}, nothing pending`] }
 }
 
 // A run whose work may have finished outside the loop (its PRs merged by hand, its issues done,
@@ -794,6 +796,7 @@ export function itemHash(it) {
   // a PR's status, a run's attention: appended for their kind only, so an issue's hash is unchanged
   if (it.kind === 'pr') facts.push(it.reviewDecision, it.checks, it.reviewRequested, it.isDraft)
   if (it.kind === 'run') facts.push(it.needsAttention, it.haltReason)
+  if (it.kind === 'run' && it.masked) facts.push(it.masked) // only when set: an unmasked run's hash is unchanged
   return createHash('sha256').update(JSON.stringify(facts)).digest('hex').slice(0, 16)
 }
 const ledgerKey = (it) => `${it.sourceId}:${it.id}`
@@ -966,7 +969,7 @@ export function nextLedger(v, ledger, items = []) {
 // latest run only (by updatedAt, the one /grimoire:orchestrate resumes), read through render-logs'
 // loadRuns and runOutcome: listed when it halted, is still "running" with no journal write for
 // STALE_HOURS, or drained with tasks that need attention (failed, or still running past their
-// limit). A drained run with nothing pending, or one still writing its journal, is left out. No dir:
+// limit), or masked a credential in its records (its `masked` line). A drained run with nothing pending, or one still writing its journal, is left out. No dir:
 // read, nothing there (ok, 0). A dir that can't be read: failed, with the reason.
 export function readRuns(dir, { sourceId = 'runs', now = Date.now() } = {}) {
   if (!existsSync(dir)) return { source: { id: sourceId, status: 'ok', count: 0 }, items: [], live: [] }
@@ -1030,7 +1033,8 @@ export function runItems(rows, sourceId = 'runs') {
     // a whole number, 0 or more, whatever the journal held: the script's own items never fail validation
     const tally = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
     const needsAttention = Math.max(0, Math.trunc(tally(o.tasks?.failed) + tally(o.tasks?.inFlight)))
-    if (seen.has(o.runId) || !(o.status === 'halted' || o.stale === true || (o.status === 'drained' && needsAttention > 0))) continue
+    const masked = maskedLine(o) // an agent read a live credential: listed whatever else the run did, so it is rotated
+    if (seen.has(o.runId) || !(o.status === 'halted' || o.stale === true || (o.status === 'drained' && needsAttention > 0) || masked)) continue
     seen.add(o.runId)
     const halt = o.status === 'halted' && Array.isArray(o.halts) && o.halts.length ? o.halts[o.halts.length - 1] : null
     const said = halt ? String(halt.reason ?? '').split('\n')[0].trim() : ''
@@ -1039,11 +1043,12 @@ export function runItems(rows, sourceId = 'runs') {
     const resume = `/grimoire:orchestrate on ${title}`
     const nextStep = o.status === 'halted' ? `Read why it halted, then resume it: ${resume}`
       : o.status === 'running' ? `Check whether its session is still alive; if not, resume it: ${resume}`
-        : `Fix what needs attention, then resume it: ${resume}`
+        : needsAttention > 0 ? `Fix what needs attention, then resume it: ${resume}`
+          : 'Rotate the masked credentials: the run\'s logs page says where (/grimoire:logs)'
     out.push({
       sourceId, id: o.runId, title, kind: 'run', stateType: 'started', nativeState: o.status,
       createdAt: validDate(o.startedAt), updatedAt: validDate(o.updatedAt), project: project ? { name: project } : null,
-      needsAttention, haltReason, nextStep, runIssues: o.work?.issues ?? [], runPrs: o.work?.prs ?? [],
+      needsAttention, haltReason, masked, nextStep, runIssues: o.work?.issues ?? [], runPrs: o.work?.prs ?? [],
     })
   }
   return out

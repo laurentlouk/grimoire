@@ -468,7 +468,8 @@ Only issues: a PR or a run is never handed to AI.
 - It goes under Do when it:
   - halted;
   - is still "running" with no journal write for 12 h (its session most likely died); or
-  - drained with tasks that need attention.
+  - drained with tasks that need attention; or
+  - masked a credential in its records (from 0.77.0). Its `masked` line says how many and where, never the value. An agent read a live one: the next step is to rotate it.
 - A drained run with nothing pending, and a closed one, are left out.
 - **Finished outside the loop?** Take a halted or stale run whose issues (its checkpoint's and `landed.jsonl`'s ids) and PRs (its summary's, its checkpoint's shipped repos', its events') are all absent from the open items, every tracker source and every prs source read in full. It leads with "finished outside the loop? none of its N issues or M PRs is open", and its next step is the close command instead of the resume.
 - A run that names PRs gets no hint without a prs source. One that names nothing gets none at all.

@@ -33,7 +33,7 @@ A run directory holds these files.
 - the run's identity: `runId`, `attempt`, from 0.9.0 `gen` and `session`, `project`, and `meta` with `grimoireVersion`, `briefsHash`, `personasHash`, `configHash`;
 - `startedAt` and `updatedAt`;
 - its `status`: `running`, `drained`, `halted`. The page and summary show `closed` for a run whose journal ends with a `run.close` event, until a later session's `run.start` reopens it. `manager.mjs close-run` writes that event when the run's work finished outside the loop.
-- a `summary` written at the end: `done`, `failed`, `stillRunning`, `recovered`, `blocked`, `prs`, `tokens`, `replans`, `halt`, `prUrls`. `halt` is `{reason, kind}` from 0.9.0, a bare reason before.
+- a `summary` written at the end: `done`, `failed`, `stillRunning`, `recovered`, `blocked`, `prs`, `tokens`, `replans`, `halt`, `prUrls`. `halt` is `{reason, kind}` from 0.9.0, a bare reason before. From 0.77.0, `redacted`: the credentials the run masked in its records.
 - a `checkpoint`: `replansUsed`, `learnings`, `fixRounds` per task, `outputTokensSpent`, `lastSeq`, `landed`, `pending`. From 0.9.0, `version: 2`:
   - adds `runId`, `attempt`, `landedTasks` with each task's `{id, repo, runBranch, headSha, firstSha, title}` (and `replan: true` on a task a replan invented), and `shipped` per repo;
   - keeps only the last 30 learnings, each up to 300 characters.
@@ -94,6 +94,7 @@ Where each answer lives:
 - **"Why did T-12 take three fix rounds?"** → that task's `review`, `verify`, `fix` and `guard` events, in `seq` order.
   - From 0.65.0, each `fix` event carries `issues`: what that round was sent to fix, at most five.
 - **"Why did T-12 fail?"** → its last `settle` event. From 0.65.0, a task that did not land has a `reason` there: the implementer's concerns, the findings that failed it, or the harness error.
+- **"Did an agent leak a credential?"** → `grep '"type":"redacted"'`. From 0.77.0, the loop masks a credential as `«redacted»` in every record it writes. Each `redacted` event says where (`settle.reason`, `pr.body`, `ledger.learnings.text`) and how many, never the value. Any count means an agent read a live one: rotate it.
 - **"Why did it halt?"** → `grep -E '"type":"(halt|replan|budget|env)"'`, and the `status`, `summary.halt` and `checkpoint` in `run.json`.
   - The `halt` event's `kind` says what kind of stop it was: `environment`, `wedged`, `harness`, `budget`, or none.
   - Each `replan` carries the `cause` the replanner named.
@@ -192,6 +193,7 @@ What it counts:
 - **task landing**: landed tasks over settled ones (landed + failed + blocked). It comes from each run's final `run.end`, else run.json's summary, else each task's last `settle`.
 - **1st-round review pass**, **PRs opened**, fix rounds, escalations, replans.
 - **halts** by `kind`, how many a resume later carried to a drain, and the latest reason. A halt from before 0.9.0 has no kind: it shows as unclassified, with its reason.
+- **credentials masked** (from 0.77.0), and in how many runs: shown only when there are some. The runs table's journal column flags each such run, and its tooltip says where. Rotate each one.
 - **active time** per run: each session's first to last journal write, summed. The gaps between sessions are not work.
 - **output tokens per landed task** (medians).
 - **implementers past the soft limit**: `late` events on `impl:` labels, over dispatches.

@@ -140,6 +140,7 @@ Smallest first.
 | Mask before or after the cut? | Before | `trim` and `clip` cut at a fixed length |
 | Is the gate's prompt "something that runs"? | Its commands are; the summaries it publishes are data | `gatePrompt`, `orchestrate-loop.js:1449` |
 | Old ledgers? | Masked when read; never rewritten | `priorLearnings`, `orchestrate-loop.js:5081` |
+| A drained run with nothing pending that masked a credential: in the manager? | Yes, under Do, its next step to rotate it: D3's purpose is that the owner learns | `scripts/manager.mjs` `runItems`, `placeRun` (slice 4) |
 | Does masking break a reader? | No reader parses a reason's text; resume keys on ids and SHAs | the code lane's readers; `skills/orchestrate/SKILL.md:102–163` |
 
 ## Docs drift fixed
@@ -157,7 +158,7 @@ The delta beside this spec, `docs/specs/2026-12-06-secrets-in-run-records.delta.
 - **Changed, slice 1:** `emit`, `settleReason`, `fixIssues` and the other trimmed event fields in `orchestrate-loop.js`; `scripts/render-logs.mjs` (the `redacted` event); `workflows/README.md` (the journal's section).
 - **Changed, slice 2:** `landedTaskRecord`, `checkpointTaskRecord` (through it), `runJsonFor` and the engine's return value.
 - **Changed, slice 3:** the ledger payload and `ledgerPrompt`'s data, `draftBody`, `haltComment`, `pushFailedNote`, `gatePrompt`'s publish data, `landModel`'s delta entries, and `priorLearnings` at intake.
-- **Changed, slice 4:** `scripts/manager.mjs` (its run item); `skills/logs/SKILL.md`.
+- **Changed, slice 4:** `scripts/manager.mjs` (its run item), `skills/manager/workitem.schema.json` and `skills/manager/SKILL.md` (its `masked` field, found while building); `scripts/render-logs.mjs` (the outcome's count, the scorecard, the runs table); `skills/logs/SKILL.md`.
 - **Unaffected:**
   - `workflows/scripts/journal-writer.sh`: it decodes data it never reads.
   - `src/reel/facts-out.ts` and `run-folder.ts`, `skills/crystallize`, `scripts/harness-context.mjs`: they read records that are masked from now on.

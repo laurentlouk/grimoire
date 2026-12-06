@@ -1947,6 +1947,35 @@ Every decision is an event.
   A slot that died (from 0.76.0) gives what it threw, on its `DIED` terminal event and on its
   `GATE_FAILED` settle and gate event.
 
+**Credentials in the records (from 0.77.0).** An agent that quotes a failing command can paste a
+live credential into its text. The loop masks it as `«redacted»` in every record it stores or
+publishes:
+
+- every string field of an event, before its clip, and each `reason` before its cut;
+- `landed.jsonl`, `run.json` and the return value;
+- the ledger, the draft PR's body, the halt comment, and the data the gate pastes into the PR
+  description;
+- the delta entries a ship commits;
+- the learnings read from earlier ledgers, as they come in. A ledger already pushed is never
+  rewritten.
+
+What runs is never masked: a command, a script, the gate command, the config. A reference
+(`$NPM_TOKEN`, `<file`) is not a value, and is kept.
+
+- The shapes are one marked block in the engine (`grimoire:credential-shapes`).
+- Always masked: a URL's `user:password`, a JWT, a private key, a Slack webhook, and the prefixed
+  token forms of the common providers.
+- Masked when the value has 8 characters or more with a digit: an authorization header, a bearer
+  token, a cookie, and a `name=value`, `name: value`, `--flag value` or query parameter whose name
+  says token, secret, password, API key, auth or credential.
+- `redacted` (`{where, task?, repo?, count}`): each credential masked for the first time, counted
+  once per run. `where` names the record and the field (`settle.reason`, `pr.body`,
+  `ledger.learnings.text`). It never carries the value. All are written before `run.end`.
+- `run.end`, `run.json`'s summary, the ledger and the return value carry `redacted`, the run's
+  total.
+- The logs page flags the run, and the manager lists it with where: an agent read a live
+  credential, so rotate it.
+
 **Events added along the way:**
 
 - `harness-routed` (from 0.8.1) records a terminal-sweep finding on a harness file routed to
