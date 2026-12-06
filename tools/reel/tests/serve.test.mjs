@@ -186,6 +186,13 @@ function openOn(pid, file) {
   return r.stdout.split('\n').filter((line) => line.startsWith('f')).length
 }
 
+/** The descriptors the server holds on a file once its closes have landed: a stream closes its file a moment after the answer ends (5 s at most). */
+async function openAfterClose(pid, file) {
+  let open = openOn(pid, file)
+  for (const until = Date.now() + 5000; open > 0 && Date.now() < until; open = openOn(pid, file)) await new Promise((r) => setTimeout(r, 100))
+  return open
+}
+
 const readNotes = (dir) => JSON.parse(readFileSync(path.join(dir, 'notes.json'), 'utf8'))
 const isNow = (iso) => typeof iso === 'string' && Math.abs(Date.parse(iso) - Date.now()) < 60000
 /** A notes.json with each `at` checked to be now, then left out. */
@@ -603,13 +610,12 @@ test('a request for the MP4 cut short closes its file: the server holds no descr
   assert.equal(openOn(s.child.pid, file), 0, 'the baseline')
   const statuses = await Promise.all(Array.from({ length: 20 }, () => cut(s.port, '/reels/long/long.mp4')))
   assert.deepEqual([...new Set(statuses)], [206])
-  let open = openOn(s.child.pid, file)
-  for (const until = Date.now() + 5000; open > 0 && Date.now() < until; open = openOn(s.child.pid, file)) await new Promise((r) => setTimeout(r, 100))
+  const open = await openAfterClose(s.child.pid, file)
   assert.equal(open, 0, `${open} descriptors on the MP4 still open, 5 s after 20 requests were cut`)
   // and it still serves it
   const r = await ask(s.port, { path: '/reels/long/long.mp4', headers: { range: 'bytes=0-9' } })
   assert.deepEqual([r.status, r.body.length], [206, 10])
-  assert.equal(openOn(s.child.pid, file), 0)
+  assert.equal(await openAfterClose(s.child.pid, file), 0, 'the answered request closes its file too')
 })
 
 test('the page loads nothing from the network: its own files only, and a policy that says so', async () => {
