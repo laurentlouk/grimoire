@@ -76,7 +76,8 @@ export const indexOf = (tasks, extra) => ({
   slices: [{ slice: 1, sliceLabel: 'v', issues: tasks.map((t) => ({ id: t.id, title: t.title || `Title of ${t.id}`, repo: t.repo, state: 'todo', assignee: '', dependsOn: t.dependsOn || [] })) }],
   hookProblems: [], ...extra,
 })
-export async function run(scenario, tasks, responder, { args = {}, index = {}, context = {} } = {}) {
+// `source`: the engine's text to run in place of the file's, for a test that probes one statement in it
+export async function run(scenario, tasks, responder, { args = {}, index = {}, context = {}, source = body } = {}) {
   const calls = []
   const shim = 'scriptsDir' in args ? (a) => a : lockShim // a scenario that names its own scriptsDir tests the file itself
   const agent = shim(async (prompt, opts = {}) => {
@@ -90,7 +91,7 @@ export async function run(scenario, tasks, responder, { args = {}, index = {}, c
     return responder(label, prompt, opts, calls)
   })
   const parallel = (thunks) => Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)))
-  const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', body)
+  const fn = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', 'workflow', source)
   const logs = []
   const result = await fn(agent, parallel, async () => {}, (m) => logs.push(m), () => {}, { ...INPUTS, execute: true, ...lockArgs, ...args },
     { total: null, spent: () => 0, remaining: () => Infinity }, childWorkflow)

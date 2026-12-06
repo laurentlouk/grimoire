@@ -331,6 +331,8 @@ try {
     { type: 'gate', repo: 'site', status: 'GATE_FAILED', applies: true, prUrl: '', reason: 'the gate step failed: 2 tests fail' },
     // (0.76.0) a gate command that did not apply, on a slot that could not ship: "not applicable" belongs to the status
     { type: 'gate', repo: 'site', status: 'SHIP_FAILED', applies: false, prUrl: '', reason: 'the push step failed: a protected branch' },
+    // (0.77.0) a credential the run masked: where and how many
+    { type: 'redacted', where: 'settle.reason', task: '#9', repo: 'site', count: 2 },
     { type: 'halt', reason: 'environment: commit:site timed out after 30 s', kind: 'environment' },
   ].map((e, i) => JSON.stringify({ seq: i + 1, at: iso(0), tok: (i + 1) * 100, ...e }))
   writeFileSync(join(RUNS5, 'events', '00000001.jsonl'), evD.join('\n') + '\n')
@@ -406,6 +408,7 @@ try {
   ok(/spec r1 · sonnet · 1 finding\(s\)/.test(text) && !/1 finding\(s\) —/.test(text), 'a fix with no issues reads as before')
   has(/site → FAIL: src\/export\.ts:40 — the export reads every row into memory/, 'a terminal sweep that failed: its reason after its verdict')
   has(/site → GATE_FAILED: the gate step failed: 2 tests fail/, 'a gate that failed: its reason after its status')
+  has(/2 credentials masked in settle\.reason/, 'a redacted event: how many credentials, and where')
   has(/site → SHIP_FAILED \(not applicable\): the push step failed: a protected branch/, 'a gate that did not apply: "not applicable" right after its status, then its reason')
   const s5 = spawnSync(process.execPath, [SCRIPT, 'summary', '--json'], { cwd: ROOT5, encoding: 'utf8' })
   let S5 = null
@@ -413,6 +416,18 @@ try {
   const g9 = S5 && S5.groups.find((g) => g.version === '0.9.0')
   ok(g9 && g9.firstRound.total === 2 && g9.firstRound.passed === 1,
     `first-round pass skips the discarded quality round: spec failed round 0, quality passed its re-run → 1/2 (got ${g9 ? `${g9.firstRound.passed}/${g9.firstRound.total}` : 'none'})`)
+  // (0.77.0) the credentials a run masked: its outcome, the scorecard, the text summary, the runs table
+  const o5 = S5 && S5.outcomes.find((o) => o.redacted && o.redacted.count)
+  ok(o5 && JSON.stringify(o5.redacted) === JSON.stringify({ count: 2, where: ['settle reason of #9'] }), `the outcome counts what the run masked, and where (${o5 && JSON.stringify(o5.redacted)})`)
+  ok(S5 && JSON.stringify(S5.scorecard.redacted) === JSON.stringify({ count: 2, runs: 1 }), 'the scorecard sums it, with how many runs')
+  const { maskedLine } = await import('./render-logs.mjs')
+  ok(maskedLine(o5) === '2 credentials masked: settle reason of #9', `its line, as the manager prints it (${maskedLine(o5)})`)
+  ok(maskedLine({ redacted: { count: 5, where: ['a', 'b', 'c', 'd', 'e'] } }) === '5 credentials masked: a, b, c and 2 more' && maskedLine({ redacted: { count: 0, where: [] } }) === null && maskedLine({}) === null,
+    'three places at most, then how many more; none masked: no line')
+  const t5 = spawnSync(process.execPath, [SCRIPT, 'summary'], { cwd: ROOT5, encoding: 'utf8' }).stdout
+  ok(/credentials masked 2 in 1 run: an agent read a live one, rotate it/.test(t5), 'the text summary says it, once')
+  has(/2 credentials masked: rotate/, "the runs table's journal column flags the run")
+  has(/in 1 run: an agent read a live one, so rotate it/, 'and a tile counts it')
 
   // ══════ 6 · guard PASSes the terminal sweep re-flagged ══════
   // The count crystallize reads to decide whether to tighten the guard brief. Read the old way

@@ -541,6 +541,10 @@ export function runOutcome(run, now = Date.now()) {
     if (Number(a) === firstAttempt && !opensWithStart) missingEvents += list[0] - 1
     for (let i = 1; i < list.length; i++) missingEvents += Math.max(0, list[i] - list[i - 1] - 1)
   }
+  // credentials the loop masked in its records (0.77.0): an agent read a live one, so it is rotated.
+  // The redacted events say where; a journal that lost them falls back on run.json's summary total.
+  const masks = ev.filter((e) => e.type === 'redacted' && num(e.count) !== null && e.count > 0)
+  const redacted = { count: masks.length ? masks.reduce((n, e) => n + e.count, 0) : num(sm.redacted) ?? 0, where: [...new Set(masks.map(maskedWhere))] }
   const personas = {}
   for (const e of ev) {
     if (e.type !== 'review' || e.discarded === true || e.persona == null) continue
@@ -578,9 +582,21 @@ export function runOutcome(run, now = Date.now()) {
       perLanded: tasks.landed ? Math.round(f.cost.effective / tasks.landed) : null,
       byKind: f.cost.byKind, byTier: f.cost.byTier, byLens: f.cost.byLens, byRepo: f.cost.byRepo, byTask: f.cost.byTask } : null,
     costCoverage: run.costCoverage || { dispatched: 0, matched: 0 },
-    halts, personas, repos,
+    halts, personas, repos, redacted,
     journal: { missingEvents, leftovers: run.leftovers?.length ?? 0, badLines: run.badLines ?? 0, statusNote: run.statusNote ?? null },
   }
+}
+
+// A redacted event's place, in words: "settle reason of #12", "pr body of api", "ledger learnings text".
+const maskedWhere = (e) => `${s(e.where).split('.').join(' ')}${e.task != null ? ` of ${s(e.task)}` : e.repo != null ? ` of ${s(e.repo)}` : ''}`
+// The line the logs page and the manager print for a run that masked credentials, null for none:
+// "2 credentials masked: settle reason of #12, pr body of api". Its places are capped at three.
+export function maskedLine(o) {
+  const n = num(o && o.redacted && o.redacted.count) || 0
+  if (!n) return null
+  const where = Array.isArray(o.redacted.where) ? o.redacted.where : []
+  const shown = where.slice(0, 3).join(', ') + (where.length > 3 ? ` and ${where.length - 3} more` : '')
+  return `${n} credential${n === 1 ? '' : 's'} masked${shown ? `: ${shown}` : ''}`
 }
 
 // Sums outcome rows. Self-contained on purpose: the page embeds its source and runs it over the rows
@@ -597,6 +613,7 @@ export function scorecard(rows) {
   const closeReasons = {}
   for (const r of rows) if (r.status === 'closed') { const k = r.closed?.reason || 'unknown'; closeReasons[k] = (closeReasons[k] || 0) + 1 }
   const tasks = { landed: sum((r) => r.tasks.landed), failed: sum((r) => r.tasks.failed), blocked: sum((r) => r.tasks.blocked), inFlight: sum((r) => r.tasks.inFlight) }
+  const redacted = { count: sum((r) => (r.redacted ? r.redacted.count : 0)), runs: rows.filter((r) => r.redacted && r.redacted.count > 0).length }
   const firstRound = { passed: sum((r) => r.firstRound.passed), total: sum((r) => r.firstRound.total) }
   const haltKinds = {}
   for (const r of rows) for (const h of [...r.halts].reverse()) {
@@ -631,7 +648,7 @@ export function scorecard(rows) {
     firstRound, firstRoundRate: rate(firstRound.passed, firstRound.total),
     prs: sum((r) => r.prs), fixes: sum((r) => r.fixes), escalations: sum((r) => r.escalations), replans: sum((r) => r.replans),
     dispatches, late: sum((r) => r.late), lateImpl: sum((r) => r.lateImpl), lateShare: rate(sum((r) => r.lateImpl), dispatches), wedged: sum((r) => r.wedged),
-    halts: sum((r) => r.halts.length), haltKinds,
+    halts: sum((r) => r.halts.length), haltKinds, redacted,
     medianActiveMin: median(rows.map((r) => r.activeMin)), medianTokensPerLanded: median(rows.map((r) => r.tokensPerLanded)),
     tokens: sum((r) => r.tokens),
     cost: { runs: costed.length, effective: Math.round(costed.reduce((a, r) => a + r.cost.effective, 0) * 100) / 100, output: costed.reduce((a, r) => a + r.cost.output, 0),
@@ -654,6 +671,7 @@ function scorecardText(sc) {
     `  run success ${pct(sc.runSuccess)} of finished runs · clean drains ${sc.cleanDrains} · PRs ${sc.prs}`,
     `  tasks landed ${sc.tasks.landed} · failed ${sc.tasks.failed} · blocked ${sc.tasks.blocked} → landing rate ${pct(sc.landingRate)}`,
     `  halts ${sc.halts}: ${kinds}`,
+    ...(sc.redacted && sc.redacted.count ? [`  credentials masked ${sc.redacted.count} in ${sc.redacted.runs} run${sc.redacted.runs === 1 ? '' : 's'}: an agent read a live one, rotate it (each run's redacted events say where)`] : []),
     `  median active time/run ${sc.medianActiveMin ?? 'n/a'} min · median output tokens/landed task ${sc.medianTokensPerLanded ?? 'n/a'} · implementers past the soft limit ${sc.lateImpl}/${sc.dispatches} (${sc.late} agents in all)`,
     ...lateRepoLines(sc.repos),
     ...costLines(sc),
@@ -826,6 +844,8 @@ function client(score) {
     terminal: (e) => `${s(e.repo)} → ${s(e.verdict)}${why(e)}`,
     gate: (e) => `${s(e.repo)} → ${s(e.status)}${e.applies === false ? ' (not applicable)' : ''}${why(e)}${e.prUrl ? ' · ' + s(e.prUrl) : ''}`,
     claim: (e) => `${s(e.action)} by ${s(e.by)}`,
+    // (0.77.0) a credential an agent wrote, masked where the run stored it: where and how many, never what
+    redacted: (e) => `${s(e.count)} credential${e.count === 1 ? '' : 's'} masked in ${s(e.where)}`,
     budget: (e) => (e.kind === 'cost' ? `cost ${e.spent == null ? 'unread' : s(e.spent)} / ${s(e.cap)} → ${s(e.action)}` : `${s(e.spent)} / ${s(e.cap)} → ${s(e.action)}`),
     halt: (e) => `${e.kind ? `[${s(e.kind)}] ` : ''}${s(e.reason)}`,
     // 0.9.0 · run durability: late and wedged dispatches, incremental delivery, environment checks, resume
@@ -935,7 +955,8 @@ function client(score) {
     const sc = score(rows)
     const kinds = Object.entries(sc.haltKinds).sort((a, b) => b[1].count - a[1].count)
     const journalNotes = (o) => [o.journal.missingEvents ? `${o.journal.missingEvents} event(s) missing` : null, o.journal.leftovers ? `${o.journal.leftovers} unfinished write(s)` : null,
-      o.journal.badLines ? `${o.journal.badLines} malformed line(s)` : null, o.journal.statusNote ? 'status from run.end' : null].filter(Boolean)
+      o.journal.badLines ? `${o.journal.badLines} malformed line(s)` : null, o.journal.statusNote ? 'status from run.end' : null,
+      o.redacted && o.redacted.count ? `${o.redacted.count} credential${o.redacted.count === 1 ? '' : 's'} masked: rotate` : null].filter(Boolean)
     const open = (id) => { st.run = id; st.task = null; render(); const d = document.getElementById('overview'); if (d) d.scrollIntoView() }
     const haltCell = (o) => {
       const last = o.halts[o.halts.length - 1]
@@ -959,7 +980,8 @@ function client(score) {
           : `no transcripts on this machine · coverage ${pct(sc.costCoverage)}`),
         tile('implementers past the soft limit', `${sc.lateImpl}/${sc.dispatches}`, `${pct(sc.lateShare)} of dispatches · ${sc.late} agents late in all · ${sc.wedged} wedged`),
         tile('runs with an incomplete journal', sc.journal.runsIncomplete ? `⚠ ${sc.journal.runsIncomplete} of ${sc.runs}` : '0',
-          `${sc.journal.missingEvents} event(s) missing · ${sc.journal.leftovers} unfinished write(s) · ${sc.journal.statusRepaired} status(es) from run.end`, sc.journal.runsIncomplete ? 'warnc' : null)),
+          `${sc.journal.missingEvents} event(s) missing · ${sc.journal.leftovers} unfinished write(s) · ${sc.journal.statusRepaired} status(es) from run.end`, sc.journal.runsIncomplete ? 'warnc' : null),
+        sc.redacted && sc.redacted.count ? tile('credentials masked', `⚠ ${sc.redacted.count}`, `in ${sc.redacted.runs} run${sc.redacted.runs === 1 ? '' : 's'}: an agent read a live one, so rotate it · each run's journal column says where`, 'warnc') : null),
       h('h3', { style: 'margin-top:14px' }, 'Runs'),
       table([
         ['started', (o) => h('span', { class: 'k nowrap' }, s(o.startedAt).slice(0, 16).replace('T', ' '))],
@@ -972,7 +994,7 @@ function client(score) {
         ['fix · esc · replan', (o) => `${o.fixes} · ${o.escalations} · ${o.replans}`, 'num'], ['late impl.', (o) => h('span', { title: `${o.late} agent(s) past their soft limit in all` }, `${o.lateImpl}/${o.dispatches}`), 'num'],
         ['halt', haltCell, 'txt'], ['tokens · per landed', (o) => `${fmt(o.tokens)} · ${fmt(o.tokensPerLanded)}`, 'num'],
         ['cost · per landed', (o) => (o.cost ? `${fmt(Math.round(o.cost.effective))} · ${fmt(o.cost.perLanded)}` : '—'), 'num'],
-        ['journal', (o) => { const n = journalNotes(o); return n.length ? h('span', { class: 'warnc', title: o.journal.statusNote || null }, '⚠ ' + n.join(', ')) : h('span', { class: 'muted' }, 'complete') }, 'txt'],
+        ['journal', (o) => { const n = journalNotes(o); return n.length ? h('span', { class: 'warnc', title: [o.journal.statusNote, o.redacted && o.redacted.where.length ? `masked in ${o.redacted.where.join(', ')}` : null].filter(Boolean).join(' · ') || null }, '⚠ ' + n.join(', ')) : h('span', { class: 'muted' }, 'complete') }, 'txt'],
       ], rows, 'no runs match the filters'),
       h('h3', { style: 'margin-top:14px' }, 'Why runs stopped'),
       table([

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.77.0 — Credentials in the run records: masked where the loop stores or publishes text, never where it runs, and counted
+
+An agent that quotes a failing command can paste a live credential into its summary, its concerns or a finding. The loop stored that text as it was: in the journal, in `landed.jsonl` and `run.json`, in the ledger it pushes, in the PR bodies it writes. Design: `docs/specs/2026-12-06-secrets-in-run-records-design.md`.
+
+- **Masked everywhere the loop stores or publishes text.** A credential becomes `«redacted»`:
+  - in every string of a journal event's fields, objects included, before its clip, and in each `reason` and gating finding before its cut, so no piece of one survives a cut;
+  - in `landed.jsonl`, `run.json` and the engine's return value (`result.json`);
+  - in the ledger, each string before it is serialized;
+  - in the draft PR's body, the halt comment, the note a failed push posts, the data the gate pastes into the PR description, the data the learning step is handed, and the delta entries a ship commits.
+  - Learnings read from earlier ledgers are masked as they come in. A ledger or a PR that already holds one is never rewritten: rotate the key, then edit it.
+- **Never masked where it runs.** A command, a script, the gate command, the config and an agent's instructions run exactly as written: the learning step's prompt handed back in the return value keeps its worktree command. A reference is not a value: `--token $NPM_TOKEN` and `<file` are kept, and so are words like `token: expired`.
+- **What counts as a credential** is one marked block in the engine (`grimoire:credential-shapes`):
+  - always: a URL's `user:password`, a JWT, a private key, a Slack webhook, the prefixed tokens of the common providers with a random run of 16 or more letters and digits (a branch like `pk_migrate-users-table-2` is kept);
+  - when the value has 8 characters or more with a digit: an authorization header, a bearer token, a cookie's `name=value` pairs (never prose like "the cookie: sessions expire after 30 days"), and a `name=value`, `name: value`, `--flag value` or query parameter named for a token, secret, password, API key, auth or credential.
+  - Measured on the 25,803 lines of this repository's docs, skills and tests: 2 false positives, both example credentials quoted in docs. None of 12 fake credentials leaked.
+- **Counted, so the key gets rotated.** A credential is counted once per run, wherever it is written:
+  - across a resumed run's sessions too: `run.json`'s checkpoint keeps a short key per masked value, its hash and length, never the value. A PR's public state marker carries none, so a run resumed from one on another machine counts afresh;
+  - a `redacted` event says where (`settle.reason`, `pr.body`, `ledger.learnings.text`) and how many, never the value, all before `run.end`;
+  - `run.end`, `run.json`'s summary, the ledger and the return value carry `redacted`, the run's total.
+  - The logs page flags the run in its runs table and counts it in a tile and in `summary`. The manager lists a drained or halted run that masked one under Do, with its `masked` line (`3 credentials masked: settle reason of #12, …`) and the next step: rotate it. A run the owner closed, or one still running, is not listed for it.
+- **Docs**: `workflows/README.md` (the journal's section), the logs and manager skills, and the WorkItem schema's `masked`. `README.md`, the logs skill and `workflows/README.md` now say the ledger is pushed to the remote on its own branch.
+- **Tests**: `workflows/tests/run-records-redaction.test.mjs` builds its fake credentials at run time, from pieces. It drives each record the engine writes or publishes, and a gate command and a `$VAR` that must run as written. Its end-to-end scenario runs the journal writer, the ship scripts and the ledger script for real against a sandbox with a bare origin. Nothing they leave on disk, on any branch of the remote or on the PR holds a credential, and the logs page and the manager read the count back. With masking switched off, the same scenario leaks four of the five fakes to the remote and the PR. A scenario per review finding covers a key across the gating log's cut, the learning step's handed-back command, a resumed run, a cookie, a branch named like a token, and an event field that holds an object (a probe injected through the harness's new `source` option). Undoing any one fix fails its test. `scripts/render-logs.test.mjs` and `scripts/manager.test.mjs` cover the readers, a closed and a live masked run included.
+
 ## 0.76.0 — The small fixes the reviews kept: a dead slot's cause, whole characters, and clearer checks
 
 - **A terminal slot that dies says why.** A repository's terminal slot that threw was booked `GATE_FAILED` with no gate, and its error was dropped. Its `terminal` event of `DIED` now carries `reason`: `the terminal slot failed: <what it threw>`, path-scrubbed and clipped like a settle's. Its `GATE_FAILED` settle and its `gate` event give the same cause, in place of "no gate result". A slot booked after its final wave (`bookLateSlot`) carries it too.

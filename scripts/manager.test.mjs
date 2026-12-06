@@ -859,6 +859,32 @@ try {
     const none = mod.readRuns(join(TMP, 'no-such-runs'), { sourceId: 'runs', now: NOW })
     ok(none.source.status === 'ok' && none.source.count === 0 && none.items.length === 0, 'no runs dir: no items and no error, the source read with 0')
 
+    // A run that masked credentials in its records (0.77.0): an agent read a live one, so it is rotated.
+    const MASKED = join(TMP, 'runs-masked')
+    writeRun(MASKED, 'R-masked', { project: 'Masked project', status: 'drained', startedAt: at(-2 * DAY), updatedAt: at(-DAY), summary: { redacted: 3 } },
+      [{ type: 'redacted', where: 'settle.reason', task: '#12', count: 2 }, { type: 'redacted', where: 'pr.body', repo: 'api', count: 1 }, { type: 'run.end', status: 'drained', done: 4, failed: 0, blocked: 0, stillRunning: 0, redacted: 3 }])
+    writeRun(MASKED, 'R-masked-halt', { project: 'Halted masked', status: 'halted', startedAt: at(-2 * DAY), updatedAt: at(-DAY) },
+      [{ type: 'redacted', where: 'halt.reason', count: 1 }, { type: 'halt', kind: 'budget', reason: 'output-token cap reached' }, { type: 'run.end', status: 'halted', done: 1, failed: 0, blocked: 0, stillRunning: 0, redacted: 1 }])
+    writeRun(MASKED, 'R-summary-only', { project: 'Lost events', status: 'drained', startedAt: at(-2 * DAY), updatedAt: at(-DAY), summary: { redacted: 2 } },
+      [{ type: 'run.end', status: 'drained', done: 2, failed: 0, blocked: 0, stillRunning: 0 }])
+    writeRun(MASKED, 'R-masked-closed', { project: 'Closed masked', status: 'drained', startedAt: at(-3 * DAY), updatedAt: at(-2 * DAY) },
+      [{ type: 'redacted', where: 'settle.reason', task: '#3', count: 1 }, { type: 'run.end', status: 'drained', done: 2, failed: 0, blocked: 0, stillRunning: 0, redacted: 1 }, { type: 'run.close', reason: 'shipped', note: 'key rotated', by: 'owner' }])
+    writeRun(MASKED, 'R-masked-live', { project: 'Live masked', status: 'running', startedAt: at(-2 * HOUR), updatedAt: at(-HOUR) },
+      [{ type: 'redacted', where: 'settle.reason', task: '#4', count: 1 }])
+    const M = mod.readRuns(MASKED, { sourceId: 'runs', now: NOW })
+    ok(!M.items.some((i) => i.id === 'R-masked-closed') && !M.items.some((i) => i.id === 'R-masked-live'), `a closed run (the owner closed it) and a live one are not listed for a masked credential (${M.items.map((i) => i.id).join(' ')})`)
+    const mi = (id) => M.items.find((i) => i.id === id)
+    ok(mi('R-masked') && mi('R-masked').masked === '3 credentials masked: settle reason of #12, pr body of api', `a drained run with nothing pending is still listed when it masked a credential, with where (${mi('R-masked') && mi('R-masked').masked})`)
+    ok(mi('R-masked').nextStep === "Rotate the masked credentials: the run's logs page says where (/grimoire:logs)", 'its next step is to rotate them, not to resume')
+    ok(mi('R-summary-only') && mi('R-summary-only').masked === '2 credentials masked', "a journal that lost the events: run.json's summary total, with no place")
+    ok(mod.validate(M.items).length === 0, 'each is a valid WorkItem')
+    const MV2 = mod.view(M.items, { manager: { sources: [{ id: 'runs', category: 'runs', kind: 'grimoire' }] } }, null, NOW, [M.source])
+    const mrun = (id) => MV2.groups.flatMap((g) => g.items).find((i) => i.id === id)
+    ok(mrun('R-masked').group === 'do' && mrun('R-masked').reasons.join('; ') === 'drained, 3 credentials masked: settle reason of #12, pr body of api — rotate them', `under Do, the line among its reasons (${mrun('R-masked').reasons.join('; ')})`)
+    ok(mrun('R-masked-halt').reasons.join('; ') === 'halted: output-token cap reached; 1 credential masked: halt reason — rotate them', `a halted run: why it halted, then the line (${mrun('R-masked-halt').reasons.join('; ')})`)
+    const noField = { kind: 'run', stateType: 'started', nativeState: 'drained', priority: 0, assignee: null, dueAt: null, blockedBy: [], labels: [], linkedPr: null, needsAttention: 0, haltReason: null }
+    ok(mod.itemHash({ ...noField, masked: null }) === mod.itemHash(noField) && mod.itemHash({ ...noField, masked: mi('R-masked').masked }) !== mod.itemHash(noField), 'the hash takes the line only when set: a run that masked nothing keeps its hash')
+
     // End to end: telemetry.dir resolved against --root, the runs source added to the skill's --sources.
     const cfg = { telemetry: { dir: 'custom/runs' }, manager: { sources: [{ id: 'linear', category: 'tracker' }, { id: 'runs', category: 'runs', kind: 'grimoire' }] } }
     const e2e = brief([item('L-1')], { root: runsRoot, config: cfg, sources: [{ id: 'linear', status: 'ok', count: 1 }] })

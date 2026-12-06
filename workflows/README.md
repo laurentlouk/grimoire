@@ -456,7 +456,7 @@ once spent 6.4 of its 9.2 hours waiting on a 30-second hook before every command
 | `root` | — | the workspace root, an absolute path (`/grimoire:orchestrate` passes it); see below |
 | `deltaPath` | beside the spec | the design's delta, what it changes in stored data (below) |
 | `memoryDir` | `memory` | `harness.md` + `agents/<agent>.md` |
-| `runsDir` | `runs` | where run ledgers are written |
+| `runsDir` | `runs` | where run ledgers are written: on the branch `harness/run-<date>-<slug>`, cut from the remote's default branch and pushed to it |
 | `briefsDir` | `workflows/briefs` | where the dispatch briefs live |
 | `personasDir` | `workflows/personas` | where the review lenses live |
 | `scriptsDir` | next to `briefsDir` (`…/scripts`) | where the journal writer's and the ship lock's files live (`journal-writer.sh`, `ship-lock.sh`); a missing or altered file makes the run carry that text inline |
@@ -1946,6 +1946,41 @@ Every decision is an event.
   sweep gives its gating findings; one whose lenses never answered names them. A green slot has none.
   A slot that died (from 0.76.0) gives what it threw, on its `DIED` terminal event and on its
   `GATE_FAILED` settle and gate event.
+
+**Credentials in the records (from 0.77.0).** An agent that quotes a failing command can paste a
+live credential into its text. The loop masks it as `«redacted»` in every record it stores or
+publishes:
+
+- every string of an event's fields, objects included, before its clip, and each `reason` before
+  its cut;
+- `landed.jsonl`, `run.json` and the return value;
+- the ledger, the draft PR's body, the halt comment, the note a failed push posts, and the data
+  the gate and the learning step are handed for a PR;
+- the delta entries a ship commits;
+- the learnings read from earlier ledgers, as they come in. A ledger already pushed is never
+  rewritten.
+
+What runs is never masked: a command, a script, the gate command, the config, an agent's
+instructions. The learning step's prompt handed back in the return value is one of them. A
+reference (`$NPM_TOKEN`, `<file`) is not a value, and is kept.
+
+- The shapes are one marked block in the engine (`grimoire:credential-shapes`).
+- Always masked: a URL's `user:password`, a JWT, a private key, a Slack webhook, and the prefixed
+  token forms of the common providers, with a random run of 16 or more letters and digits.
+- Masked when the value has 8 characters or more with a digit: an authorization header, a bearer
+  token, a cookie's `name=value` pairs, and a `name=value`, `name: value`, `--flag value` or query
+  parameter whose name says token, secret, password, API key, auth or credential.
+- `redacted` (`{where, task?, repo?, count}`): each credential masked for the first time, counted
+  once per run. `where` names the record and the field (`settle.reason`, `pr.body`,
+  `ledger.learnings.text`). It never carries the value. All are written before `run.end`.
+- A resumed run counts each credential once across its sessions. `run.json`'s checkpoint keeps
+  `redacted: {total, seen}`: `seen` holds a short key per value, its hash and its length, never
+  the value. A run resumed from a PR's state marker on another machine counts afresh: a marker is
+  public, so it carries none.
+- `run.end`, `run.json`'s summary, the ledger and the return value carry `redacted`, the run's
+  total.
+- The logs page flags the run, and the manager lists it with where: an agent read a live
+  credential, so rotate it.
 
 **Events added along the way:**
 
