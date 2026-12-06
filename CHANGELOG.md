@@ -27,6 +27,7 @@ Video out's "See it run" now films the user flows a run reaches. Spec `docs/spec
   - **A flow with neither a test nor a walk is a row,** and `missing` names the missing UI test. A refused `film` field, a map that does not validate, and an index the routes needed are named there too.
   - No map, no landed files, or no flow reached: "See it run" says which.
 - **The orchestrate skill** films between the facts and the narrator: it runs each `reel film:` command, then the facts again.
+  - With slice 5's `--sigma`, each run of the facts recaptures. So the skill gives `--sigma` to the last run only, the one whose facts go to the narrator.
 - **The to-plan skill,** for a native iOS repository: a UI-test task for each filmed flow that has none. The task writes an XCUITest that replays the flow and names it in the map's `film` field.
 - **Tests:**
   - `tools/reel/tests/film.test.mjs`: a fake `xcrun` and a fake `xcodebuild` on `PATH`, each writing what it did to a journal. The recording starts before the test and stops after it, and the clip is trimmed and stored. A failed test keeps no clip. A recorder that never starts times out. A shut-down simulator is booted, and a missing one is named. SIGTERM mid-test leaves nothing behind.
