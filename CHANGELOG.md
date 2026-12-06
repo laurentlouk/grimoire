@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.75.0 — The logs page shows why: a task's reason, a fix round's issues, and a failed gate's or sweep's cause
+
+Since 0.65.0 the journal records why a task did not land and what each fix round was for, but the logs page printed neither. A repository's gate and terminal sweep recorded no cause at all.
+
+- **The logs page prints the causes** (`scripts/render-logs.mjs`), in the timeline and in each task's drill-down:
+  - a `settle` that did not land reads `api → BLOCKED: <reason>`;
+  - a `fix` reads `quality r1 · sonnet · 2 finding(s) — <issue>; <issue>`, its issues joined as the page joins any list;
+  - a failed `gate` or `terminal` event reads its `reason` after its status or verdict.
+  - A landed settle, a green gate, a passing sweep and a fix with no `issues` read exactly as before.
+- **`gate` and `terminal` gain `reason`** when the repository's slot failed. The engine builds it in `settleReason`, so it is clipped and path-scrubbed like a settle's:
+  - a failed gate (`GATE_FAILED`): the failing step and what the gate said (`the gate step failed: 2 tests fail …`), or that the gate dispatch or the slot returned nothing;
+  - a slot that could not ship (`SHIP_FAILED`): the reason it already reported in `ungatedReasons`;
+  - a failed terminal sweep (`FAIL`): its gating findings, each after its file and line;
+  - a sweep whose reviewers never answered (`UNAVAILABLE`): the lenses that returned nothing.
+  - A green slot's events have none. A `terminal` event of `DIED` has none either: the error of a slot that threw is dropped before it is booked.
+- **Docs**: the journal's section of `workflows/README.md` names the new field, and the logs skill points to it for "what did the terminal sweep say?".
+- **Tests**: `scripts/render-logs.test.mjs` renders each cause on the page, and checks that the lines without one are unchanged. `workflows/tests/journal-causes.test.mjs` drives a failed gate command, a gate that returns nothing, a push that fails, a failed sweep, a sweep whose reviewers never answer, and a green slot.
+
 ## 0.74.0 — The reel engine: the minors its reviews kept
 
 - **A stale clip is filmed again.** A flow's clip older than the run's last landing (`landed.jsonl`'s time) shows the app before the run's last change. `reel facts out` now counts it as not filmed (`stale: true` in the flows facts). Its row says "filmed before the run's last change", and its `reel: film:` command is printed again. The signal is the files' times: a run folder copied without them may ask for its films again.
@@ -9,6 +27,7 @@
 - **FFmpeg's concat lists escape a quote in a path.** A render whose temporary folder's path holds a `'` failed when it joined its scenes.
 - **`reel check` leaves no part file behind.** When writing `tools.json`, the stopped render's report or the stored reference fails, its `.part` file is removed.
 - **A reference render prints no `reel: wrote` line on stdout.** The line went to stdout, before `reel check`'s verdict or a render's own line. It now goes to stderr with the render's progress.
+
 
 ## 0.73.0 — Video in, the pick gate and the factory skill
 
