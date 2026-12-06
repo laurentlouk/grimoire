@@ -24,7 +24,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, REEL, runCli, temp } from './support.mjs'
-import { listHtml, notesHtml, reelHtml } from '../site/review.js'
+import { cardMoment, listHtml, notesHtml, reelHtml } from '../site/review.js'
 
 const SITE = path.join(path.dirname(REEL), 'site')
 const ADDED = '20261203-110000-ledger-added'
@@ -655,6 +655,11 @@ test("a card click seeks without playing, so a paused video stays on the card's 
     for (const b of buttons(cls)) assert.doesNotMatch(b, /data-play/, b)
   }
   assert.doesNotMatch(html, /<article [^>]*data-play/)
+})
+
+test('a card seeks just past its scene\'s fade-in, so the paused frame shows the scene, not the dip to black between scenes', () => {
+  // a scene fades in from black over 0.12 s, then its heading and rows slide in, the last of them by about 0.7 s
+  for (const at of [0, 12.5, 78.167]) assert.ok(Math.abs(cardMoment(at) - (at + 0.8)) < 1e-9, String(at))
 })
 
 test('a reel id that does not decode: the page shows the error, never "Loading…" for good', async () => {
