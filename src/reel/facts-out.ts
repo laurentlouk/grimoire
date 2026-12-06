@@ -2,22 +2,29 @@
 // script, never a model), skeleton.json (the storyboard with every data field filled and the words
 // empty, for the narrator) and cards.json (every item under its chapter, for the review page).
 //
-//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]
+//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]
 //      → <root>/.grimoire/reels/<runId>-out/{facts,skeleton,cards}.json (root: the cwd by default; the
 //        recap: <root>/.grimoire/changes/<runId>/recap.json when it exists). Each item keeps its cause
 //        and the file it came from. What the run folder lacks (result.json, preview.json, the recap,
-//        the transcripts, the journal's causes) is said where it is missing. Exit 0 when written, 2 on
-//        a bad call or a folder that is no run.
+//        the transcripts, the journal's causes) is said where it is missing. With --sigma, "What
+//        changed on screen" comes from Sigma's recapture on the run branch (sigma-screens.ts), its
+//        pictures and clips copied under screens/. Exit 0 when written, 2 on a bad call or a folder
+//        that is no run.
 //
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
 // start and end are its implementer's first and last message (its impl and fix dispatches, from the
 // transcripts: D11). The chapters follow D10; a scene shows at most four rows and a chapter's group
 // at most eight items, the ask scene at most six calls, the rest on the review page with how many;
-// the cards hold them all.
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+// the cards hold them all. "See it run" shows the user flows the run reaches (flows.ts): each filmed
+// flow's clip, and a row for the rest.
+import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { flowClipScenes, flowRead, flowSeeItRun, flowShell } from './flows.ts'
+import type { FlowFacts } from './flows.ts'
 import { RUN_FILES, readRunFolder } from './run-folder.ts'
 import type { Json, LandedRecord, RunFolder } from './run-folder.ts'
+import { sigmaNotGiven, sigmaScenes, sigmaScreens } from './sigma-screens.ts'
+import type { SigmaItem, SigmaShot } from './sigma-screens.ts'
 import type { Mark, Reel, Scene, StatsScene, StatusScene, Tone } from './types.ts'
 
 /** Where an item shows: a chapter's group. */
@@ -29,7 +36,7 @@ export type OutGroup = 'got' | 'run' | 'screens' | 'built' | 'plan' | 'well' | '
  * `from`: the file it came from (relative to the run folder, or the recap's path), with the event's
  * `seq` when it is a journal event.
  */
-export type OutItem = { id: string; group: OutGroup; kind: string; task: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; seq: number | null }
+export type OutItem = { id: string; group: OutGroup; kind: string; task: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; seq: number | null; screen?: SigmaShot }
 
 /** One task of the run. `start` and `end`: its implementer's first and last message (impl and fix dispatches). */
 export type OutTask = {
@@ -66,6 +73,7 @@ export type OutFacts = {
   bill: { effective: number | null; maxCost: number | null; wallClockMin: number | null; wallClockFrom: 'transcripts' | 'journal' | null; estimateHours: { low: number; high: number } | null; underEstimate: boolean | null; underCap: boolean | null }
   chapters: { id: string; title: string; groups: OutGroup[] }[]
   items: OutItem[]
+  flows: FlowFacts | null // the user flows the run reaches, and how each is filmed (flows.ts)
 }
 
 /** Video out's chapters, in order (spec D10), and the groups each one shows. */
@@ -300,7 +308,10 @@ function tasksOf(f: RunFolder): OutTask[] {
  *    attention and the ungated repos;
  *  - the bill: effective tokens against maxCost, and wall-clock against the preview's estimate.
  */
-export function outFacts(f: RunFolder): OutFacts {
+export function outFacts(
+  f: RunFolder,
+  { flows = null, screens = sigmaNotGiven() }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[] } = {},
+): OutFacts {
   const items: OutItem[] = []
   // each item's id is given once its group is in order, at the end
   const push = (group: OutGroup, kind: string, fields: { task?: string | null; text: string; cause?: string | null; detail?: string | null; missing?: string | null; from: string | null; seq?: number | null }) => {
@@ -344,9 +355,10 @@ export function outFacts(f: RunFolder): OutFacts {
     else push('got', 'open', { task: t.id, text: label(t.id), detail: statusWords(t.status), ...lastReason(t.id), from: 'events' })
   }
 
-  // ── see it run, what changed on screen: no film and no capture is read yet ──
-  push('run', 'not-read', { text: 'No film of the app', missing: 'video out reads no walk and no simulator film yet', from: null })
-  push('screens', 'not-read', { text: 'No before and after', missing: "video out reads no Sigma recapture yet", from: null })
+  // ── see it run: the user flows the run reaches, filmed or not (flows.ts); what changed on screen: Sigma's recapture (sigma-screens.ts) ──
+  const seen = flowSeeItRun(flows)
+  for (const x of seen.items) push('run', x.kind, x)
+  for (const s of screens) items.push({ id: '', group: 'screens', kind: s.kind, task: null, text: s.text, cause: s.cause, detail: s.detail, missing: s.missing, from: s.from, seq: null, ...(s.screen ? { screen: s.screen } : {}) })
 
   // ── how it's built: each landed task, its files and its time ──
   // landed.jsonl's files are the declared ones and those the implementer reported changed, in one
@@ -527,6 +539,7 @@ export function outFacts(f: RunFolder): OutFacts {
   if (!f.bill) missing.push({ what: 'transcripts', why: `${f.billWhy ?? 'none was read'}: no effective tokens and no task times` })
   if (lacksCauses) missing.push({ what: "the journal's causes", why: 'the run is older than 0.65.0: its failed tasks and fix rounds show no cause' })
   if ((f.landed ?? []).some((r) => r.declared === null)) missing.push({ what: 'declared files', why: 'landed.jsonl holds none: the files changed outside them are not known' })
+  missing.push(...seen.missing)
 
   // a long run: a task's items grouped by its slice (a task of no known slice, such as a terminal
   // review, after them), and the run's own items (a halt, a replan) first; otherwise as they happened.
@@ -566,6 +579,7 @@ export function outFacts(f: RunFolder): OutFacts {
     bill: { effective, maxCost, wallClockMin: wall.min, wallClockFrom: wall.from, estimateHours, underEstimate, underCap },
     chapters: OUT_CHAPTERS.map((c) => ({ id: c.id, title: c.title, groups: [...c.groups] })),
     items: ordered,
+    flows,
   }
 }
 
@@ -578,6 +592,8 @@ const OUT_MARK: Record<string, Mark> = {
   'kept-unplanned': 'extra', unplanned: 'extra', 'outside-declared': 'extra',
   'built-differently': 'other', 'not-built': 'missing', 'task-not-done': 'missing', replanned: 'other',
   'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other',
+  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other',
+  film: 'done', 'not-reached': 'other',
 }
 const markOfItem = (i: OutItem): Mark => (i.group === 'hard' && i.kind === 'replan' ? 'hard' : (OUT_MARK[i.kind] ?? 'missing'))
 
@@ -662,8 +678,8 @@ export function outStoryboard(facts: OutFacts): { skeleton: Reel; placed: Record
   const of = (g: OutGroup) => facts.items.filter((i) => i.group === g)
   const words = { say: '' }
   const persona = (g: OutGroup) => ({ persona: OUT_PERSONA[g] })
-  const status = (g: OutGroup): Scene[] => {
-    const list = of(g)
+  const status = (g: OutGroup, list = of(g).filter((i) => !placed[i.id])): Scene[] => {
+    // an item a scene already shows is not a row too
     if (list.length === 0) {
       const empty = OUT_EMPTY[g] ?? { mark: 'done' as Mark, text: 'Nothing to show' }
       return [{ kind: 'status', id: `${g}-1`, ...persona(g), ...words, label: '', heading: '', rows: [{ mark: empty.mark, text: empty.text }] }]
@@ -727,8 +743,19 @@ export function outStoryboard(facts: OutFacts): { skeleton: Reel; placed: Record
           { kind: 'stats', id: 'got-stats', ...persona('got'), ...words, label: '', heading: '', items: gotStats },
           ...status('got'),
         ]
+      case 'run': {
+        // each filmed flow its clip, then the rest as rows
+        const clips = flowClipScenes(facts.flows, of('run'), placed, OUT_PERSONA.run, OUT_SHOWN)
+        return clips.length > 0 && of('run').every((i) => placed[i.id]) ? clips : [...clips, ...status('run')]
+      }
       case 'well-wrong':
         return [...status('well'), ...status('wrong')]
+      case 'screens': {
+        // each changed state side by side (its clip after it), then the rest as rows
+        const shots = sigmaScenes(of('screens'), OUT_PERSONA.screens, placed)
+        const rest = of('screens').filter((i) => !placed[i.id])
+        return [...shots, ...(rest.length || !shots.length ? status('screens', rest) : [])]
+      }
       case 'quality':
         return [{ kind: 'stats', id: 'quality-stats', ...persona('quality'), ...words, label: '', heading: '', items: qualityStats }, ...status('quality')]
       case 'bill':
@@ -772,15 +799,15 @@ const writeJsonAtomic = (file: string, value: unknown): void => {
   renameSync(`${file}.part`, file)
 }
 
-export const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]'
+export const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]'
 
-/** `reel facts out …` (argv after `facts out`). Resolves to the exit code. */
-export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(), log = (line: string) => process.stderr.write(`${line}\n`) }: { cwd?: string; log?: (line: string) => void } = {}): Promise<number> {
+/** `reel facts out …` (argv after `facts out`). `wait`: the wait on the machine before a recapture. Resolves to the exit code. */
+export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(), log = (line: string) => process.stderr.write(`${line}\n`), wait }: { cwd?: string; log?: (line: string) => void; wait?: () => Promise<number | null> } = {}): Promise<number> {
   const opts: Record<string, string> = {}
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]!
     const value = argv[i + 1]
-    if (!['--run', '--recap', '--root'].includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
+    if (!['--run', '--recap', '--root', '--sigma'].includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
       log(`reel: ${value === undefined || value.startsWith('--') ? `${flag} needs a value` : opts[flag] !== undefined ? `${flag} is given twice` : `${flag} is not an option of facts out`}\nusage: ${FACTS_USAGE}`)
       return 2
     }
@@ -796,6 +823,11 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
     log(`reel: --recap ${opts['--recap']}: no such file`)
     return 2
   }
+  const hub = opts['--sigma'] ? resolve(cwd, opts['--sigma']) : null
+  if (hub && !(existsSync(hub) && statSync(hub).isDirectory())) {
+    log(`reel: --sigma ${opts['--sigma']}: no such folder`)
+    return 2
+  }
   let folder: RunFolder
   try {
     folder = await readRunFolder(resolve(cwd, opts['--run']), { root, recap })
@@ -803,10 +835,20 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
     log(`reel: ${(error as Error).message}`)
     return 2
   }
-  const facts = outFacts(folder)
+  const dir = outDir(root, folder.runId)
+  // a clip filmed before the run's last landing shows the app as it was: landed.jsonl's time says when
+  const landedAt = (() => {
+    try {
+      return statSync(join(resolve(cwd, opts['--run']), RUN_FILES.landed)).mtimeMs
+    } catch {
+      return null
+    }
+  })()
+  const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))), since: landedAt })
+  const screens = await sigmaScreens({ hub, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
+  const facts = outFacts(folder, { flows, screens })
   const { skeleton, placed } = outStoryboard(facts)
   const cards = outCards(facts, skeleton, placed)
-  const dir = outDir(root, facts.runId)
   mkdirSync(dir, { recursive: true })
   writeJsonAtomic(join(dir, 'facts.json'), facts)
   writeJsonAtomic(join(dir, 'skeleton.json'), skeleton)
@@ -814,6 +856,8 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   const scenes = skeleton.chapters.reduce((n, c) => n + c.scenes.length, 0)
   console.log(`reel: wrote facts.json, skeleton.json and cards.json to ${dir}: ${facts.items.length} items, ${skeleton.chapters.length} chapters, ${scenes} scenes`)
   for (const m of facts.missing) console.log(`reel: missing: ${m.what}: ${m.why}`)
+  for (const p of flows.flows) if (p.command && !p.filmed) console.log(`reel: film: ${flowShell(p.command)}`)
+  for (const i of facts.items.filter((x) => x.group === 'screens' && x.missing)) console.log(`reel: screens: ${i.text}: ${i.missing}`)
   return 0
 }
 

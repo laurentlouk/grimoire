@@ -1940,6 +1940,10 @@ Every decision is an event.
   that failed its review or precheck, or the harness error.
 - `fix` carries `issues` (from 0.65.0): the gating findings' issue texts, at most five, each at most
   160 characters. `findings` still counts them all.
+- `gate` and `terminal` carry `reason` (from 0.75.0) when the repository's slot failed, built and
+  clipped as `settle`'s. A failed gate gives its failing step and what the gate said, or says the
+  gate returned nothing. A slot that could not ship gives the reason it reports. A failed terminal
+  sweep gives its gating findings; one whose lenses never answered names them. A green slot has none.
 
 **Events added along the way:**
 

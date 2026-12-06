@@ -11,21 +11,41 @@ let stoppedBy: string | null = null
 
 const ended = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null
 
-/** Kills a child at once: with its whole process group when it leads one (Chrome and its helpers). */
-export function killNow(child: ChildProcess): void {
-  if (ended(child)) return
+/** Whether a process group still has a member: its id cannot be taken by another group while it does. */
+function groupLives(pid: number): boolean {
   try {
-    if (heldChildren.get(child) && child.pid) process.kill(-child.pid, 'SIGKILL')
-    else child.kill('SIGKILL')
+    process.kill(-pid, 0)
+    return true
   } catch {
-    child.kill('SIGKILL')
+    return false
   }
 }
 
-/** Holds a child until it exits. `group`: it was spawned detached, and leads a process group. */
+/**
+ * Kills a child at once: with its whole process group when it leads one (Chrome and its helpers). The
+ * group is killed even once the child has exited, as a helper it left behind can still be running.
+ */
+export function killNow(child: ChildProcess): void {
+  if (heldChildren.get(child) && child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // the group has no member left
+    }
+    if (ended(child)) heldChildren.delete(child)
+  }
+  if (!ended(child)) child.kill('SIGKILL')
+}
+
+/**
+ * Holds a child until it exits. `group`: it was spawned detached, and leads a process group. A group
+ * that outlives its leader stays held, until `killNow` or `stopAll` kills it.
+ */
 export function holdChild(child: ChildProcess, group = false): void {
   heldChildren.set(child, group)
-  child.once('exit', () => heldChildren.delete(child))
+  child.once('exit', () => {
+    if (!group || !child.pid || !groupLives(child.pid)) heldChildren.delete(child)
+  })
 }
 
 /** Holds a folder or a file until `dropPath`: a signal removes it. */
