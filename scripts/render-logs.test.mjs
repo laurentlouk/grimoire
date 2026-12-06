@@ -331,6 +331,8 @@ try {
     { type: 'gate', repo: 'site', status: 'GATE_FAILED', applies: true, prUrl: '', reason: 'the gate step failed: 2 tests fail' },
     // (0.76.0) a gate command that did not apply, on a slot that could not ship: "not applicable" belongs to the status
     { type: 'gate', repo: 'site', status: 'SHIP_FAILED', applies: false, prUrl: '', reason: 'the push step failed: a protected branch' },
+    // (0.77.0) a credential the run masked: where and how many
+    { type: 'redacted', where: 'settle.reason', task: '#9', repo: 'site', count: 2 },
     { type: 'halt', reason: 'environment: commit:site timed out after 30 s', kind: 'environment' },
   ].map((e, i) => JSON.stringify({ seq: i + 1, at: iso(0), tok: (i + 1) * 100, ...e }))
   writeFileSync(join(RUNS5, 'events', '00000001.jsonl'), evD.join('\n') + '\n')
@@ -406,6 +408,7 @@ try {
   ok(/spec r1 · sonnet · 1 finding\(s\)/.test(text) && !/1 finding\(s\) —/.test(text), 'a fix with no issues reads as before')
   has(/site → FAIL: src\/export\.ts:40 — the export reads every row into memory/, 'a terminal sweep that failed: its reason after its verdict')
   has(/site → GATE_FAILED: the gate step failed: 2 tests fail/, 'a gate that failed: its reason after its status')
+  has(/2 credentials masked in settle\.reason/, 'a redacted event: how many credentials, and where')
   has(/site → SHIP_FAILED \(not applicable\): the push step failed: a protected branch/, 'a gate that did not apply: "not applicable" right after its status, then its reason')
   const s5 = spawnSync(process.execPath, [SCRIPT, 'summary', '--json'], { cwd: ROOT5, encoding: 'utf8' })
   let S5 = null

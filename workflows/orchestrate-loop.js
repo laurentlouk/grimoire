@@ -1190,6 +1190,73 @@ function scrubPaths(text) {
   if (homeDir) out = out.split(`${homeDir}/`).join('~/')
   return out
 }
+
+// ── credentials in what the run stores or publishes (docs/specs/2026-12-06-secrets-in-run-records-design.md) ──
+// An agent that quotes a failing command can paste a live credential into its summary, its concerns
+// or a finding. Each record the run writes (the journal, landed.jsonl, run.json, the return value)
+// and each text it publishes (the ledger it pushes, the PR bodies and comments) masks one where it is
+// written, before any cut: a credential cut in two leaves a piece no shape matches (D6). Nothing that
+// runs is masked: commands, scripts, the gate command and agents' instructions go as they are (D2).
+// Mask first, then scrubPaths: one credential is then the same value at every sink, and counted once.
+const REDACTED = '«redacted»'
+// grimoire:credential-shapes start (D4, D5: one list; a script that needs it loads this block)
+// [pattern: (kept prefix)(value), pair]. A structural shape is always masked. A pair (a name, then a
+// value) is masked only when the value looks like a credential: review findings about auth code say
+// "Authorization:" and "token:" in prose, and a $VAR or <file names a credential without holding it.
+const CRED_VALUE = `[^\\s"'\`,;&)]+`
+const CRED_WORD = 'token|secret|passw(?:or)?d|pwd|api[-_]?key|auth|credential'
+const CREDENTIAL_SHAPES = [
+  [new RegExp(`(authorization["']?\\s*[=:]\\s*["']?(?:[A-Za-z][\\w.-]*\\s+)?)(${CRED_VALUE})`, 'gi'), true],
+  [new RegExp(`((?<![\\w-])--?[\\w-]*(?:${CRED_WORD})[\\w-]*(?:\\s+|=)["']?)(${CRED_VALUE})`, 'gi'), true],
+  [new RegExp(`((?:token|secret|api[-_]?key|passw(?:or)?d|pwd)["']?\\s*[=:]\\s*["']?(?:(?:bearer|basic)\\s+)?)(${CRED_VALUE})`, 'gi'), true],
+  [new RegExp(`(\\bbearer\\s+)(${CRED_VALUE})`, 'gi'), true],
+  [/(\b(?:set-)?cookie["']?\s*[=:]\s*["']?)([^"'`\n]+)/gi, true],
+  [new RegExp(`([?&](?:[\\w-]*(?:key|token|secret|passw(?:or)?d|signature|auth|credential)[\\w-]*|sig)=)([^&#\\s"'\`)]+)`, 'gi'), true],
+  [/(:\/\/)([^\s/@"'`:]*:[^\s/@"'`]+)(?=@)/g, false], // a URL's user:password (ssh://git@ keeps its git)
+  [/()(\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*)/g, false], // a JWT
+  [/(hooks\.slack\.com\/services\/)([\w/-]+)/gi, false],
+  [/()(\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abpr])[-_](?=[\w-]{0,250}?\d)[\w-]+)/g, false],
+  [/()(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g, false],
+  [/()(\bAIza[\w-]{35}\b|\bya29\.[\w-]{20,})/g, false],
+  [/()(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))/g, false],
+]
+// grimoire:credential-shapes end
+const credLike = (v) => v.length >= 8 && /\d/.test(v) && !/^[$<]/.test(v)
+// The values masked so far (D3): one credential counts once, wherever it is written. `redactedTotal`
+// goes in the run's summary, the ledger and the return value; each first mask waits in
+// `pendingRedactions` for the next journal event, which is followed by its `redacted` event.
+const credentialsSeen = new Set()
+let redactedTotal = 0
+const pendingRedactions = []
+// `where` names the record field (settle.reason, fix.issues…), `ctx` its task or repo: the redacted
+// event says where and how many, never what.
+function maskText(s, where = null, ctx = null) {
+  if (typeof s !== 'string' || s.length < 8) return s
+  let fresh = 0
+  const out = CREDENTIAL_SHAPES.reduce((t, [re, pair]) => t.replace(re, (m, keep, v) => {
+    if (pair && !credLike(v)) return m
+    if (!credentialsSeen.has(v)) { credentialsSeen.add(v); fresh++ }
+    return `${keep}${REDACTED}`
+  }), s)
+  if (fresh) {
+    redactedTotal += fresh
+    pendingRedactions.push({ where: where || 'text', ...(ctx && ctx.task != null ? { task: ctx.task } : {}), ...(ctx && ctx.repo != null ? { repo: ctx.repo } : {}), count: fresh })
+  }
+  return out
+}
+// Every string of a value, its keys kept: what a record builder hands its writer.
+function maskDeep(v, where = null, ctx = null) {
+  if (typeof v === 'string') return maskText(v, where, ctx)
+  if (Array.isArray(v)) return v.map((x) => maskDeep(x, where, ctx))
+  if (v && typeof v === 'object') {
+    const o = {}
+    for (const k of Object.keys(v)) o[k] = maskDeep(v[k], where ? `${where}.${k}` : k, ctx)
+    return o
+  }
+  return v
+}
+// A text bound for a record: its credentials masked, then its paths made repo-relative.
+const recText = (s, where, ctx) => scrubPaths(maskText(s, where, ctx))
 // Paths that configure the HARNESS rather than the product. A defect there is crystallize's to
 // fix in the harness PR, never a fix round on the product branch: a terminal sweep once spent 37
 // minutes and three commits of a product PR on the loop's own lane configuration.
@@ -2581,7 +2648,7 @@ function parseSync(r) {
   if (m) return { status: 'ok', mode: m[1], head: m[2] }
   if (/^SYNC none(?: remote=0)?$/.test(line)) return { status: 'none' }
   m = /^SYNC bad step=(fetch|merge|branch|other)(?::\s*(.*))?$/.exec(line)
-  if (m) return { status: 'bad', step: m[1], reason: trim(scrubPaths(m[2] || ''), 200) }
+  if (m) return { status: 'bad', step: m[1], reason: trim(recText(m[2] || '', 'sync.reason'), 200) }
   return null
 }
 function syncPrompt(repo) {
@@ -3585,12 +3652,12 @@ function settleReason(r) {
   // implementer could not make, a guard that refused the fix) says so in its summary
   else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
   else why = str(review.summary) || str(impl.concerns) || str(impl.summary) || str(r.error)
-  return trim(scrubPaths(why || '(no cause captured)'), REASON_CHARS)
+  return trim(recText(why || '(no cause captured)', r.gateStep ? 'gate.reason' : 'settle.reason', { task: r.gateStep ? null : r.id, repo: r.repo }), REASON_CHARS)
 }
 // `fix`'s `issues`: what the fix round was sent to fix, the gating findings' one-line issue texts.
 const FIX_ISSUES = 5
 const ISSUE_CHARS = 160
-const fixIssues = (findings) => findings.slice(0, FIX_ISSUES).map((f) => trim(scrubPaths(str(f.issue) || '(no issue text)'), ISSUE_CHARS))
+const fixIssues = (findings, ctx = null) => findings.slice(0, FIX_ISSUES).map((f) => trim(recText(str(f.issue) || '(no issue text)', 'fix.issues', ctx), ISSUE_CHARS))
 
 // ── telemetry — the "is it stuck? how expensive?" instrumentation ──
 // budget.spent() is the ONLY usage counter a workflow script gets: it is
@@ -3690,13 +3757,25 @@ function noteCost(r) {
 // built within it (settle's `reason`, fix's `issues`: settleReason, fixIssues), so none is cut here.
 const clip = (v) => (typeof v === 'string' && v.length > 300 ? cutUnits(v, 297) + '…' : v)
 function emit(type, data) {
-  if (!journal.enabled) return
+  if (!journal.enabled) {
+    pendingRedactions.length = 0 // counted in redactedTotal; there is no journal to say where
+    return
+  }
   const ev = { seq: ++journal.seq, type, tok: spentTokens(), at: '__AT__', attempt: '__ATTEMPT__' }
-  for (const [k, v] of Object.entries(data || {})) ev[k] = Array.isArray(v) ? v.map(clip) : clip(v)
+  const ctx = data ? { task: data.task, repo: data.repo } : null
+  // each string masked before its clip (a credential cut in two leaves a piece no shape matches)
+  const field = (k, v) => clip(maskText(v, `${type}.${k}`, ctx))
+  for (const [k, v] of Object.entries(data || {})) ev[k] = Array.isArray(v) ? v.map((x) => field(k, x)) : field(k, v)
   const line = JSON.stringify(ev) // serialized once: the byte count and the chunk both use it
   journal.pending.push({ seq: ev.seq, line })
   journal.pendingBytes += utf8Bytes(line)
   if (journal.pending.length >= JOURNAL_FLUSH_EVERY || journal.pendingBytes >= flushBytesNow()) flushJournal()
+  if (type !== 'redacted') drainRedactions()
+}
+// Each first mask since the last event, as its own `redacted` event: where, which task or repo, and
+// how many credentials (D3). Never the value, never the masked text.
+function drainRedactions() {
+  while (pendingRedactions.length) emit('redacted', pendingRedactions.shift())
 }
 // run.json's material content: all of it but lastSeq and the spend, which count in steps (see flushJournal)
 const RUN_JSON_SPEND_STEP = 100000
@@ -4574,7 +4653,7 @@ function judgeEnv(checks, results, when) {
       continue
     }
     if (x.exit === 0) continue
-    const out = scrubPaths(String(x.output || ''))
+    const out = recText(String(x.output || ''), 'env.output', { repo: c.repo || null })
     const sig = c.type === 'commit' ? /signing: commit\.gpgsign=(\S*) gpg\.format=(\S*) gpg\.ssh\.program=(\S*)/.exec(out) : null
     const signing = sig ? [sig[1] && `commit.gpgsign=${sig[1]}`, sig[2] && `gpg.format=${sig[2]}`, sig[3] && `gpg.ssh.program=${sig[3]}`].filter(Boolean).join(', ') : ''
     // the error itself, quoted in the halt: a bare exit code once sent a path failure to the signer
@@ -6027,7 +6106,7 @@ async function dispatchImpl(task, fixFindings, resolved, label, stage) {
   // with a machine-global-locked gate and can queue before starting.
   const writer = { kind: 'writer', task: task.id, repo: task.repo, lane: task.lane === 'worktree' }
   const model = modelFor(task)
-  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length, issues: fixIssues(fixFindings) })
+  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length, issues: fixIssues(fixFindings, { task: task.id, repo: task.repo }) })
   let out = await agentT(implPrompt(task, fixFindings, resolved), {
     label,
     phase: 'Implement',
@@ -6342,7 +6421,7 @@ async function runTask(task) {
       // panel goes on; the skip is logged, journaled and counted, never retried into the same failure.
       if (pc && pc.verdict === 'UNRUNNABLE') {
         precheckStats.unrunnable++
-        emit('precheck', { task: task.id, verdict: 'UNRUNNABLE', reason: trim(str(pc.summary) || '(no reason given)', 300) })
+        emit('precheck', { task: task.id, verdict: 'UNRUNNABLE', reason: trim(maskText(str(pc.summary) || '(no reason given)', 'precheck.reason', { task: task.id, repo: task.repo }), 300) })
         log(`   ⚠ ${task.id}: precheck could not run — skipped, not passed (${trim(str(pc.summary) || 'no reason given', 160)}); on to the panel`)
         break
       }
@@ -6609,7 +6688,7 @@ if (PREFLIGHT) {
   }
   const refusedWrite = writers.map((t) => [t, got.get(t)]).filter(([, r]) => r && r.wrote === false)
   if (refusedWrite.length) {
-    const why = refusedWrite.map(([t, r]) => `${t}: ${trim(scrubPaths(str(r.writeError) || 'its Write tool refused'), 300)}`)
+    const why = refusedWrite.map(([t, r]) => `${t}: ${trim(recText(str(r.writeError) || 'its Write tool refused', 'model.writeError', { task: t }), 300)}`)
     log(`⛔ not started — the agents that edit files cannot write under ${target}: ${why.join(' · ')}`)
     return {
       error: 'write_refused',
@@ -6800,7 +6879,7 @@ function deltaPlan(repo) {
 function bookDelta(repo, delta, r, label) {
   if (!delta || !r || r.lockMissing === true) return
   const status = ['ok', 'none', 'bad', 'skipped'].includes(r.delta) ? r.delta : null
-  const detail = str(r.deltaDetail) ? trim(scrubPaths(r.deltaDetail), 600) : ''
+  const detail = str(r.deltaDetail) ? trim(recText(r.deltaDetail, 'delta.detail', { repo }), 600) : ''
   const refused = new Map([...String(r.deltaDetail || '').matchAll(/DELTA refused (\S+): ([^\n]*)/g)].map((m) => [m[1], trim(m[2], 200)]))
   const commit = delta.mode === 'commit' && status === 'ok' && /^[0-9a-f]{7,40}$/i.test(String(r.deltaCommit || '').trim()) ? shortSha(r.deltaCommit.trim()) : null
   emit('delta', { repo, label, status, added: Number.isInteger(r.deltaAdded) ? r.deltaAdded : null, already: Number.isInteger(r.deltaAlready) ? r.deltaAlready : null, refused: Number.isInteger(r.deltaRefused) ? r.deltaRefused : null, detail, where: delta.mode === 'commit' ? 'run-branch' : 'in-place', commit })
@@ -7452,7 +7531,7 @@ function bookShip(repo, plan, r, label) {
   const st = shipStateOf(repo)
   const halting = plan.mode === 'halt'
   const ev = { repo, mode: plan.mode, head: plan.head, pushed: plan.push ? false : null, failedStep: null } // pushed null: nothing to push
-  let detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
+  let detail = r && str(r.detail) ? trim(recText(r.detail, 'ship.detail', { repo }), 300) : ''
   if (r) forgetForeignPr(st, repo, r.foreign, label)
   if (r) takePrUrl(st, repo, r.prUrl, label)
   // out of draft is sticky: a receipt of a ship that started before the gate never turns it back
@@ -8040,7 +8119,7 @@ async function syncDelta(repo) {
     s = parseSync(r)
     const again = n === 0 && !bodyReturned && (!s || (s.status === 'bad' && s.step === 'fetch'))
     const then = s && s.status !== 'bad' ? 'gate' : again ? 'retry' : 'push-skipped'
-    const detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
+    const detail = r && str(r.detail) ? trim(recText(r.detail, 'sync.detail', { repo }), 300) : ''
     emit('sync', { repo, label, status: s ? s.status : null, mode: (s && s.mode) || null, step: (s && s.step) || null, head: s && s.head ? shortSha(s.head) : null, reason: (s && s.reason) || null, detail, round: n + 1, then })
     if (s && s.status === 'ok') log(`◎ ${label}: SYNC ok mode=${s.mode} — ${runBranchFor(repo)} holds the remote's delta commits now (${s.mode === 'ff' ? 'a fast-forward' : 'a merge that changes only the delta'}, at ${shortSha(s.head)}): the gate certifies and pushes that tree`)
     else if (s && s.status === 'none') log(`◎ ${label}: SYNC none — nothing to bring`)
@@ -8209,7 +8288,7 @@ async function finalWave(finals) {
   const all = parallel(
     finals.map((repo, i) => () => {
       const p = terminalSlot(repo).then(end(repo, i), (e) => {
-        slotDeaths.set(repo, trim(scrubPaths(`the terminal slot failed: ${String((e && e.message) || e)}`), REASON_CHARS))
+        slotDeaths.set(repo, trim(recText(`the terminal slot failed: ${String((e && e.message) || e)}`, 'terminal.reason', { repo }), REASON_CHARS))
         return end(repo, i)(null)
       })
       openSlots.set(repo, p)

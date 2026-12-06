@@ -826,6 +826,8 @@ function client(score) {
     terminal: (e) => `${s(e.repo)} → ${s(e.verdict)}${why(e)}`,
     gate: (e) => `${s(e.repo)} → ${s(e.status)}${e.applies === false ? ' (not applicable)' : ''}${why(e)}${e.prUrl ? ' · ' + s(e.prUrl) : ''}`,
     claim: (e) => `${s(e.action)} by ${s(e.by)}`,
+    // (0.77.0) a credential an agent wrote, masked where the run stored it: where and how many, never what
+    redacted: (e) => `${s(e.count)} credential${e.count === 1 ? '' : 's'} masked in ${s(e.where)}`,
     budget: (e) => (e.kind === 'cost' ? `cost ${e.spent == null ? 'unread' : s(e.spent)} / ${s(e.cap)} → ${s(e.action)}` : `${s(e.spent)} / ${s(e.cap)} → ${s(e.action)}`),
     halt: (e) => `${e.kind ? `[${s(e.kind)}] ` : ''}${s(e.reason)}`,
     // 0.9.0 · run durability: late and wedged dispatches, incremental delivery, environment checks, resume

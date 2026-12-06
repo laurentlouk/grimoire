@@ -936,6 +936,54 @@ function scrubPaths(text) {
   if (homeDir) out = out.split(`${homeDir}/`).join('~/')
   return out
 }
+
+const REDACTED = '«redacted»'
+const CRED_VALUE = `[^\\s"'\`,;&)]+`
+const CRED_WORD = 'token|secret|passw(?:or)?d|pwd|api[-_]?key|auth|credential'
+const CREDENTIAL_SHAPES = [
+  [new RegExp(`(authorization["']?\\s*[=:]\\s*["']?(?:[A-Za-z][\\w.-]*\\s+)?)(${CRED_VALUE})`, 'gi'), true],
+  [new RegExp(`((?<![\\w-])--?[\\w-]*(?:${CRED_WORD})[\\w-]*(?:\\s+|=)["']?)(${CRED_VALUE})`, 'gi'), true],
+  [new RegExp(`((?:token|secret|api[-_]?key|passw(?:or)?d|pwd)["']?\\s*[=:]\\s*["']?(?:(?:bearer|basic)\\s+)?)(${CRED_VALUE})`, 'gi'), true],
+  [new RegExp(`(\\bbearer\\s+)(${CRED_VALUE})`, 'gi'), true],
+  [/(\b(?:set-)?cookie["']?\s*[=:]\s*["']?)([^"'`\n]+)/gi, true],
+  [new RegExp(`([?&](?:[\\w-]*(?:key|token|secret|passw(?:or)?d|signature|auth|credential)[\\w-]*|sig)=)([^&#\\s"'\`)]+)`, 'gi'), true],
+  [/(:\/\/)([^\s/@"'`:]*:[^\s/@"'`]+)(?=@)/g, false],
+  [/()(\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*)/g, false],
+  [/(hooks\.slack\.com\/services\/)([\w/-]+)/gi, false],
+  [/()(\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abpr])[-_](?=[\w-]{0,250}?\d)[\w-]+)/g, false],
+  [/()(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g, false],
+  [/()(\bAIza[\w-]{35}\b|\bya29\.[\w-]{20,})/g, false],
+  [/()(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))/g, false],
+]
+const credLike = (v) => v.length >= 8 && /\d/.test(v) && !/^[$<]/.test(v)
+const credentialsSeen = new Set()
+let redactedTotal = 0
+const pendingRedactions = []
+function maskText(s, where = null, ctx = null) {
+  if (typeof s !== 'string' || s.length < 8) return s
+  let fresh = 0
+  const out = CREDENTIAL_SHAPES.reduce((t, [re, pair]) => t.replace(re, (m, keep, v) => {
+    if (pair && !credLike(v)) return m
+    if (!credentialsSeen.has(v)) { credentialsSeen.add(v); fresh++ }
+    return `${keep}${REDACTED}`
+  }), s)
+  if (fresh) {
+    redactedTotal += fresh
+    pendingRedactions.push({ where: where || 'text', ...(ctx && ctx.task != null ? { task: ctx.task } : {}), ...(ctx && ctx.repo != null ? { repo: ctx.repo } : {}), count: fresh })
+  }
+  return out
+}
+function maskDeep(v, where = null, ctx = null) {
+  if (typeof v === 'string') return maskText(v, where, ctx)
+  if (Array.isArray(v)) return v.map((x) => maskDeep(x, where, ctx))
+  if (v && typeof v === 'object') {
+    const o = {}
+    for (const k of Object.keys(v)) o[k] = maskDeep(v[k], where ? `${where}.${k}` : k, ctx)
+    return o
+  }
+  return v
+}
+const recText = (s, where, ctx) => scrubPaths(maskText(s, where, ctx))
 function isHarnessPath(file) {
   if (typeof file !== 'string' || !file.trim()) return false
   const p = scrubPaths(file.trim()).replace(/^\.\//, '')
@@ -2022,7 +2070,7 @@ function parseSync(r) {
   if (m) return { status: 'ok', mode: m[1], head: m[2] }
   if (/^SYNC none(?: remote=0)?$/.test(line)) return { status: 'none' }
   m = /^SYNC bad step=(fetch|merge|branch|other)(?::\s*(.*))?$/.exec(line)
-  if (m) return { status: 'bad', step: m[1], reason: trim(scrubPaths(m[2] || ''), 200) }
+  if (m) return { status: 'bad', step: m[1], reason: trim(recText(m[2] || '', 'sync.reason'), 200) }
   return null
 }
 function syncPrompt(repo) {
@@ -2812,11 +2860,11 @@ function settleReason(r) {
   }
   else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
   else why = str(review.summary) || str(impl.concerns) || str(impl.summary) || str(r.error)
-  return trim(scrubPaths(why || '(no cause captured)'), REASON_CHARS)
+  return trim(recText(why || '(no cause captured)', r.gateStep ? 'gate.reason' : 'settle.reason', { task: r.gateStep ? null : r.id, repo: r.repo }), REASON_CHARS)
 }
 const FIX_ISSUES = 5
 const ISSUE_CHARS = 160
-const fixIssues = (findings) => findings.slice(0, FIX_ISSUES).map((f) => trim(scrubPaths(str(f.issue) || '(no issue text)'), ISSUE_CHARS))
+const fixIssues = (findings, ctx = null) => findings.slice(0, FIX_ISSUES).map((f) => trim(recText(str(f.issue) || '(no issue text)', 'fix.issues', ctx), ISSUE_CHARS))
 
 const telemetry = []
 let stepNo = 0
@@ -2889,13 +2937,22 @@ function noteCost(r) {
 }
 const clip = (v) => (typeof v === 'string' && v.length > 300 ? cutUnits(v, 297) + '…' : v)
 function emit(type, data) {
-  if (!journal.enabled) return
+  if (!journal.enabled) {
+    pendingRedactions.length = 0
+    return
+  }
   const ev = { seq: ++journal.seq, type, tok: spentTokens(), at: '__AT__', attempt: '__ATTEMPT__' }
-  for (const [k, v] of Object.entries(data || {})) ev[k] = Array.isArray(v) ? v.map(clip) : clip(v)
+  const ctx = data ? { task: data.task, repo: data.repo } : null
+  const field = (k, v) => clip(maskText(v, `${type}.${k}`, ctx))
+  for (const [k, v] of Object.entries(data || {})) ev[k] = Array.isArray(v) ? v.map((x) => field(k, x)) : field(k, v)
   const line = JSON.stringify(ev)
   journal.pending.push({ seq: ev.seq, line })
   journal.pendingBytes += utf8Bytes(line)
   if (journal.pending.length >= JOURNAL_FLUSH_EVERY || journal.pendingBytes >= flushBytesNow()) flushJournal()
+  if (type !== 'redacted') drainRedactions()
+}
+function drainRedactions() {
+  while (pendingRedactions.length) emit('redacted', pendingRedactions.shift())
 }
 const RUN_JSON_SPEND_STEP = 100000
 const RUN_JSON_SEQ_STEP = 50
@@ -3522,7 +3579,7 @@ function judgeEnv(checks, results, when) {
       continue
     }
     if (x.exit === 0) continue
-    const out = scrubPaths(String(x.output || ''))
+    const out = recText(String(x.output || ''), 'env.output', { repo: c.repo || null })
     const sig = c.type === 'commit' ? /signing: commit\.gpgsign=(\S*) gpg\.format=(\S*) gpg\.ssh\.program=(\S*)/.exec(out) : null
     const signing = sig ? [sig[1] && `commit.gpgsign=${sig[1]}`, sig[2] && `gpg.format=${sig[2]}`, sig[3] && `gpg.ssh.program=${sig[3]}`].filter(Boolean).join(', ') : ''
     const first = trim(out.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('signing:')) || '', 200)
@@ -4653,7 +4710,7 @@ function watchBlocked(out) {
 async function dispatchImpl(task, fixFindings, resolved, label, stage) {
   const writer = { kind: 'writer', task: task.id, repo: task.repo, lane: task.lane === 'worktree' }
   const model = modelFor(task)
-  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length, issues: fixIssues(fixFindings) })
+  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length, issues: fixIssues(fixFindings, { task: task.id, repo: task.repo }) })
   let out = await agentT(implPrompt(task, fixFindings, resolved), {
     label,
     phase: 'Implement',
@@ -4912,7 +4969,7 @@ async function runTask(task) {
       if (pc && str(pc.authChange)) authChange = trim(pc.authChange.trim(), 200)
       if (pc && pc.verdict === 'UNRUNNABLE') {
         precheckStats.unrunnable++
-        emit('precheck', { task: task.id, verdict: 'UNRUNNABLE', reason: trim(str(pc.summary) || '(no reason given)', 300) })
+        emit('precheck', { task: task.id, verdict: 'UNRUNNABLE', reason: trim(maskText(str(pc.summary) || '(no reason given)', 'precheck.reason', { task: task.id, repo: task.repo }), 300) })
         log(`   ⚠ ${task.id}: precheck could not run — skipped, not passed (${trim(str(pc.summary) || 'no reason given', 160)}); on to the panel`)
         break
       }
@@ -5114,7 +5171,7 @@ if (PREFLIGHT) {
   }
   const refusedWrite = writers.map((t) => [t, got.get(t)]).filter(([, r]) => r && r.wrote === false)
   if (refusedWrite.length) {
-    const why = refusedWrite.map(([t, r]) => `${t}: ${trim(scrubPaths(str(r.writeError) || 'its Write tool refused'), 300)}`)
+    const why = refusedWrite.map(([t, r]) => `${t}: ${trim(recText(str(r.writeError) || 'its Write tool refused', 'model.writeError', { task: t }), 300)}`)
     log(`⛔ not started — the agents that edit files cannot write under ${target}: ${why.join(' · ')}`)
     return {
       error: 'write_refused',
@@ -5259,7 +5316,7 @@ function deltaPlan(repo) {
 function bookDelta(repo, delta, r, label) {
   if (!delta || !r || r.lockMissing === true) return
   const status = ['ok', 'none', 'bad', 'skipped'].includes(r.delta) ? r.delta : null
-  const detail = str(r.deltaDetail) ? trim(scrubPaths(r.deltaDetail), 600) : ''
+  const detail = str(r.deltaDetail) ? trim(recText(r.deltaDetail, 'delta.detail', { repo }), 600) : ''
   const refused = new Map([...String(r.deltaDetail || '').matchAll(/DELTA refused (\S+): ([^\n]*)/g)].map((m) => [m[1], trim(m[2], 200)]))
   const commit = delta.mode === 'commit' && status === 'ok' && /^[0-9a-f]{7,40}$/i.test(String(r.deltaCommit || '').trim()) ? shortSha(r.deltaCommit.trim()) : null
   emit('delta', { repo, label, status, added: Number.isInteger(r.deltaAdded) ? r.deltaAdded : null, already: Number.isInteger(r.deltaAlready) ? r.deltaAlready : null, refused: Number.isInteger(r.deltaRefused) ? r.deltaRefused : null, detail, where: delta.mode === 'commit' ? 'run-branch' : 'in-place', commit })
@@ -5754,7 +5811,7 @@ function bookShip(repo, plan, r, label) {
   const st = shipStateOf(repo)
   const halting = plan.mode === 'halt'
   const ev = { repo, mode: plan.mode, head: plan.head, pushed: plan.push ? false : null, failedStep: null }
-  let detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
+  let detail = r && str(r.detail) ? trim(recText(r.detail, 'ship.detail', { repo }), 300) : ''
   if (r) forgetForeignPr(st, repo, r.foreign, label)
   if (r) takePrUrl(st, repo, r.prUrl, label)
   const foundReady = !!r && (r.ready === true || (str(r.prUrl) && r.draft === false && r.pushed !== true && !r.failedStep))
@@ -6248,7 +6305,7 @@ async function syncDelta(repo) {
     s = parseSync(r)
     const again = n === 0 && !bodyReturned && (!s || (s.status === 'bad' && s.step === 'fetch'))
     const then = s && s.status !== 'bad' ? 'gate' : again ? 'retry' : 'push-skipped'
-    const detail = r && str(r.detail) ? trim(scrubPaths(r.detail), 300) : ''
+    const detail = r && str(r.detail) ? trim(recText(r.detail, 'sync.detail', { repo }), 300) : ''
     emit('sync', { repo, label, status: s ? s.status : null, mode: (s && s.mode) || null, step: (s && s.step) || null, head: s && s.head ? shortSha(s.head) : null, reason: (s && s.reason) || null, detail, round: n + 1, then })
     if (s && s.status === 'ok') log(`◎ ${label}: SYNC ok mode=${s.mode} — ${runBranchFor(repo)} holds the remote's delta commits now (${s.mode === 'ff' ? 'a fast-forward' : 'a merge that changes only the delta'}, at ${shortSha(s.head)}): the gate certifies and pushes that tree`)
     else if (s && s.status === 'none') log(`◎ ${label}: SYNC none — nothing to bring`)
@@ -6374,7 +6431,7 @@ async function finalWave(finals) {
   const all = parallel(
     finals.map((repo, i) => () => {
       const p = terminalSlot(repo).then(end(repo, i), (e) => {
-        slotDeaths.set(repo, trim(scrubPaths(`the terminal slot failed: ${String((e && e.message) || e)}`), REASON_CHARS))
+        slotDeaths.set(repo, trim(recText(`the terminal slot failed: ${String((e && e.message) || e)}`, 'terminal.reason', { repo }), REASON_CHARS))
         return end(repo, i)(null)
       })
       openSlots.set(repo, p)
@@ -7174,4 +7231,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 2b82030665aff3111d7589671901df06438af58f6e8ed5711a18ace0d88af149 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 8e98e134b355655a1b15537f6b2edb8110b896685530f81abfb8931b7b594ebb · do not edit: scripts/build-engine.mjs
