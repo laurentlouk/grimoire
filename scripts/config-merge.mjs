@@ -60,7 +60,10 @@
 //      the secret), `mysql -pX`, `curl -u user:pass`, `Cookie:` headers, URL credentials
 //      (`://user:pass@`), secret query parameters (`?key=`, `&token=`), JWTs, Slack webhook
 //      paths, token formats with a digit in a 20+ character run (sk_live_…, sk-ant-…, ghp_…,
-//      github_pat_…, xoxb-…), and AKIA/ASIA keys.
+//      github_pat_…, xoxb-…), and AKIA/ASIA keys;
+//    • and the build loop's structural shapes, read from its `grimoire:credential-shapes` block
+//      (workflows/orchestrate-loop.js): a PEM private key block, a Google `AIza…` key or `ya29.…`
+//      token, a `glpat-…` token, with what the list above already covers.
 //  They print as «redacted». Keys and paths are never masked: a repo named sk-frontend prints
 //  as itself, and its --approve hint works.
 //
@@ -135,6 +138,20 @@ export const isSecretKey = (k) => SECRET_KEY.test(k) || CAMEL_KEY.test(k)
 const hides = (k) => ENV.test(k) || isSecretKey(k)
 const VALUE = `[^\\s"'\`,;&)]+`
 const SECRET_WORD = 'token|secret|passw(?:or)?d|pwd|api[-_]?key|auth|credential'
+// The loop's credential shapes: the block between `// grimoire:credential-shapes start` and `end` in
+// workflows/orchestrate-loop.js, which holds no engine state. One list for the loop's records and this
+// diff, so neither can miss a shape the other masks. Returns [pattern: (kept prefix)(value), pair].
+const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..', 'workflows', 'orchestrate-loop.js')
+export function loadCredentialShapes(enginePath = ENGINE) {
+  const src = readFileSync(enginePath, 'utf8')
+  const m = /\n\/\/ grimoire:credential-shapes start[^\n]*\n([\s\S]*?)\n\/\/ grimoire:credential-shapes end\n/.exec(src)
+  if (!m) throw new Error(`${enginePath}: no "// grimoire:credential-shapes start" … "end" block`)
+  return new Function(`${m[1]}\nreturn CREDENTIAL_SHAPES`)()
+}
+// Only its structural shapes (a PEM private key, an AIza or ya29. Google credential, glpat- and the
+// other provider prefixes, JWTs…): its pair shapes mask a value only when it looks like a credential,
+// where this file's own pairs above and below mask any value. They run after this file's own.
+const ENGINE_MASKS = loadCredentialShapes().filter(([, pair]) => !pair).map(([re]) => [re, `$1${REDACTED}`])
 const MASKS = [
   // Authorization: <any scheme word> <value> (Bearer, Basic, token…), the scheme masked with it
   [new RegExp(`(authorization["']?\\s*[=:]\\s*["']?)(?:[A-Za-z][\\w.-]*\\s+)?${VALUE}`, 'gi'), `$1${REDACTED}`],
@@ -154,6 +171,7 @@ const MASKS = [
   // token formats: a known prefix, a run of 20+ characters with a digit in it (not sk-frontend)
   [/\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|xox[abpr])[-_](?=[\w-]{0,250}?\d)[\w-]+/g, REDACTED],
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REDACTED],
+  ...ENGINE_MASKS,
 ]
 // Masks the secrets of known shapes a value carries, keeping the rest of it.
 export const mask = (s) => MASKS.reduce((t, [re, to]) => t.replace(re, to), s)

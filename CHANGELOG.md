@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.77.1 — The setup diff masks the loop's structural credential shapes
+
+- **`config-merge.mjs` masks a PEM private key, a Google `AIza…` key or `ya29.…` token, and a `glpat-…` token.** Its own list missed them, so a setup re-run could print one in the diff of a settings file. It now reads the build loop's `grimoire:credential-shapes` block from `workflows/orchestrate-loop.js` (`loadCredentialShapes`, the way `loadRouter` reads the policy block) and adds its structural shapes after its own. One list serves the loop's records and this diff, so a shape added to one reaches both. Its pair shapes are not taken: this file's own pairs mask any value, where the loop's mask only one that looks like a credential. An engine without the block is an error naming the file. The written file is unchanged: only the printed diff is masked.
+- **Tests**: `scripts/config-merge.test.mjs` section 23. Each of the four shapes, built from pieces at run time, prints as `«redacted»` in the text and `--json` output. A branch named like a prefix (`glpat-rotation-notes-2`) stays. A missing block is an error. With the engine's shapes taken out, all four leak.
+
 ## 0.77.0 — Credentials in the run records: masked where the loop stores or publishes text, never where it runs, and counted
 
 An agent that quotes a failing command can paste a live credential into its summary, its concerns or a finding. The loop stored that text as it was: in the journal, in `landed.jsonl` and `run.json`, in the ledger it pushes, in the PR bodies it writes. Design: `docs/specs/2026-12-06-secrets-in-run-records-design.md`.
