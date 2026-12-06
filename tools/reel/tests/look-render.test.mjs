@@ -22,9 +22,9 @@ const SYSTEM_TTF = [
 
 const skip = needs(CHROME !== null, 'a Chrome (or REEL_CHROME)') || needs(HAS_FFMPEG, 'FFmpeg') || needs(SYSTEM_TTF !== undefined, 'a TrueType font on the system')
 
-/** One pixel of the video's frame `n`, at (x, y), as [r, g, b]. */
+/** One pixel of the video's frame `n`, at (x, y), as [r, g, b]. In RGB before the crop: a 4:2:0 frame cannot be cut to one pixel. */
 function pixel(file, n, x, y) {
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${n}),crop=1:1:${x}:${y}`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '4', '-'], { maxBuffer: 1 << 20 })
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', `select=eq(n\\,${n}),format=rgb24,crop=1:1:${x}:${y}`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '4', '-'], { maxBuffer: 1 << 20 })
   if (r.status !== 0) throw new Error(`ffmpeg could not read frame ${n}: ${r.stderr}`)
   return [...r.stdout.subarray(0, 3)]
 }
