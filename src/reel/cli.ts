@@ -33,6 +33,11 @@
 //        of 4.5:1, the faces from the repository's font files (--root, the app's repository: the
 //        working folder by default), and every fallback named. Printed, or written to --out.
 //
+//  node tools/reel/reel.mjs serve [--root <dir>] [--port <n>]
+//      → the review page on 127.0.0.1 (serve.ts, its page in tools/reel/site/): the reels in
+//        <root>/.grimoire/reels, each video played by chapter with its cards under each chapter, and
+//        the owner's notes and keep-or-remove choices saved to notes.json beside the reel.
+//
 //  node tools/reel/reel.mjs check
 //      → the pinned tools (check.ts): Chrome's, FFmpeg's, Node's and Kokoro's versions, against
 //        <user cache>/grimoire/reel/tools.json. When one changed, the reference reel renders and each
@@ -64,6 +69,7 @@ import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from 
 import { factsOutMain, rowLine } from './facts-out.ts'
 import { narratedMain } from './narrated.ts'
 import { readRunCost } from './run-folder.ts'
+import { SERVE_USAGE, serveMain } from './serve.ts'
 import type { Reel, Timed } from './types.ts'
 import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
 
@@ -109,7 +115,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -512,6 +518,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     const env = process.env
     return checkCommand({ env, log: stderrLog, print: (line) => console.log(line), render: (file, to) => render(file, to, { env, check: false }), wait: () => waitOnMachine(env, stderrLog) })
   }
+  if (cmd === 'serve') return serveMain(argv.slice(1))
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
     console.log(USAGE)
     return 0

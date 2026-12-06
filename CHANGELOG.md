@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.70.0 — The review page: watch a reel by chapter, and leave notes beside it
+
+`reel serve` serves the reels on this machine as a local page. The owner watches each video by chapter, with its cards under each chapter, leaves notes, and keeps or removes each item added without a plan line. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D15), slice 4 of the plan (#168, under #164).
+
+- **`reel serve [--root <dir>] [--port <n>]`** (`src/reel/serve.ts`) serves `<root>/.grimoire/reels` on 127.0.0.1, at any free port by default. It prints the page's address and serves until Ctrl-C, once the writes under way are on disk.
+  - **The list,** at `/`: every reel folder, the newest first, with its title, length, chapters, cards and notes.
+  - **A reel's page,** at `/reel/<id>`: the video, a strip of its chapters with the one playing marked, and a switch that pauses at the end of each chapter. Under each chapter, its cards from `cards.json`. A click on a card seeks to its moment: its scene's start in the render report (`<mp4>.report.json`), else its chapter's start for a card shown on the page only. The card also becomes what the next note is about.
+  - **Notes,** typed in the note box, with the video's moment, and the card or chapter they are about.
+  - **Keep or remove,** on each item added without a plan line (the `added` cards that name an item, not a gap). Pressing the chosen one again takes it back.
+  - **The MP4** is served with HTTP Range (206), so the video seeks. A reel's folder serves its MP4s, images and JSON only.
+- **`notes.json`,** beside the reel: `{ schema: 1, reel, notes: [{ id, at, text, moment, chapter, card, about }], choices: { <card id>: { choice, at, kind, task, text } } }`.
+  - **One writer:** writes run one after the other in the process. Each reads `notes.json` afresh, writes `notes.json.<pid>.part`, then renames it over. Two notes sent at once both land.
+  - A `notes.json` that does not parse is never written over: the write is refused (409) and the page says so. Any other key in it is kept.
+  - A note's routing by its size (D15) is a later step: this page only records it.
+- **Who may ask:**
+  - It listens on 127.0.0.1 only.
+  - A request whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` is refused, which stops DNS rebinding.
+  - A write must carry the server's own `Origin` and a JSON body, and any request from another origin is refused. No CORS header is ever sent, and every answer says `Cross-Origin-Resource-Policy: same-origin`.
+- **What it reaches:** the reels folder only. Each path segment is decoded alone. A `.` or `..` segment, or one holding a slash or a backslash once decoded, is refused, and so is a file whose real path leaves the folder through a symlink. A reel's `cards.json`, report or `notes.json` that is a symlink out of it is never read, nor written through.
+- **The page,** `tools/reel/site/` (`index.html`, `review.css`, `review.js`), is static files, committed as they are. It loads nothing from the network: its own files only, in the system font stack, under a content security policy that admits nothing else. Every text from a run is escaped.
+- **The architecture diagram** draws the engine reading the prototypes and saving the notes (reel → knowledge), and its note names the review page.
+- **Tests,** `tools/reel/tests/serve.test.mjs`: the list, a reel's page with its chapters and cards (the API and the page's own markup), a note saved, keep or remove, a non-local `Host`, a foreign `Origin`, paths that leave the folder, two and eight notes at once, HTTP Range, and a page that loads nothing.
+
 ## 0.69.0 — Pinned tools: a Chrome, FFmpeg, Node or Kokoro update never quietly changes a video
 
 The last slice of the dark factory's videos (#174, under #164). Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D16), slice 10 of the plan. Chrome updates itself, so an update cannot be stopped: the check detects it instead.

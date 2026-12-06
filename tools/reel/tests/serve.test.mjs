@@ -1,0 +1,519 @@
+// grimoire · tests for the review page (src/reel/serve.ts, tools/reel/site/): `reel serve` started
+// through the CLI on a hand-made reels folder, and asked over HTTP as a browser would:
+//   • the list of .grimoire/reels/*, a folder that leaves it never listed;
+//   • a reel's page: its chapters, each card under its chapter with its moment from the render report,
+//     and the page's own markup (review.js) drawing them, its texts escaped;
+//   • a note saved to notes.json (written to a .part file, then renamed), and a bad note refused;
+//   • keep or remove, for an added item only (a reel `reel facts out` wrote);
+//   • a Host that is not 127.0.0.1 or localhost at the server's port refused (DNS rebinding);
+//   • a write whose Origin is not the server's own refused;
+//   • a path outside the reels folder refused: through .., its encodings, or a symlink;
+//   • two notes sent at once both land, and so do eight;
+//   • the MP4 served with HTTP Range (206), so a <video> can seek;
+//   • the page loads nothing from the network; a bad call.
+//   Run:  node tools/reel/tests/serve.test.mjs
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import http from 'node:http'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { FIXTURES, REEL, runCli, temp } from './support.mjs'
+import { listHtml, reelHtml } from '../site/review.js'
+
+const SITE = path.join(path.dirname(REEL), 'site')
+const ADDED = '20261203-110000-ledger-added'
+const ADDED_REEL = `${ADDED}-out`
+
+/** A card of cards.json, as `reel facts out` writes one. */
+const card = (id, group, kind, text, fields = {}) => ({ id, group, kind, task: null, text, cause: null, detail: null, missing: null, from: null, seq: null, scene: null, path: null, ...fields })
+
+/** The hand-made reel: three chapters, a card shown in a scene, an added item shown only on the page. */
+const DEMO_CARDS = {
+  schema: 1,
+  reel: 'r1-out',
+  runId: 'r1',
+  chapters: [
+    { id: 'got', title: 'What you got', cards: [card('got-1', 'got', 'landed', '#1 Parse the ledger', { task: '#1', detail: 'landed', from: 'landed.jsonl', scene: 'got-1', path: 'chapters[0].scenes[1]' })] },
+    {
+      id: 'added',
+      title: 'What was added',
+      cards: [
+        card('added-1', 'added', 'unplanned', 'A --quiet flag on the CLI', { from: 'recap.json', scene: 'added-1', path: 'chapters[1].scenes[0]' }),
+        card('added-2', 'added', 'outside-declared', '#1 Parse the ledger: changed <img src=x onerror=alert(1)>', { task: '#1', detail: 'outside its declared files', from: 'landed.jsonl' }),
+      ],
+    },
+    { id: 'bill', title: 'The bill and your call', cards: [card('call-1', 'call', 'decide', 'Decide on #2: resume, replan or drop', { scene: 'call-1', path: 'chapters[2].scenes[0]' })] },
+  ],
+}
+const DEMO_REPORT = {
+  schema: 1,
+  reel: 'Video out · acme/ledger#12',
+  seconds: 30,
+  chapters: [
+    { title: 'What you got', start: 0, end: 12.5 },
+    { title: 'What was added', start: 12.5, end: 20 },
+    { title: 'The bill and your call', start: 20, end: 30 },
+  ],
+  scenes: [
+    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'What you got', kind: 'title', start: 0, sec: 6 },
+    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', start: 6, sec: 6.5 },
+    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', start: 12.5, sec: 7.5 },
+    { n: 3, scene: 'chapters[2].scenes[0]', chapter: 'The bill and your call', kind: 'ask', start: 20, sec: 10 },
+  ],
+}
+/** The MP4's bytes: a pattern, so any range of it is known. */
+const VIDEO = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
+
+/** The demo reel as the API serves it: each card with its moment and whether it can be kept or removed. */
+const DEMO_CHAPTERS = [
+  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 6, keepable: false }] },
+  {
+    id: 'added',
+    title: 'What was added',
+    start: 12.5,
+    end: 20,
+    cards: [
+      { ...DEMO_CARDS.chapters[1].cards[0], at: 12.5, keepable: true },
+      { ...DEMO_CARDS.chapters[1].cards[1], at: 12.5, keepable: true }, // on the page only: its chapter's start
+    ],
+  },
+  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false }] },
+]
+
+/**
+ * A project root whose reels folder holds the demo reel, a reel `reel facts out` wrote (cards only),
+ * a stray file, a dot folder, and two symlinks that leave it: a reel folder and a file in the demo.
+ */
+async function makeRoot() {
+  const root = temp('root')
+  const reels = path.join(root, '.grimoire', 'reels')
+  const demo = path.join(reels, 'demo')
+  mkdirSync(demo, { recursive: true })
+  writeFileSync(path.join(demo, 'cards.json'), JSON.stringify(DEMO_CARDS))
+  writeFileSync(path.join(demo, 'video.mp4'), VIDEO)
+  writeFileSync(path.join(demo, 'video.mp4.report.json'), JSON.stringify(DEMO_REPORT))
+  const r = await runCli(['facts', 'out', '--run', path.join(FIXTURES, 'runs', ADDED), '--recap', path.join(FIXTURES, 'runs', 'recaps', `${ADDED}.json`), '--root', root], { ...process.env, CLAUDE_CONFIG_DIR: temp('claude') })
+  assert.equal(r.code, 0, r.stderr)
+  writeFileSync(path.join(reels, 'stray.txt'), 'not a reel')
+  mkdirSync(path.join(reels, '.hidden'))
+  const outside = path.join(root, 'outside')
+  mkdirSync(outside)
+  const secret = `secret-${randomBytes(8).toString('hex')}`
+  writeFileSync(path.join(outside, 'secret.txt'), secret)
+  writeFileSync(path.join(outside, 'cards.json'), JSON.stringify({ schema: 1, chapters: [{ id: 'x', title: secret, cards: [] }] }))
+  symlinkSync(outside, path.join(reels, 'escape'))
+  symlinkSync(path.join(outside, 'secret.txt'), path.join(demo, 'peek.json'))
+  // the newest first: the demo, then the reel facts out wrote
+  utimesSync(demo, new Date('2026-12-06T10:00:00Z'), new Date('2026-12-06T10:00:00Z'))
+  utimesSync(path.join(reels, ADDED_REEL), new Date('2026-12-05T10:00:00Z'), new Date('2026-12-05T10:00:00Z'))
+  return { root, reels, demo, outside, secret }
+}
+
+const servers = []
+after(() => {
+  for (const child of servers) child.kill('SIGTERM')
+})
+
+/** Starts `reel serve` on any free port; resolves once it printed its address. */
+function serve(root) {
+  const child = spawn(process.execPath, [REEL, 'serve', '--root', root, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  servers.push(child)
+  let out = ''
+  let err = ''
+  child.stderr.on('data', (d) => (err += d))
+  return new Promise((resolve, reject) => {
+    child.stdout.on('data', (d) => {
+      out += d
+      const m = /http:\/\/127\.0\.0\.1:(\d+)\//.exec(out)
+      if (m) resolve({ port: Number(m[1]), child, out: () => out, err: () => err })
+    })
+    child.on('exit', (code) => reject(new Error(`reel serve exited ${code} before it listened: ${err}`)))
+  })
+}
+
+/** One HTTP request, sent as written (its path is not normalized): { status, headers, body (a Buffer) }. */
+function ask(port, { method = 'GET', path: p = '/', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: p, agent: false, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
+    })
+    req.on('error', reject)
+    req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
+  })
+}
+const json = (r) => JSON.parse(r.body.toString('utf8'))
+
+/** A write as the page sends it: JSON, from the server's own origin. */
+const post = (port, p, body, headers = {}) => ask(port, { method: 'POST', path: p, body, headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}`, ...headers } })
+
+const readNotes = (dir) => JSON.parse(readFileSync(path.join(dir, 'notes.json'), 'utf8'))
+const isNow = (iso) => typeof iso === 'string' && Math.abs(Date.parse(iso) - Date.now()) < 60000
+/** A notes.json with each `at` checked to be now, then left out. */
+function withoutTimes(doc) {
+  for (const n of doc.notes) assert.ok(isNow(n.at), `${n.id}'s at: ${n.at}`)
+  for (const [id, c] of Object.entries(doc.choices)) assert.ok(isNow(c.at), `${id}'s at: ${c.at}`)
+  return { ...doc, notes: doc.notes.map(({ at, ...n }) => n), choices: Object.fromEntries(Object.entries(doc.choices).map(([id, { at, ...c }]) => [id, c])) }
+}
+
+test('the list: every reel in .grimoire/reels, the newest first, and nothing that leaves the folder', async () => {
+  const { root, reels } = await makeRoot()
+  const s = await serve(root)
+  assert.match(s.out(), new RegExp(`reel: the review page is at http://127\\.0\\.0\\.1:${s.port}/ \\(the reels in ${realpathSync(reels).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+
+  const page = await ask(s.port, { path: '/' })
+  assert.equal(page.status, 200)
+  assert.equal(page.headers['content-type'], 'text/html; charset=utf-8')
+  assert.match(page.body.toString(), /<script type="module" src="\/site\/review\.js"><\/script>/)
+
+  const list = await ask(s.port, { path: '/api/reels' })
+  assert.equal(list.status, 200)
+  assert.equal(list.headers['content-type'], 'application/json; charset=utf-8')
+  const addedCards = JSON.parse(readFileSync(path.join(reels, ADDED_REEL, 'cards.json'), 'utf8')).chapters.flatMap((c) => c.cards).length
+  assert.deepEqual(json(list), {
+    dir: realpathSync(reels),
+    reels: [
+      { id: 'demo', title: 'Video out · acme/ledger#12', video: 'video.mp4', seconds: 30, chapters: 3, cards: 4, notes: 0, choices: 0, updated: '2026-12-06T10:00:00.000Z' },
+      { id: ADDED_REEL, title: 'Video out · acme/ledger#12', video: null, seconds: null, chapters: 10, cards: addedCards, notes: 0, choices: 0, updated: '2026-12-05T10:00:00.000Z' },
+    ],
+  })
+
+  // the page's own markup: a link to each reel, its title escaped
+  const html = listHtml({ dir: '/x', reels: [{ id: 'a b', title: 'A <b>bold</b> run', video: null, seconds: null, chapters: 0, cards: 0, notes: 2, choices: 1, updated: '2026-12-06T10:00:00.000Z' }] })
+  assert.match(html, /<a href="\/reel\/a%20b">/)
+  assert.match(html, /A &lt;b&gt;bold&lt;\/b&gt; run/)
+  assert.doesNotMatch(html, /<b>bold<\/b>/)
+})
+
+test("a reel's page: the video, its chapters, each card under its chapter at its moment", async () => {
+  const { root } = await makeRoot()
+  const s = await serve(root)
+  const page = await ask(s.port, { path: '/reel/demo' })
+  assert.equal(page.status, 200)
+  assert.match(page.body.toString(), /<script type="module" src="\/site\/review\.js"><\/script>/)
+  assert.equal((await ask(s.port, { path: '/reel/nope' })).status, 404)
+
+  const r = await ask(s.port, { path: '/api/reels/demo' })
+  assert.equal(r.status, 200)
+  const view = json(r)
+  assert.deepEqual(view, {
+    id: 'demo',
+    title: 'Video out · acme/ledger#12',
+    video: '/reels/demo/video.mp4',
+    seconds: 30,
+    chapters: DEMO_CHAPTERS,
+    notes: { schema: 1, reel: 'demo', notes: [], choices: {} },
+    missing: [],
+  })
+  assert.equal((await ask(s.port, { path: '/api/reels/nope' })).status, 404)
+
+  // the page draws it: the player, each chapter in order with its start, each card under it with its moment
+  const html = reelHtml(view)
+  assert.match(html, /<video [^>]*src="\/reels\/demo\/video\.mp4"/)
+  const chapters = [...html.matchAll(/<section class="chapter[^"]*" data-chapter="([^"]+)" data-start="([^"]+)" data-end="([^"]+)"/g)].map((m) => [m[1], Number(m[2]), Number(m[3])])
+  assert.deepEqual(chapters, [['got', 0, 12.5], ['added', 12.5, 20], ['bill', 20, 30]])
+  const cards = [...html.matchAll(/<article class="card[^"]*" data-card="([^"]+)" data-chapter="([^"]+)" data-at="([^"]+)"/g)].map((m) => [m[1], m[2], Number(m[3])])
+  assert.deepEqual(cards, [['got-1', 'got', 6], ['added-1', 'added', 12.5], ['added-2', 'added', 12.5], ['call-1', 'bill', 20]])
+  // keep or remove, on the added items only
+  assert.deepEqual([...html.matchAll(/<button class="choice" data-card="([^"]+)" data-choice="(keep|remove)" aria-pressed="false"[^>]*>/g)].map((m) => `${m[1]}:${m[2]}`), ['added-1:keep', 'added-1:remove', 'added-2:keep', 'added-2:remove'])
+  // a choice made shows pressed
+  const chosen = reelHtml({ ...view, notes: { ...view.notes, choices: { 'added-2': { choice: 'remove' } } } })
+  assert.deepEqual([...chosen.matchAll(/<button class="choice" data-card="added-2" data-choice="(keep|remove)" aria-pressed="(true|false)"/g)].map((m) => `${m[1]}:${m[2]}`), ['keep:false', 'remove:true'])
+  // a card's text is the run's, never markup
+  assert.match(html, /changed &lt;img src=x onerror=alert\(1\)&gt;/)
+  assert.doesNotMatch(html, /<img/)
+  assert.match(html, /<textarea id="note"/)
+
+  // with no render report, the cards cannot seek, and the page says why
+  const bare = json(await ask(s.port, { path: `/api/reels/${ADDED_REEL}` }))
+  assert.equal(bare.video, null)
+  assert.deepEqual(bare.missing, ['no MP4 in the reel\'s folder: render it with reel render', 'no render report: the cards cannot seek to their moment'])
+  assert.deepEqual(bare.chapters.map((c) => [c.id, c.start, c.end]), [['got', null, null], ['run', null, null], ['screens', null, null], ['built', null, null], ['plan', null, null], ['well-wrong', null, null], ['added', null, null], ['hard', null, null], ['quality', null, null], ['bill', null, null]])
+  assert.ok(bare.chapters.flatMap((c) => c.cards).every((c) => c.at === null))
+})
+
+test('a note is saved to notes.json, beside the reel, through a renamed .part file', async () => {
+  const { root, demo } = await makeRoot()
+  const s = await serve(root)
+  const r = await post(s.port, '/api/reels/demo/notes', { text: '  The halt card should say who to call.  ', chapter: 'got', card: 'got-1', moment: 7.25 })
+  assert.equal(r.status, 201, r.body.toString())
+  const want = { schema: 1, reel: 'demo', notes: [{ id: 'note-1', text: 'The halt card should say who to call.', moment: 7.25, chapter: 'got', card: 'got-1', about: '#1 Parse the ledger' }], choices: {} }
+  assert.deepEqual(withoutTimes(json(r).notes), want)
+  assert.deepEqual(withoutTimes(readNotes(demo)), want)
+  // a note on the whole video
+  assert.equal((await post(s.port, '/api/reels/demo/notes', { text: 'Shorter, please.' })).status, 201)
+  assert.deepEqual(withoutTimes(readNotes(demo)).notes[1], { id: 'note-2', text: 'Shorter, please.', moment: null, chapter: null, card: null, about: null })
+  assert.deepEqual(readdirSync(demo).filter((f) => f.startsWith('notes.json')), ['notes.json'])
+  assert.match(s.err(), /reel: demo: note-1 saved to notes\.json/)
+  // the reel's page reads them back
+  assert.deepEqual(withoutTimes(json(await ask(s.port, { path: '/api/reels/demo' })).notes).notes.map((n) => n.id), ['note-1', 'note-2'])
+  assert.equal(json(await ask(s.port, { path: '/api/reels' })).reels[0].notes, 2)
+
+  // a bad note is refused, and nothing is written
+  const before = readFileSync(path.join(demo, 'notes.json'), 'utf8')
+  for (const [body, error] of [
+    [{ text: '   ' }, 'a note needs its text'],
+    [{ text: 'x'.repeat(4001) }, 'a note holds 4000 characters at most'],
+    [{ text: 'x', card: 'got-9' }, 'no card got-9 in this reel'],
+    [{ text: 'x', chapter: 'nope' }, 'no chapter nope in this reel'],
+    [{ text: 'x', moment: -1 }, 'moment: a number of seconds, 0 or more'],
+    [['x'], 'a note is a JSON object'],
+  ]) {
+    const bad = await post(s.port, '/api/reels/demo/notes', body)
+    assert.deepEqual([bad.status, json(bad)], [400, { error }])
+  }
+  const notJson = await post(s.port, '/api/reels/demo/notes', '{"text":')
+  assert.equal(notJson.status, 400)
+  const plain = await post(s.port, '/api/reels/demo/notes', JSON.stringify({ text: 'x' }), { 'content-type': 'text/plain' })
+  assert.equal(plain.status, 415)
+  assert.equal(readFileSync(path.join(demo, 'notes.json'), 'utf8'), before)
+
+  // a notes.json that no longer parses (edited by hand) is never written over
+  writeFileSync(path.join(demo, 'notes.json'), '{ broken')
+  const broken = await post(s.port, '/api/reels/demo/notes', { text: 'x' })
+  assert.equal(broken.status, 409)
+  assert.match(json(broken).error, /notes\.json does not parse/)
+  assert.equal(readFileSync(path.join(demo, 'notes.json'), 'utf8'), '{ broken')
+})
+
+test('keep or remove: each added item, and only an added item', async () => {
+  const { root, reels } = await makeRoot()
+  const dir = path.join(reels, ADDED_REEL)
+  const s = await serve(root)
+  const view = json(await ask(s.port, { path: `/api/reels/${ADDED_REEL}` }))
+  const added = view.chapters.find((c) => c.id === 'added').cards
+  assert.deepEqual(added.map((c) => [c.id, c.kind, c.keepable]), [
+    ['added-1', 'kept-unplanned', true],
+    ['added-2', 'unplanned', true],
+    ['added-3', 'outside-declared', true],
+    ['added-4', 'outside-declared', true],
+  ])
+  assert.ok(view.chapters.filter((c) => c.id !== 'added').flatMap((c) => c.cards).every((c) => c.keepable === false))
+
+  assert.equal((await post(s.port, `/api/reels/${ADDED_REEL}/choices`, { card: 'added-1', choice: 'keep' })).status, 200)
+  const r = await post(s.port, `/api/reels/${ADDED_REEL}/choices`, { card: 'added-3', choice: 'remove' })
+  assert.equal(r.status, 200)
+  const want = {
+    schema: 1,
+    reel: ADDED_REEL,
+    notes: [],
+    choices: {
+      'added-1': { choice: 'keep', kind: 'kept-unplanned', task: null, text: 'A shared date helper in src/util.js' },
+      'added-3': { choice: 'remove', kind: 'outside-declared', task: '#31', text: '#31 Export a month as CSV: changed src/util.js' },
+    },
+  }
+  assert.deepEqual(withoutTimes(json(r).notes), want)
+  assert.deepEqual(withoutTimes(readNotes(dir)), want)
+  // the owner changes their mind, then takes the choice back
+  await post(s.port, `/api/reels/${ADDED_REEL}/choices`, { card: 'added-1', choice: 'remove' })
+  await post(s.port, `/api/reels/${ADDED_REEL}/choices`, { card: 'added-3', choice: null })
+  assert.deepEqual(withoutTimes(readNotes(dir)).choices, { 'added-1': { choice: 'remove', kind: 'kept-unplanned', task: null, text: 'A shared date helper in src/util.js' } })
+  assert.equal(json(await ask(s.port, { path: '/api/reels' })).reels.find((x) => x.id === ADDED_REEL).choices, 1)
+
+  for (const [body, error] of [
+    [{ card: 'got-1', choice: 'keep' }, 'got-1 is not an item added without a plan line: only those are kept or removed'],
+    [{ card: 'added-1', choice: 'maybe' }, 'choice: "keep", "remove", or null to take it back'],
+    [{ card: 'nope', choice: 'keep' }, 'no card nope in this reel'],
+  ]) {
+    const bad = await post(s.port, `/api/reels/${ADDED_REEL}/choices`, body)
+    assert.deepEqual([bad.status, json(bad)], [400, { error }])
+  }
+})
+
+test('a request whose Host is not 127.0.0.1 or localhost at the server\'s port is refused', async () => {
+  const { root, demo } = await makeRoot()
+  const s = await serve(root)
+  assert.equal((await ask(s.port, { path: '/api/reels', headers: { host: `localhost:${s.port}` } })).status, 200)
+  for (const host of [`evil.example:${s.port}`, 'evil.example', `127.0.0.1:${s.port + 1}`, '127.0.0.1', `127.0.0.1.evil.example:${s.port}`, `0.0.0.0:${s.port}`]) {
+    for (const p of ['/', '/api/reels', '/api/reels/demo', '/reels/demo/video.mp4', '/site/review.js']) {
+      const r = await ask(s.port, { path: p, headers: { host } })
+      assert.equal(r.status, 403, `${host} ${p}`)
+      assert.deepEqual(json(r), { error: 'wrong host: this server answers 127.0.0.1 and localhost at its own port only' })
+    }
+    const w = await post(s.port, '/api/reels/demo/notes', { text: 'x' }, { host, origin: `http://${host}` })
+    assert.equal(w.status, 403, host)
+  }
+  assert.equal(existsSync(path.join(demo, 'notes.json')), false)
+})
+
+test('a write whose Origin is not the server\'s own is refused', async () => {
+  const { root, demo } = await makeRoot()
+  const s = await serve(root)
+  for (const origin of ['http://evil.example', `http://127.0.0.1:${s.port + 1}`, `https://127.0.0.1:${s.port}`, `http://localhost:${s.port}`, 'null', undefined]) {
+    const headers = { 'content-type': 'application/json', ...(origin === undefined ? {} : { origin }) }
+    for (const [p, body] of [['/api/reels/demo/notes', { text: 'x' }], ['/api/reels/demo/choices', { card: 'added-1', choice: 'keep' }]]) {
+      const r = await ask(s.port, { method: 'POST', path: p, headers, body })
+      assert.deepEqual([r.status, json(r)], [403, { error: 'refused: a write comes from this server\'s own page only' }], `${origin} ${p}`)
+    }
+  }
+  // a read from another page is refused too
+  assert.equal((await ask(s.port, { path: '/api/reels/demo', headers: { origin: 'http://evil.example' } })).status, 403)
+  assert.equal(existsSync(path.join(demo, 'notes.json')), false)
+  // from localhost, its own origin is localhost's
+  const own = await post(s.port, '/api/reels/demo/notes', { text: 'x' }, { host: `localhost:${s.port}`, origin: `http://localhost:${s.port}` })
+  assert.equal(own.status, 201)
+  // any other method is refused
+  assert.equal((await ask(s.port, { method: 'PUT', path: '/api/reels/demo/notes', headers: { origin: `http://127.0.0.1:${s.port}` } })).status, 405)
+  assert.equal((await ask(s.port, { method: 'OPTIONS', path: '/api/reels/demo/notes', headers: { origin: 'http://evil.example' } })).status, 403)
+})
+
+test('a path outside the reels folder is refused: through .., its encodings, or a symlink', async () => {
+  const { root, outside, secret } = await makeRoot()
+  const s = await serve(root)
+  assert.equal((await ask(s.port, { path: '/reels/demo/cards.json' })).status, 200)
+  for (const p of [
+    '/reels/../../outside/secret.txt',
+    '/reels/demo/../../../outside/secret.txt',
+    '/reels/%2e%2e/%2e%2e/outside/secret.txt',
+    '/reels/%2E%2E/%2E%2E/outside/secret.txt',
+    '/reels/demo%2f..%2f..%2f..%2foutside%2fsecret.txt',
+    '/reels/demo/..%5c..%5c..%5coutside%5csecret.txt',
+    '/reels/escape/secret.txt',
+    '/reels/demo/peek.json',
+    '/api/reels/escape',
+    '/api/reels/..',
+    '/api/reels/%2e%2e',
+    '/reel/escape',
+    '/reel/..%2f..%2foutside',
+    '/site/..%2f..%2f..%2fpackage.json',
+  ]) {
+    const r = await ask(s.port, { path: p })
+    assert.equal(r.status, 403, p)
+    assert.deepEqual(json(r), { error: 'refused: that path leaves the reels folder' }, p)
+    assert.ok(!r.body.toString().includes(secret), p)
+  }
+  assert.equal((await ask(s.port, { path: '/reels/demo/%zz' })).status, 400)
+  const w = await post(s.port, '/api/reels/escape/notes', { text: 'x' })
+  assert.equal(w.status, 403)
+  assert.equal(existsSync(path.join(outside, 'notes.json')), false)
+  const list = json(await ask(s.port, { path: '/api/reels' }))
+  assert.ok(!list.reels.some((x) => x.id === 'escape'))
+  assert.ok(!JSON.stringify(list).includes(secret))
+
+  // a reel whose own files are symlinks out of it: never read, never written through
+  const sneaky = path.join(root, '.grimoire', 'reels', 'sneaky')
+  mkdirSync(sneaky)
+  symlinkSync(path.join(outside, 'cards.json'), path.join(sneaky, 'cards.json'))
+  symlinkSync(path.join(outside, 'secret.txt'), path.join(sneaky, 'notes.json'))
+  const view = await ask(s.port, { path: '/api/reels/sneaky' })
+  assert.equal(view.status, 200)
+  assert.ok(!view.body.toString().includes(secret))
+  assert.deepEqual(json(view).missing, ["cards.json leaves the reel's folder: it is not read", "no MP4 in the reel's folder: render it with reel render", 'no render report: the cards cannot seek to their moment', "notes.json leaves the reel's folder: it is not read"])
+  assert.ok(!JSON.stringify(json(await ask(s.port, { path: '/api/reels' }))).includes(secret))
+  const through = await post(s.port, '/api/reels/sneaky/notes', { text: 'x' })
+  assert.deepEqual([through.status, json(through)], [403, { error: 'refused: that path leaves the reels folder' }])
+  assert.equal(readFileSync(path.join(outside, 'secret.txt'), 'utf8'), secret)
+})
+
+test('a key a later step wrote in notes.json is kept when a note is added', async () => {
+  const { root, demo } = await makeRoot()
+  writeFileSync(path.join(demo, 'notes.json'), JSON.stringify({ schema: 1, reel: 'demo', notes: [{ id: 'note-4', at: '2026-12-06T09:00:00.000Z', text: 'Said in the session.', moment: null, chapter: null, card: null, about: null }], choices: {}, routed: { 'note-4': 'issue #9' } }))
+  const s = await serve(root)
+  assert.equal((await post(s.port, '/api/reels/demo/notes', { text: 'Typed on the page.' })).status, 201)
+  const doc = readNotes(demo)
+  assert.deepEqual(doc.routed, { 'note-4': 'issue #9' })
+  assert.deepEqual(doc.notes.map((n) => [n.id, n.text]), [['note-4', 'Said in the session.'], ['note-5', 'Typed on the page.']])
+})
+
+test('two notes sent at once both land, and so do eight', async () => {
+  const { root, demo } = await makeRoot()
+  const s = await serve(root)
+  const two = await Promise.all(['First, at once.', 'Second, at once.'].map((text) => post(s.port, '/api/reels/demo/notes', { text })))
+  assert.deepEqual(two.map((r) => r.status), [201, 201])
+  let notes = readNotes(demo).notes
+  assert.deepEqual(notes.map((n) => n.text).sort(), ['First, at once.', 'Second, at once.'])
+  assert.deepEqual(notes.map((n) => n.id), ['note-1', 'note-2'])
+  const eight = await Promise.all(Array.from({ length: 8 }, (_, i) => post(s.port, '/api/reels/demo/notes', { text: `Note ${i}` })))
+  assert.ok(eight.every((r) => r.status === 201))
+  notes = readNotes(demo).notes
+  assert.equal(notes.length, 10)
+  assert.deepEqual(notes.map((n) => n.id), Array.from({ length: 10 }, (_, i) => `note-${i + 1}`))
+  assert.deepEqual(notes.slice(2).map((n) => n.text).sort(), Array.from({ length: 8 }, (_, i) => `Note ${i}`))
+  assert.deepEqual(readdirSync(demo).filter((f) => f.startsWith('notes.json')), ['notes.json'])
+})
+
+test('the MP4 is served with HTTP Range, so the video can seek', async () => {
+  const { root } = await makeRoot()
+  const s = await serve(root)
+  const whole = await ask(s.port, { path: '/reels/demo/video.mp4' })
+  assert.equal(whole.status, 200)
+  assert.equal(whole.headers['content-type'], 'video/mp4')
+  assert.equal(whole.headers['accept-ranges'], 'bytes')
+  assert.equal(whole.headers['content-length'], '5000')
+  assert.ok(whole.body.equals(VIDEO))
+  for (const [range, start, end] of [['bytes=100-199', 100, 199], ['bytes=4990-', 4990, 4999], ['bytes=-10', 4990, 4999], ['bytes=4000-9999', 4000, 4999], ['bytes=0-0', 0, 0]]) {
+    const r = await ask(s.port, { path: '/reels/demo/video.mp4', headers: { range } })
+    assert.equal(r.status, 206, range)
+    assert.equal(r.headers['content-range'], `bytes ${start}-${end}/5000`, range)
+    assert.equal(r.headers['content-length'], String(end - start + 1), range)
+    assert.ok(r.body.equals(VIDEO.subarray(start, end + 1)), range)
+  }
+  const head = await ask(s.port, { method: 'HEAD', path: '/reels/demo/video.mp4', headers: { range: 'bytes=10-19' } })
+  assert.deepEqual([head.status, head.headers['content-range'], head.headers['content-length'], head.body.length], [206, 'bytes 10-19/5000', '10', 0])
+  const beyond = await ask(s.port, { path: '/reels/demo/video.mp4', headers: { range: 'bytes=5000-' } })
+  assert.deepEqual([beyond.status, beyond.headers['content-range']], [416, 'bytes */5000'])
+  // a range it does not read is ignored: the whole file
+  for (const range of ['bytes=20-10', 'items=0-5', 'bytes=0-5,10-15']) {
+    const r = await ask(s.port, { path: '/reels/demo/video.mp4', headers: { range } })
+    assert.deepEqual([r.status, r.body.length], [200, 5000], range)
+  }
+  // only what a reel holds is served: no page, no script
+  writeFileSync(path.join(root, '.grimoire', 'reels', 'demo', 'page.html'), '<script>alert(1)</script>')
+  assert.equal((await ask(s.port, { path: '/reels/demo/page.html' })).status, 404)
+})
+
+test('the page loads nothing from the network: its own files only, and a policy that says so', async () => {
+  const { root } = await makeRoot()
+  const s = await serve(root)
+  const files = readdirSync(SITE).sort()
+  assert.deepEqual(files, ['index.html', 'review.css', 'review.js'])
+  for (const file of files) {
+    const text = readFileSync(path.join(SITE, file), 'utf8')
+    assert.doesNotMatch(text, /https?:\/\/|(?:src|href)=["']?\/\/|@import|url\(\s*["']?(?!data:)[a-z]+:/i, file)
+    const r = await ask(s.port, { path: `/site/${file}` })
+    assert.equal(r.status, 200, file)
+    assert.equal(r.body.toString(), text, file)
+  }
+  const page = await ask(s.port, { path: '/' })
+  assert.equal(page.headers['content-security-policy'], "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+  for (const r of [page, await ask(s.port, { path: '/api/reels' }), await ask(s.port, { path: '/reels/demo/video.mp4' })]) {
+    assert.equal(r.headers['x-content-type-options'], 'nosniff')
+    assert.equal(r.headers['cross-origin-resource-policy'], 'same-origin')
+    assert.equal(r.headers['access-control-allow-origin'], undefined)
+    // never no-referrer: under it a browser may send a write's Origin as null, and the write is refused
+    assert.equal(r.headers['referrer-policy'], 'same-origin')
+  }
+  assert.equal((await ask(s.port, { path: '/site/nope.js' })).status, 404)
+  assert.equal((await ask(s.port, { path: '/nope' })).status, 404)
+})
+
+test('a bad call: an unknown flag, a port out of range, a root that is no folder', async () => {
+  for (const [args, message] of [
+    [['serve', '--nope', 'x'], /--nope is not an option of serve/],
+    [['serve', '--port', '70000'], /--port: a port from 0 to 65535, not "70000"/],
+    [['serve', '--port'], /--port needs a value/],
+    [['serve', '--root', path.join(temp('root'), 'nope')], /--root .*nope: no such folder/],
+  ]) {
+    const r = await runCli(args, process.env)
+    assert.equal(r.code, 2, args.join(' '))
+    assert.match(r.stderr, message)
+    assert.match(r.stderr, /usage: reel serve \[--root <dir>\] \[--port <n>\]/)
+  }
+  const help = await runCli(['--help'], process.env)
+  assert.match(help.stdout, /reel serve \[--root <dir>\] \[--port <n>\]/)
+})
+
+test('an empty project: the list says where reels go, and SIGTERM stops the server', async () => {
+  const root = temp('empty')
+  const s = await serve(root)
+  assert.deepEqual(json(await ask(s.port, { path: '/api/reels' })), { dir: path.join(realpathSync(root), '.grimoire', 'reels'), reels: [] })
+  const code = await new Promise((resolve) => {
+    s.child.on('exit', (c) => resolve(c))
+    s.child.kill('SIGTERM')
+  })
+  assert.equal(code, 0)
+  assert.match(s.err(), /reel: stopped by SIGTERM/)
+})
