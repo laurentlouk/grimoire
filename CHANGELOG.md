@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.65.0 — the journal records why a task did not land, and what each fix round was for
+
+A run's journal said that a task failed and that a fix round ran, never why. A report made from the journal after the run had no cause to show. This is the journal's half of decision D11 in the dark factory's design (`docs/specs/2026-12-05-dark-factory-videos-design.md`), slice 2 of its plan.
+
+- **`settle` gains `reason`** when its status is not a landed one. It is the text the engine holds when it settles, in one line of at most 300 characters, with paths made relative to the checkout:
+  - a task its implementer could not do (`BLOCKED`, `NEEDS_CONTEXT`): its concerns, its question, else its summary;
+  - a review or a precheck that failed it (`SPEC_FAILED`, `QUALITY_FAILED`, `PRECHECK_FAILED`): the findings that gated it, each after its file and line. The review keeps them as `gating`, verified, so a finding the verifier overturned is never named;
+  - a review stage that ended otherwise, on a fix the implementer could not make or a guard that refused the fix: the stage's summary;
+  - a harness failure: what the integrate step said (`MERGE_CONFLICT`, `FENCED`), the error (`ERROR`), an agent that returned nothing (`DIED`), or the lens that never answered (`REVIEWERS_UNAVAILABLE`).
+  - A landed task's `settle` has none, even one that landed with concerns.
+- **`fix` gains `issues`**: the gating findings' issue texts, at most five, each clipped to 160 characters. `findings` still counts them all.
+- **Both fit `emit`'s clip** of 300 characters a string, so the journal holds them as they were built.
+- **No time field.** The engine has no clock. Each task's times come from the transcripts, in slice 3.
+- **The readers read the new journal as before.** `scripts/live.mjs` still prints neither field. `scripts/render-logs.mjs` keeps both in the page's data, where the search finds them, but its timeline does not print them yet. `scripts/policy-counterfactual.mjs` reads the statuses and the fix rounds as before. Each one's test now runs on a journal with the new fields.
+- **Docs**: the journal's section of `workflows/README.md` names both fields, and the logs skill answers "why did it fail?" from the last `settle`.
+- **Tests**: `workflows/tests/journal-causes.test.mjs` drives the engine with stubbed agents and reads each journal flush's events. It covers a blocked task, a failing review gate with seven findings and the fix round it bought, a failing precheck, an agent that returned nothing, reviewers that never answered, and landed tasks.
+
 ## 0.64.0 — reel: grimoire's own video engine renders a storyboard
 
 The first slice of the dark factory's videos (#165, under #164): a pitch video before a build, and a report video after it. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D1, D3, D4), plan `docs/plans/2026-12-05-dark-factory-videos-plan.md`. The engine is the spike's, copied in from the main checkout's prototype, never imported.
@@ -38,6 +55,7 @@ The first slice of the dark factory's videos (#165, under #164): a pitch video b
   - **`npm run reel:verify`** (`scripts/reel-verify.mjs`, modelled on `sigma:verify`) runs them with `REEL_VERIFY=1`, so nothing may skip. On a clean tree, it stamps `tools/reel/.verify-green`.
 - **The diagram** draws the video engine inside the plugin's boundary (`docs/architecture/grimoire.architecture.json`, delta A1).
 - **Demo:** the spike's `video-in.json`, rendered from the repository with Kokoro's voices. It runs 3:29.9, with 11 scenes, 5 chapters and 11 voiced lines. 967 of its 6,297 frames were captured, in 2.5 minutes on the owner's Mac.
+
 
 ## 0.63.1 — Sigma: a folder left out of the board leaves out only the pages that render from it
 

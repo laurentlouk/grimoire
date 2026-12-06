@@ -80,7 +80,7 @@ writeRun('run-alpha', { project: 'PROJ-1', meta: metaA, startedAt: iso(2), updat
   { type: 'review', task: 'T-1', stage: 'spec', persona: 'qa', verdict: 'PASS', gating: 0, advisory: 1, round: 1 },
   { type: 'review', task: 'T-1', stage: 'spec', persona: 'data', verdict: 'FAIL', gating: 1, advisory: 0, round: 1 },
   { type: 'verify', task: 'T-1', stage: 'spec', round: 1, confirmed: 1, overturned: 0, reasons: [] },
-  { type: 'fix', task: 'T-1', stage: 'spec', round: 1, model: 'sonnet', findings: 1 },
+  { type: 'fix', task: 'T-1', stage: 'spec', round: 1, model: 'sonnet', findings: 1, issues: [XSS] },
   { type: 'guard', task: 'T-1', stage: 'spec', round: 1, decision: 'PASS', reason: 'finding addressed' },
   { type: 'resolve', task: 'T-1', scout: 'codebase-scout', answered: true, question: XSS },
   { type: 'settle', task: 'T-1', repo: 'api', status: 'DONE' },
@@ -161,6 +161,7 @@ try {
   const alpha = data && data.runs.find((x) => x.runId === 'run-alpha')
   ok(alpha && alpha.badLines === 2 && alpha.events.length === 17, 'the malformed lines are counted (2) and skipped')
   ok(alpha && alpha.events.some((e) => e.question === XSS), 'the agent-written string survives intact as data')
+  ok(alpha && alpha.events.some((e) => e.type === 'fix' && Array.isArray(e.issues) && e.issues[0] === XSS), "a fix's issues (0.65.0) are kept as data too")
   const beta = data && data.runs.find((x) => x.runId === 'run-beta')
   ok(beta && beta.events.some((e) => e.type === 'mystery.event' && e.weird.nested === 'raw-field-value'), 'unknown event types and fields are kept raw')
   ok(beta && beta.events.length === 16 && beta.events.every((e, i) => e.seq === i + 1), 'chunks are merged and sorted by seq (16 events, 1..16)')
@@ -497,7 +498,7 @@ try {
     { type: 'run.start', project: 'P6', mode: 'execute', meta: meta7, repos: ['api'] },
     { type: 'review', task: 'H-1', stage: 'spec', persona: 'Spec Hawk', verdict: 'FAIL', gating: 1, advisory: 0, round: 0 },
     { type: 'settle', task: 'H-1', repo: 'api', status: 'DONE' },
-    { type: 'settle', task: 'H-2', repo: 'api', status: 'SPEC_FAILED' },
+    { type: 'settle', task: 'H-2', repo: 'api', status: 'SPEC_FAILED', reason: 'src/routes.ts:4 — the route is /order, the spec names /orders' },
     { type: 'gate', repo: 'api', status: 'GATE_FAILED', applies: true, prUrl: '' },
     { type: 'halt', reason: 'gate failed twice' },
   ])

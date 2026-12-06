@@ -2786,6 +2786,27 @@ function failureDetail(r) {
   return '  (no detail captured)'
 }
 
+const REASON_CHARS = 300
+function settleReason(r) {
+  if (landed(r)) return null
+  const impl = r.impl || {}
+  const review = r.review || {}
+  const at = (f) => (str(f.file) && f.file !== '?' ? `${f.file}${f.line ? `:${f.line}` : ''} — ` : '')
+  let why = null
+  if (r.status === 'BLOCKED') why = str(impl.concerns) || str(impl.summary)
+  else if (r.status === 'NEEDS_CONTEXT') why = str(impl.question) || str(impl.concerns) || str(impl.summary)
+  else if (r.status === 'DIED') why = r.late ? 'the agent ran past its soft time limit, then returned nothing' : 'the agent returned nothing: a terminal API error, a spend limit or a skip'
+  else if (r.status === 'ERROR') why = str(r.error)
+  else if (r.status === 'MERGE_CONFLICT' || r.status === 'FENCED') why = r.integrate ? [str(r.integrate.status), str(r.integrate.detail)].filter(Boolean).join(': ') : 'the integrate dispatch returned nothing'
+  else if (r.status === 'REVIEWERS_UNAVAILABLE') why = str(review.summary) || 'every reviewer returned nothing'
+  else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
+  else why = str(review.summary) || str(impl.concerns) || str(impl.summary) || str(r.error)
+  return trim(scrubPaths(why || '(no cause captured)'), REASON_CHARS)
+}
+const FIX_ISSUES = 5
+const ISSUE_CHARS = 160
+const fixIssues = (findings) => findings.slice(0, FIX_ISSUES).map((f) => trim(scrubPaths(str(f.issue) || '(no issue text)'), ISSUE_CHARS))
+
 const telemetry = []
 let stepNo = 0
 const spentTokens = () => {
@@ -4508,6 +4529,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     aggregate = {
       verdict: gate.length ? 'FAIL' : 'PASS',
       findings,
+      ...(gate.length ? { gating: gate } : {}),
       advisory,
       summary: gate.length
         ? `${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` +
@@ -4620,7 +4642,7 @@ function watchBlocked(out) {
 async function dispatchImpl(task, fixFindings, resolved, label, stage) {
   const writer = { kind: 'writer', task: task.id, repo: task.repo, lane: task.lane === 'worktree' }
   const model = modelFor(task)
-  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length })
+  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length, issues: fixIssues(fixFindings) })
   let out = await agentT(implPrompt(task, fixFindings, resolved), {
     label,
     phase: 'Implement',
@@ -4913,7 +4935,7 @@ async function runTask(task) {
       if (p >= MAX_PRECHECK_FIXES) {
         precheckStats.exhausted++
         log(`   · ${task.id}: precheck FAIL after ${p} fix(es) — ${problems.length} problem(s); the panel is not paid`)
-        return { id: task.id, repo: task.repo, status: 'PRECHECK_FAILED', impl, review: { verdict: 'FAIL', findings: asFindings, summary: pc.summary || `${problems.length} structural problem(s) before review` } }
+        return { id: task.id, repo: task.repo, status: 'PRECHECK_FAILED', impl, review: { verdict: 'FAIL', findings: asFindings, gating: asFindings, summary: pc.summary || `${problems.length} structural problem(s) before review` } }
       }
       log(`   · ${task.id}: precheck FAIL — ${problems.length} problem(s); sending back before the panel (${p + 1}/${MAX_PRECHECK_FIXES})`)
       precheckStats.fixDispatches++
@@ -6094,7 +6116,7 @@ function settle(r) {
     if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE' })
     else {
       pendingById.delete(r.id)
-      emit('settle', { task: r.id, repo: r.repo, status: r.status })
+      emit('settle', { task: r.id, repo: r.repo, status: r.status, reason: settleReason(r) })
     }
     if (!halt) halt = { reason: `reviewers unavailable: ${(r.review && r.review.summary) || 'every reviewer returned nothing'} on ${r.id} — the reviewer agent (${pluginAgent('reviewer')}) is not dispatching; a harness failure, not a verdict on the code`, kind: 'harness' }
     log(`⛔ ${r.id} (${r.repo}) → reviewers unavailable — halting at quiescence (no replan spent)`)
@@ -6117,7 +6139,8 @@ function settle(r) {
   }
   pendingById.delete(r.id)
   const ht = hydratedById.get(r.id)
-  emit('settle', { task: r.id, repo: r.repo, status: r.status, ...(ht && ht.policy ? { policy: ht.policy } : {}), ...(ht && ht.escalatedFrom ? { escalatedFrom: ht.escalatedFrom } : {}) })
+  const why = settleReason(r)
+  emit('settle', { task: r.id, repo: r.repo, status: r.status, ...(ht && ht.policy ? { policy: ht.policy } : {}), ...(ht && ht.escalatedFrom ? { escalatedFrom: ht.escalatedFrom } : {}), ...(why ? { reason: why } : {}) })
   {
     const st = hydratedById.get(r.id) || { id: r.id }
     if (landed(r)) queueStatus(st, 'inReview')
@@ -7130,4 +7153,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 71a8a41ad85a836a01903f09f1a22e258f0290de859024490bdbb1f97f8cf285 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 debd3028780ff5521b896253e6d45091020f3cbaa95553085f8f6e1d23f00dea · do not edit: scripts/build-engine.mjs

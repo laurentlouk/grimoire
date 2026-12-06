@@ -1,0 +1,142 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  The journal records causes (0.65.0) — orchestrate-loop.js
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Run:  node workflows/tests/journal-causes.test.mjs
+//
+//  A run's journal said that a task failed and that a fix round ran, never why. A report made from
+//  the journal after the run (the dark factory's video out) had no cause to show.
+//
+//  What this locks down:
+//    • a `settle` whose status is not a landed one carries `reason`, the text the engine holds when
+//      it settles: the implementer's concerns (else its summary), the findings that failed its review
+//      gate, the precheck's problems, or the harness error (an agent that returned nothing, reviewers
+//      that never answered);
+//    • a landed task's `settle` has no `reason`, even one that landed with concerns;
+//    • a `fix` carries `issues`: the gating findings' issue texts, at most five, each clipped to
+//      160 characters, beside the count it always had;
+//    • emit's own clipping (300 characters a string) leaves both fields as they were built.
+//  Each journal flush is read as its writer reads it: the `.chunk` payload, decoded.
+import { run, by, T, impl, payloadOf, QUIET } from './support/script-harness.mjs'
+
+let PASS = 0, FAIL = 0
+const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
+const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m}${JSON.stringify(a) === JSON.stringify(b) ? '' : ` (got ${JSON.stringify(a)})`}`)
+
+// The journal on, and nothing else the scenarios do not need: no ship per landing, no tracker moves,
+// no replan (a failure stays the task's last settle).
+const ARGS = (runId, extra = {}) => ({ ...QUIET, telemetry: { enabled: true }, runId, deliver: 'end', builtinEnvChecks: false, trackerStatus: false, maxReplans: 0, ...extra })
+
+// A writer that confirms what it was sent and keeps each event once (a resent chunk repeats its seqs).
+function journal() {
+  const bySeq = new Map()
+  const lines = (s) => (s || '').split('\n').filter((l) => l.trim())
+  const write = (p) => {
+    const chunk = payloadOf(p, 'chunk') || ''
+    const rj = payloadOf(p, 'runjson')
+    for (const l of lines(chunk)) {
+      const e = JSON.parse(l)
+      if (!bySeq.has(e.seq)) bySeq.set(e.seq, e)
+    }
+    return { writer: 'ok', runDir: '.grimoire/runs/jc', lines: lines(chunk).length, bytes: Buffer.byteLength(chunk), runJson: rj ? 'ok' : 'kept', runJsonBytes: rj ? Buffer.byteLength(rj) : 0, landed: lines(payloadOf(p, 'landed')).length }
+  }
+  const events = () => [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+  return { events, write, all: (type, task) => events().filter((e) => e.type === type && e.task === task), last: (type, task) => events().filter((e) => e.type === type && e.task === task).pop() || null }
+}
+// Every journal flush goes to the writer; `answer` may answer any other label (undefined: not it);
+// the rest as `map` says, else the happy path.
+const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) => {
+  if (/^journal#/.test(label)) return J.write(p)
+  const a = answer(label, p, o)
+  return a !== undefined ? a : by(map)(label, p, o, calls)
+}
+
+// ── 1 · a task its implementer could not do ──
+{
+  const J = journal()
+  const concerns = 'the orders table has no owner column to scope the query by'
+  await run('J1 · a BLOCKED task: its settle carries its implementer\'s concerns', [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': { status: 'BLOCKED', summary: 'stopped before the migration', concerns } }), { args: ARGS('jc-1') })
+  const s = J.last('settle', 'PROJ-1')
+  eq(s && [s.repo, s.status, s.reason], ['api', 'BLOCKED', concerns], 'settled BLOCKED, with the concerns as its reason')
+}
+{
+  const J = journal()
+  const summary = 'the spec and the plan disagree on the route name'
+  await run('J1b · a BLOCKED task with no concerns: its summary is the reason', [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': { status: 'BLOCKED', summary } }), { args: ARGS('jc-1b') })
+  const s = J.last('settle', 'PROJ-1')
+  eq(s && [s.status, s.reason], ['BLOCKED', summary], 'the summary, when there are no concerns')
+}
+
+// ── 2 · a review gate that fails, and the fix round it bought ──
+{
+  // One quality lens fails the task with the same seven gating findings each round. One fix round
+  // (maxFixAttempts 1), then the stage is out of fixes and the task settles QUALITY_FAILED.
+  const J = journal()
+  const first = 'the retry loop never stops when the upstream keeps answering 503'
+  const long = (n) => `finding ${n}: ${'the handler swallows the error, logs nothing and retries at once; '.repeat(4)}`
+  const findings = [{ severity: 'major', file: 'src/PROJ1.ts', line: 12, issue: first }]
+    .concat([2, 3, 4, 5, 6, 7].map((n) => ({ severity: n % 2 ? 'blocker' : 'major', file: 'src/PROJ1.ts', line: n * 10, issue: long(n) })))
+  const { result } = await run('J2 · a failing review gate: seven gating findings, one fix round, then QUALITY_FAILED', [T('PROJ-1')],
+    respond(J, { 'fix:PROJ-1:quality#1': impl('bbbbbbb', 'aaaaaaa', 'fixed'), 'guard:PROJ-1#1': { decision: 'RE_REVIEW', reason: 'the loop still retries' } },
+      (label) => (/^break-it:PROJ-1\b/.test(label) ? { verdict: 'FAIL', findings, summary: 'seven problems' } : undefined)),
+    { args: ARGS('jc-2', { maxFixAttempts: 1 }) })
+  ok(result.needsAttention.some((r) => r.id === 'PROJ-1' && r.status === 'QUALITY_FAILED'), 'the task failed its quality gate')
+
+  const fixes = J.all('fix', 'PROJ-1')
+  eq(fixes.map((f) => [f.stage, f.findings]), [['quality', 7]], 'one fix round, for the seven findings')
+  const issues = (fixes[0] && fixes[0].issues) || []
+  ok(Array.isArray(issues) && issues.length === 5, `the fix carries five issues, not seven (${issues.length})`)
+  ok(issues.every((i) => typeof i === 'string' && i.length <= 160), `each issue at most 160 characters (${issues.map((i) => i.length).join(', ')})`)
+  eq(issues[0], first, 'a short issue is kept whole')
+  ok(issues[1] && issues[1].length === 160 && issues[1].endsWith('…') && issues[1].startsWith('finding 2: the handler swallows'), 'a long one is clipped to 160, its start kept: emit\'s 300-character clip left it alone')
+
+  const s = J.last('settle', 'PROJ-1')
+  ok(s && s.status === 'QUALITY_FAILED', `the task settled QUALITY_FAILED (${s && s.status})`)
+  ok(s && typeof s.reason === 'string' && s.reason.startsWith(`src/PROJ1.ts:12 — ${first}; src/PROJ1.ts:20 — finding 2:`), `its reason is the gate's failure: the gating findings, where each is (${s && s.reason})`)
+  ok(s && typeof s.reason === 'string' && s.reason.length <= 300, `the reason fits emit's clip, so it reads as built (${s && s.reason && s.reason.length})`)
+}
+
+// ── 3 · landed tasks ──
+{
+  const J = journal()
+  const withConcerns = { ...impl('bbbbbbb', 'aaaaaaa'), status: 'DONE_WITH_CONCERNS', concerns: 'the cache is cold on the first call' }
+  const { result } = await run('J3 · landed tasks: no reason, even one that landed with concerns', [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })],
+    respond(J, { 'impl:PROJ-2': withConcerns }), { args: ARGS('jc-3') })
+  eq(result.done.map((d) => d.id), ['PROJ-1', 'PROJ-2'], 'both landed')
+  const settles = ['PROJ-1', 'PROJ-2'].map((id) => J.last('settle', id))
+  eq(settles.map((s) => s && s.status), ['DONE', 'DONE_WITH_CONCERNS'], 'settled DONE and DONE_WITH_CONCERNS')
+  ok(settles.every((s) => s && !('reason' in s)), 'neither settle has a reason')
+}
+
+// ── 4 · a precheck that keeps failing, and an agent that returns nothing ──
+{
+  const J = journal()
+  const problem = { check: 'stub', file: 'src/PROJ1.ts', line: 3, issue: 'the handler returns a hard-coded list' }
+  await run('J4 · a precheck that fails after its fix: the settle carries the precheck\'s problems', [T('PROJ-1')],
+    respond(J, { 'fix:PROJ-1:precheck#1': impl('bbbbbbb', 'aaaaaaa', 'fixed') }, (label) => (/^precheck:PROJ-1\b/.test(label) ? { verdict: 'FAIL', problems: [problem], summary: 'a stub' } : undefined)),
+    { args: ARGS('jc-4', { precheck: true }) })
+  eq(J.all('fix', 'PROJ-1').map((f) => [f.stage, f.issues]), [['precheck', [problem.issue]]], 'the precheck\'s fix carries its problem as its issue')
+  const s = J.last('settle', 'PROJ-1')
+  eq(s && [s.status, s.reason], ['PRECHECK_FAILED', `src/PROJ1.ts:3 — ${problem.issue}`], 'PRECHECK_FAILED, with the problem and where it is')
+}
+{
+  const J = journal()
+  await run('J4b · an implementer that returns nothing: the settle says the agent returned nothing', [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': null }), { args: ARGS('jc-4b') })
+  const s = J.last('settle', 'PROJ-1')
+  ok(s && s.status === 'DIED' && /^the agent returned nothing/.test(s.reason || ''), `DIED, with the harness error (${s && s.reason})`)
+}
+
+// ── 5 · the other settle site: reviewers that never answered ──
+{
+  const J = journal()
+  await run('J5 · reviewers that never answer: the settle carries the harness failure', [T('PROJ-1')],
+    respond(J, {}, (label, p, o) => (/^(Spec|Quality) review$/.test(o.phase || '') && !/^guard:/.test(label) ? null : undefined)), { args: ARGS('jc-5') })
+  const s = J.last('settle', 'PROJ-1')
+  ok(s && s.status === 'REVIEWERS_UNAVAILABLE' && /lens\(es\) .+ returned nothing, 2 time\(s\)$/.test(s.reason || ''), `REVIEWERS_UNAVAILABLE, with which lens never answered (${s && s.reason})`)
+}
+
+console.log(`\n${PASS} passed, ${FAIL} failed`)
+if (FAIL) process.exit(1)

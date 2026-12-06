@@ -1898,6 +1898,11 @@ Every decision is an event.
 
 - `budget` has `kind: 'cost'` for maxCost, `'judge'` when the stuck judges' budget stops them.
 - `replan` carries the `cause` and `halt` its `kind`.
+- `settle` carries `reason` (from 0.65.0) when its status is not a landed one. It says why the task
+  did not land, in one line of at most 300 characters: the implementer's concerns, the findings
+  that failed its review or precheck, or the harness error.
+- `fix` carries `issues` (from 0.65.0): the gating findings' issue texts, at most five, each at most
+  160 characters. `findings` still counts them all.
 
 **Events added along the way:**
 

@@ -92,6 +92,8 @@ Where each answer lives:
   - The `route` event carries the selector's `reason`, and whether it was a `fallback`.
   - An `escalate` event carries `from`, `to` and `reason`.
 - **"Why did T-12 take three fix rounds?"** → that task's `review`, `verify`, `fix` and `guard` events, in `seq` order.
+  - From 0.65.0, each `fix` event carries `issues`: what that round was sent to fix, at most five.
+- **"Why did T-12 fail?"** → its last `settle` event. From 0.65.0, a task that did not land has a `reason` there: the implementer's concerns, the findings that failed it, or the harness error.
 - **"Why did it halt?"** → `grep -E '"type":"(halt|replan|budget|env)"'`, and the `status`, `summary.halt` and `checkpoint` in `run.json`.
   - The `halt` event's `kind` says what kind of stop it was: `environment`, `wedged`, `harness`, `budget`, or none.
   - Each `replan` carries the `cause` the replanner named.
