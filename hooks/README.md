@@ -56,6 +56,7 @@ Commands are split the way the shell would: `;`, `&&`, `||`, `|`, newlines, `$(�
   - its name could become `pick.json`: `$X.json`, `pick.$(…)`, `` `…` ``, `p*.json`, or a name that is only a variable;
   - its folder is a prototype folder, or reads `docs/prototypes/<id>`, with its literal start in the project or unknown (`$ROOT/docs/prototypes/$ID/`).
 - A literal name passes, even in a folder built at run time: the prototype skill writes `docs/prototypes/$ID/a-design.md`.
+- The project's roots are the pick hooks' own (`pick-roots.mjs`): `CLAUDE_PROJECT_DIR`, else `cwd`, and its repository's worktrees.
 - Reading it, `git add` and a copy of it elsewhere pass.
 - This rule runs before the config is read. `guard.enabled: false` does not lift it, and neither does `GRIMOIRE_GUARD_ALLOW=1`.
 - It fails closed. An error of its own, on a call that mentions `prototypes` or `pick`, refuses the call. With no `node`, `guard.sh` refuses a call that mentions `docs/prototypes`, and lets every other call through.
@@ -227,7 +228,7 @@ The economy hook learns these from finished work, with no model, through microso
 
 The factory shows the owner two prototypes, A and B, then asks for a pick. A build on a prototype's spec must wait for that pick. Two hooks hold it, with no config key and no environment variable to turn them off. Their five files, the wrappers and `pick-roots.mjs` included, are in the harness manifest's `SURFACE`, so CI sees any edit to them.
 
-Both work inside the project only: the payload's `cwd`, `CLAUDE_PROJECT_DIR` and every git worktree of their repositories (`pick-roots.mjs`). That is where the guard protects `pick.json`.
+The guard's pick rule and both hooks take the project's roots from one function (`pick-roots.mjs`): `CLAUDE_PROJECT_DIR` when it is absolute, else the payload's `cwd`, plus the git worktrees of its repository. A pick counts only in `<root>/docs/prototypes/<id>`, the folder the guard protects.
 
 **The record** (`pick-record.mjs`, `PostToolUse` on `AskUserQuestion`):
 
@@ -237,7 +238,7 @@ Both work inside the project only: the payload's `cwd`, `CLAUDE_PROJECT_DIR` and
   - or a typed answer that starts with one, then a separator and notes: `Neither: too slow on mobile`.
 - Notes also come from `tool_response.annotations["<question text>"].notes`.
 - It writes `{ "schema": 1, "prototype", "pick": "a" | "b" | "neither", "notes", "at", "via": "AskUserQuestion" }`, atomically, over any earlier pick.
-- An absolute folder in the question's text counts only inside the project.
+- An absolute folder in the question's text counts only inside the project, and only as `<root>/docs/prototypes/<id>`.
 - A factory pick it cannot read writes nothing and exits 2 with one `grimoire pick: no pick recorded:` line. That covers a missing answer, an answer that is no offered pick, a multi-select question, and a folder that is missing or outside the project. The session sees the line and asks again.
 
 **The gate** (`pick-gate.mjs`, `PreToolUse` on `Workflow`):
@@ -245,11 +246,12 @@ Both work inside the project only: the payload's `cwd`, `CLAUDE_PROJECT_DIR` and
 - It reads `tool_input.args.specPath`, as orchestrate launches `Workflow({ scriptPath, args })`.
 - A spec is prototype-born when it sits in `docs/prototypes/<id>/`, or carries the marker `<!-- grimoire:prototype <id> <a|b> -->`. Its variant is the marker's, else its name (`a-design.md`, `b-design.md`).
 - A prototype-born spec needs `docs/prototypes/<id>/pick.json` with `prototype` equal to `<id>` and `pick` equal to its variant. Otherwise it exits 2 with one `grimoire pick gate:` line that names the missing pick.
-- It reads that folder only inside the project. An `args.root` outside the project is ignored.
+- The id must be a folder name: letters, digits, `.`, `_` and `-`, never `.` or `..`. A marker that names another id than the spec's own folder is refused.
+- It reads the pick only in `<root>/docs/prototypes/<id>`. An `args.root` outside the project is ignored.
 - Any other spec, and a launch with no `specPath`, passes at once.
 - It fails closed. These are refused:
   - a prototype-born spec whose variant, folder or pick cannot be read;
-  - a prototype-born spec whose folder is outside the project;
+  - a prototype-born spec whose id is no folder name, or whose folder is not `<root>/docs/prototypes/<id>`;
   - a broken marker;
   - a payload it cannot read that names a prototype;
   - with no `node`, or when `node` fails, a launch that names a spec.

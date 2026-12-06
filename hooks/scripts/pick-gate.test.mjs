@@ -172,8 +172,8 @@ console.log('\n6. The record writes the pick from the answer')
   r = run(RECORD, post((p) => { p.tool_response = JSON.stringify(p.tool_response); return p }))
   ok(r.code === 0 && readPick()?.pick === 'b', 'a tool_response given as a JSON string is read')
   const outside = JSON.parse(FIXTURE_POST.replaceAll('/project', SANDBOX).replaceAll('(docs/prototypes/', `(${PROJ}/docs/prototypes/`))
-  r = run(RECORD, JSON.stringify({ ...outside, tool_response: { ...outside.tool_response, answers: { [outside.tool_input.questions[0].question]: 'A' } } }), { ...process.env, CLAUDE_PROJECT_DIR: '' })
-  ok(r.code === 0 && readPick()?.pick === 'a', 'a question naming the folder by absolute path is recorded there, whatever the cwd')
+  r = run(RECORD, JSON.stringify({ ...outside, tool_response: { ...outside.tool_response, answers: { [outside.tool_input.questions[0].question]: 'A' } } }), { ...process.env, CLAUDE_PROJECT_DIR: PROJ })
+  ok(r.code === 0 && readPick()?.pick === 'a', 'a question naming the folder by absolute path is recorded there, from a cwd elsewhere, with CLAUDE_PROJECT_DIR the project')
 }
 
 console.log('\n7. The record leaves every other question alone')
@@ -241,6 +241,9 @@ console.log('\n10. Registered, with no switch, and watched by the manifest')
   ok(['pick-gate.sh', 'pick-gate.mjs', 'pick-record.sh', 'pick-record.mjs', 'pick-roots.mjs'].every((f) => SURFACE.includes(`hooks/scripts/${f}`)), 'all five files join the harness manifest SURFACE')
   const said = ['pick-gate.mjs', 'pick-record.mjs', 'pick-roots.mjs'].map((f) => readFileSync(path.join(HERE, f), 'utf8')).join('\n')
   ok(!/loadConfig|readConfig|GRIMOIRE_[A-Z_]*/.test(said), 'neither hook, nor the roots they share, reads a config key or a GRIMOIRE_ variable')
+  const SHARED = /import \{[^}]*\bprojectRoots\b[^}]*\} from '\.\/pick-roots\.mjs'/
+  const uses = ['guard.mjs', 'pick-gate.mjs', 'pick-record.mjs'].filter((f) => SHARED.test(readFileSync(path.join(HERE, f), 'utf8')))
+  ok(uses.length === 3, `the guard, the gate and the record take their roots from one function, projectRoots in pick-roots.mjs (${uses.join(', ') || 'none'})`)
 }
 
 console.log('\n11. The gate reads a pick only inside the project, where the guard protects it')
@@ -272,6 +275,64 @@ console.log('\n12. The record writes a pick only inside the project')
   const r = run(RECORD, JSON.stringify(p))
   ok(r.code === 2 && oneLine(r, 'grimoire pick: no pick recorded') && r.err.includes('outside the project'), 'a question naming a folder outside the project by absolute path: exit 2, saying why')
   ok(!existsSync(path.join(EV, 'docs', 'prototypes', 'z', 'pick.json')), 'and nothing is written there')
+}
+
+console.log('\n13. The id is checked, and the folder must be exactly <root>/docs/prototypes/<id>')
+{
+  const pickAt = (dir, prototype) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'pick.json'), JSON.stringify({ schema: 1, prototype, pick: 'b' })) }
+  pickAt(path.join(PROJ, 'src'), '../../src') // where docs/prototypes/../../src lands, above docs/specs
+  writeFileSync(path.join(PROJ, 'docs', 'specs', 'climb-design.md'), `# Climb\n\n${marker('../../src', 'b')}\n`)
+  let r = gate(spec('docs/specs/climb-design.md'))
+  ok(r.code === 2 && oneLine(r, 'grimoire pick gate: ') && r.err.includes('no prototype id'), 'a marker id that climbs out of docs/prototypes (../../src): refused, though a pick sits where it lands')
+  pickAt(path.join(PROJ, 'docs'), '..')
+  writeFileSync(path.join(PROJ, 'docs', 'specs', 'dots-design.md'), `# Dots\n\n${marker('..', 'b')}\n`)
+  r = gate(spec('docs/specs/dots-design.md'))
+  ok(r.code === 2 && r.err.includes('no prototype id'), 'a marker id of "..": refused')
+  r = gate(spec(`docs/prototypes/../specs/b-design.md`))
+  ok(r.code === 2, 'a spec path whose prototype segment is "..": refused')
+  const NESTED = path.join(PROJ, 'sub', 'docs', 'prototypes', 'n')
+  pickAt(NESTED, 'n')
+  writeFileSync(path.join(NESTED, 'b-design.md'), `# N\n\n${marker('n', 'b')}\n`)
+  r = gate(spec(path.join(NESTED, 'b-design.md')))
+  ok(r.code === 2 && oneLine(r, 'grimoire pick gate: '), 'a prototype folder below the top of the project (sub/docs/prototypes/n), which the guard does not protect: refused')
+  r = gate(spec(`docs/prototypes/${ID}/mixed-design.md`))
+  ok(r.code === 2 && r.err.includes('2026-11-30-other') && r.err.includes(ID), "a marker naming another id than its folder: refused, naming both")
+}
+
+console.log('\n14. One set of roots for the gate, the record and the guard: CLAUDE_PROJECT_DIR, else cwd')
+{
+  const OTHER = path.join(SANDBOX, 'other') // another repository, holding a prototype and a pick
+  const OFOLDER = path.join(OTHER, 'docs', 'prototypes', 'o')
+  mkdirSync(OFOLDER, { recursive: true })
+  writeFileSync(path.join(OFOLDER, 'b-design.md'), `# O\n\n${marker('o', 'b')}\n`)
+  writeFileSync(path.join(OFOLDER, 'pick.json'), JSON.stringify({ schema: 1, prototype: 'o', pick: 'b' }))
+  spawnSync('git', ['-C', OTHER, 'init', '-q'])
+  const inOther = { cwd: OTHER }
+  let r = gate({ specPath: 'docs/prototypes/o/b-design.md', root: OTHER }, inOther)
+  ok(r.code === 2 && r.err.includes('outside the project'), 'cwd in another repository, CLAUDE_PROJECT_DIR set: its prototype is refused, though its pick says b')
+  r = gate(spec(path.join(OFOLDER, 'b-design.md')), inOther)
+  ok(r.code === 2, 'and so is its spec named by absolute path')
+  rmSync(path.join(OFOLDER, 'pick.json'))
+  const q = JSON.parse(FIXTURE_POST.replaceAll('/project', OTHER).replaceAll(`docs/prototypes/${ID}`, 'docs/prototypes/o'))
+  r = run(RECORD, JSON.stringify(q))
+  ok(r.code === 2 && oneLine(r, 'grimoire pick: no pick recorded') && !existsSync(path.join(OFOLDER, 'pick.json')), 'the record writes nothing in that repository, and says so')
+  writeFileSync(path.join(OFOLDER, 'pick.json'), JSON.stringify({ schema: 1, prototype: 'o', pick: 'b' }))
+
+  // Wherever the gate trusts a pick, the guard refuses a write to it, with the same payload.
+  const GUARD = path.join(HERE, 'guard.mjs')
+  const guardWrite = (file, cwd, env) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, tool_name: 'Write', tool_input: { file_path: file } }), env, encoding: 'utf8' }).status
+  const noEnvDir = { ...process.env, CLAUDE_PROJECT_DIR: '' }
+  writePick('b')
+  for (const [m, args, extra, env, file] of [
+    ['the project, from its own cwd', spec(`docs/prototypes/${ID}/b-design.md`), {}, ENV, PICK],
+    ['a linked worktree of the project', spec(path.join(SANDBOX, 'wt', 'docs', 'prototypes', 'w', 'b-design.md')), {}, ENV, path.join(SANDBOX, 'wt', 'docs', 'prototypes', 'w', 'pick.json')],
+    ['another repository, with CLAUDE_PROJECT_DIR set', { specPath: 'docs/prototypes/o/b-design.md', root: OTHER }, inOther, ENV, path.join(OFOLDER, 'pick.json')],
+    ['another repository, as the session with no CLAUDE_PROJECT_DIR', { specPath: 'docs/prototypes/o/b-design.md', root: OTHER }, inOther, noEnvDir, path.join(OFOLDER, 'pick.json')],
+  ]) {
+    const trusted = gate(args, extra, env).code === 0
+    const guarded = guardWrite(file, extra.cwd ?? PROJ, env) === 2
+    ok(!trusted || guarded, `${m}: the gate ${trusted ? 'trusts the pick, and the guard refuses a write to it' : 'refuses'}`)
+  }
 }
 
 rmSync(SANDBOX, { recursive: true, force: true })

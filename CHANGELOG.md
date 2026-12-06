@@ -8,12 +8,13 @@ The dark factory runs end to end: two prototypes pitched in video in, the owner'
   - A spec is prototype-born when it sits in `docs/prototypes/<id>/`, or carries the marker `<!-- grimoire:prototype <id> <a|b> -->`. Its variant is the marker's, else its name.
   - It needs `docs/prototypes/<id>/pick.json` with `prototype` equal to `<id>` and `pick` equal to the variant. Otherwise it exits 2 with one `grimoire pick gate:` line that names the missing pick.
   - Any other spec, and a launch with no `specPath`, passes at once.
-  - It reads a pick only inside the project: the payload's `cwd`, `CLAUDE_PROJECT_DIR` and their git worktrees (`hooks/scripts/pick-roots.mjs`), where the guard protects it. A spec whose folder is outside is refused, and an `args.root` outside is ignored.
+  - It reads a pick only in `<root>/docs/prototypes/<id>`, the folder the guard protects. The guard's pick rule and both hooks take their roots from one function (`hooks/scripts/pick-roots.mjs`): `CLAUDE_PROJECT_DIR` when absolute, else the payload's `cwd`, and its repository's worktrees.
+  - The id must be a folder name (letters, digits, `.`, `_`, `-`; never `.` or `..`). A spec whose id or folder fails is refused, and so is a marker that names another id than its folder. An `args.root` outside the project is ignored.
   - It fails closed: a variant, a folder or a pick it cannot read is refused, and so is a broken marker. Its wrapper refuses a launch that names a spec when `node` is missing or fails.
 - **The pick record** (`hooks/scripts/pick-record.mjs`, `PostToolUse` on `AskUserQuestion`) writes `pick.json` from the owner's answer.
   - It acts on a question headed `Factory pick` whose text names `docs/prototypes/<id>`. Its wrapper answers every other question without starting `node`.
   - The answer is an offered label (`A`, `B`, `Neither`, in any case), or a typed answer that starts with one: `Neither: too slow`. Notes also come from the answer's annotations.
-  - It writes `{ schema: 1, prototype, pick, notes, at, via: "AskUserQuestion" }` atomically, inside the project only: an absolute folder in the question outside it records nothing. A factory pick it cannot read writes nothing and exits 2, so the session asks again.
+  - It writes `{ schema: 1, prototype, pick, notes, at, via: "AskUserQuestion" }` atomically, only in `<root>/docs/prototypes/<id>`: a folder named anywhere else records nothing. A factory pick it cannot read writes nothing and exits 2, so the session asks again.
   - Neither hook has a switch. Their five files, with `pick-roots.mjs`, join the harness manifest's `SURFACE`.
 - **The guard refuses every tool's write to `docs/prototypes/*/pick.json`**, before it reads the config: `guard.enabled: false` and `GRIMOIRE_GUARD_ALLOW=1` leave the rule on.
   - Write, Edit, MultiEdit and NotebookEdit are refused, in every linked worktree and through a symlink.
@@ -38,7 +39,7 @@ The dark factory runs end to end: two prototypes pitched in video in, the owner'
 - **Orchestrate** counts the factory's launch after a recorded pick as the clear yes to execute.
 - **The review page** gives video in's groups and kinds their tones: a recommendation amber, a runner-up violet.
 - **Docs:** the architecture diagram gains the `pick-gate` component and its two lines (A2, A6, A7, A8). The README and the site map list the factory skill.
-- **Tests:** `hooks/scripts/pick-gate.test.mjs` (both hooks through their wrappers, with and without `node`, folders outside the project, a linked worktree), the guard's pick-file cases (on, off, with the override set, names built at run time, an injected fault, no `node`), and `tools/reel/tests/facts-in.test.mjs` (fixture prototypes, a fake `sigma` in each worktree, a base read as an option).
+- **Tests:** `hooks/scripts/pick-gate.test.mjs` (both hooks through their wrappers, with and without `node`, folders outside the project, a linked worktree, ids that climb out, a cwd in another repository, and the guard refusing a write wherever the gate trusts a pick), the guard's pick-file cases (on, off, with the override set, names built at run time, an injected fault, no `node`), and `tools/reel/tests/facts-in.test.mjs` (fixture prototypes, a fake `sigma` in each worktree, a base read as an option).
 
 ## 0.72.0 — Motion: a native iOS flow filmed on the simulator, a web flow walked, both in video out
 

@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { readConfig } from '../../scripts/project-config.mjs'
+import { projectRoots, relsIn, withinRoots } from './pick-roots.mjs'
 
 const DEFAULT_BRANCHES = ['main', 'master', 'trunk', 'develop', 'release/*']
 const PROTECTED_FILES = ['.claude/settings.json', '.claude/settings.local.json']
@@ -424,8 +425,9 @@ function checkRules(relPath, ctx, input) {
 // read, so neither guard.enabled: false nor GRIMOIRE_GUARD_ALLOW=1 lifts it. Every command is
 // parsed, so a name split by quotes is read whole. A path built at run time ($X, $(…), a glob) is
 // refused when its name could become pick.json and its folder is, or reads, docs/prototypes/<id>
-// in the project. Reads, git add and a copy of pick.json elsewhere pass. An interpreter's own
-// writes (node -e, python -c), and a variable that holds the whole folder, are not seen.
+// in the project. The project's roots are the pick hooks' own (pick-roots.mjs): CLAUDE_PROJECT_DIR,
+// else cwd, and its repository's worktrees. Reads, git add and a copy of pick.json elsewhere pass.
+// An interpreter's own writes (node -e, python -c), and a variable holding the whole folder, are not seen.
 const PICK_NAME = /pick\.json/i
 const PICK_REL = /^docs\/prototypes\/[^/]+\/pick\.json$/
 const PICK_ARG = { tee: [], touch: ['-r', '-t', '-d'], truncate: ['-s', '-r'], sed: ['-e', '-f'], gsed: ['-e', '-f'], perl: ['-e', '-E', '-M', '-I', '-x'] }
@@ -498,19 +500,15 @@ function checkPickArg(raw, dir, ctx) { // one written path, as the shell sees it
   if (!PICK_DIR.test(full)) return
   const segs = full.split('/'), k = segs.findIndex((s) => OPEN.test(s))
   const lead = k < 0 ? '' : segs.slice(0, k).join('/') // no built segment: a relative folder after `cd $X`
-  if (path.isAbsolute(lead) && !same(lead, ctx.projectDir) && !inside(ctx.projectDir, lead) && targets(path.join(lead, '_'), ctx).length === 0) return
+  if (path.isAbsolute(lead) && !withinRoots(lead, ctx.roots) && !ctx.roots.some((r) => same(r, lead) || inside(r, lead))) return
   deny(`a write to ${raw} is refused: its path is built at run time and could be docs/prototypes/<id>/pick.json, which only the pick hook records, from the answer to the factory pick question (header "Factory pick"); write to a literal file name, or leave the pick to the owner.`)
 }
 
+// A path is judged as given and by its real path (a symlink to pick.json, a symlinked folder),
+// against each of the project's roots.
 function checkPickPath(abs, ctx, built = null) {
-  const all = [abs]
-  try { const r = realpathSync(abs); if (r !== abs) all.push(r) } catch { /* not there yet */ }
-  const inReal = path.join(real(path.dirname(abs)), path.basename(abs)) // a symlinked folder
-  if (!all.includes(inReal)) all.push(inReal)
-  for (const p of all) {
-    for (const [root, q] of targets(p, ctx)) {
-      const rel = path.relative(norm(root), norm(q)).split(path.sep).join('/')
-      if (!PICK_REL.test(rel)) continue
+  for (const rel of relsIn(abs, ctx.roots)) {
+    if (PICK_REL.test(rel)) {
       if (built) deny(`a write to ${built} is refused: its name is built at run time and could be ${rel}, which only the pick hook records, from the answer to the factory pick question (header "Factory pick"); write to a literal file name, or leave the pick to the owner.`)
       deny(`writes to ${rel} are refused: only the pick hook records the owner's pick, from the answer to the factory pick question (header "Factory pick"); ask that question again, or leave the file to the owner.`)
     }
@@ -519,8 +517,8 @@ function checkPickPath(abs, ctx, built = null) {
 
 function checkPick(input, cwd, projectDir) {
   const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
-  let common // read once, and only when a written path needs it
-  const ctx = { projectDir, get commonDir() { if (common === undefined) common = git(projectDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return common } }
+  let roots // read once, and only when a written path needs them: the pick hooks' own (pick-roots.mjs)
+  const ctx = { get roots() { return (roots ??= projectRoots(cwd, process.env)) } }
   // Every command is parsed: a name split by quotes or built at run time shows only once parsed.
   if (input.tool_name === 'Bash') { checkBash(ti.command, cwd, ctx, 0, true); return }
   if (!['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name)) return

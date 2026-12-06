@@ -7,8 +7,9 @@
 // { questions, answers, annotations? }, cwd }).
 //   • It acts on a question whose header is "Factory pick" and whose text names docs/prototypes/<id>
 //     (relative to the project, or by absolute path). Every other question passes in silence.
-//   • It writes only inside the project (pick-roots.mjs: the cwd, CLAUDE_PROJECT_DIR and their git
-//     worktrees), where the guard protects pick.json. A folder named outside it records nothing.
+//   • It writes only in <root>/docs/prototypes/<id> (pick-roots.mjs: the base, CLAUDE_PROJECT_DIR
+//     else cwd, and its repository's worktrees), where the guard protects pick.json. A folder named
+//     anywhere else records nothing.
 //   • The answer is read from tool_response.answers["<question text>"]: an offered label (A, B or
 //     Neither, in any case), or a typed answer that starts with one, then a separator and notes
 //     ("Neither: too slow"). Notes also come from tool_response.annotations["<question text>"].notes.
@@ -22,7 +23,7 @@
 import { readFileSync, writeFileSync, renameSync, statSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { projectRoots, withinRoots } from './pick-roots.mjs'
+import { isPickFolder, pickBase, projectRoots, withinRoots } from './pick-roots.mjs'
 
 export const HEADER = 'Factory pick'
 const NAMED = /(\/[^\s()"'`<>]*\/)?docs\/prototypes\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/g
@@ -83,13 +84,14 @@ export function record(input, env = process.env, now = new Date()) {
 
   const cwd = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : null
   const roots = projectRoots(cwd, env)
-  if (at.prefix && !withinRoots(at.prefix, roots)) noPick(`the question names ${at.prefix}docs/prototypes/${at.id}, which is outside the project (the session's folder, CLAUDE_PROJECT_DIR and their git worktrees), where the guard does not protect pick.json`)
-  const starts = at.prefix ? [at.prefix] : [env.CLAUDE_PROJECT_DIR, cwd].filter((r) => typeof r === 'string' && path.isAbsolute(r))
+  const outside = `outside the project (CLAUDE_PROJECT_DIR, else the session's folder, and its repository's worktrees), where the guard does not protect pick.json`
+  if (at.prefix && !withinRoots(at.prefix, roots)) noPick(`the question names ${at.prefix}docs/prototypes/${at.id}, which is ${outside}`)
+  const starts = at.prefix ? [at.prefix] : [pickBase(cwd, env), cwd].filter((r) => typeof r === 'string' && path.isAbsolute(r))
   let folder = null
   for (const start of starts) {
     for (let dir = path.resolve(start); withinRoots(dir, roots); dir = path.dirname(dir)) { // up to the project's top, never past it
       const p = path.join(dir, 'docs', 'prototypes', at.id)
-      if (isDir(p) && withinRoots(p, roots)) { folder = p; break }
+      if (isDir(p) && isPickFolder(p, at.id, roots)) { folder = p; break }
       if (at.prefix || path.dirname(dir) === dir) break
     }
     if (folder) break
