@@ -78,6 +78,7 @@ import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetada
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
+import { flowOutside } from './flows.ts'
 import { FILM_USAGE, filmMain } from './film.ts'
 import { narratedMain } from './narrated.ts'
 import { readRunCost } from './run-folder.ts'
@@ -135,6 +136,8 @@ const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
 const stderrLog: Log = (line) => process.stderr.write(`${line}\n`)
+/** What a render says it wrote, on stdout: a check's render of its reference says it with its progress, on stderr. */
+const stdoutLine: Log = (line) => console.log(line)
 
 /** Where a render writes its report: beside the MP4, as `<out>.report.json`. */
 export const reportPath = (out: string): string => `${out}.report.json`
@@ -213,6 +216,18 @@ function ffmpeg(args: string[]): Promise<void> {
 
 const probeSeconds = (file: string): number => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim())
 
+/** A clip's length, and its picture's size as it plays: a clip turned a quarter has its sides swapped. */
+function probeClip(file: string): { sec: number; w: number; h: number } {
+  const p = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_entries', 'format=duration', '-of', 'json', file], { encoding: 'utf8' })) as { format?: { duration?: string }; streams?: { width?: number; height?: number; tags?: { rotate?: string }; side_data_list?: { rotation?: number }[] }[] }
+  const v = p.streams?.[0]
+  const turn = Math.abs(Number(v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0)) % 180 === 90
+  const [w, h] = [Number(v?.width) || 0, Number(v?.height) || 0]
+  return { sec: Number(p.format?.duration), w: turn ? h : w, h: turn ? w : h }
+}
+
+/** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
+const concatLine = (file: string): string => `file '${file.replace(/'/g, "'\\''")}'`
+
 /** FFmpeg's version, from its first line: ffmpeg version 4.4.8 …. */
 function ffmpegVersion(): string {
   const r = spawnSync('ffmpeg', ['-hide_banner', '-version'], { encoding: 'utf8' })
@@ -243,12 +258,15 @@ export function planScenes(reel: Reel, base: string): Timed[] {
 
 /** A scene's clip fields, for a missing file's message. */
 const clipPath = (t: Timed, slot: string): string => `${t.path}.${t.scene.kind === 'compare' ? `${slot}.clip` : 'clip'}`
+/** A clip's and a picture's path as the storyboard writes it. */
+const clipOf = (t: Timed, slot: string): string => (t.scene.kind === 'compare' ? t.scene[slot === 'a' ? 'a' : 'b'].clip : t.scene.kind === 'clip' ? t.scene.clip : '')
+const imageOf = (t: Timed, slot: string): string => (t.scene.kind === 'stills' ? (t.scene[slot === 'a' ? 'a' : 'b'].image ?? '') : '')
 
 type Slot = { name: string; x: number; y: number; w: number; h: number }
 type Fallback = { what: string; used: string; why: string }
 
 /** Renders a storyboard into an MP4 and its report, the tools checked first (`check`). Resolves to the exit code. */
-export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog, look: lookFile, check = true }: { env?: NodeJS.ProcessEnv; log?: Log; look?: string; check?: boolean } = {}): Promise<number> {
+export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog, look: lookFile, check = true, print = stdoutLine }: { env?: NodeJS.ProcessEnv; log?: Log; look?: string; check?: boolean; print?: Log } = {}): Promise<number> {
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(reelFile, 'utf8'))
@@ -266,10 +284,13 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     log(`reel: ${outArg}: the output is an .mp4 file\n${USAGE}`)
     return 2
   }
-  const scenes = planScenes(reel, dirname(resolve(reelFile)))
-  const missing = scenes.flatMap((t) => [...t.clips.filter((k) => !existsSync(k.file)).map((k) => `${clipPath(t, k.slot)}: no such file ${k.file}`), ...(t.stills ?? []).filter((k) => !existsSync(k.file)).map((k) => `${t.path}.${k.slot}.image: no such file ${k.file}`)])
-  if (missing.length > 0) {
-    log(`reel: ${reelFile} is refused:\n  ${missing.join('\n  ')}`)
+  const base = dirname(resolve(reelFile))
+  const scenes = planScenes(reel, base)
+  // a clip or a picture is read from the storyboard's folder, never from outside it, as written or through a link
+  const fileProblem = (field: string, raw: string, file: string): string[] => (flowOutside(file, base) ? [`${field}: ${raw} lies outside the storyboard's folder`] : existsSync(file) ? [] : [`${field}: no such file ${file}`])
+  const refused = scenes.flatMap((t) => [...t.clips.flatMap((k) => fileProblem(clipPath(t, k.slot), clipOf(t, k.slot), k.file)), ...(t.stills ?? []).flatMap((k) => fileProblem(`${t.path}.${k.slot}.image`, imageOf(t, k.slot), k.file))])
+  if (refused.length > 0) {
+    log(`reel: ${reelFile} is refused:\n  ${refused.join('\n  ')}`)
     return 2
   }
   let worn: WornLook | null = null
@@ -283,7 +304,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   if (waited !== null) return waited
   if (check) {
     // the pinned tools (spec D16): cheap, unless a version changed
-    const stopped = await checkBeforeRender({ env, log, storyboard: resolve(reelFile), title: reel.title, out, report: reportPath(out), render: (file, to) => render(file, to, { env, log, check: false }), wait: () => waitOnMachine(env, log) })
+    const stopped = await checkBeforeRender({ env, log, storyboard: resolve(reelFile), title: reel.title, out, report: reportPath(out), render: (file, to) => render(file, to, { env, log, check: false, print: log }), wait: () => waitOnMachine(env, log) })
     if (stopped !== null) return stopped
   }
 
@@ -300,7 +321,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   holdPath(temp)
   const fallbacks: Fallback[] = [...(worn?.fallbacks ?? [])]
   try {
-    for (const t of scenes) for (const k of t.clips) k.sec = probeSeconds(k.file)
+    for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
 
     // The voices, then each scene's length.
     const tv = performance.now()
@@ -376,7 +397,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     }
     const list = (ext: string) => {
       const f = join(work, `list-${ext}.txt`)
-      writeFileSync(f, scenes.map((t) => `file '${join(work, 'seg', `${pad2(t.n)}.${ext}`)}'`).join('\n'))
+      writeFileSync(f, scenes.map((t) => concatLine(join(work, 'seg', `${pad2(t.n)}.${ext}`))).join('\n'))
       return f
     }
     await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4'), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
@@ -429,7 +450,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     for (const f of fallbacks) log(`reel: fallback: ${f.what}: ${f.used} (${f.why})`)
     const m = Math.floor(report.seconds / 60)
     const sec = (report.seconds - m * 60).toFixed(1).padStart(4, '0')
-    console.log(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
+    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
     return 0
   } catch (error) {
     // stopped by a signal: the stop says so, and removes what is held
@@ -545,7 +566,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   if (cmd === 'check' && a === undefined) {
     stopOnSignals(stderrLog)
     const env = process.env
-    return checkCommand({ env, log: stderrLog, print: (line) => console.log(line), render: (file, to) => render(file, to, { env, check: false }), wait: () => waitOnMachine(env, stderrLog) })
+    return checkCommand({ env, log: stderrLog, print: (line) => console.log(line), render: (file, to) => render(file, to, { env, check: false, print: stderrLog }), wait: () => waitOnMachine(env, stderrLog) })
   }
   if (cmd === 'serve') return serveMain(argv.slice(1))
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {

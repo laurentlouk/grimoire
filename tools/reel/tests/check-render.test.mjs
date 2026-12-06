@@ -20,7 +20,8 @@ test('`reel check`: the first run stores the reference, the next renders nothing
   const env = renderEnv({}, { checked: false })
   const first = await runCli(['check'], env)
   assert.equal(first.code, 0, first.stderr)
-  // stdout: the reference's own render line, then the verdict
+  // stdout: the verdict alone; the reference's own render prints nothing there
+  assert.equal(first.stdout.split('\n').filter(Boolean).length, 1, first.stdout)
   assert.match(first.stdout, /^reel check: the reference is stored \(no tools are recorded yet\), with chrome .*, ffmpeg \S+, node v[\d.]+, kokoro kokoro-onnx==fake: recorded in /m)
   const pinned = reel.readPinned(env)
   assert.equal(pinned.tools.ffmpeg, realFfmpeg())
@@ -64,6 +65,7 @@ test('a failed check stops `reel render`: the report names the tool and the scen
   assert.match(stopped.stderr, /reel check: failed: ffmpeg changed \(\S+ → 9\.9\.9-fake\), and 2 of 12 scenes of the reference differ from the stored ones: chapters\[1\]\.scenes\[0\] \(bars\): SSIM 0\.\d{4}, under 0\.98; chapters\[1\]\.scenes\[1\] \(flow\): SSIM 0\.\d{4}, under 0\.98\./)
   assert.match(stopped.stderr, /reel: the render is stopped: the tools check failed \(ffmpeg changed \(\S+ → 9\.9\.9-fake\)\)\. The report: /)
   assert.equal(existsSync(out), false, 'no MP4')
+  assert.equal(stopped.stdout, '', 'the reference rendered for the check writes no line of the render\'s own')
 
   const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
   assert.equal(report.written, false)

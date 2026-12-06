@@ -449,6 +449,7 @@ Video out tells the run as a video, made from its files after the recap. Make it
    - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<runId>-out/`. Call that folder `<dir>`.
    - A script classifies every item, never a model. It prints what the run folder lacks.
    - It prints a `reel: film:` line for each user flow the run reaches that has a UI test or a walk file, and no clip yet. Run each command as printed, one at a time, in the background. A native iOS film boots its simulator when it is shut down.
+   - A clip older than the run's last landing is stale: it shows the app before the run's last change. Its flow stays a row, and its command is printed again.
    - Then run step 1 again: each filmed flow becomes a clip scene in "See it run". A film that fails names its error: report it, and its flow stays a row.
    - When the workspace's `grimoire.config.json` has a `sigma` block, add `--sigma <workspace>`: the hub is the project root. "What changed on screen" then shows each changed state before and after, from Sigma's recapture on the run branch.
      - Each run with `--sigma` recaptures, so give it to one run only: the last one, whose facts go to the narrator.

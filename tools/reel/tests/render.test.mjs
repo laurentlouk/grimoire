@@ -213,3 +213,57 @@ test('a walk records a page, scrolled step by step, as a clip', { skip, timeout:
   assert.deepEqual(p.streams.map((s) => [s.codec_type, s.width, s.height]), [['video', 320, 180]])
   assert.equal(existsSync(path.join(dir, `.walk.${r.child.pid}.part.mp4`)), false)
 })
+
+/** A clip of one flat colour, `size` (WxH), 1 s long. */
+function flatClip(file, size, color) {
+  const r = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=${color}:size=${size}:rate=10`, '-t', '1', '-pix_fmt', 'yuv420p', '-threads', '4', file], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`ffmpeg could not make ${file}: ${r.stderr}`)
+}
+
+/** The tallest run of blue pixels in any column of the frame at `at` seconds: the height a blue clip takes on screen. */
+function blueHeight(file, at, [w, h]) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(at), '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '4', '-'], { maxBuffer: w * h * 3 + 1024 })
+  if (r.status !== 0) throw new Error(`ffmpeg could not read a frame of ${file}: ${r.stderr}`)
+  let tallest = 0
+  for (let x = 0; x < w; x++) {
+    let n = 0
+    for (let y = 0; y < h; y++) {
+      const i = (y * w + x) * 3
+      if (r.stdout[i + 2] > 170 && r.stdout[i] < 90 && r.stdout[i + 1] < 90) n++
+    }
+    tallest = Math.max(tallest, n)
+  }
+  return tallest
+}
+
+test('a portrait clip takes the stage\'s full height; a landscape clip keeps its wide slot', { skip, timeout: 120000 }, async () => {
+  const dir = temp('portrait')
+  mkdirSync(path.join(dir, 'clips'))
+  flatClip(path.join(dir, 'clips', 'tall.mp4'), '300x660', 'blue')
+  flatClip(path.join(dir, 'clips', 'wide.mp4'), '640x400', 'blue')
+  const scene = (heading, clip) => ({ kind: 'clip', heading, clip, notes: ['A note'] })
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Clips', fps: 10, width: 640, height: 360, chapters: [{ id: 'clips', title: 'Clips', scenes: [scene('A phone', 'clips/tall.mp4'), scene('A page', 'clips/wide.mp4')] }] }))
+  const out = path.join(dir, 'clips.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv())
+  assert.equal(r.code, 0, r.stderr)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  // a frame late in each scene: the clip has played and holds its last frame
+  const [tall, wide] = report.scenes.map((s) => blueHeight(out, s.start + s.sec - 0.4, [640, 360]))
+  // the stage runs from below the chapter's track to above the speaker: 800 of the page's 1080 rows
+  assert.ok(tall >= 255, `the portrait clip is ${tall} rows of 360 high`)
+  // the wide slot is 920 × 575 on the page: a 16:10 clip fills its height, 575 of 1080 rows
+  assert.ok(Math.abs(wide - 192) <= 4, `the landscape clip is ${wide} rows of 360 high`)
+})
+
+test('a work folder whose path holds a quote still joins its scenes', { skip, timeout: 120000 }, async () => {
+  const dir = temp('quote')
+  const tmp = path.join(dir, "it's here")
+  mkdirSync(tmp)
+  const scene = (heading) => ({ kind: 'points', heading, points: ['One', 'Two'] })
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Quoted', fps: 10, width: 320, height: 180, chapters: [{ id: 'one', title: 'One', scenes: [scene('First'), scene('Second')] }] }))
+  const out = path.join(dir, 'quoted.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ TMPDIR: tmp }))
+  assert.equal(r.code, 0, r.stderr)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  assert.ok(Math.abs(Number(probe(out).format.duration) - report.seconds) < 0.1, `${probe(out).format.duration} s, not ${report.seconds} s`)
+})

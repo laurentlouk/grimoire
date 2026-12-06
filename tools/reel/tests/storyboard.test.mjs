@@ -4,7 +4,7 @@
 //   Run:  node tools/reel/tests/storyboard.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, reel, renderEnv, runCli, temp } from './support.mjs'
 
@@ -64,6 +64,29 @@ test('a missing clip is refused with its field\'s path', async () => {
   assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: no such file .*51174918fc0d1b7e\.png/)
   assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.b\.image: no such file .*6934936a5bdb64a8\.png/)
   assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: no such file .*clips\/a\.mp4/)
+})
+
+test('a clip or a picture outside the storyboard\'s folder is refused, as written or through a link, and nothing runs', async () => {
+  const outside = temp('outside')
+  writeFileSync(path.join(outside, 'clip.mp4'), 'a clip')
+  writeFileSync(path.join(outside, 'shot.png'), 'a picture')
+  const dir = path.join(temp('escape'), 'reel')
+  mkdirSync(path.join(dir, 'clips'), { recursive: true })
+  symlinkSync(path.join(outside, 'clip.mp4'), path.join(dir, 'clips', 'linked.mp4'))
+  const raw = fixture()
+  raw.chapters[1].scenes[3].a.clip = `../../${path.basename(outside)}/clip.mp4`
+  raw.chapters[1].scenes[3].b.clip = path.join(outside, 'clip.mp4')
+  raw.chapters[1].scenes[4].clip = 'clips/linked.mp4'
+  raw.chapters[1].scenes[5].a.image = '../shot.png'
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(raw))
+  const out = path.join(dir, 'out', 'reel.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ REEL_CHROME: path.join(dir, 'no-chrome') }))
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[3\]\.a\.clip: \.\.\/\.\.\/reel-test-outside-\S+\/clip\.mp4 lies outside the storyboard's folder/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[3\]\.b\.clip: \/\S+\/clip\.mp4 lies outside the storyboard's folder/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: clips\/linked\.mp4 lies outside the storyboard's folder/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: \.\.\/shot\.png lies outside the storyboard's folder/)
+  assert.equal(existsSync(path.join(dir, 'out')), false)
 })
 
 test('the five personas are the defaults, and a storyboard\'s own persona replaces one by its id', () => {

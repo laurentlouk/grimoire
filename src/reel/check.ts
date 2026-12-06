@@ -222,18 +222,23 @@ async function renderReference(work: string, render: RenderReel, env: NodeJS.Pro
   return { file, fps: report.fps, scenes }
 }
 
-/** Copies a file into place under a temporary name, then renames it: a reader never sees half of it. */
-function placeFile(from: string, to: string): void {
-  const part = join(dirname(to), `.${process.pid}.${Date.now()}.part`)
+/**
+ * Puts a file into place under a temporary name, then renames it: a reader never sees half of it. The
+ * part is removed whatever happens, the write or the rename failing, or a stop.
+ */
+function placeAtomic(to: string, part: string, write: (part: string) => void): void {
   holdPath(part)
   try {
-    copyFileSync(from, part)
+    write(part)
     renameSync(part, to)
   } finally {
     rmSync(part, { force: true })
     dropPath(part)
   }
 }
+
+/** Copies a file into place, through placeAtomic. */
+const placeFile = (from: string, to: string): void => placeAtomic(to, join(dirname(to), `.${process.pid}.${Date.now()}.part`), (part) => copyFileSync(from, part))
 
 /** tools.json, when it holds a record; null when there is none, or it cannot be read. */
 export function readPinned(env: NodeJS.ProcessEnv): PinnedTools | null {
@@ -253,9 +258,7 @@ function storeReference(env: NodeJS.ProcessEnv, fresh: { file: string; fps: numb
   mkdirSync(dir, { recursive: true })
   placeFile(fresh.file, join(dir, STORED_MP4))
   const pinned: PinnedTools = { schema: 1, checked: now.toISOString(), tools, engine, reference: { file: STORED_MP4, fps: fresh.fps, scenes: fresh.scenes } }
-  const part = `${toolsFile(env)}.${process.pid}.part`
-  writeFileSync(part, `${JSON.stringify(pinned, null, 1)}\n`)
-  renameSync(part, toolsFile(env))
+  placeAtomic(toolsFile(env), `${toolsFile(env)}.${process.pid}.part`, (part) => writeFileSync(part, `${JSON.stringify(pinned, null, 1)}\n`))
   rmSync(join(dir, FAILED_MP4), { force: true })
   return pinned
 }
@@ -379,8 +382,7 @@ export async function checkBeforeRender({ env, log, render, wait, storyboard, ti
     },
   }
   mkdirSync(dirname(report), { recursive: true })
-  writeFileSync(`${report}.part`, `${JSON.stringify(stopped, null, 1)}\n`)
-  renameSync(`${report}.part`, report)
+  placeAtomic(report, `${report}.${process.pid}.part`, (part) => writeFileSync(part, `${JSON.stringify(stopped, null, 1)}\n`))
   log(`reel: the render is stopped: the tools check failed (${changesLine(result.changes)}). The report: ${report}`)
   return 1
 }

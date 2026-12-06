@@ -836,7 +836,15 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
     return 2
   }
   const dir = outDir(root, folder.runId)
-  const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))) })
+  // a clip filmed before the run's last landing shows the app as it was: landed.jsonl's time says when
+  const landedAt = (() => {
+    try {
+      return statSync(join(resolve(cwd, opts['--run']), RUN_FILES.landed)).mtimeMs
+    } catch {
+      return null
+    }
+  })()
+  const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))), since: landedAt })
   const screens = await sigmaScreens({ hub, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
   const facts = outFacts(folder, { flows, screens })
   const { skeleton, placed } = outStoryboard(facts)
