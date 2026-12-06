@@ -1,0 +1,103 @@
+// grimoire · tests for reel's storyboard check (src/reel/types.ts): a reel.json that breaks the schema
+// is refused with the field's path, the five personas are the defaults, and a storyboard's own
+// personas replace them by id.
+//   Run:  node tools/reel/tests/storyboard.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { FIXTURES, reel, renderEnv, runCli, temp } from './support.mjs'
+
+const fixture = () => JSON.parse(readFileSync(path.join(FIXTURES, 'every-kind.json'), 'utf8'))
+
+test('the every-kind storyboard holds', () => {
+  const { reel: checked, problems } = reel.checkReel(fixture())
+  assert.deepEqual(problems, [])
+  assert.equal(checked.chapters.length, 3)
+})
+
+test('a storyboard that breaks the schema is refused, with the field\'s path', () => {
+  const cases = [
+    [(r) => (r.chapters[0].scenes[1].points[1] = 7), 'chapters[0].scenes[1].points[1]: must be a non-empty string'],
+    [(r) => (r.chapters[1].scenes[0].kind = 'slideshow'), 'chapters[1].scenes[0].kind: must be one of title, points, decision, bars, flow, compare, clip, stills, status, stats, ask, html'],
+    [(r) => delete r.chapters[2].scenes[0].rows[1].mark, 'chapters[2].scenes[0].rows[1].mark: is missing'],
+    [(r) => (r.chapters[0].scenes[0].sya = 'typo'), 'chapters[0].scenes[0].sya: is not a field here'],
+    [(r) => (r.chapters[1].scenes[1].rows[0].tone = 'pink'), 'chapters[1].scenes[1].rows[0].tone: must be one of red, slate, amber, green, violet, mute'],
+    [(r) => (r.personas[0].voice = 'Adam'), 'personas[0].voice: must be a Kokoro voice id, like af_heart'],
+    [(r) => (r.chapters[0].scenes[0].persona = 'ceo'), 'chapters[0].scenes[0].persona: no persona is called ceo (po, design, arch, lead, qa)'],
+    [(r) => delete r.chapters[2].scenes[2].persona, 'chapters[2].scenes[2].say: a line needs a persona to read it'],
+    [(r) => (r.height = 400), 'height: must be width × 9/16 (the scenes are laid out at 16:9), so 360 for a width of 640'],
+    [(r) => (r.chapters[2].id = 'open'), 'chapters[2].id: repeats chapters[0].id (open)'],
+    [(r) => (r.chapters = []), 'chapters: must hold at least 1 item'],
+    [(r) => (r.chapters[1].scenes[5].a.image = 3), 'chapters[1].scenes[5].a.image: must be a non-empty string'],
+    [(r) => delete r.chapters[1].scenes[5].b.label, 'chapters[1].scenes[5].b.label: is missing'],
+  ]
+  for (const [breakIt, problem] of cases) {
+    const raw = fixture()
+    breakIt(raw)
+    const { reel: checked, problems } = reel.checkReel(raw)
+    assert.equal(checked, null, problem)
+    assert.deepEqual(problems, [problem])
+  }
+  assert.deepEqual(reel.checkReel([]).problems, ['the storyboard: must be a JSON object'])
+})
+
+test('the render refuses a broken storyboard before anything runs, and writes nothing', async () => {
+  const dir = temp('refused')
+  const raw = fixture()
+  raw.chapters[1].scenes[2].steps[0].title = ''
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(raw))
+  const out = path.join(dir, 'out', 'reel.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ REEL_CHROME: path.join(dir, 'no-chrome') }))
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /is refused:\n {2}chapters\[1\]\.scenes\[2\]\.steps\[0\]\.title: must be a non-empty string/)
+  assert.equal(existsSync(path.join(dir, 'out')), false)
+})
+
+test('a missing clip is refused with its field\'s path', async () => {
+  const dir = temp('no-clip')
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(fixture()))
+  const r = await runCli(['render', path.join(dir, 'reel.json'), path.join(dir, 'reel.mp4')], renderEnv())
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[3\]\.a\.clip: no such file .*clips\/a\.mp4/)
+  // the stills' images are files too: each one missing is named with its field's path
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: no such file .*51174918fc0d1b7e\.png/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.b\.image: no such file .*6934936a5bdb64a8\.png/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: no such file .*clips\/a\.mp4/)
+})
+
+test('a clip or a picture outside the storyboard\'s folder is refused, as written or through a link, and nothing runs', async () => {
+  const outside = temp('outside')
+  writeFileSync(path.join(outside, 'clip.mp4'), 'a clip')
+  writeFileSync(path.join(outside, 'shot.png'), 'a picture')
+  const dir = path.join(temp('escape'), 'reel')
+  mkdirSync(path.join(dir, 'clips'), { recursive: true })
+  symlinkSync(path.join(outside, 'clip.mp4'), path.join(dir, 'clips', 'linked.mp4'))
+  const raw = fixture()
+  raw.chapters[1].scenes[3].a.clip = `../../${path.basename(outside)}/clip.mp4`
+  raw.chapters[1].scenes[3].b.clip = path.join(outside, 'clip.mp4')
+  raw.chapters[1].scenes[4].clip = 'clips/linked.mp4'
+  raw.chapters[1].scenes[5].a.image = '../shot.png'
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(raw))
+  const out = path.join(dir, 'out', 'reel.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ REEL_CHROME: path.join(dir, 'no-chrome') }))
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[3\]\.a\.clip: \.\.\/\.\.\/reel-test-outside-\S+\/clip\.mp4 lies outside the storyboard's folder/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[3\]\.b\.clip: \/\S+\/clip\.mp4 lies outside the storyboard's folder/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: clips\/linked\.mp4 lies outside the storyboard's folder/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: \.\.\/shot\.png lies outside the storyboard's folder/)
+  assert.equal(existsSync(path.join(dir, 'out')), false)
+})
+
+test('the five personas are the defaults, and a storyboard\'s own persona replaces one by its id', () => {
+  const defaults = reel.personasOf({ title: 't', chapters: [] })
+  assert.deepEqual(
+    defaults.map((p) => `${p.name}:${p.voice}`),
+    ['Ava:af_heart', 'Iris:bf_emma', 'Marc:am_michael', 'Leo:am_fenrir', 'Nora:af_bella'],
+  )
+  const own = reel.personasOf({ ...fixture(), personas: [...fixture().personas, { id: 'cfo', name: 'Zoe', role: 'Finance', voice: 'bf_alice', color: '#fff' }] })
+  assert.deepEqual(
+    own.map((p) => `${p.id}:${p.name}:${p.voice}`),
+    ['po:Ava:af_heart', 'design:Iris:bf_emma', 'arch:Marco:am_adam', 'lead:Leo:am_fenrir', 'qa:Nora:af_bella', 'cfo:Zoe:bf_alice'],
+  )
+})

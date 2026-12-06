@@ -20,7 +20,11 @@
       "name": "Design",
       "color": "#a371f7",
       "summary": "Settle the decisions before any code is written.",
-      "groups": [{ "name": "Stress-test the idea", "skills": ["roast"] }],
+      "groups": [
+        { "name": "Stress-test the idea", "skills": ["roast"] },
+        { "name": "Prototype it, A or B", "skills": ["prototype"] },
+        { "name": "Pick on a video, and let it build", "skills": ["factory"] }
+      ],
       "note": "Facts come from the docs and the code first. You are asked only the decisions that are yours."
     },
     {
@@ -210,6 +214,26 @@
       ],
       "callsOn": ["codebase-scout", "reference-scout", "tracker-scout", "design-scout", "contract-checker", "security-scout", "perf-scout"],
       "next": "to-plan"
+    },
+    "prototype": {
+      "tagline": "two prototypes to pick from, built before the real thing",
+      "when": [
+        "You want to see a feature before it is designed with you: it answers its own questions and asks you nothing.",
+        "You want two directions to choose from, A and B, where they differ only on what it was least sure of.",
+        "Every answer names its source, and its recommendations are marked, so you check those first."
+      ],
+      "callsOn": ["<repo>-engineer", "codebase-scout", "contract-checker", "security-scout", "perf-scout"],
+      "next": "to-plan"
+    },
+    "factory": {
+      "tagline": "from an intent to a built feature: you pick A or B on a video, then watch the result",
+      "when": [
+        "You want to decide on a video, not a spec: video in pitches A and B with every decision and its source.",
+        "You pick A, B or neither in the session, and the build waits for that pick: a hook refuses it until then.",
+        "Once built, video out shows what you got, and your notes on the review page become issues or a new roast."
+      ],
+      "callsOn": ["<repo>-engineer", "codebase-scout", "planner", "reviewer", "scribe"],
+      "next": "land"
     },
     "to-plan": {
       "tagline": "synthesize the approved design into a plan",

@@ -78,7 +78,7 @@ export function findRunWorkflows(runId, opts = {}) {
 const zero = () => ({ input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, requests: 0 })
 const addUsage = (a, b) => { for (const k of Object.keys(a)) a[k] += b[k] || 0; return a }
 
-/** One bill per dispatched agent of the run, and the run's total, in effective tokens. */
+/** One bill per dispatched agent of the run (with its first and last message's time), and the run's total, in effective tokens. */
 export function runBill(runId, opts = {}) {
   const workflows = findRunWorkflows(runId, opts)
   const dispatches = []
@@ -92,6 +92,8 @@ export function runBill(runId, opts = {}) {
         label: a.meta ? a.meta.label : null, agentType: a.meta ? a.meta.agentType : null, workflowPhase: a.meta ? a.meta.workflowPhase : null,
         model, tier: tierOf(model ?? (a.meta && a.meta.model)), wfId: wf.wfId, session: wf.session,
         usage: a.usage, effective: p.effective, pricedBy: p.pricedBy,
+        // the agent's first and last message (its assistant lines, read usageOnly): a task's start and end
+        firstAt: a.firstAt ?? null, lastAt: a.lastAt ?? null,
       })
       addUsage(total.usage, a.usage)
       total.effective = Math.round((total.effective + p.effective) * 100) / 100

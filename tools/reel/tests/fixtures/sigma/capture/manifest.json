@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "commit": "f00dfacef00dfacef00dfacef00dfacef00dface",
+  "treeHash": "abc",
+  "dirty": false,
+  "platforms": {
+    "ios": {
+      "device": "iPhone 17",
+      "seconds": 12,
+      "clipSeconds": 0.5,
+      "counts": {
+        "captured": 3,
+        "failed": 1,
+        "quarantined": 0,
+        "rendersNothing": 0,
+        "clips": 1,
+        "clipFailures": 0
+      }
+    }
+  },
+  "stories": [
+    {
+      "id": "cart--empty",
+      "title": "Cart",
+      "name": "Empty",
+      "level": "screen",
+      "platform": "ios",
+      "status": "captured",
+      "durationMs": 900,
+      "image": {
+        "hash": "a116d80a41fe6372",
+        "width": 9,
+        "height": 16
+      },
+      "tree": "trees/ios/cart--empty.json",
+      "failure": null,
+      "clip": null,
+      "quarantine": null
+    },
+    {
+      "id": "cart--full",
+      "title": "Cart",
+      "name": "Full",
+      "level": "screen",
+      "platform": "ios",
+      "status": "failed",
+      "durationMs": 900,
+      "image": null,
+      "tree": null,
+      "failure": {
+        "class": "timeout",
+        "reason": "did not settle: 40 screenshots in 20000 ms without 3 identical in a row"
+      },
+      "clip": null,
+      "quarantine": null
+    },
+    {
+      "id": "checkout--promo",
+      "title": "Checkout",
+      "name": "Promo code",
+      "level": "screen",
+      "platform": "ios",
+      "status": "captured",
+      "durationMs": 900,
+      "image": {
+        "hash": "d732b8355aa8d3d6",
+        "width": 9,
+        "height": 16
+      },
+      "tree": "trees/ios/checkout--promo.json",
+      "failure": null,
+      "clip": null,
+      "quarantine": null
+    },
+    {
+      "id": "checkout--summary",
+      "title": "Checkout",
+      "name": "Summary",
+      "level": "screen",
+      "platform": "ios",
+      "status": "captured",
+      "durationMs": 900,
+      "image": {
+        "hash": "6934936a5bdb64a8",
+        "width": 9,
+        "height": 16
+      },
+      "tree": "trees/ios/checkout--summary.json",
+      "failure": null,
+      "clip": {
+        "hash": "66c572b45e87e16b",
+        "duration": 0.5,
+        "width": 36,
+        "height": 64,
+        "bytes": 2248
+      },
+      "quarantine": null,
+      "clipMs": 500
+    }
+  ]
+}

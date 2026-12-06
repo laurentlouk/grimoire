@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "title": "Profile: your details",
+  "summary": "Reached through a step's code, with neither a UI test nor a walk file.",
+  "states": [
+    { "id": "profile", "label": "Your details", "start": true, "sources": ["ios/Shop/ProfileView.swift:4"] },
+    { "id": "saved", "label": "Your details, saved", "end": true }
+  ],
+  "steps": [
+    { "from": "profile", "to": "saved", "label": "you save your details", "sources": ["ios/Shop/ProfileForm.swift:30"] }
+  ]
+}
