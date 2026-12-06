@@ -824,7 +824,7 @@ function client(score) {
     settle: (e) => `${s(e.repo)} → ${s(e.status)}${why(e)}`,
     replan: (e) => `#${s(e.n)} ${s(e.decision)}: ${s(e.reason)} (requeued ${s(e.requeued)})${Array.isArray(e.learnings) && e.learnings.length ? ' · learnings: ' + list(e.learnings) : ''}`,
     terminal: (e) => `${s(e.repo)} → ${s(e.verdict)}${why(e)}`,
-    gate: (e) => `${s(e.repo)} → ${s(e.status)}${why(e)}${e.applies === false ? ' (not applicable)' : ''}${e.prUrl ? ' · ' + s(e.prUrl) : ''}`,
+    gate: (e) => `${s(e.repo)} → ${s(e.status)}${e.applies === false ? ' (not applicable)' : ''}${why(e)}${e.prUrl ? ' · ' + s(e.prUrl) : ''}`,
     claim: (e) => `${s(e.action)} by ${s(e.by)}`,
     budget: (e) => (e.kind === 'cost' ? `cost ${e.spent == null ? 'unread' : s(e.spent)} / ${s(e.cap)} → ${s(e.action)}` : `${s(e.spent)} / ${s(e.cap)} → ${s(e.action)}`),
     halt: (e) => `${e.kind ? `[${s(e.kind)}] ` : ''}${s(e.reason)}`,

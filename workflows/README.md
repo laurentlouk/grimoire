@@ -1944,6 +1944,8 @@ Every decision is an event.
   clipped as `settle`'s. A failed gate gives its failing step and what the gate said, or says the
   gate returned nothing. A slot that could not ship gives the reason it reports. A failed terminal
   sweep gives its gating findings; one whose lenses never answered names them. A green slot has none.
+  A slot that died (from 0.76.0) gives what it threw, on its `DIED` terminal event and on its
+  `GATE_FAILED` settle and gate event.
 
 **Events added along the way:**
 

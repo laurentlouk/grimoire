@@ -22,7 +22,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { findChrome, userCacheBase } from './chrome.ts'
+import { ToolMissing, findChrome, userCacheBase } from './chrome.ts'
 import { dropPath, holdChild, holdPath, stopping } from './held.ts'
 import type { Reel } from './types.ts'
 import { findKokoro } from './voice.ts'
@@ -80,9 +80,13 @@ export function chromeVersion(bin: string, env: NodeJS.ProcessEnv): string {
   return line
 }
 
-/** FFmpeg's version, from its first line: `ffmpeg version 4.4.8 …` gives 4.4.8. Throws when FFmpeg does not run. */
+const NO_FFMPEG = 'FFmpeg is not installed (no ffmpeg on PATH): install it, e.g. brew install ffmpeg'
+const enoent = (e: unknown): boolean => (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT'
+
+/** FFmpeg's version, from its first line: `ffmpeg version 4.4.8 …` gives 4.4.8. Throws ToolMissing when there is no FFmpeg, else when it does not run. */
 export function ffmpegRelease(env: NodeJS.ProcessEnv): string {
   const r = spawnSync('ffmpeg', ['-hide_banner', '-version'], { encoding: 'utf8', env, timeout: 30000 })
+  if (enoent(r.error)) throw new ToolMissing(NO_FFMPEG)
   if (r.error || r.status !== 0) throw new Error(`FFmpeg did not run (${r.error?.message ?? `exit ${r.status ?? r.signal}`}): install it, e.g. brew install ffmpeg`)
   const version = /ffmpeg version (\S+)/.exec(r.stdout ?? '')?.[1]
   if (!version) throw new Error(`FFmpeg gave no version: ffmpeg -version printed ${JSON.stringify((r.stdout ?? '').split('\n')[0] ?? '')}`)
@@ -91,11 +95,25 @@ export function ffmpegRelease(env: NodeJS.ProcessEnv): string {
 
 /**
  * The versions a render depends on: Chrome (as the render finds it), FFmpeg (on PATH), the Node that
- * runs the engine, and Kokoro (its installed.json's packages). Throws when Chrome or FFmpeg is missing.
+ * runs the engine, and Kokoro (its installed.json's packages). Both Chrome and FFmpeg are looked for
+ * before either fails: a ToolMissing names every one that is missing, so one install round fixes them.
  */
 export function toolVersions(env: NodeJS.ProcessEnv, { node = process.version }: { node?: string } = {}): ToolVersions {
   const kokoro = findKokoro(env)
-  return { chrome: chromeVersion(findChrome(env).path, env), ffmpeg: ffmpegRelease(env), node, kokoro: 'why' in kokoro ? null : kokoro.version }
+  const missing: string[] = []
+  const found = <T>(read: () => T): T | null => {
+    try {
+      return read()
+    } catch (error) {
+      if (!(error instanceof ToolMissing)) throw error
+      missing.push(error.message)
+      return null
+    }
+  }
+  const chrome = found(() => findChrome(env).path)
+  const ffmpeg = found(() => ffmpegRelease(env))
+  if (chrome === null || ffmpeg === null) throw new ToolMissing(missing.join('; '))
+  return { chrome: chromeVersion(chrome, env), ffmpeg, node, kokoro: 'why' in kokoro ? null : kokoro.version }
 }
 
 /** What names the engine: a hash of the built engine and of the reference reel. Another grimoire gives another id. */
@@ -133,7 +151,7 @@ function checkFfmpeg(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
     child.stderr.on('data', (d) => {
       if (err.length < 1 << 20) err += d
     })
-    child.on('error', (e) => reject(new Error(`FFmpeg did not run (${e.message}): install it, e.g. brew install ffmpeg`)))
+    child.on('error', (e) => reject(enoent(e) ? new ToolMissing(NO_FFMPEG) : new Error(`FFmpeg did not run (${e.message}): install it, e.g. brew install ffmpeg`)))
     child.on('close', (code, signal) => {
       if (code === 0) resolve(err)
       else reject(new Error(`ffmpeg failed${signal ? ` (${signal})` : ''}: ${err.trim().split('\n').slice(-3).join(' ')}\n  ffmpeg ${args.join(' ')}`))
@@ -338,7 +356,7 @@ export async function checkCommand({ env, log, print, render, wait }: { env: Nod
   try {
     result = await checkTools({ env, log, render, wait })
   } catch (error) {
-    if (!stopping()) log(`reel check: the check could not run: ${(error as Error).message}`)
+    if (!stopping()) log(`reel check: ${error instanceof ToolMissing ? 'a tool is missing' : 'the check could not run'}: ${(error as Error).message}`)
     return 1
   }
   if (result.state === 'waited') return result.code

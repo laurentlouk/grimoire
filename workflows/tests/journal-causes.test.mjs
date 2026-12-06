@@ -19,7 +19,8 @@
 //    • (0.75.0) a failed repository slot says why the same way: a `gate` event that is not a landed
 //      one carries `reason` (the failing step and what the gate said, a gate that returned nothing, or
 //      the reason a slot that could not ship reports), and so does a `terminal` event that did not
-//      pass (the sweep's gating findings, or the lenses that never answered); a green slot has none.
+//      pass (the sweep's gating findings, or the lenses that never answered); a green slot has none;
+//    • (0.76.0) a slot that dies says what it threw, on its DIED terminal event and its GATE_FAILED settle.
 //  Each journal flush is read as its writer reads it: the `.chunk` payload, decoded.
 import { run, by, T, impl, payloadOf, QUIET, API } from './support/script-harness.mjs'
 
@@ -71,6 +72,29 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
     respond(J, { 'impl:PROJ-1': { status: 'BLOCKED', summary } }), { args: ARGS('jc-1b') })
   const s = J.last('settle', 'PROJ-1')
   eq(s && [s.status, s.reason], ['BLOCKED', summary], 'the summary, when there are no concerns')
+}
+
+// ── 1c · a cut never splits a character (0.76.0): a cut that lands inside a pair of UTF-16 units
+//    drops the first half, so no lone surrogate reaches the journal ──
+const FACE = String.fromCodePoint(0x1f600) // two UTF-16 units
+const lone = (t) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(t) || t.includes('\uFFFD')
+{
+  const J = journal()
+  const concerns = `${'a'.repeat(298)}${FACE}${'b'.repeat(20)}` // settle's 300-unit cut lands between the face's two units
+  await run('J1c · a reason cut inside a two-unit character: the character goes whole', [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': { status: 'BLOCKED', summary: 'stopped', concerns } }), { args: ARGS('jc-1c') })
+  const s = J.last('settle', 'PROJ-1')
+  eq(s && s.reason, `${'a'.repeat(298)}…`, 'the reason stops before the face, with no half of it left')
+}
+{
+  const J = journal()
+  const reason = `${'g'.repeat(296)}${FACE}${'h'.repeat(20)}` // emit's 300-character clip lands between the face's two units
+  await run('J1d · an event field emit clips inside a two-unit character: the character goes whole', [T('PROJ-1')],
+    respond(J, { 'fix:PROJ-1:quality#1': impl('bbbbbbb', 'aaaaaaa', 'fixed'), 'guard:PROJ-1#1': { decision: 'RE_REVIEW', reason } },
+      (label) => (/^break-it:PROJ-1\b/.test(label) ? { verdict: 'FAIL', findings: [{ severity: 'major', file: 'src/PROJ1.ts', line: 1, issue: 'it retries forever' }], summary: 'one' } : undefined)),
+    { args: ARGS('jc-1d', { maxFixAttempts: 1 }) })
+  const g = J.last('guard', 'PROJ-1')
+  ok(g && typeof g.reason === 'string' && !lone(g.reason) && g.reason === `${'g'.repeat(296)}…`, `the guard's reason stops before the face (${g && JSON.stringify(g.reason.slice(-4))})`)
 }
 
 // ── 2 · a review gate that fails, and the fix round it bought ──
@@ -192,6 +216,19 @@ const lastOf = (J, type) => J.events().filter((e) => e.type === type).pop() || n
   await run('J8 · a green slot: neither its terminal nor its gate event has a reason', [T('PROJ-1')], respond(J), { args: ARGS('jc-8', { repos: GATED }) })
   const t = lastOf(J, 'terminal'), g = lastOf(J, 'gate')
   ok(t && t.verdict === 'PASS' && !('reason' in t) && g && g.status === 'DONE' && !('reason' in g), `PASS and DONE, no reason on either (${JSON.stringify([t, g].map((e) => e && (e.verdict || e.status)))})`)
+}
+
+{
+  // The slot's own code throws (here: reading the gate's result): the slot dies, and its DIED
+  // terminal event and its GATE_FAILED settle both say what was thrown.
+  const J = journal()
+  const thrown = { status: 'DONE', summary: 'ok', get failedStep() { throw new Error('the gate result could not be read') } }
+  await run('J9 · a terminal slot that throws: its DIED event and its settle carry the error', [T('PROJ-1')],
+    respond(J, { 'gate:api': thrown }), { args: ARGS('jc-9', { repos: GATED }) })
+  const t = J.events().filter((e) => e.type === 'terminal' && e.verdict === 'DIED').pop()
+  ok(t && t.repo === 'api' && /^the terminal slot failed: the gate result could not be read$/.test(t.reason || ''), `DIED, with what the slot threw (${t && t.reason})`)
+  const g = lastOf(J, 'gate')
+  ok(g && g.status === 'GATE_FAILED' && /the gate result could not be read/.test(g.reason || ''), `GATE_FAILED, with the same cause (${g && g.reason})`)
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

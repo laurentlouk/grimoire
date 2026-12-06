@@ -175,6 +175,15 @@ eq(checkLog({ schema: 1, prototype: ID, intent: 'x', decisions: [] }, ID), ['dec
     'prototype.json: variants.b.built: an integer from 0 to slices (3)',
     'prototype.json: variants.b.differsOn must be what variants picks: d5, d4',
   ], 'a wrong branch, more slices built than planned, and a hand-picked B are refused')
+  // (0.76.0) stoppedBy agrees with how far the variant got: a variant that built every slice was not
+  // stopped, and one short of its slices says what stopped it
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 3, stoppedBy: 'maxOutputTokens' })) })).problems,
+    ['prototype.json: variants.b.stoppedBy: not maxOutputTokens, since all 3 slices are built: a cap stops a variant before a slice'], 'a cap stop on a variant that built every slice is refused')
+  // a last slice that landed, then a smoke check that failed twice: every slice built, and stopped as failed
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 3, stoppedBy: 'failed', reason: 'the smoke check failed twice', smoke: 'failed' })) })).problems,
+    [], 'a variant that built every slice and then failed its smoke check is accepted')
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 1, stoppedBy: null })) })).problems,
+    ['prototype.json: variants.b.stoppedBy: what stopped it at 1 of 3 slices: maxMinutes, maxOutputTokens or failed'], 'a variant short of its slices with no stoppedBy is refused')
   eq(checkDir(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'], 'prototype.json': proto(variant('b', { differsOn: [] })) })).problems, ['prototype.json: variants.b must be null: there is no B without a recommendation'], 'a B entry with no recommendation is refused')
 }
 

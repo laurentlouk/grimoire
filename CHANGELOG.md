@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.76.0 — The small fixes the reviews kept: a dead slot's cause, whole characters, and clearer checks
+
+- **A terminal slot that dies says why.** A repository's terminal slot that threw was booked `GATE_FAILED` with no gate, and its error was dropped. Its `terminal` event of `DIED` now carries `reason`: `the terminal slot failed: <what it threw>`, path-scrubbed and clipped like a settle's. Its `GATE_FAILED` settle and its `gate` event give the same cause, in place of "no gate result". A slot booked after its final wave (`bookLateSlot`) carries it too.
+- **The journal never cuts a character in two.** `trim` and emit's `clip` cut by UTF-16 unit, so a cut could land inside an emoji and leave half of it: a lone surrogate, which the journal's UTF-8 turns into U+FFFD. A cut now drops the first half instead. The limits are unchanged. The FAST path's guard summary is cut the same way.
+- **The logs page puts "(not applicable)" after the status.** A gate that did not apply read `api → SHIP_FAILED: <reason> (not applicable)`, as if the reason did not apply. It now reads `api → SHIP_FAILED (not applicable): <reason>`.
+- **`prototype.mjs check` holds `stoppedBy` against how far a variant got.** When the build ends, a variant short of its slices names what stopped it. A variant that built every slice was not stopped by its cap, which is checked before each round: its `stoppedBy` is `null`, or `failed` when its smoke check then failed twice. Both wrong states were accepted before. The prototype skill says so.
+- **`reel check` names a missing Chrome or FFmpeg in one line.** It looks for both before either fails, so one install round fixes both: `reel check: a tool is missing: no Chrome found: install Google Chrome, or set REEL_CHROME …; FFmpeg is not installed (no ffmpeg on PATH): install it, e.g. brew install ffmpeg`. It exits 1 and records nothing. A tool that is there but fails still reads `the check could not run`.
+- **Docs**: the journal's section of `workflows/README.md` and the logs skill name the `DIED` cause.
+- **Tests**: `workflows/tests/journal-causes.test.mjs` drives a slot that throws, and a reason and an event field cut inside an emoji. `scripts/render-logs.test.mjs`, `scripts/prototype.test.mjs` and `tools/reel/tests/check.test.mjs` cover the other three.
+
 ## 0.75.0 — The logs page shows why: a task's reason, a fix round's issues, and a failed gate's or sweep's cause
 
 Since 0.65.0 the journal records why a task did not land and what each fix round was for, but the logs page printed neither. A repository's gate and terminal sweep recorded no cause at all.

@@ -113,15 +113,18 @@ function sigmaBrowsersDir(env) {
   return env.GRIMOIRE_SIGMA_BROWSERS || join(userCacheBase(env), 'grimoire', 'sigma-browsers')
 }
 
+/** A tool a render needs is not on this machine: the message names it and how to install it. */
+class ToolMissing extends Error {}
+
 /**
  * The Chrome a render drives, looked up in this order: REEL_CHROME, the system paths, then Sigma's
- * Chromium (its newest revision). Throws, naming REEL_CHROME, when there is none.
+ * Chromium (its newest revision). Throws ToolMissing, naming REEL_CHROME, when there is none.
  */
 function findChrome(env, { systemPaths = SYSTEM_CHROMES, exists = existsSync } = {}) {
   const named = env.REEL_CHROME
   if (named) {
     if (exists(named)) return { path: named, source: 'REEL_CHROME' }
-    throw new Error(`REEL_CHROME names ${named}, which does not exist`)
+    throw new ToolMissing(`REEL_CHROME names ${named}, which does not exist`)
   }
   const system = systemPaths.find((p) => exists(p))
   if (system) return { path: system, source: 'system' }
@@ -139,7 +142,7 @@ function findChrome(env, { systemPaths = SYSTEM_CHROMES, exists = existsSync } =
       if (exists(path)) return { path, source: 'sigma' }
     }
   }
-  throw new Error(`no Chrome found: install Google Chrome, or set REEL_CHROME to a Chrome or Chromium executable (looked in the system paths and in ${dir})`)
+  throw new ToolMissing(`no Chrome found: install Google Chrome, or set REEL_CHROME to a Chrome or Chromium executable (looked in the system paths and in ${dir})`)
 }
 
 /** How long one DevTools call or event may take before reel gives up on Chrome. */
@@ -818,9 +821,13 @@ function chromeVersion(bin, env) {
   return line
 }
 
-/** FFmpeg's version, from its first line: `ffmpeg version 4.4.8 …` gives 4.4.8. Throws when FFmpeg does not run. */
+const NO_FFMPEG = 'FFmpeg is not installed (no ffmpeg on PATH): install it, e.g. brew install ffmpeg'
+const enoent = (e) => (e)?.code === 'ENOENT'
+
+/** FFmpeg's version, from its first line: `ffmpeg version 4.4.8 …` gives 4.4.8. Throws ToolMissing when there is no FFmpeg, else when it does not run. */
 function ffmpegRelease(env) {
   const r = spawnSync('ffmpeg', ['-hide_banner', '-version'], { encoding: 'utf8', env, timeout: 30000 })
+  if (enoent(r.error)) throw new ToolMissing(NO_FFMPEG)
   if (r.error || r.status !== 0) throw new Error(`FFmpeg did not run (${r.error?.message ?? `exit ${r.status ?? r.signal}`}): install it, e.g. brew install ffmpeg`)
   const version = /ffmpeg version (\S+)/.exec(r.stdout ?? '')?.[1]
   if (!version) throw new Error(`FFmpeg gave no version: ffmpeg -version printed ${JSON.stringify((r.stdout ?? '').split('\n')[0] ?? '')}`)
@@ -829,11 +836,25 @@ function ffmpegRelease(env) {
 
 /**
  * The versions a render depends on: Chrome (as the render finds it), FFmpeg (on PATH), the Node that
- * runs the engine, and Kokoro (its installed.json's packages). Throws when Chrome or FFmpeg is missing.
+ * runs the engine, and Kokoro (its installed.json's packages). Both Chrome and FFmpeg are looked for
+ * before either fails: a ToolMissing names every one that is missing, so one install round fixes them.
  */
 function toolVersions(env, { node = process.version } = {}) {
   const kokoro = findKokoro(env)
-  return { chrome: chromeVersion(findChrome(env).path, env), ffmpeg: ffmpegRelease(env), node, kokoro: 'why' in kokoro ? null : kokoro.version }
+  const missing = []
+  const found = (read) => {
+    try {
+      return read()
+    } catch (error) {
+      if (!(error instanceof ToolMissing)) throw error
+      missing.push(error.message)
+      return null
+    }
+  }
+  const chrome = found(() => findChrome(env).path)
+  const ffmpeg = found(() => ffmpegRelease(env))
+  if (chrome === null || ffmpeg === null) throw new ToolMissing(missing.join('; '))
+  return { chrome: chromeVersion(chrome, env), ffmpeg, node, kokoro: 'why' in kokoro ? null : kokoro.version }
 }
 
 /** What names the engine: a hash of the built engine and of the reference reel. Another grimoire gives another id. */
@@ -871,7 +892,7 @@ function checkFfmpeg(args, env) {
     child.stderr.on('data', (d) => {
       if (err.length < 1 << 20) err += d
     })
-    child.on('error', (e) => reject(new Error(`FFmpeg did not run (${e.message}): install it, e.g. brew install ffmpeg`)))
+    child.on('error', (e) => reject(enoent(e) ? new ToolMissing(NO_FFMPEG) : new Error(`FFmpeg did not run (${e.message}): install it, e.g. brew install ffmpeg`)))
     child.on('close', (code, signal) => {
       if (code === 0) resolve(err)
       else reject(new Error(`ffmpeg failed${signal ? ` (${signal})` : ''}: ${err.trim().split('\n').slice(-3).join(' ')}\n  ffmpeg ${args.join(' ')}`))
@@ -1076,7 +1097,7 @@ async function checkCommand({ env, log, print, render, wait }) {
   try {
     result = await checkTools({ env, log, render, wait })
   } catch (error) {
-    if (!stopping()) log(`reel check: the check could not run: ${(error).message}`)
+    if (!stopping()) log(`reel check: ${error instanceof ToolMissing ? 'a tool is missing' : 'the check could not run'}: ${(error).message}`)
     return 1
   }
   if (result.state === 'waited') return result.code
@@ -6234,4 +6255,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 42fd8b4a81110b54bba7feead8c50501fe79f80ee17875d979b9f5fc273ffacf · body 2c54d07ea51314bcbba65b81af41db0851c3a9d61cac604952dcac8bfb490530 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 49ef311c3f81f7d0a65961268ad29014fa42750d81c3d2e50f066bd576beae36 · body 6077cb599ee3db0169095a7462b8ad0106645b6592dc78950b67f1a5825ba6ab · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

@@ -38,15 +38,18 @@ export function sigmaBrowsersDir(env: NodeJS.ProcessEnv): string {
 
 export type ChromeFound = { path: string; source: 'REEL_CHROME' | 'system' | 'sigma' }
 
+/** A tool a render needs is not on this machine: the message names it and how to install it. */
+export class ToolMissing extends Error {}
+
 /**
  * The Chrome a render drives, looked up in this order: REEL_CHROME, the system paths, then Sigma's
- * Chromium (its newest revision). Throws, naming REEL_CHROME, when there is none.
+ * Chromium (its newest revision). Throws ToolMissing, naming REEL_CHROME, when there is none.
  */
 export function findChrome(env: NodeJS.ProcessEnv, { systemPaths = SYSTEM_CHROMES, exists = existsSync }: { systemPaths?: readonly string[]; exists?: (path: string) => boolean } = {}): ChromeFound {
   const named = env.REEL_CHROME
   if (named) {
     if (exists(named)) return { path: named, source: 'REEL_CHROME' }
-    throw new Error(`REEL_CHROME names ${named}, which does not exist`)
+    throw new ToolMissing(`REEL_CHROME names ${named}, which does not exist`)
   }
   const system = systemPaths.find((p) => exists(p))
   if (system) return { path: system, source: 'system' }
@@ -64,7 +67,7 @@ export function findChrome(env: NodeJS.ProcessEnv, { systemPaths = SYSTEM_CHROME
       if (exists(path)) return { path, source: 'sigma' }
     }
   }
-  throw new Error(`no Chrome found: install Google Chrome, or set REEL_CHROME to a Chrome or Chromium executable (looked in the system paths and in ${dir})`)
+  throw new ToolMissing(`no Chrome found: install Google Chrome, or set REEL_CHROME to a Chrome or Chromium executable (looked in the system paths and in ${dir})`)
 }
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; method: string; timer: NodeJS.Timeout }
