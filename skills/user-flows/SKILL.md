@@ -47,6 +47,17 @@ What the team agrees must hold. Each is `{ id, says, … }` with exactly one of:
 
 A rule is never weakened to make it hold. When the map breaks one, either the product is wrong or the rule is, and that is the user's call.
 
+### Film
+
+How video out films the journey, when a run reaches it. The optional `film` field names it:
+
+| The app | `film` |
+| --- | --- |
+| A native iOS app | `{ "test": "<target>/<class>/<method>", "project": "<path>.xcodeproj", "scheme": "<name>" }`: its UI test, replayed on the simulator. The project's path is from the project root. |
+| A web app | `{ "walk": "<name>.walk.json" }`: a walk file in `reel walk`'s format, from the map's folder. |
+
+The check ignores the field. A flow a run reaches with no `film` shows only a row in video out, which names the missing test.
+
 ### About 20 steps per map
 
 More is unreadable:
