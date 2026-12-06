@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "prototype": "2026-12-06-export",
+  "intent": "Let a shop owner export the orders of a month as a CSV file",
+  "repo": "shop",
+  "base": "main",
+  "caps": { "maxMinutes": 60, "maxOutputTokens": 500000 },
+  "variants": {
+    "a": { "branch": "proto/2026-12-06-export-a", "spec": "a-design.md", "worktree": ".worktrees/proto-2026-12-06-export-a", "slices": 3, "built": 3, "stoppedBy": null, "minutes": 41, "outputTokens": 312000, "smoke": "passed" },
+    "b": { "branch": "proto/2026-12-06-export-b", "spec": "b-design.md", "worktree": ".worktrees/proto-2026-12-06-export-b", "slices": 4, "built": 2, "stoppedBy": "maxMinutes", "reason": "the export job's queue took most of the hour", "minutes": 62, "outputTokens": 420000, "smoke": "passed", "differsOn": ["d4", "d5", "d6"] }
+  },
+  "sigma": null
+}

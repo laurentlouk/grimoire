@@ -27,8 +27,8 @@ const NO_RESULT = '20261016-080000-ledger-noresult'
 
 const NO_CAUSE = "no cause recorded: the run is older than the journal's causes (0.65.0)"
 const NO_RECAP = 'no recap: run change-review.mjs recap for this run'
-const NO_FILM = 'video out reads no walk and no simulator film yet'
-const NO_SIGMA = 'video out reads no Sigma recapture yet'
+const NO_FILM = 'no user flows map in docs/architecture: nothing names the flows to film'
+const NO_SIGMA = 'no Sigma hub was given: facts out reads the screens with --sigma <hub>'
 const CHAPTERS = [
   ['got', 'What you got'],
   ['run', 'See it run'],
@@ -143,7 +143,7 @@ test('a clean run: every task landed first try, the bill and the times from the 
     landed(1, '#13', '#13 Parse the ledger'),
     landed(2, '#14', '#14 Format money'),
     landed(3, '#15', '#15 Summarize a month'),
-    item('run-1', 'run', 'not-read', { text: 'No film of the app', missing: NO_FILM }),
+    item('run-1', 'run', 'no-map', { text: 'No film of the app', missing: NO_FILM }),
     item('screens-1', 'screens', 'not-read', { text: 'No before and after', missing: NO_SIGMA }),
     built(1, '#13', '#13 Parse the ledger', '9 min of work · 2 files declared or changed: src/ledger.js, test/ledger.test.js'),
     built(2, '#14', '#14 Format money', '5 min of work · 2 files declared or changed: src/money.js, test/money.test.js'),
@@ -172,8 +172,8 @@ test('a clean run: every task landed first try, the bill and the times from the 
         stats('got-stats', 'po', [['3', null, 'tasks landed', 'green'], ['0', null, 'tasks still open', 'mute'], ['1', null, 'pull request ready', 'slate'], ['25', 'min', 'of wall-clock', 'violet']]),
         status('got-1', 'po', [['done', '#13 Parse the ledger', 'Landed, its gate still to pass'], ['done', '#14 Format money', 'Landed, its gate still to pass'], ['done', '#15 Summarize a month', 'Landed, its gate still to pass']]),
       ] },
-      { id: 'run', title: 'See it run', scenes: [status('run-1', 'design', [['missing', 'No film of the app', 'Video out reads no walk and no simulator film yet']])] },
-      { id: 'screens', title: 'What changed on screen', scenes: [status('screens-1', 'design', [['missing', 'No before and after', 'Video out reads no Sigma recapture yet']])] },
+      { id: 'run', title: 'See it run', scenes: [status('run-1', 'design', [['missing', 'No film of the app', 'No user flows map in docs/architecture: nothing names the flows to film']])] },
+      { id: 'screens', title: 'What changed on screen', scenes: [status('screens-1', 'design', [['missing', 'No before and after', 'No Sigma hub was given: facts out reads the screens with --sigma <hub>']])] },
       { id: 'built', title: "How it's built", scenes: [status('built-1', 'arch', [
         ['done', '#13 Parse the ledger', '9 min of work · 2 files declared or changed: src/ledger.js, test/ledger.test.js'],
         ['done', '#14 Format money', '5 min of work · 2 files declared or changed: src/money.js, test/money.test.js'],

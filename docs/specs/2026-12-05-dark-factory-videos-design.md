@@ -233,6 +233,11 @@ Owner decisions are marked *(owner, Qn)*. The rest were answered from the docs, 
 - When any version changes, it renders the reference reel (`tools/reel/reference.json`, three scenes with cached voices). It then compares the frames with the stored ones, using FFmpeg's SSIM filter.
 - At 0.98 or above, the new versions are kept and recorded. Below, rendering stops and the report names the tool and the scenes that differ. The fix is a grimoire change, proposed as a pull request, never opened unasked.
 - Chrome updates itself, so "a major update never applies by itself" cannot hold for Chrome. The check detects the update instead.
+- *Amended 2026-12-06, in slice 10:* the reference reel is every scene kind, silent, not three scenes with cached voices.
+  - A Kokoro update changes each voice's length, so a voiced scene would differ on every such update.
+  - The SSIM filter compares frames only, so it cannot judge a voice anyway.
+  - A Kokoro update is still recorded, and it still renders the reference again.
+  - A failed check says how to accept the new frames: remove `tools.json`.
 
 **D17. `/grimoire:factory <intent>` is a thin skill that chains the existing steps.** *(owner, Q11)*
 1. `/grimoire:prototype`.

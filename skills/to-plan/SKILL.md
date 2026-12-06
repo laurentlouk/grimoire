@@ -51,6 +51,18 @@ Each of these is a design gap for `roast`:
 
 `node <plugin root>/tools/graph/graph.mjs changes --delta <file>` checks the file still validates.
 
+## Give each filmed flow a UI test
+
+This step applies to a native iOS repository: a Swift or Objective-C app built with Xcode, not a React Native app. Its project keeps user flows maps (`docs/architecture/*.flows.json`).
+
+Video out films each flow a run reaches. A flow is one map. Its film replays the flow's UI test on the simulator (`reel film ios`). A flow with no UI test shows only a row, and video out names the missing test.
+
+1. **Find the flows the plan films.** The plan reaches a flow when a slice changes a file of it: a source of one of its states or steps, or a state's screen. With the code graph, `node <plugin root>/tools/graph/graph.mjs flows touched --files <repo:path,…>` lists them from the files the slices declare. Without it, read each map's sources and screens.
+2. **Read each one's `film` field.** A flow has its UI test when the field names one: `{ "test": "<target>/<class>/<method>", "project": "<path>.xcodeproj", "scheme": "<name>" }`. The project's path is from the project root.
+3. **Add a UI-test task for each filmed flow that has none.** Put it in the slice that reaches the flow. The task:
+   - writes an XCUITest that replays the flow from its start state, one step per arrow of the map;
+   - names that test, the project and the scheme in the map's `film` field.
+
 ## Guardrails
 
 - Use the project's own vocabulary, and respect the conventions it already follows.

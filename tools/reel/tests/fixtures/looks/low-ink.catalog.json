@@ -1,0 +1,397 @@
+{
+ "version": 1,
+ "capture": {
+  "commit": "0000000000000000000000000000000000000000",
+  "treeHash": "0000000000000000000000000000000000000000",
+  "dirty": false
+ },
+ "summary": {
+  "components": 0,
+  "withStory": 0,
+  "withoutStory": 0,
+  "stories": 0,
+  "unmatchedStories": 0,
+  "byLevel": {}
+ },
+ "components": [],
+ "unmatchedStories": [],
+ "screens": {
+  "summary": {
+   "screens": 0,
+   "withStory": 0,
+   "withoutStory": 0,
+   "modalRoutes": 0,
+   "variants": 0,
+   "unmatchedStories": 0
+  },
+  "screens": [],
+  "unmatchedStories": []
+ },
+ "assets": null,
+ "tokens": {
+  "paints": [],
+  "radii": [],
+  "spacing": [],
+  "borderWidths": [],
+  "divergences": [],
+  "fonts": [
+   {
+    "file": "assets/fonts/Lato-Regular.ttf",
+    "family": "Lato",
+    "weight": 400,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   },
+   {
+    "file": "assets/fonts/Lato-Bold.ttf",
+    "family": "Lato",
+    "weight": 700,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   }
+  ],
+  "textStyles": [
+   {
+    "id": "Lato|16|400||",
+    "style": {
+     "fontFamily": "Lato",
+     "fontSize": 16,
+     "fontWeight": "400",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Lato-Regular.ttf",
+    "sample": "Settings",
+    "use": {
+     "count": {
+      "ios": 300
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "Lato|26|700||",
+    "style": {
+     "fontFamily": "Lato",
+     "fontSize": 26,
+     "fontWeight": "700",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Lato-Bold.ttf",
+    "sample": "Account",
+    "use": {
+     "count": {
+      "ios": 50
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   }
+  ],
+  "colors": [
+   {
+    "id": "#ffffffff",
+    "spellings": [
+     "#ffffff"
+    ],
+    "names": [],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 150,
+      "android": 150
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#a3a3a3ff",
+    "spellings": [
+     "#a3a3a3"
+    ],
+    "names": [
+     {
+      "name": "neutral-400",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 125,
+      "android": 125
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#f5f5f5ff",
+    "spellings": [
+     "#f5f5f5"
+    ],
+    "names": [],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 50,
+      "android": 50
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#737373ff",
+    "spellings": [
+     "#737373"
+    ],
+    "names": [],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 40,
+      "android": 40
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#e5e5e5ff",
+    "spellings": [
+     "#e5e5e5"
+    ],
+    "names": [],
+    "roles": [
+     "border"
+    ],
+    "use": {
+     "count": {
+      "ios": 30,
+      "android": 30
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#e11d48ff",
+    "spellings": [
+     "#e11d48"
+    ],
+    "names": [
+     {
+      "name": "rose-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background",
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 25,
+      "android": 25
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#16a34aff",
+    "spellings": [
+     "#16a34a"
+    ],
+    "names": [
+     {
+      "name": "green-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 15,
+      "android": 15
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#d97706ff",
+    "spellings": [
+     "#d97706"
+    ],
+    "names": [
+     {
+      "name": "amber-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 13,
+      "android": 12
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#0284c7ff",
+    "spellings": [
+     "#0284c7"
+    ],
+    "names": [
+     {
+      "name": "sky-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 10,
+      "android": 10
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#7c3aedff",
+    "spellings": [
+     "#7c3aed"
+    ],
+    "names": [
+     {
+      "name": "violet-600",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 8,
+      "android": 7
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   }
+  ]
+ }
+}

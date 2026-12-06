@@ -1,0 +1,563 @@
+{
+ "version": 1,
+ "capture": {
+  "commit": "0000000000000000000000000000000000000000",
+  "treeHash": "0000000000000000000000000000000000000000",
+  "dirty": false
+ },
+ "summary": {
+  "components": 0,
+  "withStory": 0,
+  "withoutStory": 0,
+  "stories": 0,
+  "unmatchedStories": 0,
+  "byLevel": {}
+ },
+ "components": [],
+ "unmatchedStories": [],
+ "screens": {
+  "summary": {
+   "screens": 0,
+   "withStory": 0,
+   "withoutStory": 0,
+   "modalRoutes": 0,
+   "variants": 0,
+   "unmatchedStories": 0
+  },
+  "screens": [],
+  "unmatchedStories": []
+ },
+ "assets": null,
+ "tokens": {
+  "paints": [],
+  "radii": [],
+  "spacing": [],
+  "borderWidths": [],
+  "divergences": [],
+  "fonts": [
+   {
+    "file": "assets/fonts/Inter-Regular.ttf",
+    "family": "Inter",
+    "weight": 400,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   },
+   {
+    "file": "assets/fonts/Inter-Medium.ttf",
+    "family": "Inter",
+    "weight": 500,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   },
+   {
+    "file": "assets/fonts/Inter-SemiBold.ttf",
+    "family": "Inter",
+    "weight": 600,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   },
+   {
+    "file": "assets/fonts/Sora-Bold.ttf",
+    "family": "Sora",
+    "weight": 700,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   }
+  ],
+  "textStyles": [
+   {
+    "id": "Inter|16|400||",
+    "style": {
+     "fontFamily": "Inter",
+     "fontSize": 16,
+     "fontWeight": "400",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Inter-Regular.ttf",
+    "sample": "Your trips",
+    "use": {
+     "count": {
+      "ios": 400
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "Inter|14|500||",
+    "style": {
+     "fontFamily": "Inter",
+     "fontSize": 14,
+     "fontWeight": "500",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Inter-Medium.ttf",
+    "sample": "Departs 08:40",
+    "use": {
+     "count": {
+      "ios": 200
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "Sora|28|700||",
+    "style": {
+     "fontFamily": "Sora",
+     "fontSize": 28,
+     "fontWeight": "700",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Sora-Bold.ttf",
+    "sample": "Lisbon",
+    "use": {
+     "count": {
+      "ios": 60
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "Inter|20|600||",
+    "style": {
+     "fontFamily": "Inter",
+     "fontSize": 20,
+     "fontWeight": "600",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/Inter-SemiBold.ttf",
+    "sample": "Upcoming",
+    "use": {
+     "count": {
+      "ios": 50
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   }
+  ],
+  "colors": [
+   {
+    "id": "#00000080",
+    "spellings": [
+     "#000000"
+    ],
+    "names": [],
+    "roles": [
+     "background",
+     "shadow"
+    ],
+    "use": {
+     "count": {
+      "ios": 130,
+      "android": 130
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#e2e8f0ff",
+    "spellings": [
+     "#e2e8f0"
+    ],
+    "names": [
+     {
+      "name": "slate-200",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 120,
+      "android": 120
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#0b1120ff",
+    "spellings": [
+     "#0b1120"
+    ],
+    "names": [
+     {
+      "name": "night",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 110,
+      "android": 110
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#151e32ff",
+    "spellings": [
+     "#151e32"
+    ],
+    "names": [
+     {
+      "name": "night-raised",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 70,
+      "android": 70
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#94a3b8ff",
+    "spellings": [
+     "#94a3b8"
+    ],
+    "names": [
+     {
+      "name": "slate-400",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 60,
+      "android": 60
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#1e293bff",
+    "spellings": [
+     "#1e293b"
+    ],
+    "names": [
+     {
+      "name": "slate-800",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "border"
+    ],
+    "use": {
+     "count": {
+      "ios": 45,
+      "android": 45
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#6366f1ff",
+    "spellings": [
+     "#6366f1"
+    ],
+    "names": [
+     {
+      "name": "indigo-500",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background",
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 40,
+      "android": 40
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#22c55eff",
+    "spellings": [
+     "#22c55e"
+    ],
+    "names": [
+     {
+      "name": "green-500",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 15,
+      "android": 15
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#f59e0bff",
+    "spellings": [
+     "#f59e0b"
+    ],
+    "names": [
+     {
+      "name": "amber-500",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 13,
+      "android": 12
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#38bdf8ff",
+    "spellings": [
+     "#38bdf8"
+    ],
+    "names": [
+     {
+      "name": "sky-400",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 10,
+      "android": 10
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#ffffffff",
+    "spellings": [
+     "#ffffff"
+    ],
+    "names": [],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 8,
+      "android": 7
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#c084fcff",
+    "spellings": [
+     "#c084fc"
+    ],
+    "names": [
+     {
+      "name": "purple-400",
+      "source": "tailwind-config",
+      "file": "tailwind.config.js"
+     }
+    ],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 5,
+      "android": 5
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#ff00ffff",
+    "spellings": [
+     "#ff00ff"
+    ],
+    "names": [],
+    "roles": [],
+    "use": {
+     "count": {},
+     "components": [],
+     "stories": []
+    },
+    "files": [
+     "src/legacy/debug.ts"
+    ],
+    "near": []
+   }
+  ]
+ }
+}

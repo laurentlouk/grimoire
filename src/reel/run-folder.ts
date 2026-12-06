@@ -14,8 +14,8 @@ export type Json = Record<string, unknown>
 /** One journal event, with the chunk it came from (relative to the run folder). */
 export type RunEvent = Json & { type: string; seq: number | null; attempt: number; file: string }
 
-/** One landed task's detail record (landed.jsonl). `declared` is null in a journal older than the field. */
-export type LandedRecord = { id: string; repo: string | null; title: string | null; status: string | null; files: string[]; declared: string[] | null }
+/** One landed task's detail record (landed.jsonl). `declared` is null in a journal older than the field; `runBranch`, the branch it landed on, when the record has none. */
+export type LandedRecord = { id: string; repo: string | null; title: string | null; status: string | null; files: string[]; declared: string[] | null; runBranch: string | null }
 
 /** One dispatched agent of the run, attributed to its task: what it cost, and its first and last message. */
 export type BillDispatch = { label: string | null; kind: string; task: string | null; wfId: string; effective: number; firstAt: string | null; lastAt: string | null }
@@ -134,6 +134,7 @@ export function readLanded(runDir: string): LandedRecord[] | null {
       status: typeof d.status === 'string' ? d.status : null,
       files: stringsOf(d.files),
       declared: Array.isArray(d.declared) ? stringsOf(d.declared) : null,
+      runBranch: typeof d.runBranch === 'string' && d.runBranch.trim() ? d.runBranch.trim() : null,
     })
   }
   return [...byId.values()]

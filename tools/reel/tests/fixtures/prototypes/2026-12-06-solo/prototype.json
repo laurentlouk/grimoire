@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "prototype": "2026-12-06-solo",
+  "intent": "Show the order count on the dashboard",
+  "repo": null,
+  "base": "main",
+  "caps": { "maxMinutes": 60, "maxOutputTokens": 500000 },
+  "variants": {
+    "a": { "branch": "proto/2026-12-06-solo-a", "spec": "a-design.md", "worktree": null, "slices": 1, "built": 0, "stoppedBy": "failed", "reason": "the smoke check failed twice: the dashboard does not build", "minutes": 18, "outputTokens": 90000, "smoke": "failed" },
+    "b": null
+  },
+  "sigma": null
+}

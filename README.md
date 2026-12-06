@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-25-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-26-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -307,6 +307,7 @@ Each worktree is its own checkout, but the project's settings are not per branch
 
 - **Cost fuse**: `maxCost` caps what a run really costs, in effective tokens with the cache included, read from Claude Code's transcripts after each journal flush. `maxOutputTokens` caps its output tokens. Both count across resumed sessions. At either cap the run stops dispatching, lets in-flight work settle and halts as `budget_exhausted`.
 - **Guard hook**: a `PreToolUse` hook denies pushes to protected branches, recursive deletes outside the project, and agent edits to the project's Claude settings and hooks (`hooks/README.md`). A seatbelt, not a sandbox.
+- **Pick gate**: a build on a prototype's spec waits for the owner's pick. One hook records the answer to the factory's pick question in `pick.json`; another refuses the launch until that pick names the spec's variant. No setting turns either off, and the guard refuses every tool's write to `pick.json` (`hooks/README.md`).
 - **Claims**: with `claim.identity` set, the loop assigns each issue to itself as it starts it, never builds an issue someone else has started, and hands back what it did not land.
 - **Cheap checks before expensive ones**: a haiku precheck rejects an empty or stubbed diff before any reviewer is paid. Each blocking finding is verified against the code before it buys a fix.
 - **Late is not dead**: an agent cannot be cancelled. So one past its time limit is waited for and its result accepted, never booked dead and retried into the checkout it is still writing. A writer that passes the hard limit fences its repo, and the run halts saying the agent may still commit.
@@ -347,6 +348,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/setup`](skills/setup/SKILL.md) | First run: explore the project, propose agents, memory, roster, loop config; write on approval. A re-run shows one diff and writes only what is approved |
 | [`skills/roast`](skills/roast/SKILL.md) | Stress-test a design: docs and code recon in parallel, self-answer ladder, open-source references, one question at a time |
 | [`skills/prototype`](skills/prototype/SKILL.md) | Two throwaway prototypes, A and B, to pick from: a self-roast that asks nothing, each answer sourced or marked as a recommendation, then both built under a cap |
+| [`skills/factory`](skills/factory/SKILL.md) | The dark factory: prototype A and B, pitch them in video in, build the one the owner picks (a hook holds the build until then), then video out and the review page |
 | [`skills/to-plan`](skills/to-plan/SKILL.md) · [`skills/to-issues`](skills/to-issues/SKILL.md) | Spec → plan → vertical-slice issues |
 | [`skills/tdd`](skills/tdd/SKILL.md) | Red, green, refactor, one behaviour at a time |
 | [`skills/debug`](skills/debug/SKILL.md) | A bug whose cause is not clear: reproduce, narrow down, state the root cause with its `path:line`, pin it with a failing test, fix only the cause |
@@ -371,7 +373,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`memory/`](memory/README.md) | Harness and per-agent stores: small, capped, declarative facts |
 | [`AGENTS.md`](AGENTS.md) | The roster and the three learning stores |
 | [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |
-| [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, and the graph refresh after each subagent |
+| [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, the pick gate and pick record, and the graph refresh after each subagent |
 | [`tools/graph/`](tools/graph/README.md) | the code graph: indexer, MCP server (`.mcp.json`), CLI, the page and its local server, research-only |
 | [`docs/architecture/`](docs/architecture/grimoire.architecture.json) | grimoire's own architecture diagram, checked against its code graph |
 | [`docs/site/`](docs/site/map.json) | the public map's layout and page; `scripts/build-site.mjs` fills it from the repository and `.github/workflows/pages.yml` publishes it |
