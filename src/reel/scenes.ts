@@ -144,7 +144,8 @@ li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;
   compare: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:48px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
 .slot{width:100%;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}h2{font-size:56px;margin-bottom:28px}`,
   clip: `.stage{top:140px}.row{display:grid;grid-template-columns:920px 1fr;gap:56px;align-items:center}.slot{width:920px;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}
-ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}`,
+ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}
+.tall{position:absolute;left:0;right:0;top:-10px;bottom:-25px;display:grid;grid-template-columns:auto 1fr;grid-template-rows:100%;gap:72px;align-items:center}.tall .slot{width:auto;height:100%;max-width:900px}.tall .side{padding-bottom:40px}`,
   stills: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:56px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
 .shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule);display:grid;place-items:center}
 .shot.none span{font-size:26px;color:var(--mute);padding:0 40px;text-align:center}
@@ -239,9 +240,15 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
     case 'compare':
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
 <div class="pair"><div class="in" style="--i:2"><p>${esc(s.a.label)}</p><div class="slot" data-slot="a"></div></div><div class="in" style="--i:3"><p class="b">${esc(s.b.label)}</p><div class="slot" data-slot="b"></div></div></div>`
-    case 'clip':
+    case 'clip': {
+      const notes = s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'
+      // a portrait clip (a phone's screen) takes the stage's full height, its words beside it: from below the
+      // chapter's track (130) to above the captions (915), whatever its width
+      const k = t.clips[0]
+      if (k?.w && k.h && k.h > k.w) return `<div class="tall"><div class="slot in" style="--i:2;aspect-ratio:${k.w}/${k.h}" data-slot="clip"></div><div class="side">${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>${notes}</div></div>`
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
-<div class="row"><div class="slot in" style="--i:2" data-slot="clip"></div>${s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'}</div>`
+<div class="row"><div class="slot in" style="--i:2" data-slot="clip"></div>${notes}</div>`
+    }
     case 'stills':
       return stillsBody(s, t, fps)
     case 'status':

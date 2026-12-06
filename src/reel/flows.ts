@@ -14,7 +14,8 @@
 //      a web flow: a walk file (reel walk's format), from the map's folder.
 // Each reached flow with a film has its clip at <reel folder>/clips/<id>.mp4 and the command that films
 // it. A clip on disk is a clip scene; a flow not filmed yet, or with no film, is a row, and the facts'
-// `missing` names what it lacks: its film, or a UI test.
+// `missing` names what it lacks: its film, or a UI test. A clip older than the run's last landing
+// (landed.jsonl's time) is stale: it shows the app before the run's last change, so it is filmed again.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -27,9 +28,10 @@ export type FlowFilm = { how: 'ios'; test: string; project: string; scheme: stri
 /**
  * One flow the run reaches. `reached`: the changed files that reach it; `touched`: the states and
  * steps they serve; `clip`: where its film goes, from the reel's folder; `filmed`: that clip is on
- * disk; `command`: what films it; `problem`: why its film field is refused.
+ * disk, and no older than the run's last landing; `stale`: it is on disk, and older; `command`: what
+ * films it; `problem`: why its film field is refused.
  */
-export type FlowPick = { id: string; title: string; map: string; reached: string[]; touched: string[]; film: FlowFilm | null; problem: string | null; clip: string | null; filmed: boolean; command: string[] | null }
+export type FlowPick = { id: string; title: string; map: string; reached: string[]; touched: string[]; film: FlowFilm | null; problem: string | null; clip: string | null; filmed: boolean; stale: boolean; command: string[] | null }
 
 /**
  * The user flows as video out read them. `maps`: the maps found; `changed`: the files the run changed
@@ -73,7 +75,7 @@ const flowText = (v: unknown): v is string => typeof v === 'string' && v.trim() 
 /** A path as the facts show it: from the root, with forward slashes. */
 const flowShown = (file: string, root: string): string => relative(root, file).split('\\').join('/') || '.'
 /** Whether a path lies outside the root: as written, or once its links are followed (when it exists). */
-function flowOutside(file: string, root: string): boolean {
+export function flowOutside(file: string, root: string): boolean {
   const out = (from: string, to: string) => {
     const r = relative(from, to)
     return r === '' || r === '..' || r.startsWith(`..${sep}`) || isAbsolute(r)
@@ -129,9 +131,10 @@ export const flowShell = (argv: readonly string[]): string => argv.map((a) => (/
 /**
  * The user flows a run reaches, read from the maps under the project's architecture folder
  * (graph.architectureDir, docs/architecture by default). `out`: the reel's folder, where each clip
- * goes; `changed`: the files the run changed, null when not known. Reads only: never indexes.
+ * goes; `changed`: the files the run changed, null when not known; `since`: when the run's last task
+ * landed (ms), a clip from before it being stale; null when not known. Reads only: never indexes.
  */
-export async function flowRead({ root, out, changed, env = process.env }: { root: string; out: string; changed: FlowChanged[] | null; env?: NodeJS.ProcessEnv }): Promise<FlowFacts> {
+export async function flowRead({ root, out, changed, since = null, env = process.env }: { root: string; out: string; changed: FlowChanged[] | null; since?: number | null; env?: NodeJS.ProcessEnv }): Promise<FlowFacts> {
   const base: FlowFacts = { dir: 'docs/architecture', maps: 0, index: false, changed: changed ? new Set(changed.map((c) => `${c.repo}:${c.path}`)).size : null, flows: [], notReached: [], refused: [], routes: 0 }
   let lib: FlowLib
   try {
@@ -214,6 +217,8 @@ export async function flowRead({ root, out, changed, env = process.env }: { root
         ? ['node', FLOW_ENGINE, 'film', 'ios', '--project', resolve(root, film.project), '--scheme', film.scheme, '--test', film.test, '--device', film.device ?? (env.REEL_DEVICE?.trim() || 'booted'), '--out', join(out, clip!)]
         : ['node', FLOW_ENGINE, 'walk', resolve(root, film.walk), join(out, clip!)]
     const filmedFile = clip ? join(out, clip) : null
+    const onDisk = filmedFile !== null && existsSync(filmedFile) && statSync(filmedFile).size > 0
+    const stale = onDisk && since !== null && statSync(filmedFile!).mtimeMs < since
     const reached = [...new Set(touched.flatMap((t) => t.files))].map((f) => (names.length === 1 ? f.replace(/^[^:]+:/, '') : f))
     facts.flows.push({
       id,
@@ -224,7 +229,8 @@ export async function flowRead({ root, out, changed, env = process.env }: { root
       film,
       problem,
       clip,
-      filmed: filmedFile !== null && existsSync(filmedFile) && statSync(filmedFile).size > 0,
+      filmed: onDisk && !stale,
+      stale,
       command,
     })
   }
@@ -250,7 +256,10 @@ export function flowSeeItRun(flows: FlowFacts | null): { items: FlowItem[]; miss
   for (const p of flows.flows) {
     const from = p.map
     if (p.film && p.filmed) items.push({ kind: 'film', text: p.title, detail: p.film.how === 'ios' ? `filmed from its UI test ${p.film.test}` : `filmed from its walk ${p.film.walk}`, from })
-    else if (p.film) {
+    else if (p.film && p.stale) {
+      items.push({ kind: 'unfilmed', text: `${p.title}: filmed before the run's last change`, missing: `its clip at ${p.clip} is older than the run's last landing: run its film command again, then facts out again`, from })
+      missing.push({ what: `the film of "${p.title}"`, why: "its clip is older than the run's last landing: run its command again (facts.json, flows), then facts out again" })
+    } else if (p.film) {
       items.push({ kind: 'unfilmed', text: `${p.title}: not filmed yet`, missing: `no clip at ${p.clip}: run its film command, then facts out again`, from })
       missing.push({ what: `the film of "${p.title}"`, why: 'not filmed yet: run its command (facts.json, flows), then facts out again' })
     } else if (p.problem) {

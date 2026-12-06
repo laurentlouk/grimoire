@@ -960,18 +960,23 @@ async function renderReference(work, render, env, reelFile) {
   return { file, fps: report.fps, scenes }
 }
 
-/** Copies a file into place under a temporary name, then renames it: a reader never sees half of it. */
-function placeFile(from, to) {
-  const part = join(dirname(to), `.${process.pid}.${Date.now()}.part`)
+/**
+ * Puts a file into place under a temporary name, then renames it: a reader never sees half of it. The
+ * part is removed whatever happens, the write or the rename failing, or a stop.
+ */
+function placeAtomic(to, part, write) {
   holdPath(part)
   try {
-    copyFileSync(from, part)
+    write(part)
     renameSync(part, to)
   } finally {
     rmSync(part, { force: true })
     dropPath(part)
   }
 }
+
+/** Copies a file into place, through placeAtomic. */
+const placeFile = (from, to) => placeAtomic(to, join(dirname(to), `.${process.pid}.${Date.now()}.part`), (part) => copyFileSync(from, part))
 
 /** tools.json, when it holds a record; null when there is none, or it cannot be read. */
 function readPinned(env) {
@@ -991,9 +996,7 @@ function storeReference(env, fresh, tools, engine, now) {
   mkdirSync(dir, { recursive: true })
   placeFile(fresh.file, join(dir, STORED_MP4))
   const pinned = { schema: 1, checked: now.toISOString(), tools, engine, reference: { file: STORED_MP4, fps: fresh.fps, scenes: fresh.scenes } }
-  const part = `${toolsFile(env)}.${process.pid}.part`
-  writeFileSync(part, `${JSON.stringify(pinned, null, 1)}\n`)
-  renameSync(part, toolsFile(env))
+  placeAtomic(toolsFile(env), `${toolsFile(env)}.${process.pid}.part`, (part) => writeFileSync(part, `${JSON.stringify(pinned, null, 1)}\n`))
   rmSync(join(dir, FAILED_MP4), { force: true })
   return pinned
 }
@@ -1117,8 +1120,7 @@ async function checkBeforeRender({ env, log, render, wait, storyboard, title, ou
     },
   }
   mkdirSync(dirname(report), { recursive: true })
-  writeFileSync(`${report}.part`, `${JSON.stringify(stopped, null, 1)}\n`)
-  renameSync(`${report}.part`, report)
+  placeAtomic(report, `${report}.${process.pid}.part`, (part) => writeFileSync(part, `${JSON.stringify(stopped, null, 1)}\n`))
   log(`reel: the render is stopped: the tools check failed (${changesLine(result.changes)}). The report: ${report}`)
   return 1
 }
@@ -1242,7 +1244,8 @@ li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;
   compare: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:48px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
 .slot{width:100%;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}h2{font-size:56px;margin-bottom:28px}`,
   clip: `.stage{top:140px}.row{display:grid;grid-template-columns:920px 1fr;gap:56px;align-items:center}.slot{width:920px;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}
-ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}`,
+ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}
+.tall{position:absolute;left:0;right:0;top:-10px;bottom:-25px;display:grid;grid-template-columns:auto 1fr;grid-template-rows:100%;gap:72px;align-items:center}.tall .slot{width:auto;height:100%;max-width:900px}.tall .side{padding-bottom:40px}`,
   stills: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:56px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
 .shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule);display:grid;place-items:center}
 .shot.none span{font-size:26px;color:var(--mute);padding:0 40px;text-align:center}
@@ -1337,9 +1340,15 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
     case 'compare':
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
 <div class="pair"><div class="in" style="--i:2"><p>${esc(s.a.label)}</p><div class="slot" data-slot="a"></div></div><div class="in" style="--i:3"><p class="b">${esc(s.b.label)}</p><div class="slot" data-slot="b"></div></div></div>`
-    case 'clip':
+    case 'clip': {
+      const notes = s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'
+      // a portrait clip (a phone's screen) takes the stage's full height, its words beside it: from below the
+      // chapter's track (130) to above the captions (915), whatever its width
+      const k = t.clips[0]
+      if (k?.w && k.h && k.h > k.w) return `<div class="tall"><div class="slot in" style="--i:2;aspect-ratio:${k.w}/${k.h}" data-slot="clip"></div><div class="side">${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>${notes}</div></div>`
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
-<div class="row"><div class="slot in" style="--i:2" data-slot="clip"></div>${s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'}</div>`
+<div class="row"><div class="slot in" style="--i:2" data-slot="clip"></div>${notes}</div>`
+    }
     case 'stills':
       return stillsBody(s, t, fps)
     case 'status':
@@ -2172,7 +2181,8 @@ function checkWalk(raw) {
 //      a web flow: a walk file (reel walk's format), from the map's folder.
 // Each reached flow with a film has its clip at <reel folder>/clips/<id>.mp4 and the command that films
 // it. A clip on disk is a clip scene; a flow not filmed yet, or with no film, is a row, and the facts'
-// `missing` names what it lacks: its film, or a UI test.
+// `missing` names what it lacks: its film, or a UI test. A clip older than the run's last landing
+// (landed.jsonl's time) is stale: it shows the app before the run's last change, so it is filmed again.
 import { pathToFileURL } from 'node:url'
 
 /** The code graph's library, beside the engine: the installed plugin is the whole repository. */
@@ -2249,9 +2259,10 @@ const flowShell = (argv) => argv.map((a) => (/^[\w./=:@%+,-]+$/.test(a) ? a : `'
 /**
  * The user flows a run reaches, read from the maps under the project's architecture folder
  * (graph.architectureDir, docs/architecture by default). `out`: the reel's folder, where each clip
- * goes; `changed`: the files the run changed, null when not known. Reads only: never indexes.
+ * goes; `changed`: the files the run changed, null when not known; `since`: when the run's last task
+ * landed (ms), a clip from before it being stale; null when not known. Reads only: never indexes.
  */
-async function flowRead({ root, out, changed, env = process.env }) {
+async function flowRead({ root, out, changed, since = null, env = process.env }) {
   const base = { dir: 'docs/architecture', maps: 0, index: false, changed: changed ? new Set(changed.map((c) => `${c.repo}:${c.path}`)).size : null, flows: [], notReached: [], refused: [], routes: 0 }
   let lib
   try {
@@ -2334,6 +2345,8 @@ async function flowRead({ root, out, changed, env = process.env }) {
         ? ['node', FLOW_ENGINE, 'film', 'ios', '--project', resolve(root, film.project), '--scheme', film.scheme, '--test', film.test, '--device', film.device ?? (env.REEL_DEVICE?.trim() || 'booted'), '--out', join(out, clip)]
         : ['node', FLOW_ENGINE, 'walk', resolve(root, film.walk), join(out, clip)]
     const filmedFile = clip ? join(out, clip) : null
+    const onDisk = filmedFile !== null && existsSync(filmedFile) && statSync(filmedFile).size > 0
+    const stale = onDisk && since !== null && statSync(filmedFile).mtimeMs < since
     const reached = [...new Set(touched.flatMap((t) => t.files))].map((f) => (names.length === 1 ? f.replace(/^[^:]+:/, '') : f))
     facts.flows.push({
       id,
@@ -2344,7 +2357,8 @@ async function flowRead({ root, out, changed, env = process.env }) {
       film,
       problem,
       clip,
-      filmed: filmedFile !== null && existsSync(filmedFile) && statSync(filmedFile).size > 0,
+      filmed: onDisk && !stale,
+      stale,
       command,
     })
   }
@@ -2367,7 +2381,10 @@ function flowSeeItRun(flows) {
   for (const p of flows.flows) {
     const from = p.map
     if (p.film && p.filmed) items.push({ kind: 'film', text: p.title, detail: p.film.how === 'ios' ? `filmed from its UI test ${p.film.test}` : `filmed from its walk ${p.film.walk}`, from })
-    else if (p.film) {
+    else if (p.film && p.stale) {
+      items.push({ kind: 'unfilmed', text: `${p.title}: filmed before the run's last change`, missing: `its clip at ${p.clip} is older than the run's last landing: run its film command again, then facts out again`, from })
+      missing.push({ what: `the film of "${p.title}"`, why: "its clip is older than the run's last landing: run its command again (facts.json, flows), then facts out again" })
+    } else if (p.film) {
       items.push({ kind: 'unfilmed', text: `${p.title}: not filmed yet`, missing: `no clip at ${p.clip}: run its film command, then facts out again`, from })
       missing.push({ what: `the film of "${p.title}"`, why: 'not filmed yet: run its command (facts.json, flows), then facts out again' })
     } else if (p.problem) {
@@ -3885,7 +3902,15 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
     return 2
   }
   const dir = outDir(root, folder.runId)
-  const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))) })
+  // a clip filmed before the run's last landing shows the app as it was: landed.jsonl's time says when
+  const landedAt = (() => {
+    try {
+      return statSync(join(resolve(cwd, opts['--run']), RUN_FILES.landed)).mtimeMs
+    } catch {
+      return null
+    }
+  })()
+  const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))), since: landedAt })
   const screens = await sigmaScreens({ hub, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
   const facts = outFacts(folder, { flows, screens })
   const { skeleton, placed } = outStoryboard(facts)
@@ -4659,7 +4684,9 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
 //         (simctl prints it once the first frame is processed), REEL_FILM_START_TIMEOUT seconds at most
 //         (60 by default): a recorder that never starts is named, and the test never runs;
 //      3. `xcodebuild test -only-testing:<flow test>` replays the flow on that simulator, with parallel
-//         testing off so no clone of it runs the test, REEL_FILM_TIMEOUT minutes at most (30);
+//         testing off so no clone of it runs the test, REEL_FILM_TIMEOUT minutes at most (30). It runs
+//         with NSUnbufferedIO=YES: into a pipe, its output would come in blocks, late, and each test
+//         case's lines are timed as they come;
 //      4. the recording stops with SIGINT, and the film waits until simctl exits: the movie is finalized;
 //      5. the movie is trimmed to the test case's span, from its "started" line to its "passed" line,
 //         re-encoded in H.264 by FFmpeg at -threads 4, written under a temporary name and renamed.
@@ -4867,7 +4894,7 @@ async function filmIos(f, { env, log, wait }) {
     // when the test case started and ended, as xcodebuild printed it
     const marks = { start: null, end: null }
     const projectFlag = project.replace(/\/$/, '').endsWith('.xcworkspace') ? '-workspace' : '-project'
-    const xcodebuild = filmSpawn('xcodebuild', ['test', projectFlag, project, '-scheme', f.scheme, '-destination', `platform=iOS Simulator,id=${device.udid}`, `-only-testing:${f.test}`, '-parallel-testing-enabled', 'NO'], env, (line, at) => {
+    const xcodebuild = filmSpawn('xcodebuild', ['test', projectFlag, project, '-scheme', f.scheme, '-destination', `platform=iOS Simulator,id=${device.udid}`, `-only-testing:${f.test}`, '-parallel-testing-enabled', 'NO'], { ...env, NSUnbufferedIO: 'YES' }, (line, at) => {
       if (marks.start === null && TEST_STARTED.test(line)) marks.start = at
       if (TEST_ENDED.test(line)) marks.end = at
     })
@@ -5760,6 +5787,8 @@ const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n  
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 const stderrLog = (line) => process.stderr.write(`${line}\n`)
+/** What a render says it wrote, on stdout: a check's render of its reference says it with its progress, on stderr. */
+const stdoutLine = (line) => console.log(line)
 
 /** Where a render writes its report: beside the MP4, as `<out>.report.json`. */
 export const reportPath = (out) => `${out}.report.json`
@@ -5838,6 +5867,24 @@ function ffmpeg(args) {
 
 const probeSeconds = (file) => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim())
 
+/** A clip's length, and its picture's size as it plays: a clip turned a quarter has its sides swapped. */
+function probeClip(file) {
+  const said = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_entries', 'format=duration', '-of', 'json', file], { encoding: 'utf8' })
+  let p
+  try {
+    p = JSON.parse(said)
+  } catch {
+    throw new Error(`ffprobe printed no JSON for the clip ${file}: ${said.trim().slice(0, 200) || 'nothing'}`)
+  }
+  const v = p.streams?.[0]
+  const turn = Math.abs(Number(v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0)) % 180 === 90
+  const [w, h] = [Number(v?.width) || 0, Number(v?.height) || 0]
+  return { sec: Number(p.format?.duration), w: turn ? h : w, h: turn ? w : h }
+}
+
+/** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
+const concatLine = (file) => `file '${file.replace(/'/g, "'\\''")}'`
+
 /** FFmpeg's version, from its first line: ffmpeg version 4.4.8 …. */
 function ffmpegVersion() {
   const r = spawnSync('ffmpeg', ['-hide_banner', '-version'], { encoding: 'utf8' })
@@ -5868,9 +5915,12 @@ export function planScenes(reel, base) {
 
 /** A scene's clip fields, for a missing file's message. */
 const clipPath = (t, slot) => `${t.path}.${t.scene.kind === 'compare' ? `${slot}.clip` : 'clip'}`
+/** A clip's and a picture's path as the storyboard writes it. */
+const clipOf = (t, slot) => (t.scene.kind === 'compare' ? t.scene[slot === 'a' ? 'a' : 'b'].clip : t.scene.kind === 'clip' ? t.scene.clip : '')
+const imageOf = (t, slot) => (t.scene.kind === 'stills' ? (t.scene[slot === 'a' ? 'a' : 'b'].image ?? '') : '')
 
 /** Renders a storyboard into an MP4 and its report, the tools checked first (`check`). Resolves to the exit code. */
-export async function render(reelFile, outArg, { env = process.env, log = stderrLog, look: lookFile, check = true } = {}) {
+export async function render(reelFile, outArg, { env = process.env, log = stderrLog, look: lookFile, check = true, print = stdoutLine } = {}) {
   let raw
   try {
     raw = JSON.parse(readFileSync(reelFile, 'utf8'))
@@ -5888,10 +5938,13 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     log(`reel: ${outArg}: the output is an .mp4 file\n${USAGE}`)
     return 2
   }
-  const scenes = planScenes(reel, dirname(resolve(reelFile)))
-  const missing = scenes.flatMap((t) => [...t.clips.filter((k) => !existsSync(k.file)).map((k) => `${clipPath(t, k.slot)}: no such file ${k.file}`), ...(t.stills ?? []).filter((k) => !existsSync(k.file)).map((k) => `${t.path}.${k.slot}.image: no such file ${k.file}`)])
-  if (missing.length > 0) {
-    log(`reel: ${reelFile} is refused:\n  ${missing.join('\n  ')}`)
+  const base = dirname(resolve(reelFile))
+  const scenes = planScenes(reel, base)
+  // a clip or a picture is read from the storyboard's folder, never from outside it, as written or through a link
+  const fileProblem = (field, raw, file) => (flowOutside(file, base) ? [`${field}: ${raw} lies outside the storyboard's folder`] : existsSync(file) ? [] : [`${field}: no such file ${file}`])
+  const refused = scenes.flatMap((t) => [...t.clips.flatMap((k) => fileProblem(clipPath(t, k.slot), clipOf(t, k.slot), k.file)), ...(t.stills ?? []).flatMap((k) => fileProblem(`${t.path}.${k.slot}.image`, imageOf(t, k.slot), k.file))])
+  if (refused.length > 0) {
+    log(`reel: ${reelFile} is refused:\n  ${refused.join('\n  ')}`)
     return 2
   }
   let worn = null
@@ -5905,7 +5958,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   if (waited !== null) return waited
   if (check) {
     // the pinned tools (spec D16): cheap, unless a version changed
-    const stopped = await checkBeforeRender({ env, log, storyboard: resolve(reelFile), title: reel.title, out, report: reportPath(out), render: (file, to) => render(file, to, { env, log, check: false }), wait: () => waitOnMachine(env, log) })
+    const stopped = await checkBeforeRender({ env, log, storyboard: resolve(reelFile), title: reel.title, out, report: reportPath(out), render: (file, to) => render(file, to, { env, log, check: false, print: log }), wait: () => waitOnMachine(env, log) })
     if (stopped !== null) return stopped
   }
 
@@ -5922,7 +5975,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   holdPath(temp)
   const fallbacks = [...(worn?.fallbacks ?? [])]
   try {
-    for (const t of scenes) for (const k of t.clips) k.sec = probeSeconds(k.file)
+    for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
 
     // The voices, then each scene's length.
     const tv = performance.now()
@@ -5998,7 +6051,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     }
     const list = (ext) => {
       const f = join(work, `list-${ext}.txt`)
-      writeFileSync(f, scenes.map((t) => `file '${join(work, 'seg', `${pad2(t.n)}.${ext}`)}'`).join('\n'))
+      writeFileSync(f, scenes.map((t) => concatLine(join(work, 'seg', `${pad2(t.n)}.${ext}`))).join('\n'))
       return f
     }
     await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4'), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
@@ -6051,7 +6104,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     for (const f of fallbacks) log(`reel: fallback: ${f.what}: ${f.used} (${f.why})`)
     const m = Math.floor(report.seconds / 60)
     const sec = (report.seconds - m * 60).toFixed(1).padStart(4, '0')
-    console.log(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
+    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
     return 0
   } catch (error) {
     // stopped by a signal: the stop says so, and removes what is held
@@ -6167,7 +6220,7 @@ export async function main(argv) {
   if (cmd === 'check' && a === undefined) {
     stopOnSignals(stderrLog)
     const env = process.env
-    return checkCommand({ env, log: stderrLog, print: (line) => console.log(line), render: (file, to) => render(file, to, { env, check: false }), wait: () => waitOnMachine(env, stderrLog) })
+    return checkCommand({ env, log: stderrLog, print: (line) => console.log(line), render: (file, to) => render(file, to, { env, check: false, print: stderrLog }), wait: () => waitOnMachine(env, stderrLog) })
   }
   if (cmd === 'serve') return serveMain(argv.slice(1))
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
@@ -6181,4 +6234,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 4e9e388356bea81cac830463e65d682156bb7f925b4b4c5af0cd8b0148a88e62 · body 76ce08b831aa107684bf1fef20592cb7dc82242ecce30906d32fc25aa83b3add · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 42fd8b4a81110b54bba7feead8c50501fe79f80ee17875d979b9f5fc273ffacf · body 2c54d07ea51314bcbba65b81af41db0851c3a9d61cac604952dcac8bfb490530 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

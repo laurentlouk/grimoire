@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.75.0 — The logs page shows why: a task's reason, a fix round's issues, and a failed gate's or sweep's cause
+
+Since 0.65.0 the journal records why a task did not land and what each fix round was for, but the logs page printed neither. A repository's gate and terminal sweep recorded no cause at all.
+
+- **The logs page prints the causes** (`scripts/render-logs.mjs`), in the timeline and in each task's drill-down:
+  - a `settle` that did not land reads `api → BLOCKED: <reason>`;
+  - a `fix` reads `quality r1 · sonnet · 2 finding(s) — <issue>; <issue>`, its issues joined as the page joins any list;
+  - a failed `gate` or `terminal` event reads its `reason` after its status or verdict.
+  - A landed settle, a green gate, a passing sweep and a fix with no `issues` read exactly as before.
+- **`gate` and `terminal` gain `reason`** when the repository's slot failed. The engine builds it in `settleReason`, so it is clipped and path-scrubbed like a settle's:
+  - a failed gate (`GATE_FAILED`): the failing step and what the gate said (`the gate step failed: 2 tests fail …`), or that the gate dispatch or the slot returned nothing;
+  - a slot that could not ship (`SHIP_FAILED`): the reason it already reported in `ungatedReasons`;
+  - a failed terminal sweep (`FAIL`): its gating findings, each after its file and line;
+  - a sweep whose reviewers never answered (`UNAVAILABLE`): the lenses that returned nothing.
+  - A green slot's events have none. A `terminal` event of `DIED` has none either: the error of a slot that threw is dropped before it is booked.
+- **Docs**: the journal's section of `workflows/README.md` names the new field, and the logs skill points to it for "what did the terminal sweep say?".
+- **Tests**: `scripts/render-logs.test.mjs` renders each cause on the page, and checks that the lines without one are unchanged. `workflows/tests/journal-causes.test.mjs` drives a failed gate command, a gate that returns nothing, a push that fails, a failed sweep, a sweep whose reviewers never answer, and a green slot.
+
+## 0.74.0 — The reel engine: the minors its reviews kept
+
+- **A stale clip is filmed again.** A flow's clip older than the run's last landing (`landed.jsonl`'s time) shows the app before the run's last change. `reel facts out` now counts it as not filmed (`stale: true` in the flows facts). Its row says "filmed before the run's last change", and its `reel: film:` command is printed again. The signal is the files' times: a run folder copied without them may ask for its films again.
+- **`reel film ios` runs xcodebuild with `NSUnbufferedIO=YES`.** Into a pipe, xcodebuild's output could come in blocks, late. The test case's start was then timed late, and the clip lost the start of the flow.
+- **A portrait clip takes the stage's full height.** A clip taller than it is wide, a phone's screen, has a slot of its own shape: 785 of the page's 1080 rows, from below the chapter's track to above the captions, with its label, heading and notes beside it. It was fitted into the 920 × 575 landscape slot before. The render reads each clip's size with ffprobe, a clip turned a quarter with its sides swapped.
+- **A clip or a picture outside the storyboard's folder is refused** before anything runs: `…clip: ../x.mp4 lies outside the storyboard's folder`. It applies to a path written with `..`, an absolute path, and a link inside the folder that points out of it, the rule `film.walk` already follows.
+- **FFmpeg's concat lists escape a quote in a path.** A render whose temporary folder's path holds a `'` failed when it joined its scenes.
+- **`reel check` leaves no part file behind.** When writing `tools.json`, the stopped render's report or the stored reference fails, its `.part` file is removed.
+- **A reference render prints no `reel: wrote` line on stdout.** The line went to stdout, before `reel check`'s verdict or a render's own line. It now goes to stderr with the render's progress.
+
+
 ## 0.73.0 — Video in, the pick gate and the factory skill
 
 The dark factory runs end to end: two prototypes pitched in video in, the owner's pick recorded by one hook and enforced by another, then the build and video out. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D8, D9, D17, and D12's video in half), slice 7 of the plan (#171, under #164).

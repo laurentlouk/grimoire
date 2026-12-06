@@ -8,7 +8,9 @@
 //         (simctl prints it once the first frame is processed), REEL_FILM_START_TIMEOUT seconds at most
 //         (60 by default): a recorder that never starts is named, and the test never runs;
 //      3. `xcodebuild test -only-testing:<flow test>` replays the flow on that simulator, with parallel
-//         testing off so no clone of it runs the test, REEL_FILM_TIMEOUT minutes at most (30);
+//         testing off so no clone of it runs the test, REEL_FILM_TIMEOUT minutes at most (30). It runs
+//         with NSUnbufferedIO=YES: into a pipe, its output would come in blocks, late, and each test
+//         case's lines are timed as they come;
 //      4. the recording stops with SIGINT, and the film waits until simctl exits: the movie is finalized;
 //      5. the movie is trimmed to the test case's span, from its "started" line to its "passed" line,
 //         re-encoded in H.264 by FFmpeg at -threads 4, written under a temporary name and renamed.
@@ -231,7 +233,7 @@ export async function filmIos(f: FilmIos, { env, log, wait }: FilmDeps): Promise
     // when the test case started and ended, as xcodebuild printed it
     const marks: { start: number | null; end: number | null } = { start: null, end: null }
     const projectFlag = project.replace(/\/$/, '').endsWith('.xcworkspace') ? '-workspace' : '-project'
-    const xcodebuild = filmSpawn('xcodebuild', ['test', projectFlag, project, '-scheme', f.scheme, '-destination', `platform=iOS Simulator,id=${device.udid}`, `-only-testing:${f.test}`, '-parallel-testing-enabled', 'NO'], env, (line, at) => {
+    const xcodebuild = filmSpawn('xcodebuild', ['test', projectFlag, project, '-scheme', f.scheme, '-destination', `platform=iOS Simulator,id=${device.udid}`, `-only-testing:${f.test}`, '-parallel-testing-enabled', 'NO'], { ...env, NSUnbufferedIO: 'YES' }, (line, at) => {
       if (marks.start === null && TEST_STARTED.test(line)) marks.start = at
       if (TEST_ENDED.test(line)) marks.end = at
     })

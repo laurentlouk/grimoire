@@ -5,7 +5,8 @@
 //   • reached or not: a map is reached when a changed file is one of its states' or steps' sources, or a
 //     screen's file; a screen named by its route needs the code graph's index, and the facts say so;
 //   • a reached map with a test or a walk is a clip to film: its command is printed, and once its clip
-//     is on disk it is a clip scene in "See it run";
+//     is on disk it is a clip scene in "See it run"; a clip older than the run's last landing is stale,
+//     filmed again like one never filmed;
 //   • a reached map with neither, or with a film field that is refused, is a row, and the missing test
 //     is named; a map that does not validate is named and never chosen;
 //   • a film field's project or walk that lies outside the project, or links out of it, is refused;
@@ -13,7 +14,7 @@
 //   Run:  node tools/reel/tests/flows.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, REEL, reel, runCli, temp } from './support.mjs'
 
@@ -70,10 +71,10 @@ test('the flows a run reaches: by a source, a step\'s code or a screen\'s file; 
     index: false,
     changed: 4,
     flows: [
-      { id: 'checkout', title: CHECKOUT, map: map('checkout'), reached: ['ios/Shop/CartView.swift'], touched: ['state "Your cart, with its items"'], film: { how: 'ios', test: TEST, project: 'ios/Shop.xcodeproj', scheme: 'Shop', device: null }, problem: null, clip: 'clips/checkout.mp4', filmed: false, command: iosCommand },
-      { id: 'profile', title: PROFILE, map: map('profile'), reached: ['ios/Shop/ProfileForm.swift'], touched: ['step "you save your details"'], film: null, problem: null, clip: null, filmed: false, command: null },
-      { id: 'search', title: SEARCH, map: map('search'), reached: ['web/app/search/page.tsx'], touched: ['state "Products that match"'], film: { how: 'walk', walk: 'docs/architecture/search.walk.json' }, problem: null, clip: 'clips/search.mp4', filmed: false, command: walkCommand },
-      { id: 'wishlist', title: WISHLIST, map: map('wishlist'), reached: ['ios/Shop/WishlistView.swift'], touched: ['state "Your wishlist"'], film: null, problem: 'film.scheme: is missing', clip: null, filmed: false, command: null },
+      { id: 'checkout', title: CHECKOUT, map: map('checkout'), reached: ['ios/Shop/CartView.swift'], touched: ['state "Your cart, with its items"'], film: { how: 'ios', test: TEST, project: 'ios/Shop.xcodeproj', scheme: 'Shop', device: null }, problem: null, clip: 'clips/checkout.mp4', filmed: false, stale: false, command: iosCommand },
+      { id: 'profile', title: PROFILE, map: map('profile'), reached: ['ios/Shop/ProfileForm.swift'], touched: ['step "you save your details"'], film: null, problem: null, clip: null, filmed: false, stale: false, command: null },
+      { id: 'search', title: SEARCH, map: map('search'), reached: ['web/app/search/page.tsx'], touched: ['state "Products that match"'], film: { how: 'walk', walk: 'docs/architecture/search.walk.json' }, problem: null, clip: 'clips/search.mp4', filmed: false, stale: false, command: walkCommand },
+      { id: 'wishlist', title: WISHLIST, map: map('wishlist'), reached: ['ios/Shop/WishlistView.swift'], touched: ['state "Your wishlist"'], film: null, problem: 'film.scheme: is missing', clip: null, filmed: false, stale: false, command: null },
     ],
     notReached: ['orders', 'settings'],
     refused: [{ map: map('broken'), why: 'states: none is a start (start: true): say where the user comes in' }],
@@ -106,6 +107,23 @@ test('the flows a run reaches: by a source, a step\'s code or a screen\'s file; 
   const shell = (argv) => argv.map((a) => (/^[\w./=:@%+,-]+$/.test(a) ? a : `'${a}'`)).join(' ')
   assert.deepEqual(r.stdout.split('\n').filter((l) => l.startsWith('reel: film: ')), [`reel: film: ${shell(iosCommand)}`, `reel: film: ${shell(walkCommand)}`])
   assert.match(r.stdout, /reel: missing: a UI test for "Profile: your details": the run reaches this flow, and nothing films it/)
+})
+
+test('a clip older than the run\'s last landing is stale: never a clip scene, a row that says to film it again', async () => {
+  const p = project()
+  mkdirSync(path.join(p.out, 'clips'), { recursive: true })
+  for (const name of ['checkout', 'search']) writeFileSync(path.join(p.out, 'clips', `${name}.mp4`), 'a clip')
+  // checkout's clip was filmed an hour before the run's last landing, search's after it
+  const landed = statSync(path.join(p.run, 'landed.jsonl')).mtimeMs
+  const before = new Date(landed - 3600e3)
+  utimesSync(path.join(p.out, 'clips', 'checkout.mp4'), before, before)
+  const { r, facts, skeleton } = await factsOut(p)
+  assert.deepEqual(facts.flows.flows.map((f) => [f.id, f.filmed, f.stale]), [['checkout', false, true], ['profile', false, false], ['search', true, false], ['wishlist', false, false]])
+  assert.deepEqual(runItems(facts)[0], ['run-1', 'unfilmed', `${CHECKOUT}: filmed before the run's last change`, "its clip at clips/checkout.mp4 is older than the run's last landing: run its film command again, then facts out again", map('checkout')])
+  assert.deepEqual(runChapter(skeleton).filter((s) => s.kind === 'clip').map((s) => s.clip), ['clips/search.mp4'])
+  assert.deepEqual(flowGaps(facts).find((m) => m.what === `the film of "${CHECKOUT}"`), { what: `the film of "${CHECKOUT}"`, why: "its clip is older than the run's last landing: run its command again (facts.json, flows), then facts out again" })
+  // its command is printed again; the fresh clip's is not
+  assert.deepEqual(r.stdout.split('\n').filter((l) => l.startsWith('reel: film: ')).map((l) => /--out (\S+)$/.exec(l)?.[1] ?? l), [path.join(p.out, 'clips', 'checkout.mp4')])
 })
 
 test('once a flow\'s clip is on disk, it is a clip scene in "See it run"; the flows with none stay rows', async () => {
