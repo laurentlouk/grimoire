@@ -49,13 +49,13 @@ const SIGMA_OWNERLESS_MS = 30_000
 const SIGMA_POLL_MS = 2000
 const SIGMA_HASH = /^[0-9a-f]{8,64}$/
 export const SIGMA_NO_HUB = 'no Sigma hub was given: facts out reads the screens with --sigma <hub>'
-const SIGMA_KIND_NONE = 'its kind is none: Sigma captures React Native, Next and Vite apps only'
+export const SIGMA_KIND_NONE = 'its kind is none: Sigma captures React Native, Next and Vite apps only'
 const SIGMA_NO_BASE = "the run's base is not recorded: run the recap (change-review.mjs recap --base <baseBranch>) first"
 const SIGMA_BUSY = 'the machine stayed busy: a lock REEL_WAIT_LOCKS names was still held, so nothing was captured again'
 
-const sigmaObject = (v: unknown): Json | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Json) : null)
-const sigmaString = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
-const sigmaStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : [])
+export const sigmaObject = (v: unknown): Json | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Json) : null)
+export const sigmaString = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+export const sigmaStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : [])
 const sigmaCount = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
 const sigmaLastLine = (text: string): string => text.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? ''
 const sigmaReal = (p: string): string => {
@@ -79,10 +79,10 @@ export function sigmaBaseOf(recap: Json | null): string | null {
 
 // ── the hub: its sigma block, every path absolute, as Sigma reads it (src/sigma/hub.ts) ──
 
-type SigmaApp = { name: string; kind: string; repo: string; root: string; captureDir: string }
+export type SigmaApp = { name: string; kind: string; repo: string; root: string; captureDir: string }
 
 /** The block's apps, or why the block is not valid. A capture lands in its capture config's `outDir`, else `<out>/<name>`. */
-function sigmaAppsOf(hub: string, config: Json, block: Json): { apps: SigmaApp[]; repos: Map<string, string> } | string {
+export function sigmaAppsOf(hub: string, config: Json, block: Json): { apps: SigmaApp[]; repos: Map<string, string> } | string {
   const repos = new Map<string, string>()
   for (const entry of Array.isArray(config.repos) ? config.repos : []) {
     const repo = sigmaObject(entry)
@@ -133,7 +133,7 @@ type SigmaRun = { code: number | null; stdout: string; stderr: string }
  * exits: a signal kills the group, the capture under it included. Once a signal stops the run, it
  * never resolves, so nothing is written after. `log`: each line it writes to stderr, as it goes.
  */
-function sigmaCall(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, log?: (line: string) => void): Promise<SigmaRun> {
+export function sigmaCall(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, log?: (line: string) => void): Promise<SigmaRun> {
   return new Promise((done) => {
     let stdout = ''
     let stderr = ''
@@ -161,10 +161,10 @@ function sigmaCall(cli: string, args: string[], cwd: string, env: NodeJS.Process
 }
 
 /** What a failed call printed last: its stdout's last line, else its stderr's. */
-const sigmaSaid = (r: SigmaRun): string => sigmaLastLine(r.stdout) || sigmaLastLine(r.stderr) || 'it printed nothing'
+export const sigmaSaid = (r: SigmaRun): string => sigmaLastLine(r.stdout) || sigmaLastLine(r.stderr) || 'it printed nothing'
 
 /** grimoire.config.json at the hub, merged as every checkout sees it, through scripts/project-config.mjs. */
-async function sigmaConfigOf(hub: string): Promise<{ config: Json | null; error: string | null }> {
+export async function sigmaConfigOf(hub: string): Promise<{ config: Json | null; error: string | null }> {
   if (!existsSync(SIGMA_CONFIG_SCRIPT)) return { config: null, error: `the config reader is missing beside the engine (${SIGMA_CONFIG_SCRIPT})` }
   try {
     const reader = (await import(pathToFileURL(SIGMA_CONFIG_SCRIPT).href)) as { loadConfig: (root: string) => { config: Json | null; error: string | null } }
@@ -268,7 +268,7 @@ function sigmaWaitMs(env: NodeJS.ProcessEnv): number | string {
 // ── the record ──
 
 /** A file's size in bytes; -1 when it cannot be read (the copy then names why). */
-const sigmaBytes = (file: string): number => {
+export const sigmaBytes = (file: string): number => {
   try {
     return statSync(file).size
   } catch {
@@ -277,8 +277,8 @@ const sigmaBytes = (file: string): number => {
 }
 
 type SigmaImage = { hash: string; width: number; height: number }
-const sigmaHashOf = (v: unknown): string | null => (typeof v === 'string' && SIGMA_HASH.test(v) ? v : null)
-const sigmaImageOf = (v: unknown): SigmaImage | null => {
+export const sigmaHashOf = (v: unknown): string | null => (typeof v === 'string' && SIGMA_HASH.test(v) ? v : null)
+export const sigmaImageOf = (v: unknown): SigmaImage | null => {
   const o = sigmaObject(v)
   const hash = sigmaHashOf(o?.hash)
   return o && hash && typeof o.width === 'number' && typeof o.height === 'number' ? { hash, width: o.width, height: o.height } : null

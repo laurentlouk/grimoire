@@ -13,6 +13,8 @@
 //                         · the same paths in every linked git worktree of the project's repository
 //   mcp__<server>__<tool> · a <tool> whose first known verb is a write, when a read-only agent (a
 //                           scout, the reviewer) calls it (override: GRIMOIRE_GUARD_ALLOW=1)
+//   Bash and the writes   · docs/prototypes/<id>/pick.json, which only the pick hook writes: this
+//                           rule has no switch (guard.enabled: false and GRIMOIRE_GUARD_ALLOW=1 leave it on)
 //
 // Deny = exit 2 with one line on stderr (Claude Code shows it to the agent and skips the call).
 // Everything else, including malformed input or config and any internal error, exits 0
@@ -97,15 +99,17 @@ const real = (p) => { try { return realpathSync(p) } catch { return path.resolve
 // ─────────────────────────────── shell tokenizer ───────────────────────────────
 // Quote-aware split of a command string into simple commands (arrays of words).
 // Quoted text is one literal word; $(…) and `…` bodies are collected and analyzed as
-// commands of their own; redirections and heredoc bodies are dropped; # comments skipped.
+// commands of their own; heredoc bodies are dropped; # comments skipped. A redirection's
+// target leaves the words: an output one (>, >>, >|, &>, <>) is kept in `writes`, aligned
+// with `segments`, for the pick rule.
 function parseShell(src) {
-  const segments = [], subs = []
-  let words = [], word = '', inWord = false, discard = false, heredocs = []
+  const segments = [], subs = [], writes = []
+  let words = [], word = '', inWord = false, discard = false, output = false, outs = [], heredocs = []
   const flush = () => {
-    if (inWord) { if (discard) discard = false; else words.push(word) }
+    if (inWord) { if (discard) { discard = false; if (output) outs.push(word); output = false } else words.push(word) }
     word = ''; inWord = false
   }
-  const endSeg = () => { flush(); if (words.length) segments.push(words); words = [] }
+  const endSeg = () => { flush(); if (words.length || outs.length) { segments.push(words); writes.push(outs) } words = []; outs = [] }
   const capture = (i, open, close) => { // i at first char after the opener; returns [body, next i]
     let depth = 1, j = i, q = null, docs = []
     for (; j < src.length; j++) {
@@ -182,6 +186,7 @@ function parseShell(src) {
         heredocs.push({ delim: d, strip: op.includes('-') })
       } else if (!/&$/.test(op) || !/\d|-/.test(src[i] || '')) {
         discard = true // the next word is the redirection target
+        output = op.includes('>')
       } else {
         while (i < src.length && /[\d-]/.test(src[i])) i++ // >&2, <&-
       }
@@ -191,7 +196,7 @@ function parseShell(src) {
     word += c; inWord = true; i++
   }
   endSeg()
-  return { segments, subs }
+  return { segments, subs, writes }
 }
 
 // ─────────────────────────────── bash rules ───────────────────────────────
@@ -324,12 +329,15 @@ function checkRm(argv, cwd, ctx) {
   }
 }
 
-function checkBash(command, cwd, ctx, depth = 0) {
+// `pick` runs the pick rule alone (before the config is read): every file a command writes,
+// by redirection or by its own arguments, is checked against docs/prototypes/*/pick.json.
+function checkBash(command, cwd, ctx, depth = 0, pick = false) {
   if (typeof command !== 'string' || depth > 4) return
-  const { segments, subs } = parseShell(command)
+  const { segments, subs, writes } = parseShell(command)
   let dir = cwd
-  for (const seg of segments) {
-    let argv = strip(seg)
+  for (let n = 0; n < segments.length; n++) {
+    let argv = strip(segments[n])
+    if (pick) for (const t of [...writes[n], ...writtenBy(argv)]) checkPickArg(t, dir, ctx)
     if (!argv.length) continue
     // `builtin cd` / `command cd` change directory like `cd` (agents are told to use them: `cd` may be aliased)
     if ((argv[0] === 'builtin' || argv[0] === 'command') && (argv[1] === 'cd' || argv[1] === 'pushd')) argv = argv.slice(1)
@@ -346,14 +354,15 @@ function checkBash(command, cwd, ctx, depth = 0) {
     }
     if (['bash', 'sh', 'zsh', 'dash', 'ksh'].includes(cmd)) {
       const k = argv.findIndex((a, n) => n > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a))
-      if (k > 0 && argv[k + 1]) checkBash(argv[k + 1], dir, ctx, depth + 1)
+      if (k > 0 && argv[k + 1]) checkBash(argv[k + 1], dir, ctx, depth + 1, pick)
       continue
     }
-    if (cmd === 'eval') { checkBash(argv.slice(1).join(' '), dir, ctx, depth + 1); continue }
+    if (cmd === 'eval') { checkBash(argv.slice(1).join(' '), dir, ctx, depth + 1, pick); continue }
+    if (pick) continue
     if (cmd === 'git') checkGit(argv, dir, ctx)
     else if (cmd === 'rm') checkRm(argv, dir, ctx)
   }
-  for (const s of subs) checkBash(s, dir, ctx, depth + 1)
+  for (const s of subs) checkBash(s, dir, ctx, depth + 1, pick)
 }
 
 // ─────────────────────────────── write rules ───────────────────────────────
@@ -403,6 +412,87 @@ function checkRules(relPath, ctx, input) {
   if (!allow && agentType && !/crystalliz/i.test(agentType) && ctx.memoryDenied.has(agentType) && under(ctx.memoryDir + '/')) {
     deny(`agent '${agentType}' may not write ${rel}: memory is written only by the crystallize step after a PR; report the fact in your result instead, or set GRIMOIRE_GUARD_ALLOW=1.`)
   }
+}
+
+// ─────────────────────────────── the pick rule ───────────────────────────────
+// docs/prototypes/<id>/pick.json holds the owner's pick, and only the pick hook writes it
+// (pick-record.mjs, from the answer to the factory pick question). The pick gate (pick-gate.mjs)
+// reads it before a build on a prototype's spec may launch, so no tool may write it: not
+// Write/Edit/MultiEdit/NotebookEdit, not a Bash redirection, tee, cp, mv, ln, install, rsync,
+// sed -i, perl -i, dd of=, touch, truncate, curl -o or wget -O. The rule runs before the config is
+// read, so neither guard.enabled: false nor GRIMOIRE_GUARD_ALLOW=1 lifts it. Reads, git add and a
+// copy of pick.json elsewhere pass. An interpreter's own writes (node -e, python -c) are not seen.
+const PICK_NAME = /pick\.json/i
+const PICK_REL = /^docs\/prototypes\/[^/]+\/pick\.json$/
+const PICK_ARG = { tee: [], touch: ['-r', '-t', '-d'], truncate: ['-s', '-r'], sed: ['-e', '-f'], gsed: ['-e', '-f'], perl: ['-e', '-E', '-M', '-I', '-x'] }
+const COPIERS = new Set(['cp', 'mv', 'ln', 'install', 'rsync', 'gcp', 'gmv', 'gln', 'ginstall'])
+const COPY_ARG = ['-t', '--target-directory', '-S', '--suffix', '-m', '--mode', '-o', '--owner', '-g', '--group', '-e', '--rsh', '-f', '--filter']
+const OUT_ARG = { curl: ['-o', '--output'], wget: ['-O', '--output-document'] }
+
+function operands(args, takes) { // the arguments that are not options (an option in `takes` eats the next one)
+  const out = []
+  let opts = true
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (opts && a === '--') { opts = false; continue }
+    if (opts && a.startsWith('-') && a !== '-') { if (takes.includes(a)) i++; continue }
+    if (a) out.push(a)
+  }
+  return out
+}
+
+function writtenBy(argv) { // the files a command writes through its own arguments
+  const cmd = argv[0], args = argv.slice(1)
+  if (cmd === 'sed' || cmd === 'gsed') return args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place')) ? operands(args, PICK_ARG[cmd]) : []
+  if (cmd === 'perl') return args.some((a) => /^-[a-zA-Z]*i/.test(a)) ? operands(args, PICK_ARG.perl) : []
+  if (PICK_ARG[cmd]) return operands(args, PICK_ARG[cmd])
+  if (cmd === 'dd') return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
+  if (OUT_ARG[cmd]) return args.flatMap((a, i) => (OUT_ARG[cmd].includes(a) ? [args[i + 1]] : a.startsWith('--output=') || a.startsWith('--output-document=') ? [a.slice(a.indexOf('=') + 1)] : /^-[oO]./.test(a) && a[1] === OUT_ARG[cmd][0][1] ? [a.slice(2)] : [])).filter(Boolean)
+  if (!COPIERS.has(cmd)) return []
+  let into = null
+  args.forEach((a, i) => {
+    if (a === '-t' || a === '--target-directory') into = args[i + 1] ?? null
+    else if (a.startsWith('--target-directory=')) into = a.slice('--target-directory='.length)
+    else if (/^-t./.test(a)) into = a.slice(2)
+  })
+  const ops = operands(args, COPY_ARG)
+  if (into) return [into, ...ops.map((s) => path.join(into, path.basename(s)))]
+  if (ops.length === 1) return cmd === 'ln' || cmd === 'gln' ? [path.basename(ops[0])] : []
+  const dest = ops[ops.length - 1]
+  return ops.length ? [dest, ...ops.slice(0, -1).map((s) => path.join(dest, path.basename(s)))] : []
+}
+
+function checkPickArg(raw, dir, ctx) { // one written path, as the shell sees it
+  if (typeof raw !== 'string' || !raw || !PICK_NAME.test(raw)) return
+  if (/[$`]/.test(raw) || raw.includes('$(…)')) return // unexpanded: cannot judge
+  const p = raw.replace(/^~(?=\/|$)/, process.env.HOME || homedir()).replace(/[*?]/g, 'x') // a glob segment stands for a name
+  if (!path.isAbsolute(p) && !dir) return
+  checkPickPath(path.resolve(dir || '/', p), ctx)
+}
+
+function checkPickPath(abs, ctx) {
+  const all = [abs]
+  try { const r = realpathSync(abs); if (r !== abs) all.push(r) } catch { /* not there yet */ }
+  for (const p of all) {
+    for (const [root, q] of targets(p, ctx)) {
+      const rel = path.relative(norm(root), norm(q)).split(path.sep).join('/')
+      if (PICK_REL.test(rel)) deny(`writes to ${rel} are refused: only the pick hook records the owner's pick, from the answer to the factory pick question (header "Factory pick"); ask that question again, or leave the file to the owner.`)
+    }
+  }
+}
+
+function checkPick(input, cwd, projectDir) {
+  const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
+  const ctx = () => ({ projectDir, commonDir: git(projectDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']) })
+  if (input.tool_name === 'Bash') {
+    if (typeof ti.command === 'string' && PICK_NAME.test(ti.command)) checkBash(ti.command, cwd, ctx(), 0, true)
+    return
+  }
+  if (!['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name)) return
+  const file = input.tool_name === 'NotebookEdit' ? ti.notebook_path || ti.file_path : ti.file_path
+  if (typeof file !== 'string' || !file) return
+  const abs = path.resolve(cwd || projectDir, file.replace(/^~(?=\/)/, process.env.HOME || homedir()))
+  if (PICK_NAME.test(path.basename(abs)) || PICK_NAME.test(path.basename(real(abs)))) checkPickPath(abs, ctx())
 }
 
 // ─────────────────────────────── mcp rule ───────────────────────────────
@@ -456,6 +546,8 @@ function main() {
   // subagents) passes before the config is read: the config can only shrink that set.
   const mcpCall = typeof input.tool_name === 'string' && input.tool_name.startsWith('mcp__')
   if (mcpCall && !READ_ONLY_AGENTS.includes(agentOf(input))) return 0
+  // The pick rule comes first: before the config is read, so no key turns it off (D9).
+  if (!mcpCall) { const code = verdict(() => checkPick(input, cwd, projectDir)); if (code) return code }
   const cfg = loadConfig(projectDir)
   if (!cfg.enabled) return 0
   // An MCP call is judged by name alone, before any git call.

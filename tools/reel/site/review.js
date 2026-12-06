@@ -29,8 +29,10 @@ const when = (iso) => {
 }
 
 /** A card's tone, by its group: what went wrong in red, what was added in violet, a gap muted. */
-const TONES = { got: 'green', run: 'mute', screens: 'mute', built: 'slate', plan: 'amber', well: 'green', wrong: 'red', added: 'violet', hard: 'amber', quality: 'slate', bill: 'slate', call: 'red' }
-const toneOf = (card) => (card.missing ? 'mute' : card.kind === 'open' ? 'red' : (TONES[card.group] ?? 'slate'))
+// video out's groups, then video in's (shared, doors); a recommendation and B's runner-up keep their own tone
+const TONES = { got: 'green', run: 'mute', screens: 'mute', built: 'slate', plan: 'amber', well: 'green', wrong: 'red', added: 'violet', hard: 'amber', quality: 'slate', bill: 'slate', call: 'red', shared: 'green', doors: 'red' }
+const KIND_TONES = { open: 'red', recommendation: 'amber', 'runner-up': 'violet' }
+const toneOf = (card) => (card.missing ? 'mute' : (KIND_TONES[card.kind] ?? TONES[card.group] ?? 'slate'))
 
 /** The list of reels. */
 export function listHtml({ dir, reels }) {
@@ -40,7 +42,7 @@ export function listHtml({ dir, reels }) {
       return `<li><a href="/reel/${encodeURIComponent(r.id)}"><b class="title">${esc(r.title)}</b><span class="meta">${meta.filter(Boolean).join(' · ')}</span><time datetime="${esc(r.updated)}">${esc(when(r.updated))}</time></a></li>`
     })
     .join('')
-  const body = reels.length ? `<ul class="reels">${rows}</ul>` : '<p class="empty">No reel yet. <code>reel facts out</code> and <code>reel render</code> write them to this folder.</p>'
+  const body = reels.length ? `<ul class="reels">${rows}</ul>` : '<p class="empty">No reel yet. <code>reel facts in</code>, <code>reel facts out</code> and <code>reel render</code> write them to this folder.</p>'
   return `<header class="bar"><h1>Reels</h1><p class="path">${esc(dir)}</p></header><main class="list">${body}</main>`
 }
 

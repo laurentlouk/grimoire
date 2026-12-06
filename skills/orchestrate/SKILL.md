@@ -231,6 +231,15 @@ It writes `.grimoire/changes/<runId>/before.md` and its own page, `before.html`:
 
 Show it beside the estimate, with the page's path: a schema change or a new screen is read before it is built, not after. grimoire-live opens it in a pane, where each change can be acknowledged.
 
+### The factory's launch: the pick is the clear yes
+
+The `factory` skill launches this skill after the owner picks A or B on a prototype (`docs/prototypes/<id>/pick.json`, written by the pick hook).
+
+- That recorded pick counts as the clear yes to execute. Do not ask again.
+- The preview still runs first and is saved.
+- The factory stops and asks only when the preview's estimate is over 1.5 times video in's (its own skill says how).
+- The pick gate (`hooks/scripts/pick-gate.mjs`) refuses a launch on a prototype's spec until that pick names its variant. A refusal names the missing pick: hand it back to the factory, which asks the pick question again.
+
 ### Execute
 
 **Execute** adds `execute: true`. Knobs:

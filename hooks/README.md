@@ -1,8 +1,8 @@
 # Hooks
 
-Seven hooks ship with the plugin (`hooks.json`). The economy hook runs on seven events.
+Nine hooks ship with the plugin (`hooks.json`). The economy hook runs on seven events.
 
-All are silent unless they have something to say. All fail open: a hook that breaks must never wedge a session.
+All are silent unless they have something to say. All but the pick gate fail open: a hook that breaks must never wedge a session. The pick gate fails closed, since a launch it cannot check must wait for the owner's pick.
 
 | Hook | Event · matcher | What it does |
 | --- | --- | --- |
@@ -10,6 +10,8 @@ All are silent unless they have something to say. All fail open: a hook that bre
 | `scripts/briefing.sh` → `scripts/manager.mjs headline` | `SessionStart` | One line from the latest manager briefing. See "The briefing headline" below. |
 | `scripts/live-pointer.sh` | `SessionStart` | Writes the plugin's absolute root to `<project>/.grimoire/live/plugin-root`, so a live view drawn in Claude Code finds `scripts/live.mjs`. Silent. See "The live pointer" below. |
 | `scripts/guard.sh` → `guard.mjs` | `PreToolUse` · `Bash\|Write\|Edit\|MultiEdit\|NotebookEdit\|mcp__.*` | Blocks a narrow set of irreversible actions, and MCP writes by the plugin's read-only agents, so an unattended loop cannot do them by mistake. |
+| `scripts/pick-gate.sh` → `pick-gate.mjs` | `PreToolUse` · `Workflow` | The pick gate: refuses a build launched on a prototype's spec until the owner's pick names that spec's variant. No switch. See "The pick gate" below. |
+| `scripts/pick-record.sh` → `pick-record.mjs` | `PostToolUse` · `AskUserQuestion` | The pick record: writes `docs/prototypes/<id>/pick.json` from the owner's answer to the factory pick question. See "The pick gate" below. |
 | `scripts/reread.sh` → `reread.mjs` | `PreToolUse` · `Read` | The reread memo: a dispatched agent that reads the same range of a file again, unchanged since its last read, is told once to use the result it already has. See "The reread memo" below. |
 | `scripts/economy.sh` → `economy.mjs` | `PostToolUse` · `PostToolUseFailure` · `SubagentStop` · `SessionStart` · `SessionEnd` · `UserPromptSubmit` · `Stop` | The stuck watch: folds each subagent call into `.grimoire/economy/turns/<agent_id>.json`, writes a judge request when the gate opens, and feeds each role's envelope from dispatches that ended green. Under shadow (the default) it records what it would redirect or block. Under `"loopGuard": "on"` it tells the agent, and watches the main session's turns too. Learned environment facts: folds each finished dispatch and session into its repos' facts, and gives a session started in a repo that repo's block. Answers `{}` except for that block. See "The stuck watch" and "Learned environment facts" below. |
 | `scripts/graph-refresh.sh` | `SubagentStop` · async | Re-indexes the code graph after every subagent (an implementer's commit, an integrate merge), with the deterministic indexer, never a model: `tools/graph/graph.mjs refresh`. Runs in the background, so nothing waits on it. |
@@ -45,6 +47,13 @@ Commands are split the way the shell would: `;`, `&&`, `||`, `|`, newlines, `$(�
   - Claude Code sets `agent_type` on the hook input inside a subagent. But the loop dispatches `crystallize` as a generic subagent, and humans run it in the main session. So the rule names who may not write rather than who may.
   - The main session and generic subagents are never blocked.
 
+**The pick file, from every tool**
+
+- `docs/prototypes/<id>/pick.json` holds the owner's pick, and only the pick hook writes it. Write, Edit, MultiEdit and NotebookEdit are refused, and so is a Bash write: a redirection (`>`, `>>`, `&>`), `tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `sed -i`, `perl -i`, `dd of=`, `touch`, `truncate`, `curl -o` and `wget -O`.
+- The same file in every linked worktree, and through a symlink, is refused too.
+- Reading it, `git add` and a copy of it elsewhere pass.
+- This rule runs before the config is read. `guard.enabled: false` does not lift it, and neither does `GRIMOIRE_GUARD_ALLOW=1`.
+
 **MCP tools (`mcp__<server>__<tool>`)**
 
 - **A write by a read-only agent**: the subagent's `agent_type` (namespace stripped, so `grimoire:tracker-scout` is `tracker-scout`) is one of the plugin's scouts or `reviewer`, and the tool's first known verb is a write.
@@ -74,13 +83,14 @@ An optional `guard` object in `grimoire.config.json`, at the project root (`$CLA
 - `protectedBranches` replaces the default list shown above (`*` matches anything, `/` included). The top-level `baseBranch`, minus `origin/`, is always added.
 - `protectedPaths` are relative to the project root. A trailing `/` marks a directory, and a plain entry also covers anything beneath it.
 - `memoryDir` falls back to the top-level `memoryDir`, then `memory`.
-- `enabled: false` turns the guard off. A missing or malformed config means the defaults: the guard never fails closed on its own bugs.
+- `enabled: false` turns the guard off, all but the pick-file rule. A missing or malformed config means the defaults: the guard never fails closed on its own bugs.
 
 ## Overriding
 
 - **Branch and `rm` rules**: run the command yourself outside the agent, or change `guard.protectedBranches`.
 - **Path and memory rules**: make the edit yourself, or start the session with `GRIMOIRE_GUARD_ALLOW=1` in its environment.
 - **MCP rule**: let the main session make the write from the scout's report, or start the session with `GRIMOIRE_GUARD_ALLOW=1`.
+- **Pick-file rule**: none. Ask the factory pick question again, or let the owner edit the file outside the agent.
 
 ## Limits
 
@@ -88,7 +98,8 @@ A seatbelt, not a sandbox. It sees one tool call at a time and pattern-matches w
 
 Not covered:
 
-- writes to protected files through Bash (`sed -i`, `>`, `cp`);
+- writes to protected files through Bash (`sed -i`, `>`, `cp`), except to `pick.json`;
+- a write to `pick.json` by an interpreter's own code (`node -e`, `python -c`), or to a path held in a variable;
 - `git clean`, `find -delete`;
 - `rm` targets built from variables or read from stdin (`rm -rf "$DIR"`, `xargs rm -rf` are allowed because they cannot be judged);
 - symlinks that point outside the project;
@@ -205,6 +216,36 @@ The economy hook learns these from finished work, with no model, through microso
 - **Turning it off**: `"economy": {"facts": "off"}` learns and shows nothing, in sessions and in the loop's briefs alike.
 - **Caps**: a fact's history keeps its last 50 folds, and each of its count tables its 20 most frequent entries.
 
+## The pick gate
+
+The factory shows the owner two prototypes, A and B, then asks for a pick. A build on a prototype's spec must wait for that pick. Two hooks hold it, with no config key and no environment variable to turn them off. All four files are in the harness manifest's `SURFACE`, so CI sees any edit to them.
+
+**The record** (`pick-record.mjs`, `PostToolUse` on `AskUserQuestion`):
+
+- It acts on a question whose header is `Factory pick` and whose text names `docs/prototypes/<id>`. Every other question passes in silence; the wrapper does not even start `node`.
+- It reads the answer from `tool_response.answers["<question text>"]`:
+  - an offered label, `A`, `B` or `Neither`, in any case;
+  - or a typed answer that starts with one, then a separator and notes: `Neither: too slow on mobile`.
+- Notes also come from `tool_response.annotations["<question text>"].notes`.
+- It writes `{ "schema": 1, "prototype", "pick": "a" | "b" | "neither", "notes", "at", "via": "AskUserQuestion" }`, atomically, over any earlier pick.
+- A factory pick it cannot read writes nothing and exits 2 with one `grimoire pick: no pick recorded:` line. That covers a missing answer, an answer that is no offered pick, a multi-select question and a missing folder. The session sees the line and asks again.
+
+**The gate** (`pick-gate.mjs`, `PreToolUse` on `Workflow`):
+
+- It reads `tool_input.args.specPath`, as orchestrate launches `Workflow({ scriptPath, args })`.
+- A spec is prototype-born when it sits in `docs/prototypes/<id>/`, or carries the marker `<!-- grimoire:prototype <id> <a|b> -->`. Its variant is the marker's, else its name (`a-design.md`, `b-design.md`).
+- A prototype-born spec needs `docs/prototypes/<id>/pick.json` with `prototype` equal to `<id>` and `pick` equal to its variant. Otherwise it exits 2 with one `grimoire pick gate:` line that names the missing pick.
+- Any other spec, and a launch with no `specPath`, passes at once.
+- It fails closed. These are refused:
+  - a prototype-born spec whose variant, folder or pick cannot be read;
+  - a broken marker;
+  - a payload it cannot read that names a prototype;
+  - with no `node`, or when `node` fails, a launch that names a spec.
+
+**Limits.** A copy of a variant's spec with its marker stripped is not seen. Neither is a deliberate edit of the files or the hooks; CI's manifest check shows that one. A hook that outruns its timeout does not block, so the gate reads only small files.
+
+The payload fixtures in `scripts/fixtures/pick-*.json` are provisional. They follow Claude Code's documented hook input until a real `Workflow` and `AskUserQuestion` payload is captured.
+
 ## The reread memo
 
 In recorded runs, 13% of the reads of dispatched agents asked again for a range the same agent had already read, unchanged since. Each one puts the whole range into the context a second time, and every later turn pays for it. Identical repeat searches were rare (under 1% of greps, 2.5% of graph calls), so the memo covers reads only.
@@ -220,4 +261,4 @@ In recorded runs, 13% of the reads of dispatched agents asked again for a range 
 
 ## Tests
 
-Run the tests with `node hooks/scripts/guard.test.mjs`, `node hooks/scripts/economy.test.mjs` and `node hooks/scripts/reread.test.mjs`.
+Run the tests with `node hooks/scripts/guard.test.mjs`, `node hooks/scripts/economy.test.mjs`, `node hooks/scripts/reread.test.mjs` and `node hooks/scripts/pick-gate.test.mjs`.

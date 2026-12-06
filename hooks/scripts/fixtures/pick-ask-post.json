@@ -1,0 +1,43 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "/project/.claude/transcript.jsonl",
+  "cwd": "/project",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Which prototype do we build? (docs/prototypes/2026-12-06-export)",
+        "header": "Factory pick",
+        "options": [
+          { "label": "A", "description": "CSV export from the orders page, in one request" },
+          { "label": "B", "description": "Background export job, emailed when ready" },
+          { "label": "Neither", "description": "Send my notes back for a new round" }
+        ],
+        "multiSelect": false
+      }
+    ]
+  },
+  "tool_response": {
+    "questions": [
+      {
+        "question": "Which prototype do we build? (docs/prototypes/2026-12-06-export)",
+        "header": "Factory pick",
+        "options": [
+          { "label": "A", "description": "CSV export from the orders page, in one request" },
+          { "label": "B", "description": "Background export job, emailed when ready" },
+          { "label": "Neither", "description": "Send my notes back for a new round" }
+        ],
+        "multiSelect": false
+      }
+    ],
+    "answers": {
+      "Which prototype do we build? (docs/prototypes/2026-12-06-export)": "B"
+    },
+    "annotations": {
+      "Which prototype do we build? (docs/prototypes/2026-12-06-export)": { "notes": "Keep the progress bar from A." }
+    }
+  },
+  "tool_use_id": "toolu_fixture_ask"
+}

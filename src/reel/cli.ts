@@ -30,6 +30,11 @@
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
 //        the wait on the machine and on Sigma's gate lock.
 //
+//  node tools/reel/reel.mjs facts in --prototype <dir> [--sigma <hub>] [--root <dir>]
+//      → video in's facts.json, skeleton.json and cards.json, from a prototype folder (facts-in.ts). With
+//        --sigma, each variant's screens come from its own worktree: `sigma states` and the board its
+//        capture left there, never a capture of its own.
+//
 //  node tools/reel/reel.mjs narrated <skeleton.json> <reel.json>
 //      → the narrator's storyboard checked against its skeleton: only the words may change (narrated.ts).
 //
@@ -71,6 +76,7 @@ import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
 import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
+import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
 import { FILM_USAGE, filmMain } from './film.ts'
 import { narratedMain } from './narrated.ts'
@@ -124,7 +130,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -529,6 +535,11 @@ export async function main(argv: readonly string[]): Promise<number> {
     // with --sigma it runs Sigma's recapture under the gate lock: a signal kills it and removes the lock
     if (argv.includes('--sigma')) stopOnSignals(stderrLog)
     return factsOutMain(argv.slice(2), { wait: () => waitOnMachine(process.env, stderrLog) })
+  }
+  if (cmd === 'facts' && a === 'in') {
+    // with --sigma it runs `sigma states` in each worktree: a signal kills the call's process group
+    if (argv.includes('--sigma')) stopOnSignals(stderrLog)
+    return factsInMain(argv.slice(2))
   }
   if (cmd === 'narrated') return narratedMain(argv.slice(1))
   if (cmd === 'check' && a === undefined) {
