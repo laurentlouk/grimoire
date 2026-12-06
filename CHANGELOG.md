@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.66.0 — The prototype skill: two throwaway prototypes, A and B, from a self-roast that asks nothing
+
+`/grimoire:prototype <intent>` answers a design's questions from what the project already knows, then builds two prototypes for the owner to pick from. Run alone, it stops at A, B and the decision log. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D5, D6, D7), slice 6 of the plan.
+
+- **The self-roast.** It runs the roast's ladder with the owner's rung replaced: the docs and the memory, then the code and its history, then past decisions, then past conversations when they are on, else a recommendation. It asks the owner nothing.
+- **The decision log,** `docs/prototypes/<id>/decisions.json`. Every answer names its source (`doc`, `code`, `decision`, `memory`, `note`, `conversation`) with a `path:line`, a session and its date, or a note and its date. A recommendation carries a confidence and the places checked and found silent. `skills/prototype/decisions.schema.json` describes it and `prototype.json`.
+- **`scripts/prototype.mjs`:**
+  - `check <dir>` refuses an answer with no source, a recommendation with no confidence, checked list or runner-up, a variant spec without its marker (`<!-- grimoire:prototype <id> <variant> -->`), a B spec where there is no B, and a `prototype.json` that disagrees with the log.
+  - `variants <dir>` picks the one to three recommendations where B takes the runner-up: the least sure first, one-way doors first among equals. With no recommendation, there is no B.
+- **The two builds.** A takes every recommendation, and B the runner-up where `variants` says. The repository's owning team agent builds each one slice by slice, on `proto/<id>-a` and `proto/<id>-b` in its own worktree, both at once. The brief is `skills/prototype/build.md`: fake data, stand-ins for outside services, a smoke check, and no tracker issues. The branches are never merged or pushed.
+- **The cap.** Each variant stops starting slices once it reaches `prototype.maxMinutes` (60) or `prototype.maxOutputTokens` (500000), summed from its dispatch results' usage, and `prototype.json` records how far it got.
+- **Past conversations** are a source only when `prototype.conversations` is on (off by default): a read-only `codebase-scout` searches this project's own sessions under `~/.claude/projects/`, and each answer cites the session and its date.
+- **Config:** `grimoire.config.example.json` gains `prototype`, documented in `workflows/README.md`. The README and the public map list the skill.
+
 ## 0.65.0 — the journal records why a task did not land, and what each fix round was for
 
 A run's journal said that a task failed and that a fix round ran, never why. A report made from the journal after the run had no cause to show. This is the journal's half of decision D11 in the dark factory's design (`docs/specs/2026-12-05-dark-factory-videos-design.md`), slice 2 of its plan.

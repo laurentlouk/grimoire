@@ -20,7 +20,10 @@
       "name": "Design",
       "color": "#a371f7",
       "summary": "Settle the decisions before any code is written.",
-      "groups": [{ "name": "Stress-test the idea", "skills": ["roast"] }],
+      "groups": [
+        { "name": "Stress-test the idea", "skills": ["roast"] },
+        { "name": "Prototype it, A or B", "skills": ["prototype"] }
+      ],
       "note": "Facts come from the docs and the code first. You are asked only the decisions that are yours."
     },
     {
@@ -209,6 +212,16 @@
         "The docs may have drifted from the code: roast fixes them as it goes."
       ],
       "callsOn": ["codebase-scout", "reference-scout", "tracker-scout", "design-scout", "contract-checker", "security-scout", "perf-scout"],
+      "next": "to-plan"
+    },
+    "prototype": {
+      "tagline": "two prototypes to pick from, built before the real thing",
+      "when": [
+        "You want to see a feature before it is designed with you: it answers its own questions and asks you nothing.",
+        "You want two directions to choose from, A and B, where they differ only on what it was least sure of.",
+        "Every answer names its source, and its recommendations are marked, so you check those first."
+      ],
+      "callsOn": ["<repo>-engineer", "codebase-scout", "contract-checker", "security-scout", "perf-scout"],
       "next": "to-plan"
     },
     "to-plan": {

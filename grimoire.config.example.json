@@ -1,5 +1,5 @@
 {
-  "$comment": "grimoire.config.json — the project's harness configuration. Written by /grimoire:setup, read by /orchestrate, /grimoire:logs, /grimoire:manager and the guard hook. Keep it at the project root.",
+  "$comment": "grimoire.config.json — the project's harness configuration. Written by /grimoire:setup, read by /orchestrate, /grimoire:logs, /grimoire:manager, /grimoire:prototype and the guard hook. Keep it at the project root.",
   "baseBranch": "origin/main",
   "memoryDir": "memory",
   "runsDir": "runs",
@@ -25,6 +25,7 @@
   ],
   "guard": { "enabled": true, "protectedBranches": ["main", "release/*"] },
   "graph": { "enabled": true, "dir": ".grimoire/graph", "exclude": ["**/generated/**"], "maxFileKB": 512 },
+  "prototype": { "maxMinutes": 60, "maxOutputTokens": 500000, "conversations": false },
   "manager": {
     "sources": [
       { "id": "linear", "category": "tracker", "kind": "linear", "hint": "mcp__<server-id>__* (Linear, the claude.ai connector)", "readOnly": "guard", "scope": { "teams": ["ENG"] }, "verifiedAt": "2026-10-16T09:30:00Z" },

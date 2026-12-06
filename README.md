@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2)](#-setup)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-24-success)](#-what-is-in-the-box)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-25-success)](#-what-is-in-the-box)
 [![Stack-agnostic](https://img.shields.io/badge/stack-agnostic-lightgrey)](#)
 
 Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview), plus the pieces around them that make an agent workflow repeatable:
@@ -346,6 +346,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | --- | --- |
 | [`skills/setup`](skills/setup/SKILL.md) | First run: explore the project, propose agents, memory, roster, loop config; write on approval. A re-run shows one diff and writes only what is approved |
 | [`skills/roast`](skills/roast/SKILL.md) | Stress-test a design: docs and code recon in parallel, self-answer ladder, open-source references, one question at a time |
+| [`skills/prototype`](skills/prototype/SKILL.md) | Two throwaway prototypes, A and B, to pick from: a self-roast that asks nothing, each answer sourced or marked as a recommendation, then both built under a cap |
 | [`skills/to-plan`](skills/to-plan/SKILL.md) · [`skills/to-issues`](skills/to-issues/SKILL.md) | Spec → plan → vertical-slice issues |
 | [`skills/tdd`](skills/tdd/SKILL.md) | Red, green, refactor, one behaviour at a time |
 | [`skills/debug`](skills/debug/SKILL.md) | A bug whose cause is not clear: reproduce, narrow down, state the root cause with its `path:line`, pin it with a failing test, fix only the cause |

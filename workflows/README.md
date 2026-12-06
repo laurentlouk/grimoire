@@ -656,6 +656,7 @@ header.
 | `guard` | — | not read by the loop: the `PreToolUse` guard hook's config (`hooks/README.md`) |
 | `graph` | `{enabled: true}` | not read by the loop: the code graph's config, `{enabled, repos?, dir: '.grimoire/graph', exclude?, maxFileKB: 512}` (`tools/graph/README.md`); scouts use it for research, never for what code does |
 | `manager` | — | not read by the loop: the manager briefing's config (`skills/manager/SKILL.md`), bound and probed by `/grimoire:setup` (its manager section), `{sources: [{id, category: 'tracker' \| 'prs' \| 'runs', kind, hint?, readOnly?: 'endpoint' \| 'flag' \| 'admin-group' \| 'permission-rule' \| 'guard', scope?, verifiedAt?}], urgent: {priorityAtMost: 2, dueWithinDays: 2, blocksAtLeast: 2, stalledDays: 5}, priorityLabels? (label → 0–4, case-insensitive; replaces the defaults priority: urgent/high/medium/low, P0–P3, critical), repoLabels?, maxItemsPerSource: 200, schedule?: {kind: 'desktop-task' \| 'cron', when, taskId?, verifiedAt?}, share: null \| {kind: 'linear-document' \| 'github-issue' \| 'slack-canvas', target, hint?}, budgetUsd: null}` (below) |
+| `prototype` | `{maxMinutes: 60, maxOutputTokens: 500000, conversations: false}` | not read by the loop: the prototype skill's cap and its one opt-in (`skills/prototype/SKILL.md`), `{maxMinutes, maxOutputTokens, conversations}` (below) |
 
 **`manager`**, field by field:
 
@@ -692,6 +693,16 @@ header.
   desktop task takes none.
 
 Without the block, `/grimoire:manager` reads the tracker from `toolHints.tracker`.
+
+**`prototype`**, field by field. `/grimoire:prototype` reads it through `scripts/project-config.mjs`,
+and a missing field takes its default.
+
+- `maxMinutes` (60) and `maxOutputTokens` (500000) cap each variant, A and B apart. Time runs
+  from the variant's first dispatch. Output tokens are the sum of its dispatch results' usage.
+  Both are compared before each slice, so a variant ends at most one slice past either.
+- `conversations` (false) makes past conversations a source of the self-roast. A read-only
+  `codebase-scout` then searches this project's own sessions under `~/.claude/projects/`, and
+  each answer cites the session and its date. It stays off until the owner turns it on.
 
 ## How a run flows
 
