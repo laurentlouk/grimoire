@@ -68,7 +68,10 @@ Answer each question from the first rung that settles it. This is the roast's la
 Only when `prototype.conversations` is `true`. It stays off until the owner turns it on.
 
 - Send one read-only `codebase-scout` with the open questions.
-- It searches only this project's own Claude Code sessions: the folders under `~/.claude/projects/` whose name encodes the project's path, its worktrees included.
+- It searches only this project's own Claude Code sessions under `~/.claude/projects/`. A folder's name encodes a path: `/Users/me/shop` is `-Users-me-shop`. Two kinds of folder count, matched exactly:
+  - the folder named the project's encoded path, and nothing longer;
+  - its worktrees' folders: the encoded path, then `--claude-worktrees-`, then the worktree's name.
+- A folder that only starts with the encoded path is another project's, such as `-Users-me-shop-admin`. It is never read.
 - It reads them locally and returns each answer with its session and its date.
 - It quotes no more than the answer. It never copies a key, a token or a password.
 
