@@ -1,0 +1,483 @@
+// reel · video out's screens, from Sigma (spec D12, video out's half): `reel facts out --sigma <hub>`.
+//
+// For each app of the hub's sigma block, on the run branch's checkout:
+//   1. the app's repository is checked: on the run branch landed.jsonl names, with no uncommitted
+//      change to a tracked file;
+//   2. `sigma states --since <base>` says which captured states the run's changes reach. The base is
+//      the recap's, as `change-review.mjs recap --base <baseBranch>` recorded it;
+//   3. when some do, the engine waits on the machine (REEL_WAIT_LOCKS), then takes Sigma's gate lock
+//      as Sigma's own gate does (one gate at a time on a machine: /tmp/grimoire-sigma-gate.lock, or
+//      SIGMA_GATE_LOCK_DIR). It runs `sigma recapture --since <base>`, and lets the lock go at the end;
+//   4. the record, <capture>/recaptures/latest.json, gives each state's before and after. Each changed
+//      state is a side-by-side scene (stills). A React Native story's motion clip plays after it.
+// The pictures and clips are copied beside the reel, under screens/. Sigma runs through its CLI
+// (tools/sigma/sigma.mjs, or REEL_SIGMA); its files are read, never its code. With no hub, no sigma
+// block, an app of kind none, or a step that cannot run, the chapter says why. Nothing is guessed.
+import { spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { RUN_FILES, readJsonObject, shownPath } from './run-folder.ts'
+import type { Json, RunFolder } from './run-folder.ts'
+import { STILLS_PAN_RATIO } from './scenes.ts'
+import type { Scene } from './types.ts'
+
+/**
+ * A changed state as video out shows it: its pictures and clip beside the reel (screens/<hash>, null
+ * before for a new state), whether a picture is a full-length page, and the scene that shows it (null:
+ * past SIGMA_SHOTS, a row only).
+ */
+export type SigmaShot = { app: string; platform: string; state: string; title: string; before: string | null; after: string; clip: string | null; tall: boolean; scene: string | null }
+
+/** One fact of the screens chapter, before facts out gives it its group and its id. */
+export type SigmaItem = { kind: string; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; screen?: SigmaShot }
+
+/** Sigma's CLI, beside the engine: the installed plugin is the whole repository. REEL_SIGMA names another (a test's fake). */
+export const SIGMA_CLI = fileURLToPath(new URL('../sigma/sigma.mjs', import.meta.url))
+/** The reader of grimoire.config.json as every checkout sees it, as Sigma reads the hub's. */
+const SIGMA_CONFIG_SCRIPT = fileURLToPath(new URL('../../scripts/project-config.mjs', import.meta.url))
+/** The changed states shown as scenes, at most; the others are rows, and all of them cards. */
+export const SIGMA_SHOTS = 6
+/** Seconds a stills scene lasts at least when a picture is a full-length page: time for it to pan. */
+const SIGMA_PAN_HOLD = 6
+const SIGMA_GATE_DIR = '/tmp/grimoire-sigma-gate.lock'
+/** An ownerless lock older than this was left by a taker that died before it wrote its owner (as Sigma reads it). */
+const SIGMA_OWNERLESS_MS = 30_000
+const SIGMA_POLL_MS = 2000
+const SIGMA_HASH = /^[0-9a-f]{8,64}$/
+export const SIGMA_NO_HUB = 'no Sigma hub was given: facts out reads the screens with --sigma <hub>'
+const SIGMA_KIND_NONE = 'its kind is none: Sigma captures React Native, Next and Vite apps only'
+const SIGMA_NO_BASE = "the run's base is not recorded: run the recap (change-review.mjs recap --base <baseBranch>) first"
+const SIGMA_BUSY = 'the machine stayed busy: a lock REEL_WAIT_LOCKS names was still held, so nothing was captured again'
+
+const sigmaObject = (v: unknown): Json | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Json) : null)
+const sigmaString = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+const sigmaStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : [])
+const sigmaCount = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
+const sigmaLastLine = (text: string): string => text.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? ''
+const sigmaReal = (p: string): string => {
+  try {
+    return realpathSync(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
+/** The screens chapter when no hub was given. */
+export const sigmaNotGiven = (): SigmaItem[] => [{ kind: 'not-read', text: 'No before and after', cause: null, detail: null, missing: SIGMA_NO_HUB, from: null }]
+
+/** The run's base, as the recap recorded it: a ref, or the commit of "<ref> @ <sha>". Null when there is none, or it is no ref. */
+export function sigmaBaseOf(recap: Json | null): string | null {
+  const raw = sigmaString(recap?.base)
+  if (raw === null || raw.startsWith('-')) return null
+  const at = /^\S+ @ ([0-9a-f]{7,40})$/.exec(raw)
+  return at ? at[1]! : /\s/.test(raw) ? null : raw
+}
+
+// ── the hub: its sigma block, every path absolute, as Sigma reads it (src/sigma/hub.ts) ──
+
+type SigmaApp = { name: string; kind: string; repo: string; root: string; captureDir: string }
+
+/** The block's apps, or why the block is not valid. A capture lands in its capture config's `outDir`, else `<out>/<name>`. */
+function sigmaAppsOf(hub: string, config: Json, block: Json): { apps: SigmaApp[]; repos: Map<string, string> } | string {
+  const repos = new Map<string, string>()
+  for (const entry of Array.isArray(config.repos) ? config.repos : []) {
+    const repo = sigmaObject(entry)
+    if (repo && typeof repo.name === 'string' && typeof repo.path === 'string') repos.set(repo.name, repo.path)
+  }
+  const out = resolve(hub, typeof block.out === 'string' ? block.out : 'sigma/captures')
+  if (!Array.isArray(block.apps) || block.apps.length === 0) return 'it lists no app'
+  const apps: SigmaApp[] = []
+  for (const [index, value] of block.apps.entries()) {
+    const entry = sigmaObject(value) ?? {}
+    const { name, repo, kind, build, capture } = entry
+    if (typeof name !== 'string' || typeof repo !== 'string' || typeof kind !== 'string' || typeof build !== 'string') return `apps[${index}] needs a name, repo, kind and build`
+    const outDir = typeof capture === 'string' ? sigmaString(readJsonObject(resolve(hub, capture))?.outDir) : null
+    apps.push({ name, kind, repo, root: repo === '.' ? hub : resolve(hub, repos.get(repo) ?? repo), captureDir: outDir === null ? join(out, name) : resolve(hub, outDir) })
+  }
+  return { apps, repos }
+}
+
+/** The run's name for an app's repository: its `repo`, or for the hub itself (`.`) the repos entry at the hub. */
+function sigmaRunRepoOf(app: SigmaApp, hub: string, repos: Map<string, string>): string | null {
+  if (app.repo !== '.') return app.repo
+  for (const [name, path] of repos) if (sigmaReal(resolve(hub, path)) === sigmaReal(hub)) return name
+  return null
+}
+
+const sigmaGit = (cwd: string, args: string[]): string | null => {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' })
+  return r.status === 0 ? r.stdout.trim() : null
+}
+
+/** Why the app's checkout is not the run branch's, or null when it is: HEAD at the branch's commit, no tracked file changed. */
+function sigmaCheckoutWhy(root: string, branch: string): string | null {
+  if (sigmaGit(root, ['rev-parse', '--show-toplevel']) === null) return `${root} is no git checkout: the run branch ${branch} cannot be read there`
+  const tip = sigmaGit(root, ['rev-parse', '--verify', '-q', `${branch}^{commit}`])
+  if (tip === null) return `the run branch ${branch} is not in ${root}: fetch it and check it out there, then run facts out again`
+  const head = sigmaGit(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'])
+  if (head !== tip) return `${root} is on ${sigmaGit(root, ['branch', '--show-current']) || head?.slice(0, 12) || 'no commit'}, not the run branch ${branch}: check the run branch out there, then run facts out again`
+  if (sigmaGit(root, ['status', '--porcelain', '--untracked-files=no'])) return `${root} has uncommitted changes: the screens would show more than the run; commit them or set them aside, then run facts out again`
+  return null
+}
+
+// ── Sigma's CLI ──
+
+type SigmaRun = { code: number | null; stdout: string; stderr: string }
+
+/** Runs Sigma's CLI with Node, never through a shell. `log`: each line it writes to stderr, as it goes. */
+function sigmaCall(cli: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, log?: (line: string) => void): Promise<SigmaRun> {
+  return new Promise((done) => {
+    let stdout = ''
+    let stderr = ''
+    let pending = ''
+    let settled = false
+    const settle = (r: SigmaRun) => {
+      if (settled) return
+      settled = true
+      if (log && pending.trim()) log(pending)
+      done(r)
+    }
+    const child = spawn(process.execPath, [cli, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child.stdout.on('data', (d: Buffer) => (stdout += d.toString()))
+    child.stderr.on('data', (d: Buffer) => {
+      stderr += d.toString()
+      if (!log) return
+      const lines = (pending + d.toString()).split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) if (line.trim()) log(line)
+    })
+    child.on('error', (error) => settle({ code: null, stdout, stderr: error.message }))
+    child.on('close', (code) => settle({ code, stdout, stderr }))
+  })
+}
+
+/** What a failed call printed last: its stdout's last line, else its stderr's. */
+const sigmaSaid = (r: SigmaRun): string => sigmaLastLine(r.stdout) || sigmaLastLine(r.stderr) || 'it printed nothing'
+
+/** grimoire.config.json at the hub, merged as every checkout sees it, through scripts/project-config.mjs. */
+async function sigmaConfigOf(hub: string): Promise<{ config: Json | null; error: string | null }> {
+  if (!existsSync(SIGMA_CONFIG_SCRIPT)) return { config: null, error: `the config reader is missing beside the engine (${SIGMA_CONFIG_SCRIPT})` }
+  try {
+    const reader = (await import(pathToFileURL(SIGMA_CONFIG_SCRIPT).href)) as { loadConfig: (root: string) => { config: Json | null; error: string | null } }
+    const r = reader.loadConfig(hub)
+    return { config: r.config, error: r.error }
+  } catch (error) {
+    return { config: null, error: `the config reader failed: ${(error as Error).message}` }
+  }
+}
+
+// ── Sigma's gate lock: one gate at a time on a machine (src/sigma/gate/lock.ts's protocol) ──
+
+type SigmaHolder = { pid: number; hub: string | null; since: string | null } | 'pending'
+
+/** Who holds the lock: its owner (JSON, or a plain pid as other gates write), `pending` while it has no owner file, null when free. */
+function sigmaHolderOf(dir: string): SigmaHolder | null {
+  let text: string
+  try {
+    text = readFileSync(join(dir, 'owner'), 'utf8')
+  } catch {
+    return existsSync(dir) ? 'pending' : null
+  }
+  try {
+    const v = JSON.parse(text) as { pid?: unknown; hub?: unknown; since?: unknown }
+    if (typeof v.pid === 'number') return { pid: v.pid, hub: typeof v.hub === 'string' ? v.hub : null, since: typeof v.since === 'string' ? v.since : null }
+  } catch {
+    // a plain pid
+  }
+  const pid = Number(text.trim())
+  return Number.isInteger(pid) && pid > 0 ? { pid, hub: null, since: null } : 'pending'
+}
+
+const sigmaHolderText = (h: SigmaHolder): string => (h === 'pending' ? 'a gate starting up (its lock has no owner yet)' : `pid ${h.pid}${h.hub === null ? '' : `, gating ${h.hub}`}${h.since === null ? '' : ` since ${h.since}`}`)
+
+/** Whether a process lives: signal 0 checks without sending anything; EPERM is a live process of another user. */
+const sigmaAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code === 'EPERM'
+  }
+}
+
+/**
+ * Takes Sigma's gate lock at `dir` as Sigma's gate does: a folder (mkdir is atomic) with an `owner`
+ * file. It waits behind a live holder up to `timeoutMs`, and breaks the lock of a holder that is gone
+ * (or of a taker that died before writing its owner). Never a live holder's. Resolves to its release,
+ * or to the holder still there.
+ */
+export async function sigmaTakeGate(dir: string, owner: { pid: number; hub: string; since: string }, { timeoutMs, pollMs = SIGMA_POLL_MS, log }: { timeoutMs: number; pollMs?: number; log: (line: string) => void }): Promise<{ release: () => void } | { holder: SigmaHolder }> {
+  const deadline = Date.now() + timeoutMs
+  let said = ''
+  for (;;) {
+    try {
+      mkdirSync(dirname(dir), { recursive: true })
+      mkdirSync(dir)
+      writeFileSync(join(dir, 'owner'), `${JSON.stringify(owner)}\n`)
+      return {
+        release: () => {
+          const holder = sigmaHolderOf(dir)
+          if (holder !== null && holder !== 'pending' && holder.pid === owner.pid) rmSync(dir, { recursive: true, force: true })
+        },
+      }
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') throw error
+    }
+    const holder = sigmaHolderOf(dir)
+    if (holder === null) continue
+    let stale: boolean
+    try {
+      stale = holder === 'pending' ? Date.now() - statSync(dir).mtimeMs > SIGMA_OWNERLESS_MS : !sigmaAlive(holder.pid)
+    } catch {
+      stale = false
+    }
+    if (stale) {
+      log(`reel: breaking Sigma's gate lock ${dir}: its holder, ${holder === 'pending' ? 'a taker that never wrote its owner' : `pid ${holder.pid}`}, is gone`)
+      rmSync(dir, { recursive: true, force: true })
+      continue
+    }
+    const left = deadline - Date.now()
+    if (left <= 0) return { holder }
+    const now = sigmaHolderText(holder)
+    if (now !== said) log(`reel: waiting for Sigma's gate lock ${dir}: ${now}; checking every ${pollMs / 1000} s`)
+    said = now
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, left)))
+  }
+}
+
+/** How long to wait on the gate lock: REEL_WAIT_TIMEOUT minutes, 60 by default; or why that value is no number of minutes. */
+function sigmaWaitMs(env: NodeJS.ProcessEnv): number | string {
+  const raw = env.REEL_WAIT_TIMEOUT
+  if (raw === undefined || raw.trim() === '') return 60 * 60000
+  const minutes = Number(raw)
+  return Number.isFinite(minutes) && minutes > 0 ? minutes * 60000 : `REEL_WAIT_TIMEOUT is a number of minutes above 0, not "${raw}"`
+}
+
+// ── the record ──
+
+type SigmaImage = { hash: string; width: number; height: number }
+const sigmaHashOf = (v: unknown): string | null => (typeof v === 'string' && SIGMA_HASH.test(v) ? v : null)
+const sigmaImageOf = (v: unknown): SigmaImage | null => {
+  const o = sigmaObject(v)
+  const hash = sigmaHashOf(o?.hash)
+  return o && hash && typeof o.width === 'number' && typeof o.height === 'number' ? { hash, width: o.width, height: o.height } : null
+}
+
+/**
+ * The screens chapter's facts, from Sigma: what changed on screen, per app of the hub's sigma block,
+ * each with the file it came from. Copies the pictures and clips the scenes show into
+ * `<reelDir>/screens/`. `wait`: the wait on the machine's locks, before the gate lock (null: free).
+ */
+export async function sigmaScreens({
+  hub: hubArg,
+  folder,
+  root,
+  reelDir,
+  env = process.env,
+  log,
+  wait = async () => null,
+}: {
+  hub: string | null
+  folder: RunFolder
+  root: string
+  reelDir: string
+  env?: NodeJS.ProcessEnv
+  log: (line: string) => void
+  wait?: () => Promise<number | null>
+}): Promise<SigmaItem[]> {
+  if (hubArg === null) return sigmaNotGiven()
+  const item = (kind: string, text: string, fields: { cause?: string | null; detail?: string | null; missing?: string | null; from: string | null; screen?: SigmaShot }): SigmaItem => ({ kind, text, cause: null, detail: null, missing: null, ...fields })
+  const unread = (missing: string, from: string | null) => [item('not-read', 'No before and after', { missing, from })]
+  const hub = resolve(hubArg)
+  const configFile = join(hub, 'grimoire.config.json')
+  const shownConfig = existsSync(configFile) ? shownPath(configFile, root) : null
+  const loaded = await sigmaConfigOf(hub)
+  if (loaded.config === null) return unread(loaded.error ?? 'grimoire.config.json could not be read', shownConfig)
+  const block = sigmaObject(loaded.config.sigma)
+  if (block === null) return unread(`Sigma is not set up in ${hub}: its grimoire.config.json has no sigma block (sigma setup --hub ${hub})`, shownConfig)
+  const hubApps = sigmaAppsOf(hub, loaded.config, block)
+  if (typeof hubApps === 'string') return unread(`the sigma block of ${shownConfig ?? configFile} is not valid: ${hubApps}`, shownConfig)
+
+  const base = sigmaBaseOf(folder.recap)
+  const cli = sigmaString(env.REEL_SIGMA) ?? SIGMA_CLI
+  const screens = join(reelDir, 'screens')
+  rmSync(screens, { recursive: true, force: true })
+  const out: SigmaItem[] = []
+  let gate: { release: () => void } | null = null
+  let blocked: string | null = null // why no recapture can run in this call, once one could not
+  let shots = 0
+  try {
+    for (const app of hubApps.apps) {
+      const none = (why: string, from: string | null = shownConfig) => out.push(item('not-read', `${app.name}: no before and after`, { missing: why, from }))
+      if (app.kind === 'none') {
+        out.push(item('cannot-capture', `${app.name}: no screens`, { cause: SIGMA_KIND_NONE, from: shownConfig }))
+        continue
+      }
+      // the run's own checkout: the run branch landed.jsonl names, at the base the recap names
+      const runRepo = sigmaRunRepoOf(app, hub, hubApps.repos)
+      if (runRepo === null) {
+        none("its repository is the hub, which the repos of grimoire.config.json do not list: the run's branch there is not known")
+        continue
+      }
+      if (folder.landed === null) {
+        none('no landed.jsonl: the run branch is not known', null)
+        continue
+      }
+      const landed = folder.landed.filter((r) => r.repo === runRepo)
+      if (landed.length === 0) {
+        out.push(item('no-change', `${app.name}: no screen changed`, { detail: `the run landed nothing in ${runRepo}`, from: RUN_FILES.landed }))
+        continue
+      }
+      const runBranch = landed.map((r) => r.runBranch).filter((b): b is string => b !== null).at(-1)
+      if (runBranch === undefined) {
+        none(`landed.jsonl records no run branch for ${runRepo}: the run is older than the field`, RUN_FILES.landed)
+        continue
+      }
+      if (base === null) {
+        none(SIGMA_NO_BASE, folder.recapFile)
+        continue
+      }
+      const checkout = sigmaCheckoutWhy(app.root, runBranch)
+      if (checkout !== null) {
+        none(checkout, null)
+        continue
+      }
+
+      // the states the run's changes reach
+      const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', base], hub, env)
+      if (states.code !== 0) {
+        none(`sigma states failed (exit ${states.code ?? 'none'}): ${sigmaSaid(states)}`, null)
+        continue
+      }
+      let answer: Json | null = null
+      try {
+        answer = sigmaObject(sigmaObject(JSON.parse(states.stdout))?.[app.name])
+      } catch {
+        answer = null
+      }
+      if (answer === null) {
+        none(`sigma states gave no answer for ${app.name}`, null)
+        continue
+      }
+      if (!Array.isArray(answer.states)) {
+        none(`Sigma skipped it: ${sigmaString(answer.skipped) ?? 'it gave no reason'}`, null)
+        continue
+      }
+      const mayRender = sigmaStrings(answer.mayRender)
+      const renders = () => {
+        if (mayRender.length) out.push(item('may-render', `${app.name}: ${mayRender.join(', ')} may still change what renders`, { cause: `no captured state reaches ${mayRender.length === 1 ? 'it' : 'them'} through an import: the states keep their old capture`, from: null }))
+      }
+      if (answer.states.length === 0) {
+        out.push(item('no-change', `${app.name}: no screen changed`, { detail: `${sigmaCount(sigmaStrings(answer.changed).length, 'changed file')} since ${base}, none reaches a captured state`, from: null }))
+        renders()
+        continue
+      }
+
+      // the machine, then Sigma's gate, once for every app
+      if (gate === null && blocked === null) {
+        const timeout = sigmaWaitMs(env)
+        if ((await wait()) !== null) blocked = SIGMA_BUSY
+        else if (typeof timeout === 'string') blocked = timeout
+        else {
+          const lockDir = env.SIGMA_GATE_LOCK_DIR || SIGMA_GATE_DIR
+          const taken = await sigmaTakeGate(lockDir, { pid: process.pid, hub, since: new Date().toISOString() }, { timeoutMs: timeout, log })
+          if ('holder' in taken) blocked = `Sigma's gate lock ${lockDir} is still held (${sigmaHolderText(taken.holder)}): run facts out again once it is free`
+          else gate = taken
+        }
+      }
+      if (blocked !== null) {
+        none(blocked, null)
+        continue
+      }
+
+      // the recapture, and its record
+      const started = Date.now()
+      const run = await sigmaCall(cli, ['recapture', '--hub', hub, '--app', app.name, '--since', base], hub, env, log)
+      if (run.code !== 0) {
+        none(`the recapture failed (exit ${run.code ?? 'none'}): ${sigmaSaid(run)}`, null)
+        continue
+      }
+      const recordFile = join(app.captureDir, 'recaptures', 'latest.json')
+      const from = shownPath(recordFile, root)
+      const record = readJsonObject(recordFile)
+      if (record === null || !Array.isArray(record.states)) {
+        none(`Sigma recorded no recapture: ${from} is missing or no record`, from)
+        continue
+      }
+      const at = sigmaString(record.at)
+      if (record.since !== base || at === null || !(Date.parse(at) >= started)) {
+        none(`${from} is from an earlier recapture (since ${sigmaString(record.since) ?? 'no ref'}, at ${at ?? 'no time'}): this one recorded nothing`, from)
+        continue
+      }
+      const manifest = readJsonObject(join(app.captureDir, 'manifest.json'))
+      const stories = (Array.isArray(manifest?.stories) ? manifest.stories : []).map(sigmaObject).filter((s): s is Json => s !== null)
+      const storyOf = (id: string, platform: string): Json | null => stories.find((s) => s.id === id && s.platform === platform) ?? null
+      const copy = (folderName: string, hash: string, ext: string): string | null => {
+        const file = join(app.captureDir, folderName, `${hash}.${ext}`)
+        if (!existsSync(file)) return null
+        mkdirSync(screens, { recursive: true })
+        copyFileSync(file, join(screens, `${hash}.${ext}`))
+        return `screens/${hash}.${ext}`
+      }
+      const unchanged: string[] = []
+      for (const raw of record.states) {
+        const s = sigmaObject(raw)
+        if (s === null) continue
+        const id = sigmaString(s.id) ?? '?'
+        const platform = sigmaString(s.platform) ?? '?'
+        const title = [sigmaString(s.title), sigmaString(s.name)].filter((x) => x !== null).join(' · ') || id
+        const text = `${title} (${app.name}, ${platform})`
+        const via = sigmaStrings(s.via)
+        const reached = via.length ? `, reached by ${via.join(', ')}` : ''
+        const status = sigmaString(s.status)
+        const before = sigmaImageOf(s.before)
+        const after = sigmaImageOf(s.after)
+        if (status !== 'captured' || after === null) {
+          const failure = sigmaObject(storyOf(id, platform)?.failure)
+          const reason = sigmaString(failure?.reason)
+          const cause = reason ? `${sigmaString(failure?.class) ? `${sigmaString(failure?.class)}: ` : ''}${reason}` : status === 'captured' ? 'Sigma recorded no picture after it' : `its capture is ${status ?? 'not known'}`
+          out.push(item('capture-failed', text, { cause, from }))
+          continue
+        }
+        if (s.changed === false || before?.hash === after.hash) {
+          unchanged.push(`${title} (${platform})`)
+          continue
+        }
+        const kind = before === null ? 'new' : 'changed'
+        const detail = before === null ? `a new state${reached}` : `changed${reached}`
+        const afterFile = copy('images', after.hash, 'png')
+        const beforeFile = before === null ? null : copy('images', before.hash, 'png')
+        if (afterFile === null || (before !== null && beforeFile === null)) {
+          out.push(item(kind, text, { detail, missing: `its pictures are not all in ${shownPath(join(app.captureDir, 'images'), root)}`, from }))
+          continue
+        }
+        const clipHash = sigmaHashOf(sigmaObject(storyOf(id, platform)?.clip)?.hash)
+        const clip = clipHash === null ? null : copy('clips', clipHash, 'mp4')
+        const tall = [before, after].some((p) => p !== null && p.height > p.width * STILLS_PAN_RATIO)
+        shots += 1
+        out.push(item(kind, text, { detail, from, screen: { app: app.name, platform, state: id, title, before: beforeFile, after: afterFile, clip, tall, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null } }))
+      }
+      if (unchanged.length) out.push(item('unchanged', `${app.name}: ${sigmaCount(unchanged.length, 'state')} captured again, unchanged`, { detail: unchanged.join(', '), from }))
+      renders()
+    }
+  } finally {
+    gate?.release()
+  }
+  return out
+}
+
+/**
+ * The screens chapter's scenes for the shots it shows: each changed state side by side, its motion
+ * clip after it. Each item a scene shows is placed (`placed`); the others are the chapter's rows.
+ */
+export function sigmaScenes(items: readonly { id: string; screen?: SigmaShot }[], persona: string, placed: Record<string, string>): Scene[] {
+  const words = { persona, say: '', label: '', heading: '' }
+  return items.flatMap((i): Scene[] => {
+    const s = i.screen
+    if (!s || s.scene === null) return []
+    placed[i.id] = s.scene
+    const stills: Scene = { kind: 'stills', id: s.scene, ...words, a: s.before ? { label: 'Before', image: s.before } : { label: 'Before: none, a new state' }, b: { label: 'After', image: s.after }, ...(s.tall ? { hold: SIGMA_PAN_HOLD } : {}) }
+    return s.clip ? [stills, { kind: 'clip', id: s.scene.replace('-shot-', '-motion-'), ...words, clip: s.clip }] : [stills]
+  })
+}

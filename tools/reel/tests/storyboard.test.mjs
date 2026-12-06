@@ -19,7 +19,7 @@ test('the every-kind storyboard holds', () => {
 test('a storyboard that breaks the schema is refused, with the field\'s path', () => {
   const cases = [
     [(r) => (r.chapters[0].scenes[1].points[1] = 7), 'chapters[0].scenes[1].points[1]: must be a non-empty string'],
-    [(r) => (r.chapters[1].scenes[0].kind = 'slideshow'), 'chapters[1].scenes[0].kind: must be one of title, points, decision, bars, flow, compare, clip, status, stats, ask, html'],
+    [(r) => (r.chapters[1].scenes[0].kind = 'slideshow'), 'chapters[1].scenes[0].kind: must be one of title, points, decision, bars, flow, compare, clip, stills, status, stats, ask, html'],
     [(r) => delete r.chapters[2].scenes[0].rows[1].mark, 'chapters[2].scenes[0].rows[1].mark: is missing'],
     [(r) => (r.chapters[0].scenes[0].sya = 'typo'), 'chapters[0].scenes[0].sya: is not a field here'],
     [(r) => (r.chapters[1].scenes[1].rows[0].tone = 'pink'), 'chapters[1].scenes[1].rows[0].tone: must be one of red, slate, amber, green, violet, mute'],
@@ -29,6 +29,8 @@ test('a storyboard that breaks the schema is refused, with the field\'s path', (
     [(r) => (r.height = 400), 'height: must be width × 9/16 (the scenes are laid out at 16:9), so 360 for a width of 640'],
     [(r) => (r.chapters[2].id = 'open'), 'chapters[2].id: repeats chapters[0].id (open)'],
     [(r) => (r.chapters = []), 'chapters: must hold at least 1 item'],
+    [(r) => (r.chapters[1].scenes[5].a.image = 3), 'chapters[1].scenes[5].a.image: must be a non-empty string'],
+    [(r) => delete r.chapters[1].scenes[5].b.label, 'chapters[1].scenes[5].b.label: is missing'],
   ]
   for (const [breakIt, problem] of cases) {
     const raw = fixture()
@@ -58,6 +60,9 @@ test('a missing clip is refused with its field\'s path', async () => {
   const r = await runCli(['render', path.join(dir, 'reel.json'), path.join(dir, 'reel.mp4')], renderEnv())
   assert.equal(r.code, 2)
   assert.match(r.stderr, /chapters\[1\]\.scenes\[3\]\.a\.clip: no such file .*clips\/a\.mp4/)
+  // the stills' images are files too: each one missing is named with its field's path
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: no such file .*51174918fc0d1b7e\.png/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.b\.image: no such file .*6934936a5bdb64a8\.png/)
   assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: no such file .*clips\/a\.mp4/)
 })
 

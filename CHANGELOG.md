@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.71.0 — Video out shows what changed on screen: each changed state before and after, from Sigma
+
+Slice 5 of the dark factory's videos (#169, under #164). Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D12, video out's half), slice 5 of the plan. It reaches R13.
+
+- **`reel facts out --sigma <hub>`** fills "What changed on screen" from Sigma (`src/reel/sigma-screens.ts`). Sigma runs through its CLI, and its files are read. For each app of the hub's `sigma` block:
+  - **its checkout is the run's:** on the run branch `landed.jsonl` names for its repository (each landed record now keeps its `runBranch`), with no uncommitted change to a tracked file;
+  - **the base is the recap's,** as `change-review.mjs recap --base <baseBranch>` recorded it (a ref, or the commit of `<ref> @ <sha>`). The run folder itself records none;
+  - **`sigma states --since <base>`** says which captured states the run's changes reach. With none, the chapter says so, and names a changed file that may still change what renders;
+  - **then the recapture:** the engine waits on the machine (`REEL_WAIT_LOCKS`), takes Sigma's gate lock as Sigma's own gate does, and runs `sigma recapture --since <base>`. The lock is `/tmp/grimoire-sigma-gate.lock`, or `SIGMA_GATE_LOCK_DIR`. It waits behind a live holder for `REEL_WAIT_TIMEOUT` minutes at most, and breaks a dead holder's lock. A gate never starts mid-recapture;
+  - **its record,** `<capture>/recaptures/latest.json`, must be this recapture's (its `since` and its time). An earlier record is never read as this one.
+- **A new scene kind, `stills`:** two pictures side by side, each under its label, carried in the page as `data:` URLs, so a page still loads nothing. An empty side is a dashed frame. A picture taller than three times its width is a full-length page: it pans from its top to its bottom over the scene.
+- **The chapter:** each changed state is a `stills` scene, before and after, at most six of them. A new state has no before. A React Native story with motion adds its clip, from `<capture>/clips/<hash>.mp4`, right after its state. The rest are rows: a failed capture with its cause from the manifest, the states captured again and unchanged, and every why.
+- **The pictures and clips are copied beside the reel,** under `screens/`, so the storyboard names them by relative path. Each changed item keeps its shot in `facts.json` (`screen`: the app, platform, state, files and scene).
+- **When Sigma has nothing, the chapter says why,** and nothing is guessed: no hub given, no `sigma` block, an app of kind `none`, a checkout off the run branch, a run that landed nothing in that repository, no base recorded, a board not built, a busy machine, a gate lock still held, a failed recapture.
+- **The reference reel** (`tools/reel/reference.json`) gains a `stills` scene. `reel check` makes its two pictures from FFmpeg's test patterns: a phone screen, and a full-length page that pans. The engine's hash changes, so the next check stores the reference again.
+- **`skills/sigma/SKILL.md`:** one line on the motion clips a React Native story records (the spec's docs-drift item).
+- **Tests:** `tools/reel/tests/sigma-screens.test.mjs` runs `reel facts out --sigma` with a fake `sigma` (`REEL_SIGMA`) on a fixture capture (`tools/reel/tests/fixtures/sigma/capture`: `latest.json`, small PNGs, one clip). It checks the scenes, the copied files, the gate lock held through the recapture only, and each why. `scenes.test.mjs` covers the `stills` template: both pictures in the page, the empty side, the pan. The every-kind storyboard and the reference reel hold a `stills` scene, and `check.test.mjs` asserts the reference holds every scene kind once.
+- **Still open:** the orchestrate skill's video-out step does not pass `--sigma` yet. A live recapture needs the hub's board built, and for a web app Sigma's Chromium, which Sigma asks for itself.
+
 ## 0.70.0 — The review page: watch a reel by chapter, and leave notes beside it
 
 `reel serve` serves the reels on this machine as a local page. The owner watches each video by chapter, with its cards under each chapter, leaves notes, and keeps or removes each item added without a plan line. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D15), slice 4 of the plan (#168, under #164).
@@ -27,6 +46,7 @@
 - **The architecture diagram** draws the engine reading the prototypes and saving the notes (reel → knowledge), and its note names the review page.
 - **Tests,** `tools/reel/tests/serve.test.mjs`: the list, a reel's page with its chapters and cards (the API and the page's own markup), a note saved, keep or remove, a non-local `Host`, a foreign `Origin`, paths that leave the folder, two and eight notes at once, HTTP Range, and a page that loads nothing.
   - Then, from the review: a link planted at the `.part` name, requests for the MP4 cut short (the server's descriptors on it counted back to none), unknown entries of `notes`, the 2000-note cap, a body too big or not `application/json`, a card click that does not play, and a reel id that does not decode.
+
 
 ## 0.69.0 — Pinned tools: a Chrome, FFmpeg, Node or Kokoro update never quietly changes a video
 

@@ -22,8 +22,10 @@
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
 //
-//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>]
-//      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts).
+//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]
+//      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts). With
+//        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
+//        the wait on the machine and on Sigma's gate lock.
 //
 //  node tools/reel/reel.mjs narrated <skeleton.json> <reel.json>
 //      → the narrator's storyboard checked against its skeleton: only the words may change (narrated.ts).
@@ -115,7 +117,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -218,8 +220,9 @@ export function planScenes(reel: Reel, base: string): Timed[] {
       const clips: Timed['clips'] = []
       if (scene.kind === 'compare') clips.push({ slot: 'a', file: resolve(base, scene.a.clip), sec: 0 }, { slot: 'b', file: resolve(base, scene.b.clip), sec: 0 })
       if (scene.kind === 'clip') clips.push({ slot: 'clip', file: resolve(base, scene.clip), sec: 0 })
+      const stills = scene.kind === 'stills' ? [{ slot: 'a', image: scene.a.image }, { slot: 'b', image: scene.b.image }].flatMap(({ slot, image }) => (image === undefined ? [] : [{ slot, file: resolve(base, image) }])) : []
       const persona = personas.find((p) => p.id === scene.persona)
-      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, frames: 0, start: 0 })
+      out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, ...(stills.length ? { stills } : {}), frames: 0, start: 0 })
     }),
   )
   return out
@@ -251,7 +254,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     return 2
   }
   const scenes = planScenes(reel, dirname(resolve(reelFile)))
-  const missing = scenes.flatMap((t) => t.clips.filter((k) => !existsSync(k.file)).map((k) => `${clipPath(t, k.slot)}: no such file ${k.file}`))
+  const missing = scenes.flatMap((t) => [...t.clips.filter((k) => !existsSync(k.file)).map((k) => `${clipPath(t, k.slot)}: no such file ${k.file}`), ...(t.stills ?? []).filter((k) => !existsSync(k.file)).map((k) => `${t.path}.${k.slot}.image: no such file ${k.file}`)])
   if (missing.length > 0) {
     log(`reel: ${reelFile} is refused:\n  ${missing.join('\n  ')}`)
     return 2
@@ -511,7 +514,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     stopOnSignals(stderrLog)
     return look ? render(a, b, { look }) : run(a, b)
   }
-  if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2))
+  if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2), { wait: () => waitOnMachine(process.env, stderrLog) })
   if (cmd === 'narrated') return narratedMain(argv.slice(1))
   if (cmd === 'check' && a === undefined) {
     stopOnSignals(stderrLog)

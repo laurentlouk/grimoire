@@ -13,7 +13,7 @@ import path from 'node:path'
 import { CHROME, HAS_FFMPEG, fakeFfmpeg, needs, reel, renderEnv, runCli, temp } from './support.mjs'
 
 const skip = needs(CHROME !== null, 'a Chrome (or REEL_CHROME)') || needs(HAS_FFMPEG, 'FFmpeg')
-const SCENES = 11 // tools/reel/reference.json: every scene kind, once
+const SCENES = reel.SCENE_KINDS.length // tools/reel/reference.json: every scene kind, once (check.test.mjs)
 const realFfmpeg = () => reel.toolVersions(process.env).ffmpeg
 
 test('`reel check`: the first run stores the reference, the next renders nothing, and a faked FFmpeg version renders it again and passes', { skip, timeout: 600000 }, async () => {
@@ -61,7 +61,7 @@ test('a failed check stops `reel render`: the report names the tool and the scen
   const faked = { ...env, PATH: `${fakeFfmpeg('9.9.9-fake')}:${env.PATH}` }
   const stopped = await runCli(['render', path.join(dir, 'reel.json'), out], faked)
   assert.equal(stopped.code, 1, stopped.stderr)
-  assert.match(stopped.stderr, /reel check: failed: ffmpeg changed \(\S+ → 9\.9\.9-fake\), and 2 of 11 scenes of the reference differ from the stored ones: chapters\[1\]\.scenes\[0\] \(bars\): SSIM 0\.\d{4}, under 0\.98; chapters\[1\]\.scenes\[1\] \(flow\): SSIM 0\.\d{4}, under 0\.98\./)
+  assert.match(stopped.stderr, /reel check: failed: ffmpeg changed \(\S+ → 9\.9\.9-fake\), and 2 of 12 scenes of the reference differ from the stored ones: chapters\[1\]\.scenes\[0\] \(bars\): SSIM 0\.\d{4}, under 0\.98; chapters\[1\]\.scenes\[1\] \(flow\): SSIM 0\.\d{4}, under 0\.98\./)
   assert.match(stopped.stderr, /reel: the render is stopped: the tools check failed \(ffmpeg changed \(\S+ → 9\.9\.9-fake\)\)\. The report: /)
   assert.equal(existsSync(out), false, 'no MP4')
 

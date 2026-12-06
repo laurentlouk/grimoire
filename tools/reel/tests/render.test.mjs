@@ -26,6 +26,7 @@ const EXPECTED = [
   27, // flow: its line fails, so it is silent, read at 2.6 words a second: 1.538 s, so 2.738 s
   36, // compare: the longest clip, 2 s, from 1 s, its last frame held 0.6 s: 3.6 s
   26, // clip: 1 s, so 2.6 s
+  25, // stills: no line, and two phone screens, which do not pan
   25, // status
   25, // stats
   25, // ask: one sentence
@@ -38,6 +39,7 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
   mkdirSync(path.join(dir, 'clips'))
   makeClip(path.join(dir, 'clips', 'a.mp4'), 1)
   makeClip(path.join(dir, 'clips', 'b.mp4'), 2)
+  cpSync(path.join(FIXTURES, 'sigma', 'capture', 'images'), path.join(dir, 'sigma', 'capture', 'images'), { recursive: true })
   const out = path.join(dir, 'out', 'every-kind.mp4')
   const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ REEL_KEEP_WORK: '1' }))
   assert.equal(r.code, 0, r.stderr)
@@ -58,12 +60,12 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.equal(p.streams.filter((s) => s.codec_type === 'audio').length, 1)
     assert.deepEqual(
       p.chapters.map((c) => [c.tags.title, Number(c.start_time), Number(c.end_time)]),
-      [['The opening', 0, 5.9], ['The middle; with = and #', 5.9, 20.3], ['The close', 20.3, 30.3]],
+      [['The opening', 0, 5.9], ['The middle; with = and #', 5.9, 22.8], ['The close', 22.8, 32.8]],
     )
 
     // the silent line: named in the report, with its reason, and its caption still on its page
     assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kokoro failed on this line: the fake voice fails on (fail)' }])
-    assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, 'kokoro', null])
+    assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, null, 'kokoro', null])
     assert.match(readFileSync(path.join(work, 'scenes', '04.html'), 'utf8'), /<p class="cap"><span class="last"[^>]*>This line fails \(fail\)\.<\/span>/)
     assert.deepEqual(report.fallbacks, [])
     assert.equal(report.tools.node, process.version)

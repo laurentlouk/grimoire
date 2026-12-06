@@ -36,6 +36,8 @@ const ENGINE_FILE = fileURLToPath(import.meta.url)
 /** The reference's clips: FFmpeg's test sources, made at each check, one per clip the reel names. */
 const REFERENCE_SOURCES = ['testsrc', 'testsrc2', 'smptebars']
 const REFERENCE_CLIP_SECONDS = 1
+/** The reference's still pictures: one frame of a test source each, made at each check; a phone screen, then a full-length page that pans. */
+const REFERENCE_STILL_SIZES = ['180x320', '120x480']
 const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
@@ -186,7 +188,16 @@ function clipsOf(reel: Reel): string[] {
   return [...clips]
 }
 
-/** Renders the reference reel in `work`, its clips made first by FFmpeg's test sources. Resolves to the MP4 and its scenes, from the render's report. */
+/** The still pictures a storyboard names: each stills scene's two. */
+function stillsOf(reel: Reel): string[] {
+  const stills = new Set<string>()
+  for (const chapter of reel.chapters)
+    for (const scene of chapter.scenes)
+      if (scene.kind === 'stills') for (const side of [scene.a, scene.b]) if (side.image !== undefined) stills.add(side.image)
+  return [...stills]
+}
+
+/** Renders the reference reel in `work`, its clips and still pictures made first by FFmpeg's test sources. Resolves to the MP4 and its scenes, from the render's report. */
 async function renderReference(work: string, render: RenderReel, env: NodeJS.ProcessEnv, reelFile: string): Promise<{ file: string; fps: number; scenes: ReferenceScene[] }> {
   const reel = JSON.parse(readFileSync(reelFile, 'utf8')) as Reel
   const copy = join(work, 'reference.json')
@@ -196,6 +207,12 @@ async function renderReference(work: string, render: RenderReel, env: NodeJS.Pro
     mkdirSync(dirname(file), { recursive: true })
     const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
     await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=320x180:rate=10`, '-t', String(REFERENCE_CLIP_SECONDS), '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-threads', PIN_THREADS, file], env)
+  }
+  for (const [i, still] of stillsOf(reel).entries()) {
+    const file = join(work, still)
+    mkdirSync(dirname(file), { recursive: true })
+    const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
+    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=${REFERENCE_STILL_SIZES[i % REFERENCE_STILL_SIZES.length]}:rate=10`, '-frames:v', '1', '-threads', PIN_THREADS, file], env)
   }
   const file = join(work, STORED_MP4)
   const code = await render(copy, file)

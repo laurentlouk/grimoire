@@ -7,9 +7,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { HAS_FFMPEG, fakeFfmpeg, fakeVoiceHome, needs, reel, temp } from './support.mjs'
+import { HAS_FFMPEG, ROOT, fakeFfmpeg, fakeVoiceHome, needs, reel, temp } from './support.mjs'
+
+test('the reference reel holds every scene kind, once, and holds as a storyboard', () => {
+  const reference = JSON.parse(readFileSync(path.join(ROOT, 'tools', 'reel', 'reference.json'), 'utf8'))
+  const kinds = reference.chapters.flatMap((c) => c.scenes.map((s) => s.kind))
+  assert.deepEqual([...kinds].sort(), [...reel.SCENE_KINDS].sort())
+  assert.deepEqual(reel.checkReel(reference).problems, [])
+})
 
 test('the versions come from fake binaries: Chrome from REEL_CHROME, FFmpeg from PATH, Kokoro from installed.json', () => {
   const bin = fakeFfmpeg('9.1-fake', null)
