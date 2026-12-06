@@ -138,7 +138,7 @@ On a yes, `engine/setup.mjs` runs in the background, its progress on the status 
 
 Until it is done, the Mac's own voice reads replies. Closing the session stops the download, and `/talk setup` starts it again.
 
-The voice starts as `af_heart`. `engine/kokoro-say.py` makes each reply sentence by sentence, on 4 threads. It plays it with `afplay`, or, while the listener listens, writes the sentences for it to play (`--queue`). Its timings and failures go to `~/.claude/grimoire-voice/state/kokoro.log`.
+The voice starts as `af_heart`. `engine/kokoro-say.py` makes each reply sentence by sentence, on 4 threads. It plays it with `afplay`, or, while the listener listens, writes the sentences for it to play (`--queue`). With `--batch JOBS.json`, it makes the lines of grimoire's video engine (`tools/reel`): one wav per line, and when each sentence starts and ends. Its timings and failures go to `~/.claude/grimoire-voice/state/kokoro.log`.
 
 **The Mac voice is the fallback.** Without `uv`, after a failed download or a sum that does not match, or for a reply Kokoro cannot make, the Mac's own voice (`say`) reads it. The plugin says why once. Before Kokoro, `/talk use` picks among the Mac's voices. Until you pick one, the Mac speaks with the voice set in System Settings.
 

@@ -1,0 +1,2 @@
+{"attempt":1,"at":"2026-12-02T10:20:00Z","id":"#21","repo":"ledger","status":"DONE_PENDING_GATE","ticket":"21","title":"Read fee rules (src/rules.js)","files":["src/rules.js","test/rules.test.js"],"declared":["src/rules.js","test/rules.test.js"]}
+{"attempt":1,"at":"2026-12-02T11:45:00Z","id":"#23","repo":"ledger","status":"DONE_PENDING_GATE","ticket":"23","title":"Store fees (src/store.js)","files":["src/store.js"],"declared":["src/store.js"]}

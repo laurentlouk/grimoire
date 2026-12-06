@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "title": "Checkout: from the cart to a paid order",
+  "summary": "A native iOS flow with a UI test: the run changes the cart's screen.",
+  "states": [
+    { "id": "cart", "label": "Your cart, with its items", "start": true, "sources": ["ios/Shop/CartView.swift:8"] },
+    { "id": "paid", "label": "Order paid", "end": true, "sources": ["ios/Shop/PaidView.swift:5"] }
+  ],
+  "steps": [
+    { "from": "cart", "to": "paid", "label": "you tap Pay", "sources": ["ios/Shop/PayButton.swift:12"] }
+  ],
+  "film": { "test": "ShopUITests/CheckoutFlowTests/testCheckout", "project": "ios/Shop.xcodeproj", "scheme": "Shop" }
+}

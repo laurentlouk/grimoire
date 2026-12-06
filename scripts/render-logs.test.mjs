@@ -28,6 +28,9 @@
 //      shows a halt's kind and draft
 //      PRs, and the checkpoint card shows a v2 checkpoint's landedTasks with their
 //      heads (the renderer is executed against a minimal DOM, not just grepped)
+//    • the journal's causes on the page: a settle that did not land shows its reason after its
+//      status, a fix its issues after its count, a failed gate or terminal sweep its reason
+//      (0.75.0); a landed settle, a green gate and a fix with no issues read as before
 //    • a review round discarded under reviewParallel (`discarded: true`) is shown as
 //      discarded and left out of the first-round pass rate and of a task's review count
 //    • outcomes and the scorecard: a drained run whose final run.json write was lost reads
@@ -80,7 +83,7 @@ writeRun('run-alpha', { project: 'PROJ-1', meta: metaA, startedAt: iso(2), updat
   { type: 'review', task: 'T-1', stage: 'spec', persona: 'qa', verdict: 'PASS', gating: 0, advisory: 1, round: 1 },
   { type: 'review', task: 'T-1', stage: 'spec', persona: 'data', verdict: 'FAIL', gating: 1, advisory: 0, round: 1 },
   { type: 'verify', task: 'T-1', stage: 'spec', round: 1, confirmed: 1, overturned: 0, reasons: [] },
-  { type: 'fix', task: 'T-1', stage: 'spec', round: 1, model: 'sonnet', findings: 1 },
+  { type: 'fix', task: 'T-1', stage: 'spec', round: 1, model: 'sonnet', findings: 1, issues: [XSS] },
   { type: 'guard', task: 'T-1', stage: 'spec', round: 1, decision: 'PASS', reason: 'finding addressed' },
   { type: 'resolve', task: 'T-1', scout: 'codebase-scout', answered: true, question: XSS },
   { type: 'settle', task: 'T-1', repo: 'api', status: 'DONE' },
@@ -161,6 +164,7 @@ try {
   const alpha = data && data.runs.find((x) => x.runId === 'run-alpha')
   ok(alpha && alpha.badLines === 2 && alpha.events.length === 17, 'the malformed lines are counted (2) and skipped')
   ok(alpha && alpha.events.some((e) => e.question === XSS), 'the agent-written string survives intact as data')
+  ok(alpha && alpha.events.some((e) => e.type === 'fix' && Array.isArray(e.issues) && e.issues[0] === XSS), "a fix's issues (0.65.0) are kept as data too")
   const beta = data && data.runs.find((x) => x.runId === 'run-beta')
   ok(beta && beta.events.some((e) => e.type === 'mystery.event' && e.weird.nested === 'raw-field-value'), 'unknown event types and fields are kept raw')
   ok(beta && beta.events.length === 16 && beta.events.every((e, i) => e.seq === i + 1), 'chunks are merged and sorted by seq (16 events, 1..16)')
@@ -319,6 +323,12 @@ try {
     { type: 'env', when: 'stall', why: 'late writer', ok: false, failed: ['commit:site'] },
     { type: 'env', when: 'stall', why: 'late writer', ok: false, failed: ['commit:site'], recheck: true },
     { type: 'ship', repo: 'app', mode: 'halt', pushed: null, head: 'eeeeeee5555', failedStep: null, skipped: 'ready', prUrl: 'https://example.invalid/pr/8', draft: false },
+    // the journal's causes (0.65.0): what a fix round was sent to fix, and why a task did not land
+    { type: 'fix', task: '#9', stage: 'quality', round: 1, model: 'sonnet', findings: 2, issues: ['the retry loop never stops', 'the error is swallowed'] },
+    { type: 'settle', task: '#9', repo: 'site', status: 'BLOCKED', reason: 'the orders table has no owner column' },
+    // (0.75.0) and why a repository's terminal slot failed
+    { type: 'terminal', repo: 'site', verdict: 'FAIL', reason: 'src/export.ts:40 — the export reads every row into memory' },
+    { type: 'gate', repo: 'site', status: 'GATE_FAILED', applies: true, prUrl: '', reason: 'the gate step failed: 2 tests fail' },
     { type: 'halt', reason: 'environment: commit:site timed out after 30 s', kind: 'environment' },
   ].map((e, i) => JSON.stringify({ seq: i + 1, at: iso(0), tok: (i + 1) * 100, ...e }))
   writeFileSync(join(RUNS5, 'events', '00000001.jsonl'), evD.join('\n') + '\n')
@@ -387,6 +397,13 @@ try {
   has(/https:\/\/example\.invalid\/pr\/7 \(draft\)/, 'the overview tags the draft PR')
   ok(!/\{"label"/.test(text) && !/\{"task"/.test(text) && !/\{"repo"/.test(text), 'no new event type falls back to its raw JSON')
   has(/quality · break-it → FAIL \(gating 1, advisory 0, round 0\) · discarded: a spec fix moved the head, not counted/, 'a discarded review round reads as discarded, with its reason')
+  // the journal's causes, on the page
+  has(/site → BLOCKED: the orders table has no owner column/, "a settle that did not land: its reason after its status")
+  ok(/site → DONE/.test(text) && !/site → DONE:/.test(text), 'a landed settle has no reason: it reads as before')
+  has(/quality r1 · sonnet · 2 finding\(s\) — the retry loop never stops; the error is swallowed/, "a fix: its issues after its count, joined as the page joins a list")
+  ok(/spec r1 · sonnet · 1 finding\(s\)/.test(text) && !/1 finding\(s\) —/.test(text), 'a fix with no issues reads as before')
+  has(/site → FAIL: src\/export\.ts:40 — the export reads every row into memory/, 'a terminal sweep that failed: its reason after its verdict')
+  has(/site → GATE_FAILED: the gate step failed: 2 tests fail/, 'a gate that failed: its reason after its status')
   const s5 = spawnSync(process.execPath, [SCRIPT, 'summary', '--json'], { cwd: ROOT5, encoding: 'utf8' })
   let S5 = null
   try { S5 = JSON.parse(s5.stdout) } catch {}
@@ -497,7 +514,7 @@ try {
     { type: 'run.start', project: 'P6', mode: 'execute', meta: meta7, repos: ['api'] },
     { type: 'review', task: 'H-1', stage: 'spec', persona: 'Spec Hawk', verdict: 'FAIL', gating: 1, advisory: 0, round: 0 },
     { type: 'settle', task: 'H-1', repo: 'api', status: 'DONE' },
-    { type: 'settle', task: 'H-2', repo: 'api', status: 'SPEC_FAILED' },
+    { type: 'settle', task: 'H-2', repo: 'api', status: 'SPEC_FAILED', reason: 'src/routes.ts:4 — the route is /order, the spec names /orders' },
     { type: 'gate', repo: 'api', status: 'GATE_FAILED', applies: true, prUrl: '' },
     { type: 'halt', reason: 'gate failed twice' },
   ])
@@ -544,6 +561,7 @@ try {
   const doc7 = { body: new El('body'), createElement: (t) => new El(t), getElementById: (id) => (id === 'grimoire-data' ? { textContent: blob7 } : null) }
   let text7 = ''
   try { new Function('document', 'Node', js7)(doc7, El); text7 = doc7.body.textContent } catch (e) { ok(false, `the renderer ran (${e.message})`) }
+  ok(/web → DONE_WITH_CONCERNS · https:\/\/example\.invalid\/pr\/60/.test(text7), 'a gate with no reason reads as before: its status, then its PR')
   ok(/Scorecard \(4 runs\)/.test(text7) && /50%\s+run success/.test(text7) && /80%\s+task landing/.test(text7), 'the page leads with the scorecard: runs, run success, task landing')
   ok(/Why runs stopped/.test(text7) && /environment\s+2\s+2\s+1/.test(text7), 'the page lists why runs stopped, by kind (halts, runs, resumed to a drain)')
   ok(/running · stale/.test(text7) && /⚠ 4 event\(s\) missing, 1 unfinished write\(s\), status from run\.end/.test(text7), 'the runs table marks the stale run and the incomplete journal')

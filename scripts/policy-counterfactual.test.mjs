@@ -28,15 +28,18 @@ const run = {
   events: [
     R('P-1', 'sonnet'), R('P-2', 'sonnet'), R('P-3', 'haiku'), R('P-4', 'sonnet'),
     { type: 'review', task: 'P-3', stage: 'quality', persona: 'Adversarial QA & Integrity', verdict: 'FAIL', gating: 1, round: 0 },
-    { type: 'fix', task: 'P-3', stage: 'quality', round: 1 },
+    { type: 'fix', task: 'P-3', stage: 'quality', round: 1, findings: 1, issues: ['the retry never stops'] },
     { type: 'review', task: 'P-3', stage: 'quality', persona: 'Adversarial QA & Integrity', verdict: 'PASS', gating: 0, round: 1 },
     { type: 'review', task: 'P-1', stage: 'quality', persona: 'Eventing & Data-Integrity Engineer', verdict: 'PASS', gating: 0, round: 0 },
+    { type: 'settle', task: 'P-3', repo: 'api', status: 'DONE' },
+    { type: 'settle', task: 'P-4', repo: 'api', status: 'BLOCKED', reason: 'the orders table has no owner column' },
   ],
 }
 const rows = counterfactualRun(run, join(dir, 'r1'), { router, rules: rulesOf(router, {}), tagsOf: () => ['backend'], migrationAgents: ['migration-engineer'] })
 const by = Object.fromEntries(rows.map((t) => [t.id, t]))
 eq(['P-1', 'P-2', 'P-3', 'P-4'].map((id) => by[id].auto), ['fast', 'strict', 'fast', 'balanced'], 'docs → fast · auth → strict · small haiku → fast · never landed (no files) → balanced')
 eq(by['P-3'].skippedIfFast, 1, 'FAST would have skipped the re-review round')
+eq(['P-3', 'P-4'].map((id) => [by[id].fixes, by[id].status]), [[1, 'DONE'], [0, 'BLOCKED']], "fixes and the last settle are read from a journal with a fix's issues and a settle's reason (0.65.0)")
 eq(by['P-1'].skippedIfFast, 1, '…and the per-task data-integrity lens')
 const out = report(rows.map((t) => ({ run: 'r1', ...t })))
 eq(out.mix, { fast: 2, strict: 1, balanced: 1 }, 'the mix')

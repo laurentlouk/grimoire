@@ -1,0 +1,11 @@
+{"seq":1,"type":"run.start","at":"2026-10-15T08:00:00Z","attempt":1,"project":"acme/ledger#12","mode":"execute","knobs":{}}
+{"seq":2,"type":"dispatch","at":"2026-10-15T08:01:00Z","attempt":1,"task":"#41","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":3,"type":"dispatch","at":"2026-10-15T08:01:00Z","attempt":1,"task":"#42","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":4,"type":"review","at":"2026-10-15T08:12:00Z","attempt":1,"task":"#41","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":5,"type":"settle","at":"2026-10-15T08:12:00Z","attempt":1,"task":"#41","repo":"ledger","status":"DONE"}
+{"seq":6,"type":"review","at":"2026-10-15T08:15:00Z","attempt":1,"task":"#42","stage":"quality","persona":"Edge Hunter","verdict":"FAIL","gating":1,"advisory":0,"round":0}
+{"seq":7,"type":"fix","at":"2026-10-15T08:15:00Z","attempt":1,"task":"#42","stage":"quality","round":1,"model":"sonnet","findings":1}
+{"seq":8,"type":"review","at":"2026-10-15T08:30:00Z","attempt":1,"task":"#42","stage":"quality","persona":"Edge Hunter","verdict":"FAIL","gating":1,"advisory":0,"round":1}
+{"seq":9,"type":"settle","at":"2026-10-15T08:30:00Z","attempt":1,"task":"#42","repo":"ledger","status":"QUALITY_FAILED"}
+{"seq":10,"type":"halt","at":"2026-10-15T08:40:00Z","attempt":1,"reason":"budget: the run reached its cost cap","kind":"budget"}
+{"seq":11,"type":"run.end","at":"2026-10-15T08:40:00Z","attempt":1,"status":"halted","done":1,"failed":1,"blocked":0,"prs":0}

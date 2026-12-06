@@ -1,0 +1,321 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-05-dark-factory-videos-design.md",
+  "data": [],
+  "architecture": [
+    {
+      "id": "A1",
+      "op": "add",
+      "target": "component:reel",
+      "after": {
+        "label": "Video engine",
+        "type": "cli",
+        "paths": [
+          "tools/reel"
+        ]
+      },
+      "why": "D1: our own engine renders video in and video out from a storyboard, and serves the review page (D15).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "A2",
+      "op": "add",
+      "target": "component:pick-gate",
+      "after": {
+        "label": "Pick gate hooks",
+        "type": "security",
+        "paths": [
+          "hooks/scripts/pick-gate.mjs",
+          "hooks/scripts/pick-record.mjs"
+        ]
+      },
+      "why": "D9: a launch on a prototype-born spec is refused until the owner's pick is recorded, with no setting to turn it off.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "A3",
+      "op": "add",
+      "target": "connection:skills->reel",
+      "after": {
+        "label": "render · facts · serve",
+        "via": "Bash"
+      },
+      "why": "D17 and D10: the factory and prototype skills run the engine.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "A4",
+      "op": "add",
+      "target": "connection:reel->journal",
+      "after": {
+        "label": "reads runs (video out)",
+        "via": "fs"
+      },
+      "why": "D10: video out is made from the run folder and its events.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "A5",
+      "op": "add",
+      "target": "connection:reel->knowledge",
+      "after": {
+        "label": "reads prototypes · saves notes",
+        "via": "fs"
+      },
+      "why": "D8 and D15: video in reads the decision log, and the review page saves the owner's notes.",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "A6",
+      "op": "add",
+      "target": "connection:claude-code->pick-gate",
+      "after": {
+        "label": "Workflow launch · the pick's answer",
+        "via": "hooks.json PreToolUse / PostToolUse"
+      },
+      "why": "D9: one hook refuses the launch, the other records the pick from the owner's answer.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "A7",
+      "op": "add",
+      "target": "connection:pick-gate->knowledge",
+      "after": {
+        "label": "reads specs · records the pick",
+        "via": "fs, pick.json only"
+      },
+      "why": "D9: the hooks read the spec and its prototype folder, and only they write pick.json.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "A8",
+      "op": "change",
+      "target": "boundary:Plugin, run by Claude Code",
+      "after": {
+        "kind": "deploy",
+        "wraps": [
+          "skills",
+          "guard",
+          "hooks",
+          "loop",
+          "pick-gate",
+          "reel"
+        ]
+      },
+      "why": "Both new components ship in the plugin.",
+      "origin": "planned",
+      "slice": 7
+    }
+  ],
+  "reach": [
+    {
+      "id": "R1",
+      "target": "file:hooks/hooks.json",
+      "disposition": "change",
+      "why": "D9: the PreToolUse entry for Workflow and the PostToolUse entry for AskUserQuestion.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "R2",
+      "target": "file:hooks/scripts/guard.mjs",
+      "disposition": "change",
+      "why": "D9: refuse writes to docs/prototypes/*/pick.json, before the enabled switch.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "R3",
+      "target": "file:hooks/scripts/guard.test.mjs",
+      "disposition": "change",
+      "why": "D9: tests for the pick-file rule, with the guard on and off.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "R4",
+      "target": "file:scripts/harness-manifest.mjs",
+      "disposition": "change",
+      "why": "D9: the pick hooks join SURFACE, so CI sees an edit to them.",
+      "origin": "planned",
+      "slice": 7
+    },
+    {
+      "id": "R5",
+      "target": "file:workflows/orchestrate-loop.js",
+      "disposition": "change",
+      "why": "D11: settle gains reason, fix gains issues.",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R6",
+      "target": "file:mods/grimoire-voice/engine/kokoro-say.py",
+      "disposition": "change",
+      "why": "D4: a batch mode that writes a wav and the sentence timings per line.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R7",
+      "target": "file:src/targets.json",
+      "disposition": "change",
+      "why": "D1: the tools/reel build targets.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R8",
+      "target": "file:scripts/run-tests.mjs",
+      "disposition": "change",
+      "why": "D1: tools/reel/tests joins the test list.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R9",
+      "target": "file:grimoire.config.example.json",
+      "disposition": "change",
+      "why": "D7, D14, D18: the prototype and videos keys.",
+      "origin": "planned",
+      "slice": 6
+    },
+    {
+      "id": "R10",
+      "target": "file:workflows/README.md",
+      "disposition": "change",
+      "why": "D18: the drift check requires every top-level config key to be documented here.",
+      "origin": "planned",
+      "slice": 6
+    },
+    {
+      "id": "R11",
+      "target": "file:skills/orchestrate/SKILL.md",
+      "disposition": "change",
+      "why": "D10, D17: video out after the recap, for factory runs.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R12",
+      "target": "file:skills/setup/SKILL.md",
+      "disposition": "change",
+      "why": "D5, D12, D14: the design source, the look, and the opt-in for past conversations.",
+      "origin": "planned",
+      "slice": 8
+    },
+    {
+      "id": "R13",
+      "target": "file:skills/sigma/SKILL.md",
+      "disposition": "change",
+      "why": "Docs drift: the skill never mentions the motion clips the code records.",
+      "origin": "planned",
+      "slice": 5
+    },
+    {
+      "id": "R14",
+      "target": "file:README.md",
+      "disposition": "change",
+      "why": "Two new skills: the skill badge and the table.",
+      "origin": "planned",
+      "slice": 6
+    },
+    {
+      "id": "R15",
+      "target": "file:docs/site/map.json",
+      "disposition": "change",
+      "why": "Two new skills on the public map.",
+      "origin": "planned",
+      "slice": 6
+    },
+    {
+      "id": "R16",
+      "target": "file:scripts/live.mjs",
+      "disposition": "unaffected",
+      "why": "It reads dispatch, settle and fix by type and known fields, and runBill's totals, so the new fields pass through.",
+      "origin": "planned"
+    },
+    {
+      "id": "R17",
+      "target": "file:scripts/render-logs.mjs",
+      "disposition": "unaffected",
+      "why": "It reads the same events by type and known fields, and runBill through costOf, so the new fields pass through.",
+      "origin": "planned"
+    },
+    {
+      "id": "R18",
+      "target": "file:scripts/policy-counterfactual.mjs",
+      "disposition": "unaffected",
+      "why": "It counts fix events and reads the last settle's status, both unchanged.",
+      "origin": "planned"
+    },
+    {
+      "id": "R19",
+      "target": "file:scripts/change-review.mjs",
+      "disposition": "unaffected",
+      "why": "Video out reads its recap.json as it is.",
+      "origin": "planned"
+    },
+    {
+      "id": "R20",
+      "target": "file:tools/sigma/sigma.mjs",
+      "disposition": "unaffected",
+      "why": "Called through its CLI and read through its files, unchanged.",
+      "origin": "planned"
+    },
+    {
+      "id": "R21",
+      "target": "file:hooks/scripts/economy.mjs",
+      "disposition": "unaffected",
+      "why": "The economy hook stays on every PostToolUse, and foldTranscript reads only the fields it knows; the pick hook is a separate entry.",
+      "origin": "planned"
+    },
+    {
+      "id": "R22",
+      "target": "file:docs/architecture/grimoire.architecture.json",
+      "disposition": "change",
+      "why": "The new components and lines (A1 to A8) are drawn in it by the slices that build them. Drawing Sigma there stays a follow-up for the architecture skill.",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R23",
+      "target": "file:scripts/economy/transcript.mjs",
+      "disposition": "change",
+      "why": "D11: a transcript's last time, beside its first.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R24",
+      "target": "file:scripts/economy/runs.mjs",
+      "disposition": "change",
+      "why": "D11: runBill gives each dispatch its first and last times, so video out has each task's start and end.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R25",
+      "target": "file:scripts/economy/economy.test.mjs",
+      "disposition": "change",
+      "why": "D11: tests for the transcript times and the dispatch times.",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R26",
+      "target": "file:skills/to-plan/SKILL.md",
+      "disposition": "change",
+      "why": "D13: a UI-test task for each filmed flow of a native iOS repository that has none.",
+      "origin": "planned",
+      "slice": 9
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+ "title": "Every kind",
+ "fps": 10,
+ "width": 640,
+ "height": 360,
+ "personas": [
+  { "id": "arch", "name": "Marco", "role": "Architect", "voice": "am_adam", "color": "#7ab8d6" }
+ ],
+ "chapters": [
+  {
+   "id": "open",
+   "title": "The opening",
+   "scenes": [
+    { "kind": "title", "persona": "po", "tab": "Video in", "heading": "A *title* scene", "sub": "Its sub", "say": "One. Two." },
+    { "kind": "points", "persona": "design", "label": "Points", "heading": "Some points", "points": ["*First*", "Second"], "pill": { "text": "A pill", "tone": "green" }, "say": "Only one." }
+   ]
+  },
+  {
+   "id": "middle",
+   "title": "The middle; with = and #",
+   "scenes": [
+    { "kind": "decision", "label": "D1", "question": "Which one?", "choice": "This one", "why": ["Because", "And because"], "rejected": [{ "name": "That one", "why": "too slow" }], "oneWay": true, "hold": 3 },
+    { "kind": "bars", "heading": "Bars", "rows": [{ "label": "Ours", "value": 12, "tone": "green" }, { "label": "Theirs", "value": 20.5 }] },
+    { "kind": "flow", "persona": "arch", "heading": "A flow", "steps": [{ "title": "Step one", "note": "a note" }, { "title": "You", "you": true }], "say": "This line fails (fail)." },
+    { "kind": "compare", "heading": "Before and after", "a": { "label": "Before", "clip": "clips/a.mp4" }, "b": { "label": "After", "clip": "clips/b.mp4" } },
+    { "kind": "clip", "heading": "A clip", "clip": "clips/a.mp4", "notes": ["A note"] },
+    { "kind": "stills", "label": "Checkout", "heading": "A screen before and after", "a": { "label": "Before", "image": "sigma/capture/images/51174918fc0d1b7e.png" }, "b": { "label": "After", "image": "sigma/capture/images/6934936a5bdb64a8.png" } }
+   ]
+  },
+  {
+   "id": "close",
+   "title": "The close",
+   "scenes": [
+    { "kind": "status", "heading": "Status", "rows": [{ "mark": "done", "text": "Done" }, { "mark": "missing", "text": "Missing", "why": "a reason" }, { "mark": "stop", "text": "Stopped" }] },
+    { "kind": "stats", "heading": "Stats", "items": [{ "value": "42", "unit": "k", "label": "tokens" }, { "value": "3:30", "label": "minutes", "tone": "amber" }] },
+    { "kind": "ask", "persona": "qa", "heading": "Your call", "items": ["A", "B"], "footer": "Pick one", "say": "Your call." },
+    { "kind": "html", "html": "<h2 class=\"in\">Free <em>html</em></h2>", "css": "h2{color:var(--amber)}" }
+   ]
+  }
+ ]
+}

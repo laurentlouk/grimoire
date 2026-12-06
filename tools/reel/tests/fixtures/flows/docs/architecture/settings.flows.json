@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "title": "Settings",
+  "summary": "Filmed, but the run does not reach it.",
+  "states": [
+    { "id": "settings", "label": "Your settings", "start": true, "end": true, "sources": ["ios/Shop/SettingsView.swift:3"] }
+  ],
+  "film": { "test": "ShopUITests/SettingsFlowTests/testSettings", "project": "ios/Shop.xcodeproj", "scheme": "Shop" }
+}

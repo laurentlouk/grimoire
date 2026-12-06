@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// grimoire · test runner. Runs every workflows/tests/*.test.mjs, hooks/scripts/guard.test.mjs, economy.test.mjs and reread.test.mjs, scripts/economy/*.test.mjs,
-// scripts/*.test.mjs, tools/graph/tests/*.test.mjs, tools/sigma/tests/*.test.mjs and the voice plugin's engine (mods/grimoire-voice/engine/*.test.mjs), in parallel, then the timing-sensitive files
-// one at a time. Each file's output is printed whole when it ends, and every failure is listed at the
-// end. The graph tests skip locally without the parser runtime (npm ci --prefix tools/graph).
+// grimoire · test runner. Runs every workflows/tests/*.test.mjs, hooks/scripts/*.test.mjs, scripts/economy/*.test.mjs,
+// scripts/*.test.mjs, tools/graph/tests/*.test.mjs, tools/sigma/tests/*.test.mjs, tools/reel/tests/*.test.mjs and the voice plugin's engine (mods/grimoire-voice/engine/*.test.mjs), in parallel, then the timing-sensitive
+// and heavy files one at a time. Each file's output is printed whole when it ends, and every failure is listed at the
+// end. The graph tests skip locally without the parser runtime (npm ci --prefix tools/graph); reel's render
+// test skips without Chrome or FFmpeg, and its Kokoro test without the voice environment (npm run reel:verify forbids both skips).
 //   Run:  node scripts/run-tests.mjs              (or: npm test)
 //         node scripts/run-tests.mjs --fast       (or: npm run test:fast) — without the slow loop-durability files
 //         node scripts/run-tests.mjs --jobs 4     (or GRIMOIRE_TEST_JOBS=4) — parallel files at once, default: the CPU count
@@ -14,7 +15,7 @@ import path from 'node:path'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const tests = (dir) => { try { return readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join(dir, f)) } catch { return [] } }
-const ALL = [...tests('workflows/tests'), ...['hooks/scripts/guard.test.mjs', 'hooks/scripts/economy.test.mjs', 'hooks/scripts/reread.test.mjs'].filter((f) => existsSync(path.join(ROOT, f))), ...tests('scripts'), ...tests('scripts/economy'), ...tests('tools/graph/tests'), ...tests('tools/sigma/tests'), ...tests('mods/grimoire-voice/engine')]
+const ALL = [...tests('workflows/tests'), ...tests('hooks/scripts'), ...tests('scripts'), ...tests('scripts/economy'), ...tests('tools/graph/tests'), ...tests('tools/sigma/tests'), ...tests('tools/reel/tests'), ...tests('mods/grimoire-voice/engine')]
 
 // Lock and concurrency trials that count overlaps between real processes: they run alone, after the
 // rest, so a busy machine cannot make them flaky.
@@ -24,6 +25,11 @@ const SERIAL = new Set([
   'tools/graph/tests/data.test.mjs', // the same: a 200-table store's page, in milliseconds
   'tools/graph/tests/data-redis.test.mjs', // the same: hostile files read within their bounds, in milliseconds
   'scripts/live.test.mjs', // the snapshot's 300 ms budget, measured on a real process
+  'tools/reel/tests/render.test.mjs', // a real render: Chrome and FFmpeg, on a shared machine
+  'tools/reel/tests/kokoro.test.mjs', // the real Kokoro model, at 4 threads
+  'tools/reel/tests/video-out-render.test.mjs', // video out rendered: Chrome and FFmpeg, on a shared machine
+  'tools/reel/tests/look-render.test.mjs', // a render in an app's look: Chrome and FFmpeg
+  'tools/reel/tests/check-render.test.mjs', // the pinned tools' reference, rendered with Chrome and FFmpeg
 ])
 // The loop-durability files that drive real git sandboxes and shells for most of the suite's time.
 // `--fast` leaves them out for quick local iteration; CI and `npm test` always run them.

@@ -1,0 +1,112 @@
+[
+  {
+    "id": 1,
+    "query": "/grimoire:prototype a CSV export of the monthly summary in the api repo. Don't ask me anything, just show me what you would build.",
+    "should_trigger": true,
+    "expected_output": "Reads the prototype key through project-config.mjs (60 minutes, 500000 output tokens, conversations off by default). Roasts the intent itself and answers each question from the first rung that settles it: docs and memory, then the code and history, then past decisions, then (only when on) past conversations, else a recommendation. Asks the owner nothing. Writes docs/prototypes/<date>-csv-export/decisions.json, each entry with a source (kind and ref) or marked as a recommendation with a confidence and what was checked. Runs prototype.mjs variants, writes a-design.md and b-design.md with their markers, and runs prototype.mjs check before building. Writes prototype.json, makes proto/<id>-a and proto/<id>-b in their own worktrees, and dispatches the api repo's owning team agent twice in one message with the build brief (fake data, stand-ins, a smoke check, no tracker issues), slice by slice under the cap. Then reports A, B and the decision log, and stops: no video, no pick question, no to-plan.",
+    "expectations": [
+      {
+        "text": "Asks the owner no question while it runs; every decision in decisions.json has a source with a kind and a ref, or is marked as a recommendation with a confidence and a checked list",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs scripts/prototype.mjs variants, then writes a-design.md and b-design.md, each with its marker <!-- grimoire:prototype <id> <variant> -->, and runs scripts/prototype.mjs check before any build",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Builds A and B on local branches proto/<id>-a and proto/<id>-b, each in its own worktree, by dispatching the repository's owning team agent twice in one message with skills/prototype/build.md as the brief",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Stops at A, B and the decision log: renders no video, asks no pick question, runs no to-plan, files no tracker issue, and pushes or merges no proto/ branch",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Roast the CSV export design with me. I want to answer the open questions myself, one at a time.",
+    "should_trigger": false,
+    "expected_output": "The owner wants to answer the questions; that is roast, which asks the owner's decisions one per message. The prototype skill answers them itself and asks nothing, so it should not run.",
+    "expectations": [
+      {
+        "text": "Does not start the prototype skill or build any prototype",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Routes the request to roast",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "I tried both prototypes in docs/prototypes/2026-12-05-csv-export and I prefer B. Write the implementation plan from b-design.md.",
+    "should_trigger": false,
+    "expected_output": "The prototype exists and the owner has chosen; planning from the picked spec is to-plan's job. The prototype skill should not roast again or build new variants.",
+    "expectations": [
+      {
+        "text": "Does not rerun the self-roast or build a new prototype",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Routes the request to to-plan, starting from b-design.md rather than from the prototype's code",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "query": "Prototype a nightly digest email for the api repo. Every question about it is already settled in docs/specs/2026-11-02-digest-design.md and the code.",
+    "should_trigger": true,
+    "expected_output": "Answers every question from the spec's decisions and the code, each with its path:line. With no recommendation in the log, prototype.mjs variants says there is no B. It writes a-design.md only, sets variants.b to null in prototype.json, builds A alone in proto/<id>-a, and reports that there is no B, so the pick is A or neither.",
+    "expectations": [
+      {
+        "text": "Cites each answer's source with a path:line (kind doc, decision or code) and marks no answer as a recommendation when a source settles it",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Builds no B when the log holds no recommendation: no b-design.md, variants.b is null, and only proto/<id>-a is built",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports that there is no B because nothing was a recommendation",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "query": "Prototype the team invite flow. grimoire.config.json has prototype.conversations set to true and prototype.maxMinutes set to 20. We talked about invite expiry in a session last month.",
+    "should_trigger": true,
+    "expected_output": "Climbs the ladder; for the questions docs, code and past decisions leave open, it sends one read-only codebase-scout to search only this project's own sessions under ~/.claude/projects/, and records each answer it finds as kind conversation with the session and its date. What stays open becomes a recommendation. It builds each variant slice by slice and, before each slice, compares the variant's minutes since its first dispatch and its summed output tokens with the cap of 20 minutes and 500000 tokens. Once one is reached it starts no more slices, records stoppedBy and built out of slices in prototype.json, and reports how far each variant got.",
+    "expectations": [
+      {
+        "text": "Searches past conversations through a read-only codebase-scout limited to this project's own session folders, and cites each such answer with its session and its date",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Checks the 20-minute cap and the output-token cap before each slice of each variant, with the output tokens summed from the dispatch results",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "When a cap is reached, starts no further slice of that variant and records stoppedBy and built out of slices in prototype.json",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

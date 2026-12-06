@@ -3544,6 +3544,48 @@ function failureDetail(r) {
   return '  (no detail captured)'
 }
 
+// The journal's causes (spec D11), for a report made from the journal after the run. Both fit
+// emit's 300-character clip, so they are journaled as built.
+// `settle`'s `reason`: why a task did not land, in one line, from the text the engine holds when it
+// settles. The implementer's own words for a task it could not do; the findings that failed its
+// review or its precheck (`review.gating`); what the integrate step said; or the harness error.
+// A landed task has none (null).
+// A repository's terminal slot (0.75.0) settles through it too: a `terminal` event that did not pass
+// carries the sweep's gating findings, or the lenses that never answered; a `gate` event that is not
+// a landed one carries the failing step and the gate's own words, a gate that returned nothing, or
+// the reason a slot that could not ship reports.
+const REASON_CHARS = 300
+function settleReason(r) {
+  if (landed(r)) return null
+  const impl = r.impl || {}
+  const review = r.review || {}
+  const at = (f) => (str(f.file) && f.file !== '?' ? `${f.file}${f.line ? `:${f.line}` : ''} — ` : '')
+  let why = null
+  if (r.status === 'BLOCKED') why = str(impl.concerns) || str(impl.summary)
+  else if (r.status === 'NEEDS_CONTEXT') why = str(impl.question) || str(impl.concerns) || str(impl.summary)
+  else if (r.status === 'DIED') why = r.late ? 'the agent ran past its soft time limit, then returned nothing' : 'the agent returned nothing: a terminal API error, a spend limit or a skip'
+  else if (r.status === 'ERROR') why = str(r.error)
+  else if (r.status === 'MERGE_CONFLICT' || r.status === 'FENCED') why = r.integrate ? [str(r.integrate.status), str(r.integrate.detail)].filter(Boolean).join(': ') : 'the integrate dispatch returned nothing'
+  else if (r.status === 'REVIEWERS_UNAVAILABLE') why = str(review.summary) || 'every reviewer returned nothing'
+  else if (r.status === 'SHIP_FAILED') why = str(r.reason)
+  else if (r.status === 'GATE_FAILED') {
+    // a null gate: its dispatch returned nothing, or the whole slot ended without a result (final wave)
+    const g = r.gate
+    const said = g && (str(g.summary) || str(g.concerns) || str(g.question))
+    why = !g ? 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
+      : `${str(g.failedStep) ? `the ${g.failedStep} step failed` : `the gate returned ${str(g.status) || 'no status'}`}${said ? `: ${said}` : ''}`
+  }
+  // a review stage that ended on its findings names them; one that ended otherwise (a fix the
+  // implementer could not make, a guard that refused the fix) says so in its summary
+  else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
+  else why = str(review.summary) || str(impl.concerns) || str(impl.summary) || str(r.error)
+  return trim(scrubPaths(why || '(no cause captured)'), REASON_CHARS)
+}
+// `fix`'s `issues`: what the fix round was sent to fix, the gating findings' one-line issue texts.
+const FIX_ISSUES = 5
+const ISSUE_CHARS = 160
+const fixIssues = (findings) => findings.slice(0, FIX_ISSUES).map((f) => trim(scrubPaths(str(f.issue) || '(no issue text)'), ISSUE_CHARS))
+
 // ── telemetry — the "is it stuck? how expensive?" instrumentation ──
 // budget.spent() is the ONLY usage counter a workflow script gets: it is
 // cumulative OUTPUT tokens for the whole turn (shared across the main loop and
@@ -3638,6 +3680,8 @@ function noteCost(r) {
   if (Number.isInteger(r.costSoFar) && r.costSoFar >= 0) costSoFar = Math.max(costSoFar ?? 0, r.costSoFar)
   else costIsBlind(`a journal flush returned no cost; the cost script is looked for at ${costScript()}${PLUGIN_ROOT ? ' (no transcripts of this run under the Claude config dir, or the script failed)' : ', and an engine copy holds workflows/ only: pass pluginRoot'}`)
 }
+// A string field, or each string of an array field, past 300 characters is cut. The causes are
+// built within it (settle's `reason`, fix's `issues`: settleReason, fixIssues), so none is cut here.
 const clip = (v) => (typeof v === 'string' && v.length > 300 ? v.slice(0, 297) + '…' : v)
 function emit(type, data) {
   if (!journal.enabled) return
@@ -5824,6 +5868,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     aggregate = {
       verdict: gate.length ? 'FAIL' : 'PASS',
       findings,
+      ...(gate.length ? { gating: gate } : {}), // what failed it, verified (a stage out of fixes settles on them: settleReason)
       advisory,
       summary: gate.length
         ? `${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` +
@@ -5976,7 +6021,7 @@ async function dispatchImpl(task, fixFindings, resolved, label, stage) {
   // with a machine-global-locked gate and can queue before starting.
   const writer = { kind: 'writer', task: task.id, repo: task.repo, lane: task.lane === 'worktree' }
   const model = modelFor(task)
-  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length })
+  if (fixFindings && fixFindings.length) emit('fix', { task: task.id, stage: stage || '?', round: task.fixRounds || 0, model, findings: fixFindings.length, issues: fixIssues(fixFindings) })
   let out = await agentT(implPrompt(task, fixFindings, resolved), {
     label,
     phase: 'Implement',
@@ -6334,7 +6379,7 @@ async function runTask(task) {
       if (p >= MAX_PRECHECK_FIXES) {
         precheckStats.exhausted++
         log(`   · ${task.id}: precheck FAIL after ${p} fix(es) — ${problems.length} problem(s); the panel is not paid`)
-        return { id: task.id, repo: task.repo, status: 'PRECHECK_FAILED', impl, review: { verdict: 'FAIL', findings: asFindings, summary: pc.summary || `${problems.length} structural problem(s) before review` } }
+        return { id: task.id, repo: task.repo, status: 'PRECHECK_FAILED', impl, review: { verdict: 'FAIL', findings: asFindings, gating: asFindings, summary: pc.summary || `${problems.length} structural problem(s) before review` } }
       }
       log(`   · ${task.id}: precheck FAIL — ${problems.length} problem(s); sending back before the panel (${p + 1}/${MAX_PRECHECK_FIXES})`)
       precheckStats.fixDispatches++
@@ -7829,7 +7874,7 @@ function settle(r) {
   // unlanded — its dependents wait, a gated repo stays ungated — and the run halts at
   // quiescence; re-invoking once reviewers dispatch again resumes it.
   if (r.status === 'SHIP_FAILED') {
-    emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: '' })
+    emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: '', reason: settleReason(r) })
     gateHold.add(r.repo) // never re-dispatched on the same tree; a replan that lands new work releases it
     ungatedReasons[r.repo] = r.reason
     lastFailure.set(r.id, { kind: 'harness', status: r.status })
@@ -7837,18 +7882,20 @@ function settle(r) {
     return
   }
   if (r.status === 'REVIEWERS_UNAVAILABLE') {
-    if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE' })
+    if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE', reason: settleReason(r) })
     else {
       pendingById.delete(r.id)
-      emit('settle', { task: r.id, repo: r.repo, status: r.status })
+      emit('settle', { task: r.id, repo: r.repo, status: r.status, reason: settleReason(r) })
     }
     if (!halt) halt = { reason: `reviewers unavailable: ${(r.review && r.review.summary) || 'every reviewer returned nothing'} on ${r.id} — the reviewer agent (${pluginAgent('reviewer')}) is not dispatching; a harness failure, not a verdict on the code`, kind: 'harness' }
     log(`⛔ ${r.id} (${r.repo}) → reviewers unavailable — halting at quiescence (no replan spent)`)
     return
   }
   if (r.gateStep) {
-    if (/:final$/.test(r.id)) emit('terminal', { repo: r.repo, verdict: r.status === 'TERMINAL_REVIEW_FAILED' ? 'FAIL' : 'PASS' })
-    else emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: r.prUrl || '' })
+    // the cause of a slot that failed (settleReason); a green one has none
+    const why = r.status === 'GATE_FAILED' || r.status === 'TERMINAL_REVIEW_FAILED' ? settleReason(r) : null
+    if (/:final$/.test(r.id)) emit('terminal', { repo: r.repo, verdict: r.status === 'TERMINAL_REVIEW_FAILED' ? 'FAIL' : 'PASS', ...(why ? { reason: why } : {}) })
+    else emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: r.prUrl || '', ...(why ? { reason: why } : {}) })
     if (r.status === 'GATE_FAILED' || r.status === 'TERMINAL_REVIEW_FAILED') {
       // the sweep/gate caught what per-task review did not → replannable, and a CODE failure:
       // the repair a replan queues for it escalates like any other code failure
@@ -7868,7 +7915,8 @@ function settle(r) {
   }
   pendingById.delete(r.id)
   const ht = hydratedById.get(r.id)
-  emit('settle', { task: r.id, repo: r.repo, status: r.status, ...(ht && ht.policy ? { policy: ht.policy } : {}), ...(ht && ht.escalatedFrom ? { escalatedFrom: ht.escalatedFrom } : {}) })
+  const why = settleReason(r) // null once landed: a landed settle carries no reason
+  emit('settle', { task: r.id, repo: r.repo, status: r.status, ...(ht && ht.policy ? { policy: ht.policy } : {}), ...(ht && ht.escalatedFrom ? { escalatedFrom: ht.escalatedFrom } : {}), ...(why ? { reason: why } : {}) })
   {
     const st = hydratedById.get(r.id) || { id: r.id }
     if (landed(r)) queueStatus(st, 'inReview')
