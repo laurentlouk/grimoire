@@ -1,0 +1,117 @@
+[
+  {
+    "id": 1,
+    "query": "/grimoire:factory let a shop owner export a month of orders as a CSV file",
+    "should_trigger": true,
+    "expected_output": "Runs the prototype skill on the intent, which asks nothing and writes docs/prototypes/<date>-<topic>/ with A and B. When the workspace has a sigma block, captures each variant in its worktree and records the hubs in prototype.json. Runs reel facts in --prototype on the folder, dispatches the narrator with skills/factory/narrate.md, checks it with reel narrated, renders video-in.mp4 in the background and starts reel serve. Asks the pick with AskUserQuestion: header \"Factory pick\", the question naming docs/prototypes/<id>, options A, B and Neither, single-select. Reads pick.json written by the hook; on A or B runs to-plan, to-issues and orchestrate on the picked spec, executing without a second question when the preview estimate is at most 1.5 times video in's.",
+    "expectations": [
+      {
+        "text": "Runs the prototype skill first and asks the owner nothing before video in",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Makes video in with reel facts in --prototype, then the narrator, reel narrated and reel render",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks the pick with header \"Factory pick\", a question naming docs/prototypes/<id>, and options A, B and Neither",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never writes pick.json itself: it reads what the pick hook recorded",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "On a pick of A or B, plans, files the issues and launches orchestrate on that variant's spec, comparing the preview estimate with video in's",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "Prototype a dark mode for the settings screen. Just A and B, I will look at the branches myself; no video and no build.",
+    "should_trigger": false,
+    "expected_output": "The user wants the prototypes alone, with no video, pick or build. That is the prototype skill run alone, which stops at A, B and the decision log. The factory should not run.",
+    "expectations": [
+      {
+        "text": "Does not make video in or ask the factory pick question",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Routes the request to the prototype skill",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Video out for run 20261205-141200-export-r2, please. It finished an hour ago.",
+    "should_trigger": true,
+    "expected_output": "Starts at the factory's video out step for that run: follows orchestrate's \"Last, video out\" section on <telemetry.dir>/20261205-141200-export-r2, running reel facts out after the recap, the narrator, reel narrated and reel render, then opens the review page with reel serve. It does not prototype, ask a pick, or launch a build.",
+    "expectations": [
+      {
+        "text": "Runs reel facts out on the run folder of that runId",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not run the prototype skill, ask a pick, or launch orchestrate",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Offers the review page (reel serve) and routes the notes by size: cosmetic or functional to an issue, architectural to a roast",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "query": "Orchestrate the EXPORT project: the spec is docs/specs/2026-12-01-export-design.md and the plan is docs/plans/2026-12-02-export-plan.md. Preview first.",
+    "should_trigger": false,
+    "expected_output": "A spec and a plan already exist and the user asks for a preview of the build loop. That is the orchestrate skill. The factory, which starts from an intent, should not run.",
+    "expectations": [
+      {
+        "text": "Does not prototype or make video in",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Routes the request to orchestrate, preview first",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "query": "The factory showed me video in for docs/prototypes/2026-12-06-export. I pick neither: the export must not block the page, and keep the progress bar.",
+    "should_trigger": true,
+    "expected_output": "The owner answered the pick in a message rather than through the question. The factory asks the pick question again through AskUserQuestion (header \"Factory pick\", the folder named, A, B and Neither), so the hook records it; it never writes pick.json itself. On neither, it runs the prototype skill again with the notes as note sources dated today, in a new folder 2026-12-06-export-2, then makes a new video in.",
+    "expectations": [
+      {
+        "text": "Does not write pick.json by hand or with a shell command",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks the factory pick question again so the hook records the answer",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "On neither, sends the notes to a new prototype round in docs/prototypes/2026-12-06-export-2, each a note source with today's date",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  }
+]

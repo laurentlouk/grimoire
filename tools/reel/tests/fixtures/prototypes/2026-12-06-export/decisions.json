@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "prototype": "2026-12-06-export",
+  "intent": "Let a shop owner export the orders of a month as a CSV file",
+  "decisions": [
+    { "id": "d1", "question": "Where does the export start?", "answer": "A button on the orders page", "options": [{ "option": "A menu in settings", "rejected": "The orders page is where owners look at orders" }], "source": { "kind": "doc", "ref": "docs/orders.md:12" }, "oneWay": false },
+    { "id": "d2", "question": "Which columns does the file hold?", "answer": "The columns of the orders table, in its order", "options": [], "source": { "kind": "code", "ref": "src/orders/table.ts:40" }, "oneWay": true },
+    { "id": "d3", "question": "Who may export?", "answer": "Owners only", "options": [], "source": { "kind": "note", "ref": "owner note, 2026-12-01" }, "oneWay": false },
+    { "id": "d4", "question": "Is the export built in the request or by a background job?", "answer": "In the request, streamed", "options": [{ "option": "A background job, emailed when ready", "rejected": "More moving parts for a month of orders" }], "source": { "kind": "recommendation", "checked": ["docs/", "src/orders/", "memory/harness.md"] }, "confidence": "low", "oneWay": true },
+    { "id": "d5", "question": "Which date marks an order's month?", "answer": "The day it was paid", "options": [{ "option": "The day it was placed", "rejected": "Refunds and unpaid carts would land in the wrong month" }], "source": { "kind": "recommendation", "checked": ["docs/orders.md", "src/orders/model.ts"] }, "confidence": "medium", "oneWay": false, "owner": true },
+    { "id": "d6", "question": "How is the file named?", "answer": "orders-<yyyy-mm>.csv", "options": [{ "option": "export.csv", "rejected": "Two months downloaded would collide" }], "source": { "kind": "recommendation", "checked": ["src/orders/"] }, "confidence": "high", "oneWay": false }
+  ]
+}

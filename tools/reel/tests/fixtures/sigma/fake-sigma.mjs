@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // grimoire · a fake `sigma` for reel's tests, run as REEL_SIGMA. It never captures anything:
-//   • `states` prints FAKE_SIGMA_STATES (JSON), or fails as Sigma does when it is `error`;
+//   • `states` prints the hub's .fake-sigma-states.json when it holds one, else FAKE_SIGMA_STATES
+//     (JSON), or fails as Sigma does when that is `error`;
 //   • `recapture` copies the fixture capture (FAKE_SIGMA_CAPTURE) into the hub's capture folder,
 //     sigma/captures/<app>, and records it as Sigma does: recaptures/latest.json, with this call's
 //     `--since` and time. FAKE_SIGMA_RECAPTURE: ok (the default); fail (exit 1, nothing recorded);
@@ -30,7 +31,12 @@ if (cmd === 'states') {
     process.stderr.write('sigma states: git cannot compare with main: fatal: bad revision\n')
     process.exit(1)
   }
-  process.stdout.write(`${process.env.FAKE_SIGMA_STATES}\n`)
+  // a hub that holds .fake-sigma-states.json answers with it (video in asks each variant's worktree)
+  let own = null
+  try {
+    own = readFileSync(path.join(opt('--hub'), '.fake-sigma-states.json'), 'utf8').trim()
+  } catch {}
+  process.stdout.write(`${own ?? process.env.FAKE_SIGMA_STATES}\n`)
   process.exit(0)
 }
 if (cmd === 'recapture') {
