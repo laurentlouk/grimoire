@@ -2799,6 +2799,13 @@ function settleReason(r) {
   else if (r.status === 'ERROR') why = str(r.error)
   else if (r.status === 'MERGE_CONFLICT' || r.status === 'FENCED') why = r.integrate ? [str(r.integrate.status), str(r.integrate.detail)].filter(Boolean).join(': ') : 'the integrate dispatch returned nothing'
   else if (r.status === 'REVIEWERS_UNAVAILABLE') why = str(review.summary) || 'every reviewer returned nothing'
+  else if (r.status === 'SHIP_FAILED') why = str(r.reason)
+  else if (r.status === 'GATE_FAILED') {
+    const g = r.gate
+    const said = g && (str(g.summary) || str(g.concerns) || str(g.question))
+    why = !g ? 'no gate result: the gate dispatch, or the terminal slot, returned nothing'
+      : `${str(g.failedStep) ? `the ${g.failedStep} step failed` : `the gate returned ${str(g.status) || 'no status'}`}${said ? `: ${said}` : ''}`
+  }
   else if (Array.isArray(review.gating) && review.gating.length) why = review.gating.map((f) => `${at(f)}${str(f.issue) || '(no issue text)'}`).join('; ')
   else why = str(review.summary) || str(impl.concerns) || str(impl.summary) || str(r.error)
   return trim(scrubPaths(why || '(no cause captured)'), REASON_CHARS)
@@ -6105,7 +6112,7 @@ function startTask(t) {
 function settle(r) {
   allResults.push(r)
   if (r.status === 'SHIP_FAILED') {
-    emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: '' })
+    emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: '', reason: settleReason(r) })
     gateHold.add(r.repo)
     ungatedReasons[r.repo] = r.reason
     lastFailure.set(r.id, { kind: 'harness', status: r.status })
@@ -6113,7 +6120,7 @@ function settle(r) {
     return
   }
   if (r.status === 'REVIEWERS_UNAVAILABLE') {
-    if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE' })
+    if (r.gateStep) emit('terminal', { repo: r.repo, verdict: 'UNAVAILABLE', reason: settleReason(r) })
     else {
       pendingById.delete(r.id)
       emit('settle', { task: r.id, repo: r.repo, status: r.status, reason: settleReason(r) })
@@ -6123,8 +6130,9 @@ function settle(r) {
     return
   }
   if (r.gateStep) {
-    if (/:final$/.test(r.id)) emit('terminal', { repo: r.repo, verdict: r.status === 'TERMINAL_REVIEW_FAILED' ? 'FAIL' : 'PASS' })
-    else emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: r.prUrl || '' })
+    const why = r.status === 'GATE_FAILED' || r.status === 'TERMINAL_REVIEW_FAILED' ? settleReason(r) : null
+    if (/:final$/.test(r.id)) emit('terminal', { repo: r.repo, verdict: r.status === 'TERMINAL_REVIEW_FAILED' ? 'FAIL' : 'PASS', ...(why ? { reason: why } : {}) })
+    else emit('gate', { repo: r.repo, status: r.status, applies: !!r.gateApplies, prUrl: r.prUrl || '', ...(why ? { reason: why } : {}) })
     if (r.status === 'GATE_FAILED' || r.status === 'TERMINAL_REVIEW_FAILED') {
       lastFailure.set(r.id, { kind: 'code', status: r.status })
       failures.push({ id: r.id, repo: r.repo, status: r.status, kind: 'code', detail: failureDetail(r) })
@@ -7153,4 +7161,4 @@ return {
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 }
-// grimoire engine build · source sha256 debd3028780ff5521b896253e6d45091020f3cbaa95553085f8f6e1d23f00dea · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 60951eb6bb38642834850b016202c10cd9970935edfeb1be227e353ecbee9440 · do not edit: scripts/build-engine.mjs

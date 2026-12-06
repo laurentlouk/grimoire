@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.75.0 — The logs page shows why: a task's reason, a fix round's issues, and a failed gate's or sweep's cause
+
+Since 0.65.0 the journal records why a task did not land and what each fix round was for, but the logs page printed neither. A repository's gate and terminal sweep recorded no cause at all.
+
+- **The logs page prints the causes** (`scripts/render-logs.mjs`), in the timeline and in each task's drill-down:
+  - a `settle` that did not land reads `api → BLOCKED: <reason>`;
+  - a `fix` reads `quality r1 · sonnet · 2 finding(s) — <issue>; <issue>`, its issues joined as the page joins any list;
+  - a failed `gate` or `terminal` event reads its `reason` after its status or verdict.
+  - A landed settle, a green gate, a passing sweep and a fix with no `issues` read exactly as before.
+- **`gate` and `terminal` gain `reason`** when the repository's slot failed. The engine builds it in `settleReason`, so it is clipped and path-scrubbed like a settle's:
+  - a failed gate (`GATE_FAILED`): the failing step and what the gate said (`the gate step failed: 2 tests fail …`), or that the gate dispatch or the slot returned nothing;
+  - a slot that could not ship (`SHIP_FAILED`): the reason it already reported in `ungatedReasons`;
+  - a failed terminal sweep (`FAIL`): its gating findings, each after its file and line;
+  - a sweep whose reviewers never answered (`UNAVAILABLE`): the lenses that returned nothing.
+  - A green slot's events have none. A `terminal` event of `DIED` has none either: the error of a slot that threw is dropped before it is booked.
+- **Docs**: the journal's section of `workflows/README.md` names the new field, and the logs skill points to it for "what did the terminal sweep say?".
+- **Tests**: `scripts/render-logs.test.mjs` renders each cause on the page, and checks that the lines without one are unchanged. `workflows/tests/journal-causes.test.mjs` drives a failed gate command, a gate that returns nothing, a push that fails, a failed sweep, a sweep whose reviewers never answer, and a green slot.
+
+## 0.74.0 — The reel engine: the minors its reviews kept
+
+- **A stale clip is filmed again.** A flow's clip older than the run's last landing (`landed.jsonl`'s time) shows the app before the run's last change. `reel facts out` now counts it as not filmed (`stale: true` in the flows facts). Its row says "filmed before the run's last change", and its `reel: film:` command is printed again. The signal is the files' times: a run folder copied without them may ask for its films again.
+- **`reel film ios` runs xcodebuild with `NSUnbufferedIO=YES`.** Into a pipe, xcodebuild's output could come in blocks, late. The test case's start was then timed late, and the clip lost the start of the flow.
+- **A portrait clip takes the stage's full height.** A clip taller than it is wide, a phone's screen, has a slot of its own shape: 785 of the page's 1080 rows, from below the chapter's track to above the captions, with its label, heading and notes beside it. It was fitted into the 920 × 575 landscape slot before. The render reads each clip's size with ffprobe, a clip turned a quarter with its sides swapped.
+- **A clip or a picture outside the storyboard's folder is refused** before anything runs: `…clip: ../x.mp4 lies outside the storyboard's folder`. It applies to a path written with `..`, an absolute path, and a link inside the folder that points out of it, the rule `film.walk` already follows.
+- **FFmpeg's concat lists escape a quote in a path.** A render whose temporary folder's path holds a `'` failed when it joined its scenes.
+- **`reel check` leaves no part file behind.** When writing `tools.json`, the stopped render's report or the stored reference fails, its `.part` file is removed.
+- **A reference render prints no `reel: wrote` line on stdout.** The line went to stdout, before `reel check`'s verdict or a render's own line. It now goes to stderr with the render's progress.
+
+
+## 0.73.0 — Video in, the pick gate and the factory skill
+
+The dark factory runs end to end: two prototypes pitched in video in, the owner's pick recorded by one hook and enforced by another, then the build and video out. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D8, D9, D17, and D12's video in half), slice 7 of the plan (#171, under #164).
+
+- **The pick gate** (`hooks/scripts/pick-gate.mjs`, `PreToolUse` on `Workflow`) refuses a build launched on a prototype's spec until the owner's pick names its variant.
+  - A spec is prototype-born when it sits in `docs/prototypes/<id>/`, or carries the marker `<!-- grimoire:prototype <id> <a|b> -->`. Its variant is the marker's, else its name.
+  - It needs `docs/prototypes/<id>/pick.json` with `prototype` equal to `<id>` and `pick` equal to the variant. Otherwise it exits 2 with one `grimoire pick gate:` line that names the missing pick.
+  - Any other spec, and a launch with no `specPath`, passes at once.
+  - It reads a pick only in `<root>/docs/prototypes/<id>`, the folder the guard protects. The guard's pick rule and both hooks take their roots from one function (`hooks/scripts/pick-roots.mjs`): `CLAUDE_PROJECT_DIR` when absolute, else the payload's `cwd`, and its repository's worktrees.
+  - The id must be a folder name (letters, digits, `.`, `_`, `-`; never `.` or `..`). A spec whose id or folder fails is refused, and so is a marker that names another id than its folder. An `args.root` outside the project is ignored.
+  - It fails closed: a variant, a folder or a pick it cannot read is refused, and so is a broken marker. Its wrapper refuses a launch that names a spec when `node` is missing or fails.
+- **The pick record** (`hooks/scripts/pick-record.mjs`, `PostToolUse` on `AskUserQuestion`) writes `pick.json` from the owner's answer.
+  - It acts on a question headed `Factory pick` whose text names `docs/prototypes/<id>`. Its wrapper answers every other question without starting `node`.
+  - The answer is an offered label (`A`, `B`, `Neither`, in any case), or a typed answer that starts with one: `Neither: too slow`. Notes also come from the answer's annotations.
+  - It writes `{ schema: 1, prototype, pick, notes, at, via: "AskUserQuestion" }` atomically, only in `<root>/docs/prototypes/<id>`: a folder named anywhere else records nothing. A factory pick it cannot read writes nothing and exits 2, so the session asks again.
+  - Neither hook has a switch. Their five files, with `pick-roots.mjs`, join the harness manifest's `SURFACE`.
+- **The guard refuses every tool's write to `docs/prototypes/*/pick.json`**, before it reads the config: `guard.enabled: false` and `GRIMOIRE_GUARD_ALLOW=1` leave the rule on.
+  - Write, Edit, MultiEdit and NotebookEdit are refused, in every linked worktree and through a symlink.
+  - So is a Bash write: a redirection, `tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `sed -i`, `perl -i`, `dd of=`, `touch`, `truncate`, `curl -o` and `wget -O`. The shell tokenizer now keeps each output redirection's target for it.
+  - Every Bash command is parsed, so a name split by quotes (`"pick".json`) is read whole. A path built at run time (`$X.json`, `pick.$(…)`, `p*.json`) is refused when its name could become `pick.json` and its folder is, or reads, `docs/prototypes/<id>` in the project. A literal name in a built folder passes: `docs/prototypes/$ID/a-design.md`.
+  - The rule fails closed: its own error, on a call that mentions `prototypes` or `pick`, refuses the call, and `guard.sh` with no `node` refuses a call that mentions `docs/prototypes`.
+  - Reads, `git add` and a copy elsewhere pass. An interpreter's own write, and a variable holding the whole folder, are not seen (`hooks/README.md`, Limits).
+- **The hook payloads are provisional.** `hooks/scripts/fixtures/pick-*.json` follow Claude Code's documented hook input; D9's probe has not captured a real one yet.
+- **`reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]`** makes video in's `facts.json`, `skeleton.json` and `cards.json` (`src/reel/facts-in.ts`), in `.grimoire/reels/<id>-in/`.
+  - D8's nine chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call.
+  - Sourced decisions and recommendations each have their own mark and list. B's runner-ups have theirs too.
+  - At most three one-way doors are shown as red decision scenes, the least sure first. The rest are on the review page.
+  - The bill is the median output tokens and minutes per finished task of this machine's run journals, times each variant's slices. The journals are the workspace's own, and each loop launch Claude Code recorded. The spec's risks, non-goals and slices come with it.
+  - With `--sigma`, each variant's screens come from its own worktree: `sigma states --since <base>` and the board its capture left there. Nothing is captured, and the states both variants reach are set side by side, still and in motion.
+  - The base reaches `sigma states` only as Sigma's recap reads it (`sigmaBaseOf`): a base that starts with `-` or holds a space is named, and never passed.
+  - No B, a stopped or failed variant, no journal and no hub are each said. A folder with no decision log exits 2.
+- **The `factory` skill** (`skills/factory/SKILL.md`) chains the steps (D17). It runs the prototype skill, then Sigma's capture in each worktree, then video in with its narrator (`skills/factory/narrate.md`).
+  - It asks the pick with `AskUserQuestion` in the form the hook reads, and never writes `pick.json` itself.
+  - On A or B it runs `to-plan`, `to-issues` and `orchestrate`, and executes with no second question unless the preview's estimate is over 1.5 times video in's.
+  - On neither, the notes go back to the prototype skill, in a new folder `<id>-2`.
+  - Then video out, and the review page, where each note is routed by its size.
+- **Orchestrate** counts the factory's launch after a recorded pick as the clear yes to execute.
+- **Both narrator briefs** (`skills/factory/narrate.md`, `skills/orchestrate/narrate.md`) now say that a scene's words speak of its own rows only. In the demo, a chapter spread over two scenes got the first scene's story on the second.
+- **The review page** gives video in's groups and kinds their tones: a recommendation amber, a runner-up violet.
+  - A card's click now seeks 0.8 s past its scene's start, past the fade-in from black, so the paused video shows the scene and a note is saved inside it.
+- **Docs:** the architecture diagram gains the `pick-gate` component and its two lines (A2, A6, A7, A8). The README and the site map list the factory skill.
+- **Tests:** `hooks/scripts/pick-gate.test.mjs` (both hooks through their wrappers, with and without `node`, folders outside the project, a linked worktree, ids that climb out, a cwd in another repository, and the guard refusing a write wherever the gate trusts a pick), the guard's pick-file cases (on, off, with the override set, names built at run time, an injected fault, no `node`), and `tools/reel/tests/facts-in.test.mjs` (fixture prototypes, a fake `sigma` in each worktree, a base read as an option).
+
 ## 0.72.0 — Motion: a native iOS flow filmed on the simulator, a web flow walked, both in video out
 
 Video out's "See it run" now films the user flows a run reaches. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D13), slice 9 of the plan (#173, under #164).

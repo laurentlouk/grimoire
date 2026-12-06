@@ -15,9 +15,13 @@
 //    • a landed task's `settle` has no `reason`, even one that landed with concerns;
 //    • a `fix` carries `issues`: the gating findings' issue texts, at most five, each clipped to
 //      160 characters, beside the count it always had;
-//    • emit's own clipping (300 characters a string) leaves both fields as they were built.
+//    • emit's own clipping (300 characters a string) leaves both fields as they were built;
+//    • (0.75.0) a failed repository slot says why the same way: a `gate` event that is not a landed
+//      one carries `reason` (the failing step and what the gate said, a gate that returned nothing, or
+//      the reason a slot that could not ship reports), and so does a `terminal` event that did not
+//      pass (the sweep's gating findings, or the lenses that never answered); a green slot has none.
 //  Each journal flush is read as its writer reads it: the `.chunk` payload, decoded.
-import { run, by, T, impl, payloadOf, QUIET } from './support/script-harness.mjs'
+import { run, by, T, impl, payloadOf, QUIET, API } from './support/script-harness.mjs'
 
 let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
@@ -136,6 +140,58 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
     respond(J, {}, (label, p, o) => (/^(Spec|Quality) review$/.test(o.phase || '') && !/^guard:/.test(label) ? null : undefined)), { args: ARGS('jc-5') })
   const s = J.last('settle', 'PROJ-1')
   ok(s && s.status === 'REVIEWERS_UNAVAILABLE' && /lens\(es\) .+ returned nothing, 2 time\(s\)$/.test(s.reason || ''), `REVIEWERS_UNAVAILABLE, with which lens never answered (${s && s.reason})`)
+}
+
+// ── 6 · the repository's terminal slot (0.75.0): a failed gate or sweep says why ──
+const GATED = [{ ...API, gate: { kind: 'command', run: 'make e2e' } }]
+const lastOf = (J, type) => J.events().filter((e) => e.type === type).pop() || null
+{
+  const J = journal()
+  const said = '2 tests fail: orders.test.ts › scopes the query by owner'
+  await run('J6 · a gate command that fails: the gate event carries the step and what the gate said', [T('PROJ-1')],
+    respond(J, { 'gate:api': { status: 'BLOCKED', summary: said, failedStep: 'gate' } }), { args: ARGS('jc-6', { repos: GATED }) })
+  const g = lastOf(J, 'gate')
+  eq(g && [g.repo, g.status, g.reason], ['api', 'GATE_FAILED', `the gate step failed: ${said}`], 'GATE_FAILED, with the failing step and the gate\'s own words')
+  const t = lastOf(J, 'terminal')
+  ok(t && t.verdict === 'PASS' && !('reason' in t), 'the sweep before it passed: its terminal event has no reason')
+}
+{
+  const J = journal()
+  await run('J6b · a gate that returns nothing: the gate event says so', [T('PROJ-1')],
+    respond(J, { 'gate:api': null }), { args: ARGS('jc-6b', { repos: GATED }) })
+  const g = lastOf(J, 'gate')
+  ok(g && g.status === 'GATE_FAILED' && /^no gate result: /.test(g.reason || ''), `GATE_FAILED, with no result to quote (${g && g.reason})`)
+}
+{
+  const J = journal()
+  const said = 'the remote refused the push: a protected branch'
+  await run('J6c · a push that fails: the slot ends SHIP_FAILED, its gate event carries the reason the slot reports', [T('PROJ-1')],
+    respond(J, { 'gate:api': { status: 'BLOCKED', summary: said, failedStep: 'push' } }), { args: ARGS('jc-6c', { repos: GATED }) })
+  const g = lastOf(J, 'gate')
+  eq(g && [g.status, g.reason], ['SHIP_FAILED', `the push step failed: ${said}`], 'SHIP_FAILED, with the step and the gate\'s words')
+}
+{
+  const J = journal()
+  const issue = 'the export reads every row into memory before it writes one'
+  await run('J7 · a terminal sweep that fails: the terminal event carries its gating findings', [T('PROJ-1')],
+    respond(J, {}, (label) => (/^reliability-sre:api:final\b/.test(label) ? { verdict: 'FAIL', findings: [{ severity: 'blocker', file: 'src/export.ts', line: 40, issue }], summary: 'one blocker' } : undefined)),
+    { args: ARGS('jc-7', { maxFixAttempts: 0 }) })
+  const t = lastOf(J, 'terminal')
+  eq(t && [t.repo, t.verdict, t.reason], ['api', 'FAIL', `src/export.ts:40 — ${issue}`], 'FAIL, with the finding and where it is')
+  ok(!lastOf(J, 'gate'), 'no gate ran after a failed sweep')
+}
+{
+  const J = journal()
+  await run('J7b · terminal reviewers that never answer: the terminal event carries the harness failure', [T('PROJ-1')],
+    respond(J, {}, (label, p, o) => (o.phase === 'Terminal review' ? null : undefined)), { args: ARGS('jc-7b') })
+  const t = lastOf(J, 'terminal')
+  ok(t && t.verdict === 'UNAVAILABLE' && /returned nothing/.test(t.reason || ''), `UNAVAILABLE, with which lens never answered (${t && t.reason})`)
+}
+{
+  const J = journal()
+  await run('J8 · a green slot: neither its terminal nor its gate event has a reason', [T('PROJ-1')], respond(J), { args: ARGS('jc-8', { repos: GATED }) })
+  const t = lastOf(J, 'terminal'), g = lastOf(J, 'gate')
+  ok(t && t.verdict === 'PASS' && !('reason' in t) && g && g.status === 'DONE' && !('reason' in g), `PASS and DONE, no reason on either (${JSON.stringify([t, g].map((e) => e && (e.verdict || e.status)))})`)
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

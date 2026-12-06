@@ -35,6 +35,7 @@ Words only. The skeleton is the whole storyboard: its chapters, scenes, rows, ma
 - Say a failure plainly, with its cause. Never soften or leave out a row the scene shows.
 - When a row says something is missing or not known, say so. Never fill the gap.
 - The rows carry the detail. A line says what the rows mean for the owner. Do not read every row aloud.
+- A scene's words speak of that scene's own rows and items only. A chapter can span several scenes: write each scene for what it shows, never for a row another scene holds.
 
 ## The voices
 

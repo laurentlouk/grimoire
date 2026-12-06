@@ -49,27 +49,37 @@ if (args[1] === 'io' && args[3] === 'recordVideo') {
 } else process.exit(64)
 `
 
-/** The fake \`xcodebuild test\`: one test case, passed, failed (FAKE_TEST_FAIL) or never ending (FAKE_TEST_HANG). */
+/**
+ * The fake \`xcodebuild test\`: one test case, passed, failed (FAKE_TEST_FAIL) or never ending (FAKE_TEST_HANG),
+ * FAKE_TEST_MS long (400 by default). With FAKE_BUFFERED, it holds its output until it exits, as
+ * Foundation buffers a pipe, unless NSUnbufferedIO=YES.
+ */
 const FAKE_XCODEBUILD = `#!/usr/bin/env node
 const { appendFileSync } = require('node:fs')
 const log = (line) => appendFileSync(process.env.FAKE_LOG, line + '\\n')
-log('test-start ' + process.pid + ' ' + process.argv.slice(2).join(' '))
-console.log('Command line invocation: xcodebuild ' + process.argv.slice(2).join(' '))
-console.log("Test Case '${CASE}' started.")
+const held = process.env.FAKE_BUFFERED === '1' && process.env.NSUnbufferedIO !== 'YES' ? [] : null
+const say = (line) => (held ? held.push(line) : console.log(line))
+const exit = (code) => {
+  if (held) process.stdout.write(held.join('\\n') + '\\n')
+  process.exitCode = code
+}
+log('test-start ' + process.pid + ' ' + process.argv.slice(2).join(' ') + ' unbuffered=' + (process.env.NSUnbufferedIO || ''))
+say('Command line invocation: xcodebuild ' + process.argv.slice(2).join(' '))
+say("Test Case '${CASE}' started.")
 if (process.env.FAKE_TEST_HANG === '1') setInterval(() => {}, 1000)
 else setTimeout(() => {
   if (process.env.FAKE_TEST_FAIL === '1') {
-    console.log('/work/ShopUITests/CheckoutFlowTests.swift:14: error: ${CASE} : XCTAssertTrue failed - the Pay button is not shown')
-    console.log("Test Case '${CASE}' failed (0.400 seconds).")
-    console.log('** TEST FAILED **')
+    say('/work/ShopUITests/CheckoutFlowTests.swift:14: error: ${CASE} : XCTAssertTrue failed - the Pay button is not shown')
+    say("Test Case '${CASE}' failed (0.400 seconds).")
+    say('** TEST FAILED **')
     log('test-end ' + process.pid + ' 65')
-    process.exit(65)
+    return exit(65)
   }
-  console.log("Test Case '${CASE}' passed (0.400 seconds).")
-  console.log('** TEST SUCCEEDED **')
+  say("Test Case '${CASE}' passed (0.400 seconds).")
+  say('** TEST SUCCEEDED **')
   log('test-end ' + process.pid + ' 0')
-  process.exit(0)
-}, 400)
+  exit(0)
+}, Number(process.env.FAKE_TEST_MS || 400))
 `
 
 const devices = (...list) => JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-27-2': list.map(([name, udid, state]) => ({ udid, name, state, isAvailable: true })) } })
@@ -116,7 +126,7 @@ test('reel film ios: the recording starts, then the test replays the flow; the r
   const [, recorder, recordArgs] = ev[0]
   assert.match(recordArgs, new RegExp(`^${UDID} recordVideo --codec=h264 --force /.+\\.mov$`))
   assert.equal(ev[4][1], recorder)
-  assert.equal(ev[2][2], `test -project ${x.project} -scheme Shop -destination platform=iOS Simulator,id=${UDID} -only-testing:${TEST} -parallel-testing-enabled NO`)
+  assert.equal(ev[2][2], `test -project ${x.project} -scheme Shop -destination platform=iOS Simulator,id=${UDID} -only-testing:${TEST} -parallel-testing-enabled NO unbuffered=YES`)
   // the clip: H.264, trimmed to the test's span (the fake recorder's movie lasts 3 s)
   const p = probe(x.out)
   const seconds = Number(p.format.duration)
@@ -127,6 +137,15 @@ test('reel film ios: the recording starts, then the test replays the flow; the r
   assert.equal(existsSync(path.dirname(recordArgs.split(' ').at(-1))), false)
   assert.match(r.stdout, new RegExp(`reel: filmed ${x.out.replace(/[.]/g, '\\.')} \\(\\d+\\.\\d s of ${TEST}\\)`))
   assert.match(r.stderr, /reel: recording iPhone Test \(FAKE-0001-UDID\)/)
+})
+
+test('xcodebuild runs unbuffered: a test that would print only when it exits is still trimmed to its own span', { skip }, async () => {
+  // the test lasts 1.8 s of the recorder's 3 s movie: held back to its exit, its start would read 1.8 s late
+  const x = xcode({ extra: { FAKE_BUFFERED: '1', FAKE_TEST_MS: '1800' } })
+  const r = await runCli(x.args, x.env)
+  assert.equal(r.code, 0, r.stderr)
+  const seconds = Number(probe(x.out).format.duration)
+  assert.ok(seconds >= 2.2, `the clip lasts ${seconds} s: it holds the whole test`)
 })
 
 test('a failed test stops the recording too, keeps no clip, and names the failure', { skip }, async () => {

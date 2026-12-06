@@ -2,8 +2,9 @@
 // Two views: the list of reels at /, and a reel's page at /reel/<id>:
 //   • its video, played by chapter: a strip of its chapters, the one playing marked, and a switch that
 //     pauses at the end of each chapter;
-//   • each chapter's cards under it: a click on a card seeks to its moment without playing (a paused
-//     video stays on it, so a note is saved at that moment), and makes it what the next note is about;
+//   • each chapter's cards under it: a click on a card seeks to its moment, just past the scene's
+//     fade-in, without playing (a paused video stays on it, so a note is saved at that moment), and
+//     makes it what the next note is about;
 //     a chapter's button seeks and plays;
 //   • a note box, saved to the reel's notes.json;
 //   • "keep" or "remove" on each item added without a plan line.
@@ -15,6 +16,12 @@
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
 /** Seconds as m:ss; '' when not a number. */
+/**
+ * Where a card's click seeks: just past its moment. A scene fades in from black over 0.12 s, then its
+ * heading and rows slide in, the last by about 0.7 s, so a paused video shows the scene, never the dip.
+ */
+export const cardMoment = (at) => at + 0.8
+
 export function clock(sec) {
   if (typeof sec !== 'number' || !Number.isFinite(sec)) return ''
   const s = Math.max(0, Math.floor(sec))
@@ -29,8 +36,10 @@ const when = (iso) => {
 }
 
 /** A card's tone, by its group: what went wrong in red, what was added in violet, a gap muted. */
-const TONES = { got: 'green', run: 'mute', screens: 'mute', built: 'slate', plan: 'amber', well: 'green', wrong: 'red', added: 'violet', hard: 'amber', quality: 'slate', bill: 'slate', call: 'red' }
-const toneOf = (card) => (card.missing ? 'mute' : card.kind === 'open' ? 'red' : (TONES[card.group] ?? 'slate'))
+// video out's groups, then video in's (shared, doors); a recommendation and B's runner-up keep their own tone
+const TONES = { got: 'green', run: 'mute', screens: 'mute', built: 'slate', plan: 'amber', well: 'green', wrong: 'red', added: 'violet', hard: 'amber', quality: 'slate', bill: 'slate', call: 'red', shared: 'green', doors: 'red' }
+const KIND_TONES = { open: 'red', recommendation: 'amber', 'runner-up': 'violet' }
+const toneOf = (card) => (card.missing ? 'mute' : (KIND_TONES[card.kind] ?? TONES[card.group] ?? 'slate'))
 
 /** The list of reels. */
 export function listHtml({ dir, reels }) {
@@ -40,7 +49,7 @@ export function listHtml({ dir, reels }) {
       return `<li><a href="/reel/${encodeURIComponent(r.id)}"><b class="title">${esc(r.title)}</b><span class="meta">${meta.filter(Boolean).join(' · ')}</span><time datetime="${esc(r.updated)}">${esc(when(r.updated))}</time></a></li>`
     })
     .join('')
-  const body = reels.length ? `<ul class="reels">${rows}</ul>` : '<p class="empty">No reel yet. <code>reel facts out</code> and <code>reel render</code> write them to this folder.</p>'
+  const body = reels.length ? `<ul class="reels">${rows}</ul>` : '<p class="empty">No reel yet. <code>reel facts in</code>, <code>reel facts out</code> and <code>reel render</code> write them to this folder.</p>'
   return `<header class="bar"><h1>Reels</h1><p class="path">${esc(dir)}</p></header><main class="list">${body}</main>`
 }
 
@@ -232,7 +241,7 @@ async function openReel(app, id) {
       const chapter = view.chapters.find((c) => c.id === card.dataset.chapter)
       const item = chapter?.cards.find((c) => c.id === card.dataset.card)
       setAbout({ card: card.dataset.card, label: item ? item.text : card.dataset.card })
-      seek(Number.parseFloat(card.dataset.at), false)
+      seek(cardMoment(Number.parseFloat(card.dataset.at)), false)
       return
     }
     const seeker = target.closest('button[data-at]')
