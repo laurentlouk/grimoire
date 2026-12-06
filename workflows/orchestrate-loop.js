@@ -7127,13 +7127,13 @@ const landedTaskRecord = (d) => ({
   repo: d.repo,
   status: d.status,
   ticket: d.ticket || d.id,
-  title: titleById.get(d.id) || '',
+  title: maskText(titleById.get(d.id) || '', 'landed.title', { task: d.id, repo: d.repo }),
   runBranch: d.runBranch || runBranchFor(d.repo),
   startSha: (d.range && d.range.startSha) || null,
   firstSha: (d.range && d.range.firstSha) || (d.commits || [])[0] || null,
   headSha: d.headSha || (d.range && d.range.headSha) || null,
   commits: d.commits || [],
-  summary: trim(d.summary, 400),
+  summary: trim(maskText(d.summary || '', 'landed.summary', { task: d.id, repo: d.repo }), 400), // masked before its cut (D6)
   files: (d.files || []).slice(0, 50),
   // the footprint hydration DECLARED (files above adds what the implementer changed): what the router
   // classified, so the policy counterfactual re-routes the task on the same facts
@@ -7172,13 +7172,13 @@ runJsonFor = (final) => ({
   startedAt: '__STARTED__',
   updatedAt: '__AT__',
   status: final ? final.status : 'running',
-  summary: final ? final.summary : null,
+  summary: final ? maskDeep(final.summary, 'run.summary') : null,
   checkpoint: {
     version: 2,
     runId: runId || null, // a resume absorbs a replan's tasks only from its own run's checkpoint
     attempt: '__ATTEMPT__',
     replansUsed: replans,
-    learnings: learnings.slice(-CHECKPOINT_LEARNINGS).map((l) => ({ text: trim(l.text, CHECKPOINT_LEARNING_CHARS), repos: l.repos || [] })),
+    learnings: learnings.slice(-CHECKPOINT_LEARNINGS).map((l) => ({ text: trim(maskText(l.text, 'run.learnings'), CHECKPOINT_LEARNING_CHARS), repos: l.repos || [] })),
     fixRounds: fixRoundsNow(),
     // FAST tasks escalated to STRICT and not landed: a resume keeps them STRICT (never FAST twice)
     policies: Object.fromEntries([...escalatedPolicies].filter(([id]) => !landedIds.has(id))),
@@ -8996,6 +8996,13 @@ const environmentOf = () => ({ checks: [...envState.ran], failures: envState.fai
 // both waits for both. Run one after the other, they were up to 85 s of a run's serial tail. ──
 const finalJournalDone = (async () => {
   await Promise.all(sealsInFlight) // their events belong in the last chunk
+  // The count is settled before run.end (D3): every text the end records carry (the results, the
+  // learnings, the halt, the questions, the overturned findings, the environment's failures) is
+  // masked once here, so a credential first met in one of them is counted in run.json's summary and
+  // journaled before run.end. The masks themselves are applied again where each record is written.
+  for (const r of allResults) maskDeep(r, 'result', { task: r.id, repo: r.repo })
+  maskDeep({ learnings, halt, questions: contextResolves.questions || [], overturned, environment: envState.failures, ungatedReasons, claimedElsewhere }, 'run')
+  drainRedactions()
   const endSummary = {
     done: allResults.filter((r) => !r.gateStep && landed(r)).length,
     failed: openResults.length,
@@ -9004,6 +9011,7 @@ const finalJournalDone = (async () => {
     blocked: blocked.length,
     prs: prsOpened.length,
     tokens: runSpent(),
+    redacted: redactedTotal, // credentials masked in this run's records (D3)
   }
   // final first: a flush that run.end itself triggers (flushEvery) is then the final chunk, which a dead writer still attempts
   journal.final = { status: halt ? 'halted' : 'drained', summary: { ...endSummary, replans, halt: halt ? { reason: halt.reason, kind: halt.kind || null } : null, prUrls: prsOpened.map((p) => p.pr) } }
@@ -9209,7 +9217,9 @@ if (modelReport.length)
   log(`◎ data model: ${modelReport.filter((m) => m.kept).length} change(s) to stored data kept${hasDelta ? ` (${modelReport.filter((m) => m.delta === 'added').length} added to the delta ${deltaPath})` : ''}, ${modelReport.filter((m) => !m.kept).length} reverted — each listed with its reason in its PR; none of it blocked the run`)
 if (deltaUnrecorded.length) log(`⚠ data model: ${deltaUnrecorded.map((e) => e.target).join(', ')} kept, not added to the delta ${deltaPath} (no ship or seal wrote it) — re-run, or add ${deltaUnrecorded.length === 1 ? 'it' : 'them'} by hand`)
 bodyReturned = true // a result is built from here on; nothing more is dispatched (see bodyReturned)
-return {
+// The return value is saved as result.json: masked like every record, with the run's total (D1, D3).
+const finalResult = (r) => ({ ...maskDeep(r, 'result'), redacted: redactedTotal })
+return finalResult({
   inputs: { specPath, planPath, project }, // the design artifacts this run was built from
   // the design's delta (null: none found) and every change to stored data the implementers reported:
   // {task, repo, target, op, kept, reason, delta: null | 'pending' | 'added' | 'refused: …' | 'no reason given' | …};
@@ -9318,4 +9328,4 @@ return {
         : harnessLearning
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
-}
+})

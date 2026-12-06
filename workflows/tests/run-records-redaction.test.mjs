@@ -118,5 +118,30 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
   eq(J.of('redacted').length, 0, 'no redacted event')
 }
 
+// ── 2 · the stored records: landed.jsonl, run.json, the return value (result.json) ──
+{
+  const J = journal()
+  const summary = `added the upload client; pushed with https://bot:${FAKE.password}@git.example.invalid/acme/api.git`
+  const minor = `the retry helper prints ${FAKE.github} when it fails`
+  const { result } = await run('R6 · a landed task whose summary holds a URL credential, and an advisory finding with a token', [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': impl('aaaaaaa', '0000000', summary) },
+      (label) => (/^break-it:PROJ-1\b/.test(label) ? { verdict: 'PASS', findings: [{ severity: 'minor', file: 'src/retry.ts', line: 3, issue: minor }], summary: 'one nit' } : undefined)),
+    { args: ARGS('rr-6') })
+  const rec = J.landed.map((l) => JSON.parse(l)).find((d) => d.id === 'PROJ-1')
+  eq(rec && rec.summary, 'added the upload client; pushed with https://«redacted»@git.example.invalid/acme/api.git', 'landed.jsonl: the summary, its credential masked')
+  const final = J.runJsons.map((r) => JSON.parse(r)).filter((r) => r.status !== 'running').pop()
+  eq(final && final.summary && final.summary.redacted, 2, "run.json's final summary counts both credentials")
+  const end = J.last('run.end')
+  eq(end && end.redacted, 2, 'so does the run.end event')
+  ok(result.done.some((d) => d.id === 'PROJ-1' && /https:\/\/«redacted»@git/.test(d.summary || (d.impl && d.impl.summary) || '')), 'the return value (result.json): the landed task, masked')
+  ok(result.advisoryNotes.some((n) => /prints «redacted» when it fails/.test(n.issue)), 'the return value: the advisory finding, masked')
+  eq(result.redacted, 2, 'the return value carries the total')
+  eq(leaked(JSON.stringify(result)), [], 'no credential anywhere in the return value')
+  eq(leaked(J.landed.join('\n') + J.runJsons.join('\n')), [], 'nor in landed.jsonl or run.json')
+  ok(J.of('redacted').some((e) => e.where === 'result.review.findings.issue' && e.task === 'PROJ-1'), 'the advisory finding was first masked by the end-of-run count, and journaled before run.end')
+  const seqEnd = end ? end.seq : 0
+  ok(J.of('redacted').every((e) => e.seq < seqEnd), 'every redacted event comes before run.end')
+}
+
 console.log(`\n${PASS} passed, ${FAIL} failed`)
 if (FAIL) process.exit(1)

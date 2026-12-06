@@ -5503,13 +5503,13 @@ const landedTaskRecord = (d) => ({
   repo: d.repo,
   status: d.status,
   ticket: d.ticket || d.id,
-  title: titleById.get(d.id) || '',
+  title: maskText(titleById.get(d.id) || '', 'landed.title', { task: d.id, repo: d.repo }),
   runBranch: d.runBranch || runBranchFor(d.repo),
   startSha: (d.range && d.range.startSha) || null,
   firstSha: (d.range && d.range.firstSha) || (d.commits || [])[0] || null,
   headSha: d.headSha || (d.range && d.range.headSha) || null,
   commits: d.commits || [],
-  summary: trim(d.summary, 400),
+  summary: trim(maskText(d.summary || '', 'landed.summary', { task: d.id, repo: d.repo }), 400),
   files: (d.files || []).slice(0, 50),
   ...(Array.isArray(d.declared) ? { declared: d.declared.slice(0, 50) } : {}),
 })
@@ -5540,13 +5540,13 @@ runJsonFor = (final) => ({
   startedAt: '__STARTED__',
   updatedAt: '__AT__',
   status: final ? final.status : 'running',
-  summary: final ? final.summary : null,
+  summary: final ? maskDeep(final.summary, 'run.summary') : null,
   checkpoint: {
     version: 2,
     runId: runId || null,
     attempt: '__ATTEMPT__',
     replansUsed: replans,
-    learnings: learnings.slice(-CHECKPOINT_LEARNINGS).map((l) => ({ text: trim(l.text, CHECKPOINT_LEARNING_CHARS), repos: l.repos || [] })),
+    learnings: learnings.slice(-CHECKPOINT_LEARNINGS).map((l) => ({ text: trim(maskText(l.text, 'run.learnings'), CHECKPOINT_LEARNING_CHARS), repos: l.repos || [] })),
     fixRounds: fixRoundsNow(),
     policies: Object.fromEntries([...escalatedPolicies].filter(([id]) => !landedIds.has(id))),
     outputTokensSpent: runSpent(),
@@ -6987,6 +6987,9 @@ const environmentOf = () => ({ checks: [...envState.ran], failures: envState.fai
 
 const finalJournalDone = (async () => {
   await Promise.all(sealsInFlight)
+  for (const r of allResults) maskDeep(r, 'result', { task: r.id, repo: r.repo })
+  maskDeep({ learnings, halt, questions: contextResolves.questions || [], overturned, environment: envState.failures, ungatedReasons, claimedElsewhere }, 'run')
+  drainRedactions()
   const endSummary = {
     done: allResults.filter((r) => !r.gateStep && landed(r)).length,
     failed: openResults.length,
@@ -6995,6 +6998,7 @@ const finalJournalDone = (async () => {
     blocked: blocked.length,
     prs: prsOpened.length,
     tokens: runSpent(),
+    redacted: redactedTotal,
   }
   journal.final = { status: halt ? 'halted' : 'drained', summary: { ...endSummary, replans, halt: halt ? { reason: halt.reason, kind: halt.kind || null } : null, prUrls: prsOpened.map((p) => p.pr) } }
   emit('run.end', { status: halt ? 'halted' : 'drained', ...endSummary })
@@ -7166,7 +7170,8 @@ if (modelReport.length)
   log(`◎ data model: ${modelReport.filter((m) => m.kept).length} change(s) to stored data kept${hasDelta ? ` (${modelReport.filter((m) => m.delta === 'added').length} added to the delta ${deltaPath})` : ''}, ${modelReport.filter((m) => !m.kept).length} reverted — each listed with its reason in its PR; none of it blocked the run`)
 if (deltaUnrecorded.length) log(`⚠ data model: ${deltaUnrecorded.map((e) => e.target).join(', ')} kept, not added to the delta ${deltaPath} (no ship or seal wrote it) — re-run, or add ${deltaUnrecorded.length === 1 ? 'it' : 'them'} by hand`)
 bodyReturned = true
-return {
+const finalResult = (r) => ({ ...maskDeep(r, 'result'), redacted: redactedTotal })
+return finalResult({
   inputs: { specPath, planPath, project },
   dataModel: { delta: hasDelta ? deltaPath : null, changes: modelReport, unrecorded: deltaUnrecorded },
   done: allResults.filter((r) => !r.gateStep && ok(r)),
@@ -7230,5 +7235,5 @@ return {
         : harnessLearning
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
-}
-// grimoire engine build · source sha256 8e98e134b355655a1b15537f6b2edb8110b896685530f81abfb8931b7b594ebb · do not edit: scripts/build-engine.mjs
+})
+// grimoire engine build · source sha256 b9946c8efc0421882c210106fe54b631508bcec668e4e6fd6cbeabae807e1a60 · do not edit: scripts/build-engine.mjs
