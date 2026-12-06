@@ -17,7 +17,9 @@
 //     rules?: [{ id, says, never: [state…] }            the user never reaches one of these
 //              | { id, says, always: state }           from every state reached, this one can be reached
 //              | { id, says, after: { state, requires: [state…] } }]   this state only after one of those
-//     hidden?: [string] }                                 the steps the drawing leaves out, in words
+//     hidden?: [string]                                   the steps the drawing leaves out, in words
+//     film?: { test, project, scheme, device? } | { walk } }   how video out films this journey: its UI
+//                                                         test, or its walk file; read by reel (src/reel/flows.ts), never checked here
 // `label` is what the user sees or does, never a variable or function name; `when` is the condition, in
 // the user's words, shown in brackets. `screen` names a screen route as graph_routes lists it (a file
 // router's path, a React Navigation name), or the screen's file when screens share a path (`/[id]` in

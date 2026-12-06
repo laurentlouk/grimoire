@@ -1,0 +1,2 @@
+{"attempt":1,"at":"2026-12-03T11:15:00Z","id":"#31","repo":"ledger","status":"DONE_PENDING_GATE","title":"Export a month as CSV (src/export.js)","files":["src/export.js","test/export.test.js","src/util.js"],"declared":["src/export.js — the CSV export","`test/export.test.js`"]}
+{"attempt":1,"at":"2026-12-03T11:18:00Z","id":"#32","repo":"ledger","status":"DONE_PENDING_GATE","title":"Import a bank file (src/import.js)","files":["src/import.js","README.md"],"declared":["src/import.js"]}

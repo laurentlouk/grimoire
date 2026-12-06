@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "prototype": "2026-12-06-solo",
+  "intent": "Show the order count on the dashboard",
+  "decisions": [
+    { "id": "d1", "question": "Which orders count?", "answer": "Paid orders of today", "options": [], "source": { "kind": "decision", "ref": "docs/specs/2026-11-02-dashboard-design.md:30" }, "oneWay": false }
+  ]
+}

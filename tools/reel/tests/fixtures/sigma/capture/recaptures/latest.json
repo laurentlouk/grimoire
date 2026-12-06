@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "at": "2026-12-04T12:40:00.000Z",
+  "since": "main",
+  "files": [
+    "src/cart/Cart.tsx",
+    "src/checkout/Promo.tsx",
+    "src/checkout/Summary.tsx"
+  ],
+  "states": [
+    {
+      "id": "checkout--summary",
+      "platform": "ios",
+      "title": "Checkout",
+      "name": "Summary",
+      "via": [
+        "src/checkout/Summary.tsx"
+      ],
+      "before": {
+        "hash": "51174918fc0d1b7e",
+        "width": 9,
+        "height": 16
+      },
+      "after": {
+        "hash": "6934936a5bdb64a8",
+        "width": 9,
+        "height": 16
+      },
+      "status": "captured",
+      "changed": true
+    },
+    {
+      "id": "checkout--promo",
+      "platform": "ios",
+      "title": "Checkout",
+      "name": "Promo code",
+      "via": [
+        "src/checkout/Promo.tsx"
+      ],
+      "before": null,
+      "after": {
+        "hash": "d732b8355aa8d3d6",
+        "width": 9,
+        "height": 16
+      },
+      "status": "captured",
+      "changed": true
+    },
+    {
+      "id": "cart--empty",
+      "platform": "ios",
+      "title": "Cart",
+      "name": "Empty",
+      "via": [
+        "src/cart/Cart.tsx"
+      ],
+      "before": {
+        "hash": "a116d80a41fe6372",
+        "width": 9,
+        "height": 16
+      },
+      "after": {
+        "hash": "a116d80a41fe6372",
+        "width": 9,
+        "height": 16
+      },
+      "status": "captured",
+      "changed": false
+    },
+    {
+      "id": "cart--full",
+      "platform": "ios",
+      "title": "Cart",
+      "name": "Full",
+      "via": [
+        "src/cart/Cart.tsx"
+      ],
+      "before": {
+        "hash": "5255d41ade7b3f79",
+        "width": 9,
+        "height": 16
+      },
+      "after": null,
+      "status": "failed",
+      "changed": true
+    }
+  ]
+}

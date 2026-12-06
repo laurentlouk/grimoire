@@ -1,0 +1,12 @@
+{"seq":1,"type":"run.start","at":"2026-12-01T09:00:00Z","attempt":1,"project":"acme/ledger#12","mode":"execute","knobs":{"maxCost":4000000}}
+{"seq":2,"type":"route","at":"2026-12-01T09:00:40Z","attempt":1,"task":"#13","repo":"ledger","agent":"ledger-engineer","model":"sonnet"}
+{"seq":3,"type":"dispatch","at":"2026-12-01T09:00:40Z","attempt":1,"task":"#13","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":4,"type":"dispatch","at":"2026-12-01T09:00:40Z","attempt":1,"task":"#14","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":5,"type":"precheck","at":"2026-12-01T09:09:40Z","attempt":1,"task":"#13","verdict":"PASS","problems":[]}
+{"seq":6,"type":"review","at":"2026-12-01T09:09:40Z","attempt":1,"task":"#13","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":1,"round":0}
+{"seq":7,"type":"review","at":"2026-12-01T09:09:40Z","attempt":1,"task":"#13","stage":"quality","persona":"Edge Hunter","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":8,"type":"settle","at":"2026-12-01T09:09:40Z","attempt":1,"task":"#13","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":9,"type":"review","at":"2026-12-01T09:09:40Z","attempt":1,"task":"#14","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":10,"type":"settle","at":"2026-12-01T09:09:40Z","attempt":1,"task":"#14","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":11,"type":"dispatch","at":"2026-12-01T09:11:50Z","attempt":1,"task":"#15","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":2}
+{"seq":12,"type":"review","at":"2026-12-01T09:21:10Z","attempt":1,"task":"#15","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}

@@ -231,6 +231,15 @@ It writes `.grimoire/changes/<runId>/before.md` and its own page, `before.html`:
 
 Show it beside the estimate, with the page's path: a schema change or a new screen is read before it is built, not after. grimoire-live opens it in a pane, where each change can be acknowledged.
 
+### The factory's launch: the pick is the clear yes
+
+The `factory` skill launches this skill after the owner picks A or B on a prototype (`docs/prototypes/<id>/pick.json`, written by the pick hook).
+
+- That recorded pick counts as the clear yes to execute. Do not ask again.
+- The preview still runs first and is saved.
+- The factory stops and asks only when the preview's estimate is over 1.5 times video in's (its own skill says how).
+- The pick gate (`hooks/scripts/pick-gate.mjs`) refuses a launch on a prototype's spec until that pick names its variant. A refusal names the missing pick: hand it back to the factory, which asks the pick question again.
+
 ### Execute
 
 **Execute** adds `execute: true`. Knobs:
@@ -430,6 +439,35 @@ The **harness** field holds the run ledger written, and what the learning step d
 A crystallize PR is the review surface for what the harness learned. Nothing in it is live until it merges.
 
 When PRs shipped and none of the above holds, crystallize did not finish, and the `note` says so. Run the `crystallize` skill by hand over those PRs, checking each replanner learning against the journal before keeping it.
+
+### Last, video out: for a factory run, or when the user asks
+
+Video out tells the run as a video, made from its files after the recap. Make it without asking for a factory run: the spec the run was built from carries the marker `<!-- grimoire:prototype <id> <variant> -->`. For any other run, make it only when the user asks.
+
+1. Run `node <plugin root>/tools/reel/reel.mjs facts out --run <telemetry.dir>/<runId> --root <workspace>`.
+   - Run it after the recap: the recap records the run's base, from `--base <baseBranch>`.
+   - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<runId>-out/`. Call that folder `<dir>`.
+   - A script classifies every item, never a model. It prints what the run folder lacks.
+   - It prints a `reel: film:` line for each user flow the run reaches that has a UI test or a walk file, and no clip yet. Run each command as printed, one at a time, in the background. A native iOS film boots its simulator when it is shut down.
+   - A clip older than the run's last landing is stale: it shows the app before the run's last change. Its flow stays a row, and its command is printed again. The files' times decide, so a run folder copied without them may ask for its films again.
+   - Then run step 1 again: each filmed flow becomes a clip scene in "See it run". A film that fails names its error: report it, and its flow stays a row.
+   - When the workspace's `grimoire.config.json` has a `sigma` block, add `--sigma <workspace>`: the hub is the project root. "What changed on screen" then shows each changed state before and after, from Sigma's recapture on the run branch.
+     - Each run with `--sigma` recaptures, so give it to one run only: the last one, whose facts go to the narrator.
+     - So the first run goes without it. Then run step 1 once more with it: after the films when there are any, else right away.
+2. Dispatch the narrator once, as one Agent call:
+   - `subagent_type: "general-purpose"`, `model: "sonnet"`;
+   - the prompt: a header naming the plugin root, `<dir>/skeleton.json`, `<dir>/facts.json` and `<dir>/reel.json`, then `<plugin root>/skills/orchestrate/narrate.md`, verbatim.
+
+   It writes the words only.
+3. Run `node <plugin root>/tools/reel/reel.mjs narrated <dir>/skeleton.json <dir>/reel.json`.
+   - Exit 0: go on.
+   - Exit 1: the narration changed more than the words. Send the narrator again, once, with the paths it printed in the header.
+   - Exit 2: `reel.json` is missing or not JSON. Treat it like a refusal: send the narrator again, once, with the message it printed in the header.
+   - A second exit 1 or 2 stops video out. Report why: the paths, or the message.
+4. Run `node <plugin root>/tools/reel/reel.mjs render <dir>/reel.json <dir>/video-out.mp4` in the background.
+   - It takes minutes. It first waits while a lock file named in `REEL_WAIT_LOCKS` exists.
+   - Without Kokoro, it renders silent, with captions.
+5. Report the MP4's path, its report (`video-out.mp4.report.json`), and the `missing` list of `facts.json`. `cards.json` holds every item, the ones no scene shows included.
 
 ## Related
 
