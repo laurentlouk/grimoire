@@ -143,5 +143,70 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
   ok(J.of('redacted').every((e) => e.seq < seqEnd), 'every redacted event comes before run.end')
 }
 
+// ── 3 · what leaves the machine: the ledger, the draft PR's body, the halt comment, the gate's data ──
+{
+  const J = journal()
+  const summary = `built the header; pushed with https://bot:${FAKE.password}@git.example.invalid/acme/api.git`
+  const reason = `the API contract is undecided: the staging call with ${FAKE.jwt} returned 403`
+  const lesson = `the deploy script needs AWS_KEY=${FAKE.aws} exported first`
+  const prior = `an earlier run pushed with token=${FAKE.github} in its remote URL`
+  const { result, prompt, calls } = await run('R7 · a halt: its body, its comment and the ledger mask the summary, the reason, a lesson and an old ledger\'s learning',
+    [T('#4'), T('#5', { dependsOn: ['#4'] })],
+    respond(J, { 'impl:#4': impl('aaaaaaa', '0000000', summary), 'impl:#5': { status: 'BLOCKED', summary: 'stuck', concerns: 'cannot proceed' }, 'replan#1': { decision: 'HALT', reason, learnings: [lesson] } }),
+    { args: { ...QUIET, telemetry: { enabled: true }, runId: 'rr-7', builtinEnvChecks: false, trackerStatus: false }, context: { priorLearnings: [{ text: prior, repos: ['api'] }] } })
+  const [hb, hc] = heredocs(prompt('ship:api#halt'))
+  ok(hb && hb.includes('⏸ **Halted:** the API contract is undecided: the staging call with «redacted» returned 403'), "the draft PR's body: the halt reason, masked")
+  ok(hb && hb.includes('pushed with https://«redacted»@git.example.invalid/acme/api.git'), "the draft PR's body: the landed summary, masked")
+  ok(hc && hc.includes('**Why:** the API contract is undecided: the staging call with «redacted» returned 403'), 'the halt comment: the reason, masked')
+  const last = String(hb).trimEnd().split('\n').pop()
+  ok(last.startsWith('<!-- grimoire:state v1 ') && last.endsWith(' -->'), 'the body still ends with its state marker, never masked (the resume reads it)')
+  eq(leaked(hb + hc), [], 'no credential in the body or the comment')
+  const ledger = heredocs(prompt('ledger')).map((h) => { try { return JSON.parse(h) } catch { return null } }).find((x) => x && x.projectSlug)
+  ok(!!ledger, 'the ledger payload decodes')
+  ok(ledger && ledger.halt && /staging call with «redacted» returned 403/.test(ledger.halt.reason), 'the ledger: the halt, masked')
+  ok(ledger && ledger.learnings.some((l) => /AWS_KEY=«redacted» exported/.test(l.text || l)), 'the ledger: the lesson, masked')
+  ok(ledger && ledger.priorLearningsUsed.some((t) => /token=«redacted» in its remote URL/.test(t)), "the ledger: the old ledger's learning it used, masked (D7)")
+  eq(ledger && ledger.redacted, result.redacted, 'the ledger carries the run\'s total')
+  eq(result.redacted, 4, 'four credentials: the summary\'s, the reason\'s, the lesson\'s, the old learning\'s')
+  eq(J.last('run.end') && J.last('run.end').redacted, 4, 'run.end counts the same four')
+  eq(leaked(JSON.stringify(ledger)), [], 'no credential anywhere in the ledger')
+  const later = calls.filter((c) => /^(hydrate|replan|impl|fix)/.test(c.label)).map((c) => c.prompt).join('\n')
+  ok(calls.some((c) => /^hydrate/.test(c.label) && c.prompt.includes('token=«redacted» in its remote URL')), 'the old learning still reaches the hydration, masked')
+  ok(!later.includes(FAKE.github), "the old ledger's credential reaches no prompt (D7); this run's own text in a prompt is not a record")
+  ok(J.of('redacted').some((e) => e.where === 'learnings.prior'), 'its redacted event names where it came in')
+}
+{
+  const J = journal()
+  const summary = `wired the uploader; the smoke test ran with Authorization: Bearer ${FAKE.openai}`
+  const gateRun = `REGISTRY_PASSWORD=${FAKE.password} npm test -- --token $NPM_TOKEN`
+  const { result, prompt } = await run('R8 · the gate: the landed summary it publishes is masked; the gate command runs exactly as configured',
+    [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': impl('aaaaaaa', '0000000', summary) }),
+    { args: { ...QUIET, telemetry: { enabled: true }, runId: 'rr-8', builtinEnvChecks: false, trackerStatus: false, repos: [{ ...API, gate: { run: gateRun } }] } })
+  const g = prompt('gate:api')
+  ok(g.includes('```bash\n  ' + gateRun + '\n  ```'), 'the gate command, verbatim: what runs is never masked (D2)')
+  ok(g.includes('the smoke test ran with Authorization: Bearer «redacted»') && !g.includes(FAKE.openai), "the gate's publish data: the landed summary, masked")
+  const [body] = heredocs(prompt('ship:api#1'))
+  ok(body && body.includes('the gate `REGISTRY_PASSWORD=«redacted» npm test -- --token $NPM_TOKEN`'), "the draft PR's body names the gate with its password masked, its $VAR kept")
+  eq(leaked(body), [], 'no credential in the published body')
+  eq(result.redacted, 2, 'two credentials: the summary\'s and the gate command\'s, as published')
+}
+
+{
+  const J = journal()
+  const reason = `the seed script logs in with password=${FAKE.password} and needs the column`
+  const kept = { target: 'api:db/books.k1', op: 'add', kept: true, reason, after: { type: 'TEXT', nullable: true } }
+  const { prompt } = await run('R9 · a kept unplanned change: the delta entry the ship commits and the PR body mask its reason',
+    [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': { ...impl('aaaaaaa'), modelChanges: [kept] } }),
+    { args: { ...QUIET, telemetry: { enabled: true }, runId: 'rr-9', builtinEnvChecks: false, trackerStatus: false }, index: { deltaFound: true } })
+  const ship = prompt('ship:api#1')
+  const entries = heredocs(ship).map((h) => { try { return JSON.parse(h) } catch { return null } }).find((x) => Array.isArray(x) && x.some((e) => e && e.origin === 'unplanned'))
+  eq(entries && entries.map((e) => e.why), ['the seed script logs in with password=«redacted» and needs the column'], 'the delta entry the ship commits: its why, masked')
+  const body = heredocs(ship).find((h) => typeof h === 'string' && h.includes('Draft — built unattended')) || ''
+  ok(body.includes('kept `api:db/books.k1` (add) — the seed script logs in with password=«redacted» and needs the column'), "the PR body's data model section: the reason, masked")
+  eq(leaked(heredocs(ship).join('\n')), [], 'no credential in anything the ship pushes or posts')
+}
+
 console.log(`\n${PASS} passed, ${FAIL} failed`)
 if (FAIL) process.exit(1)
