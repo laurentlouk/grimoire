@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.68.0 — The videos can wear the company's look, and setup asks for the design source
+
+The dark factory's videos can now wear an app's own look, read from Sigma's catalog of its design system. Setup asks three new questions: the design source, the look, and whether past conversations count. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D3, D5, D12, D14), slice 8 of the plan.
+
+- **`reel look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]`** maps an app's design system onto the scene tokens (`src/reel/look.ts`). The templates never change; only their tokens do. From the catalog's token inventory:
+  - the background: the most used opaque background colour, so a translucent scrim is passed over;
+  - the panel: the next opaque background, not saturated, that the ink reads on;
+  - the ink: the most used text colour, the background's own colour left out (white text on a light app's buttons is never its ink);
+  - the muted ink: the next text colour, not saturated, that reads on the background;
+  - the rule: the most used border colour;
+  - the accent: the most used saturated tint or background colour (chroma 30 or more);
+  - the four tones: the palette's colour nearest each one's hue, within 30°;
+  - the faces: the most used text style's font file for the body, and the most used bold style's for the headings.
+- **The contrast floor.** The ink must read on the background at 4.5:1. Under it, the background, the ink and the surfaces read against them fall back to grimoire's, and the accent and tones stay the app's.
+- **The faces** come from the repository's own font files (TrueType, OpenType, WOFF or WOFF2), checked by their first bytes and kept inside the repository. Each file covers a range of weights, so the browser never thickens a face itself. A render embeds them in each page as `data:` URLs, so a page still loads nothing from the network. A missing face falls back to the system font stack.
+- **Every fallback is named**, with what took its place and why: in `look.json`, on the command line, and in the render's report.
+- **`reel render <reel.json> <out.mp4> --look <look.json>`** renders in the look. The report adds the look file, each face with whether Chrome loaded it, and the contrasts. A face Chrome refuses is named as a fallback. A look file that is not one is refused before the render waits or starts anything.
+- **Config:** `videos` in `grimoire.config.example.json`, documented in `workflows/README.md`. `look` is `"grimoire"` (the default) or an app's name from the `sigma` block. `personas` changes the five default voices by `id`.
+- **`skills/setup/SKILL.md`** asks three questions, inside the one diff:
+  - the design source, offered like a tracker: Sigma, the board built from the code, or Figma through its official MCP server, recorded as `toolHints.design`;
+  - the look, asked only once Sigma has built a board, recorded as `videos.look`;
+  - whether the prototype skill may read past conversations, this project's own sessions only and off by default, recorded as `prototype.conversations`.
+  - Two new evals cover them.
+- **Tests:** `tools/reel/tests/look.test.mjs` maps five fixture catalogs (a dark app, a light app, an app with no saturated colour, an app whose ink fails the floor, an app with a missing face) to their tokens, faces and fallbacks, and covers `reel look`'s command line and a look file a render refuses. `tools/reel/tests/look-render.test.mjs` (`SERIAL`) renders in a look with a real font copied from the machine at run time, reads the app's background back from a frame, and names the face Chrome refused.
+
 ## 0.67.0 — Video out: a finished run told as a video, from its files
 
 `reel facts out` reads a finished run's folder and writes the facts, the storyboard's skeleton and the review page's cards. A narrator writes the words only, `reel narrated` checks it changed nothing else, and `reel render` makes the MP4. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D2, D10, D11's times, D18), slice 3 of the plan.
@@ -17,6 +42,7 @@
 - **Each task's start and end** come from the transcripts: `scripts/economy/transcript.mjs` keeps a transcript's last time beside its first, and `runBill` gives each dispatch both. A task runs from its implementer's first message to its last fix's last one. The run's wall-clock is each session's span, else the journal's.
 - **The orchestrate skill** makes video out after the recap, unasked for a factory run (its spec carries the prototype marker) and on request otherwise: facts, the narrator, `reel narrated`, then the render in the background. A refusal, or a `reel.json` missing or not JSON, sends the narrator again once; a second one stops video out and says why.
 - **The architecture diagram** draws the skills running the engine and the engine reading the run journal.
+
 
 ## 0.66.0 — The prototype skill: two throwaway prototypes, A and B, from a self-roast that asks nothing
 

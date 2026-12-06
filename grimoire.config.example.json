@@ -26,6 +26,10 @@
   "guard": { "enabled": true, "protectedBranches": ["main", "release/*"] },
   "graph": { "enabled": true, "dir": ".grimoire/graph", "exclude": ["**/generated/**"], "maxFileKB": 512 },
   "prototype": { "maxMinutes": 60, "maxOutputTokens": 500000, "conversations": false },
+  "videos": {
+    "look": "grimoire",
+    "personas": [{ "id": "po", "name": "Maya", "role": "Product owner", "voice": "af_heart", "color": "#ff5a4f" }]
+  },
   "manager": {
     "sources": [
       { "id": "linear", "category": "tracker", "kind": "linear", "hint": "mcp__<server-id>__* (Linear, the claude.ai connector)", "readOnly": "guard", "scope": { "teams": ["ENG"] }, "verifiedAt": "2026-10-16T09:30:00Z" },

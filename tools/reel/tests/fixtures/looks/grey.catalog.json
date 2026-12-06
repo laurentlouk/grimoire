@@ -1,0 +1,274 @@
+{
+ "version": 1,
+ "capture": {
+  "commit": "0000000000000000000000000000000000000000",
+  "treeHash": "0000000000000000000000000000000000000000",
+  "dirty": false
+ },
+ "summary": {
+  "components": 0,
+  "withStory": 0,
+  "withoutStory": 0,
+  "stories": 0,
+  "unmatchedStories": 0,
+  "byLevel": {}
+ },
+ "components": [],
+ "unmatchedStories": [],
+ "screens": {
+  "summary": {
+   "screens": 0,
+   "withStory": 0,
+   "withoutStory": 0,
+   "modalRoutes": 0,
+   "variants": 0,
+   "unmatchedStories": 0
+  },
+  "screens": [],
+  "unmatchedStories": []
+ },
+ "assets": null,
+ "tokens": {
+  "paints": [],
+  "radii": [],
+  "spacing": [],
+  "borderWidths": [],
+  "divergences": [],
+  "fonts": [
+   {
+    "file": "assets/fonts/IBMPlexSans-Regular.ttf",
+    "family": "IBMPlexSans",
+    "weight": 400,
+    "italic": false,
+    "registeredAs": [],
+    "use": {
+     "count": {
+      "ios": 1
+     },
+     "components": [],
+     "stories": []
+    }
+   }
+  ],
+  "textStyles": [
+   {
+    "id": "IBMPlexSans|16|400||",
+    "style": {
+     "fontFamily": "IBMPlexSans",
+     "fontSize": 16,
+     "fontWeight": "400",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/IBMPlexSans-Regular.ttf",
+    "sample": "Notes",
+    "use": {
+     "count": {
+      "ios": 300
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   },
+   {
+    "id": "IBMPlexSans|22|600||",
+    "style": {
+     "fontFamily": "IBMPlexSans",
+     "fontSize": 22,
+     "fontWeight": "600",
+     "lineHeight": null,
+     "letterSpacing": null
+    },
+    "names": [],
+    "face": "assets/fonts/IBMPlexSans-Regular.ttf",
+    "sample": "Today",
+    "use": {
+     "count": {
+      "ios": 40
+     },
+     "components": [
+      "components/Text"
+     ],
+     "stories": [
+      "text--default"
+     ]
+    }
+   }
+  ],
+  "colors": [
+   {
+    "id": "#fafafaff",
+    "spellings": [
+     "#fafafa"
+    ],
+    "names": [],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 150,
+      "android": 150
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#1a1a1aff",
+    "spellings": [
+     "#1a1a1a"
+    ],
+    "names": [],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 140,
+      "android": 140
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#f0f0f0ff",
+    "spellings": [
+     "#f0f0f0"
+    ],
+    "names": [],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 50,
+      "android": 50
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#5c5c5cff",
+    "spellings": [
+     "#5c5c5c"
+    ],
+    "names": [],
+    "roles": [
+     "text"
+    ],
+    "use": {
+     "count": {
+      "ios": 45,
+      "android": 45
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#d4d4d4ff",
+    "spellings": [
+     "#d4d4d4"
+    ],
+    "names": [],
+    "roles": [
+     "border"
+    ],
+    "use": {
+     "count": {
+      "ios": 40,
+      "android": 40
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#737373ff",
+    "spellings": [
+     "#737373"
+    ],
+    "names": [],
+    "roles": [
+     "tint"
+    ],
+    "use": {
+     "count": {
+      "ios": 20,
+      "android": 20
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   },
+   {
+    "id": "#404040ff",
+    "spellings": [
+     "#404040"
+    ],
+    "names": [],
+    "roles": [
+     "background"
+    ],
+    "use": {
+     "count": {
+      "ios": 10,
+      "android": 10
+     },
+     "components": [
+      "components/Card"
+     ],
+     "stories": [
+      "card--default"
+     ]
+    },
+    "files": [],
+    "near": []
+   }
+  ]
+ }
+}

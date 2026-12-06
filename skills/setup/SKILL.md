@@ -1,6 +1,6 @@
 ---
 name: setup
-description: First-run setup of the grimoire harness in an existing project, and its re-run as an update. Use right after installing the plugin, or when the user says "set up grimoire", "create the agents for this project", "bootstrap the harness", "re-run setup", "update the grimoire setup". Explores the repositories, proposes a team agent per repo, the memory stores, the roster (AGENTS.md), the loop's repos configuration with its gates, the manager briefing's tracker sources bound to read-only official tools and its opt-in daily schedule (a desktop task, or a crontab line under the user's own login, never an API key), and the CLAUDE.md lines, then writes them on the user's approval. On a project already set up, it shows one diff of what it would add, change or keep, and writes only what the user approves.
+description: First-run setup of the grimoire harness in an existing project, and its re-run as an update. Use right after installing the plugin, or when the user says "set up grimoire", "create the agents for this project", "bootstrap the harness", "re-run setup", "update the grimoire setup". Explores the repositories, proposes a team agent per repo, the memory stores, the roster (AGENTS.md), the loop's repos configuration with its gates, the manager briefing's tracker sources bound to read-only official tools and its opt-in daily schedule (a desktop task, or a crontab line under the user's own login, never an API key), the design source (Sigma or Figma) with the videos' look, the opt-in for past conversations, and the CLAUDE.md lines, then writes them on the user's approval. On a project already set up, it shows one diff of what it would add, change or keep, and writes only what the user approves.
 ---
 
 # Set up the harness in this project
@@ -14,7 +14,11 @@ Everything the harness needs can be derived from the project, except the decisio
 | **2 · Propose** | One screen, one yes or corrections. |
 | **3 · Write** | Only what the user approved. |
 
-Two sections hang off these steps: "The manager section" (the briefing's sources, inside steps 1 to 3) and "The schedule" (its opt-in daily run).
+Three sections hang off these steps:
+
+- "The manager section": the briefing's sources, inside steps 1 to 3;
+- "The design source, the look and past conversations": three questions, inside steps 1 to 3;
+- "The schedule": the briefing's opt-in daily run.
 
 ## 0 · Migration mode and re-runs
 
@@ -109,7 +113,9 @@ On a re-run, step 2's one-screen proposal is this diff: one for the whole setup,
 - **Gates.** Anything that must pass before a PR and is expensive or machine-global: end-to-end suites (`make e2e*`, `npm run e2e*`), device or emulator tests, contract checks, stamp files, pre-PR hooks.
   - Note the exact command, and any path filter that decides whether it applies.
   - Cheap deterministic checks are not gates: lint, types, and `node <plugin>/tools/graph/graph.mjs architecture check` once a diagram declares `rules`. They belong in the repo's own check or CI, where every implementer runs them.
-- **Tracker and design tools.** Which issue tracker and design tool the project uses. Find them from docs, MCP configuration, the session's connectors, PR templates, git remotes, `toolHints.tracker`. For each tracker, also find what "The manager section" below detects: its scope, its labels and their descriptions, and whether a read reaches it.
+- **Tracker and design tools.** Which issue tracker and design tool the project uses. Find them from docs, MCP configuration, the session's connectors, PR templates, git remotes, `toolHints.tracker` and `toolHints.design`.
+  - For each tracker, also find what "The manager section" below detects: its scope, its labels and their descriptions, and whether a read reaches it.
+  - For the design, find what "The design source" below detects: Sigma, Figma, or neither, and whether Sigma has built a board.
 - **Token economy.** Is [rtk](https://github.com/rtk-ai/rtk) installed (`command -v rtk`)? Is `rtk hook claude` registered as a `PreToolUse(Bash)` hook in the user's `~/.claude/settings.json` or the project's `.claude/settings.json`?
   - Probe for the status only, never read the file: `grep -q 'rtk hook claude' <file> && echo registered`.
   - rtk condenses every tool result before it enters context. An unattended loop without it costs several times more.
@@ -192,6 +198,7 @@ Also propose:
 - **`claim.identity`**: only when the tracker has an account the loop can act as. The loop writes to the tracker, so it is off unless the user says yes.
 - **`telemetry`**: the defaults (`.grimoire/runs`, 183 days of retention), and `.grimoire/` added to `.gitignore`.
 - **`guard`**: the protected branches, when they are not `main`/`master`/`trunk`/`develop`/`release/*`. The plugin's guard hook reads this.
+- **`toolHints.design`, `videos.look` and `prototype.conversations`**: the design source, the look of the videos and the opt-in for past conversations, as "The design source, the look and past conversations" below says.
 - **`manager`**: the briefing's sources, repo labels, priority labels, thresholds and the opt-in shared post. They are built and probed as "The manager section" below says, with the permission rules and the tracker writes it needs listed in the same diff. Then the schedule, opt-in, as "The schedule" below says.
 
 ### The rest of the proposal
@@ -416,6 +423,61 @@ A source that **passes** gets `verifiedAt`, the probe's time in ISO 8601 UTC, wh
 A source that **fails** is shown in the diff with the error in one line and its fix (authorize the connector in claude.ai's settings, `gh auth login`, `gh auth refresh -s repo`, the right team key).
 
 It is not written: a new one is left out, and an existing one stays as it is, unless the user says to write it anyway. Then it is written without a new `verifiedAt`.
+
+## The design source, the look and past conversations
+
+Three questions on how grimoire reads the design and shows its videos. Each runs inside steps 1 to 3, through the same diff.
+
+On a re-run, a value the config already holds is the user's. Its question is not asked again, unless the user asks to change it.
+
+### The design source
+
+The design source is where agents read the design. It is offered like a tracker: detected, then proposed in the one diff.
+
+Detect it from:
+
+- **Sigma**, the board built from the code:
+  - a `sigma` block in `grimoire.config.json`;
+  - else the apps Sigma could capture: `node <plugin root>/tools/sigma/sigma.mjs discover --hub <hub>` gives each app's kind and writes nothing.
+- **Figma**:
+  - the session's connectors and MCP servers (ToolSearch: "figma");
+  - `.mcp.json`, only through `config-merge.mjs` against `{}` (step 0);
+  - Figma links in the docs and the PR templates;
+  - the config's `toolHints.design`.
+
+Propose one, or both when the project uses both:
+
+| Source | Offer it when | What it records |
+| --- | --- | --- |
+| **Sigma** | an app's kind is web or React Native (`none`, a native Swift app, cannot be captured) | `toolHints.design`: `sigma: the board built from the code (sigma_find, sigma_resolve, sigma_states)` |
+| **Figma** | the session has Figma's official MCP server or its claude.ai connector | `toolHints.design`: the route, `mcp__<server-id>__* (Figma)` |
+
+- **Official tools only.** Figma's own MCP server or its connector, never a community server.
+- **When both fit**, propose Sigma, and say Figma stays a choice.
+- **Sigma not set up yet.** Its own setup follows this one, on the user's yes: the sigma skill's questions, then `--answers`. This setup never writes the `sigma` block itself.
+- **Neither**: leave `toolHints.design` out, and say the design-scout then has no source to read.
+
+### The look
+
+Ask it only once Sigma has built a board: an app of the `sigma` block has `<capture>/site/data/catalog.json`.
+
+- Without a board, leave `videos.look` out: grimoire's look is the default. Say the question comes back on the first re-run after `sigma build`.
+- With one, ask one question: what the videos wear.
+  - this app's look;
+  - another app's of the hub, each named as the `sigma` block names it, and offered only when it has a board;
+  - or grimoire's own, the default.
+- The answer is `videos.look`: `"grimoire"` or the app's name.
+- Say what an app's look means. The videos take its colours and its faces from its design system. Where the design system lacks one, grimoire's fills it, and each render's report names it.
+
+`videos.personas` is not asked. The five default voices hold until the user edits the key (`workflows/README.md`).
+
+### Past conversations
+
+Ask once whether the prototype skill may read this project's past conversations. The default is off.
+
+- Say what it reads: only this project's own Claude Code sessions, the folders under `~/.claude/projects/` whose name encodes the project's path, its worktrees included. Never another project's.
+- Say how: a read-only scout reads them on this machine, and each answer it takes from them cites the session and its date.
+- The answer is `prototype.conversations`: `true` on a yes, `false` on anything else.
 
 ## The schedule
 

@@ -657,6 +657,7 @@ header.
 | `graph` | `{enabled: true}` | not read by the loop: the code graph's config, `{enabled, repos?, dir: '.grimoire/graph', exclude?, maxFileKB: 512}` (`tools/graph/README.md`); scouts use it for research, never for what code does |
 | `manager` | — | not read by the loop: the manager briefing's config (`skills/manager/SKILL.md`), bound and probed by `/grimoire:setup` (its manager section), `{sources: [{id, category: 'tracker' \| 'prs' \| 'runs', kind, hint?, readOnly?: 'endpoint' \| 'flag' \| 'admin-group' \| 'permission-rule' \| 'guard', scope?, verifiedAt?}], urgent: {priorityAtMost: 2, dueWithinDays: 2, blocksAtLeast: 2, stalledDays: 5}, priorityLabels? (label → 0–4, case-insensitive; replaces the defaults priority: urgent/high/medium/low, P0–P3, critical), repoLabels?, maxItemsPerSource: 200, schedule?: {kind: 'desktop-task' \| 'cron', when, taskId?, verifiedAt?}, share: null \| {kind: 'linear-document' \| 'github-issue' \| 'slack-canvas', target, hint?}, budgetUsd: null}` (below) |
 | `prototype` | `{maxMinutes: 60, maxOutputTokens: 500000, conversations: false}` | not read by the loop: the prototype skill's cap and its one opt-in (`skills/prototype/SKILL.md`), `{maxMinutes, maxOutputTokens, conversations}` (below) |
+| `videos` | `{look: 'grimoire', personas: []}` | not read by the loop: what the videos wear and who speaks in them (`tools/reel`), `{look: 'grimoire' \| <app name>, personas: [{id, name, role, voice, color, speed?}]}`, set by `/grimoire:setup` (below) |
 
 **`manager`**, field by field:
 
@@ -703,6 +704,27 @@ and a missing field takes its default.
 - `conversations` (false) makes past conversations a source of the self-roast. A read-only
   `codebase-scout` then searches this project's own sessions under `~/.claude/projects/`, and
   each answer cites the session and its date. It stays off until the owner turns it on.
+  `/grimoire:setup` asks it once.
+
+**`videos`**, field by field. A missing field takes its default.
+
+- `look` (`'grimoire'`) is what the videos wear: grimoire's own look, or an app's name from the
+  `sigma` block. Setup asks it only once Sigma has built a board.
+  - For an app, the step that renders first maps the app's design system onto the scene tokens:
+    `node <plugin root>/tools/reel/reel.mjs look --catalog <capture>/site/data/catalog.json --root <the app's repository> --out <reel folder>/look.json`.
+    The capture folder and the repository come from the app's entry in the `sigma` block.
+  - Then `reel render <reel.json> <out.mp4> --look <look.json>` renders in it.
+  - The mapping is the design's D14: the background, the panel, the ink, the muted ink, the rule,
+    the accent, the four tones by hue, and the faces from the repository's own font files.
+  - The ink must read on the background at 4.5:1. Under it, the surfaces fall back to grimoire's.
+    Every fallback is named in `look.json` and again in the render's report.
+- `personas` (`[]`) changes the five voices of the videos: Ava, Iris, Marc, Leo and Nora.
+  - Each entry is `{id, name, role, voice, color, speed?}`: `voice` is a Kokoro voice id
+    (`af_heart`), `speed` from 0.5 to 2.
+  - An entry replaces the default of the same `id` (`po`, `design`, `arch`, `lead`, `qa`), or
+    adds a persona.
+  - The step that writes a storyboard copies the list into its `personas`, which the engine
+    already reads that way.
 
 ## How a run flows
 

@@ -15,6 +15,10 @@
 //        for every target (pages, iframes, workers): a scene that tries it fails the render, naming the
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
+//  node tools/reel/reel.mjs render <reel.json> <out.mp4> --look <look.json>
+//      → the same, in a look `reel look` wrote: its tokens, and its faces embedded in each page. The
+//        report adds the look's fallbacks, each face and whether Chrome loaded it, and the contrasts.
+//
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
 //
@@ -23,6 +27,11 @@
 //
 //  node tools/reel/reel.mjs narrated <skeleton.json> <reel.json>
 //      → the narrator's storyboard checked against its skeleton: only the words may change (narrated.ts).
+//
+//  node tools/reel/reel.mjs look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]
+//      → an app's look from its Sigma catalog (spec D14, look.ts): the scene tokens, the contrast floor
+//        of 4.5:1, the faces from the repository's font files (--root, the app's repository: the
+//        working folder by default), and every fallback named. Printed, or written to --out.
 //
 //  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
 //  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
@@ -40,6 +49,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
 import { dropPath, holdChild, holdPath, stopOnSignals, stopping } from './held.ts'
+import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
+import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
 import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
@@ -57,19 +68,24 @@ export {
   GRIMOIRE_LOOK,
   KOKORO_ENV,
   KOKORO_SCRIPT,
+  LOOK_USAGE,
   SCENE_KINDS,
   VOICE_AT,
   batchTimeoutMs,
   chapterSpans,
   checkReel,
   checkWalk,
+  contrastOf,
   ffmetadata,
   findChrome,
   findKokoro,
   framePlan,
   holdList,
+  lchOf,
   lineKey,
   lookCss,
+  lookOfCatalog,
+  readLook,
   personasOf,
   readCached,
   readRunCost,
@@ -85,7 +101,7 @@ export {
   wavSeconds,
 }
 
-const USAGE = 'usage: reel render <reel.json> <out.mp4>\n       reel walk <walk.json> <out.mp4>\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>'
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -202,7 +218,7 @@ type Slot = { name: string; x: number; y: number; w: number; h: number }
 type Fallback = { what: string; used: string; why: string }
 
 /** Renders a storyboard into an MP4 and its report. Resolves to the exit code. */
-export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog }: { env?: NodeJS.ProcessEnv; log?: Log } = {}): Promise<number> {
+export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog, look: lookFile }: { env?: NodeJS.ProcessEnv; log?: Log; look?: string } = {}): Promise<number> {
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(reelFile, 'utf8'))
@@ -226,6 +242,13 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     log(`reel: ${reelFile} is refused:\n  ${missing.join('\n  ')}`)
     return 2
   }
+  let worn: WornLook | null = null
+  try {
+    if (lookFile !== undefined) worn = readLook(lookFile)
+  } catch (error) {
+    log(`reel: ${lookFile} is refused: ${(error as Error).message}`)
+    return 2
+  }
   const waited = await waitOnMachine(env, log)
   if (waited !== null) return waited
 
@@ -233,14 +256,14 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   const width = reel.width ?? PAGE_WIDTH
   const height = reel.height ?? PAGE_HEIGHT
   const scale = width / PAGE_WIDTH
-  const look = GRIMOIRE_LOOK
+  const look = worn?.look ?? GRIMOIRE_LOOK
   const t0 = performance.now()
   const work = mkdtempSync(join(tmpdir(), 'reel-render-'))
   if (env.REEL_KEEP_WORK !== '1') holdPath(work)
   mkdirSync(dirname(out), { recursive: true })
   const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
   holdPath(temp)
-  const fallbacks: Fallback[] = []
+  const fallbacks: Fallback[] = [...(worn?.fallbacks ?? [])]
   try {
     for (const t of scenes) for (const k of t.clips) k.sec = probeSeconds(k.file)
 
@@ -269,6 +292,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         writeFileSync(file, sceneHtml(reel, t, reel.chapters.length, look))
         await page.goto(pathToFileURL(file).href)
         const info = await page.eval<{ end: number; spans: [number, number][] }>('window.__reel.ready()')
+        if (worn) noteFaces(worn, await page.eval<[string, string, string][]>(FACES_SCRIPT))
         if (t.clips.length > 0) {
           // A slot's place is read once everything has settled, then the clock goes back to 0.
           await page.eval('window.__reel.seek(1e7)')
@@ -290,6 +314,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
       await browser.close()
     }
     const captureMs = sinceMs(tc)
+    if (worn) fallbacks.push(...faceFallbacks(worn))
 
     // The assembly: one segment per scene, then joined, the voices laid and the chapters written.
     const te = performance.now()
@@ -342,6 +367,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
       captured,
       capturedShare: Number((captured / Math.max(1, total)).toFixed(3)),
       look: look.name,
+      ...lookReport(worn),
       chapters: chapters.map((c) => ({ title: c.title, start: c.start / 1000, end: c.end / 1000 })),
       scenes: scenes.map((t) => ({
         n: t.n,
@@ -459,10 +485,12 @@ export async function walk(walkFile: string, outArg: string, { env = process.env
 /** The command line. Resolves to the exit code. */
 export async function main(argv: readonly string[]): Promise<number> {
   const [cmd, a, b, ...rest] = argv
+  if (cmd === 'look') return lookMain(argv.slice(1), stderrLog)
   const run = cmd === 'render' ? render : cmd === 'walk' ? walk : null
-  if (run && a && b && rest.length === 0) {
+  const look = cmd === 'render' && rest.length === 2 && rest[0] === '--look' ? rest[1] : undefined
+  if (run && a && b && (rest.length === 0 || look)) {
     stopOnSignals(stderrLog)
-    return run(a, b)
+    return look ? render(a, b, { look }) : run(a, b)
   }
   if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2))
   if (cmd === 'narrated') return narratedMain(argv.slice(1))

@@ -23,6 +23,7 @@ export type Look = {
   violet: string
   sans: string // the body's face
   serif: string // the headings' face
+  faces?: string // a look's own faces, as @font-face rules (look.ts reads them from the repository); grimoire's has none
 }
 
 /** Grimoire's own look: its colours, and the system font stack, as the graph page uses (no face is fetched or bundled). */
@@ -51,7 +52,7 @@ const md = (s: string): string => esc(s).replace(/\*([^*]+)\*/g, '<em>$1</em>')
 
 const TONE: Record<Tone, string> = { red: 'var(--red)', slate: 'var(--slate)', amber: 'var(--amber)', green: 'var(--green)', violet: 'var(--violet)', mute: 'var(--mute)' }
 
-/** The look's tokens as CSS variables. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
+/** The look's tokens as CSS variables, after its own faces. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
 export function lookCss(look: Look): string {
   const clean = (v: string) => v.replace(/[;{}<>]/g, '')
   const vars: [string, string][] = [
@@ -59,7 +60,7 @@ export function lookCss(look: Look): string {
     ['on-tone', look.onTone], ['on-accent', look.onAccent], ['red', look.red], ['slate', look.slate], ['amber', look.amber],
     ['green', look.green], ['violet', look.violet], ['sans', look.sans], ['serif', look.serif],
   ]
-  return `:root{${vars.map(([k, v]) => `--${k}:${clean(v)}`).join(';')}}`
+  return `${look.faces ?? ''}:root{${vars.map(([k, v]) => `--${k}:${clean(v)}`).join(';')}}`
 }
 
 const BASE = `
