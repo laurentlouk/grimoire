@@ -67,7 +67,8 @@ export function silentParts(line: string): Part[] {
   return parts
 }
 
-const round3 = (x: number): number => Math.round(x * 1000) / 1000
+/** A number of seconds to the millisecond. */
+export const round3 = (x: number): number => Math.round(x * 1000) / 1000
 
 /**
  * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath

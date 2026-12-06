@@ -20,6 +20,60 @@ function pages(look) {
   })
 }
 
+/** A storyboard's scenes, laid out at 10 fps with no line, split by chapter. */
+function chaptersOf(story) {
+  const scenes = reel.planScenes(story, FIXTURES)
+  reel.layout(scenes, story.fps ?? 30)
+  return story.chapters.map((_, c) => scenes.filter((t) => t.chapter === c))
+}
+
+const words = (kind, heading) => ({ points: { kind, heading, points: ['One'] }, decision: { kind, label: 'D', question: 'Q?', choice: heading, why: ['W'] }, status: { kind, heading, rows: [{ mark: 'done', text: 'Done' }] } })[kind]
+
+test('the director: a title beat, then the beats in reading order; a push after the title, push and pull alternating, a straight pan onto a diagram', () => {
+  const story = { title: 'Stage', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    words('points', 'Points'), words('decision', 'Decision'), { kind: 'bars', heading: 'Bars', rows: [{ label: 'x', value: 1 }] },
+    { kind: 'stills', heading: 'Screens', a: { label: 'Before' }, b: { label: 'After' } }, words('status', 'Status'),
+  ] }] }
+  const [chapter] = chaptersOf(story)
+  const { beats, moves } = reel.stage(chapter, 10)
+  // [scene, kind, x, y, start, end, reveal, arrive, leave], in pixels of the field and seconds of the chapter:
+  // each beat 380 px after the last one's 1920, 300 px up or down on a push or a pull, level on a pan
+  assert.deepEqual(beats.map((b) => [b.scene, b.kind, b.x, b.y, b.start, b.end, b.reveal, b.arrive, b.leave]), [
+    [null, 'chapter', 0, 0, 0, 1.6, 0, null, 1.6], // the chapter's title, 1.6 s, with no move into it
+    [0, 'points', 2300, 300, 1.6, 4.1, 2.3, 1.6, 4.1], // its words show 0.7 s into the move
+    [1, 'decision', 4600, 0, 4.1, 6.6, 4.8, 4.1, 6.6],
+    [2, 'bars', 6900, 0, 6.6, 9.1, 7.7, 6.6, 9.1], // a diagram fades in once the camera has parked, 1.1 s in
+    [3, 'stills', 9200, 300, 9.1, 11.6, 9.8, 9.1, 11.6],
+    [4, 'status', 11500, 0, 11.6, 14.1, 12.3, 11.6, null],
+  ])
+  // [kind, at, sec, from, to]: one move into each beat but the first
+  assert.deepEqual(moves.map((m) => [m.kind, m.at, m.sec, m.from, m.to]), [
+    ['push', 1.6, 1.1, 0, 1], // the camera pushes from the title into the first beat
+    ['pull', 4.1, 1.1, 1, 2],
+    ['pan', 6.6, 1.1, 2, 3], // onto a diagram: straight, level
+    ['push', 9.1, 1.1, 3, 4], // onto a screen
+    ['pull', 11.6, 1.1, 4, 5],
+  ])
+})
+
+test('the director: a chapter that opens on a title scene has no title beat and no move before it; a diagram right after a title beat is panned onto', () => {
+  const story = { title: 'Stage', fps: 10, chapters: [
+    { id: 'a', title: 'A', scenes: [{ kind: 'title', tab: 'T', heading: 'Opening' }, words('points', 'Points')] },
+    { id: 'b', title: 'B', scenes: [{ kind: 'flow', heading: 'Flow', steps: [{ title: 'One' }] }] },
+  ] }
+  const [a, b] = chaptersOf(story)
+  const first = reel.stage(a, 10)
+  assert.deepEqual(first.beats.map((x) => [x.scene, x.kind, x.x, x.y, x.start, x.end, x.reveal, x.arrive, x.leave]), [
+    [0, 'title', 0, 0, 0, 2.5, 0, null, 2.5], // shown at once
+    [1, 'points', 2300, 300, 2.5, 5, 3.2, 2.5, null],
+  ])
+  assert.deepEqual(first.moves.map((m) => [m.kind, m.at, m.from, m.to]), [['push', 2.5, 0, 1]])
+  // its times are the chapter's: the second chapter starts at 0 again
+  const second = reel.stage(b, 10)
+  assert.deepEqual(second.beats.map((x) => [x.scene, x.kind, x.x, x.y, x.start, x.reveal]), [[null, 'chapter', 0, 0, 0, 0], [2, 'flow', 2300, 0, 1.6, 2.7]])
+  assert.deepEqual(second.moves.map((m) => [m.kind, m.at, m.from, m.to]), [['pan', 1.6, 0, 1]])
+})
+
 test('every scene kind renders with no http: or https: URL in its page', () => {
   const all = pages()
   assert.deepEqual([...new Set(all.map(({ t }) => t.scene.kind))].sort(), [...reel.SCENE_KINDS].sort(), 'the fixture holds every scene kind')

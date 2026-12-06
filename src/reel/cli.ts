@@ -74,6 +74,7 @@ import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stoppin
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
+import { stage } from './stage.ts'
 import { CLIP_AT, FPS, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
@@ -127,6 +128,7 @@ export {
   sentences,
   sigmaBrowsersDir,
   silentParts,
+  stage,
   stopAll,
   voiceCacheDir,
   voiceScenes,
