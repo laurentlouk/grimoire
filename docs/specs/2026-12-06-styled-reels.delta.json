@@ -1,0 +1,285 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-06-styled-reels-design.md",
+  "data": [],
+  "architecture": [],
+  "reach": [
+    {
+      "id": "R1",
+      "target": "file:src/reel/scenes.ts",
+      "disposition": "change",
+      "why": "D1, D3, D4, D5, D7: the chapter page, the beats, the set, the motion on words, still diagrams, full-frame screens, and grimoire's light look (S1, S2, S3).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R2",
+      "target": "file:src/reel/timing.ts",
+      "disposition": "change",
+      "why": "D1, D3, D9: beat timing with moves and title beats, settled times, and reveals on the voice's sentences (S1, S2).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R3",
+      "target": "def:src/reel/cli.ts#render",
+      "disposition": "change",
+      "why": "D1, D5, D9, D10: one page and one segment per chapter, slots read when parked, clips placed per beat, settled and parts in the report, and the thumbnail sheet (S1, S3, S4).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R4",
+      "target": "file:src/reel/types.ts",
+      "disposition": "change",
+      "why": "D6: the optional prompt field on a title scene, and its check (S2).",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R5",
+      "target": "file:src/reel/look.ts",
+      "disposition": "change",
+      "why": "D7: the set and the glass derived from a look's existing tokens (S5).",
+      "origin": "planned",
+      "slice": 5
+    },
+    {
+      "id": "R6",
+      "target": "file:src/reel/check.ts",
+      "disposition": "change",
+      "why": "D11: a same-size before and after among the reference's pictures, so the cursor's ring is pinned (S3).",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R7",
+      "target": "file:src/reel/facts-in.ts",
+      "disposition": "change",
+      "why": "D6: prompt filled with the prototype's intent on video in's title scene (S2).",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R8",
+      "target": "file:src/reel/serve.ts",
+      "disposition": "change",
+      "why": "D10: a reel's JSON carries its transcript and its thumbnail sheet's layout, and cards seek to settled (S4).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R9",
+      "target": "file:tools/reel/site/review.js",
+      "disposition": "change",
+      "why": "D10: the timeline with thumbnails, the transcript, the keys and the chapter links; cardMoment goes (S4).",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R10",
+      "target": "file:tools/reel/site/review.css",
+      "disposition": "change",
+      "why": "D10: the timeline and the transcript's layout (S4).",
+      "origin": "planned",
+      "slice": 4
+    },
+    {
+      "id": "R11",
+      "target": "file:tools/reel/reference.json",
+      "disposition": "change",
+      "why": "D11: rendered as a stage, with a move, a focus pull, glass and a screen's wipe and ring (S1, S3).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R12",
+      "target": "file:tools/reel/reel.mjs",
+      "disposition": "change",
+      "why": "The built engine, rebuilt by every slice that changes src/reel (S1 to S5).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R13",
+      "target": "file:skills/factory/narrate.md",
+      "disposition": "change",
+      "why": "D3: the *word* goes on what was done or why (S2).",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R14",
+      "target": "file:skills/orchestrate/narrate.md",
+      "disposition": "change",
+      "why": "D3: the *word* goes on what was done or why (S2).",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R15",
+      "target": "file:tools/reel/tests/scenes.test.mjs",
+      "disposition": "change",
+      "why": "D1 to D7: the chapter page and the templates (S1, S2, S3, S5).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R16",
+      "target": "file:tools/reel/tests/timing.test.mjs",
+      "disposition": "change",
+      "why": "D9: beat timing, title beats, settled, and reveals on sentences (S1, S2).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R17",
+      "target": "file:tools/reel/tests/render.test.mjs",
+      "disposition": "change",
+      "why": "D1, D2: one segment per chapter, the frame plan with parked moves, and the report's new fields (S1).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R18",
+      "target": "file:tools/reel/tests/storyboard.test.mjs",
+      "disposition": "change",
+      "why": "D6: the prompt field's check (S2).",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R19",
+      "target": "file:tools/reel/tests/look.test.mjs",
+      "disposition": "change",
+      "why": "D7: grimoire's light look, and the set derived from a catalog (S1, S5).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R20",
+      "target": "file:tools/reel/tests/look-render.test.mjs",
+      "disposition": "change",
+      "why": "D7: a company's set rendered from the fixture looks (S5).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R21",
+      "target": "file:tools/reel/tests/check.test.mjs",
+      "disposition": "change",
+      "why": "D11: the reference reel and its pictures (S1, S3).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R22",
+      "target": "file:tools/reel/tests/check-render.test.mjs",
+      "disposition": "change",
+      "why": "D11: the reference rendered as a stage (S1, S3).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R23",
+      "target": "file:tools/reel/tests/video-out-render.test.mjs",
+      "disposition": "change",
+      "why": "D5: video out's screens rendered full frame, with the wipe and the ring (S3).",
+      "origin": "planned",
+      "slice": 3
+    },
+    {
+      "id": "R24",
+      "target": "file:tools/reel/tests/facts-in.test.mjs",
+      "disposition": "change",
+      "why": "D6: the title scene carries the intent as prompt (S2).",
+      "origin": "planned",
+      "slice": 2
+    },
+    {
+      "id": "R25",
+      "target": "file:tools/reel/tests/serve.test.mjs",
+      "disposition": "change",
+      "why": "D10: the transcript, the sheet and the seek to settled (S4).",
+      "origin": "planned",
+      "slice": 1
+    },
+    {
+      "id": "R26",
+      "target": "file:src/reel/narrated.ts",
+      "disposition": "unaffected",
+      "why": "prompt is data by its rule already: every field but say, heading, sub, label and points (narrated.ts:13, :83).",
+      "origin": "planned"
+    },
+    {
+      "id": "R27",
+      "target": "file:src/reel/chrome.ts",
+      "disposition": "unaffected",
+      "why": "One Chrome, the same DevTools calls. PR #188 changes it, which is why building waits.",
+      "origin": "planned"
+    },
+    {
+      "id": "R28",
+      "target": "file:src/reel/voice.ts",
+      "disposition": "unaffected",
+      "why": "The voices and their sentence sidecars are unchanged; the stage reads the parts they already give.",
+      "origin": "planned"
+    },
+    {
+      "id": "R29",
+      "target": "file:src/reel/facts-out.ts",
+      "disposition": "unaffected",
+      "why": "Video out's skeleton is unchanged: its run folder records no intent to type.",
+      "origin": "planned"
+    },
+    {
+      "id": "R30",
+      "target": "file:src/reel/sigma-screens.ts",
+      "disposition": "unaffected",
+      "why": "It writes stills and clip scenes as today; the stage reads them and places them full frame.",
+      "origin": "planned"
+    },
+    {
+      "id": "R31",
+      "target": "file:src/reel/flows.ts",
+      "disposition": "unaffected",
+      "why": "It writes clip scenes as today.",
+      "origin": "planned"
+    },
+    {
+      "id": "R32",
+      "target": "file:src/reel/film.ts",
+      "disposition": "unaffected",
+      "why": "It records clips as today.",
+      "origin": "planned"
+    },
+    {
+      "id": "R33",
+      "target": "file:scripts/reel-verify.mjs",
+      "disposition": "unaffected",
+      "why": "It runs tools/reel/tests as before.",
+      "origin": "planned"
+    },
+    {
+      "id": "R34",
+      "target": "file:docs/architecture/grimoire.architecture.json",
+      "disposition": "unaffected",
+      "why": "The reel component's note stays true: a storyboard rendered with no model, and a review page that writes only notes.",
+      "origin": "planned"
+    },
+    {
+      "id": "R35",
+      "target": "file:grimoire.config.example.json",
+      "disposition": "unaffected",
+      "why": "No new key: no style switch, and the set is derived from the existing look.",
+      "origin": "planned"
+    },
+    {
+      "id": "R36",
+      "target": "file:workflows/README.md",
+      "disposition": "unaffected",
+      "why": "No new key under videos.",
+      "origin": "planned"
+    }
+  ]
+}
