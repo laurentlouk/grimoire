@@ -805,6 +805,9 @@ function client(score) {
   const s = (v) => (v == null ? '' : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v))
   const list = (v) => (Array.isArray(v) ? v.map(s).join('; ') : s(v))
   const BASE = ['seq', 'type', 'tok', 'at']
+  // the journal's causes: why a settle did not land (0.65.0), why a gate or a terminal sweep failed
+  // (0.75.0); a landed or green one has no reason
+  const why = (e) => (e.reason != null && e.reason !== '' ? `: ${s(e.reason)}` : '')
   const rest = (e) => { const o = {}; for (const k of Object.keys(e)) if (!BASE.includes(k)) o[k] = e[k]; return JSON.stringify(o) }
   const SUM = {
     'run.start': (e) => `${s(e.mode)} · repos: ${list(e.repos)}`,
@@ -813,15 +816,15 @@ function client(score) {
     precheck: (e) => `${s(e.verdict)}${Array.isArray(e.problems) && e.problems.length ? ': ' + list(e.problems) : ''}`,
     review: (e) => `${s(e.stage)} · ${s(e.persona)} → ${s(e.verdict)} (gating ${s(e.gating)}, advisory ${s(e.advisory)}, round ${s(e.round)})${e.discarded ? ` · discarded${e.reason ? `: ${s(e.reason)}` : ''}, not counted` : ''}`,
     verify: (e) => `${s(e.stage)} r${s(e.round)}: ${s(e.confirmed)} confirmed, ${s(e.overturned)} overturned${Array.isArray(e.reasons) && e.reasons.length ? ' — ' + list(e.reasons) : ''}`,
-    fix: (e) => `${s(e.stage)} r${s(e.round)} · ${s(e.model)} · ${s(e.findings)} finding(s)`,
+    fix: (e) => `${s(e.stage)} r${s(e.round)} · ${s(e.model)} · ${s(e.findings)} finding(s)${Array.isArray(e.issues) && e.issues.length ? ' — ' + list(e.issues) : ''}`,
     escalate: (e) => `${s(e.from)} → ${s(e.to)}: ${s(e.reason)}`,
     guard: (e) => `${s(e.stage)} r${s(e.round)} → ${s(e.decision)}: ${s(e.reason)}`,
     resolve: (e) => `${s(e.scout)} ${e.answered ? 'answered' : 'unanswered'}: ${s(e.question)}`,
     integrate: (e) => s(e.status),
-    settle: (e) => `${s(e.repo)} → ${s(e.status)}`,
+    settle: (e) => `${s(e.repo)} → ${s(e.status)}${why(e)}`,
     replan: (e) => `#${s(e.n)} ${s(e.decision)}: ${s(e.reason)} (requeued ${s(e.requeued)})${Array.isArray(e.learnings) && e.learnings.length ? ' · learnings: ' + list(e.learnings) : ''}`,
-    terminal: (e) => `${s(e.repo)} → ${s(e.verdict)}`,
-    gate: (e) => `${s(e.repo)} → ${s(e.status)}${e.applies === false ? ' (not applicable)' : ''}${e.prUrl ? ' · ' + s(e.prUrl) : ''}`,
+    terminal: (e) => `${s(e.repo)} → ${s(e.verdict)}${why(e)}`,
+    gate: (e) => `${s(e.repo)} → ${s(e.status)}${why(e)}${e.applies === false ? ' (not applicable)' : ''}${e.prUrl ? ' · ' + s(e.prUrl) : ''}`,
     claim: (e) => `${s(e.action)} by ${s(e.by)}`,
     budget: (e) => (e.kind === 'cost' ? `cost ${e.spent == null ? 'unread' : s(e.spent)} / ${s(e.cap)} → ${s(e.action)}` : `${s(e.spent)} / ${s(e.cap)} → ${s(e.action)}`),
     halt: (e) => `${e.kind ? `[${s(e.kind)}] ` : ''}${s(e.reason)}`,
