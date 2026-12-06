@@ -1022,6 +1022,7 @@ function verdictLine(result, env) {
     `reel check: failed: ${changesLine(result.changes)}, and ${differ.length} of ${result.scenes.length} scenes of the reference differ from the stored ones: ${differ.map((s) => `${s.scene} (${s.kind}): ${s.differs}`).join('; ')}.`,
     result.engineChanged ? ' Grimoire\'s engine changed too since the reference was stored, so a difference may be its own.' : '',
     ` Nothing is recorded. The new frames are in ${result.kept}, the stored ones in ${result.stored}. The fix is a grimoire change.`,
+    ` To accept the new frames as they are, remove ${toolsFile(env)}: the next check stores them as the reference.`,
   ].join('')
 }
 
@@ -3659,4 +3660,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 4e8f38c61b026a6d4c6514bb3fcff0a9b56cd78b031eacfaa7a005ec489c4011 · body 52cb70bd1341743e6615fda9007ca4497d76dcf74682c8c80a3233f9e9693dcd · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/run-folder.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 23c6ede023c0b0b3b79d64ec206a51ab145e3acd3693c6152054b881d1050315 · body 31989dc58db8f681430402cec7eae68e93a88cdcce270a15ac2de67006118a7c · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/run-folder.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/cli.ts · do not edit: npm run build

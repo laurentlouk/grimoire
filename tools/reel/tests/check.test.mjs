@@ -114,6 +114,6 @@ test('a changed version whose frames differ fails: the tool and the scene named,
   assert.ok(existsSync(failed.kept), 'the new frames are kept to watch')
   assert.match(
     reel.verdictLine(failed, env),
-    /^reel check: failed: chrome changed \(Google Chrome 158\.0\.1 → Google Chrome 159\.0\.1\), and 1 of 2 scenes of the reference differ from the stored ones: chapters\[0\]\.scenes\[1\] \(bars\): SSIM 0\.\d{4}, under 0\.98\. Nothing is recorded\. .* The fix is a grimoire change\.$/,
+    /^reel check: failed: chrome changed \(Google Chrome 158\.0\.1 → Google Chrome 159\.0\.1\), and 1 of 2 scenes of the reference differ from the stored ones: chapters\[0\]\.scenes\[1\] \(bars\): SSIM 0\.\d{4}, under 0\.98\. Nothing is recorded\. .* The fix is a grimoire change\. To accept the new frames as they are, remove .*tools\.json: the next check stores them as the reference\.$/,
   )
 })

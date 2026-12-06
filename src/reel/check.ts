@@ -304,6 +304,7 @@ export function verdictLine(result: ToolsCheck, env: NodeJS.ProcessEnv): string 
     `reel check: failed: ${changesLine(result.changes)}, and ${differ.length} of ${result.scenes.length} scenes of the reference differ from the stored ones: ${differ.map((s) => `${s.scene} (${s.kind}): ${s.differs}`).join('; ')}.`,
     result.engineChanged ? ' Grimoire\'s engine changed too since the reference was stored, so a difference may be its own.' : '',
     ` Nothing is recorded. The new frames are in ${result.kept}, the stored ones in ${result.stored}. The fix is a grimoire change.`,
+    ` To accept the new frames as they are, remove ${toolsFile(env)}: the next check stores them as the reference.`,
   ].join('')
 }
 
