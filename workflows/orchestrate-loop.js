@@ -939,6 +939,10 @@ ${withRootCd(script)}
 }
 // The CRYSTALLIZE dispatch — the harness learning step, once per run, over every PR opened.
 function crystallizePrompt({ project, prs, ledger, learnings, contextQuestions, advisoryNotes, halt, telemetryDir }) {
+  // The data it hands the learning step, which writes a PR, masked as the gate's is (D2): each value
+  // was counted when the run first met it, so nothing new is counted here.
+  const masked = maskDeep({ learnings, contextQuestions, advisoryNotes, halt }, 'crystallize')
+  ;({ learnings, contextQuestions, advisoryNotes, halt } = masked)
   const harnessNotes = advisoryNotes.filter((n) => n.harness)
   const cwt = atRoot(`${WORKTREE_DIR}/crystallize-${refToken(ledger.branch)}`)
   return `${brief('crystallize')}- Tracker project: ${project}
@@ -9062,7 +9066,7 @@ const learningSignals = () => [
 const learningDigest = (signals) => `
 ## Work from this run's logs
 - Why this run is worth learning from: ${signals.length ? signals.join('; ') : '(no signal: a full pass was asked for)'}
-${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
+${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${maskText(g.issue, 'crystallize.issue', { task: g.task })}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
 - The design spec and the plan are design artifacts, not docs that follow code: where the code now disagrees with one, say so in the report and leave the file as it is.
 `
 let harnessLearning = null

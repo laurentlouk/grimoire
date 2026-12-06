@@ -56,6 +56,7 @@ Rejected: only what leaves the machine. Every local reader that publishes would 
 - The journal chunk and the ledger travel inside their scripts as base64 data, decoded to a file (`journalPrompt`, `ledgerPrompt`). Masking the data never touches the commands around it.
 - A reference is not a value: `--token $NPM_TOKEN` and `<file` are kept.
 - *(Self-answered.)* The gate's prompt carries the landed summaries and the verifier's evidence for the gate to paste into the PR description. That part is published data, so it is masked. The gate command, its steps and its instructions are not.
+- *(Self-answered, found while testing.)* The learning step's prompt carries the halt, the lessons, the questions and the gating findings for an agent that writes a PR. That data is masked the same way. Each value was counted when the run first met it, so nothing new is counted there.
 
 **D3 — Count what is masked** *(owner)*. A masked credential means an agent read a live one.
 
@@ -157,7 +158,7 @@ The delta beside this spec, `docs/specs/2026-12-06-secrets-in-run-records.delta.
 
 - **Changed, slice 1:** `emit`, `settleReason`, `fixIssues` and the other trimmed event fields in `orchestrate-loop.js`; `scripts/render-logs.mjs` (the `redacted` event); `workflows/README.md` (the journal's section).
 - **Changed, slice 2:** `landedTaskRecord`, `checkpointTaskRecord` (through it), `runJsonFor` and the engine's return value.
-- **Changed, slice 3:** the ledger payload and `ledgerPrompt`'s data, `draftBody`, `haltComment`, `pushFailedNote`, `gatePrompt`'s publish data, `landModel`'s delta entries, and `priorLearnings` at intake.
+- **Changed, slice 3:** the ledger payload and `ledgerPrompt`'s data, `draftBody`, `haltComment`, `pushFailedNote`, `gatePrompt`'s and `crystallizePrompt`'s publish data, `landModel`'s delta entries, and `priorLearnings` at intake.
 - **Changed, slice 4:** `scripts/manager.mjs` (its run item), `skills/manager/workitem.schema.json` and `skills/manager/SKILL.md` (its `masked` field, found while building); `scripts/render-logs.mjs` (the outcome's count, the scorecard, the runs table); `skills/logs/SKILL.md`.
 - **Unaffected:**
   - `workflows/scripts/journal-writer.sh`: it decodes data it never reads.

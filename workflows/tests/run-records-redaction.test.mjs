@@ -19,7 +19,11 @@
 //
 //  Every fake credential is built at run time from pieces: the repository is public and its secret
 //  scanning reads test files too.
-import { run, by, T, impl, payloadOf, heredocs, QUIET, API } from './support/script-harness.mjs'
+import { run, by, T, impl, payloadOf, heredocs, QUIET, API, sandbox, scriptOf, realRepo, receipt, readFileSync, join, spawnSync } from './support/script-harness.mjs'
+import { readdirSync } from 'node:fs'
+import { loadRuns, runOutcome } from '../../scripts/render-logs.mjs'
+import { readRuns } from '../../scripts/manager.mjs'
+const REPO = new URL('../..', import.meta.url).pathname.replace(/\/$/, '')
 
 let PASS = 0, FAIL = 0
 const ok = (c, m) => { if (c) { PASS++; console.log(`   ✓ ${m}`) } else { FAIL++; console.log(`   ✗ FAIL: ${m}`) } }
@@ -206,6 +210,89 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
   const body = heredocs(ship).find((h) => typeof h === 'string' && h.includes('Draft — built unattended')) || ''
   ok(body.includes('kept `api:db/books.k1` (add) — the seed script logs in with password=«redacted» and needs the column'), "the PR body's data model section: the reason, masked")
   eq(leaked(heredocs(ship).join('\n')), [], 'no credential in anything the ship pushes or posts')
+}
+
+{
+  const J = journal()
+  const issue = `config.ts hardcodes the key ${FAKE.aws} for the upload client`
+  let round = 0
+  const { prompt, labels } = await run('R10 · the learning step, which writes a PR: the gating finding it is handed is masked, and counted only once',
+    [T('PROJ-1')],
+    respond(J, { 'fix:PROJ-1:quality#1': impl('bbbbbbb', 'aaaaaaa', 'fixed'), 'guard:PROJ-1#1': { decision: 'RE_REVIEW', reason: 'check it' } },
+      (label) => (/^break-it:PROJ-1\b/.test(label) ? (round++ === 0 ? { verdict: 'FAIL', findings: [{ severity: 'blocker', file: 'src/config.ts', line: 12, issue }], summary: 'one' } : { verdict: 'PASS', findings: [], summary: 'fixed' }) : undefined)),
+    { args: { ...QUIET, telemetry: { enabled: true }, runId: 'rr-10', builtinEnvChecks: false, trackerStatus: false, crystallize: 'always' } })
+  const learn = prompt('crystallize')
+  ok(labels.includes('crystallize') && learn.includes('config.ts hardcodes the key «redacted» for the upload client'), 'its digest lists the finding a fix was bought for, masked')
+  eq(leaked(learn), [], 'no credential in what it is handed')
+  eq([J.of('redacted').reduce((n, e) => n + e.count, 0), J.of('redacted').filter((e) => /^crystallize/.test(e.where)).length], [1, 0], 'one key, counted once, before: nothing new is counted there')
+}
+
+// ── 4 · end to end: the journal writer, the ship scripts and the ledger script, run for real ──
+// A sandbox with a bare origin and a fake gh. A credential in each free-text place an agent fills: a
+// landed summary, an advisory finding, BLOCKED concerns, a halt reason, a lesson. The scripts write
+// the run folder to disk, push the run branch and the ledger branch, open the PR and post the halt
+// comment. Then every byte they left is searched for every fake, and the records are read back.
+{
+  const X = sandbox()
+  try {
+    const TEL = join(X.T0, 'tel')
+    const c1 = X.commit('c1')
+    const outs = {}
+    const shipReal = (tag) => (p) => { outs[tag] = X.exec('bash', scriptOf(p)).out; return receipt(outs[tag]) }
+    const num = (out, re) => Number((re.exec(out) || [])[1] || 0)
+    const writer = (out) => ({ writer: /^WRITER missing/m.test(out) ? 'missing' : 'ok', runDir: (/^RUNDIR (.+)$/m.exec(out) || [])[1] || '', lines: num(out, /^LINES (\d+)$/m), bytes: num(out, /^BYTES (\d+)$/m),
+      runJson: (/^RUNJSON (ok|kept|bad)\b/m.exec(out) || [])[1], runJsonBytes: num(out, /^RUNJSON_BYTES (\d+)$/m), landed: num(out, /^LANDED ok (\d+)$/m) })
+    const summary = `added the upload client; pushed with https://bot:${FAKE.password}@git.example.invalid/acme/api.git`
+    const minor = `the retry helper prints ${FAKE.github} when it fails`
+    const concerns = `the client call failed: curl -H 'Authorization: Bearer ${FAKE.openai}' https://api.example.invalid/v1 returned 401`
+    const reason = `the API contract is undecided: the staging call with ${FAKE.jwt} returned 403`
+    const lesson = `the deploy script needs AWS_KEY=${FAKE.aws} exported first`
+    const answers = by({ 'impl:PROJ-1': impl(c1.slice(0, 7), '0000000', summary), 'impl:PROJ-2': { status: 'BLOCKED', summary: 'stuck', concerns },
+      'replan#1': { decision: 'HALT', reason, learnings: [lesson] }, 'ship:api#1': shipReal(1), 'ship:api#halt': shipReal('halt') })
+    const { result, calls } = await run('E2E · the real scripts against a sandbox: nothing they leave on disk, on the remote or on the PR holds a credential', [T('PROJ-1'), T('PROJ-2', { dependsOn: ['PROJ-1'] })],
+      (label, p, o, cs) => {
+        if (/^journal#/.test(label)) return writer(X.exec('bash', scriptOf(p)).out)
+        if (/^break-it:PROJ-1\b/.test(label)) return { verdict: 'PASS', findings: [{ severity: 'minor', file: 'src/retry.ts', line: 3, issue: minor }], summary: 'one nit' }
+        return answers(label, p, o, cs)
+      },
+      { args: { ...QUIET, telemetry: { enabled: true, dir: TEL }, runId: 'rr-e2e', root: X.W, repos: realRepo(X.W), builtinEnvChecks: false, trackerStatus: false } })
+    ok(result.halt && /«redacted» returned 403/.test(result.halt.reason), 'the run halted, its reason masked in the return value')
+    eq(result.redacted, 5, 'five credentials, each counted once: the summary\'s, the finding\'s, the concerns\', the reason\'s, the lesson\'s')
+
+    // the ledger script, as the scribe runs it: from the workspace root, onto its own branch, pushed
+    const lp = (calls.find((c) => c.label === 'ledger') || {}).prompt || ''
+    const lo = X.exec('bash', scriptOf(lp), {}, { cwd: X.W }).out
+    const [, file, branch] = /^LEDGER (\S+) (\S+)$/m.exec(lo) || []
+    ok(!!file && /^harness\/run-\d{4}-\d{2}-\d{2}-/.test(branch || ''), `the ledger script pushed its branch (${lo.trim().split('\n').pop()})`)
+    const ledger = file ? JSON.parse(X.sh(`git --git-dir=origin.git show ${branch}:${file}`) || 'null') : null
+    ok(!!ledger && ledger.redacted === 5 && /staging call with «redacted» returned 403/.test(ledger.halt && ledger.halt.reason), "the ledger on the remote: the run's total, the halt masked")
+
+    // everything the run left: the run folder on disk, every branch on the remote, the PR
+    const files = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(d, e.name)) : [join(d, e.name)]))
+    const disk = files(TEL).map((f) => readFileSync(f, 'utf8')).join('\n')
+    ok(files(TEL).some((f) => f.endsWith('run.json')) && files(TEL).some((f) => f.endsWith('landed.jsonl')) && disk.includes('«redacted»'), 'the run folder is on disk: run.json, landed.jsonl, the events, masked')
+    eq(leaked(disk), [], 'no credential in the run folder')
+    const remote = X.sh('git --git-dir=origin.git log --all -p --format=%B')
+    ok(remote.includes(c1) || X.origin() === c1, 'the run branch was pushed')
+    eq(leaked(remote), [], 'no credential on any branch of the remote, its commits or its files')
+    const body = X.pr.body(), comments = X.pr.comments()
+    ok(body.includes('https://«redacted»@git.example.invalid') && comments.some((c) => c.includes('**Why:** the API contract is undecided: the staging call with «redacted» returned 403')), 'the PR: the body and the halt comment, masked')
+    eq(leaked(body + comments.join('\n')), [], 'no credential in the PR body or its comments')
+    eq(leaked(JSON.stringify(result)), [], 'nor in the return value, which the skill saves as result.json')
+    const learn = calls.find((c) => c.label === 'crystallize')
+    ok(!learn || leaked(learn.prompt).length === 0, `the learning step, which writes a PR, is handed no credential${learn ? '' : ' (not dispatched)'}`)
+
+    // read back by the readers: the logs page and the manager
+    const [loaded] = loadRuns(TEL)
+    const out = loaded && runOutcome(loaded)
+    ok(!!out && out.redacted.count === 5 && out.redacted.where.includes('settle reason of PROJ-2'), `the logs page reads the count and where (${out && JSON.stringify(out.redacted)})`)
+    const text = spawnSync(process.execPath, [join(REPO, 'scripts/render-logs.mjs'), 'summary', '--dir', TEL], { cwd: X.T0, encoding: 'utf8' }).stdout
+    ok(/credentials masked 5 in 1 run/.test(text), 'its summary says it')
+    const item = readRuns(TEL, { sourceId: 'runs' }).items.find((i) => i.id === 'rr-e2e')
+    ok(!!item && /^5 credentials masked: /.test(item.masked || ''), `the manager's run item carries the line (${item && item.masked})`)
+  } finally {
+    X.done()
+  }
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)
