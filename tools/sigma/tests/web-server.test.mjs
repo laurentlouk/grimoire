@@ -3,7 +3,7 @@
 //   Run:  node tools/sigma/tests/web-server.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -18,6 +18,24 @@ const isListening = (port) =>
     probe.once('error', () => resolve(true))
     probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(false)))
   })
+
+/** Whether a process is alive. */
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const waitFor = async (check, ms = 10000) => {
+  const until = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > until) throw new Error('timed out waiting')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
 
 test('startDevServer starts the app on a free port, waits until it answers, and stops it', async () => {
   const server = await sigma.startDevServer({ appRoot: WEB_APP, server: SERVER, log: () => undefined })
@@ -39,11 +57,18 @@ test('startDevServer stops the whole process group: a server behind a shell, slo
   assert.equal(await isListening(port), false, 'the server the shell started still listens after stop()')
 })
 
+// The shell exits only once the test says so, after the server answered: a shell that exits on a timer
+// can beat the first poll that sees the server, and the start then fails as "exited before it answered".
 test('startDevServer stops what the shell left behind, even once the shell itself has exited', async () => {
-  const server = await sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command: 'node server.mjs & sleep 0.3; exit 0' }, log: () => undefined })
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-server-'))
+  const go = path.join(dir, 'go'), shellPid = path.join(dir, 'shell')
+  const command = `echo $$ > '${shellPid}'; node server.mjs & until [ -e '${go}' ]; do sleep 0.05; done; exit 0`
+  const server = await sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command }, log: () => undefined })
   const port = Number(new URL(server.origin).port)
   assert.equal((await fetch(`${server.origin}/terms`)).status, 200)
-  await new Promise((resolve) => setTimeout(resolve, 600)) // the shell has exited; the server it started still runs
+  const shell = Number(readFileSync(shellPid, 'utf8').trim())
+  writeFileSync(go, '')
+  await waitFor(() => !alive(shell)) // the shell has exited; the server it started still runs
   assert.equal(await isListening(port), true, 'the server outlives its shell')
   await server.stop()
   assert.equal(await isListening(port), false, 'stop() leaves no server listening once its shell has exited')
@@ -79,24 +104,6 @@ test('startDevServer refuses a port already taken, and a production NODE_ENV', a
     message: 'NODE_ENV is production: a production build minifies component names, so Sigma captures the development server only',
   })
 })
-
-/** Whether a process is alive. */
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-const waitFor = async (check, ms = 10000) => {
-  const until = Date.now() + ms
-  while (!(await check())) {
-    if (Date.now() > until) throw new Error('timed out waiting')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-}
 
 test('startDevServer stops a server that is still starting when its signal aborts, children included, and rejects', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-server-'))
