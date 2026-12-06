@@ -139,7 +139,7 @@ Only when `prototype.conversations` is `true`. It stays off until the owner turn
    ```
 
    - `stoppedBy` is `null` while the variant builds, never left out. A stopped variant also gets a one-line `reason`.
-   - When the build ends, `check` holds two rules. A variant that built every slice keeps `stoppedBy: null`. A variant short of its slices names what stopped it.
+   - When the build ends, `check` holds two rules. A variant short of its slices names what stopped it. A variant that built every slice was not stopped by its cap, so its `stoppedBy` is `null`, or `failed` when its smoke check then failed twice.
    - `differsOn` lists the ids `variants` printed, in its order.
    - With no B, `"b": null`. For a single-repository project, `"repo": null`.
 2. **Make the worktrees.** In the repository the intent touches, from its current `HEAD` (the base), run `git -C <repo> worktree add -b proto/<id>-a <repo>/.worktrees/proto-<id>-a <base>`, and the same for `b`.
