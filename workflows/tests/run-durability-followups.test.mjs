@@ -301,13 +301,15 @@ const PAST_GIVE_UP = 300000
   // of two removals of the same lock (.lock or .lock.brk), the first until the second starts and the
   // second until that lock stands again, made by another (5 s at most each). Two writers per shell, a
   // dead lock and a mutex with no pid: when both waiters remove the stale mutex, the late one removes
-  // the fresh one, both holders break the dead lock, and the late break removes the new lock.
+  // the fresh one, both holders break the dead lock, and the late break removes the new lock. Which
+  // removal is first is a file created with noclobber, never a mkdir (uutils' can say it made a
+  // directory another made a moment before).
   const HELDRM = fresh('heldrm')
   writeFileSync(join(HELDRM, 'rm'), `#!/bin/sh
 for a in "$@"; do case "$a" in */.lock|*/.lock.brk)
   n=\${a##*/}; i=0
-  if mkdir "$RMT/$n.1" 2>/dev/null; then while [ ! -d "$RMT/$n.2" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
-  elif mkdir "$RMT/$n.2" 2>/dev/null; then while [ $i -lt 100 ]; do p=$(cat "$a/pid" 2>/dev/null); [ -n "$p" ] && [ "$p" != 99999 ] && break; sleep 0.05; i=$((i + 1)); done
+  if ( set -C; : >"$RMT/$n.1" ) 2>/dev/null; then while [ ! -e "$RMT/$n.2" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  elif ( set -C; : >"$RMT/$n.2" ) 2>/dev/null; then while [ $i -lt 100 ]; do p=$(cat "$a/pid" 2>/dev/null); [ -n "$p" ] && [ "$p" != 99999 ] && break; sleep 0.05; i=$((i + 1)); done
   fi ;; esac; done
 exec ${which('rm')} "$@"
 `)
