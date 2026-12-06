@@ -8,13 +8,15 @@
 //   • a run with unplanned changes (the recap) and files changed outside the declared ones;
 //   • a run older than the journal's causes, and the same run resumed to its end; a run with no
 //     result.json;
+//   • the calls: the owner's decisions first, many pull requests in one row, none cut without a word;
+//   • a halted run under its estimate; a row's first word; a cost script that throws;
 //   • a bad call.
 //   Run:  node tools/reel/tests/facts-out.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { FIXTURES, runCli, temp } from './support.mjs'
+import { FIXTURES, reel, runCli, temp } from './support.mjs'
 
 const RUNS = path.join(FIXTURES, 'runs')
 const CLEAN = '20261201-090000-ledger-clean'
@@ -143,9 +145,9 @@ test('a clean run: every task landed first try, the bill and the times from the 
     landed(3, '#15', '#15 Summarize a month'),
     item('run-1', 'run', 'not-read', { text: 'No film of the app', missing: NO_FILM }),
     item('screens-1', 'screens', 'not-read', { text: 'No before and after', missing: NO_SIGMA }),
-    built(1, '#13', '#13 Parse the ledger', '9 min of work · 2 files: src/ledger.js, test/ledger.test.js'),
-    built(2, '#14', '#14 Format money', '5 min of work · 2 files: src/money.js, test/money.test.js'),
-    built(3, '#15', '#15 Summarize a month', '9 min of work · 2 files: src/summary.js, test/summary.test.js'),
+    built(1, '#13', '#13 Parse the ledger', '9 min of work · 2 files declared or changed: src/ledger.js, test/ledger.test.js'),
+    built(2, '#14', '#14 Format money', '5 min of work · 2 files declared or changed: src/money.js, test/money.test.js'),
+    built(3, '#15', '#15 Summarize a month', '9 min of work · 2 files declared or changed: src/summary.js, test/summary.test.js'),
     item('well-1', 'well', 'under-estimate', { text: 'The run took 25 min', detail: "under the preview's estimate of 1.2–3.4 h", from: 'preview.json' }),
     item('well-2', 'well', 'under-cap', { text: 'It cost 392k effective tokens', detail: 'under the cost cap of 4M', from: 'transcripts' }),
     first(3, '#13', '#13 Parse the ledger', 'events/00000001.jsonl', 8),
@@ -173,9 +175,9 @@ test('a clean run: every task landed first try, the bill and the times from the 
       { id: 'run', title: 'See it run', scenes: [status('run-1', 'design', [['missing', 'No film of the app', 'Video out reads no walk and no simulator film yet']])] },
       { id: 'screens', title: 'What changed on screen', scenes: [status('screens-1', 'design', [['missing', 'No before and after', 'Video out reads no Sigma recapture yet']])] },
       { id: 'built', title: "How it's built", scenes: [status('built-1', 'arch', [
-        ['done', '#13 Parse the ledger', '9 min of work · 2 files: src/ledger.js, test/ledger.test.js'],
-        ['done', '#14 Format money', '5 min of work · 2 files: src/money.js, test/money.test.js'],
-        ['done', '#15 Summarize a month', '9 min of work · 2 files: src/summary.js, test/summary.test.js'],
+        ['done', '#13 Parse the ledger', '9 min of work · 2 files declared or changed: src/ledger.js, test/ledger.test.js'],
+        ['done', '#14 Format money', '5 min of work · 2 files declared or changed: src/money.js, test/money.test.js'],
+        ['done', '#15 Summarize a month', '9 min of work · 2 files declared or changed: src/summary.js, test/summary.test.js'],
       ])] },
       { id: 'plan', title: 'Changes to the plan', scenes: [status('plan-1', 'lead', [['done', 'Built as planned: no change to the plan']])] },
       { id: 'well-wrong', title: 'Went well and went wrong', scenes: [
@@ -272,10 +274,11 @@ test('a rough run: each failure with its cause, what was hard, and what a chapte
     ['spent', null, 'The effective tokens are not known', 'no transcripts: no transcript of this run was found under the Claude config dir'],
     ['took', null, 'Took 2.5 h of wall-clock', 'the preview estimated 1–2 h'],
   ])
+  // what waits for the owner: the decisions first, then the pull requests, then the rest
   assert.deepEqual(itemsOf(facts, 'call'), [
-    ['read-draft', null, 'Read the draft pull request #25 of ledger: its work is not gated yet', 'https://github.com/acme/ledger/pull/25'],
-    ['resume', null, "Fix the halt's cause, then resume the run", "#22 needs the owner's rounding rule"],
     ['decide', null, 'Decide on #22: resume, replan or drop', null],
+    ['resume', null, "Fix the halt's cause, then resume the run", "#22 needs the owner's rounding rule"],
+    ['read-draft', null, 'Read the draft pull request #25 of ledger: its work is not gated yet', 'https://github.com/acme/ledger/pull/25'],
     ['recap', null, 'Run the recap to see what drifted from the plan', NO_RECAP],
   ])
   const wrong = facts.items.find((i) => i.kind === 'precheck-failed')
@@ -289,8 +292,8 @@ test('a rough run: each failure with its cause, what was hard, and what a chapte
     ['other', '#22 Round fees: sent back by its precheck', 'The test imports a module that does not exist yet'],
   ])
   assert.deepEqual(rowsOf(skeleton, 'wrong-2'), [
-    ['other', '#22 Round fees: fix round 1 after its quality review', 'Fee rounding drops the last cent on negative amounts'],
-    ['other', '#22 Round fees: fix round 2 after its quality review', 'Fee rounding still drops a cent on -0.005'],
+    ['other', '#22 Round fees: fix round 1 after its quality review', 'fee rounding drops the last cent on negative amounts'], // a cause's first word as written
+    ['other', '#22 Round fees: fix round 2 after its quality review', 'fee rounding still drops a cent on -0.005'],
     ['missing', '#22 Round fees: failed its quality review', 'The quality review failed after 2 fix rounds: fee rounding on negative amounts.'], // the sentences that fit
     ['other', '2 more on the review page', null],
   ])
@@ -342,9 +345,9 @@ test('a run with unplanned changes: the recap\'s, and each file changed outside 
     ['replanned', null, '#33 was replanned out of the run', null],
   ])
   assert.deepEqual(itemsOf(facts, 'call').map((i) => i[2]), [
-    'Review and merge pull request #34 of ledger',
     'Keep or remove the 4 changes added without a plan line',
     'Acknowledge or send back the 4 changes to the plan',
+    'Review and merge pull request #34 of ledger',
   ])
   assert.deepEqual(rowsOf(skeleton, 'added-1'), [
     ['extra', 'A shared date helper in src/util.js', null],
@@ -427,13 +430,93 @@ test('a run with no result.json: run.json\'s summary and the events, and what is
   assert.equal(facts.items.find((i) => i.kind === 'blocked').from, 'run.json')
   assert.deepEqual(facts.prs, [{ repo: 'ledger', url: 'https://github.com/acme/ledger/pull/53', draft: true }])
   assert.deepEqual(itemsOf(facts, 'call').map((i) => i[2]), [
-    'Read the draft pull request #53 of ledger: its work is not gated yet',
     'Decide on #52: resume, replan or drop',
+    'Read the draft pull request #53 of ledger: its work is not gated yet',
     'Triage the 2 advisory notes',
     'Run the recap to see what drifted from the plan',
   ])
   assert.deepEqual(sceneOf(skeleton, 'call-1').items, itemsOf(facts, 'call').map((i) => i[2]))
   assertCards(facts, skeleton, cards)
+})
+
+/** The rough run, copied, with fields of its result.json and preview.json replaced. */
+function roughWith({ result = {}, preview = {} } = {}) {
+  const run = path.join(temp('rough'), ROUGH)
+  cpSync(path.join(RUNS, ROUGH), run, { recursive: true })
+  for (const [name, change] of [['result.json', result], ['preview.json', preview]]) {
+    const file = path.join(run, name)
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...change }))
+  }
+  return run
+}
+const prUrl = (repo, n) => `https://github.com/acme/${repo}/pull/${n}`
+const NOTE = { task: '#21', repo: 'ledger', persona: 'Spec Hawk', where: 'src/rules.js:3', issue: 'a rule file with no fee reads as zero' }
+
+/** Every call is shown by the ask scene, or counted in its last row: none goes without a word. */
+function assertNoCallLost(facts, skeleton, cards) {
+  const calls = cards.chapters.find((c) => c.id === 'bill').cards.filter((c) => c.group === 'call')
+  assert.equal(calls.length, itemsOf(facts, 'call').length)
+  const more = /^(\d+) more on the review page$/.exec(sceneOf(skeleton, 'call-1').items.at(-1))
+  assert.equal(calls.filter((c) => c.scene === 'call-1').length + (more ? Number(more[1]) : 0), calls.length)
+  assert.ok(calls.every((c) => c.scene === 'call-1' || c.scene === null))
+}
+
+test("the calls: the owner's decisions first, many pull requests in one row, none cut without a word", async () => {
+  // five draft pull requests: one row names those that fit, and each one stays a card the scene shows
+  const five = await factsOut(roughWith({ result: { advisoryNotes: [NOTE], draftPrs: Object.fromEntries(['ledger', 'api', 'web', 'cli', 'docs'].map((repo, n) => [repo, prUrl(repo, 25 + n)])) } }))
+  assert.deepEqual(itemsOf(five.facts, 'call').map((i) => i[0]), ['decide', 'resume', 'read-draft', 'read-draft', 'read-draft', 'read-draft', 'read-draft', 'triage', 'recap'])
+  assert.deepEqual(sceneOf(five.skeleton, 'call-1').items, [
+    'Decide on #22: resume, replan or drop',
+    "Fix the halt's cause, then resume the run",
+    'Read the 5 draft pull requests: #25 of ledger, #26 of api, #27 of web, #28 of cli, …',
+    'Triage the advisory note',
+    'Run the recap to see what drifted from the plan',
+  ])
+  assertNoCallLost(five.facts, five.skeleton, five.cards)
+  assertCards(five.facts, five.skeleton, five.cards)
+
+  // two of each kind are rows of their own: eight rows, more than the scene holds; the decision is shown
+  const eight = await factsOut(roughWith({ result: { advisoryNotes: [NOTE], prs: [{ repo: 'ledger', pr: prUrl('ledger', 30) }, { repo: 'api', pr: prUrl('api', 31) }], draftPrs: { web: prUrl('web', 32), cli: prUrl('cli', 33) } } }))
+  assert.equal(itemsOf(eight.facts, 'call').length, 8)
+  assert.deepEqual(sceneOf(eight.skeleton, 'call-1').items, [
+    'Decide on #22: resume, replan or drop',
+    "Fix the halt's cause, then resume the run",
+    'Review and merge pull request #30 of ledger',
+    'Review and merge pull request #31 of api',
+    'Read the draft pull request #32 of web: its work is not gated yet',
+    '3 more on the review page',
+  ])
+  assertNoCallLost(eight.facts, eight.skeleton, eight.cards)
+  assert.deepEqual(eight.cards.chapters.find((c) => c.id === 'bill').cards.filter((c) => c.scene === null).map((c) => c.kind), ['read-draft', 'triage', 'recap'])
+  assertCards(eight.facts, eight.skeleton, eight.cards)
+})
+
+test('a halted run under its estimate: being quick is no success', async () => {
+  const { facts, skeleton } = await factsOut(roughWith({ preview: { estimate: { tasks: 4, hours: { low: 3, high: 5 } } } }))
+  assert.equal(facts.bill.underEstimate, true) // the fact stays
+  assert.ok(!facts.items.some((i) => i.kind === 'under-estimate'))
+  assert.equal(sceneOf(skeleton, 'bill-2').items[0].tone, 'slate')
+})
+
+test("a row capitalises only the engine's own first words: a tool's name or a cause's word stays as written", () => {
+  assert.equal(reel.rowLine("no cause recorded: the run is older than the journal's causes", 110), "No cause recorded: the run is older than the journal's causes")
+  assert.equal(reel.rowLine('landed', 110), 'Landed')
+  assert.equal(reel.rowLine('npm test failed: 2 assertions', 110), 'npm test failed: 2 assertions')
+  assert.equal(reel.rowLine('fee rounding drops a cent', 110), 'fee rounding drops a cent')
+  assert.equal(reel.rowLine('api: its work was never gated', 110), 'api: its work was never gated')
+})
+
+test('a cost script that throws: the transcripts are a named gap, not a failed call', async () => {
+  const dir = temp('economy')
+  const script = path.join(dir, 'runs.mjs')
+  writeFileSync(script, [
+    'export const rootsOf = (root) => [root]',
+    'export const labelContext = () => ({})',
+    "export const attributeIn = () => ({ kind: 'impl', task: null })",
+    "export function runBill() { throw new Error('EACCES: permission denied, scandir projects') }",
+  ].join('\n'))
+  const cost = await reel.readRunCost(ROUGH, [], { root: dir, runDir: path.join(RUNS, ROUGH), script })
+  assert.deepEqual(cost, { bill: null, why: 'the transcripts could not be read: EACCES: permission denied, scandir projects' })
 })
 
 test('a bad call is refused with the usage, and writes nothing', async () => {

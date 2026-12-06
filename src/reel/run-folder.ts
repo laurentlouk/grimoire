@@ -159,7 +159,7 @@ const workspaceOf = (runDir: string): string | null => {
 /**
  * The run's bill: every dispatch of every session of it, from the transcripts under the Claude
  * config dir (CLAUDE_CONFIG_DIR, else ~/.claude), found from the root's project dirs and its git
- * worktrees', and the run's workspace's. Null, with the reason, when none is found.
+ * worktrees', and the run's workspace's. Null, with the reason, when none is found or the script throws.
  */
 export async function readRunCost(runId: string, events: readonly RunEvent[], { root, runDir, script = ECONOMY_SCRIPT }: { root: string; runDir: string; script?: string }): Promise<{ bill: RunCost | null; why: string | null }> {
   if (!existsSync(script)) return { bill: null, why: `the cost script is missing beside the engine (${script})` }
@@ -169,16 +169,21 @@ export async function readRunCost(runId: string, events: readonly RunEvent[], { 
   } catch (error) {
     return { bill: null, why: `the cost script did not load: ${(error as Error).message}` }
   }
-  const ws = workspaceOf(runDir)
-  const roots = [...new Set([...economy.rootsOf(root), ...(ws ? economy.rootsOf(ws) : [])])]
-  const raw = economy.runBill(runId, { roots })
-  if (raw.workflows.length === 0) return { bill: null, why: 'no transcript of this run was found under the Claude config dir' }
-  const ctx = economy.labelContext(events)
-  const dispatches = raw.dispatches.map((d) => {
-    const a = economy.attributeIn(d.label, ctx)
-    return { label: d.label, kind: a.kind, task: a.task, wfId: d.wfId, effective: d.effective, firstAt: d.firstAt ?? null, lastAt: d.lastAt ?? null }
-  })
-  return { bill: { effective: raw.total.effective, workflows: raw.workflows, dispatches }, why: null }
+  // a throw while reading the transcripts is a gap the facts name, never a failed call
+  try {
+    const ws = workspaceOf(runDir)
+    const roots = [...new Set([...economy.rootsOf(root), ...(ws ? economy.rootsOf(ws) : [])])]
+    const raw = economy.runBill(runId, { roots })
+    if (raw.workflows.length === 0) return { bill: null, why: 'no transcript of this run was found under the Claude config dir' }
+    const ctx = economy.labelContext(events)
+    const dispatches = raw.dispatches.map((d) => {
+      const a = economy.attributeIn(d.label, ctx)
+      return { label: d.label, kind: a.kind, task: a.task, wfId: d.wfId, effective: d.effective, firstAt: d.firstAt ?? null, lastAt: d.lastAt ?? null }
+    })
+    return { bill: { effective: raw.total.effective, workflows: raw.workflows, dispatches }, why: null }
+  } catch (error) {
+    return { bill: null, why: `the transcripts could not be read: ${(error as Error).message}` }
+  }
 }
 
 const realOr = (p: string): string => {

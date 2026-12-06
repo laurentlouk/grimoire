@@ -1076,7 +1076,7 @@ const workspaceOf = (runDir) => {
 /**
  * The run's bill: every dispatch of every session of it, from the transcripts under the Claude
  * config dir (CLAUDE_CONFIG_DIR, else ~/.claude), found from the root's project dirs and its git
- * worktrees', and the run's workspace's. Null, with the reason, when none is found.
+ * worktrees', and the run's workspace's. Null, with the reason, when none is found or the script throws.
  */
 async function readRunCost(runId, events, { root, runDir, script = ECONOMY_SCRIPT }) {
   if (!existsSync(script)) return { bill: null, why: `the cost script is missing beside the engine (${script})` }
@@ -1086,16 +1086,21 @@ async function readRunCost(runId, events, { root, runDir, script = ECONOMY_SCRIP
   } catch (error) {
     return { bill: null, why: `the cost script did not load: ${(error).message}` }
   }
-  const ws = workspaceOf(runDir)
-  const roots = [...new Set([...economy.rootsOf(root), ...(ws ? economy.rootsOf(ws) : [])])]
-  const raw = economy.runBill(runId, { roots })
-  if (raw.workflows.length === 0) return { bill: null, why: 'no transcript of this run was found under the Claude config dir' }
-  const ctx = economy.labelContext(events)
-  const dispatches = raw.dispatches.map((d) => {
-    const a = economy.attributeIn(d.label, ctx)
-    return { label: d.label, kind: a.kind, task: a.task, wfId: d.wfId, effective: d.effective, firstAt: d.firstAt ?? null, lastAt: d.lastAt ?? null }
-  })
-  return { bill: { effective: raw.total.effective, workflows: raw.workflows, dispatches }, why: null }
+  // a throw while reading the transcripts is a gap the facts name, never a failed call
+  try {
+    const ws = workspaceOf(runDir)
+    const roots = [...new Set([...economy.rootsOf(root), ...(ws ? economy.rootsOf(ws) : [])])]
+    const raw = economy.runBill(runId, { roots })
+    if (raw.workflows.length === 0) return { bill: null, why: 'no transcript of this run was found under the Claude config dir' }
+    const ctx = economy.labelContext(events)
+    const dispatches = raw.dispatches.map((d) => {
+      const a = economy.attributeIn(d.label, ctx)
+      return { label: d.label, kind: a.kind, task: a.task, wfId: d.wfId, effective: d.effective, firstAt: d.firstAt ?? null, lastAt: d.lastAt ?? null }
+    })
+    return { bill: { effective: raw.total.effective, workflows: raw.workflows, dispatches }, why: null }
+  } catch (error) {
+    return { bill: null, why: `the transcripts could not be read: ${(error).message}` }
+  }
 }
 
 const realOr = (p) => {
@@ -1163,7 +1168,8 @@ async function readRunFolder(runDirArg, { root, recap }) {
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
 // start and end are its implementer's first and last message (its impl and fix dispatches, from the
 // transcripts: D11). The chapters follow D10; a scene shows at most four rows and a chapter's group
-// at most eight items, the rest on the review page; the cards hold them all.
+// at most eight items, the ask scene at most six calls, the rest on the review page with how many;
+// the cards hold them all.
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 
 /** Video out's chapters, in order (spec D10), and the groups each one shows. */
@@ -1186,6 +1192,8 @@ const OUT_PERSONA = { got: 'po', run: 'design', screens: 'design', built: 'arch'
 /** A scene shows at most this many rows (more do not fit the status template at 1080p), and a group at most OUT_SHOWN items. */
 const OUT_ROWS = 4
 const OUT_SHOWN = 8
+/** The ask scene shows at most this many calls; past it, one fewer and how many more are on the review page. */
+const OUT_ASKED = 6
 
 const OUT_LANDED = new Set(['DONE', 'DONE_WITH_CONCERNS', 'DONE_PENDING_GATE'])
 const STATUS_WORDS = {
@@ -1291,6 +1299,9 @@ function statusOfRun(f) {
   const declared = strOf(f.run?.status)
   return end && (!declared || declared === 'running') ? (strOf(end.status) ?? declared) : declared
 }
+
+/** A run that reached its end (not still running, or killed while it was) without a halt. */
+const endedWithoutHalt = (status, halt) => halt === null && status !== null && status !== 'running' && status !== 'halted'
 
 /** Wall-clock minutes: each session's span of messages from the transcripts, summed; else each session's span of journal events. */
 function wallClockOf(f) {
@@ -1428,6 +1439,8 @@ function outFacts(f) {
   const effective = f.bill ? Math.round(f.bill.effective) : null
   const underEstimate = wall.min !== null && estimateHours ? wall.min <= estimateHours.high * 60 : null
   const underCap = effective !== null && maxCost !== null ? effective <= maxCost : null
+  const status = statusOfRun(f)
+  const endedWell = endedWithoutHalt(status, halt)
 
   // ── what you got: every task, landed or still open ──
   for (const t of tasks) {
@@ -1440,8 +1453,10 @@ function outFacts(f) {
   push('screens', 'not-read', { text: 'No before and after', missing: "video out reads no Sigma recapture yet", from: null })
 
   // ── how it's built: each landed task, its files and its time ──
+  // landed.jsonl's files are the declared ones and those the implementer reported changed, in one
+  // list (orchestrate-loop.js, doneTasks): a declared file may be untouched, so the row says both.
   for (const t of tasks.filter((x) => x.landed)) {
-    const files = t.files ? `${t.files.length} file${t.files.length === 1 ? '' : 's'}${t.files.length ? `: ${t.files.join(', ')}` : ''}` : null
+    const files = t.files ? `${t.files.length} file${t.files.length === 1 ? '' : 's'} declared or changed${t.files.length ? `: ${t.files.join(', ')}` : ''}` : null
     const time = t.minutes !== null ? `${minutesWords(t.minutes)} of work` : null
     push('built', 'task', { task: t.id, text: label(t.id), detail: [time, files].filter(Boolean).join(' · ') || null, missing: f.landed ? null : 'no landed.jsonl: its files are not known', from: f.landed ? RUN_FILES.landed : 'events' })
   }
@@ -1462,7 +1477,8 @@ function outFacts(f) {
       push('well', 'first-try', { task: t.id, text: label(t.id), detail: 'landed on its first dispatch, with no fix round', from: s?.file ?? 'events', seq: s?.seq ?? null })
     }
   }
-  if (underEstimate && wall.min !== null && estimateHours) push('well', 'under-estimate', { text: `The run took ${minutesWords(wall.min)}`, detail: `under the preview's estimate of ${hoursWords(estimateHours)}`, from: RUN_FILES.preview })
+  // a halted run being quick is no success: under the estimate goes well only for a run that ended without a halt
+  if (endedWell && underEstimate && wall.min !== null && estimateHours) push('well', 'under-estimate', { text: `The run took ${minutesWords(wall.min)}`, detail: `under the preview's estimate of ${hoursWords(estimateHours)}`, from: RUN_FILES.preview })
   if (underCap && effective !== null && maxCost !== null) push('well', 'under-cap', { text: `It cost ${tokensWords(effective)} effective tokens`, detail: `under the cost cap of ${tokensWords(maxCost)}`, from: 'transcripts' })
 
   // ── went wrong, and what was hard: from the journal, as it happened (ordered by slice below) ──
@@ -1588,18 +1604,19 @@ function outFacts(f) {
       else prs[at] = entry
     }
   }
-  for (const p of prs) {
-    const number = /\/pull\/(\d+)$/.exec(p.url)?.[1]
-    const name = number ? `pull request #${number} of ${p.repo}` : `the pull request of ${p.repo}`
-    push('call', p.draft ? 'read-draft' : 'merge-pr', { text: p.draft ? `Read the draft ${name}: its work is not gated yet` : `Review and merge ${name}`, detail: p.url, from: result ? RUN_FILES.result : 'events' })
-  }
-  if (halt) push('call', 'resume', { text: "Fix the halt's cause, then resume the run", cause: haltCause(halt.reason, halt.kind), from: halt.from, seq: halt.seq })
+  // ordered by what each one needs from the owner: the decisions first, then the pull requests, then the rest
   if (needsAttention.length) push('call', 'decide', { text: `Decide on ${needsAttention.map((n) => n.id).join(', ')}: resume, replan or drop`, from: needsAttention[0].from })
+  if (halt) push('call', 'resume', { text: "Fix the halt's cause, then resume the run", cause: haltCause(halt.reason, halt.kind), from: halt.from, seq: halt.seq })
   const theN = (n, one, many) => (n === 1 ? `the ${one}` : `the ${n} ${many}`)
   const added = items.filter((i) => i.group === 'added' && !i.missing).length
   if (added) push('call', 'keep-or-remove', { text: `Keep or remove ${theN(added, 'change', 'changes')} added without a plan line`, from: null })
   const planned = items.filter((i) => i.group === 'plan' && !i.missing).length
   if (planned) push('call', 'acknowledge', { text: `Acknowledge or send back ${theN(planned, 'change', 'changes')} to the plan`, from: f.recapFile })
+  for (const p of prs) {
+    const number = /\/pull\/(\d+)$/.exec(p.url)?.[1]
+    const name = number ? `pull request #${number} of ${p.repo}` : `the pull request of ${p.repo}`
+    push('call', p.draft ? 'read-draft' : 'merge-pr', { text: p.draft ? `Read the draft ${name}: its work is not gated yet` : `Review and merge ${name}`, detail: p.url, from: result ? RUN_FILES.result : 'events' })
+  }
   if (advisoryCount) push('call', 'triage', { text: `Triage ${theN(advisoryCount, 'advisory note', 'advisory notes')}`, from: advisoryList ? RUN_FILES.result : 'events' })
   if (!f.recap) push('call', 'recap', { text: 'Run the recap to see what drifted from the plan', missing: NO_RECAP, from: null })
 
@@ -1626,7 +1643,7 @@ function outFacts(f) {
     video: 'out',
     runId: f.runId,
     project: strOf(f.run?.project) ?? strOf(start?.project),
-    status: statusOfRun(f),
+    status,
     halt: halt ? { reason: halt.reason, kind: halt.kind } : null,
     read: {
       run: f.run !== null,
@@ -1680,20 +1697,63 @@ const OUT_EMPTY = {
   quality: { mark: 'done', text: 'Nothing needs attention' },
 }
 
+/** The words the engine's own lowercase phrases start with (its statuses, details and gaps, and a finding's severity). */
+const OWN_FIRST_WORDS = new Set(['blocked', 'blocker', 'could', 'failed', 'hit', 'its', 'landed', 'major', 'minor', 'needed', 'never', 'nit', 'no', 'outside', 'the', 'under', 'video', 'waiting', 'was'])
+
 /**
  * One line of data for a row: no line break, at most `n` characters, and no `*` (the templates read
- * *x* as emphasis). A first word in plain lowercase is capitalised; a path, a name or an id is not.
+ * *x* as emphasis). A first word is capitalised only when it is one of the engine's own (OWN_FIRST_WORDS):
+ * a cause's first word, a tool's name ("npm"), a path or an id stays as written.
  * A longer text keeps its sentences that fit, else its start and an ellipsis; the card holds it whole.
  */
 function rowLine(s, n) {
   const one = s.replace(/\s+/g, ' ').trim().replace(/\*/g, '∗')
-  const capped = /^[a-z]+(?=[ ,])/.test(one) ? one.charAt(0).toUpperCase() + one.slice(1) : one
+  const first = /^[a-z]+(?=[ ,]|$)/.exec(one)?.[0]
+  const capped = first && OWN_FIRST_WORDS.has(first) ? one.charAt(0).toUpperCase() + one.slice(1) : one
   if (capped.length <= n) return capped
   const end = capped.lastIndexOf('. ', n - 1)
   return end >= 20 ? capped.slice(0, end + 1) : `${capped.slice(0, n - 1).trimEnd()}…`
 }
 const ROW_TEXT = 80
 const ROW_WHY = 110
+
+/** A grouped row's words, for more than two pull requests of one kind. */
+const GROUPED_PRS = {
+  'merge-pr': (n) => `Review and merge the ${n} pull requests: `,
+  'read-draft': (n) => `Read the ${n} draft pull requests: `,
+}
+const ASK_LINE = 90
+
+/**
+ * The ask scene's rows, in the calls' order: one row a call, except more than two pull requests of one
+ * kind, which share one row naming those that fit. Each row keeps the calls it stands for.
+ */
+function askRows(calls, prs) {
+  const rows = []
+  for (const c of calls) {
+    const head = GROUPED_PRS[c.kind]
+    const same = head ? calls.filter((x) => x.kind === c.kind) : [c]
+    if (same.length <= 2) rows.push({ text: rowLine(c.text, ASK_LINE), calls: [c] })
+    else if (same[0] === c) {
+      const names = same.map((x) => {
+        const repo = prs.find((p) => p.url === x.detail)?.repo ?? '?'
+        const number = /\/pull\/(\d+)$/.exec(x.detail ?? '')?.[1]
+        return number ? `#${number} of ${repo}` : repo
+      })
+      let text = head(same.length)
+      for (const [k, name] of names.entries()) {
+        const more = k < names.length - 1 ? ', …' : ''
+        if (`${text}${name}${more}`.length > ASK_LINE) {
+          text += '…'
+          break
+        }
+        text += k < names.length - 1 ? `${name}, ` : name
+      }
+      rows.push({ text, calls: same })
+    }
+  }
+  return rows
+}
 
 const rowOf = (i) => {
   const why = i.cause ?? i.detail ?? i.missing
@@ -1752,12 +1812,16 @@ function outStoryboard(facts) {
     cap ? stat(cap.value, 'the cost cap (maxCost)', 'slate', cap.unit) : stat('none', 'no cost cap was set', 'mute'),
   ]
   const timeStats = [
-    wall !== null ? stat(minutesStat(wall).value, `wall-clock, from the ${b.wallClockFrom === 'transcripts' ? 'transcripts' : 'journal'}`, b.underEstimate === null ? 'slate' : b.underEstimate ? 'green' : 'red', minutesStat(wall).unit) : stat('?', 'wall-clock: not known', 'mute'),
+    // green only for a run that ended without a halt: a halted run being quick is no success
+    wall !== null ? stat(minutesStat(wall).value, `wall-clock, from the ${b.wallClockFrom === 'transcripts' ? 'transcripts' : 'journal'}`, b.underEstimate === null || (b.underEstimate && !endedWithoutHalt(facts.status, facts.halt)) ? 'slate' : b.underEstimate ? 'green' : 'red', minutesStat(wall).unit) : stat('?', 'wall-clock: not known', 'mute'),
     b.estimateHours ? stat(`${b.estimateHours.low}–${b.estimateHours.high}`, "the preview's estimate", 'slate', 'h') : stat('?', 'no preview estimate', 'mute'),
   ]
-  const calls = of('call')
-  const asked = calls.slice(0, 6)
-  for (const c of asked) placed[c.id] = 'call-1'
+  // the ask scene: past OUT_ASKED rows, one fewer and how many calls are on the review page only
+  const rows = askRows(of('call'), facts.prs)
+  const asked = rows.length > OUT_ASKED ? rows.slice(0, OUT_ASKED - 1) : rows
+  for (const r of asked) for (const c of r.calls) placed[c.id] = 'call-1'
+  const unasked = rows.slice(asked.length).reduce((n, r) => n + r.calls.length, 0)
+  const askItems = rows.length ? [...asked.map((r) => r.text), ...(unasked ? [`${unasked} more on the review page`] : [])] : ['Nothing waits for you: watch it, then close the run']
   for (const i of of('bill')) placed[i.id] = i.kind === 'spent' ? 'bill-1' : 'bill-2'
   const scenesOf = (chapter) => {
     switch (chapter) {
@@ -1775,7 +1839,7 @@ function outStoryboard(facts) {
         return [
           { kind: 'stats', id: 'bill-1', ...persona('bill'), ...words, label: '', heading: '', items: tokenStats },
           { kind: 'stats', id: 'bill-2', ...persona('bill'), ...words, label: '', heading: '', items: timeStats },
-          { kind: 'ask', id: 'call-1', ...persona('call'), ...words, heading: '', items: asked.length ? asked.map((c) => rowLine(c.text, 90)) : ['Nothing waits for you: watch it, then close the run'] },
+          { kind: 'ask', id: 'call-1', ...persona('call'), ...words, heading: '', items: askItems },
         ]
       default:
         return status(OUT_CHAPTERS.find((c) => c.id === chapter).groups[0])
@@ -2225,6 +2289,8 @@ export {
   lookCss,
   personasOf,
   readCached,
+  readRunCost,
+  rowLine,
   runBatch,
   sceneHtml,
   sceneSeconds,
@@ -2624,4 +2690,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 6e2235062c2aaaa67ef7485f72a03db213ccd56b93fa1e283613179ab7e914c8 · body 191114e0e4c391c2306bc94725bf7784eabb1a959bfd4562ceac5374d35c9fd2 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/scenes.ts src/reel/types.ts src/reel/run-folder.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/voice.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 60ce12754c3362917aca5d8884c534bb5507f0773b50c8410c34968d60349147 · body dca6639cc8d47219d31104fd28b80f7df87b2dfb1df6dd144389ceec10b62046 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/scenes.ts src/reel/types.ts src/reel/run-folder.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/voice.ts src/reel/cli.ts · do not edit: npm run build

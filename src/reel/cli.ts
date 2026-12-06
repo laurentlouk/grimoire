@@ -43,8 +43,9 @@ import { dropPath, holdChild, holdPath, stopOnSignals, stopping } from './held.t
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
 import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
-import { factsOutMain } from './facts-out.ts'
+import { factsOutMain, rowLine } from './facts-out.ts'
 import { narratedMain } from './narrated.ts'
+import { readRunCost } from './run-folder.ts'
 import type { Reel, Timed } from './types.ts'
 import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
 
@@ -71,6 +72,8 @@ export {
   lookCss,
   personasOf,
   readCached,
+  readRunCost,
+  rowLine,
   runBatch,
   sceneHtml,
   sceneSeconds,
