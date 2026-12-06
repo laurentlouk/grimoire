@@ -37,6 +37,7 @@ The dark factory runs end to end: two prototypes pitched in video in, the owner'
   - On neither, the notes go back to the prototype skill, in a new folder `<id>-2`.
   - Then video out, and the review page, where each note is routed by its size.
 - **Orchestrate** counts the factory's launch after a recorded pick as the clear yes to execute.
+- **Both narrator briefs** (`skills/factory/narrate.md`, `skills/orchestrate/narrate.md`) now say that a scene's words speak of its own rows only. In the demo, a chapter spread over two scenes got the first scene's story on the second.
 - **The review page** gives video in's groups and kinds their tones: a recommendation amber, a runner-up violet.
 - **Docs:** the architecture diagram gains the `pick-gate` component and its two lines (A2, A6, A7, A8). The README and the site map list the factory skill.
 - **Tests:** `hooks/scripts/pick-gate.test.mjs` (both hooks through their wrappers, with and without `node`, folders outside the project, a linked worktree, ids that climb out, a cwd in another repository, and the guard refusing a write wherever the gate trusts a pick), the guard's pick-file cases (on, off, with the override set, names built at run time, an injected fault, no `node`), and `tools/reel/tests/facts-in.test.mjs` (fixture prototypes, a fake `sigma` in each worktree, a base read as an option).

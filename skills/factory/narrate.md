@@ -46,6 +46,7 @@ The owner watches it, then picks A, B or neither. Help the owner choose; never c
 - When a variant stopped or failed, say so, with its cause.
 - When a row says something is missing or not known, say so. Never fill the gap.
 - The rows carry the detail. A line says what the rows mean for the owner. Do not read every row aloud.
+- A scene's words speak of that scene's own rows and items only. A chapter can span several scenes: write each scene for what it shows, never for a row another scene holds.
 
 ## The voices
 
