@@ -14,13 +14,18 @@ export type Look = {
   ink: string // text
   mute: string // secondary text
   rule: string // lines and tracks
-  onTone: string // text and marks on a coloured pill
-  onAccent: string // text on the accent
   red: string // the accent
   slate: string
   amber: string
   green: string
   violet: string
+  // what is drawn on each tone (a pill's text, a mark): each its own, so a light tone and a dark one both read
+  onRed: string
+  onSlate: string
+  onAmber: string
+  onGreen: string
+  onViolet: string
+  onMute: string
   sans: string // the body's face
   serif: string // the headings' face
   faces?: string // a look's own faces, as @font-face rules (look.ts reads them from the repository); grimoire's has none
@@ -35,13 +40,18 @@ export const GRIMOIRE_LOOK: Look = {
   ink: '#e9eef0',
   mute: '#9fb1b9',
   rule: '#2a3b44',
-  onTone: '#10191e',
-  onAccent: '#ffffff',
   red: '#ff5a4f',
   slate: '#7ab8d6',
   amber: '#f2b84b',
   green: '#6fd3a2',
   violet: '#c9a2ff',
+  // the background on each tone: 5.8:1 on the red at the least
+  onRed: '#10191e',
+  onSlate: '#10191e',
+  onAmber: '#10191e',
+  onGreen: '#10191e',
+  onViolet: '#10191e',
+  onMute: '#10191e',
   sans: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
   serif: 'ui-serif, "New York", "Iowan Old Style", Georgia, serif',
 }
@@ -51,14 +61,19 @@ const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', 
 const md = (s: string): string => esc(s).replace(/\*([^*]+)\*/g, '<em>$1</em>')
 
 const TONE: Record<Tone, string> = { red: 'var(--red)', slate: 'var(--slate)', amber: 'var(--amber)', green: 'var(--green)', violet: 'var(--violet)', mute: 'var(--mute)' }
+/** What is drawn on each tone. */
+const ON_TONE: Record<Tone, string> = { red: 'var(--on-red)', slate: 'var(--on-slate)', amber: 'var(--on-amber)', green: 'var(--on-green)', violet: 'var(--on-violet)', mute: 'var(--on-mute)' }
+/** A pill: its text on its tone. */
+const pillOf = (text: string, tone: Tone, delay: number): string => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${delay}s">${esc(text)}</span>`
 
 /** The look's tokens as CSS variables, after its own faces. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
 export function lookCss(look: Look): string {
   const clean = (v: string) => v.replace(/[;{}<>]/g, '')
   const vars: [string, string][] = [
     ['bg', look.bg], ['panel', look.panel], ['deep', look.deep], ['ink', look.ink], ['mute', look.mute], ['rule', look.rule],
-    ['on-tone', look.onTone], ['on-accent', look.onAccent], ['red', look.red], ['slate', look.slate], ['amber', look.amber],
-    ['green', look.green], ['violet', look.violet], ['sans', look.sans], ['serif', look.serif],
+    ['red', look.red], ['slate', look.slate], ['amber', look.amber], ['green', look.green], ['violet', look.violet],
+    ['on-red', look.onRed], ['on-slate', look.onSlate], ['on-amber', look.onAmber], ['on-green', look.onGreen], ['on-violet', look.onViolet],
+    ['on-mute', look.onMute], ['sans', look.sans], ['serif', look.serif],
   ]
   return `${look.faces ?? ''}:root{${vars.map(([k, v]) => `--${k}:${clean(v)}`).join(';')}}`
 }
@@ -95,11 +110,11 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 @keyframes count{from{--n:0}}
 .num{counter-reset:n var(--n);animation:count .9s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,.2s)}
 .num::after{content:counter(n)}
-.pill{display:inline-block;padding:10px 22px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--on-tone)}
+.pill{display:inline-block;padding:10px 22px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 `
 
 const KIND: Record<Scene['kind'], string> = {
-  title: `.tab{display:inline-block;background:var(--red);color:var(--on-accent);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 18px;margin-bottom:40px;align-self:flex-start}
+  title: `.tab{display:inline-block;background:var(--red);color:var(--on-red);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 18px;margin-bottom:40px;align-self:flex-start}
 h1{font-size:104px;line-height:1.02;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}`,
   points: `ul{list-style:none;padding:0;display:grid;gap:22px;max-width:1450px}li{position:relative;padding-left:46px;font-size:38px}
 li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;background:var(--slate)}.pill{margin-top:40px;align-self:flex-start}`,
@@ -128,15 +143,18 @@ li i{width:38px;height:38px;border:3px solid var(--ink);flex:none}.foot{margin-t
   html: '',
 }
 
-const markSvg = (d: string): string =>
-  `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="var(--on-tone)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
-const MARK: Record<Mark, [string, string]> = {
-  done: [markSvg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'), 'var(--green)'],
-  other: [markSvg('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5V9h-4.5"/>'), 'var(--amber)'],
-  missing: [markSvg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'), 'var(--red)'],
-  extra: [markSvg('<path d="M12 5v14M5 12h14"/>'), 'var(--violet)'],
-  hard: [markSvg('<path d="M12 5.5v8"/><path d="M12 18.2v.1"/>'), 'var(--amber)'],
-  stop: [markSvg('<rect x="7" y="7" width="10" height="10" fill="var(--on-tone)" stroke="none"/>'), 'var(--red)'],
+/** Each mark: its drawing, in the on-colour (`currentColor`), and the tone it sits on. */
+const MARK: Record<Mark, [string, Tone]> = {
+  done: ['<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'green'],
+  other: ['<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5V9h-4.5"/>', 'amber'],
+  missing: ['<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', 'red'],
+  extra: ['<path d="M12 5v14M5 12h14"/>', 'violet'],
+  hard: ['<path d="M12 5.5v8"/><path d="M12 18.2v.1"/>', 'amber'],
+  stop: ['<rect x="7" y="7" width="10" height="10" fill="currentColor" stroke="none"/>', 'red'],
+}
+const markOf = (mark: Mark): string => {
+  const [d, tone] = MARK[mark]
+  return `<i class="m" style="background:${TONE[tone]}"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="${ON_TONE[tone]}" style="color:${ON_TONE[tone]}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">${d}</svg></i>`
 }
 
 const labelOf = (label: string | undefined): string => (label ? `<div class="label in">${esc(label)}</div>` : '')
@@ -148,16 +166,16 @@ function sceneBody(s: Scene): string {
     case 'points':
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
 <ul>${s.points.map((p, i) => `<li class="slide" style="--i:${i}">${md(p)}</li>`).join('')}</ul>
-${s.pill ? `<span class="pill pop" style="background:${TONE[s.pill.tone]};--d:${0.45 + s.points.length * 0.15}s">${esc(s.pill.text)}</span>` : ''}`
+${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}`
     case 'decision': {
       const d = 0.6 + s.why.length * 0.15
       const pill = s.yours
-        ? `<span class="pill pop" style="background:var(--amber);--d:${d}s">Your call</span>`
+        ? pillOf('Your call', 'amber', d)
         : s.oneWay === undefined
           ? ''
           : s.oneWay
-            ? `<span class="pill pop" style="background:var(--red);--d:${d}s">One-way door: yours to decide</span>`
-            : `<span class="pill pop" style="background:var(--slate);--d:${d}s">Easy to undo: the factory decides</span>`
+            ? pillOf('One-way door: yours to decide', 'red', d)
+            : pillOf('Easy to undo: the factory decides', 'slate', d)
       return `${labelOf(s.label)}<p class="q in" style="--i:1">${md(s.question)}</p>
 <div class="card in" style="--i:2"><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="slide" style="--i:${i + 1}">${md(w)}</li>`).join('')}</ul></div>
 ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length * 0.15}s">${s.rejected.map((r) => `<span><s>${esc(r.name)}</s> ${md(r.why)}</span>`).join('')}</div>` : ''}${pill}`
@@ -184,7 +202,7 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
 <div class="row"><div class="slot in" style="--i:2" data-slot="clip"></div>${s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'}</div>`
     case 'status':
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2><div class="rows">${s.rows
-        .map((r, i) => `<div class="r slide" style="--i:${i}"><i class="m" style="background:${MARK[r.mark][1]}">${MARK[r.mark][0]}</i><div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
+        .map((r, i) => `<div class="r slide" style="--i:${i}">${markOf(r.mark)}<div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
         .join('')}</div>`
     case 'stats':
       return `${labelOf(s.label)}${s.heading ? `<h2 class="in" style="--i:1">${md(s.heading)}</h2>` : ''}<div class="grid" style="--k:${s.items.length}">${s.items

@@ -74,7 +74,11 @@ test('a render in an app\'s look: its background on the frames, its body face lo
     ['sans', 'fonts/Body-Regular.ttf', '1 1000', 'loaded'],
     ['serif', 'fonts/Head-Bold.ttf', '1 1000', 'error'],
   ])
-  assert.deepEqual(report.fallbacks, [{ what: 'look.serif', used: 'the system font stack', why: 'Chrome could not load fonts/Head-Bold.ttf' }])
+  // the look's own fallback (its accent's on-colour), then the face Chrome refused
+  assert.deepEqual(report.fallbacks, [
+    { what: 'look.onRed', used: '#000000', why: 'no text colour of the app reads on the accent, #6366f1, at 4.5:1 (the best, #ffffff, is 4.47:1)' },
+    { what: 'look.serif', used: 'the system font stack', why: 'Chrome could not load fonts/Head-Bold.ttf' },
+  ])
   assert.match(r.stderr, /reel: fallback: look\.serif: the system font stack \(Chrome could not load fonts\/Head-Bold\.ttf\)/)
   assert.equal(report.contrast['ink/bg'], 15.27)
   // a corner of a settled frame is the app's background, #0b1120, give or take the video's colour rounding

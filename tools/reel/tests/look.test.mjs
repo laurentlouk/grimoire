@@ -7,7 +7,7 @@
 //   Run:  node tools/reel/tests/look.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, reel, renderEnv, runCli, temp } from './support.mjs'
 
@@ -35,6 +35,21 @@ function lookOf(name, skip = []) {
 }
 
 const facesOf = (look) => look.faces.map((f) => [f.role, f.family, f.file, f.weight, f.format])
+/** The fallbacks of the faces alone. */
+const faceFallbacks = (look) => look.fallbacks.filter((f) => f.what === 'look.sans' || f.what === 'look.serif')
+const TONES = ['red', 'slate', 'amber', 'green', 'violet', 'mute']
+const onOf = (tone) => `on${tone[0].toUpperCase()}${tone.slice(1)}`
+/** The pairs of text and what it is drawn on that the look holds to the 4.5:1 floor. */
+const FLOORED = ['ink/bg', 'ink/panel', 'mute/bg', ...TONES.map((t) => `${onOf(t)}/${t}`)]
+/** The pairs it shows without a floor (D14): the accent and the tones, drawn as text on the background. */
+const SHOWN = ['red', 'slate', 'amber', 'green', 'violet'].map((t) => `${t}/bg`)
+
+/** The dark fixture with a light amber beside a dark violet: no one colour reads on both. */
+function lightAndDark() {
+  const raw = catalogOf('dark')
+  for (const c of raw.tokens.colors) c.id = { '#f59e0bff': '#fde047ff', '#c084fcff': '#4c1d95ff' }[c.id] ?? c.id
+  return raw
+}
 const app = (sans = 'reel-sans', serif = sans) => ({ sans: `"${sans}", ${SYSTEM}`, serif: `"${serif}", ${SYSTEM}` })
 
 test('a dark app: its tokens from the catalog, an opaque background past a translucent scrim, and its two faces', () => {
@@ -46,13 +61,17 @@ test('a dark app: its tokens from the catalog, an opaque background past a trans
     ink: '#e2e8f0',
     mute: '#94a3b8',
     rule: '#1e293b',
-    onTone: '#0b1120',
-    onAccent: '#ffffff', // the app's own white text: it reads better on the indigo than the background or the ink
     red: '#6366f1', // the accent: the most used saturated tint or background
     slate: '#38bdf8',
     amber: '#f59e0b',
     green: '#22c55e',
     violet: '#c084fc',
+    onRed: '#000000', // the app's own white text reads at 4.47:1 on its indigo: under the floor, so pure black
+    onSlate: '#0b1120',
+    onAmber: '#0b1120',
+    onGreen: '#0b1120',
+    onViolet: '#0b1120',
+    onMute: '#0b1120',
     ...app('reel-sans', 'reel-serif'),
   })
   // the body's family at the template's three weights, each file a range so no face is thickened; the headings' bold face
@@ -63,8 +82,13 @@ test('a dark app: its tokens from the catalog, an opaque background past a trans
     ['serif', 'Sora', 'assets/fonts/Sora-Bold.ttf', '1 1000', 'truetype'],
   ])
   assert.equal(look.faces[0].path, path.join(look.root, 'assets/fonts/Inter-Regular.ttf'))
-  assert.deepEqual(look.fallbacks, [])
-  assert.deepEqual(look.contrast, { 'ink/bg': 15.27, 'ink/panel': 13.48, 'mute/bg': 7.34, 'onAccent/red': 4.47, 'onTone/tones': 4.22 })
+  assert.deepEqual(look.fallbacks, [{ what: 'look.onRed', used: '#000000', why: 'no text colour of the app reads on the accent, #6366f1, at 4.5:1 (the best, #ffffff, is 4.47:1)' }])
+  assert.deepEqual(look.contrast, {
+    'ink/bg': 15.27, 'ink/panel': 13.48, 'mute/bg': 7.34,
+    'onRed/red': 4.7, 'onSlate/slate': 8.79, 'onAmber/amber': 8.77, 'onGreen/green': 8.26, 'onViolet/violet': 7.13, 'onMute/mute': 7.34,
+    'red/bg': 4.22, 'slate/bg': 8.79, 'amber/bg': 8.77, 'green/bg': 8.26, 'violet/bg': 7.13, // shown, with no floor (D14)
+  })
+  assert.equal(look.from.onSlate, 'the background: what reads best on the slate')
   assert.equal(look.from.bg, '#0b1120ff (night): the most used opaque background, 220 uses')
   assert.equal(look.from.violet, '#c084fcff (purple-400): the palette\'s nearest hue, 3° from grimoire\'s, 10 uses')
   assert.doesNotMatch(JSON.stringify(look.look), /#ff00ff/, 'a colour only the source writes is drawn nowhere')
@@ -79,13 +103,17 @@ test('a light app: white, its background, is never its ink, and the brand blue i
     ink: '#111827',
     mute: '#6b7280', // the blue, the next text colour, is saturated
     rule: '#e5e7eb',
-    onTone: '#ffffff',
-    onAccent: '#ffffff',
     red: '#2563eb',
     slate: '#0891b2',
     amber: '#d97706',
     green: '#16a34a',
     violet: '#7c3aed',
+    onRed: '#ffffff',
+    onSlate: '#111827', // the ink reads on the lighter tones, the background on the darker ones
+    onAmber: '#111827',
+    onGreen: '#111827',
+    onViolet: '#ffffff',
+    onMute: '#ffffff',
     ...app(), // the bold style is the body's family: the headings share its faces
   })
   assert.deepEqual(facesOf(look), [
@@ -105,13 +133,17 @@ test('an app with no saturated colour: the accent and the four tones are grimoir
     ink: '#1a1a1a',
     mute: '#5c5c5c',
     rule: '#d4d4d4',
-    onTone: '#1a1a1a', // the ink reads better than the background on grimoire's light tones
-    onAccent: '#1a1a1a',
     red: G.red,
     slate: G.slate,
     amber: G.amber,
     green: G.green,
     violet: G.violet,
+    onRed: '#1a1a1a', // the ink reads better than the background on grimoire's light tones
+    onSlate: '#1a1a1a',
+    onAmber: '#1a1a1a',
+    onGreen: '#1a1a1a',
+    onViolet: '#1a1a1a',
+    onMute: '#fafafa',
     ...app(),
   })
   assert.deepEqual(facesOf(look), [['sans', 'IBMPlexSans', 'assets/fonts/IBMPlexSans-Regular.ttf', '1 1000', 'truetype']])
@@ -133,13 +165,17 @@ test('an app whose ink fails the 4.5:1 floor: its background, ink and surfaces a
     ink: G.ink,
     mute: G.mute,
     rule: G.rule,
-    onTone: G.bg,
-    onAccent: G.ink,
     red: '#e11d48',
     slate: '#0284c7',
     amber: '#d97706',
     green: '#16a34a',
     violet: '#7c3aed',
+    onRed: '#ffffff',
+    onSlate: '#000000',
+    onAmber: G.bg,
+    onGreen: G.bg,
+    onViolet: G.ink,
+    onMute: G.bg,
     ...app(),
   })
   const why = 'the ink #a3a3a3 on the background #ffffff is 2.52:1, under the 4.5:1 floor'
@@ -150,6 +186,8 @@ test('an app whose ink fails the 4.5:1 floor: its background, ink and surfaces a
     { what: 'look.panel', used: G.panel, why: surface },
     { what: 'look.mute', used: G.mute, why: surface },
     { what: 'look.rule', used: G.rule, why: surface },
+    { what: 'look.onRed', used: '#ffffff', why: 'no text colour of the app reads on the accent, #e11d48, at 4.5:1 (the best, #e9eef0, is 4.02:1)' },
+    { what: 'look.onSlate', used: '#000000', why: 'no text colour of the app reads on the slate, #0284c7, at 4.5:1 (the best, #10191e, is 4.35:1)' },
   ])
   assert.equal(look.contrast['ink/bg'], 15.22, 'the contrast the video shows: grimoire\'s')
 })
@@ -161,7 +199,7 @@ test('an app with a missing face: the system font stack, named, for the body and
   assert.equal(look.look.bg, '#101418', 'the colours still hold')
   assert.equal(look.look.red, '#f97316')
   assert.deepEqual(look.faces, [])
-  assert.deepEqual(look.fallbacks, [
+  assert.deepEqual(faceFallbacks(look), [
     { what: 'look.sans', used: 'the system font stack', why: `assets/fonts/Brand-Regular.ttf is not in the repository (no ${path.join(look.root, 'assets/fonts/Brand-Regular.ttf')})` },
     { what: 'look.serif', used: 'the system font stack', why: 'the most used bold text style (the system font, 24px at 700) draws the system font' },
   ])
@@ -177,10 +215,60 @@ test('a face outside the repository, or a file that is not a font, is a missing 
   writeFileSync(path.join(root, 'assets/fonts/Sora-Bold.ttf'), 'not a font at all')
   const look = reel.lookOfCatalog(raw, { catalog: 'catalog.json', root, name: 'edge' })
   assert.deepEqual(look.faces, [])
-  assert.deepEqual(look.fallbacks, [
+  assert.deepEqual(faceFallbacks(look), [
     { what: 'look.sans', used: 'the system font stack', why: `../outside/Inter-Regular.ttf lies outside the repository (${root})` },
     { what: 'look.serif', used: 'the system font stack', why: 'assets/fonts/Sora-Bold.ttf is not a font file a page loads (not TrueType, OpenType, WOFF or WOFF2)' },
   ])
+})
+
+test('a face over 8 MB is refused for the system font; a folder named ..fonts is still inside the repository', () => {
+  const raw = catalogOf('dark')
+  const root = writeFonts(raw, temp('weigh'))
+  truncateSync(path.join(root, 'assets/fonts/Sora-Bold.ttf'), 9 * 2 ** 20) // its first bytes stay a font's
+  mkdirSync(path.join(root, '..fonts'))
+  cpSync(path.join(root, 'assets/fonts/Inter-Regular.ttf'), path.join(root, '..fonts/Inter-Regular.ttf'))
+  raw.tokens.textStyles[0].face = '..fonts/Inter-Regular.ttf'
+  const look = reel.lookOfCatalog(raw, { catalog: 'catalog.json', root, name: 'weigh' })
+  assert.equal(look.faces[0].file, '..fonts/Inter-Regular.ttf')
+  assert.deepEqual(look.faces.map((f) => f.role), ['sans', 'sans', 'sans'])
+  assert.deepEqual(faceFallbacks(look), [{ what: 'look.serif', used: 'the system font stack', why: 'assets/fonts/Sora-Bold.ttf weighs 9.0 MB, over the 8 MB a face may weigh' }])
+})
+
+test('a light tone beside a dark one: each pill and each mark wears the on-colour of its own tone, at 4.5:1', () => {
+  const raw = lightAndDark()
+  const look = reel.lookOfCatalog(raw, { catalog: 'catalog.json', root: writeFonts(raw, temp('tones')), name: 'tones' })
+  assert.equal(look.look.amber, '#fde047')
+  assert.equal(look.look.violet, '#4c1d95')
+  for (const t of TONES) assert.ok(reel.contrastOf(look.look[onOf(t)], look.look[t]) >= 4.5, `${onOf(t)} ${look.look[onOf(t)]} on ${t} ${look.look[t]}`)
+  assert.equal(look.look.onAmber, '#0b1120', 'the app\'s background, on its light amber')
+  assert.equal(look.look.onViolet, '#ffffff', 'the app\'s own white text, on its dark violet')
+  const storyboard = {
+    title: 'Tones',
+    chapters: [{ id: 'a', title: 'A', scenes: [
+      { kind: 'points', heading: 'H', points: ['One'], pill: { text: 'Light', tone: 'amber' } },
+      { kind: 'status', heading: 'S', rows: [{ mark: 'done', text: 'Done' }, { mark: 'extra', text: 'Extra' }] },
+    ] }],
+  }
+  const [points, status] = reel.planScenes(storyboard, FIXTURES)
+  const pill = reel.sceneHtml(storyboard, points, 1, { ...look.look, name: 'tones' })
+  assert.match(pill, /--on-amber:#0b1120;/)
+  assert.match(pill, /<span class="pill pop" style="background:var\(--amber\);color:var\(--on-amber\);/)
+  const marks = reel.sceneHtml(storyboard, status, 1, { ...look.look, name: 'tones' })
+  assert.match(marks, /<i class="m" style="background:var\(--green\)"><svg [^>]*stroke="var\(--on-green\)"/)
+  assert.match(marks, /<i class="m" style="background:var\(--violet\)"><svg [^>]*stroke="var\(--on-violet\)"/)
+})
+
+test('every text pair the look reports reads at 4.5:1 or is named in its fallbacks; the accent and the tones on the background are shown', () => {
+  const raw = lightAndDark()
+  const looks = [...['dark', 'light', 'grey', 'low-ink', 'no-face'].map((name) => lookOf(name)), reel.lookOfCatalog(raw, { catalog: 'c', root: temp('pairs'), name: 'tones' })]
+  for (const look of looks) {
+    assert.deepEqual(Object.keys(look.contrast), [...FLOORED, ...SHOWN])
+    for (const pair of [...FLOORED, ...SHOWN]) {
+      const [a, b] = pair.split('/')
+      assert.equal(look.contrast[pair], Math.round(reel.contrastOf(look.look[a], look.look[b]) * 100) / 100, `${look.name}: ${pair}`)
+    }
+    for (const pair of FLOORED) assert.ok(look.contrast[pair] >= 4.5 || look.fallbacks.some((f) => f.what === `contrast.${pair}`), `${look.name}: ${pair} is ${look.contrast[pair]}:1 and named nowhere`)
+  }
 })
 
 test('reel look writes the look file and names its fallbacks; a call or a file it cannot read is refused', async () => {
@@ -223,27 +311,34 @@ test('a render refuses a look file that is not one, before it waits on the machi
   assert.doesNotMatch(r.stderr, /waiting/)
 })
 
-test('a look\'s faces are embedded in the page as data: URLs, so the page still loads nothing from the network', () => {
+test('a look\'s faces are embedded in the page as data: URLs, each checked again: one gone, one moved outside, a path never trusted', () => {
   const look = lookOf('dark')
+  const outside = temp('outside')
+  writeFileSync(path.join(outside, 'Other.otf'), Buffer.concat([Buffer.from('OTTO', 'latin1'), Buffer.alloc(60, 1)]))
   const file = path.join(look.root, 'look.json')
-  writeFileSync(file, JSON.stringify(look))
+  const faces = look.faces.map((f) => ({ ...f }))
+  faces[0].path = path.join(outside, 'Other.otf') // the path in the file is not read: the root and the file are
+  faces[3].file = path.relative(look.root, path.join(outside, 'Other.otf'))
+  writeFileSync(file, JSON.stringify({ ...look, faces }))
   rmSync(path.join(look.root, 'assets/fonts/Inter-Medium.ttf'))
   const worn = reel.readLook(file)
-  // the face that went missing since `reel look` is dropped and named
+  // a face that went missing since `reel look`, or that now lies outside the repository, is dropped and named
   assert.deepEqual(worn.faces.map((f) => [f.file, f.status]), [
     ['assets/fonts/Inter-Regular.ttf', 'unused'],
     ['assets/fonts/Inter-Medium.ttf', 'unread'],
     ['assets/fonts/Inter-SemiBold.ttf', 'unused'],
-    ['assets/fonts/Sora-Bold.ttf', 'unused'],
+    [faces[3].file, 'unread'],
   ])
-  assert.equal(worn.fallbacks.length, 1)
-  assert.match(worn.fallbacks[0].why, /^assets\/fonts\/Inter-Medium\.ttf could not be read: ENOENT/)
+  assert.deepEqual(faceFallbacks(worn), [
+    { what: 'look.sans', used: 'the system font stack', why: `assets/fonts/Inter-Medium.ttf is not in the repository (no ${path.join(look.root, 'assets/fonts/Inter-Medium.ttf')})` },
+    { what: 'look.serif', used: 'the system font stack', why: `${faces[3].file} lies outside the repository (${look.root})` },
+  ])
   const storyboard = JSON.parse(readFileSync(path.join(FIXTURES, 'every-kind.json'), 'utf8'))
   const [t] = reel.planScenes(storyboard, FIXTURES)
   const html = reel.sceneHtml(storyboard, t, storyboard.chapters.length, worn.look)
   assert.match(html, /@font-face\{font-family:"reel-sans";src:url\(data:font\/ttf;base64,AAEAAA[A-Za-z0-9+/=]*\) format\("truetype"\);font-weight:1 450;font-style:normal;font-display:block\}/)
-  assert.match(html, /@font-face\{font-family:"reel-serif";src:url\(data:font\/ttf;base64,[A-Za-z0-9+/=]+\) format\("truetype"\);font-weight:1 1000;/)
-  assert.equal((html.match(/@font-face/g) ?? []).length, 3)
+  assert.equal((html.match(/@font-face/g) ?? []).length, 2)
+  assert.doesNotMatch(html, /font-family:"reel-serif"|T1RUTw/, 'neither the face outside nor the file its path named is embedded')
   assert.match(html, /--bg:#0b1120;.*--red:#6366f1;.*--sans:"reel-sans", ui-sans-serif/)
   assert.doesNotMatch(html, /https?:/i)
 })

@@ -475,7 +475,10 @@ Ask it only once Sigma has built a board: an app of the `sigma` block has `<capt
 
 Ask once whether the prototype skill may read this project's past conversations. The default is off.
 
-- Say what it reads: only this project's own Claude Code sessions, the folders under `~/.claude/projects/` whose name encodes the project's path, its worktrees included. Never another project's.
+- Say what it reads: only this project's own Claude Code sessions under `~/.claude/projects/`. A folder's name encodes a path: `/Users/me/shop` is `-Users-me-shop`. Two kinds of folder count, matched exactly:
+  - the folder named the project's encoded path, and nothing longer;
+  - its worktrees' folders: the encoded path, then `--claude-worktrees-`, then the worktree's name.
+- A folder that only starts with the encoded path is another project's, such as `-Users-me-shop-admin`. It is never read.
 - Say how: a read-only scout reads them on this machine, and each answer it takes from them cites the session and its date.
 - The answer is `prototype.conversations`: `true` on a yes, `false` on anything else.
 

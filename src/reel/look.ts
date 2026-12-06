@@ -9,15 +9,19 @@
 //   the rule        the most used border colour
 //   the accent      the most used saturated tint or background colour (the templates' `red`)
 //   the tones       slate, amber, green and violet: the palette's colour nearest each one's hue
+//   the on-colours  what is drawn on each tone and on the muted ink (a pill's text, a mark): the app's
+//                   text colour that reads best on it, else pure black or white
 //   the faces       the most used text style's font file for the body, the most used bold one's for
 //                   the headings, read from the repository and loaded with @font-face
 // A colour drawn translucent is laid on the background first. "Reads on" means a contrast of 4.5:1 or
-// more. When the ink fails it on the background, the background, the ink and the surfaces read against
-// them fall back to grimoire's. Every token the catalog cannot give falls back, and the look file names
-// each one with why. A render that wears the look copies those into its report, with the faces Chrome
-// could not load.
+// more, the floor every text pair holds: the ink on the background and on the panel, the muted ink on
+// the background, and each on-colour on its tone. When the ink fails it on the background, the
+// background, the ink and the surfaces read against them fall back to grimoire's. The accent and the
+// tones on the background are shown in the contrasts, with no floor (D14). Every token the catalog
+// cannot give falls back, and the look file names each one with why. A render that wears the look
+// copies those into its report, with the faces Chrome could not load.
 import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { GRIMOIRE_LOOK } from './scenes.ts'
 import type { Look } from './scenes.ts'
 
@@ -29,16 +33,23 @@ export const SATURATED_CHROMA = 30
 export const TONE_CHROMA = 20
 /** How far, in degrees of hue, a palette colour may lie from a tone's own to stand for it. */
 export const TONE_REACH = 30
+/** The most a face's font file may weigh: a page embeds it whole, once per scene. */
+export const FACE_MAX_MB = 8
 /** The system font stack: what draws a face the look cannot load. */
 export const SYSTEM_FONTS = GRIMOIRE_LOOK.sans
 
 export const LOOK_USAGE = 'reel look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]'
 
 /** The colour tokens, in the look file's order. `sans` and `serif` are the faces. */
-export const LOOK_COLORS = ['bg', 'panel', 'deep', 'ink', 'mute', 'rule', 'onTone', 'onAccent', 'red', 'slate', 'amber', 'green', 'violet'] as const
+export const LOOK_COLORS = ['bg', 'panel', 'deep', 'ink', 'mute', 'rule', 'red', 'slate', 'amber', 'green', 'violet', 'onRed', 'onSlate', 'onAmber', 'onGreen', 'onViolet', 'onMute'] as const
 type ColorKey = (typeof LOOK_COLORS)[number]
 type ToneKey = 'slate' | 'amber' | 'green' | 'violet'
 const TONE_KEYS: readonly ToneKey[] = ['slate', 'amber', 'green', 'violet']
+/** Each fill a pill or a mark sits on, the token drawn on it, and what the look file calls the fill. */
+const ON_FILLS = [['red', 'onRed', 'the accent'], ['slate', 'onSlate', 'the slate'], ['amber', 'onAmber', 'the amber'], ['green', 'onGreen', 'the green'], ['violet', 'onViolet', 'the violet'], ['mute', 'onMute', 'the muted ink']] as const
+/** The text pairs held to the floor, then the pairs shown without one: the accent and the tones, as text on the background. */
+const FLOORED_PAIRS: readonly (readonly [ColorKey, ColorKey])[] = [['ink', 'bg'], ['ink', 'panel'], ['mute', 'bg'], ...ON_FILLS.map(([fill, on]) => [on, fill] as const)]
+const SHOWN_PAIRS: readonly (readonly [ColorKey, ColorKey])[] = (['red', ...TONE_KEYS] as const).map((tone) => [tone, 'bg'] as const)
 
 export type LookFallback = { what: string; used: string; why: string }
 export type FaceFormat = 'truetype' | 'opentype' | 'woff' | 'woff2'
@@ -174,18 +185,22 @@ export function catalogTokens(raw: unknown): { colors: PaletteColor[]; styles: T
 
 // ── the faces ──
 
-/** A font file of the repository, checked: inside it, a file, and one of the four formats a page loads. */
+/** A font file of the repository, checked: inside it, a file of 8 MB at most, and one of the four formats a page loads. */
 export function faceFile(root: string, file: string): { path: string; format: FaceFormat } | { why: string } {
   const path = resolve(root, file)
   let real: string
+  let size: number
   try {
     real = realpathSync(path)
-    if (!statSync(real).isFile()) return { why: `${file} is not a file (${path})` }
+    const stat = statSync(real)
+    if (!stat.isFile()) return { why: `${file} is not a file (${path})` }
+    size = stat.size
   } catch {
     return { why: `${file} is not in the repository (no ${path})` }
   }
   const inside = relative(realpathSync(root), real)
-  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return { why: `${file} lies outside the repository (${root})` }
+  if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return { why: `${file} lies outside the repository (${root})` }
+  if (size > FACE_MAX_MB * 2 ** 20) return { why: `${file} weighs ${(size / 2 ** 20).toFixed(1)} MB, over the ${FACE_MAX_MB} MB a face may weigh` }
   const head = Buffer.alloc(4)
   const fd = openSync(real, 'r')
   try {
@@ -300,7 +315,8 @@ export function lookOfCatalog(raw: unknown, { catalog, root, name }: { catalog: 
       look.panel = drawnOn(panelPick.id, bg)
       from.panel = told(panelPick, 'the next opaque background the ink reads on')
     } else {
-      look.panel = mixColors(bg, ink, 0.06)
+      const t = [0.06, 0.04, 0.02].find((x) => contrastOf(ink, mixColors(bg, ink, x)) >= CONTRAST_FLOOR) ?? 0
+      look.panel = mixColors(bg, ink, t)
       from.panel = 'a mix of the background and the ink'
       fall('panel', look.panel, `no other opaque background colour, not saturated, carries the ink at ${CONTRAST_FLOOR}:1: a mix of the background and the ink`)
     }
@@ -368,28 +384,32 @@ export function lookOfCatalog(raw: unknown, { catalog, root, name }: { catalog: 
     fall(tone, G[tone], `no colour of the palette (chroma ${TONE_CHROMA} or more) lies within ${TONE_REACH}° of its hue (${Math.round(lchOf(G[tone]).h)}°)`)
   }
 
-  // What is drawn on the accent and on a tone: of the background, the ink and the app's own opaque
-  // text colours (white on its buttons, say), the one that reads best.
-  const tones = [look.red, look.slate, look.amber, look.green, look.violet]
-  const worst = (on: string) => Math.min(...tones.map((t) => contrastOf(on, t)))
+  // What is drawn on each tone, the accent and the muted ink: of the background, the ink and the app's
+  // own opaque text colours (white on its buttons, say), the one that reads best on that fill. When
+  // none reaches the floor, pure black or white does: one of them reads at 4.58:1 or more on any colour.
   const inks = [
     { hex: look.bg, said: 'the background' },
     { hex: look.ink, said: 'the ink' },
     ...withRole('text').filter((c) => rgbaOf(c.id)?.alpha === 1).map((c) => ({ hex: drawnOn(c.id, bg), said: `${c.id}, a text colour of the app` })),
   ]
-  const best = (score: (hex: string) => number) => inks.reduce((a, b) => (score(b.hex) > score(a.hex) ? b : a))
-  const onTone = best(worst)
-  look.onTone = onTone.hex
-  from.onTone = `${onTone.said}: what reads best on the tones`
-  const onAccent = best((hex) => contrastOf(hex, look.red))
-  look.onAccent = onAccent.hex
-  from.onAccent = `${onAccent.said}: what reads best on the accent`
-  const contrast = {
-    'ink/bg': roundRatio(contrastOf(look.ink, look.bg)),
-    'ink/panel': roundRatio(contrastOf(look.ink, look.panel)),
-    'mute/bg': roundRatio(contrastOf(look.mute, look.bg)),
-    'onAccent/red': roundRatio(contrastOf(look.onAccent, look.red)),
-    'onTone/tones': roundRatio(worst(look.onTone)),
+  for (const [fill, on, called] of ON_FILLS) {
+    const best = inks.reduce((a, b) => (contrastOf(b.hex, look[fill]) > contrastOf(a.hex, look[fill]) ? b : a))
+    if (contrastOf(best.hex, look[fill]) >= CONTRAST_FLOOR) {
+      look[on] = best.hex
+      from[on] = `${best.said}: what reads best on ${called}`
+      continue
+    }
+    const black = contrastOf('#000000', look[fill]) >= contrastOf('#ffffff', look[fill])
+    look[on] = black ? '#000000' : '#ffffff'
+    from[on] = black ? 'pure black' : 'pure white'
+    fall(on, look[on], `no text colour of the app reads on ${called}, ${look[fill]}, at ${CONTRAST_FLOOR}:1 (the best, ${best.hex}, is ${roundRatio(contrastOf(best.hex, look[fill]))}:1)`)
+  }
+  const contrast: Record<string, number> = {}
+  for (const [a, b] of [...FLOORED_PAIRS, ...SHOWN_PAIRS]) contrast[`${a}/${b}`] = roundRatio(contrastOf(look[a], look[b]))
+  // the rules above keep each text pair at the floor; one that is not is named, never left silent
+  for (const [a, b] of FLOORED_PAIRS) {
+    const ratio = contrastOf(look[a], look[b])
+    if (ratio < CONTRAST_FLOOR) fallbacks.push({ what: `contrast.${a}/${b}`, used: `${look[a]} on ${look[b]}, as drawn`, why: `it reads at ${roundRatio(ratio)}:1, under the ${CONTRAST_FLOOR}:1 floor` })
   }
 
   // The faces: the body's, then the headings'.
@@ -501,9 +521,11 @@ export type FaceStatus = 'loaded' | 'error' | 'unused' | 'unread'
 export type WornLook = { file: string; look: Look; faces: (LookFace & { status: FaceStatus })[]; contrast: Record<string, number>; fallbacks: LookFallback[] }
 
 /**
- * Reads a look file for a render. Each face's file is read now and embedded in the page as a data: URL,
- * so a page still loads nothing from the network. A face that cannot be read is dropped and named as a
- * fallback. Throws, naming the field, on a file that is not a look.
+ * Reads a look file for a render. Each face's file is checked again as `reel look` checked it (inside
+ * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
+ * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
+ * a page still loads nothing from the network. A face that fails a check or cannot be read is never
+ * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
  */
 export function readLook(file: string): WornLook {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -528,6 +550,8 @@ export function readLook(file: string): WornLook {
   })
   const contrast: Record<string, number> = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
+  const root = raw['root']
+  if (typeof root !== 'string' || !isAbsolute(root)) throw new Error('root: must be an absolute path (the repository the faces come from)')
   const faces: WornLook['faces'] = []
   const rules: string[] = []
   ;(Array.isArray(raw['faces']) ? raw['faces'] : []).forEach((f, i) => {
@@ -535,17 +559,21 @@ export function readLook(file: string): WornLook {
     const role = e?.['role']
     const weight = e?.['weight']
     const format = e?.['format']
-    const path = e?.['path']
-    if (!e || (role !== 'sans' && role !== 'serif') || typeof weight !== 'string' || !/^\d{1,4} \d{1,4}$/.test(weight) || typeof format !== 'string' || !Object.hasOwn(FONT_MIME, format) || typeof path !== 'string' || !isAbsolute(path))
-      throw new Error(`faces[${i}]: must be { role: sans | serif, family, file, path (absolute), weight: "<lo> <hi>", format }`)
-    const face = { role, family: String(e['family'] ?? ''), file: String(e['file'] ?? path), path, weight, format: format as FaceFormat }
+    const faceName = e?.['file']
+    if (!e || (role !== 'sans' && role !== 'serif') || typeof weight !== 'string' || !/^\d{1,4} \d{1,4}$/.test(weight) || typeof format !== 'string' || !Object.hasOwn(FONT_MIME, format) || typeof faceName !== 'string' || faceName === '')
+      throw new Error(`faces[${i}]: must be { role: sans | serif, family, file (in the root), path, weight: "<lo> <hi>", format }`)
+    const checked = faceFile(root, faceName)
+    const face: LookFace = { role, family: String(e['family'] ?? ''), file: faceName, path: resolve(root, faceName), weight, format: 'why' in checked ? (format as FaceFormat) : checked.format }
+    const unread = (why: string): void => {
+      faces.push({ ...face, status: 'unread' })
+      fallbacks.push({ what: `look.${role}`, used: 'the system font stack', why })
+    }
+    if ('why' in checked) return unread(checked.why)
     let bytes: Buffer
     try {
-      bytes = readFileSync(path)
+      bytes = readFileSync(checked.path)
     } catch (error) {
-      faces.push({ ...face, status: 'unread' })
-      fallbacks.push({ what: `look.${role}`, used: 'the system font stack', why: `${face.file} could not be read: ${(error as Error).message}` })
-      return
+      return unread(`${face.file} could not be read: ${(error as Error).message}`)
     }
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)

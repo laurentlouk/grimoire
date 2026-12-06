@@ -715,8 +715,12 @@ and a missing field takes its default.
     The capture folder and the repository come from the app's entry in the `sigma` block.
   - Then `reel render <reel.json> <out.mp4> --look <look.json>` renders in it.
   - The mapping is the design's D14: the background, the panel, the ink, the muted ink, the rule,
-    the accent, the four tones by hue, and the faces from the repository's own font files.
-  - The ink must read on the background at 4.5:1. Under it, the surfaces fall back to grimoire's.
+    the accent, the four tones by hue, and the faces from the repository's own font files (8 MB
+    each at most).
+  - Each tone, the accent and the muted ink get their own on-colour, for a pill's text and a mark:
+    the app's text colour that reads best on it, else pure black or white.
+  - Every text pair holds 4.5:1. When the ink fails it on the background, the surfaces fall back to
+    grimoire's. The accent and the tones on the background are shown in the contrasts, with no floor.
     Every fallback is named in `look.json` and again in the render's report.
 - `personas` (`[]`) changes the five voices of the videos: Ava, Iris, Marc, Leo and Nora.
   - Each entry is `{id, name, role, voice, color, speed?}`: `voice` is a Kokoro voice id

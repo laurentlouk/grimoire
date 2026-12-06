@@ -568,13 +568,18 @@ const GRIMOIRE_LOOK = {
   ink: '#e9eef0',
   mute: '#9fb1b9',
   rule: '#2a3b44',
-  onTone: '#10191e',
-  onAccent: '#ffffff',
   red: '#ff5a4f',
   slate: '#7ab8d6',
   amber: '#f2b84b',
   green: '#6fd3a2',
   violet: '#c9a2ff',
+  // the background on each tone: 5.8:1 on the red at the least
+  onRed: '#10191e',
+  onSlate: '#10191e',
+  onAmber: '#10191e',
+  onGreen: '#10191e',
+  onViolet: '#10191e',
+  onMute: '#10191e',
   sans: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
   serif: 'ui-serif, "New York", "Iowan Old Style", Georgia, serif',
 }
@@ -584,14 +589,19 @@ const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>'
 const md = (s) => esc(s).replace(/\*([^*]+)\*/g, '<em>$1</em>')
 
 const TONE = { red: 'var(--red)', slate: 'var(--slate)', amber: 'var(--amber)', green: 'var(--green)', violet: 'var(--violet)', mute: 'var(--mute)' }
+/** What is drawn on each tone. */
+const ON_TONE = { red: 'var(--on-red)', slate: 'var(--on-slate)', amber: 'var(--on-amber)', green: 'var(--on-green)', violet: 'var(--on-violet)', mute: 'var(--on-mute)' }
+/** A pill: its text on its tone. */
+const pillOf = (text, tone, delay) => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${delay}s">${esc(text)}</span>`
 
 /** The look's tokens as CSS variables, after its own faces. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
 function lookCss(look) {
   const clean = (v) => v.replace(/[;{}<>]/g, '')
   const vars = [
     ['bg', look.bg], ['panel', look.panel], ['deep', look.deep], ['ink', look.ink], ['mute', look.mute], ['rule', look.rule],
-    ['on-tone', look.onTone], ['on-accent', look.onAccent], ['red', look.red], ['slate', look.slate], ['amber', look.amber],
-    ['green', look.green], ['violet', look.violet], ['sans', look.sans], ['serif', look.serif],
+    ['red', look.red], ['slate', look.slate], ['amber', look.amber], ['green', look.green], ['violet', look.violet],
+    ['on-red', look.onRed], ['on-slate', look.onSlate], ['on-amber', look.onAmber], ['on-green', look.onGreen], ['on-violet', look.onViolet],
+    ['on-mute', look.onMute], ['sans', look.sans], ['serif', look.serif],
   ]
   return `${look.faces ?? ''}:root{${vars.map(([k, v]) => `--${k}:${clean(v)}`).join(';')}}`
 }
@@ -628,11 +638,11 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 @keyframes count{from{--n:0}}
 .num{counter-reset:n var(--n);animation:count .9s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,.2s)}
 .num::after{content:counter(n)}
-.pill{display:inline-block;padding:10px 22px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--on-tone)}
+.pill{display:inline-block;padding:10px 22px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 `
 
 const KIND = {
-  title: `.tab{display:inline-block;background:var(--red);color:var(--on-accent);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 18px;margin-bottom:40px;align-self:flex-start}
+  title: `.tab{display:inline-block;background:var(--red);color:var(--on-red);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 18px;margin-bottom:40px;align-self:flex-start}
 h1{font-size:104px;line-height:1.02;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}`,
   points: `ul{list-style:none;padding:0;display:grid;gap:22px;max-width:1450px}li{position:relative;padding-left:46px;font-size:38px}
 li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;background:var(--slate)}.pill{margin-top:40px;align-self:flex-start}`,
@@ -661,15 +671,18 @@ li i{width:38px;height:38px;border:3px solid var(--ink);flex:none}.foot{margin-t
   html: '',
 }
 
-const markSvg = (d) =>
-  `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="var(--on-tone)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
+/** Each mark: its drawing, in the on-colour (`currentColor`), and the tone it sits on. */
 const MARK = {
-  done: [markSvg('<path d="M5 12.5l4.5 4.5L19 7.5"/>'), 'var(--green)'],
-  other: [markSvg('<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5V9h-4.5"/>'), 'var(--amber)'],
-  missing: [markSvg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'), 'var(--red)'],
-  extra: [markSvg('<path d="M12 5v14M5 12h14"/>'), 'var(--violet)'],
-  hard: [markSvg('<path d="M12 5.5v8"/><path d="M12 18.2v.1"/>'), 'var(--amber)'],
-  stop: [markSvg('<rect x="7" y="7" width="10" height="10" fill="var(--on-tone)" stroke="none"/>'), 'var(--red)'],
+  done: ['<path d="M5 12.5l4.5 4.5L19 7.5"/>', 'green'],
+  other: ['<path d="M19 12a7 7 0 1 1-2.1-5"/><path d="M19 4.5V9h-4.5"/>', 'amber'],
+  missing: ['<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', 'red'],
+  extra: ['<path d="M12 5v14M5 12h14"/>', 'violet'],
+  hard: ['<path d="M12 5.5v8"/><path d="M12 18.2v.1"/>', 'amber'],
+  stop: ['<rect x="7" y="7" width="10" height="10" fill="currentColor" stroke="none"/>', 'red'],
+}
+const markOf = (mark) => {
+  const [d, tone] = MARK[mark]
+  return `<i class="m" style="background:${TONE[tone]}"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="${ON_TONE[tone]}" style="color:${ON_TONE[tone]}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">${d}</svg></i>`
 }
 
 const labelOf = (label) => (label ? `<div class="label in">${esc(label)}</div>` : '')
@@ -681,16 +694,16 @@ function sceneBody(s) {
     case 'points':
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
 <ul>${s.points.map((p, i) => `<li class="slide" style="--i:${i}">${md(p)}</li>`).join('')}</ul>
-${s.pill ? `<span class="pill pop" style="background:${TONE[s.pill.tone]};--d:${0.45 + s.points.length * 0.15}s">${esc(s.pill.text)}</span>` : ''}`
+${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}`
     case 'decision': {
       const d = 0.6 + s.why.length * 0.15
       const pill = s.yours
-        ? `<span class="pill pop" style="background:var(--amber);--d:${d}s">Your call</span>`
+        ? pillOf('Your call', 'amber', d)
         : s.oneWay === undefined
           ? ''
           : s.oneWay
-            ? `<span class="pill pop" style="background:var(--red);--d:${d}s">One-way door: yours to decide</span>`
-            : `<span class="pill pop" style="background:var(--slate);--d:${d}s">Easy to undo: the factory decides</span>`
+            ? pillOf('One-way door: yours to decide', 'red', d)
+            : pillOf('Easy to undo: the factory decides', 'slate', d)
       return `${labelOf(s.label)}<p class="q in" style="--i:1">${md(s.question)}</p>
 <div class="card in" style="--i:2"><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="slide" style="--i:${i + 1}">${md(w)}</li>`).join('')}</ul></div>
 ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length * 0.15}s">${s.rejected.map((r) => `<span><s>${esc(r.name)}</s> ${md(r.why)}</span>`).join('')}</div>` : ''}${pill}`
@@ -717,7 +730,7 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
 <div class="row"><div class="slot in" style="--i:2" data-slot="clip"></div>${s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'}</div>`
     case 'status':
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2><div class="rows">${s.rows
-        .map((r, i) => `<div class="r slide" style="--i:${i}"><i class="m" style="background:${MARK[r.mark][1]}">${MARK[r.mark][0]}</i><div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
+        .map((r, i) => `<div class="r slide" style="--i:${i}">${markOf(r.mark)}<div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
         .join('')}</div>`
     case 'stats':
       return `${labelOf(s.label)}${s.heading ? `<h2 class="in" style="--i:1">${md(s.heading)}</h2>` : ''}<div class="grid" style="--k:${s.items.length}">${s.items
@@ -780,15 +793,19 @@ ${cap ? `<p class="cap">${cap}</p>` : ''}
 //   the rule        the most used border colour
 //   the accent      the most used saturated tint or background colour (the templates' `red`)
 //   the tones       slate, amber, green and violet: the palette's colour nearest each one's hue
+//   the on-colours  what is drawn on each tone and on the muted ink (a pill's text, a mark): the app's
+//                   text colour that reads best on it, else pure black or white
 //   the faces       the most used text style's font file for the body, the most used bold one's for
 //                   the headings, read from the repository and loaded with @font-face
 // A colour drawn translucent is laid on the background first. "Reads on" means a contrast of 4.5:1 or
-// more. When the ink fails it on the background, the background, the ink and the surfaces read against
-// them fall back to grimoire's. Every token the catalog cannot give falls back, and the look file names
-// each one with why. A render that wears the look copies those into its report, with the faces Chrome
-// could not load.
+// more, the floor every text pair holds: the ink on the background and on the panel, the muted ink on
+// the background, and each on-colour on its tone. When the ink fails it on the background, the
+// background, the ink and the surfaces read against them fall back to grimoire's. The accent and the
+// tones on the background are shown in the contrasts, with no floor (D14). Every token the catalog
+// cannot give falls back, and the look file names each one with why. A render that wears the look
+// copies those into its report, with the faces Chrome could not load.
 import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 /** The contrast text must keep on what it is drawn on: WCAG's floor for body text. */
 const CONTRAST_FLOOR = 4.5
@@ -798,14 +815,21 @@ const SATURATED_CHROMA = 30
 const TONE_CHROMA = 20
 /** How far, in degrees of hue, a palette colour may lie from a tone's own to stand for it. */
 const TONE_REACH = 30
+/** The most a face's font file may weigh: a page embeds it whole, once per scene. */
+const FACE_MAX_MB = 8
 /** The system font stack: what draws a face the look cannot load. */
 const SYSTEM_FONTS = GRIMOIRE_LOOK.sans
 
 const LOOK_USAGE = 'reel look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]'
 
 /** The colour tokens, in the look file's order. `sans` and `serif` are the faces. */
-const LOOK_COLORS = ['bg', 'panel', 'deep', 'ink', 'mute', 'rule', 'onTone', 'onAccent', 'red', 'slate', 'amber', 'green', 'violet']
+const LOOK_COLORS = ['bg', 'panel', 'deep', 'ink', 'mute', 'rule', 'red', 'slate', 'amber', 'green', 'violet', 'onRed', 'onSlate', 'onAmber', 'onGreen', 'onViolet', 'onMute']
 const TONE_KEYS = ['slate', 'amber', 'green', 'violet']
+/** Each fill a pill or a mark sits on, the token drawn on it, and what the look file calls the fill. */
+const ON_FILLS = [['red', 'onRed', 'the accent'], ['slate', 'onSlate', 'the slate'], ['amber', 'onAmber', 'the amber'], ['green', 'onGreen', 'the green'], ['violet', 'onViolet', 'the violet'], ['mute', 'onMute', 'the muted ink']]
+/** The text pairs held to the floor, then the pairs shown without one: the accent and the tones, as text on the background. */
+const FLOORED_PAIRS = [['ink', 'bg'], ['ink', 'panel'], ['mute', 'bg'], ...ON_FILLS.map(([fill, on]) => [on, fill])]
+const SHOWN_PAIRS = (['red', ...TONE_KEYS]).map((tone) => [tone, 'bg'])
 
 // ── colours ──
 
@@ -917,18 +941,22 @@ function catalogTokens(raw) {
 
 // ── the faces ──
 
-/** A font file of the repository, checked: inside it, a file, and one of the four formats a page loads. */
+/** A font file of the repository, checked: inside it, a file of 8 MB at most, and one of the four formats a page loads. */
 function faceFile(root, file) {
   const path = resolve(root, file)
   let real
+  let size
   try {
     real = realpathSync(path)
-    if (!statSync(real).isFile()) return { why: `${file} is not a file (${path})` }
+    const stat = statSync(real)
+    if (!stat.isFile()) return { why: `${file} is not a file (${path})` }
+    size = stat.size
   } catch {
     return { why: `${file} is not in the repository (no ${path})` }
   }
   const inside = relative(realpathSync(root), real)
-  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return { why: `${file} lies outside the repository (${root})` }
+  if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return { why: `${file} lies outside the repository (${root})` }
+  if (size > FACE_MAX_MB * 2 ** 20) return { why: `${file} weighs ${(size / 2 ** 20).toFixed(1)} MB, over the ${FACE_MAX_MB} MB a face may weigh` }
   const head = Buffer.alloc(4)
   const fd = openSync(real, 'r')
   try {
@@ -1043,7 +1071,8 @@ function lookOfCatalog(raw, { catalog, root, name }) {
       look.panel = drawnOn(panelPick.id, bg)
       from.panel = told(panelPick, 'the next opaque background the ink reads on')
     } else {
-      look.panel = mixColors(bg, ink, 0.06)
+      const t = [0.06, 0.04, 0.02].find((x) => contrastOf(ink, mixColors(bg, ink, x)) >= CONTRAST_FLOOR) ?? 0
+      look.panel = mixColors(bg, ink, t)
       from.panel = 'a mix of the background and the ink'
       fall('panel', look.panel, `no other opaque background colour, not saturated, carries the ink at ${CONTRAST_FLOOR}:1: a mix of the background and the ink`)
     }
@@ -1111,28 +1140,32 @@ function lookOfCatalog(raw, { catalog, root, name }) {
     fall(tone, G[tone], `no colour of the palette (chroma ${TONE_CHROMA} or more) lies within ${TONE_REACH}° of its hue (${Math.round(lchOf(G[tone]).h)}°)`)
   }
 
-  // What is drawn on the accent and on a tone: of the background, the ink and the app's own opaque
-  // text colours (white on its buttons, say), the one that reads best.
-  const tones = [look.red, look.slate, look.amber, look.green, look.violet]
-  const worst = (on) => Math.min(...tones.map((t) => contrastOf(on, t)))
+  // What is drawn on each tone, the accent and the muted ink: of the background, the ink and the app's
+  // own opaque text colours (white on its buttons, say), the one that reads best on that fill. When
+  // none reaches the floor, pure black or white does: one of them reads at 4.58:1 or more on any colour.
   const inks = [
     { hex: look.bg, said: 'the background' },
     { hex: look.ink, said: 'the ink' },
     ...withRole('text').filter((c) => rgbaOf(c.id)?.alpha === 1).map((c) => ({ hex: drawnOn(c.id, bg), said: `${c.id}, a text colour of the app` })),
   ]
-  const best = (score) => inks.reduce((a, b) => (score(b.hex) > score(a.hex) ? b : a))
-  const onTone = best(worst)
-  look.onTone = onTone.hex
-  from.onTone = `${onTone.said}: what reads best on the tones`
-  const onAccent = best((hex) => contrastOf(hex, look.red))
-  look.onAccent = onAccent.hex
-  from.onAccent = `${onAccent.said}: what reads best on the accent`
-  const contrast = {
-    'ink/bg': roundRatio(contrastOf(look.ink, look.bg)),
-    'ink/panel': roundRatio(contrastOf(look.ink, look.panel)),
-    'mute/bg': roundRatio(contrastOf(look.mute, look.bg)),
-    'onAccent/red': roundRatio(contrastOf(look.onAccent, look.red)),
-    'onTone/tones': roundRatio(worst(look.onTone)),
+  for (const [fill, on, called] of ON_FILLS) {
+    const best = inks.reduce((a, b) => (contrastOf(b.hex, look[fill]) > contrastOf(a.hex, look[fill]) ? b : a))
+    if (contrastOf(best.hex, look[fill]) >= CONTRAST_FLOOR) {
+      look[on] = best.hex
+      from[on] = `${best.said}: what reads best on ${called}`
+      continue
+    }
+    const black = contrastOf('#000000', look[fill]) >= contrastOf('#ffffff', look[fill])
+    look[on] = black ? '#000000' : '#ffffff'
+    from[on] = black ? 'pure black' : 'pure white'
+    fall(on, look[on], `no text colour of the app reads on ${called}, ${look[fill]}, at ${CONTRAST_FLOOR}:1 (the best, ${best.hex}, is ${roundRatio(contrastOf(best.hex, look[fill]))}:1)`)
+  }
+  const contrast = {}
+  for (const [a, b] of [...FLOORED_PAIRS, ...SHOWN_PAIRS]) contrast[`${a}/${b}`] = roundRatio(contrastOf(look[a], look[b]))
+  // the rules above keep each text pair at the floor; one that is not is named, never left silent
+  for (const [a, b] of FLOORED_PAIRS) {
+    const ratio = contrastOf(look[a], look[b])
+    if (ratio < CONTRAST_FLOOR) fallbacks.push({ what: `contrast.${a}/${b}`, used: `${look[a]} on ${look[b]}, as drawn`, why: `it reads at ${roundRatio(ratio)}:1, under the ${CONTRAST_FLOOR}:1 floor` })
   }
 
   // The faces: the body's, then the headings'.
@@ -1240,9 +1273,11 @@ function lookMain(argv, log) {
 
 const FONT_MIME = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff', woff2: 'font/woff2' }
 /**
- * Reads a look file for a render. Each face's file is read now and embedded in the page as a data: URL,
- * so a page still loads nothing from the network. A face that cannot be read is dropped and named as a
- * fallback. Throws, naming the field, on a file that is not a look.
+ * Reads a look file for a render. Each face's file is checked again as `reel look` checked it (inside
+ * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
+ * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
+ * a page still loads nothing from the network. A face that fails a check or cannot be read is never
+ * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
  */
 function readLook(file) {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -1267,6 +1302,8 @@ function readLook(file) {
   })
   const contrast = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
+  const root = raw['root']
+  if (typeof root !== 'string' || !isAbsolute(root)) throw new Error('root: must be an absolute path (the repository the faces come from)')
   const faces = []
   const rules = []
   ;(Array.isArray(raw['faces']) ? raw['faces'] : []).forEach((f, i) => {
@@ -1274,17 +1311,21 @@ function readLook(file) {
     const role = e?.['role']
     const weight = e?.['weight']
     const format = e?.['format']
-    const path = e?.['path']
-    if (!e || (role !== 'sans' && role !== 'serif') || typeof weight !== 'string' || !/^\d{1,4} \d{1,4}$/.test(weight) || typeof format !== 'string' || !Object.hasOwn(FONT_MIME, format) || typeof path !== 'string' || !isAbsolute(path))
-      throw new Error(`faces[${i}]: must be { role: sans | serif, family, file, path (absolute), weight: "<lo> <hi>", format }`)
-    const face = { role, family: String(e['family'] ?? ''), file: String(e['file'] ?? path), path, weight, format: format }
+    const faceName = e?.['file']
+    if (!e || (role !== 'sans' && role !== 'serif') || typeof weight !== 'string' || !/^\d{1,4} \d{1,4}$/.test(weight) || typeof format !== 'string' || !Object.hasOwn(FONT_MIME, format) || typeof faceName !== 'string' || faceName === '')
+      throw new Error(`faces[${i}]: must be { role: sans | serif, family, file (in the root), path, weight: "<lo> <hi>", format }`)
+    const checked = faceFile(root, faceName)
+    const face = { role, family: String(e['family'] ?? ''), file: faceName, path: resolve(root, faceName), weight, format: 'why' in checked ? (format) : checked.format }
+    const unread = (why) => {
+      faces.push({ ...face, status: 'unread' })
+      fallbacks.push({ what: `look.${role}`, used: 'the system font stack', why })
+    }
+    if ('why' in checked) return unread(checked.why)
     let bytes
     try {
-      bytes = readFileSync(path)
+      bytes = readFileSync(checked.path)
     } catch (error) {
-      faces.push({ ...face, status: 'unread' })
-      fallbacks.push({ what: `look.${role}`, used: 'the system font stack', why: `${face.file} could not be read: ${(error).message}` })
-      return
+      return unread(`${face.file} could not be read: ${(error).message}`)
     }
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)
@@ -3261,4 +3302,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 f93e8e7fe08ff0525e87bff19cbb41b66a6b65aff779c97389585775fa9c2614 · body 5d0cd47cda4bc2a88b1d909205e3890d7ddc06128901b4cc0f1a8ace7fa5be48 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/run-folder.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/voice.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e1ccb4bcd2b6736dcaa86e223f291a990f6d35621e71dc6f48c4434ebed12c27 · body 7034ff7369d7dddc3f91136505c2caae5ce86986c7109b93bdd543f1405c9612 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/run-folder.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/voice.ts src/reel/cli.ts · do not edit: npm run build
