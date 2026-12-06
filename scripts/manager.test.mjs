@@ -867,7 +867,12 @@ try {
       [{ type: 'redacted', where: 'halt.reason', count: 1 }, { type: 'halt', kind: 'budget', reason: 'output-token cap reached' }, { type: 'run.end', status: 'halted', done: 1, failed: 0, blocked: 0, stillRunning: 0, redacted: 1 }])
     writeRun(MASKED, 'R-summary-only', { project: 'Lost events', status: 'drained', startedAt: at(-2 * DAY), updatedAt: at(-DAY), summary: { redacted: 2 } },
       [{ type: 'run.end', status: 'drained', done: 2, failed: 0, blocked: 0, stillRunning: 0 }])
+    writeRun(MASKED, 'R-masked-closed', { project: 'Closed masked', status: 'drained', startedAt: at(-3 * DAY), updatedAt: at(-2 * DAY) },
+      [{ type: 'redacted', where: 'settle.reason', task: '#3', count: 1 }, { type: 'run.end', status: 'drained', done: 2, failed: 0, blocked: 0, stillRunning: 0, redacted: 1 }, { type: 'run.close', reason: 'shipped', note: 'key rotated', by: 'owner' }])
+    writeRun(MASKED, 'R-masked-live', { project: 'Live masked', status: 'running', startedAt: at(-2 * HOUR), updatedAt: at(-HOUR) },
+      [{ type: 'redacted', where: 'settle.reason', task: '#4', count: 1 }])
     const M = mod.readRuns(MASKED, { sourceId: 'runs', now: NOW })
+    ok(!M.items.some((i) => i.id === 'R-masked-closed') && !M.items.some((i) => i.id === 'R-masked-live'), `a closed run (the owner closed it) and a live one are not listed for a masked credential (${M.items.map((i) => i.id).join(' ')})`)
     const mi = (id) => M.items.find((i) => i.id === id)
     ok(mi('R-masked') && mi('R-masked').masked === '3 credentials masked: settle reason of #12, pr body of api', `a drained run with nothing pending is still listed when it masked a credential, with where (${mi('R-masked') && mi('R-masked').masked})`)
     ok(mi('R-masked').nextStep === "Rotate the masked credentials: the run's logs page says where (/grimoire:logs)", 'its next step is to rotate them, not to resume')

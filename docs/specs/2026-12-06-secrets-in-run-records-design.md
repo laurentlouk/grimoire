@@ -142,6 +142,11 @@ Smallest first.
 | Is the gate's prompt "something that runs"? | Its commands are; the summaries it publishes are data | `gatePrompt`, `orchestrate-loop.js:1449` |
 | Old ledgers? | Masked when read; never rewritten | `priorLearnings`, `orchestrate-loop.js:5081` |
 | A drained run with nothing pending that masked a credential: in the manager? | Yes, under Do, its next step to rotate it: D3's purpose is that the owner learns | `scripts/manager.mjs` `runItems`, `placeRun` (slice 4) |
+| And a run the owner closed, or one still running? | No: a close is the owner's word that it is done, and a live run is still writing | the review; `runItems` |
+| Once per run, across a resumed run's sessions? | Yes: run.json's checkpoint keeps `redacted: {total, seen}`, `seen` a short key per value (FNV-1a hash and length), never the value. A PR's state marker is public: it carries none | the review; `credKey`, the checkpoint |
+| The learning step's prompt in the return value: masked? | Its data, as it is built; the prompt itself is an instruction with a worktree command, kept (D2) | the review; `finalResult`, `crystallizePrompt` |
+| A gating finding cut at 300 characters before it is masked? | Masked first (D6), like every other cut | the review; `noteGating` |
+| A branch like `pk_migrate-users-table-2`, prose like "the cookie: sessions expire after 30 days"? | Kept: a prefixed token needs a random run of 16 or more letters and digits, a cookie's value is `name=value`. Re-measured: 2 false positives on 25,803 lines, both example credentials in docs; none of 12 fakes leaked | the review; the shapes block |
 | Does masking break a reader? | No reader parses a reason's text; resume keys on ids and SHAs | the code lane's readers; `skills/orchestrate/SKILL.md:102–163` |
 
 ## Docs drift fixed

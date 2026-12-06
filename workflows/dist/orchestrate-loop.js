@@ -947,18 +947,24 @@ const CREDENTIAL_SHAPES = [
   [new RegExp(`((?<![\\w-])--?[\\w-]*(?:${CRED_WORD})[\\w-]*(?:\\s+|=)["']?)(${CRED_VALUE})`, 'gi'), true],
   [new RegExp(`((?:token|secret|api[-_]?key|passw(?:or)?d|pwd)["']?\\s*[=:]\\s*["']?(?:(?:bearer|basic)\\s+)?)(${CRED_VALUE})`, 'gi'), true],
   [new RegExp(`(\\bbearer\\s+)(${CRED_VALUE})`, 'gi'), true],
-  [/(\b(?:set-)?cookie["']?\s*[=:]\s*["']?)([^"'`\n]+)/gi, true],
+  [/(\b(?:set-)?cookie["']?\s*[=:]\s*["']?)([\w.-]+=[^"'`\n]+)/gi, true],
   [new RegExp(`([?&](?:[\\w-]*(?:key|token|secret|passw(?:or)?d|signature|auth|credential)[\\w-]*|sig)=)([^&#\\s"'\`)]+)`, 'gi'), true],
   [/(:\/\/)([^\s/@"'`:]*:[^\s/@"'`]+)(?=@)/g, false],
   [/()(\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*)/g, false],
   [/(hooks\.slack\.com\/services\/)([\w/-]+)/gi, false],
-  [/()(\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abpr])[-_](?=[\w-]{0,250}?\d)[\w-]+)/g, false],
+  [/()(\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abpr])[-_](?=[\w-]{0,250}?\d)(?=[\w-]{0,250}?[A-Za-z0-9]{16})[\w-]+)/g, false],
   [/()(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g, false],
   [/()(\bAIza[\w-]{35}\b|\bya29\.[\w-]{20,})/g, false],
   [/()(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))/g, false],
 ]
 const credLike = (v) => v.length >= 8 && /\d/.test(v) && !/^[$<]/.test(v)
 const credentialsSeen = new Set()
+const REDACTED_SEEN_MAX = 500
+const credKey = (v) => {
+  let h = 0x811c9dc5
+  for (const c of v) h = Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0
+  return `${h.toString(16).padStart(8, '0')}:${v.length}`
+}
 let redactedTotal = 0
 const pendingRedactions = []
 function maskText(s, where = null, ctx = null) {
@@ -966,7 +972,8 @@ function maskText(s, where = null, ctx = null) {
   let fresh = 0
   const out = CREDENTIAL_SHAPES.reduce((t, [re, pair]) => t.replace(re, (m, keep, v) => {
     if (pair && !credLike(v)) return m
-    if (!credentialsSeen.has(v)) { credentialsSeen.add(v); fresh++ }
+    const k = credKey(v)
+    if (!credentialsSeen.has(k)) { credentialsSeen.add(k); fresh++ }
     return `${keep}${REDACTED}`
   }), s)
   if (fresh) {
@@ -2945,7 +2952,7 @@ function emit(type, data) {
   }
   const ev = { seq: ++journal.seq, type, tok: spentTokens(), at: '__AT__', attempt: '__ATTEMPT__' }
   const ctx = data ? { task: data.task, repo: data.repo } : null
-  const field = (k, v) => clip(maskText(v, `${type}.${k}`, ctx))
+  const field = (k, v) => clip(v && typeof v === 'object' ? maskDeep(v, `${type}.${k}`, ctx) : maskText(v, `${type}.${k}`, ctx))
   for (const [k, v] of Object.entries(data || {})) ev[k] = Array.isArray(v) ? v.map((x) => field(k, x)) : field(k, v)
   const line = JSON.stringify(ev)
   journal.pending.push({ seq: ev.seq, line })
@@ -3250,6 +3257,11 @@ if (opts.runId !== undefined && opts.runId !== null && opts.runId !== '' && !run
 const FRESH_START = opts.freshStart === true
 if (opts.freshStart !== undefined && typeof opts.freshStart !== 'boolean') log(`⚠ freshStart ${JSON.stringify(opts.freshStart)} ignored — expected true or false; the run resumes from its saved state`)
 const resumeOpt = !FRESH_START && opts.resumeState && typeof opts.resumeState === 'object' ? opts.resumeState : null
+if (resumeOpt && resumeOpt.redacted && typeof resumeOpt.redacted === 'object' && !Array.isArray(resumeOpt.redacted)) {
+  const r = resumeOpt.redacted
+  if (Number.isInteger(r.total) && r.total > 0) redactedTotal = Math.min(r.total, 1e6)
+  for (const k of Array.isArray(r.seen) ? r.seen.slice(-REDACTED_SEEN_MAX) : []) if (typeof k === 'string' && /^[0-9a-f]{8}:\d{1,6}$/.test(k)) credentialsSeen.add(k)
+}
 const claim = opts.claim && typeof opts.claim === 'object' && str(opts.claim.identity) ? { identity: opts.claim.identity.trim() } : null
 const trackerStatusOpt = opts.trackerStatus
 const TRACKER_STATUS = trackerStatusOpt !== false && !(trackerStatusOpt && typeof trackerStatusOpt === 'object' && trackerStatusOpt.enabled === false)
@@ -4469,7 +4481,7 @@ const guardChecks = { checked: 0, passed: 0, reReviewed: 0 }
 const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFindings: 0, advisoryFindings: 0, verifyChecks: 0, overturnedFindings: 0, harnessRouted: 0 }
 const gatingLog = []
 const noteGating = (task, stage, round, gate) => {
-  for (const f of gate.slice(0, 8)) gatingLog.push({ task: task.id, stage, round, severity: f.severity || null, persona: f.persona || null, where: `${f.file || '?'}:${f.line || '?'}`, issue: trim(String(f.issue || ''), 300) })
+  for (const f of gate.slice(0, 8)) gatingLog.push({ task: task.id, stage, round, severity: f.severity || null, persona: f.persona || null, where: `${f.file || '?'}:${f.line || '?'}`, issue: trim(maskText(String(f.issue || ''), 'gating.issue', { task: task.id, repo: task.repo }), 300) })
 }
 const precheckStats = { checked: 0, failed: 0, fixDispatches: 0, exhausted: 0, advisory: 0, unrunnable: 0 }
 const routingStats = { byAgent: {}, byModel: {}, fallbacks: 0, escalations: 0 }
@@ -5552,6 +5564,7 @@ runJsonFor = (final) => ({
     fixRounds: fixRoundsNow(),
     policies: Object.fromEntries([...escalatedPolicies].filter(([id]) => !landedIds.has(id))),
     outputTokensSpent: runSpent(),
+    redacted: { total: redactedTotal, seen: [...credentialsSeen].slice(-REDACTED_SEEN_MAX) },
     lastSeq: journal.seq,
     landed: [...landedIds],
     pending: [...pendingById.keys()],
@@ -7039,7 +7052,7 @@ const learningSignals = () => [
 const learningDigest = (signals) => `
 ## Work from this run's logs
 - Why this run is worth learning from: ${signals.length ? signals.join('; ') : '(no signal: a full pass was asked for)'}
-${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${maskText(g.issue, 'crystallize.issue', { task: g.task })}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
+${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
 - The design spec and the plan are design artifacts, not docs that follow code: where the code now disagrees with one, say so in the report and leave the file as it is.
 `
 let harnessLearning = null
@@ -7173,7 +7186,12 @@ if (modelReport.length)
   log(`◎ data model: ${modelReport.filter((m) => m.kept).length} change(s) to stored data kept${hasDelta ? ` (${modelReport.filter((m) => m.delta === 'added').length} added to the delta ${deltaPath})` : ''}, ${modelReport.filter((m) => !m.kept).length} reverted — each listed with its reason in its PR; none of it blocked the run`)
 if (deltaUnrecorded.length) log(`⚠ data model: ${deltaUnrecorded.map((e) => e.target).join(', ')} kept, not added to the delta ${deltaPath} (no ship or seal wrote it) — re-run, or add ${deltaUnrecorded.length === 1 ? 'it' : 'them'} by hand`)
 bodyReturned = true
-const finalResult = (r) => ({ ...maskDeep(r, 'result'), redacted: redactedTotal })
+const finalResult = (r) => {
+  const m = maskDeep(r, 'result')
+  const next = r.harness && r.harness.next
+  if (next && typeof next.prompt === 'string') m.harness.next.prompt = next.prompt
+  return { ...m, redacted: redactedTotal }
+}
 return finalResult({
   inputs: { specPath, planPath, project },
   dataModel: { delta: hasDelta ? deltaPath : null, changes: modelReport, unrecorded: deltaUnrecorded },
@@ -7239,4 +7257,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 bf37ade16869bae35affe82d00bd9d8e05ed32a76d4162b6f4729151c621f8f4 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 c10a71fe9585863f10b5b3bce24b43370d6a0ab6b7eeb20ccd2dfd5a3cfb30d6 · do not edit: scripts/build-engine.mjs

@@ -1951,26 +1951,32 @@ Every decision is an event.
 live credential into its text. The loop masks it as `«redacted»` in every record it stores or
 publishes:
 
-- every string field of an event, before its clip, and each `reason` before its cut;
+- every string of an event's fields, objects included, before its clip, and each `reason` before
+  its cut;
 - `landed.jsonl`, `run.json` and the return value;
-- the ledger, the draft PR's body, the halt comment, and the data the gate pastes into the PR
-  description;
+- the ledger, the draft PR's body, the halt comment, the note a failed push posts, and the data
+  the gate and the learning step are handed for a PR;
 - the delta entries a ship commits;
 - the learnings read from earlier ledgers, as they come in. A ledger already pushed is never
   rewritten.
 
-What runs is never masked: a command, a script, the gate command, the config. A reference
-(`$NPM_TOKEN`, `<file`) is not a value, and is kept.
+What runs is never masked: a command, a script, the gate command, the config, an agent's
+instructions. The learning step's prompt handed back in the return value is one of them. A
+reference (`$NPM_TOKEN`, `<file`) is not a value, and is kept.
 
 - The shapes are one marked block in the engine (`grimoire:credential-shapes`).
 - Always masked: a URL's `user:password`, a JWT, a private key, a Slack webhook, and the prefixed
-  token forms of the common providers.
+  token forms of the common providers, with a random run of 16 or more letters and digits.
 - Masked when the value has 8 characters or more with a digit: an authorization header, a bearer
-  token, a cookie, and a `name=value`, `name: value`, `--flag value` or query parameter whose name
-  says token, secret, password, API key, auth or credential.
+  token, a cookie's `name=value` pairs, and a `name=value`, `name: value`, `--flag value` or query
+  parameter whose name says token, secret, password, API key, auth or credential.
 - `redacted` (`{where, task?, repo?, count}`): each credential masked for the first time, counted
   once per run. `where` names the record and the field (`settle.reason`, `pr.body`,
   `ledger.learnings.text`). It never carries the value. All are written before `run.end`.
+- A resumed run counts each credential once across its sessions. `run.json`'s checkpoint keeps
+  `redacted: {total, seen}`: `seen` holds a short key per value, its hash and its length, never
+  the value. A run resumed from a PR's state marker on another machine counts afresh: a marker is
+  public, so it carries none.
 - `run.end`, `run.json`'s summary, the ledger and the return value carry `redacted`, the run's
   total.
 - The logs page flags the run, and the manager lists it with where: an agent read a live

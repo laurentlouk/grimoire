@@ -1214,12 +1214,13 @@ const CREDENTIAL_SHAPES = [
   [new RegExp(`((?<![\\w-])--?[\\w-]*(?:${CRED_WORD})[\\w-]*(?:\\s+|=)["']?)(${CRED_VALUE})`, 'gi'), true],
   [new RegExp(`((?:token|secret|api[-_]?key|passw(?:or)?d|pwd)["']?\\s*[=:]\\s*["']?(?:(?:bearer|basic)\\s+)?)(${CRED_VALUE})`, 'gi'), true],
   [new RegExp(`(\\bbearer\\s+)(${CRED_VALUE})`, 'gi'), true],
-  [/(\b(?:set-)?cookie["']?\s*[=:]\s*["']?)([^"'`\n]+)/gi, true],
+  [/(\b(?:set-)?cookie["']?\s*[=:]\s*["']?)([\w.-]+=[^"'`\n]+)/gi, true], // name=value: never "the cookie: sessions expire…"
   [new RegExp(`([?&](?:[\\w-]*(?:key|token|secret|passw(?:or)?d|signature|auth|credential)[\\w-]*|sig)=)([^&#\\s"'\`)]+)`, 'gi'), true],
   [/(:\/\/)([^\s/@"'`:]*:[^\s/@"'`]+)(?=@)/g, false], // a URL's user:password (ssh://git@ keeps its git)
   [/()(\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*)/g, false], // a JWT
   [/(hooks\.slack\.com\/services\/)([\w/-]+)/gi, false],
-  [/()(\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abpr])[-_](?=[\w-]{0,250}?\d)[\w-]+)/g, false],
+  // a provider prefix, then a random run of 16 or more letters and digits: never a branch like pk_migrate-users-table-2
+  [/()(\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|xox[abpr])[-_](?=[\w-]{0,250}?\d)(?=[\w-]{0,250}?[A-Za-z0-9]{16})[\w-]+)/g, false],
   [/()(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)/g, false],
   [/()(\bAIza[\w-]{35}\b|\bya29\.[\w-]{20,})/g, false],
   [/()(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))/g, false],
@@ -1229,7 +1230,15 @@ const credLike = (v) => v.length >= 8 && /\d/.test(v) && !/^[$<]/.test(v)
 // The values masked so far (D3): one credential counts once, wherever it is written. `redactedTotal`
 // goes in the run's summary, the ledger and the return value; each first mask waits in
 // `pendingRedactions` for the next journal event, which is followed by its `redacted` event.
+// A value is kept as a short key (its FNV-1a hash and its length), never itself: run.json's checkpoint
+// carries the keys, so a resumed session does not count a credential an earlier one masked.
 const credentialsSeen = new Set()
+const REDACTED_SEEN_MAX = 500
+const credKey = (v) => {
+  let h = 0x811c9dc5
+  for (const c of v) h = Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0
+  return `${h.toString(16).padStart(8, '0')}:${v.length}`
+}
 let redactedTotal = 0
 const pendingRedactions = []
 // `where` names the record field (settle.reason, fix.issues…), `ctx` its task or repo: the redacted
@@ -1239,7 +1248,8 @@ function maskText(s, where = null, ctx = null) {
   let fresh = 0
   const out = CREDENTIAL_SHAPES.reduce((t, [re, pair]) => t.replace(re, (m, keep, v) => {
     if (pair && !credLike(v)) return m
-    if (!credentialsSeen.has(v)) { credentialsSeen.add(v); fresh++ }
+    const k = credKey(v)
+    if (!credentialsSeen.has(k)) { credentialsSeen.add(k); fresh++ }
     return `${keep}${REDACTED}`
   }), s)
   if (fresh) {
@@ -3768,7 +3778,7 @@ function emit(type, data) {
   const ev = { seq: ++journal.seq, type, tok: spentTokens(), at: '__AT__', attempt: '__ATTEMPT__' }
   const ctx = data ? { task: data.task, repo: data.repo } : null
   // each string masked before its clip (a credential cut in two leaves a piece no shape matches)
-  const field = (k, v) => clip(maskText(v, `${type}.${k}`, ctx))
+  const field = (k, v) => clip(v && typeof v === 'object' ? maskDeep(v, `${type}.${k}`, ctx) : maskText(v, `${type}.${k}`, ctx))
   for (const [k, v] of Object.entries(data || {})) ev[k] = Array.isArray(v) ? v.map((x) => field(k, x)) : field(k, v)
   const line = JSON.stringify(ev) // serialized once: the byte count and the chunk both use it
   journal.pending.push({ seq: ev.seq, line })
@@ -4230,6 +4240,13 @@ if (opts.runId !== undefined && opts.runId !== null && opts.runId !== '' && !run
 const FRESH_START = opts.freshStart === true
 if (opts.freshStart !== undefined && typeof opts.freshStart !== 'boolean') log(`⚠ freshStart ${JSON.stringify(opts.freshStart)} ignored — expected true or false; the run resumes from its saved state`)
 const resumeOpt = !FRESH_START && opts.resumeState && typeof opts.resumeState === 'object' ? opts.resumeState : null
+// A resumed run's count (D3), from run.json's checkpoint (never a PR marker, which is public): its total
+// so far, and the keys of the values it masked, read before anything is masked this session.
+if (resumeOpt && resumeOpt.redacted && typeof resumeOpt.redacted === 'object' && !Array.isArray(resumeOpt.redacted)) {
+  const r = resumeOpt.redacted
+  if (Number.isInteger(r.total) && r.total > 0) redactedTotal = Math.min(r.total, 1e6)
+  for (const k of Array.isArray(r.seen) ? r.seen.slice(-REDACTED_SEEN_MAX) : []) if (typeof k === 'string' && /^[0-9a-f]{8}:\d{1,6}$/.test(k)) credentialsSeen.add(k)
+}
 // Tracker claims: {claim:{identity}} — claim issues at hydration, skip issues someone else
 // has started, hand back what this run claimed and did not land. OFF unless configured.
 const claim = opts.claim && typeof opts.claim === 'object' && str(opts.claim.identity) ? { identity: opts.claim.identity.trim() } : null
@@ -5786,7 +5803,7 @@ const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFi
 // Every gating finding a fix was bought for: the learning step's digest reads them (harnessLearning.next).
 const gatingLog = []
 const noteGating = (task, stage, round, gate) => {
-  for (const f of gate.slice(0, 8)) gatingLog.push({ task: task.id, stage, round, severity: f.severity || null, persona: f.persona || null, where: `${f.file || '?'}:${f.line || '?'}`, issue: trim(String(f.issue || ''), 300) })
+  for (const f of gate.slice(0, 8)) gatingLog.push({ task: task.id, stage, round, severity: f.severity || null, persona: f.persona || null, where: `${f.file || '?'}:${f.line || '?'}`, issue: trim(maskText(String(f.issue || ''), 'gating.issue', { task: task.id, repo: task.repo }), 300) }) // masked before its cut (D6)
 }
 // Precheck telemetry: panel rounds it saved (a FAIL caught before any reviewer ran).
 // `advisory` counts repeated footprint-only FAILs demoted to advisory notes.
@@ -7188,6 +7205,8 @@ runJsonFor = (final) => ({
     // FAST tasks escalated to STRICT and not landed: a resume keeps them STRICT (never FAST twice)
     policies: Object.fromEntries([...escalatedPolicies].filter(([id]) => !landedIds.has(id))),
     outputTokensSpent: runSpent(),
+    // the credentials masked so far, as keys (D3): a resume counts each once
+    redacted: { total: redactedTotal, seen: [...credentialsSeen].slice(-REDACTED_SEEN_MAX) },
     lastSeq: journal.seq,
     landed: [...landedIds],
     pending: [...pendingById.keys()],
@@ -9066,7 +9085,7 @@ const learningSignals = () => [
 const learningDigest = (signals) => `
 ## Work from this run's logs
 - Why this run is worth learning from: ${signals.length ? signals.join('; ') : '(no signal: a full pass was asked for)'}
-${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${maskText(g.issue, 'crystallize.issue', { task: g.task })}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
+${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
 - The design spec and the plan are design artifacts, not docs that follow code: where the code now disagrees with one, say so in the report and leave the file as it is.
 `
 let harnessLearning = null
@@ -9226,7 +9245,14 @@ if (modelReport.length)
 if (deltaUnrecorded.length) log(`⚠ data model: ${deltaUnrecorded.map((e) => e.target).join(', ')} kept, not added to the delta ${deltaPath} (no ship or seal wrote it) — re-run, or add ${deltaUnrecorded.length === 1 ? 'it' : 'them'} by hand`)
 bodyReturned = true // a result is built from here on; nothing more is dispatched (see bodyReturned)
 // The return value is saved as result.json: masked like every record, with the run's total (D1, D3).
-const finalResult = (r) => ({ ...maskDeep(r, 'result'), redacted: redactedTotal })
+// The return value, masked (D1), but for the learning step's prompt it hands on: an instruction with a
+// worktree command, never masked (D2). Its data was masked as it was built (crystallizePrompt).
+const finalResult = (r) => {
+  const m = maskDeep(r, 'result')
+  const next = r.harness && r.harness.next
+  if (next && typeof next.prompt === 'string') m.harness.next.prompt = next.prompt
+  return { ...m, redacted: redactedTotal }
+}
 return finalResult({
   inputs: { specPath, planPath, project }, // the design artifacts this run was built from
   // the design's delta (null: none found) and every change to stored data the implementers reported:

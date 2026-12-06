@@ -19,7 +19,7 @@
 //
 //  Every fake credential is built at run time from pieces: the repository is public and its secret
 //  scanning reads test files too.
-import { run, by, T, impl, payloadOf, heredocs, QUIET, API, sandbox, scriptOf, realRepo, receipt, readFileSync, join, spawnSync } from './support/script-harness.mjs'
+import { run, by, T, impl, payloadOf, heredocs, QUIET, API, sandbox, scriptOf, realRepo, receipt, readFileSync, join, spawnSync, body as ENGINE } from './support/script-harness.mjs'
 import { readdirSync } from 'node:fs'
 import { loadRuns, runOutcome } from '../../scripts/render-logs.mjs'
 import { readRuns } from '../../scripts/manager.mjs'
@@ -114,8 +114,8 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
 {
   const J = journal()
   // nothing that is not a credential is masked: words after "token:", a $VAR, a header named in prose
-  const concerns = 'the Authorization: header is missing; npm publish --token $NPM_TOKEN failed; token: expired; see https://git@example.invalid/x'
-  await run('R5 · prose about credentials is kept: no value, no mask, no count', [T('PROJ-1')],
+  const concerns = 'the Authorization: header is missing; npm publish --token $NPM_TOKEN failed; token: expired; see https://git@example.invalid/x; on grimoire/pk_migrate-users-table-2 the cookie: sessions expire after 30 days'
+  await run('R5 · prose about credentials is kept, and a branch named like a token: no value, no mask, no count', [T('PROJ-1')],
     respond(J, { 'impl:PROJ-1': { status: 'BLOCKED', summary: 'stopped', concerns } }), { args: ARGS('rr-5') })
   const s = J.last('settle', 'PROJ-1')
   eq(s && s.reason, concerns, 'the reason is the concerns, word for word')
@@ -215,16 +215,75 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
 {
   const J = journal()
   const issue = `config.ts hardcodes the key ${FAKE.aws} for the upload client`
+  // the gating log cuts a finding at 300 characters: this key starts at 285, so the cut leaves 15 of
+  // its characters, a piece no shape matches unless it is masked first
+  const long = `${'the upload client is wired wrong; '.repeat(8)}and it sends ${FAKE.openai} in every request`
   let round = 0
   const { prompt, labels } = await run('R10 · the learning step, which writes a PR: the gating finding it is handed is masked, and counted only once',
     [T('PROJ-1')],
     respond(J, { 'fix:PROJ-1:quality#1': impl('bbbbbbb', 'aaaaaaa', 'fixed'), 'guard:PROJ-1#1': { decision: 'RE_REVIEW', reason: 'check it' } },
-      (label) => (/^break-it:PROJ-1\b/.test(label) ? (round++ === 0 ? { verdict: 'FAIL', findings: [{ severity: 'blocker', file: 'src/config.ts', line: 12, issue }], summary: 'one' } : { verdict: 'PASS', findings: [], summary: 'fixed' }) : undefined)),
+      (label) => (/^break-it:PROJ-1\b/.test(label) ? (round++ === 0 ? { verdict: 'FAIL', findings: [{ severity: 'blocker', file: 'src/config.ts', line: 12, issue }, { severity: 'major', file: 'src/upload.ts', line: 40, issue: long }], summary: 'two' } : { verdict: 'PASS', findings: [], summary: 'fixed' }) : undefined)),
     { args: { ...QUIET, telemetry: { enabled: true }, runId: 'rr-10', builtinEnvChecks: false, trackerStatus: false, crystallize: 'always' } })
   const learn = prompt('crystallize')
   ok(labels.includes('crystallize') && learn.includes('config.ts hardcodes the key «redacted» for the upload client'), 'its digest lists the finding a fix was bought for, masked')
   eq(leaked(learn), [], 'no credential in what it is handed')
-  eq([J.of('redacted').reduce((n, e) => n + e.count, 0), J.of('redacted').filter((e) => /^crystallize/.test(e.where)).length], [1, 0], 'one key, counted once, before: nothing new is counted there')
+  ok(long.indexOf(FAKE.openai) === 285 && !learn.includes(FAKE.openai.slice(0, 12)) && learn.includes('and it sends «redacted»'), 'a key across the cut: masked first, no piece of it handed on (D6)')
+  eq([J.of('redacted').reduce((n, e) => n + e.count, 0), J.of('redacted').filter((e) => /^crystallize/.test(e.where)).length], [2, 0], 'two keys, each counted once, before: nothing new is counted there')
+  eq(J.last('run.end') && J.last('run.end').redacted, 2, 'and run.end says two')
+}
+
+{
+  // The learning step's prompt handed back in the return value ('after', the default) is an
+  // instruction with a worktree command (review finding 3). A workspace path a shape would match:
+  // the command keeps it, as built.
+  const J = journal()
+  const root = '/tmp/ws/token=abcd12345/grimoire'
+  let round = 0
+  const { result } = await run('R11 · the learning step\'s prompt in the return value: the command in it runs as built (D2)',
+    [T('PROJ-1')],
+    respond(J, { 'fix:PROJ-1:quality#1': impl('bbbbbbb', 'aaaaaaa', 'fixed'), 'guard:PROJ-1#1': { decision: 'RE_REVIEW', reason: 'check it' } },
+      (label) => (/^break-it:PROJ-1\b/.test(label) ? (round++ === 0 ? { verdict: 'FAIL', findings: [{ severity: 'major', file: 'src/a.ts', line: 1, issue: 'the retry never stops' }], summary: 'one' } : { verdict: 'PASS', findings: [], summary: 'fixed' }) : undefined)),
+    { args: { ...QUIET, telemetry: { enabled: true }, runId: 'rr-11', root, crystallizeIsolation: false, builtinEnvChecks: false, trackerStatus: false } })
+  const next = result.harness && result.harness.next
+  ok(!!next && next.prompt.includes(`git -C ${root} worktree add ${root}/.worktrees/crystallize-`), `the worktree command keeps the workspace path, unmasked${next ? '' : ' (no next step handed back)'}`)
+}
+{
+  // A resumed run counts a credential once across its sessions (review finding 4): run.json's
+  // checkpoint keeps a short key per masked value, never the value.
+  const JA = journal()
+  const concerns = `the client call failed: curl -H 'Authorization: Bearer ${FAKE.openai}' https://api.example.invalid/v1 returned 401`
+  await run('R12 · session 1 masks a bearer token', [T('PROJ-1')],
+    respond(JA, { 'impl:PROJ-1': { status: 'BLOCKED', summary: 'stuck', concerns } }), { args: ARGS('rr-12') })
+  const cp = (JA.runJsons.map((r) => JSON.parse(r)).filter((r) => r.status !== 'running').pop() || {}).checkpoint || {}
+  ok(cp.redacted && cp.redacted.total === 1 && cp.redacted.seen.length === 1 && /^[0-9a-f]{8}:\d+$/.test(cp.redacted.seen[0]), `the checkpoint keeps the total and a key per value (${JSON.stringify(cp.redacted)})`)
+  eq(leaked(JSON.stringify(cp)), [], 'never the value')
+  const JB = journal()
+  await run('R12 · session 2 resumes: the same token again, and a new key', [T('PROJ-1')],
+    respond(JB, { 'impl:PROJ-1': { status: 'BLOCKED', summary: 'stuck', concerns: `${concerns}; the upload used ${FAKE.aws}` } }), { args: ARGS('rr-12', { resumeState: cp }) })
+  eq(JB.of('redacted').map((e) => [e.where, e.count]), [['settle.reason', 1]], 'session 2 counts only the new key: the token was counted in session 1')
+  eq(JB.last('run.end') && JB.last('run.end').redacted, 2, "run.end carries the run's total across both sessions")
+  const both = [...JA.of('redacted'), ...JB.of('redacted')].reduce((n, e) => n + e.count, 0)
+  eq(both, 2, "the two sessions' redacted events sum to the same total, as the logs page reads them")
+}
+{
+  // A cookie header holds name=value pairs (review finding 5): those are masked, to the end of the line.
+  const J = journal()
+  const cookie = `session=${'q'.repeat(4)}${['7', 'Lw'].join('')}${'z9'.repeat(10)}; theme=dark`
+  await run('R13 · a cookie header in the concerns: masked', [T('PROJ-1')],
+    respond(J, { 'impl:PROJ-1': { status: 'BLOCKED', summary: 'stuck', concerns: `the request sent Cookie: ${cookie}` } }), { args: ARGS('rr-13') })
+  const s = J.last('settle', 'PROJ-1')
+  eq(s && s.reason, 'the request sent Cookie: «redacted»', 'its pairs masked')
+}
+{
+  // An event field that holds an object (review finding 6): none does today, so one is injected.
+  const J = journal()
+  const at = "for (const c of claimedElsewhere) emit('claim', { task: c.id, action: 'skip', by: c.by })"
+  const source = ENGINE.replace(at, `emit('probe', { task: 'PROJ-1', detail: { note: 'the deploy used ${FAKE.github}', tries: 2, steps: [{ said: 'retried with ${FAKE.aws}' }] } })\n${at}`)
+  ok(source !== ENGINE, 'the probe is injected after run.start')
+  await run('R14 · an event field that holds an object: every string in it masked', [T('PROJ-1')], respond(J), { args: ARGS('rr-14'), source })
+  const p = J.last('probe')
+  eq(p && p.detail, { note: 'the deploy used «redacted»', tries: 2, steps: [{ said: 'retried with «redacted»' }] }, 'its strings masked, its shape and numbers kept')
+  eq(J.of('redacted').map((e) => e.where).sort(), ['probe.detail.note', 'probe.detail.steps.said'], 'each counted where it sat')
 }
 
 // ── 4 · end to end: the journal writer, the ship scripts and the ledger script, run for real ──

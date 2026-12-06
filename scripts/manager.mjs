@@ -969,7 +969,8 @@ export function nextLedger(v, ledger, items = []) {
 // latest run only (by updatedAt, the one /grimoire:orchestrate resumes), read through render-logs'
 // loadRuns and runOutcome: listed when it halted, is still "running" with no journal write for
 // STALE_HOURS, or drained with tasks that need attention (failed, or still running past their
-// limit), or masked a credential in its records (its `masked` line). A drained run with nothing pending, or one still writing its journal, is left out. No dir:
+// limit) or masked a credential in its records (its `masked` line). A drained run with nothing
+// pending, one still writing its journal, and a closed one are left out. No dir:
 // read, nothing there (ok, 0). A dir that can't be read: failed, with the reason.
 export function readRuns(dir, { sourceId = 'runs', now = Date.now() } = {}) {
   if (!existsSync(dir)) return { source: { id: sourceId, status: 'ok', count: 0 }, items: [], live: [] }
@@ -1033,8 +1034,10 @@ export function runItems(rows, sourceId = 'runs') {
     // a whole number, 0 or more, whatever the journal held: the script's own items never fail validation
     const tally = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
     const needsAttention = Math.max(0, Math.trunc(tally(o.tasks?.failed) + tally(o.tasks?.inFlight)))
-    const masked = maskedLine(o) // an agent read a live credential: listed whatever else the run did, so it is rotated
-    if (seen.has(o.runId) || !(o.status === 'halted' || o.stale === true || (o.status === 'drained' && needsAttention > 0) || masked)) continue
+    // an agent read a live credential: a drained run is listed for it alone, so it is rotated. A closed
+    // run is the owner's word that it is done, and a live one is still writing: neither is listed for it.
+    const masked = maskedLine(o)
+    if (seen.has(o.runId) || !(o.status === 'halted' || o.stale === true || (o.status === 'drained' && (needsAttention > 0 || masked)))) continue
     seen.add(o.runId)
     const halt = o.status === 'halted' && Array.isArray(o.halts) && o.halts.length ? o.halts[o.halts.length - 1] : null
     const said = halt ? String(halt.reason ?? '').split('\n')[0].trim() : ''
