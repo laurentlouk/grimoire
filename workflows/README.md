@@ -456,7 +456,7 @@ once spent 6.4 of its 9.2 hours waiting on a 30-second hook before every command
 | `root` | — | the workspace root, an absolute path (`/grimoire:orchestrate` passes it); see below |
 | `deltaPath` | beside the spec | the design's delta, what it changes in stored data (below) |
 | `memoryDir` | `memory` | `harness.md` + `agents/<agent>.md` |
-| `runsDir` | `runs` | where run ledgers are written |
+| `runsDir` | `runs` | where run ledgers are written: on the branch `harness/run-<date>-<slug>`, cut from the remote's default branch and pushed to it |
 | `briefsDir` | `workflows/briefs` | where the dispatch briefs live |
 | `personasDir` | `workflows/personas` | where the review lenses live |
 | `scriptsDir` | next to `briefsDir` (`…/scripts`) | where the journal writer's and the ship lock's files live (`journal-writer.sh`, `ship-lock.sh`); a missing or altered file makes the run carry that text inline |

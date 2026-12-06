@@ -72,7 +72,7 @@ A run directory holds these files.
 
 ### Committed ledgers
 
-`<runsDir>/<date>-<slug>.json` (`runsDir` in `grimoire.config.json`, default `runs`) holds one summary per run: done, needs attention, PRs, learnings, replans, halt. These are shared; the event log is not.
+`<runsDir>/<date>-<slug>.json` (`runsDir` in `grimoire.config.json`, default `runs`) holds one summary per run: done, needs attention, PRs, learnings, replans, halt. Each is committed on its own branch, `harness/run-<date>-<slug>`, cut from the remote's default branch, and pushed: anyone who can read the repository can read it. The event log is not shared.
 
 ### Find the run before you ask
 

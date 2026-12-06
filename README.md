@@ -220,7 +220,7 @@ Every execute run writes a **decision journal**. It records, with the output tok
 - the findings the verifier overturned;
 - every fix, escalation, guard decision, replan, claim, gate and halt.
 
-It lives locally in `.grimoire/runs/<runId>/` (gitignored). It is tagged with the grimoire version and a hash of the briefs, personas and config, so runs can be compared across harness changes. The committed run ledger in `runs/` keeps the summary.
+It lives locally in `.grimoire/runs/<runId>/` (gitignored). It is tagged with the grimoire version and a hash of the briefs, personas and config, so runs can be compared across harness changes. The run ledger keeps the summary: `runs/<date>-<project>.json`, committed on its own branch, `harness/run-<date>-<project>`, and pushed to the remote. Anyone who can read the repository can read it.
 
 `/grimoire:logs`:
 
