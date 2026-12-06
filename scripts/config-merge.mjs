@@ -150,9 +150,11 @@ export function loadCredentialShapes(enginePath = ENGINE) {
 }
 // Only its structural shapes (a PEM private key, an AIza or ya29. Google credential, glpat- and the
 // other provider prefixes, JWTs…): its pair shapes mask a value only when it looks like a credential,
-// where this file's own pairs above and below mask any value. They run after this file's own.
-const ENGINE_MASKS = loadCredentialShapes().filter(([, pair]) => !pair).map(([re]) => [re, `$1${REDACTED}`])
-const MASKS = [
+// where this file's own pairs below mask any value. They run after this file's own, and are read on
+// first use, so importing the module reads nothing; the CLI reads them before it writes or prints.
+let masks = null
+const masksOf = () => masks || (masks = [...OWN_MASKS, ...loadCredentialShapes().filter(([, pair]) => !pair).map(([re]) => [re, `$1${REDACTED}`])])
+const OWN_MASKS = [
   // Authorization: <any scheme word> <value> (Bearer, Basic, token…), the scheme masked with it
   [new RegExp(`(authorization["']?\\s*[=:]\\s*["']?)(?:[A-Za-z][\\w.-]*\\s+)?${VALUE}`, 'gi'), `$1${REDACTED}`],
   // --token X, --password X, --api-key=X, --with-token X; a $VAR or <file names it, so it stays
@@ -171,10 +173,9 @@ const MASKS = [
   // token formats: a known prefix, a run of 20+ characters with a digit in it (not sk-frontend)
   [/\b(?=[\w-]{20})(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|xox[abpr])[-_](?=[\w-]{0,250}?\d)[\w-]+/g, REDACTED],
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REDACTED],
-  ...ENGINE_MASKS,
 ]
 // Masks the secrets of known shapes a value carries, keeping the rest of it.
-export const mask = (s) => MASKS.reduce((t, [re, to]) => t.replace(re, to), s)
+export const mask = (s) => masksOf().reduce((t, [re, to]) => t.replace(re, to), s)
 
 // The printable form of a value: every string under an env or secret-looking key becomes
 // «redacted», any other string is masked. Keys are printed as they are.
@@ -446,6 +447,8 @@ function writeAtomic(abs, text) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2))
+  // the masks first: without the loop's shapes, nothing is written or printed (one line, no stack)
+  try { masksOf() } catch (e) { die(`cannot read the credential shapes: ${e.message}`) }
   const cur = describe(args.current), prop = describe(args.proposed)
   const current = load(cur.abs, { optional: true })
   const proposed = load(prop.abs, { optional: false })

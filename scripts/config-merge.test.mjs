@@ -804,7 +804,10 @@ try {
       ok(got[i] === want, `${shape}: ${JSON.stringify(want)}${got[i] === want ? '' : ` (got ${JSON.stringify(got[i])})`}`)
     })
     const t = cli(d, '--current', 'settings.json', '--proposed', 'proposal.json')
-    ok(t.status === 0 && ![PEM.slice(-60, -30), AIZA.slice(4), YA29.slice(5), GLPAT.slice(6)].some((v) => `${r.stdout}${t.stdout}`.includes(v)), 'no fake credential body appears in the text or the --json output')
+    // the head and the tail of each value: a mask that cut a value short would leave one of them
+    const pieces = [...PEM.split('\n'), AIZA, YA29, GLPAT].flatMap((v) => [v.slice(0, 10), v.slice(-10)])
+    const leaked = pieces.filter((v) => `${r.stdout}${t.stdout}`.includes(v))
+    ok(t.status === 0 && leaked.length === 0, `no head or tail of a fake credential appears in the text or the --json output${leaked.length ? ` (found ${leaked.join(', ')})` : ''}`)
     const on = readFileSync(join(d, 'settings.json'), 'utf8')
     ok(on.includes(AIZA) && on.includes(GLPAT), 'the file itself is untouched: only the printed diff is masked')
 
@@ -816,6 +819,20 @@ try {
     let err = ''
     try { mod.loadCredentialShapes(bare) } catch (e) { err = e.message }
     ok(err.includes(bare) && err.includes('grimoire:credential-shapes'), `an engine with no block is an error naming the file and the block (${err})`)
+
+    // the CLI beside an engine with no block: one line on stderr, exit 1, nothing written
+    const plugin = project()
+    mkdirSync(join(plugin, 'scripts')); mkdirSync(join(plugin, 'workflows'))
+    writeFileSync(join(plugin, 'scripts', 'config-merge.mjs'), readFileSync(SCRIPT, 'utf8'))
+    writeFileSync(join(plugin, 'workflows', 'orchestrate-loop.js'), '// an engine with no shapes block\n')
+    const p = project()
+    writeFileSync(join(p, 'grimoire.config.json'), pretty({ baseBranch: 'origin/main' }))
+    writeFileSync(join(p, 'proposal.json'), pretty({ baseBranch: 'origin/main', memoryDir: 'memory' }))
+    const broken = spawnSync(process.execPath, [join(plugin, 'scripts', 'config-merge.mjs'), '--current', 'grimoire.config.json', '--proposed', 'proposal.json', '--write'], { cwd: p, encoding: 'utf8' })
+    const errLines = broken.stderr.trim().split('\n')
+    ok(broken.status === 1 && errLines.length === 1 && /^config-merge: cannot read the credential shapes: .*orchestrate-loop\.js: no "\/\/ grimoire:credential-shapes start"/.test(errLines[0]) && broken.stdout === '',
+      `the CLI stops in one line, no stack, nothing printed (exit ${broken.status}: ${broken.stderr.trim()})`)
+    same(JSON.parse(readFileSync(join(p, 'grimoire.config.json'), 'utf8')), { baseBranch: 'origin/main' }, 'and --write wrote nothing')
   }
 } finally {
   rmSync(ROOT, { recursive: true, force: true })
