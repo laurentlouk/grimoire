@@ -1108,7 +1108,8 @@ async function checkBeforeRender({ env, log, render, wait, storyboard, title, ou
 // variables (a look's tokens), so a project's own look changes the tokens and never the templates.
 // Every animation is a CSS animation, so the engine pauses them and seeks each frame: nothing reads
 // the real clock. A page loads nothing: no font, image or style is fetched. A stills scene's pictures
-// are read from their files and carried in the page, as data: URLs.
+// are read from their files and carried in the page, as data: URLs, up to 16 MB each.
+import { statSync } from 'node:fs'
 import { extname } from 'node:path'
 
 /** Grimoire's own look: its colours, and the system font stack, as the graph page uses (no face is fetched or bundled). */
@@ -1195,6 +1196,8 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 
 /** A picture taller than this many times its width is a full-length page: it pans in its frame, from its top to its bottom. */
 const STILLS_PAN_RATIO = 3
+/** The largest picture a page carries (16 MB): a larger one is an empty frame that says so, never base64 in the page. */
+const STILLS_MAX_BYTES = 16 * 1024 * 1024
 /** Seconds into a stills scene when a full-length page starts to pan (once its frame has settled), and before its end when it stops. */
 const PAN_AT = 1
 const PAN_TAIL = 0.6
@@ -1221,7 +1224,8 @@ li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;
   clip: `.stage{top:140px}.row{display:grid;grid-template-columns:920px 1fr;gap:56px;align-items:center}.slot{width:920px;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}
 ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}`,
   stills: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:56px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
-.shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule)}
+.shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule);display:grid;place-items:center}
+.shot.none span{font-size:26px;color:var(--mute);padding:0 40px;text-align:center}
 .shot img{display:block;width:100%;height:100%;object-fit:contain}.shot.pan img{object-fit:cover;object-position:50% 0;animation:pan var(--pan) linear ${PAN_AT}s both}
 @keyframes pan{to{object-position:50% 100%}}h2{font-size:56px;margin-bottom:28px}`,
   status: `.rows{display:grid;gap:20px;max-width:1600px}.r{display:grid;grid-template-columns:64px 1fr;gap:22px;align-items:start}
@@ -1261,6 +1265,7 @@ function pngSize(bytes) {
 function stillOf(side, file, sec, i, accent) {
   const label = `<p${accent ? ' class="b"' : ''}>${esc(side.label)}</p>`
   if (file === undefined) return `<figure class="in" style="--i:${i}">${label}<div class="shot none"></div></figure>`
+  if (statSync(file).size > STILLS_MAX_BYTES) return `<figure class="in" style="--i:${i}">${label}<div class="shot none"><span>The picture is over ${STILLS_MAX_BYTES / 1024 / 1024} MB: too large to show</span></div></figure>`
   const bytes = readFileSync(file)
   const size = pngSize(bytes)
   const pan = size !== null && size.height > size.width * STILLS_PAN_RATIO ? ` pan" style="--pan:${Math.max(PAN_MIN, sec - PAN_AT - PAN_TAIL).toFixed(3)}s` : ''
@@ -1394,7 +1399,7 @@ ${cap ? `<p class="cap">${cap}</p>` : ''}
 // tones on the background are shown in the contrasts, with no floor (D14). Every token the catalog
 // cannot give falls back, and the look file names each one with why. A render that wears the look
 // copies those into its report, with the faces Chrome could not load.
-import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, openSync, readSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 
 /** The contrast text must keep on what it is drawn on: WCAG's floor for body text. */
@@ -2345,9 +2350,11 @@ async function readRunFolder(runDirArg, { root, recap }) {
 //      SIGMA_GATE_LOCK_DIR). It runs `sigma recapture --since <base>`, and lets the lock go at the end;
 //   4. the record, <capture>/recaptures/latest.json, gives each state's before and after. Each changed
 //      state is a side-by-side scene (stills). A React Native story's motion clip plays after it.
-// The pictures and clips are copied beside the reel, under screens/. Sigma runs through its CLI
-// (tools/sigma/sigma.mjs, or REEL_SIGMA); its files are read, never its code. With no hub, no sigma
-// block, an app of kind none, or a step that cannot run, the chapter says why. Nothing is guessed.
+// The pictures and clips are copied beside the reel, under screens/; a picture over 16 MB is never
+// shown. Sigma runs through its CLI (tools/sigma/sigma.mjs, or REEL_SIGMA), its files are read, never
+// its code. Each call leads its own process group, held (held.ts) with the gate lock while this process
+// owns it: a SIGINT or SIGTERM kills the group and removes the lock. With no hub, no sigma block, an
+// app of kind none, or a step that cannot run, the chapter says why. Nothing is guessed.
 
 /** Sigma's CLI, beside the engine: the installed plugin is the whole repository. REEL_SIGMA names another (a test's fake). */
 const SIGMA_CLI = fileURLToPath(new URL('../sigma/sigma.mjs', import.meta.url))
@@ -2438,7 +2445,11 @@ function sigmaCheckoutWhy(root, branch) {
 
 // ── Sigma's CLI ──
 
-/** Runs Sigma's CLI with Node, never through a shell. `log`: each line it writes to stderr, as it goes. */
+/**
+ * Runs Sigma's CLI with Node, never through a shell. It leads its own process group, held until it
+ * exits: a signal kills the group, the capture under it included. Once a signal stops the run, it
+ * never resolves, so nothing is written after. `log`: each line it writes to stderr, as it goes.
+ */
 function sigmaCall(cli, args, cwd, env, log) {
   return new Promise((done) => {
     let stdout = ''
@@ -2446,12 +2457,13 @@ function sigmaCall(cli, args, cwd, env, log) {
     let pending = ''
     let settled = false
     const settle = (r) => {
-      if (settled) return
+      if (settled || stopping() !== null) return
       settled = true
       if (log && pending.trim()) log(pending)
       done(r)
     }
-    const child = spawn(process.execPath, [cli, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [cli, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    holdChild(child, true)
     child.stdout.on('data', (d) => (stdout += d.toString()))
     child.stderr.on('data', (d) => {
       stderr += d.toString()
@@ -2515,8 +2527,9 @@ const sigmaAlive = (pid) => {
 /**
  * Takes Sigma's gate lock at `dir` as Sigma's gate does: a folder (mkdir is atomic) with an `owner`
  * file. It waits behind a live holder up to `timeoutMs`, and breaks the lock of a holder that is gone
- * (or of a taker that died before writing its owner). Never a live holder's. Resolves to its release,
- * or to the holder still there.
+ * (or of a taker that died before writing its owner). Never a live holder's. Once it is taken, the
+ * folder is held (held.ts) until its release, so a signal removes it. Resolves to its release, or to
+ * the holder still there.
  */
 async function sigmaTakeGate(dir, owner, { timeoutMs, pollMs = SIGMA_POLL_MS, log }) {
   const deadline = Date.now() + timeoutMs
@@ -2525,9 +2538,11 @@ async function sigmaTakeGate(dir, owner, { timeoutMs, pollMs = SIGMA_POLL_MS, lo
     try {
       mkdirSync(dirname(dir), { recursive: true })
       mkdirSync(dir)
+      holdPath(dir)
       writeFileSync(join(dir, 'owner'), `${JSON.stringify(owner)}\n`)
       return {
         release: () => {
+          dropPath(dir)
           const holder = sigmaHolderOf(dir)
           if (holder !== null && holder !== 'pending' && holder.pid === owner.pid) rmSync(dir, { recursive: true, force: true })
         },
@@ -2567,6 +2582,15 @@ function sigmaWaitMs(env) {
 
 // ── the record ──
 
+/** A file's size in bytes; -1 when it cannot be read (the copy then names why). */
+const sigmaBytes = (file) => {
+  try {
+    return statSync(file).size
+  } catch {
+    return -1
+  }
+}
+
 const sigmaHashOf = (v) => (typeof v === 'string' && SIGMA_HASH.test(v) ? v : null)
 const sigmaImageOf = (v) => {
   const o = sigmaObject(v)
@@ -2605,7 +2629,11 @@ async function sigmaScreens({
   const base = sigmaBaseOf(folder.recap)
   const cli = sigmaString(env.REEL_SIGMA) ?? SIGMA_CLI
   const screens = join(reelDir, 'screens')
-  rmSync(screens, { recursive: true, force: true })
+  try {
+    rmSync(screens, { recursive: true, force: true })
+  } catch {
+    // an old copy left in place is never shown: the storyboard names only this run's pictures
+  }
   const out = []
   let gate = null
   let blocked = null // why no recapture can run in this call, once one could not
@@ -2613,6 +2641,10 @@ async function sigmaScreens({
   try {
     for (const app of hubApps.apps) {
       const none = (why, from = shownConfig) => out.push(item('not-read', `${app.name}: no before and after`, { missing: why, from }))
+      if (app.name.startsWith('-')) {
+        none(`its name starts with "-": Sigma's command line would read it as an option; rename the app in the sigma block`)
+        continue
+      }
       if (app.kind === 'none') {
         out.push(item('cannot-capture', `${app.name}: no screens`, { cause: SIGMA_KIND_NONE, from: shownConfig }))
         continue
@@ -2694,7 +2726,9 @@ async function sigmaScreens({
         continue
       }
 
-      // the recapture, and its record
+      // the recapture, and its record; the board as it stood before tells a new state from one with no earlier picture
+      const earlier = readJsonObject(join(app.captureDir, 'manifest.json'))
+      const earlierStories = Array.isArray(earlier?.stories) ? earlier.stories.map(sigmaObject).filter((x) => x !== null) : null
       const started = Date.now()
       const run = await sigmaCall(cli, ['recapture', '--hub', hub, '--app', app.name, '--since', base], hub, env, log)
       if (run.code !== 0) {
@@ -2716,11 +2750,11 @@ async function sigmaScreens({
       const manifest = readJsonObject(join(app.captureDir, 'manifest.json'))
       const stories = (Array.isArray(manifest?.stories) ? manifest.stories : []).map(sigmaObject).filter((s) => s !== null)
       const storyOf = (id, platform) => stories.find((s) => s.id === id && s.platform === platform) ?? null
+      const sourceOf = (folderName, hash, ext) => join(app.captureDir, folderName, `${hash}.${ext}`)
+      /** Copies a picture or a clip beside the reel; throws on a file error, which the caller names. */
       const copy = (folderName, hash, ext) => {
-        const file = join(app.captureDir, folderName, `${hash}.${ext}`)
-        if (!existsSync(file)) return null
         mkdirSync(screens, { recursive: true })
-        copyFileSync(file, join(screens, `${hash}.${ext}`))
+        copyFileSync(sourceOf(folderName, hash, ext), join(screens, `${hash}.${ext}`))
         return `screens/${hash}.${ext}`
       }
       const unchanged = []
@@ -2747,19 +2781,36 @@ async function sigmaScreens({
           unchanged.push(`${title} (${platform})`)
           continue
         }
-        const kind = before === null ? 'new' : 'changed'
-        const detail = before === null ? `a new state${reached}` : `changed${reached}`
-        const afterFile = copy('images', after.hash, 'png')
-        const beforeFile = before === null ? null : copy('images', before.hash, 'png')
-        if (afterFile === null || (before !== null && beforeFile === null)) {
+        // no earlier picture: a new state only when the board before the recapture held no such state
+        const was = earlierStories?.find((x) => x.id === id && x.platform === platform)
+        const isNew = before === null && earlierStories !== null && was === undefined
+        const kind = isNew ? 'new' : 'changed'
+        const detail = before !== null ? `changed${reached}` : isNew ? `a new state${reached}` : `no earlier picture${was ? ` (its last capture: ${sigmaString(was.status) ?? 'no status'})` : ''}${reached}`
+        const pictures = [after, ...(before === null ? [] : [before])]
+        if (pictures.some((p) => !existsSync(sourceOf('images', p.hash, 'png')))) {
           out.push(item(kind, text, { detail, missing: `its pictures are not all in ${shownPath(join(app.captureDir, 'images'), root)}`, from }))
           continue
         }
+        const huge = pictures.map((p) => ({ hash: p.hash, bytes: sigmaBytes(sourceOf('images', p.hash, 'png')) })).find((p) => p.bytes > STILLS_MAX_BYTES)
+        if (huge) {
+          out.push(item(kind, text, { detail, missing: `its picture ${huge.hash}.png is over ${STILLS_MAX_BYTES / 1024 / 1024} MB (${huge.bytes} bytes): too large to show in a scene`, from }))
+          continue
+        }
         const clipHash = sigmaHashOf(sigmaObject(storyOf(id, platform)?.clip)?.hash)
-        const clip = clipHash === null ? null : copy('clips', clipHash, 'mp4')
-        const tall = [before, after].some((p) => p !== null && p.height > p.width * STILLS_PAN_RATIO)
+        let afterFile
+        let beforeFile
+        let clip
+        try {
+          afterFile = copy('images', after.hash, 'png')
+          beforeFile = before === null ? null : copy('images', before.hash, 'png')
+          clip = clipHash !== null && existsSync(sourceOf('clips', clipHash, 'mp4')) ? copy('clips', clipHash, 'mp4') : null
+        } catch (error) {
+          out.push(item(kind, text, { detail, missing: `its pictures could not be copied beside the reel: ${(error).message}`, from }))
+          continue
+        }
+        const tall = pictures.some((p) => p.height > p.width * STILLS_PAN_RATIO)
         shots += 1
-        out.push(item(kind, text, { detail, from, screen: { app: app.name, platform, state: id, title, before: beforeFile, after: afterFile, clip, tall, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null } }))
+        out.push(item(kind, text, { detail, from, screen: { app: app.name, platform, state: id, title, before: beforeFile, after: afterFile, isNew, clip, tall, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null } }))
       }
       if (unchanged.length) out.push(item('unchanged', `${app.name}: ${sigmaCount(unchanged.length, 'state')} captured again, unchanged`, { detail: unchanged.join(', '), from }))
       renders()
@@ -2780,7 +2831,8 @@ function sigmaScenes(items, persona, placed) {
     const s = i.screen
     if (!s || s.scene === null) return []
     placed[i.id] = s.scene
-    const stills = { kind: 'stills', id: s.scene, ...words, a: s.before ? { label: 'Before', image: s.before } : { label: 'Before: none, a new state' }, b: { label: 'After', image: s.after }, ...(s.tall ? { hold: SIGMA_PAN_HOLD } : {}) }
+    const empty = s.isNew ? 'Before: none, a new state' : 'Before: no earlier picture'
+    const stills = { kind: 'stills', id: s.scene, ...words, a: s.before ? { label: 'Before', image: s.before } : { label: empty }, b: { label: 'After', image: s.after }, ...(s.tall ? { hold: SIGMA_PAN_HOLD } : {}) }
     return s.clip ? [stills, { kind: 'clip', id: s.scene.replace('-shot-', '-motion-'), ...words, clip: s.clip }] : [stills]
   })
 }
@@ -4785,7 +4837,11 @@ export async function main(argv) {
     stopOnSignals(stderrLog)
     return look ? render(a, b, { look }) : run(a, b)
   }
-  if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2), { wait: () => waitOnMachine(process.env, stderrLog) })
+  if (cmd === 'facts' && a === 'out') {
+    // with --sigma it runs Sigma's recapture under the gate lock: a signal kills it and removes the lock
+    if (argv.includes('--sigma')) stopOnSignals(stderrLog)
+    return factsOutMain(argv.slice(2), { wait: () => waitOnMachine(process.env, stderrLog) })
+  }
   if (cmd === 'narrated') return narratedMain(argv.slice(1))
   if (cmd === 'check' && a === undefined) {
     stopOnSignals(stderrLog)
@@ -4804,4 +4860,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e67f519e07d8c77ac10b27fc9216b4e30af4449c697b060dbefe4aa773af7f32 · body 467991cfb7e00fb0ecf4591d7693eed848e0cd7c5c76bb6d8a077118e99598fd · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 0223e8933e7ca1c8cfffdbb11967554ae3cdd1e77dcf14509651df69882aaf07 · body 725a5315ab0b164d061a904b9da54b5418974a7b2e42860ebe88d076a8e13dd9 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

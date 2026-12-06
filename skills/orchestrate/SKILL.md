@@ -436,6 +436,8 @@ When PRs shipped and none of the above holds, crystallize did not finish, and th
 Video out tells the run as a video, made from its files after the recap. Make it without asking for a factory run: the spec the run was built from carries the marker `<!-- grimoire:prototype <id> <variant> -->`. For any other run, make it only when the user asks.
 
 1. Run `node <plugin root>/tools/reel/reel.mjs facts out --run <telemetry.dir>/<runId> --root <workspace>`.
+   - Run it after the recap: the recap records the run's base, from `--base <baseBranch>`.
+   - When the workspace's `grimoire.config.json` has a `sigma` block, add `--sigma <workspace>`: the hub is the project root. "What changed on screen" then shows each changed state before and after, from Sigma's recapture on the run branch.
    - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<runId>-out/`. Call that folder `<dir>`.
    - A script classifies every item, never a model. It prints what the run folder lacks.
 2. Dispatch the narrator once, as one Agent call:

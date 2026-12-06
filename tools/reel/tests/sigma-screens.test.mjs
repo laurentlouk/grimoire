@@ -1,11 +1,14 @@
 // grimoire · tests for video out's screens from Sigma (src/reel/sigma-screens.ts): `reel facts out
 // --sigma <hub>`, with a fake `sigma` (fixtures/sigma/fake-sigma.mjs, run as REEL_SIGMA) that copies
 // the fixture capture (fixtures/sigma/capture: latest.json, small PNGs, one clip). The hub is a temp
-// folder; its shop app is a git repo on the run branch, its watch app of kind none. Real Sigma never runs.
+// folder; its shop app is a git repo on the run branch, its board captured before the run, its watch
+// app of kind none. Real Sigma never runs.
 //   • the fixture capture: one side-by-side scene per changed state, its clip after it, the rest as
 //     rows; Sigma's gate lock held through the recapture only; the files copied beside the reel;
-//   • no hub, Sigma not set up, an app of kind none: the chapter says why, and Sigma is not called;
+//   • a state with no earlier picture that is not new; a picture over 16 MB, one that cannot be copied;
+//   • no hub, Sigma not set up, an app of kind none, an app named like an option: the chapter says why;
 //   • the gate lock held by a live gate (waited for), by a dead one (broken); a busy machine;
+//   • a signal mid-recapture: Sigma and its children killed, the gate lock removed, exit 130 or 143;
 //   • a checkout off the run branch, a run that landed nothing there, no base recorded;
 //   • nothing to capture again, a board not built, a failed recapture, a record from an earlier one;
 //   • a bad --sigma.
@@ -35,14 +38,18 @@ const STATES = JSON.stringify({
   },
 })
 
+/** The board as it stood before the run: the summary and the cart captured, the promo code no state yet. */
+const STORY = (id, title, name, hash, extra = {}) => ({ id, title, name, level: 'screen', platform: 'ios', status: 'captured', image: hash ? { hash, width: 9, height: 16 } : null, failure: null, clip: null, ...extra })
+const BOARD = [STORY('checkout--summary', 'Checkout', 'Summary', '51174918fc0d1b7e'), STORY('cart--empty', 'Cart', 'Empty', 'a116d80a41fe6372'), STORY('cart--full', 'Cart', 'Full', '5255d41ade7b3f79')]
+
 function git(cwd, ...args) {
   const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   return r.stdout.trim()
 }
 
-/** A hub: its config (`sigma: false` leaves the block out), and the shop app's repo on the run branch, one commit past main. */
-function makeHub({ sigma = true, apps = [SHOP, WATCH] } = {}) {
+/** A hub: its config (`sigma: false` leaves the block out), the shop app's repo on the run branch one commit past main, and its board's manifest (`board`). */
+function makeHub({ sigma = true, apps = [SHOP, WATCH], board = BOARD } = {}) {
   const hub = temp('hub')
   const shop = path.join(hub, 'shop')
   mkdirSync(path.join(shop, 'src'), { recursive: true })
@@ -57,6 +64,8 @@ function makeHub({ sigma = true, apps = [SHOP, WATCH] } = {}) {
   writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify(config))
   mkdirSync(path.join(hub, 'sigma'), { recursive: true })
   writeFileSync(path.join(hub, 'sigma', 'shop.capture.json'), JSON.stringify({ outDir: 'sigma/captures/shop' }))
+  mkdirSync(path.join(hub, 'sigma', 'captures', 'shop'), { recursive: true })
+  writeFileSync(path.join(hub, 'sigma', 'captures', 'shop', 'manifest.json'), JSON.stringify({ version: 1, stories: board }))
   return { hub, shop }
 }
 
@@ -80,7 +89,7 @@ function startReel(args, env) {
   child.stdout.on('data', (d) => (stdout += d))
   child.stderr.on('data', (d) => (stderr += d))
   const done = new Promise((resolve) => child.on('close', (code) => resolve({ code, stdout, stderr, child })))
-  return { done, said: () => stderr }
+  return { child, done, said: () => stderr }
 }
 
 /** Resolves once `ready()` holds, checking every 50 ms; fails past 60 s. */
@@ -133,8 +142,8 @@ test('the fixture capture: a side-by-side scene per changed state, its clip afte
     ['cannot-capture', 'watch: no screens', KIND_NONE],
   ])
   const items = facts.items.filter((i) => i.group === 'screens')
-  assert.deepEqual(items[0].screen, { app: 'shop', platform: 'ios', state: 'checkout--summary', title: 'Checkout · Summary', before: 'screens/51174918fc0d1b7e.png', after: 'screens/6934936a5bdb64a8.png', clip: 'screens/66c572b45e87e16b.mp4', tall: false, scene: 'screens-shot-1' })
-  assert.deepEqual(items[1].screen, { app: 'shop', platform: 'ios', state: 'checkout--promo', title: 'Checkout · Promo code', before: null, after: 'screens/d732b8355aa8d3d6.png', clip: null, tall: false, scene: 'screens-shot-2' })
+  assert.deepEqual(items[0].screen, { app: 'shop', platform: 'ios', state: 'checkout--summary', title: 'Checkout · Summary', before: 'screens/51174918fc0d1b7e.png', after: 'screens/6934936a5bdb64a8.png', isNew: false, clip: 'screens/66c572b45e87e16b.mp4', tall: false, scene: 'screens-shot-1' })
+  assert.deepEqual(items[1].screen, { app: 'shop', platform: 'ios', state: 'checkout--promo', title: 'Checkout · Promo code', before: null, after: 'screens/d732b8355aa8d3d6.png', isNew: true, clip: null, tall: false, scene: 'screens-shot-2' })
   const record = path.join('sigma', 'captures', 'shop', 'recaptures', 'latest.json')
   assert.deepEqual(items.map((i) => i.from.endsWith(i.kind === 'cannot-capture' ? path.join(path.basename(hub), 'grimoire.config.json') : record)), Array(5).fill(true), items.map((i) => i.from).join('\n'))
 
@@ -176,6 +185,30 @@ test('the fixture capture: a side-by-side scene per changed state, its clip afte
   assert.ok(reel.planScenes(words, dir).every((t) => (t.stills ?? []).every((s) => existsSync(s.file)) && t.clips.every((c) => existsSync(c.file))))
 })
 
+test('no earlier picture is not a new state; a picture over 16 MB and one that cannot be copied are named', async () => {
+  // the board held the promo code before, but its capture had failed: it is no new state
+  const failedBefore = [...BOARD, STORY('checkout--promo', 'Checkout', 'Promo code', null, { status: 'failed', failure: { class: 'crash', reason: 'the story threw' } })]
+  const earlier = await screensOut({ hub: makeHub({ board: failedBefore }).hub })
+  const promo = earlier.facts.items.find((i) => i.text.startsWith('Checkout · Promo code'))
+  assert.deepEqual([promo.kind, promo.detail, promo.screen.isNew], ['changed', 'no earlier picture (its last capture: failed), reached by src/checkout/Promo.tsx', false])
+  assert.deepEqual(chapterOf(earlier.skeleton).find((s) => s.id === promo.screen.scene).a, { label: 'Before: no earlier picture' })
+
+  // the summary's after picture is over 16 MB: never carried, its reason named, no scene for it
+  const huge = await screensOut({ hub: makeHub().hub, env: () => ({ FAKE_SIGMA_HUGE: '6934936a5bdb64a8' }) })
+  const summary = huge.facts.items.find((i) => i.text.startsWith('Checkout · Summary'))
+  assert.equal(summary.screen, undefined)
+  assert.match(summary.missing, /^its picture 6934936a5bdb64a8\.png is over 16 MB \(16777217 bytes\): too large to show in a scene$/)
+  assert.ok(!existsSync(path.join(huge.dir, 'screens', '6934936a5bdb64a8.png')))
+  assert.deepEqual(chapterOf(huge.skeleton).filter((s) => s.kind === 'stills').map((s) => s.b.image), ['screens/d732b8355aa8d3d6.png'])
+  assert.match(huge.r.stdout, /reel: screens: Checkout · Summary \(shop, ios\): its picture 6934936a5bdb64a8\.png is over 16 MB/)
+
+  // one that cannot be read: the copy's error is named in the chapter, and facts out still writes
+  const locked = await screensOut({ hub: makeHub().hub, env: () => ({ FAKE_SIGMA_UNREADABLE: 'd732b8355aa8d3d6' }) })
+  const shut = locked.facts.items.find((i) => i.text.startsWith('Checkout · Promo code'))
+  assert.equal(shut.screen, undefined)
+  assert.match(shut.missing, /^its pictures could not be copied beside the reel: EACCES: permission denied/)
+})
+
 test('no hub, Sigma not set up, an app of kind none: the chapter says why, and Sigma is not called', async () => {
   const none = await screensOut()
   assert.deepEqual(screensOf(none.facts), [['not-read', 'No before and after', NO_HUB]])
@@ -191,6 +224,11 @@ test('no hub, Sigma not set up, an app of kind none: the chapter says why, and S
   assert.deepEqual(screensOf(watch.facts), [['cannot-capture', 'watch: no screens', KIND_NONE]])
   assert.deepEqual(chapterOf(watch.skeleton).map((s) => [s.kind, s.id]), [['status', 'screens-1']])
   assert.deepEqual(watch.calls, [])
+
+  // an app named like an option never reaches Sigma's command line
+  const dashed = await screensOut({ hub: makeHub({ apps: [{ ...SHOP, name: '--files' }] }).hub })
+  assert.deepEqual(screensOf(dashed.facts), [['not-read', '--files: no before and after', 'its name starts with "-": Sigma\'s command line would read it as an option; rename the app in the sigma block']])
+  assert.deepEqual(dashed.calls, [])
 })
 
 test("Sigma's gate lock: a live gate is waited for, a dead one's lock is broken, a busy machine is named", async () => {
@@ -235,6 +273,45 @@ test("Sigma's gate lock: a live gate is waited for, a dead one's lock is broken,
   const waited = await screensOut({ hub, env: () => ({ REEL_WAIT_LOCKS: busy, REEL_WAIT_TIMEOUT: '0.02' }) })
   assert.deepEqual(screensOf(waited.facts).slice(0, 1), [['not-read', 'shop: no before and after', 'the machine stayed busy: a lock REEL_WAIT_LOCKS names was still held, so nothing was captured again']])
   assert.deepEqual(callsOf(waited.calls).map((c) => c[0]), ['states'])
+})
+
+/** Whether a process lives (a zombie not yet reaped counts as gone once it is). */
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim().charAt(0) !== 'Z'
+  } catch {
+    return false
+  }
+}
+
+test('a signal mid-recapture kills Sigma and its children, removes the gate lock, and exits 130 or 143', async () => {
+  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+    const { hub } = makeHub()
+    const run = makeRun()
+    const pids = path.join(temp('pids'), 'pids')
+    const lock = path.join(temp('lock'), 'gate.lock')
+    const reelRun = startReel(['facts', 'out', '--run', run.dir, '--root', temp('root'), '--recap', run.recap, '--sigma', hub], {
+      ...process.env,
+      CLAUDE_CONFIG_DIR: temp('claude'),
+      REEL_SIGMA: FAKE,
+      REEL_WAIT_LOCKS: '',
+      FAKE_SIGMA_CAPTURE: CAPTURE,
+      FAKE_SIGMA_STATES: STATES,
+      FAKE_SIGMA_RECAPTURE: 'sleep',
+      FAKE_SIGMA_PIDS: pids,
+      SIGMA_GATE_LOCK_DIR: lock,
+    })
+    await until(() => existsSync(pids) && readFileSync(pids, 'utf8').includes(' '), 'the fake recapture starts')
+    assert.ok(existsSync(lock), 'the gate lock is held through the recapture')
+    const [sigma, child] = readFileSync(pids, 'utf8').split(' ').map(Number)
+    reelRun.child.kill(signal)
+    const r = await reelRun.done
+    assert.equal(r.code, code, `${signal}: ${r.stderr}`)
+    assert.match(r.stderr, new RegExp(`reel: stopped by ${signal}`))
+    await until(() => !alive(sigma) && !alive(child), `${signal}: Sigma (pid ${sigma}) and its child (pid ${child}) are killed`)
+    assert.ok(!existsSync(lock), `${signal}: the gate lock is removed`)
+  }
 })
 
 test("the run's own checkout: off the run branch, a repo the run never landed in, no run branch, no base", async () => {

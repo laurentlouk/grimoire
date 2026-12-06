@@ -514,7 +514,11 @@ export async function main(argv: readonly string[]): Promise<number> {
     stopOnSignals(stderrLog)
     return look ? render(a, b, { look }) : run(a, b)
   }
-  if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2), { wait: () => waitOnMachine(process.env, stderrLog) })
+  if (cmd === 'facts' && a === 'out') {
+    // with --sigma it runs Sigma's recapture under the gate lock: a signal kills it and removes the lock
+    if (argv.includes('--sigma')) stopOnSignals(stderrLog)
+    return factsOutMain(argv.slice(2), { wait: () => waitOnMachine(process.env, stderrLog) })
+  }
   if (cmd === 'narrated') return narratedMain(argv.slice(1))
   if (cmd === 'check' && a === undefined) {
     stopOnSignals(stderrLog)

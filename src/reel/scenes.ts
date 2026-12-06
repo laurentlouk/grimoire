@@ -2,8 +2,8 @@
 // variables (a look's tokens), so a project's own look changes the tokens and never the templates.
 // Every animation is a CSS animation, so the engine pauses them and seeks each frame: nothing reads
 // the real clock. A page loads nothing: no font, image or style is fetched. A stills scene's pictures
-// are read from their files and carried in the page, as data: URLs.
-import { readFileSync } from 'node:fs'
+// are read from their files and carried in the page, as data: URLs, up to 16 MB each.
+import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT } from './timing.ts'
 import type { Mark, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
@@ -118,6 +118,8 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 
 /** A picture taller than this many times its width is a full-length page: it pans in its frame, from its top to its bottom. */
 export const STILLS_PAN_RATIO = 3
+/** The largest picture a page carries (16 MB): a larger one is an empty frame that says so, never base64 in the page. */
+export const STILLS_MAX_BYTES = 16 * 1024 * 1024
 /** Seconds into a stills scene when a full-length page starts to pan (once its frame has settled), and before its end when it stops. */
 const PAN_AT = 1
 const PAN_TAIL = 0.6
@@ -144,7 +146,8 @@ li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;
   clip: `.stage{top:140px}.row{display:grid;grid-template-columns:920px 1fr;gap:56px;align-items:center}.slot{width:920px;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}
 ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}`,
   stills: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:56px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
-.shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule)}
+.shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule);display:grid;place-items:center}
+.shot.none span{font-size:26px;color:var(--mute);padding:0 40px;text-align:center}
 .shot img{display:block;width:100%;height:100%;object-fit:contain}.shot.pan img{object-fit:cover;object-position:50% 0;animation:pan var(--pan) linear ${PAN_AT}s both}
 @keyframes pan{to{object-position:50% 100%}}h2{font-size:56px;margin-bottom:28px}`,
   status: `.rows{display:grid;gap:20px;max-width:1600px}.r{display:grid;grid-template-columns:64px 1fr;gap:22px;align-items:start}
@@ -184,6 +187,7 @@ export function pngSize(bytes: Buffer): { width: number; height: number } | null
 function stillOf(side: Still, file: string | undefined, sec: number, i: number, accent: boolean): string {
   const label = `<p${accent ? ' class="b"' : ''}>${esc(side.label)}</p>`
   if (file === undefined) return `<figure class="in" style="--i:${i}">${label}<div class="shot none"></div></figure>`
+  if (statSync(file).size > STILLS_MAX_BYTES) return `<figure class="in" style="--i:${i}">${label}<div class="shot none"><span>The picture is over ${STILLS_MAX_BYTES / 1024 / 1024} MB: too large to show</span></div></figure>`
   const bytes = readFileSync(file)
   const size = pngSize(bytes)
   const pan = size !== null && size.height > size.width * STILLS_PAN_RATIO ? ` pan" style="--pan:${Math.max(PAN_MIN, sec - PAN_AT - PAN_TAIL).toFixed(3)}s` : ''

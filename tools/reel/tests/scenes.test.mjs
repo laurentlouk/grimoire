@@ -1,11 +1,11 @@
 // grimoire · tests for reel's scene pages (src/reel/scenes.ts): every scene kind's page holds no
 // http: or https: URL and links nothing, grimoire's look is the system font stack, and a look's
 // tokens are CSS variables the templates read. A stills scene carries its images in its page, and
-// pans a full-length page from its top to its bottom.
+// pans a full-length page from its top to its bottom; a picture over 16 MB is never carried.
 //   Run:  node tools/reel/tests/scenes.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, truncateSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, makePng, reel, temp } from './support.mjs'
 
@@ -75,4 +75,20 @@ test('a stills scene carries its two images in its page, each under its label, a
   assert.doesNotMatch(html, /https?:|<link\b|@import|\burl\(/i)
   // a side with no image is an empty frame under its label
   assert.match(reel.sceneHtml(storyboard, one, 1), /<figure class="in" style="--i:2"><p>Before: none, a new state<\/p><div class="shot none"><\/div><\/figure>/)
+})
+
+test('a picture over 16 MB is never carried in the page: its side is an empty frame that says so', () => {
+  const dir = temp('huge')
+  const huge = makePng(path.join(dir, 'huge.png'), 9, 16)
+  truncateSync(huge, 16 * 1024 * 1024 + 1) // a sparse file: its size, not its bytes, is over the cap
+  const small = makePng(path.join(dir, 'small.png'), 9, 16)
+  const storyboard = { title: 'Stills', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
+    { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'huge.png' }, b: { label: 'After', image: 'small.png' } },
+  ] }] }
+  const [t] = reel.planScenes(storyboard, dir)
+  t.frames = 150
+  const html = reel.sceneHtml(storyboard, t, 1)
+  assert.ok(html.includes('<figure class="in" style="--i:2"><p>Before</p><div class="shot none"><span>The picture is over 16 MB: too large to show</span></div></figure>'), html)
+  assert.ok(html.includes(`<img src="data:image/png;base64,${readFileSync(small).toString('base64')}" alt="">`))
+  assert.ok(html.length < 1024 * 1024, 'the large picture is not in the page')
 })
