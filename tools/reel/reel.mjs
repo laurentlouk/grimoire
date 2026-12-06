@@ -1245,7 +1245,7 @@ li::before{content:"";position:absolute;left:0;top:.42em;width:18px;height:18px;
 .slot{width:100%;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}h2{font-size:56px;margin-bottom:28px}`,
   clip: `.stage{top:140px}.row{display:grid;grid-template-columns:920px 1fr;gap:56px;align-items:center}.slot{width:920px;aspect-ratio:16/10;background:var(--deep);outline:2px solid var(--rule)}
 ul{list-style:none;padding:0;display:grid;gap:20px}li{font-size:30px;padding-left:34px;position:relative}li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;background:var(--slate)}h2{font-size:56px;margin-bottom:28px}
-.tall{position:absolute;left:0;right:0;top:-10px;bottom:-40px;display:grid;grid-template-columns:auto 1fr;grid-template-rows:100%;gap:72px;align-items:center}.tall .slot{width:auto;height:100%;max-width:900px}.tall .side{padding-bottom:40px}`,
+.tall{position:absolute;left:0;right:0;top:-10px;bottom:-25px;display:grid;grid-template-columns:auto 1fr;grid-template-rows:100%;gap:72px;align-items:center}.tall .slot{width:auto;height:100%;max-width:900px}.tall .side{padding-bottom:40px}`,
   stills: `.pair{display:grid;grid-template-columns:1fr 1fr;gap:56px}.pair p{font-size:28px;font-weight:600;margin-bottom:14px}.pair p.b{color:var(--red)}
 .shot{height:540px;background:var(--deep);outline:2px solid var(--rule);overflow:hidden}.shot.none{background:none;outline:2px dashed var(--rule);display:grid;place-items:center}
 .shot.none span{font-size:26px;color:var(--mute);padding:0 40px;text-align:center}
@@ -1342,7 +1342,8 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
 <div class="pair"><div class="in" style="--i:2"><p>${esc(s.a.label)}</p><div class="slot" data-slot="a"></div></div><div class="in" style="--i:3"><p class="b">${esc(s.b.label)}</p><div class="slot" data-slot="b"></div></div></div>`
     case 'clip': {
       const notes = s.notes?.length ? `<ul>${s.notes.map((n, i) => `<li class="slide" style="--i:${i + 2}">${md(n)}</li>`).join('')}</ul>` : '<div></div>'
-      // a portrait clip (a phone's screen) takes the stage's full height, its words beside it
+      // a portrait clip (a phone's screen) takes the stage's full height, its words beside it: from below the
+      // chapter's track (130) to above the captions (915), whatever its width
       const k = t.clips[0]
       if (k?.w && k.h && k.h > k.w) return `<div class="tall"><div class="slot in" style="--i:2;aspect-ratio:${k.w}/${k.h}" data-slot="clip"></div><div class="side">${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>${notes}</div></div>`
       return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
@@ -5868,7 +5869,13 @@ const probeSeconds = (file) => Number(execFileSync('ffprobe', ['-v', 'error', '-
 
 /** A clip's length, and its picture's size as it plays: a clip turned a quarter has its sides swapped. */
 function probeClip(file) {
-  const p = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_entries', 'format=duration', '-of', 'json', file], { encoding: 'utf8' }))
+  const said = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_entries', 'format=duration', '-of', 'json', file], { encoding: 'utf8' })
+  let p
+  try {
+    p = JSON.parse(said)
+  } catch {
+    throw new Error(`ffprobe printed no JSON for the clip ${file}: ${said.trim().slice(0, 200) || 'nothing'}`)
+  }
   const v = p.streams?.[0]
   const turn = Math.abs(Number(v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0)) % 180 === 90
   const [w, h] = [Number(v?.width) || 0, Number(v?.height) || 0]
@@ -6227,4 +6234,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0dacb0fa4c71c375f2014241e01ec549e4b376d2284755520ddaaf86f1456250 · body 04d9d1b11670cd6d560536cf17e3e05541008b664421c095520a76cfcfa034e0 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 42fd8b4a81110b54bba7feead8c50501fe79f80ee17875d979b9f5fc273ffacf · body 2c54d07ea51314bcbba65b81af41db0851c3a9d61cac604952dcac8bfb490530 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

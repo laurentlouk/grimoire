@@ -218,7 +218,13 @@ const probeSeconds = (file: string): number => Number(execFileSync('ffprobe', ['
 
 /** A clip's length, and its picture's size as it plays: a clip turned a quarter has its sides swapped. */
 function probeClip(file: string): { sec: number; w: number; h: number } {
-  const p = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_entries', 'format=duration', '-of', 'json', file], { encoding: 'utf8' })) as { format?: { duration?: string }; streams?: { width?: number; height?: number; tags?: { rotate?: string }; side_data_list?: { rotation?: number }[] }[] }
+  const said = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-show_entries', 'format=duration', '-of', 'json', file], { encoding: 'utf8' })
+  let p: { format?: { duration?: string }; streams?: { width?: number; height?: number; tags?: { rotate?: string }; side_data_list?: { rotation?: number }[] }[] }
+  try {
+    p = JSON.parse(said) as typeof p
+  } catch {
+    throw new Error(`ffprobe printed no JSON for the clip ${file}: ${said.trim().slice(0, 200) || 'nothing'}`)
+  }
   const v = p.streams?.[0]
   const turn = Math.abs(Number(v?.side_data_list?.find((d) => d.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0)) % 180 === 90
   const [w, h] = [Number(v?.width) || 0, Number(v?.height) || 0]

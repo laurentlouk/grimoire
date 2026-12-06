@@ -249,7 +249,7 @@ test('a portrait clip takes the stage\'s full height; a landscape clip keeps its
   const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
   // a frame late in each scene: the clip has played and holds its last frame
   const [tall, wide] = report.scenes.map((s) => blueHeight(out, s.start + s.sec - 0.4, [640, 360]))
-  // the stage runs from below the chapter's track to above the speaker: 800 of the page's 1080 rows
+  // the slot runs from below the chapter's track to above the captions: 785 of the page's 1080 rows
   assert.ok(tall >= 255, `the portrait clip is ${tall} rows of 360 high`)
   // the wide slot is 920 × 575 on the page: a 16:10 clip fills its height, 575 of 1080 rows
   assert.ok(Math.abs(wide - 192) <= 4, `the landscape clip is ${wide} rows of 360 high`)
