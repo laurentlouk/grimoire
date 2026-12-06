@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.69.0 — Pinned tools: a Chrome, FFmpeg, Node or Kokoro update never quietly changes a video
+
+The last slice of the dark factory's videos (#174, under #164). Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D16), slice 10 of the plan. Chrome updates itself, so an update cannot be stopped: the check detects it instead.
+
+- **`reel check`** records the versions of the tools a render runs, in `<user cache>/grimoire/reel/tools.json`:
+  - Chrome's, as it prints it, for the Chrome a render finds (`REEL_CHROME`, the system's, or Sigma's Chromium);
+  - FFmpeg's, from `ffmpeg -version`;
+  - Node's, the one running the engine;
+  - Kokoro's, from grimoire-voice's `installed.json` (none when it is not installed).
+- **The reference reel,** `tools/reel/reference.json`: every scene kind once, silent, 640 × 360 at 10 fps. Its two clips are FFmpeg's test patterns, made at each check. It renders in about 15 s on the owner's Mac.
+- **The first check stores it,** as `reference.mp4` beside `tools.json`.
+- **When a version changes,** the reference renders again. Each scene's frames are compared with the stored ones through FFmpeg's `ssim` filter, and the summary line's `All` value is the scene's mean SSIM.
+  - At 0.98 or above for every scene, the new versions are recorded, and the new frames become the reference.
+  - Below, the check fails. It names the tools that changed and the scenes that differ, with their SSIM. A scene whose length or kind changed differs too.
+  - On a failure nothing is recorded. The new frames are kept as `reference.failed.mp4`, to watch beside the reference. The fix is a grimoire change.
+- **Grimoire's own engine is pinned too,** by a hash of `tools/reel/reel.mjs` and `reference.json`. When it changes and the tools did not, the reference is rendered and stored again: the tools are those last checked. When both changed, a failed verdict says a difference may be the engine's own.
+- **`reel render` runs the same check first,** once its wait on `REEL_WAIT_LOCKS` is over. Reading the four versions takes a fraction of a second, and the reference renders only when something changed.
+  - A failed check stops the render, and no MP4 is written.
+  - `<out.mp4>.report.json` then says `written: false`, and names the tools and the scenes in `check.changed` and `check.differ`.
+- **Exit codes:** `reel check` exits 0 when the tools are unchanged, stored or passed, and 1 when the check failed or could not run (no Chrome, no FFmpeg).
+- **Lifting a failure without a fix is the owner's call:** removing `tools.json` makes the next check store the reference again.
+- **A limit:** the reference is silent. A Kokoro update is recorded and renders the reference again, but the voices themselves are not compared.
+- **Tests:**
+  - `tools/reel/tests/check.test.mjs`: fake binaries on `PATH` print the versions, FFmpeg's SSIM line is parsed, and the check's course runs on a stand-in render.
+  - `tools/reel/tests/check-render.test.mjs` (`SERIAL`): real renders through the CLI. A fake FFmpeg on `PATH` prints another version and runs the real one. A stored reference whose frames differ stops `reel render`.
+  - The test environment records the machine's tools as checked, so the other render tests render no reference.
+
 ## 0.68.0 — The videos can wear the company's look, and setup asks for the design source
 
 The dark factory's videos can now wear an app's own look, read from Sigma's catalog of its design system. Setup asks three new questions: the design source, the look, and whether past conversations count. Spec `docs/specs/2026-12-05-dark-factory-videos-design.md` (D3, D5, D12, D14), slice 8 of the plan.

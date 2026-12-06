@@ -33,6 +33,12 @@
 //        of 4.5:1, the faces from the repository's font files (--root, the app's repository: the
 //        working folder by default), and every fallback named. Printed, or written to --out.
 //
+//  node tools/reel/reel.mjs check
+//      → the pinned tools (check.ts): Chrome's, FFmpeg's, Node's and Kokoro's versions, against
+//        <user cache>/grimoire/reel/tools.json. When one changed, the reference reel renders and each
+//        scene's frames are compared with the stored ones (SSIM, 0.98 or above). The first check stores
+//        the reference. A render runs the same check first. Exit 0 when the tools pass, 1 when not.
+//
 //  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
 //  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
 //  The machine is shared: a render or a walk first waits while any lock file named in
@@ -47,6 +53,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { checkBeforeRender, checkCommand, checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine } from './check.ts'
 import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
 import { dropPath, holdChild, holdPath, stopOnSignals, stopping } from './held.ts'
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
@@ -100,8 +107,9 @@ export {
   voiceScenes,
   wavSeconds,
 }
+export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -217,8 +225,8 @@ const clipPath = (t: Timed, slot: string): string => `${t.path}.${t.scene.kind =
 type Slot = { name: string; x: number; y: number; w: number; h: number }
 type Fallback = { what: string; used: string; why: string }
 
-/** Renders a storyboard into an MP4 and its report. Resolves to the exit code. */
-export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog, look: lookFile }: { env?: NodeJS.ProcessEnv; log?: Log; look?: string } = {}): Promise<number> {
+/** Renders a storyboard into an MP4 and its report, the tools checked first (`check`). Resolves to the exit code. */
+export async function render(reelFile: string, outArg: string, { env = process.env, log = stderrLog, look: lookFile, check = true }: { env?: NodeJS.ProcessEnv; log?: Log; look?: string; check?: boolean } = {}): Promise<number> {
   let raw: unknown
   try {
     raw = JSON.parse(readFileSync(reelFile, 'utf8'))
@@ -251,6 +259,11 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   }
   const waited = await waitOnMachine(env, log)
   if (waited !== null) return waited
+  if (check) {
+    // the pinned tools (spec D16): cheap, unless a version changed
+    const stopped = await checkBeforeRender({ env, log, storyboard: resolve(reelFile), title: reel.title, out, report: reportPath(out), render: (file, to) => render(file, to, { env, log, check: false }), wait: () => waitOnMachine(env, log) })
+    if (stopped !== null) return stopped
+  }
 
   const fps = reel.fps ?? FPS
   const width = reel.width ?? PAGE_WIDTH
@@ -494,6 +507,11 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
   if (cmd === 'facts' && a === 'out') return factsOutMain(argv.slice(2))
   if (cmd === 'narrated') return narratedMain(argv.slice(1))
+  if (cmd === 'check' && a === undefined) {
+    stopOnSignals(stderrLog)
+    const env = process.env
+    return checkCommand({ env, log: stderrLog, print: (line) => console.log(line), render: (file, to) => render(file, to, { env, check: false }), wait: () => waitOnMachine(env, stderrLog) })
+  }
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
     console.log(USAGE)
     return 0
