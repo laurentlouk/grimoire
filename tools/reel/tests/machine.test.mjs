@@ -1,13 +1,13 @@
 // grimoire · tests for what reel does on a shared machine: Chrome looked up in REEL_CHROME, the
 // system paths, then Sigma's Chromium (never downloaded); a render that waits while a lock file
-// named in REEL_WAIT_LOCKS is held.
+// named in REEL_WAIT_LOCKS is held, and gives up after REEL_WAIT_TIMEOUT minutes.
 //   Run:  node tools/reel/tests/machine.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { REEL, reel, renderEnv, temp } from './support.mjs'
+import { REEL, reel, renderEnv, runCli, temp } from './support.mjs'
 
 test('Chrome is looked up in REEL_CHROME, then the system paths, then Sigma\'s Chromium, and never downloaded', () => {
   const browsers = temp('sigma-browsers')
@@ -68,4 +68,23 @@ test('a render waits while a lock file named in REEL_WAIT_LOCKS is held, then go
   const code = await closed
   assert.equal(code, 1)
   assert.match(stderr, /reel: the render failed: REEL_CHROME names .*no-chrome, which does not exist/)
+})
+
+test('the wait ends: after REEL_WAIT_TIMEOUT minutes (60 by default), the render fails naming the lock and how long it waited', async () => {
+  assert.equal(reel.waitTimeoutMs({}), 60 * 60000)
+  assert.equal(reel.waitTimeoutMs({ REEL_WAIT_TIMEOUT: '2.5' }), 150000)
+  assert.throws(() => reel.waitTimeoutMs({ REEL_WAIT_TIMEOUT: 'soon' }), /REEL_WAIT_TIMEOUT is a number of minutes above 0, not "soon"/)
+
+  const dir = temp('stuck')
+  const lock = path.join(dir, 'heavy.lock')
+  writeFileSync(lock, '')
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Stuck', chapters: [{ id: 'a', title: 'A', scenes: [{ kind: 'title', tab: 'T', heading: 'H' }] }] }))
+  // 0.003 minutes: 0.18 s
+  const r = await runCli(['render', path.join(dir, 'reel.json'), path.join(dir, 'out.mp4')], renderEnv({ REEL_WAIT_LOCKS: lock, REEL_WAIT_TIMEOUT: '0.003' }))
+  assert.equal(r.code, 1, r.stderr)
+  assert.ok(r.stderr.includes(`reel: gave up waiting: ${lock} is still held after 0.`), r.stderr)
+  assert.match(r.stderr, / s \(REEL_WAIT_TIMEOUT: 0\.003 min\)/)
+  const bad = await runCli(['render', path.join(dir, 'reel.json'), path.join(dir, 'out.mp4')], renderEnv({ REEL_WAIT_TIMEOUT: '0' }))
+  assert.equal(bad.code, 2)
+  assert.match(bad.stderr, /REEL_WAIT_TIMEOUT is a number of minutes above 0, not "0"/)
 })

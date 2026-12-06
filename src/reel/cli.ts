@@ -11,8 +11,9 @@
 //        per scene (FFmpeg holds the last frame, places the recorded clips, fades), then the voices
 //        laid and the chapters written. The MP4 is written under a temporary name and renamed at the
 //        end; <out.mp4>.report.json names the silent lines, every fallback and the tools' versions.
-//        A line with no voice renders silent, with its caption. Exit 0 when written, 1 when the render
-//        failed, 2 on a bad call or a refused storyboard.
+//        A line with no voice renders silent, with its caption. The network is blocked in the browser,
+//        for every target (pages, iframes, workers): a scene that tries it fails the render, naming the
+//        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
@@ -20,21 +21,27 @@
 //  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
 //  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
 //  The machine is shared: a render or a walk first waits while any lock file named in
-//  REEL_WAIT_LOCKS (a colon-separated list) exists. FFmpeg runs with -threads 4, Kokoro with 4.
+//  REEL_WAIT_LOCKS (a colon-separated list) exists, for REEL_WAIT_TIMEOUT minutes at most (60 by
+//  default), then fails. FFmpeg runs with -threads 4, Kokoro with 4.
+//  Nothing waits forever: each call to Chrome has a deadline, and so does the voice batch (its lines
+//  then render silent). SIGINT or SIGTERM kills Chrome, FFmpeg and Python, removes the work folder,
+//  Chrome's profile and the partial MP4, and exits 130 or 143.
 //  REEL_KEEP_WORK=1 keeps the render's work folder (its pages and frames) and prints where.
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
+import { dropPath, holdChild, holdPath, stopOnSignals, stopping } from './held.ts'
 import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
 import { CLIP_AT, FPS, PAGE_HEIGHT, PAGE_WIDTH, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import type { Reel, Timed } from './types.ts'
-import { KOKORO_ENV, KOKORO_SCRIPT, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
+import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCached, runBatch, voiceCacheDir, voiceScenes, wavSeconds } from './voice.ts'
 
 export {
+  Browser,
   CLIP_AT,
   DEFAULT_PERSONAS,
   FPS,
@@ -43,6 +50,7 @@ export {
   KOKORO_SCRIPT,
   SCENE_KINDS,
   VOICE_AT,
+  batchTimeoutMs,
   chapterSpans,
   checkReel,
   checkWalk,
@@ -82,23 +90,69 @@ export const lockPaths = (env: NodeJS.ProcessEnv): string[] =>
     .map((p) => p.trim())
     .filter(Boolean)
 
-/** Resolves once none of `paths` exists, checking every `pollMs`: another session's heavy run holds the machine meanwhile. */
-export async function waitForLocks(paths: readonly string[], { pollMs = 2000, log = stderrLog }: { pollMs?: number; log?: Log } = {}): Promise<void> {
+/** How long to wait on the locks: REEL_WAIT_TIMEOUT minutes, 60 by default. Throws on a value that is not a number of minutes. */
+export function waitTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const raw = env.REEL_WAIT_TIMEOUT
+  if (raw === undefined || raw.trim() === '') return 60 * 60000
+  const minutes = Number(raw)
+  if (!Number.isFinite(minutes) || minutes <= 0) throw new Error(`REEL_WAIT_TIMEOUT is a number of minutes above 0, not "${raw}"`)
+  return minutes * 60000
+}
+
+const howLong = (ms: number): string => (ms >= 60000 ? `${Math.round(ms / 60000)} min` : `${(ms / 1000).toFixed(1)} s`)
+
+/**
+ * Resolves once none of `paths` exists, checking every `pollMs`: another session's heavy run holds the
+ * machine meanwhile. Past `timeoutMs` it throws, naming the locks still held and how long it waited.
+ */
+export async function waitForLocks(paths: readonly string[], { pollMs = 2000, timeoutMs = 60 * 60000, log = stderrLog }: { pollMs?: number; timeoutMs?: number; log?: Log } = {}): Promise<void> {
+  const t0 = performance.now()
   let said = ''
   for (;;) {
     const held = paths.filter((p) => existsSync(p))
     if (held.length === 0) return
     const now = held.join(', ')
+    const waited = performance.now() - t0
+    if (waited >= timeoutMs) throw new Error(`gave up waiting: ${now} ${held.length === 1 ? 'is' : 'are'} still held after ${howLong(waited)}`)
     if (now !== said) log(`reel: waiting: ${now} ${held.length === 1 ? 'is' : 'are'} held by another heavy run (REEL_WAIT_LOCKS); checking every ${pollMs >= 1000 ? `${pollMs / 1000} s` : `${pollMs} ms`}`)
     said = now
-    await new Promise((r) => setTimeout(r, pollMs))
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1, timeoutMs - waited))))
   }
 }
 
-function ffmpeg(args: string[]): void {
-  const r = spawnSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-  if (r.error) throw new Error(`FFmpeg did not run (${r.error.message}): install it, e.g. brew install ffmpeg`)
-  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr.trim()}\n  ffmpeg ${args.join(' ')}`)
+/** Waits on REEL_WAIT_LOCKS for REEL_WAIT_TIMEOUT minutes. Resolves to null, or to the exit code: 2 on a bad timeout, 1 when the wait ran out. */
+async function waitOnMachine(env: NodeJS.ProcessEnv, log: Log): Promise<number | null> {
+  let timeoutMs: number
+  try {
+    timeoutMs = waitTimeoutMs(env)
+  } catch (error) {
+    log(`reel: ${(error as Error).message}`)
+    return 2
+  }
+  try {
+    await waitForLocks(lockPaths(env), { log, timeoutMs })
+    return null
+  } catch (error) {
+    log(`reel: ${(error as Error).message} (REEL_WAIT_TIMEOUT: ${env.REEL_WAIT_TIMEOUT?.trim() || 60} min)`)
+    return 1
+  }
+}
+
+/** Runs FFmpeg, held so that a signal kills it. Rejects with its error output when it fails. */
+function ffmpeg(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', ...args], { stdio: ['ignore', 'ignore', 'pipe'] })
+    holdChild(child)
+    let err = ''
+    child.stderr.on('data', (d) => {
+      if (err.length < 1 << 20) err += d
+    })
+    child.on('error', (e) => reject(new Error(`FFmpeg did not run (${e.message}): install it, e.g. brew install ffmpeg`)))
+    child.on('close', (code, signal) => {
+      if (code === 0) resolve()
+      else reject(new Error(`ffmpeg failed${signal ? ` (${signal})` : ''}: ${err.trim()}\n  ffmpeg ${args.join(' ')}`))
+    })
+  })
 }
 
 const probeSeconds = (file: string): number => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim())
@@ -161,7 +215,8 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     log(`reel: ${reelFile} is refused:\n  ${missing.join('\n  ')}`)
     return 2
   }
-  await waitForLocks(lockPaths(env), { log })
+  const waited = await waitOnMachine(env, log)
+  if (waited !== null) return waited
 
   const fps = reel.fps ?? FPS
   const width = reel.width ?? PAGE_WIDTH
@@ -170,8 +225,10 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   const look = GRIMOIRE_LOOK
   const t0 = performance.now()
   const work = mkdtempSync(join(tmpdir(), 'reel-render-'))
+  if (env.REEL_KEEP_WORK !== '1') holdPath(work)
   mkdirSync(dirname(out), { recursive: true })
   const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
+  holdPath(temp)
   const fallbacks: Fallback[] = []
   try {
     for (const t of scenes) for (const k of t.clips) k.sec = probeSeconds(k.file)
@@ -187,7 +244,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     const tc = performance.now()
     const chrome = findChrome(env)
     if (chrome.source === 'sigma') fallbacks.push({ what: 'chrome', used: chrome.path, why: 'no system Chrome: Sigma\'s Chromium instead' })
-    const browser = await Browser.launch(chrome.path)
+    const browser = await Browser.launch(chrome.path, { offline: true })
     const slots = new Map<number, Slot[]>()
     let captured = 0
     let chromeVersion = ''
@@ -215,7 +272,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         }
         writeFileSync(join(dir, 'frames.txt'), holdList(frames, t.frames, fps))
         captured += frames.length
-        if (page.requests.length > 0) throw new Error(`${t.path} (a ${t.scene.kind} scene) made a network request: ${page.requests.join(', ')}. A scene loads nothing from the network.`)
+        if (browser.network.length > 0) throw new Error(`${t.path} (a ${t.scene.kind} scene) tried to reach the network, and was blocked: ${browser.network.join(', ')}. A scene loads nothing from the network.`)
         log(`reel: scene ${t.n + 1}/${scenes.length} captured (${frames.length} of ${t.frames} frames)`)
       }
     } finally {
@@ -241,21 +298,21 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat[b${i + 1}]`
       })
       graph += `;[b${t.clips.length}]fade=t=in:st=0:d=0.12,fade=t=out:st=${Math.max(0, sec - 0.16).toFixed(3)}:d=0.16,format=yuv420p[v]`
-      ffmpeg([...inputs, '-filter_complex', graph, '-map', '[v]', '-frames:v', String(t.frames), '-r', String(fps), '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'animation', '-crf', '20', '-threads', THREADS, join(work, 'seg', `${id}.mp4`)])
+      await ffmpeg([...inputs, '-filter_complex', graph, '-map', '[v]', '-frames:v', String(t.frames), '-r', String(fps), '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'animation', '-crf', '20', '-threads', THREADS, join(work, 'seg', `${id}.mp4`)])
       const wav = join(work, 'seg', `${id}.wav`)
-      if (t.voice !== undefined && t.silent === undefined) ffmpeg(['-i', t.voice, '-af', `adelay=${Math.round(VOICE_AT * 1000)},apad`, '-t', sec.toFixed(6), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
-      else ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', sec.toFixed(6), '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
+      if (t.voice !== undefined && t.silent === undefined) await ffmpeg(['-i', t.voice, '-af', `adelay=${Math.round(VOICE_AT * 1000)},apad`, '-t', sec.toFixed(6), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
+      else await ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', sec.toFixed(6), '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
     }
     const list = (ext: string) => {
       const f = join(work, `list-${ext}.txt`)
       writeFileSync(f, scenes.map((t) => `file '${join(work, 'seg', `${pad2(t.n)}.${ext}`)}'`).join('\n'))
       return f
     }
-    ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4'), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
-    ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('wav'), '-c', 'copy', '-threads', THREADS, join(work, 'audio.wav')])
+    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4'), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
+    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('wav'), '-c', 'copy', '-threads', THREADS, join(work, 'audio.wav')])
     const chapters = chapterSpans(scenes, reel.chapters.map((c) => c.title), fps)
     writeFileSync(join(work, 'meta.txt'), ffmetadata(reel.title, chapters))
-    ffmpeg(['-i', join(work, 'video.mp4'), '-i', join(work, 'audio.wav'), '-i', join(work, 'meta.txt'), '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', '-threads', THREADS, temp])
+    await ffmpeg(['-i', join(work, 'video.mp4'), '-i', join(work, 'audio.wav'), '-i', join(work, 'meta.txt'), '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', '-threads', THREADS, temp])
     const encodeMs = sinceMs(te)
     renameSync(temp, out)
 
@@ -303,12 +360,15 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     console.log(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
     return 0
   } catch (error) {
-    log(`reel: the render failed: ${(error as Error).message}`)
+    // stopped by a signal: the stop says so, and removes what is held
+    if (!stopping()) log(`reel: the render failed: ${(error as Error).message}`)
     return 1
   } finally {
     rmSync(temp, { force: true })
+    dropPath(temp)
     if (env.REEL_KEEP_WORK === '1') log(`reel: the work folder is kept: ${work}`)
     else rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    dropPath(work)
   }
 }
 
@@ -331,13 +391,17 @@ export async function walk(walkFile: string, outArg: string, { env = process.env
     log(`reel: ${outArg}: the output is an .mp4 file\n${USAGE}`)
     return 2
   }
-  await waitForLocks(lockPaths(env), { log })
+  const waited = await waitOnMachine(env, log)
+  if (waited !== null) return waited
   const fps = w.fps ?? FPS
   const url = /^[a-z]+:/.test(w.url) ? w.url : pathToFileURL(resolve(dirname(resolve(walkFile)), w.url)).href
   const dir = mkdtempSync(join(tmpdir(), 'reel-walk-'))
+  holdPath(dir)
   mkdirSync(dirname(out), { recursive: true })
   const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
+  holdPath(temp)
   try {
+    // a walk may film a site served on this machine: its browser keeps the network
     const browser = await Browser.launch(findChrome(env).path)
     try {
       const page = await browser.newPage(w.width, w.height)
@@ -366,24 +430,29 @@ export async function walk(walkFile: string, outArg: string, { env = process.env
     } finally {
       await browser.close()
     }
-    ffmpeg(['-framerate', String(fps), '-i', join(dir, '%05d.jpg'), '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-threads', THREADS, temp])
+    await ffmpeg(['-framerate', String(fps), '-i', join(dir, '%05d.jpg'), '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-threads', THREADS, temp])
     renameSync(temp, out)
     console.log(`reel: wrote ${out} (${probeSeconds(out).toFixed(2)} s)`)
     return 0
   } catch (error) {
-    log(`reel: the walk failed: ${(error as Error).message}`)
+    if (!stopping()) log(`reel: the walk failed: ${(error as Error).message}`)
     return 1
   } finally {
     rmSync(temp, { force: true })
     rmSync(dir, { recursive: true, force: true })
+    dropPath(temp)
+    dropPath(dir)
   }
 }
 
 /** The command line. Resolves to the exit code. */
 export async function main(argv: readonly string[]): Promise<number> {
   const [cmd, a, b, ...rest] = argv
-  if (cmd === 'render' && a && b && rest.length === 0) return render(a, b)
-  if (cmd === 'walk' && a && b && rest.length === 0) return walk(a, b)
+  const run = cmd === 'render' ? render : cmd === 'walk' ? walk : null
+  if (run && a && b && rest.length === 0) {
+    stopOnSignals(stderrLog)
+    return run(a, b)
+  }
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
     console.log(USAGE)
     return 0

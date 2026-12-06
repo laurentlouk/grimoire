@@ -1,12 +1,13 @@
 // grimoire · tests for reel's voices (src/reel/voice.ts): the batch protocol of kokoro-say.py, run
 // with the voice environment's Python and its clean variables, against a fake voice environment;
-// the cache per line; a line with no voice, silent with its reason and its reading-pace captions;
-// and the real kokoro-say.py skipping the jobs it already made (system Python, no Kokoro needed).
+// the cache per line, keyed by the model and the gap too; a line with no voice, silent with its reason
+// and its reading-pace captions; a batch stopped at its deadline; and the real kokoro-say.py skipping
+// the jobs it already made (system Python, no Kokoro needed).
 //   Run:  node tools/reel/tests/voice.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, HAS_PYTHON3, KOKORO_SCRIPT, fakeVoiceHome, needs, reel, temp } from './support.mjs'
 
@@ -27,12 +28,14 @@ test('the batch protocol, against the fake voice environment: one call, a clean 
   assert.equal(call.args[0], KOKORO_SCRIPT, 'the script beside the engine, in grimoire-voice')
   assert.deepEqual(call.args.slice(1, 4), ['--home', home, '--batch'])
   assert.deepEqual(call.env, { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' })
-  // each job is { text, voice, speed, out }, its wav in the user cache, named by voice, speed and text
+  // each job is { text, voice, speed, gap, out }, its wav in the user cache, named by the model, voice,
+  // speed, gap and text
   const jobs = JSON.parse(readFileSync(call.args[4], 'utf8'))
   const cache = path.join(env.XDG_CACHE_HOME, 'grimoire', 'reel', 'voices')
-  assert.deepEqual(jobs.map((j) => Object.keys(j).sort()), Array(4).fill(['out', 'speed', 'text', 'voice']))
-  assert.deepEqual(jobs.map((j) => [j.voice, j.text]), [['af_heart', 'One. Two.'], ['bf_emma', 'Only one.'], ['am_adam', 'This line fails (fail).'], ['af_bella', 'Your call.']])
-  for (const j of jobs) assert.equal(j.out, path.join(cache, `${reel.lineKey(j.voice, j.speed, j.text)}.wav`))
+  const { model } = reel.findKokoro(env)
+  assert.deepEqual(jobs.map((j) => Object.keys(j).sort()), Array(4).fill(['gap', 'out', 'speed', 'text', 'voice']))
+  assert.deepEqual(jobs.map((j) => [j.voice, j.text, j.gap]), [['af_heart', 'One. Two.', 0.22], ['bf_emma', 'Only one.', 0.22], ['am_adam', 'This line fails (fail).', 0.22], ['af_bella', 'Your call.', 0.22]])
+  for (const j of jobs) assert.equal(j.out, path.join(cache, `${reel.lineKey({ model, voice: j.voice, speed: j.speed, gap: j.gap, text: j.text })}.wav`))
 
   // the wav's length and each sentence's times
   const title = scenes.find((t) => t.scene.kind === 'title')
@@ -69,6 +72,42 @@ test('a line with no voice renders silent, with its reason and its captions at a
     assert.equal(t.silent, result.why)
     assert.deepEqual(t.parts, reel.silentParts(t.scene.say))
   }
+})
+
+test('a line\'s cache key holds the model and the gap: another model makes every line again', async () => {
+  const key = { model: 'm1', voice: 'af_heart', speed: 1, gap: 0.22, text: 'One.' }
+  assert.notEqual(reel.lineKey({ ...key, gap: 0.3 }), reel.lineKey(key))
+  assert.notEqual(reel.lineKey({ ...key, model: 'm2' }), reel.lineKey(key))
+
+  const home = fakeVoiceHome()
+  const env = { ...process.env, GRIMOIRE_VOICE_HOME: home, XDG_CACHE_HOME: temp('cache') }
+  assert.equal((await reel.voiceScenes(reel.planScenes(storyboard(), FIXTURES), { env, work: temp('work') })).made, 3)
+  // the voice environment now holds another model file: no wav of the old one is served
+  const installed = path.join(home, 'kokoro', 'installed.json')
+  writeFileSync(installed, JSON.stringify({ ...JSON.parse(readFileSync(installed, 'utf8')), models: { 'kokoro-v1.0.onnx': 'another-hash' } }))
+  const again = await reel.voiceScenes(reel.planScenes(storyboard(), FIXTURES), { env, work: temp('work') })
+  assert.deepEqual([again.made, again.cached], [3, 0])
+})
+
+test('a voice batch that never ends is stopped at its deadline: its child killed, its lines silent with the reason', async () => {
+  const home = fakeVoiceHome()
+  const env = { ...process.env, GRIMOIRE_VOICE_HOME: home, XDG_CACHE_HOME: temp('cache') }
+  const reelJson = { title: 'Hang', chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'title', tab: 'T', heading: 'H', persona: 'po', say: 'Ready.' },
+    { kind: 'title', tab: 'T', heading: 'H', persona: 'design', say: 'This one hangs (hang).' },
+  ] }] }
+  const scenes = reel.planScenes(reelJson, FIXTURES)
+  const t0 = performance.now()
+  const result = await reel.voiceScenes(scenes, { env, work: temp('work'), timeoutMs: 500 })
+  assert.ok(performance.now() - t0 < 10000, 'it gave up at its deadline')
+  assert.deepEqual([result.why, result.made], [null, 1])
+  assert.equal(scenes[0].silent, undefined, 'the line made before the deadline keeps its voice')
+  assert.equal(scenes[1].silent, 'Kokoro failed on this line: kokoro-say.py did not finish in 0.5 s (the deadline for 2 lines): stopped')
+  assert.deepEqual(scenes[1].parts, reel.silentParts('This one hangs (hang).'))
+  // the child that hung is gone
+  const pid = Number(readFileSync(path.join(home, 'hang.pid'), 'utf8'))
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  rmSync(path.join(home, 'hang.pid'))
 })
 
 test('kokoro-say.py --batch skips a job whose two files exist, and prints one JSON line per job', { skip: needs(HAS_PYTHON3, 'python3') }, () => {

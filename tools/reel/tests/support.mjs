@@ -1,8 +1,10 @@
 // grimoire · what reel's tests share: the built engine, the tools a test needs (Chrome, FFmpeg,
-// Python, Kokoro) and whether they are here, a fake voice environment, and a run of the CLI.
+// Python, Kokoro) and whether they are here, a fake voice environment, a run of the CLI, and temp
+// folders removed once the test file has run.
 // `npm run reel:verify` sets REEL_VERIFY=1: then a test that would skip for a missing tool fails.
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { after } from 'node:test'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,7 +44,16 @@ export const HAS_PYTHON3 = runs('python3', ['--version'])
 export const VOICE_HOME = process.env.GRIMOIRE_VOICE_HOME || path.join(homedir(), '.claude', 'grimoire-voice')
 export const HAS_KOKORO = existsSync(path.join(VOICE_HOME, 'kokoro', 'installed.json')) && existsSync(path.join(VOICE_HOME, 'kokoro', '.venv', 'bin', 'python'))
 
-export const temp = (name) => mkdtempSync(path.join(tmpdir(), `reel-test-${name}-`))
+const made = []
+/** A temp folder of the test file's own, removed with everything in it once its tests have run. */
+export function temp(name) {
+  const dir = mkdtempSync(path.join(tmpdir(), `reel-test-${name}-`))
+  made.push(dir)
+  return dir
+}
+after(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+})
 
 /** A voice folder whose Python is the fake (fixtures/fake-python.mjs), with Kokoro's installed.json. */
 export function fakeVoiceHome() {

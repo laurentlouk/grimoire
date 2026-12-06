@@ -15,10 +15,11 @@ echo cancellation, which only removes what the listening app plays itself, remov
 from the microphone (spec D5). A DIR removed meanwhile (the voice was cut) ends it quietly.
 
 --batch reads lines for grimoire's video engine (tools/reel): JOBS.json is a list of
-{"text", "voice", "speed", "out"}. Each line becomes one wav at "out", its sentences 0.22 s apart, and
-"out" + ".json", the list of its sentences with when each starts and ends ({"text", "start", "end"},
-in seconds). Both are written under a temporary name, then renamed. A job whose two files already
-exist is skipped: the engine names them by a hash of the voice, speed and text, so they are a cache.
+{"text", "voice", "speed", "gap", "out"}. Each line becomes one wav at "out", its sentences "gap"
+seconds apart (0.22 when the job gives none), and "out" + ".json", the list of its sentences with
+when each starts and ends ({"text", "start", "end"}, in seconds). Both are written under a temporary
+name, then renamed. A job whose two files already exist is skipped: the engine names them by a hash
+of the model, voice, speed, gap and text, so they are a cache.
 It prints one JSON line per job, in order: {"out", "sec", "parts"} (with "cached": true when
 skipped), or {"out", "error"} when that line failed; the other lines still go on. It exits 1 when a
 line failed.
@@ -45,7 +46,7 @@ import time
 import wave
 
 GAP = 0.12  # seconds of silence between sentences in a written reply
-BATCH_GAP = 0.22  # seconds between two sentences of a batch line (the engine's captions read it)
+BATCH_GAP = 0.22  # seconds between two sentences of a batch line, when its job gives no "gap"
 LOG_CAP = 512 * 1024  # past this, the log keeps its newest half
 log_path = None
 
@@ -212,7 +213,7 @@ def batch(a, models):
     if not isinstance(jobs, list) or not all(
         isinstance(j, dict) and isinstance(j.get("text"), str) and isinstance(j.get("voice"), str) and isinstance(j.get("out"), str) for j in jobs
     ):
-        raise ValueError("--batch takes a JSON list of {text, voice, speed, out}")
+        raise ValueError("--batch takes a JSON list of {text, voice, speed, gap, out}")
     start = time.time()
     kokoro, broken, failed = None, None, 0
 
@@ -246,7 +247,7 @@ def batch(a, models):
                     raise
             import numpy as np
 
-            voice, speed = j["voice"], float(j.get("speed", 1.0))
+            voice, speed, gap = j["voice"], float(j.get("speed", 1.0)), float(j.get("gap", BATCH_GAP))
             if voice not in kokoro.get_voices():
                 raise ValueError(f"no Kokoro voice is called {voice}")
             parts_text = sentences(j["text"])
@@ -258,8 +259,8 @@ def batch(a, models):
                 samples, rate = kokoro.create(sentence, voice=voice, speed=speed, lang=lang)
                 samples = np.asarray(samples, dtype=np.float32)
                 if i:
-                    chunks.append(np.zeros(int(rate * BATCH_GAP), np.float32))
-                    at += int(rate * BATCH_GAP) / rate
+                    chunks.append(np.zeros(int(rate * gap), np.float32))
+                    at += int(rate * gap) / rate
                 parts.append({"text": sentence, "start": round(at, 3), "end": round(at + len(samples) / rate, 3)})
                 at += len(samples) / rate
                 chunks.append(samples)

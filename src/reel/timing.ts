@@ -16,8 +16,8 @@ const MIN_SCENE = 2.5
 export const CLIP_AT = 1.0
 /** Seconds a clip's last frame stays before the scene ends. */
 const CLIP_TAIL = 0.6
-/** Seconds between two sentences of a line: kokoro-say.py's batch mode leaves the same. */
-const SENTENCE_GAP = 0.22
+/** Seconds between two sentences of a line: each batch job asks kokoro-say.py for it, and a silent line's captions keep it. */
+export const SENTENCE_GAP = 0.22
 /** A silent line's reading pace, in words per second: about Kokoro's own at speed 1. */
 const SILENT_WORDS_PER_SECOND = 2.6
 

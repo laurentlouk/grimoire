@@ -11,19 +11,29 @@ The first slice of the dark factory's videos (#165, under #164): a pitch video b
   - FFmpeg writes one segment per scene, places the recorded clips, lays the voices and writes the chapters.
   - Any 16:9 size renders the same 1920 × 1080 page, scaled.
 - **`reel walk <walk.json> <out.mp4>`:** a page scrolled step by step, recorded as a clip.
-- **No network.** The spike's fonts link is gone. Grimoire's look uses the system font stack, as the graph page does, and its colours and faces are CSS variables, so a project's look changes the tokens and never the templates. A scene that makes a request, seen over the DevTools protocol, stops the render with the scene's path and the URL.
+- **No network.** The spike's fonts link is gone. Grimoire's look uses the system font stack, as the graph page does, and its colours and faces are CSS variables, so a project's look changes the tokens and never the templates.
+  - A render's browser blocks the network for every target before anything leaves the machine. Each page, iframe and worker is attached before it runs, and its requests to the network are paused, then failed. Chrome's flags back this up: no host name resolves, and every connection, loopback's too, goes to a closed proxy.
+  - A scene that tries the network stops the render with the scene's path and the URL.
+  - `--allow-file-access-from-files` is gone: no scene needs it. A walk keeps the network, since it may film a site served on the machine.
 - **Chrome** is looked up in `REEL_CHROME`, then the system paths, then Sigma's Chromium under `<user cache>/grimoire/sigma-browsers` (or `GRIMOIRE_SIGMA_BROWSERS`). It is never downloaded.
 - **Voices.**
   - They come from grimoire-voice's one Kokoro script, `kokoro-say.py --batch`, run with the voice environment's Python and the clean variables grimoire-voice sets.
-  - Each line is cached in `<user cache>/grimoire/reel/voices` by a hash of its voice, speed and text, so rendering again makes only what is missing.
+  - Each line is cached in `<user cache>/grimoire/reel/voices` by a hash of the model (from Kokoro's `installed.json`), its voice, speed, sentence gap and text. Rendering again makes only what is missing, and another model or gap never serves an old wav.
+  - The batch has a deadline: 30 s a line, 2 minutes at least. Past it, the child is killed and its lines render silent, with the reason in the report.
   - The five personas are the engine's defaults: Ava `af_heart`, Iris `bf_emma`, Marc `am_michael`, Leo `am_fenrir` and Nora `af_bella`. A storyboard's own `personas` replace one by its id, or add one.
   - A line with no voice (no Kokoro, or a line Kokoro fails on) renders silent, with its caption timed at a reading pace.
 - **The render report,** `<out.mp4>.report.json`, names the silent lines with their reason, every fallback, the tools' versions (Node, Chrome, FFmpeg, Kokoro), the chapters and each scene's start and length.
 - **The output** is written under a temporary name and renamed at the end. Each render has its own work folder (`REEL_KEEP_WORK=1` keeps it).
-- **The shared machine.** A render or a walk first waits while a lock file named in `REEL_WAIT_LOCKS` (a colon-separated list from the owner's environment) exists. FFmpeg runs with `-threads 4`, and Kokoro with 4 threads.
-- **grimoire-voice 0.2.0: `kokoro-say.py --batch JOBS.json`.** Each job is `{ text, voice, speed, out }`. It writes one wav per job, its sentences 0.22 s apart, and `<out>.json` with each sentence's start and end, both under a temporary name. It skips a job whose two files exist, prints one JSON line per job (or that line's error, while the others go on), and runs at 4 threads. Its playback and queue modes are unchanged.
+- **The shared machine.** A render or a walk first waits while a lock file named in `REEL_WAIT_LOCKS` (a colon-separated list from the owner's environment) exists, for `REEL_WAIT_TIMEOUT` minutes at most (60 by default). Then it fails, naming the lock and how long it waited. FFmpeg runs with `-threads 4`, and Kokoro with 4 threads.
+- **Nothing hangs, nothing is left behind.**
+  - Each call to Chrome has a deadline (30 s, twice that for a capture). A socket that closes or a Chrome that exits fails every call waiting, at once, so the render fails with the method's name and cleans up.
+  - SIGINT or SIGTERM kills Chrome with its helpers (its own process group), FFmpeg and Python, removes the work folder, Chrome's profile and the partial MP4, then exits 130 or 143.
+- **grimoire-voice 0.2.0: `kokoro-say.py --batch JOBS.json`.** Each job is `{ text, voice, speed, gap, out }`. It writes one wav per job, its sentences `gap` seconds apart (0.22 when the job gives none), and `<out>.json` with each sentence's start and end, both under a temporary name. It skips a job whose two files exist, prints one JSON line per job (or that line's error, while the others go on), and runs at 4 threads. Its playback and queue modes are unchanged.
 - **Tests,** `tools/reel/tests`, against the built file, with a fake voice environment: a stand-in Python that writes silent wavs and their timings.
-  - The full render (Chrome and FFmpeg: its duration, the chapters `ffprobe` reads back, no network request, a silent line named) and the real Kokoro test run alone, in `scripts/run-tests.mjs`'s `SERIAL`. Each skips where its tools are missing.
+  - The render tests and the real Kokoro test run alone, in `scripts/run-tests.mjs`'s `SERIAL`. Each skips where its tools are missing. The render tests use Chrome and FFmpeg:
+    - the full render: its duration, the chapters `ffprobe` reads back, a silent line named;
+    - a page, its iframe, its worker and a WebSocket reaching nothing on a local server that counts its connections;
+    - a Chrome killed mid-render, and a SIGTERM, leaving no process, folder or partial MP4.
   - The runner now lists the hook tests by pattern (`hooks/scripts/*.test.mjs`).
   - **`npm run reel:verify`** (`scripts/reel-verify.mjs`, modelled on `sigma:verify`) runs them with `REEL_VERIFY=1`, so nothing may skip. On a clean tree, it stamps `tools/reel/.verify-green`.
 - **The diagram** draws the video engine inside the plugin's boundary (`docs/architecture/grimoire.architecture.json`, delta A1).

@@ -1,7 +1,8 @@
 // grimoire · kokoro-say.py --batch against the real voice environment, when Kokoro is installed on
-// this machine (grimoire-voice's /talk setup): a wav and its sentence timings per line, a line that
-// fails on its own, and a second run that makes nothing. It loads the model once, at 4 threads: it
-// runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
+// this machine (grimoire-voice's /talk setup): a wav and its sentence timings per line, the gap its
+// job asks between sentences, a line that fails on its own, and a second run that makes nothing. It
+// loads the model once, at 4 threads: it runs alone, after the other test files (scripts/run-tests.mjs,
+// SERIAL).
 //   Run:  node tools/reel/tests/kokoro.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,7 +18,7 @@ test('kokoro-say.py --batch works against the real environment', { skip: needs(H
   const dir = temp('kokoro')
   const jobs = path.join(dir, 'jobs.json')
   writeFileSync(jobs, JSON.stringify([
-    { text: 'This is the first sentence. And here is a second one.', voice: 'af_heart', speed: 1, out: path.join(dir, 'ava.wav') },
+    { text: 'This is the first sentence. And here is a second one.', voice: 'af_heart', speed: 1, gap: 0.4, out: path.join(dir, 'ava.wav') },
     { text: 'A British voice.', voice: 'bf_emma', speed: 1.1, out: path.join(dir, 'iris.wav') },
     { text: 'No such voice.', voice: 'zz_nobody', speed: 1, out: path.join(dir, 'nobody.wav') },
   ]))
@@ -27,8 +28,8 @@ test('kokoro-say.py --batch works against the real environment', { skip: needs(H
   assert.deepEqual(ava.parts.map((p) => p.text), ['This is the first sentence.', 'And here is a second one.'])
   assert.ok(ava.sec > 2 && ava.sec < 10, `${ava.sec} s`)
   assert.equal(ava.parts[0].start, 0)
-  // the second sentence starts 0.22 s after the first ends
-  assert.ok(ava.parts[0].end > 0.5 && Math.abs(ava.parts[1].start - (ava.parts[0].end + 0.22)) <= 0.002, JSON.stringify(ava.parts))
+  // the second sentence starts the job's gap, 0.4 s, after the first ends
+  assert.ok(ava.parts[0].end > 0.5 && Math.abs(ava.parts[1].start - (ava.parts[0].end + 0.4)) <= 0.002, JSON.stringify(ava.parts))
   assert.ok(Math.abs(ava.parts[1].end - ava.sec) < 0.01, 'the last sentence ends with the wav')
   // the engine reads the same wav and sidecar back
   const read = reel.readCached(ava.out)
