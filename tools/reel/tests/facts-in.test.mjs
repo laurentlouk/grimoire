@@ -283,6 +283,23 @@ test('facts in --sigma: each variant shows the screens its worktree reaches, and
   assert.ok(reel.planScenes(words, out).every((t) => (t.stills ?? []).every((s) => existsSync(s.file)) && t.clips.every((c) => existsSync(c.file))))
 })
 
+test('facts in: a base Sigma would read as an option never reaches sigma states', async () => {
+  for (const base of ['--output=/tmp/x', 'main with space']) {
+    const { root, dir, env } = workspace(SOLO, { journals: false })
+    const hub = temp('hub')
+    writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ sigma: { apps: [{ name: 'shop', repo: '.', kind: 'vite', build: 'b.json' }] } }))
+    const file = path.join(dir, 'prototype.json')
+    writeFileSync(file, JSON.stringify({ ...readJson(file), base, sigma: { hub, a: { hub, at: '2026-12-06T10:00:00Z' }, b: null } }))
+    const calls = path.join(temp('log'), 'calls.jsonl')
+    const r = await runCli(['facts', 'in', '--prototype', dir], { ...env, REEL_SIGMA: FAKE, FAKE_SIGMA_LOG: calls, FAKE_SIGMA_STATES: '{}' })
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(existsSync(calls), false, `sigma was called with the base ${base}`)
+    const facts = readJson(path.join(outOf(root, '2026-12-06-solo'), 'facts.json'))
+    const none = facts.items.find((i) => i.group === 'a' && i.kind === 'no-screens')
+    assert.match(none.missing, /base .* is no revision/)
+  }
+})
+
 test('facts in --sigma: a variant with no worktree, and a hub outside the variant repository, say why', async () => {
   const { root, dir, env } = workspace(SOLO, { journals: false })
   const hub = temp('hub')

@@ -2,7 +2,7 @@
 
 Nine hooks ship with the plugin (`hooks.json`). The economy hook runs on seven events.
 
-All are silent unless they have something to say. All but the pick gate fail open: a hook that breaks must never wedge a session. The pick gate fails closed, since a launch it cannot check must wait for the owner's pick.
+All are silent unless they have something to say. All but the pick gate, and the guard's pick-file rule, fail open: a hook that breaks must never wedge a session. The pick gate and that rule fail closed, since a launch or a write they cannot check must wait for the owner's pick.
 
 | Hook | Event · matcher | What it does |
 | --- | --- | --- |
@@ -51,8 +51,14 @@ Commands are split the way the shell would: `;`, `&&`, `||`, `|`, newlines, `$(�
 
 - `docs/prototypes/<id>/pick.json` holds the owner's pick, and only the pick hook writes it. Write, Edit, MultiEdit and NotebookEdit are refused, and so is a Bash write: a redirection (`>`, `>>`, `&>`), `tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `sed -i`, `perl -i`, `dd of=`, `touch`, `truncate`, `curl -o` and `wget -O`.
 - The same file in every linked worktree, and through a symlink, is refused too.
+- Every Bash command is parsed, so a name split by quotes (`"pick".json`, `pic""k.json`) is read whole.
+- A path built at run time is refused when both hold:
+  - its name could become `pick.json`: `$X.json`, `pick.$(…)`, `` `…` ``, `p*.json`, or a name that is only a variable;
+  - its folder is a prototype folder, or reads `docs/prototypes/<id>`, with its literal start in the project or unknown (`$ROOT/docs/prototypes/$ID/`).
+- A literal name passes, even in a folder built at run time: the prototype skill writes `docs/prototypes/$ID/a-design.md`.
 - Reading it, `git add` and a copy of it elsewhere pass.
 - This rule runs before the config is read. `guard.enabled: false` does not lift it, and neither does `GRIMOIRE_GUARD_ALLOW=1`.
+- It fails closed. An error of its own, on a call that mentions `prototypes` or `pick`, refuses the call. With no `node`, `guard.sh` refuses a call that mentions `docs/prototypes`, and lets every other call through.
 
 **MCP tools (`mcp__<server>__<tool>`)**
 
@@ -83,7 +89,7 @@ An optional `guard` object in `grimoire.config.json`, at the project root (`$CLA
 - `protectedBranches` replaces the default list shown above (`*` matches anything, `/` included). The top-level `baseBranch`, minus `origin/`, is always added.
 - `protectedPaths` are relative to the project root. A trailing `/` marks a directory, and a plain entry also covers anything beneath it.
 - `memoryDir` falls back to the top-level `memoryDir`, then `memory`.
-- `enabled: false` turns the guard off, all but the pick-file rule. A missing or malformed config means the defaults: the guard never fails closed on its own bugs.
+- `enabled: false` turns the guard off, all but the pick-file rule. A missing or malformed config means the defaults: the guard never fails closed on its own bugs, except in the pick-file rule.
 
 ## Overriding
 
@@ -99,7 +105,8 @@ A seatbelt, not a sandbox. It sees one tool call at a time and pattern-matches w
 Not covered:
 
 - writes to protected files through Bash (`sed -i`, `>`, `cp`), except to `pick.json`;
-- a write to `pick.json` by an interpreter's own code (`node -e`, `python -c`), or to a path held in a variable;
+- a write to `pick.json` by an interpreter's own code (`node -e`, `python -c`);
+- a write to `pick.json` through a variable that holds its whole folder (`$DIR/pick.json`), or through a folder outside `docs/prototypes/<id>` in the command's text;
 - `git clean`, `find -delete`;
 - `rm` targets built from variables or read from stdin (`rm -rf "$DIR"`, `xargs rm -rf` are allowed because they cannot be judged);
 - symlinks that point outside the project;
@@ -218,7 +225,9 @@ The economy hook learns these from finished work, with no model, through microso
 
 ## The pick gate
 
-The factory shows the owner two prototypes, A and B, then asks for a pick. A build on a prototype's spec must wait for that pick. Two hooks hold it, with no config key and no environment variable to turn them off. All four files are in the harness manifest's `SURFACE`, so CI sees any edit to them.
+The factory shows the owner two prototypes, A and B, then asks for a pick. A build on a prototype's spec must wait for that pick. Two hooks hold it, with no config key and no environment variable to turn them off. Their five files, the wrappers and `pick-roots.mjs` included, are in the harness manifest's `SURFACE`, so CI sees any edit to them.
+
+Both work inside the project only: the payload's `cwd`, `CLAUDE_PROJECT_DIR` and every git worktree of their repositories (`pick-roots.mjs`). That is where the guard protects `pick.json`.
 
 **The record** (`pick-record.mjs`, `PostToolUse` on `AskUserQuestion`):
 
@@ -228,16 +237,19 @@ The factory shows the owner two prototypes, A and B, then asks for a pick. A bui
   - or a typed answer that starts with one, then a separator and notes: `Neither: too slow on mobile`.
 - Notes also come from `tool_response.annotations["<question text>"].notes`.
 - It writes `{ "schema": 1, "prototype", "pick": "a" | "b" | "neither", "notes", "at", "via": "AskUserQuestion" }`, atomically, over any earlier pick.
-- A factory pick it cannot read writes nothing and exits 2 with one `grimoire pick: no pick recorded:` line. That covers a missing answer, an answer that is no offered pick, a multi-select question and a missing folder. The session sees the line and asks again.
+- An absolute folder in the question's text counts only inside the project.
+- A factory pick it cannot read writes nothing and exits 2 with one `grimoire pick: no pick recorded:` line. That covers a missing answer, an answer that is no offered pick, a multi-select question, and a folder that is missing or outside the project. The session sees the line and asks again.
 
 **The gate** (`pick-gate.mjs`, `PreToolUse` on `Workflow`):
 
 - It reads `tool_input.args.specPath`, as orchestrate launches `Workflow({ scriptPath, args })`.
 - A spec is prototype-born when it sits in `docs/prototypes/<id>/`, or carries the marker `<!-- grimoire:prototype <id> <a|b> -->`. Its variant is the marker's, else its name (`a-design.md`, `b-design.md`).
 - A prototype-born spec needs `docs/prototypes/<id>/pick.json` with `prototype` equal to `<id>` and `pick` equal to its variant. Otherwise it exits 2 with one `grimoire pick gate:` line that names the missing pick.
+- It reads that folder only inside the project. An `args.root` outside the project is ignored.
 - Any other spec, and a launch with no `specPath`, passes at once.
 - It fails closed. These are refused:
   - a prototype-born spec whose variant, folder or pick cannot be read;
+  - a prototype-born spec whose folder is outside the project;
   - a broken marker;
   - a payload it cannot read that names a prototype;
   - with no `node`, or when `node` fails, a launch that names a spec.

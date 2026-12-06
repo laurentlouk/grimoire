@@ -10,12 +10,16 @@
 //   • A prototype-born spec needs docs/prototypes/<id>/pick.json with `prototype` equal to <id> and
 //     `pick` equal to its variant. Missing, unreadable, another pick, "neither": exit 2, one line.
 //   • Any other spec, and a launch with no specPath, passes at once.
+//   • The folder must sit in the project (pick-roots.mjs: the cwd, CLAUDE_PROJECT_DIR and their git
+//     worktrees), where the guard protects pick.json. A folder outside it is refused, never read, and
+//     an args.root outside it is ignored.
 // It fails closed: a prototype-born spec whose variant, folder or pick cannot be read is refused, and
 // so is a payload it cannot read that names a prototype. No config key and no environment variable
 // turns it off; the harness manifest (scripts/harness-manifest.mjs) shows any edit to it in CI.
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { projectRoots, withinRoots } from './pick-roots.mjs'
 
 export const MARKER = /<!--\s*grimoire:prototype\s+(\S+)\s+(a|b)\s*-->/
 const MENTION = /grimoire:prototype/
@@ -47,22 +51,28 @@ function resolveSpec(specPath, bases) {
   return all.find((p) => existsSync(p)) ?? all[0] ?? path.resolve(specPath)
 }
 
-/** The prototype folder `docs/prototypes/<id>/`: the spec's own, else one found above it or under a root. */
-function findFolder(id, spec, fromPath, roots) {
+/**
+ * The prototype folder `docs/prototypes/<id>/`: the spec's own, else one found above it or under a
+ * base. Only a folder inside the project counts: `{ folder }`, else `{ outside }` when the only one
+ * found is outside it, else `{}`.
+ */
+function findFolder(id, spec, fromPath, bases, inProject) {
   if (fromPath) {
     const m = spec.match(new RegExp(`^(.*?[\\\\/])?docs[\\\\/]+prototypes[\\\\/]+${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=[\\\\/])`, FOLD ? 'i' : ''))
-    if (m) return m[0]
+    if (m) return inProject(m[0]) ? { folder: m[0] } : { outside: m[0] }
   }
+  let outside = null
+  const seen = (p) => { if (!isDir(p)) return false; if (inProject(p)) return true; outside ??= p; return false }
   for (let dir = path.dirname(spec); ; dir = path.dirname(dir)) {
     const p = path.join(dir, 'docs', 'prototypes', id)
-    if (isDir(p)) return p
+    if (seen(p)) return { folder: p }
     if (path.dirname(dir) === dir) break
   }
-  for (const root of roots) {
-    const p = path.join(root, 'docs', 'prototypes', id)
-    if (isDir(p)) return p
+  for (const base of bases) {
+    const p = path.join(base, 'docs', 'prototypes', id)
+    if (seen(p)) return { folder: p }
   }
-  return null
+  return outside ? { outside } : {}
 }
 
 /** The gate's verdict on one payload: null to pass, else it throws Refuse. */
@@ -83,8 +93,12 @@ export function judge(input, env = process.env) {
     return null
   }
 
-  const roots = [isObj(args) && typeof args.root === 'string' && path.isAbsolute(args.root) ? args.root : null, typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : null, env.CLAUDE_PROJECT_DIR || null].filter(Boolean)
-  const spec = resolveSpec(specPath.trim(), roots)
+  const cwd = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : null
+  let roots = null // the project's roots, read once, when a path must be placed
+  const inProject = (p) => withinRoots(p, (roots ??= projectRoots(cwd, env)))
+  const argRoot = isObj(args) && typeof args.root === 'string' && path.isAbsolute(args.root) ? args.root : null
+  const bases = [argRoot !== null && inProject(argRoot) ? argRoot : null, cwd, env.CLAUDE_PROJECT_DIR && path.isAbsolute(env.CLAUDE_PROJECT_DIR) ? env.CLAUDE_PROJECT_DIR : null].filter(Boolean)
+  const spec = resolveSpec(specPath.trim(), bases)
   const shown = specPath.trim()
   const folderId = (spec.match(SEGMENT) ?? shown.match(SEGMENT))?.[1] ?? null
   const text = readText(spec)
@@ -98,8 +112,9 @@ export function judge(input, env = process.env) {
   const variant = marker ? marker[2] : (path.basename(spec).match(/^(a|b)-design\.md$/i)?.[1]?.toLowerCase() ?? null)
   if (variant === null) refuse(`${shown} is in a prototype folder but is neither a-design.md nor b-design.md and carries no marker, so its variant is unknown`)
 
-  const folder = findFolder(id, spec, folderId !== null, roots)
-  if (folder === null) refuse(`${shown} is prototype ${id}'s variant ${variant}, but no docs/prototypes/${id}/ was found to hold its pick`)
+  const { folder, outside } = findFolder(id, spec, folderId !== null, bases, inProject)
+  if (outside) refuse(`${shown} is prototype ${id}'s variant ${variant}, but its folder ${outside} is outside the project (the session's folder, CLAUDE_PROJECT_DIR and their git worktrees), where the guard does not protect pick.json; launch it from the project that holds the prototype`)
+  if (!folder) refuse(`${shown} is prototype ${id}'s variant ${variant}, but no docs/prototypes/${id}/ was found to hold its pick`)
   const pickRel = `docs/prototypes/${id}/pick.json`
   const ask = `ask the owner the factory pick question (header "Factory pick") and launch variant ${variant} only after they pick it`
   let raw

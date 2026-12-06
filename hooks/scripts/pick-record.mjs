@@ -7,18 +7,22 @@
 // { questions, answers, annotations? }, cwd }).
 //   • It acts on a question whose header is "Factory pick" and whose text names docs/prototypes/<id>
 //     (relative to the project, or by absolute path). Every other question passes in silence.
+//   • It writes only inside the project (pick-roots.mjs: the cwd, CLAUDE_PROJECT_DIR and their git
+//     worktrees), where the guard protects pick.json. A folder named outside it records nothing.
 //   • The answer is read from tool_response.answers["<question text>"]: an offered label (A, B or
 //     Neither, in any case), or a typed answer that starts with one, then a separator and notes
 //     ("Neither: too slow"). Notes also come from tool_response.annotations["<question text>"].notes.
 //   • It writes { schema: 1, prototype, pick: "a" | "b" | "neither", notes, at, via: "AskUserQuestion" },
 //     atomically, over any earlier pick.
 //   • A factory pick question it cannot read (no answer, an answer that is no offered pick, a
-//     multi-select question, no prototype folder) writes nothing and exits 2 with one line, so the
-//     session learns that no pick was recorded and asks again. The gate then still refuses.
+//     multi-select question, no prototype folder in the project) writes nothing and exits 2 with
+//     one line, so the session learns that no pick was recorded and asks again. The gate then
+//     still refuses.
 // The guard refuses every tool's write to pick.json (guard.mjs), so this hook is its only writer.
 import { readFileSync, writeFileSync, renameSync, statSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { projectRoots, withinRoots } from './pick-roots.mjs'
 
 export const HEADER = 'Factory pick'
 const NAMED = /(\/[^\s()"'`<>]*\/)?docs\/prototypes\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/g
@@ -77,17 +81,20 @@ export function record(input, env = process.env, now = new Date()) {
   const annotation = isObj(response.annotations) && isObj(response.annotations[q.question]) ? response.annotations[q.question].notes : null
   const notes = [typed, typeof annotation === 'string' ? annotation.trim() : null].filter((n) => n).join('\n') || null
 
-  const roots = at.prefix ? [at.prefix] : [env.CLAUDE_PROJECT_DIR, typeof input.cwd === 'string' ? input.cwd : null].filter((r) => r && path.isAbsolute(r))
+  const cwd = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : null
+  const roots = projectRoots(cwd, env)
+  if (at.prefix && !withinRoots(at.prefix, roots)) noPick(`the question names ${at.prefix}docs/prototypes/${at.id}, which is outside the project (the session's folder, CLAUDE_PROJECT_DIR and their git worktrees), where the guard does not protect pick.json`)
+  const starts = at.prefix ? [at.prefix] : [env.CLAUDE_PROJECT_DIR, cwd].filter((r) => typeof r === 'string' && path.isAbsolute(r))
   let folder = null
-  for (const root of roots) {
-    for (let dir = path.resolve(root); ; dir = path.dirname(dir)) {
+  for (const start of starts) {
+    for (let dir = path.resolve(start); withinRoots(dir, roots); dir = path.dirname(dir)) { // up to the project's top, never past it
       const p = path.join(dir, 'docs', 'prototypes', at.id)
-      if (isDir(p)) { folder = p; break }
+      if (isDir(p) && withinRoots(p, roots)) { folder = p; break }
       if (at.prefix || path.dirname(dir) === dir) break
     }
     if (folder) break
   }
-  if (folder === null) noPick(`docs/prototypes/${at.id}/ does not exist`)
+  if (folder === null) noPick(`docs/prototypes/${at.id}/ does not exist in the project`)
   return { folder, pick: { schema: 1, prototype: at.id, pick, notes, at: now.toISOString(), via: 'AskUserQuestion' } }
 }
 

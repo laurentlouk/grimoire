@@ -18,7 +18,8 @@
 //
 // Deny = exit 2 with one line on stderr (Claude Code shows it to the agent and skips the call).
 // Everything else, including malformed input or config and any internal error, exits 0
-// silently: the guard fails open, so it can never wedge a session.
+// silently: the guard fails open, so it can never wedge a session. The pick rule alone fails
+// closed: its own error on a call that mentions prototypes or pick refuses the call.
 import { readFileSync, realpathSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
@@ -420,8 +421,11 @@ function checkRules(relPath, ctx, input) {
 // reads it before a build on a prototype's spec may launch, so no tool may write it: not
 // Write/Edit/MultiEdit/NotebookEdit, not a Bash redirection, tee, cp, mv, ln, install, rsync,
 // sed -i, perl -i, dd of=, touch, truncate, curl -o or wget -O. The rule runs before the config is
-// read, so neither guard.enabled: false nor GRIMOIRE_GUARD_ALLOW=1 lifts it. Reads, git add and a
-// copy of pick.json elsewhere pass. An interpreter's own writes (node -e, python -c) are not seen.
+// read, so neither guard.enabled: false nor GRIMOIRE_GUARD_ALLOW=1 lifts it. Every command is
+// parsed, so a name split by quotes is read whole. A path built at run time ($X, $(…), a glob) is
+// refused when its name could become pick.json and its folder is, or reads, docs/prototypes/<id>
+// in the project. Reads, git add and a copy of pick.json elsewhere pass. An interpreter's own
+// writes (node -e, python -c), and a variable that holds the whole folder, are not seen.
 const PICK_NAME = /pick\.json/i
 const PICK_REL = /^docs\/prototypes\/[^/]+\/pick\.json$/
 const PICK_ARG = { tee: [], touch: ['-r', '-t', '-d'], truncate: ['-s', '-r'], sed: ['-e', '-f'], gsed: ['-e', '-f'], perl: ['-e', '-E', '-M', '-I', '-x'] }
@@ -462,37 +466,68 @@ function writtenBy(argv) { // the files a command writes through its own argumen
   return ops.length ? [dest, ...ops.slice(0, -1).map((s) => path.join(dest, path.basename(s)))] : []
 }
 
+// The parser keeps $NAME, ${…}, $(…) (backticks become $(…)) and globs in a word as typed: such a
+// part is unexpanded. In a name, each stands for any text (a variable, a substitution, `*`) or one
+// character (`?`, `[…]`); `openName` turns the name into the pattern of every name it could become.
+const OPEN = /[$`*?[]/
+const OPEN_PART = /(\$\(…\)|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]|\$|`[^`]*`?|\[[^\]]*\]|[*?])/
+const openName = (name) => new RegExp(`^${name.split(OPEN_PART).map((p, i) => (i % 2 === 0 ? p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&') : p === '?' || p.startsWith('[') ? '.' : '.*')).join('')}$`, FOLD ? 'is' : 's')
+// A folder that reads docs/prototypes/<one segment>, whatever that segment holds.
+const PICK_DIR = new RegExp(`(?:^|/)docs/prototypes/[^/]+$`, FOLD ? 'i' : '')
+
 function checkPickArg(raw, dir, ctx) { // one written path, as the shell sees it
-  if (typeof raw !== 'string' || !raw || !PICK_NAME.test(raw)) return
-  if (/[$`]/.test(raw) || raw.includes('$(…)')) return // unexpanded: cannot judge
-  const p = raw.replace(/^~(?=\/|$)/, process.env.HOME || homedir()).replace(/[*?]/g, 'x') // a glob segment stands for a name
-  if (!path.isAbsolute(p) && !dir) return
-  checkPickPath(path.resolve(dir || '/', p), ctx)
+  if (typeof raw !== 'string' || !raw) return
+  const t = raw.replace(/^~(?=\/|$)/, process.env.HOME || homedir()).replace(/(.)\/+$/, '$1')
+  if (!OPEN.test(t)) { // a literal path: judged exactly, by its name and by the name it resolves to
+    if (!path.isAbsolute(t) && !dir) return // after `cd $X`: the folder is unknown
+    const abs = path.resolve(dir || '/', t)
+    if (PICK_NAME.test(path.basename(abs)) || PICK_NAME.test(path.basename(real(abs)))) checkPickPath(abs, ctx)
+    return
+  }
+  // Built at run time. A name that cannot become pick.json passes (docs/prototypes/$ID/a-design.md).
+  const cut = t.lastIndexOf('/')
+  const folder = cut < 0 ? '' : t.slice(0, cut) || '/', name = t.slice(cut + 1)
+  if (!openName(name).test('pick.json')) return
+  if (!OPEN.test(folder) && (path.isAbsolute(folder) || dir)) { // a known folder: is it a prototype's?
+    checkPickPath(path.join(path.resolve(dir || '/', folder), 'pick.json'), ctx, raw)
+    return
+  }
+  // The folder is built too: judged by its text, when it reads docs/prototypes/<id> and its literal
+  // start is in the project, or unknown.
+  const full = path.isAbsolute(folder) || !dir ? folder : `${dir.replace(/\/+$/, '')}/${folder}`
+  if (!PICK_DIR.test(full)) return
+  const segs = full.split('/'), k = segs.findIndex((s) => OPEN.test(s))
+  const lead = k < 0 ? '' : segs.slice(0, k).join('/') // no built segment: a relative folder after `cd $X`
+  if (path.isAbsolute(lead) && !same(lead, ctx.projectDir) && !inside(ctx.projectDir, lead) && targets(path.join(lead, '_'), ctx).length === 0) return
+  deny(`a write to ${raw} is refused: its path is built at run time and could be docs/prototypes/<id>/pick.json, which only the pick hook records, from the answer to the factory pick question (header "Factory pick"); write to a literal file name, or leave the pick to the owner.`)
 }
 
-function checkPickPath(abs, ctx) {
+function checkPickPath(abs, ctx, built = null) {
   const all = [abs]
   try { const r = realpathSync(abs); if (r !== abs) all.push(r) } catch { /* not there yet */ }
+  const inReal = path.join(real(path.dirname(abs)), path.basename(abs)) // a symlinked folder
+  if (!all.includes(inReal)) all.push(inReal)
   for (const p of all) {
     for (const [root, q] of targets(p, ctx)) {
       const rel = path.relative(norm(root), norm(q)).split(path.sep).join('/')
-      if (PICK_REL.test(rel)) deny(`writes to ${rel} are refused: only the pick hook records the owner's pick, from the answer to the factory pick question (header "Factory pick"); ask that question again, or leave the file to the owner.`)
+      if (!PICK_REL.test(rel)) continue
+      if (built) deny(`a write to ${built} is refused: its name is built at run time and could be ${rel}, which only the pick hook records, from the answer to the factory pick question (header "Factory pick"); write to a literal file name, or leave the pick to the owner.`)
+      deny(`writes to ${rel} are refused: only the pick hook records the owner's pick, from the answer to the factory pick question (header "Factory pick"); ask that question again, or leave the file to the owner.`)
     }
   }
 }
 
 function checkPick(input, cwd, projectDir) {
   const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}
-  const ctx = () => ({ projectDir, commonDir: git(projectDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']) })
-  if (input.tool_name === 'Bash') {
-    if (typeof ti.command === 'string' && PICK_NAME.test(ti.command)) checkBash(ti.command, cwd, ctx(), 0, true)
-    return
-  }
+  let common // read once, and only when a written path needs it
+  const ctx = { projectDir, get commonDir() { if (common === undefined) common = git(projectDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return common } }
+  // Every command is parsed: a name split by quotes or built at run time shows only once parsed.
+  if (input.tool_name === 'Bash') { checkBash(ti.command, cwd, ctx, 0, true); return }
   if (!['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name)) return
   const file = input.tool_name === 'NotebookEdit' ? ti.notebook_path || ti.file_path : ti.file_path
   if (typeof file !== 'string' || !file) return
   const abs = path.resolve(cwd || projectDir, file.replace(/^~(?=\/)/, process.env.HOME || homedir()))
-  if (PICK_NAME.test(path.basename(abs)) || PICK_NAME.test(path.basename(real(abs)))) checkPickPath(abs, ctx())
+  if (PICK_NAME.test(path.basename(abs)) || PICK_NAME.test(path.basename(real(abs)))) checkPickPath(abs, ctx)
 }
 
 // ─────────────────────────────── mcp rule ───────────────────────────────
@@ -528,16 +563,23 @@ function checkMcp(name, input, readOnly) {
 }
 
 // ─────────────────────────────── main ───────────────────────────────
-function verdict(check) {
+// The pick rule fails closed: its own error, on a call whose payload mentions prototypes or pick,
+// refuses the call. Every other rule fails open.
+const MENTIONS_PICK = /prototypes|pick/i
+function verdict(check, failClosed = false) {
   try { check() } catch (e) {
     if (e instanceof Deny) { process.stderr.write(e.message.replace(/\s*\n\s*/g, ' ') + '\n'); return 2 }
+    if (failClosed) {
+      process.stderr.write(`grimoire guard: the pick rule failed (${String(e?.message ?? e).replace(/\s+/g, ' ')}) on a call that mentions prototypes or pick, so the call is refused: docs/prototypes/*/pick.json is written only by the pick hook.\n`)
+      return 2
+    }
   }
   return 0
 }
 
 function main() {
-  let input
-  try { input = JSON.parse(readFileSync(0, 'utf8')) } catch { return 0 }
+  let raw, input
+  try { raw = readFileSync(0, 'utf8'); input = JSON.parse(raw) } catch { return 0 }
   if (!input || typeof input !== 'object') return 0
   const cwd = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : process.cwd()
   const envDir = process.env.CLAUDE_PROJECT_DIR
@@ -547,7 +589,7 @@ function main() {
   const mcpCall = typeof input.tool_name === 'string' && input.tool_name.startsWith('mcp__')
   if (mcpCall && !READ_ONLY_AGENTS.includes(agentOf(input))) return 0
   // The pick rule comes first: before the config is read, so no key turns it off (D9).
-  if (!mcpCall) { const code = verdict(() => checkPick(input, cwd, projectDir)); if (code) return code }
+  if (!mcpCall) { const code = verdict(() => checkPick(input, cwd, projectDir), MENTIONS_PICK.test(raw)); if (code) return code }
   const cfg = loadConfig(projectDir)
   if (!cfg.enabled) return 0
   // An MCP call is judged by name alone, before any git call.

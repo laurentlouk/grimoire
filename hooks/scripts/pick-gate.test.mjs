@@ -238,9 +238,40 @@ console.log('\n10. Registered, with no switch, and watched by the manifest')
   ok(hooks.PreToolUse.some((e) => e.matcher === 'Workflow' && e.hooks.some((h) => h.command === cmd('pick-gate.sh'))), 'hooks.json runs the gate on PreToolUse for Workflow')
   ok(hooks.PostToolUse.some((e) => e.matcher === 'AskUserQuestion' && e.hooks.some((h) => h.command === cmd('pick-record.sh'))), 'and the record on PostToolUse for AskUserQuestion')
   const { SURFACE } = await import('../../scripts/harness-manifest.mjs')
-  ok(['pick-gate.sh', 'pick-gate.mjs', 'pick-record.sh', 'pick-record.mjs'].every((f) => SURFACE.includes(`hooks/scripts/${f}`)), 'all four files join the harness manifest SURFACE')
-  const said = ['pick-gate.mjs', 'pick-record.mjs'].map((f) => readFileSync(path.join(HERE, f), 'utf8')).join('\n')
-  ok(!/loadConfig|readConfig|GRIMOIRE_[A-Z_]*/.test(said), 'neither hook reads a config key or a GRIMOIRE_ variable')
+  ok(['pick-gate.sh', 'pick-gate.mjs', 'pick-record.sh', 'pick-record.mjs', 'pick-roots.mjs'].every((f) => SURFACE.includes(`hooks/scripts/${f}`)), 'all five files join the harness manifest SURFACE')
+  const said = ['pick-gate.mjs', 'pick-record.mjs', 'pick-roots.mjs'].map((f) => readFileSync(path.join(HERE, f), 'utf8')).join('\n')
+  ok(!/loadConfig|readConfig|GRIMOIRE_[A-Z_]*/.test(said), 'neither hook, nor the roots they share, reads a config key or a GRIMOIRE_ variable')
+}
+
+console.log('\n11. The gate reads a pick only inside the project, where the guard protects it')
+{
+  const pickIn = (dir, id, pick) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'b-design.md'), `# ${id}\n\n${marker(id, 'b')}\n`); writeFileSync(path.join(dir, 'pick.json'), JSON.stringify({ schema: 1, prototype: id, pick })) }
+  const OUT = path.join(SANDBOX, 'out')
+  pickIn(path.join(OUT, 'docs', 'prototypes', 'y'), 'y', 'b')
+  let r = gate(spec(path.join(OUT, 'docs', 'prototypes', 'y', 'b-design.md')))
+  ok(r.code === 2 && oneLine(r, 'grimoire pick gate: ') && r.err.includes('outside the project'), 'a spec in a prototype folder outside the project: refused, though a pick b sits beside it')
+  r = gate({ specPath: 'docs/prototypes/y/b-design.md', root: OUT })
+  ok(r.code === 2, 'an args.root outside the project is ignored: the spec is not read from there')
+  pickIn(path.join(SANDBOX, 'docs', 'prototypes', 'p'), 'p', 'b') // above the project: a walk up from the spec would reach it
+  writeFileSync(path.join(PROJ, 'docs', 'specs', 'p-design.md'), `# P, copied\n\n${marker('p', 'b')}\n`)
+  r = gate(spec('docs/specs/p-design.md'))
+  ok(r.code === 2 && r.err.includes('outside the project'), 'a marker whose only folder sits above the project: refused, naming why')
+  const g = (...a) => spawnSync('git', ['-C', PROJ, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).status
+  const WT = path.join(SANDBOX, 'wt')
+  ok(g('init', '-q') === 0 && g('commit', '-q', '--allow-empty', '-m', 'base') === 0 && g('worktree', 'add', '-q', '--detach', WT) === 0, 'the project is a git repository with a linked worktree outside it')
+  pickIn(path.join(WT, 'docs', 'prototypes', 'w'), 'w', 'b')
+  r = gate(spec(path.join(WT, 'docs', 'prototypes', 'w', 'b-design.md')))
+  ok(r.code === 0 && r.err === '', 'a prototype folder in a linked worktree of the project counts: its pick b lets b through')
+}
+
+console.log('\n12. The record writes a pick only inside the project')
+{
+  const EV = path.join(SANDBOX, 'ev')
+  mkdirSync(path.join(EV, 'docs', 'prototypes', 'z'), { recursive: true })
+  const p = JSON.parse(FIXTURE_POST.replaceAll('/project', PROJ).replaceAll(`(docs/prototypes/${ID})`, `(${EV}/docs/prototypes/z)`))
+  const r = run(RECORD, JSON.stringify(p))
+  ok(r.code === 2 && oneLine(r, 'grimoire pick: no pick recorded') && r.err.includes('outside the project'), 'a question naming a folder outside the project by absolute path: exit 2, saying why')
+  ok(!existsSync(path.join(EV, 'docs', 'prototypes', 'z', 'pick.json')), 'and nothing is written there')
 }
 
 rmSync(SANDBOX, { recursive: true, force: true })

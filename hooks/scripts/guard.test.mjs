@@ -16,6 +16,7 @@ import { spawnSync, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const HERE = path.dirname(new URL(import.meta.url).pathname)
 const GUARD = path.join(HERE, 'guard.mjs')
@@ -319,6 +320,31 @@ try {
     const LINK = path.join(SANDBOX, 'pick-link.json')
     symlinkSync(PICKFILE, LINK)
     expectPick(write('Write', LINK), 'a Write through a symlink to pick.json')
+    expectPick(bash(`echo '{}' > ${LINK}`), 'a redirection through a symlink to pick.json')
+    // a name split by quotes, or built at run time, is judged as the shell would write it
+    const dir = 'docs/prototypes/2026-12-06-export'
+    for (const [cmd, how] of [
+      [`echo {} > ${dir}/"pick".json`, 'a name split by quotes ("pick".json)'],
+      [`echo {} > ${dir}/pic""k.json`, 'a name split by empty quotes'],
+      [`echo {} > ${dir}/pick."json"`, 'a quoted extension'],
+      [`X=pick; echo {} > ${dir}/$X.json`, 'a name from a variable'],
+      [`echo {} > ${dir}/pick.$(echo json)`, 'a name from $(…)'],
+      [`cp /tmp/p.json ${dir}/\`echo pick\`.json`, 'a name from backticks, by cp'],
+      [`echo {} > ${dir}/p*.json`, 'a glob that could match pick.json'],
+      [`echo {} > ${dir}/pick.js?n`, 'a ? glob that could match pick.json'],
+      [`echo {} > "${dir}/$NAME"`, 'a name that is only a variable'],
+      [`cd ${dir} && echo {} > "$F"`, 'a variable name after cd into the folder'],
+      [`echo {} > docs/prototypes/$ID/pick.json`, 'a folder from a variable, with the literal name'],
+      [`echo {} > docs/prototypes/$ID/$F`, 'a folder and a name from variables'],
+      [`echo {} > "$ROOT/docs/prototypes/2026-12-06-export/$NAME"`, 'a root from a variable'],
+      [`cd docs && echo {} > prototypes/$ID/$F`, 'a folder from a variable after cd'],
+      [`tee docs/prototypes/*/pick.json < /tmp/p.json`, 'tee through a glob folder'],
+    ]) expectPick(bash(cmd), how)
+    expectAllow(bash('ID=x; echo "# A" > docs/prototypes/$ID/a-design.md'), 'a folder from a variable with a literal name that is not pick.json (the prototype skill writes these)')
+    expectAllow(bash('echo x > "docs/prototypes/$ID/$ID-notes.md"'), 'a name built at run time that cannot be pick.json')
+    expectAllow(bash(`echo x > ${dir}/*.md`), 'a glob that cannot match pick.json')
+    expectAllow(bash('echo x > "$LOG"'), 'a variable target with no prototype folder in sight')
+    expectAllow(bash('echo x > /tmp/docs/prototypes/$ID/pick.json'), 'a built path whose literal start is outside the project')
     expectAllow(bash(`cat ${rel}`), 'reading pick.json')
     expectAllow(bash(`jq -r .pick ${rel}`), 'jq on pick.json')
     expectAllow(bash(`git add ${rel} && git commit -m pick`), 'committing it')
@@ -331,6 +357,12 @@ try {
     expectAllow(bash('echo "x > docs/prototypes/2026-12-06-export/pick.json"'), 'the path inside a quoted string is data')
     expectAllow(bash('ls 2>&1 >/dev/null'), 'ordinary redirections pass')
     expectAllow(guard({ tool_name: 'Read', tool_input: { file_path: PICKFILE } }), 'Read is not judged')
+    // the pick rule fails closed on its own errors: a fault injected into node:path
+    const FAULT = path.join(SANDBOX, 'fault.mjs')
+    writeFileSync(FAULT, "import path from 'node:path'\nconst resolve = path.resolve\npath.resolve = (...a) => { if (a.some((x) => String(x).includes('boom'))) throw new Error('injected fault'); return resolve(...a) }\n")
+    const faulty = (command) => bash(command, { args: ['--import', pathToFileURL(FAULT).href, GUARD] })
+    expectDeny(faulty('echo x > docs/prototypes/boom/notes.md'), 'an internal error while judging a call that mentions prototypes: refused')
+    expectAllow(faulty('echo x > /tmp/boom.txt'), 'an internal error on a call that mentions neither prototypes nor pick: passes, as the guard fails open')
     rmSync(path.join(PROJ, 'docs'), { recursive: true, force: true })
   }
 
@@ -345,7 +377,10 @@ try {
   const noNodePath = '/usr/bin:/bin'
   const hasNode = spawnSync('/bin/bash', ['-c', 'command -v node'], { env: { PATH: noNodePath } }).status === 0
   if (hasNode) console.log('   · skipped: node is on the minimal PATH, cannot test the no-node branch')
-  else expectAllow(bash('git push origin main', { cmd: '/bin/bash', args: [WRAPPER], env: { PATH: noNodePath } }), 'guard.sh fails open silently without node')
+  else {
+    expectAllow(bash('git push origin main', { cmd: '/bin/bash', args: [WRAPPER], env: { PATH: noNodePath } }), 'guard.sh fails open silently without node')
+    expectDeny(bash('echo x > docs/prototypes/2026-12-06-export/notes.md', { cmd: '/bin/bash', args: [WRAPPER], env: { PATH: noNodePath } }), 'guard.sh without node refuses a call that mentions docs/prototypes: the pick rule cannot run')
+  }
 } finally {
   rmSync(SANDBOX, { recursive: true, force: true })
 }

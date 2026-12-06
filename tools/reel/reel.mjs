@@ -4141,6 +4141,7 @@ async function inVariantScreens(v, variant, ctx) {
   const none = (missing, from = null) => ({ shots, notes: [...notes, { kind: 'no-screens', text: `${v.toUpperCase()}: no screens`, cause: null, missing, from }] })
   const hub = inVariantHubOf(v, variant, ctx.hub, ctx.refs, ctx.root)
   if (typeof hub !== 'string') return none(hub.why)
+  if (ctx.badBase !== null) return none(`prototype.json's base ${JSON.stringify(ctx.badBase)} is no revision Sigma can read: it starts with "-" or holds a space`)
   if (ctx.base === null) return none('prototype.json records no base: the states each variant reaches are counted from it')
   const loaded = await sigmaConfigOf(hub)
   const configFile = shownPath(join(hub, 'grimoire.config.json'), ctx.root)
@@ -4616,8 +4617,10 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
   const screensDir = join(out, 'screens')
   rmSync(screensDir, { recursive: true, force: true })
   const refs = sigmaObject(prototype?.sigma)
-  const base = inStr(prototype?.base)
-  const screensOf = async (v, variant) => (variant === null || (hub === null && refs === null) ? null : inVariantScreens(v, variant, { hub, refs, root, base, screensDir, env }))
+  // the base reaches `sigma states --since` only as Sigma's recap reads it: never an option, never two words
+  const base = sigmaBaseOf(prototype)
+  const badBase = base === null ? inStr(prototype?.base) : null
+  const screensOf = async (v, variant) => (variant === null || (hub === null && refs === null) ? null : inVariantScreens(v, variant, { hub, refs, root, base, badBase, screensDir, env }))
   const journals = journalFiles(root, env)
   const facts = inFacts({
     id,
@@ -6178,4 +6181,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 033f427548f00a8d6741a3a29e73a198cd6bbe34c7fa0925a2b84e1c72800c5b · body 3069fcd0945a710f32bcb85491ecd7623d59f969c0d731ad5641e8972135a14b · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 4e9e388356bea81cac830463e65d682156bb7f925b4b4c5af0cd8b0148a88e62 · body 76ce08b831aa107684bf1fef20592cb7dc82242ecce30906d32fc25aa83b3add · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

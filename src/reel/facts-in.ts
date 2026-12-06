@@ -24,7 +24,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { minutesStat, rowLine, tokensStat } from './facts-out.ts'
 import { readJsonObject, shownPath } from './run-folder.ts'
 import type { Json } from './run-folder.ts'
-import { SIGMA_CLI, SIGMA_KIND_NONE, sigmaAppsOf, sigmaBytes, sigmaCall, sigmaConfigOf, sigmaHashOf, sigmaImageOf, sigmaObject, sigmaSaid, sigmaString, sigmaStrings } from './sigma-screens.ts'
+import { SIGMA_CLI, SIGMA_KIND_NONE, sigmaAppsOf, sigmaBaseOf, sigmaBytes, sigmaCall, sigmaConfigOf, sigmaHashOf, sigmaImageOf, sigmaObject, sigmaSaid, sigmaString, sigmaStrings } from './sigma-screens.ts'
 import { STILLS_MAX_BYTES, STILLS_PAN_RATIO } from './scenes.ts'
 import type { Mark, Reel, Scene, StatsScene, StatusScene, Tone } from './types.ts'
 
@@ -292,12 +292,13 @@ function inVariantHubOf(v: InV, variant: InVariant, hub: string | null, refs: Js
   return join(inReal(top), relative(main, at))
 }
 
-async function inVariantScreens(v: InV, variant: InVariant, ctx: { hub: string | null; refs: Json | null; root: string; base: string | null; screensDir: string; env: NodeJS.ProcessEnv }): Promise<InScreens> {
+async function inVariantScreens(v: InV, variant: InVariant, ctx: { hub: string | null; refs: Json | null; root: string; base: string | null; badBase: string | null; screensDir: string; env: NodeJS.ProcessEnv }): Promise<InScreens> {
   const notes: InScreenNote[] = []
   const shots: InShot[] = []
   const none = (missing: string, from: string | null = null): InScreens => ({ shots, notes: [...notes, { kind: 'no-screens', text: `${v.toUpperCase()}: no screens`, cause: null, missing, from }] })
   const hub = inVariantHubOf(v, variant, ctx.hub, ctx.refs, ctx.root)
   if (typeof hub !== 'string') return none(hub.why)
+  if (ctx.badBase !== null) return none(`prototype.json's base ${JSON.stringify(ctx.badBase)} is no revision Sigma can read: it starts with "-" or holds a space`)
   if (ctx.base === null) return none('prototype.json records no base: the states each variant reaches are counted from it')
   const loaded = await sigmaConfigOf(hub)
   const configFile = shownPath(join(hub, 'grimoire.config.json'), ctx.root)
@@ -784,8 +785,10 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
   const screensDir = join(out, 'screens')
   rmSync(screensDir, { recursive: true, force: true })
   const refs = sigmaObject(prototype?.sigma)
-  const base = inStr(prototype?.base)
-  const screensOf = async (v: InV, variant: InVariant | null): Promise<InScreens | null> => (variant === null || (hub === null && refs === null) ? null : inVariantScreens(v, variant, { hub, refs, root, base, screensDir, env }))
+  // the base reaches `sigma states --since` only as Sigma's recap reads it: never an option, never two words
+  const base = sigmaBaseOf(prototype)
+  const badBase = base === null ? inStr(prototype?.base) : null
+  const screensOf = async (v: InV, variant: InVariant | null): Promise<InScreens | null> => (variant === null || (hub === null && refs === null) ? null : inVariantScreens(v, variant, { hub, refs, root, base, badBase, screensDir, env }))
   const journals = journalFiles(root, env)
   const facts = inFacts({
     id,
