@@ -6,11 +6,14 @@
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4>
 //      → the storyboard checked (a field that breaks the schema is refused with its path), then:
 //        the voices (Kokoro through grimoire-voice's kokoro-say.py --batch, cached per line in
-//        <user cache>/grimoire/reel/voices), each scene's length, its page (HTML and CSS templates),
-//        the capture of the frames that move only (Chrome, the engine holding the clock), one segment
-//        per scene (FFmpeg holds the last frame, places the recorded clips, fades), then the voices
-//        laid and the chapters written. The MP4 is written under a temporary name and renamed at the
-//        end; <out.mp4>.report.json names the silent lines, every fallback and the tools' versions.
+//        <user cache>/grimoire/reel/voices), each scene's length, then each chapter as one page (a
+//        stage the camera moves across, its scenes as beats: stage.ts, scenes.ts), the capture of the
+//        frames that move only (Chrome, the engine holding the clock), one segment per chapter
+//        (FFmpeg holds the frames, places each recorded clip in its beat's time), then the segments
+//        joined with a cut, the voices laid and the chapters written, each from its title beat. The
+//        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
+//        the silent lines, every fallback and the tools' versions, and when each scene settles and
+//        each sentence is said.
 //        A line with no voice renders silent, with its caption. The network is blocked in the browser,
 //        for every target (pages, iframes, workers): a scene that tries it fails the render, naming the
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
@@ -73,7 +76,7 @@ import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
 import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stopping } from './held.ts'
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
 import type { WornLook } from './look.ts'
-import { GRIMOIRE_LOOK, lookCss, sceneHtml } from './scenes.ts'
+import { GRIMOIRE_LOOK, chapterHtml, lookCss } from './scenes.ts'
 import { stage } from './stage.ts'
 import { CLIP_AT, FPS, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
@@ -101,6 +104,7 @@ export {
   TITLE_BEAT,
   VOICE_AT,
   batchTimeoutMs,
+  chapterHtml,
   chapterSpans,
   checkReel,
   checkWalk,
@@ -123,7 +127,6 @@ export {
   readRunCost,
   rowLine,
   runBatch,
-  sceneHtml,
   sceneSeconds,
   sentences,
   sigmaBrowsersDir,
@@ -274,6 +277,25 @@ const clipOf = (t: Timed, slot: string): string => (t.scene.kind === 'compare' ?
 const imageOf = (t: Timed, slot: string): string => (t.scene.kind === 'stills' ? (t.scene[slot === 'a' ? 'a' : 'b'].image ?? '') : '')
 
 type Slot = { name: string; x: number; y: number; w: number; h: number }
+
+/** A chapter's length in frames: its scenes', its title beat included. */
+const framesOf = (own: readonly Timed[]): number => own.reduce((sum, t) => sum + t.frames, 0)
+/** When a scene's beat starts, in seconds of its chapter: after its chapter's title beat, if it opens the chapter. */
+const beatAt = (t: Timed, own: readonly Timed[], fps: number): number => (t.start + t.lead - (own[0]?.start ?? 0)) / fps
+
+/**
+ * Where each of a scene's clips plays, in seconds of its chapter: from CLIP_AT into its beat, once
+ * the camera has parked, to the beat's end, its last frame held. Compare plays A, then B in its
+ * place as A ends.
+ */
+function clipWindows(t: Timed, own: readonly Timed[], fps: number): { slot: string; file: string; from: number; to: number }[] {
+  const at = beatAt(t, own, fps) + CLIP_AT
+  const end = (t.start + t.frames - (own[0]?.start ?? 0)) / fps
+  if (t.scene.kind !== 'compare') return t.clips.map((k) => ({ slot: k.slot, file: k.file, from: at, to: end }))
+  const [a, b] = t.clips
+  return a && b ? [{ slot: a.slot, file: a.file, from: at, to: at + a.sec }, { slot: b.slot, file: b.file, from: at + a.sec, to: end }] : []
+}
+
 type Fallback = { what: string; used: string; why: string }
 
 /** Renders a storyboard into an MP4 and its report, the tools checked first (`check`). Resolves to the exit code. */
@@ -341,10 +363,11 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     const voiceMs = sinceMs(tv)
     const total = layout(scenes, fps)
 
-    // The capture: only the frames where something moves.
+    // The capture: one page per chapter, and only the frames where something moves.
     const tc = performance.now()
     const chrome = findChrome(env)
     if (chrome.source === 'sigma') fallbacks.push({ what: 'chrome', used: chrome.path, why: 'no system Chrome: Sigma\'s Chromium instead' })
+    const chapters = reel.chapters.map((_, c) => scenes.filter((t) => t.chapter === c))
     const browser = await Browser.launch(chrome.path, { offline: true })
     const slots = new Map<number, Slot[]>()
     let captured = 0
@@ -352,30 +375,32 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     try {
       chromeVersion = await browser.version()
       const page = await browser.newPage(PAGE_WIDTH, PAGE_HEIGHT)
-      for (const t of scenes) {
-        const id = pad2(t.n)
-        const file = join(work, 'scenes', `${id}.html`)
+      for (const [c, own] of chapters.entries()) {
+        const id = pad2(c)
+        const frames = framesOf(own)
+        const file = join(work, 'chapters', `${id}.html`)
         mkdirSync(dirname(file), { recursive: true })
-        writeFileSync(file, sceneHtml(reel, t, reel.chapters.length, look))
+        writeFileSync(file, chapterHtml(reel, own, look))
         await page.goto(pathToFileURL(file).href)
         const info = await page.eval<{ end: number; spans: [number, number][] }>('window.__reel.ready()')
         if (worn) noteFaces(worn, await page.eval<[string, string, string][]>(FACES_SCRIPT))
-        if (t.clips.length > 0) {
-          // A slot's place is read once everything has settled, then the clock goes back to 0.
-          await page.eval('window.__reel.seek(1e7)')
-          slots.set(t.n, await page.eval<Slot[]>('window.__reel.slots()'))
+        // a beat's clip slots are read once the camera has parked on it, when its clips start
+        for (const t of own) {
+          if (t.clips.length === 0) continue
+          await page.eval(`window.__reel.seek(${(beatAt(t, own, fps) + CLIP_AT) * 1000})`)
+          slots.set(t.n, await page.eval<Slot[]>(`window.__reel.slots(${t.n})`))
         }
-        const frames = framePlan({ frames: t.frames, fps, spans: info.spans, end: info.end })
+        const plan = framePlan({ frames, fps, spans: info.spans, end: info.end })
         const dir = join(work, 'frames', id)
         mkdirSync(dir, { recursive: true })
-        for (const f of frames) {
+        for (const f of plan) {
           await page.eval(`window.__reel.seek(${(f * 1000) / fps})`)
           writeFileSync(join(dir, frameName(f)), await page.shot({ width: PAGE_WIDTH, height: PAGE_HEIGHT, scale }))
         }
-        writeFileSync(join(dir, 'frames.txt'), holdList(frames, t.frames, fps))
-        captured += frames.length
-        if (browser.network.length > 0) throw new Error(`${t.path} (a ${t.scene.kind} scene) tried to reach the network, and was blocked: ${browser.network.join(', ')}. A scene loads nothing from the network.`)
-        log(`reel: scene ${t.n + 1}/${scenes.length} captured (${frames.length} of ${t.frames} frames)`)
+        writeFileSync(join(dir, 'frames.txt'), holdList(plan, frames, fps))
+        captured += plan.length
+        if (browser.network.length > 0) throw new Error(`chapter ${c + 1} (${own.map((t) => `${t.path}, a ${t.scene.kind} scene`).join('; ')}) tried to reach the network, and was blocked: ${browser.network.join(', ')}. A scene loads nothing from the network.`)
+        log(`reel: chapter ${c + 1}/${chapters.length} captured (${plan.length} of ${frames} frames)`)
       }
     } finally {
       await browser.close()
@@ -383,38 +408,49 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     const captureMs = sinceMs(tc)
     if (worn) fallbacks.push(...faceFallbacks(worn))
 
-    // The assembly: one segment per scene, then joined, the voices laid and the chapters written.
+    // The assembly: one segment per chapter, each clip placed in its beat's time; the segments joined
+    // with a cut, the voices laid per scene and the chapters written.
     const te = performance.now()
     mkdirSync(join(work, 'seg'), { recursive: true })
-    for (const t of scenes) {
-      const id = pad2(t.n)
-      const sec = t.frames / fps
+    for (const [c, own] of chapters.entries()) {
+      const id = pad2(c)
+      const frames = framesOf(own)
       const inputs = ['-f', 'concat', '-safe', '0', '-i', join(work, 'frames', id, 'frames.txt')]
       let graph = `[0:v]fps=${fps},tpad=stop_mode=clone:stop=${fps},setpts=PTS-STARTPTS[b0]`
-      const own = slots.get(t.n) ?? []
-      t.clips.forEach((k, i) => {
-        const s = own.find((x) => x.name === k.slot)
-        if (!s) throw new Error(`${t.path}: its page has no slot named ${k.slot}`)
-        const [x, y, w, h] = [Math.round(s.x * scale), Math.round(s.y * scale), even(s.w * scale), even(s.h * scale)]
-        inputs.push('-i', k.file)
-        graph += `;[${i + 1}:v]fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},setpts=PTS-STARTPTS+${CLIP_AT}/TB[c${i}]`
-        graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat[b${i + 1}]`
-      })
-      graph += `;[b${t.clips.length}]fade=t=in:st=0:d=0.12,fade=t=out:st=${Math.max(0, sec - 0.16).toFixed(3)}:d=0.16,format=yuv420p[v]`
-      await ffmpeg([...inputs, '-filter_complex', graph, '-map', '[v]', '-frames:v', String(t.frames), '-r', String(fps), '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'animation', '-crf', '20', '-threads', THREADS, join(work, 'seg', `${id}.mp4`)])
-      const wav = join(work, 'seg', `${id}.wav`)
-      if (t.voice !== undefined && t.silent === undefined) await ffmpeg(['-i', t.voice, '-af', `adelay=${Math.round(VOICE_AT * 1000)},apad`, '-t', sec.toFixed(6), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
+      let i = 0
+      for (const t of own) {
+        const placed = slots.get(t.n) ?? []
+        for (const w of clipWindows(t, own, fps)) {
+          const s = placed.find((x) => x.name === w.slot)
+          if (!s) throw new Error(`${t.path}: its page has no slot named ${w.slot}`)
+          const [x, y, sw, sh] = [Math.round(s.x * scale), Math.round(s.y * scale), even(s.w * scale), even(s.h * scale)]
+          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side
+          const [from, to] = [(w.from - 0.5 / fps).toFixed(6), (w.to - 0.5 / fps).toFixed(6)]
+          inputs.push('-i', w.file)
+          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
+          graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat:enable='gte(t,${from})*lt(t,${to})'[b${i + 1}]`
+          i++
+        }
+      }
+      graph += `;[b${i}]format=yuv420p[v]`
+      await ffmpeg([...inputs, '-filter_complex', graph, '-map', '[v]', '-frames:v', String(frames), '-r', String(fps), '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'animation', '-crf', '20', '-threads', THREADS, join(work, 'seg', `${id}.mp4`)])
+    }
+    for (const t of scenes) {
+      // each scene's audio lasts its frames; its line starts VOICE_AT into its beat, after its chapter's title beat
+      const sec = t.frames / fps
+      const wav = join(work, 'seg', `s${pad2(t.n)}.wav`)
+      if (t.voice !== undefined && t.silent === undefined) await ffmpeg(['-i', t.voice, '-af', `adelay=${Math.round((t.lead / fps + VOICE_AT) * 1000)},apad`, '-t', sec.toFixed(6), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
       else await ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', sec.toFixed(6), '-c:a', 'pcm_s16le', '-threads', THREADS, wav])
     }
-    const list = (ext: string) => {
-      const f = join(work, `list-${ext}.txt`)
-      writeFileSync(f, scenes.map((t) => concatLine(join(work, 'seg', `${pad2(t.n)}.${ext}`))).join('\n'))
+    const list = (name: string, files: string[]) => {
+      const f = join(work, `list-${name}.txt`)
+      writeFileSync(f, files.map((file) => concatLine(file)).join('\n'))
       return f
     }
-    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4'), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
-    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('wav'), '-c', 'copy', '-threads', THREADS, join(work, 'audio.wav')])
-    const chapters = chapterSpans(scenes, reel.chapters.map((c) => c.title), fps)
-    writeFileSync(join(work, 'meta.txt'), ffmetadata(reel.title, chapters))
+    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('mp4', chapters.map((_, c) => join(work, 'seg', `${pad2(c)}.mp4`))), '-c', 'copy', '-threads', THREADS, join(work, 'video.mp4')])
+    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', list('wav', scenes.map((t) => join(work, 'seg', `s${pad2(t.n)}.wav`))), '-c', 'copy', '-threads', THREADS, join(work, 'audio.wav')])
+    const spans = chapterSpans(scenes, reel.chapters.map((c) => c.title), fps)
+    writeFileSync(join(work, 'meta.txt'), ffmetadata(reel.title, spans))
     await ffmpeg(['-i', join(work, 'video.mp4'), '-i', join(work, 'audio.wav'), '-i', join(work, 'meta.txt'), '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', '-threads', THREADS, temp])
     const encodeMs = sinceMs(te)
     renameSync(temp, out)
@@ -435,7 +471,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
       capturedShare: Number((captured / Math.max(1, total)).toFixed(3)),
       look: look.name,
       ...lookReport(worn),
-      chapters: chapters.map((c) => ({ title: c.title, start: c.start / 1000, end: c.end / 1000 })),
+      chapters: spans.map((c) => ({ title: c.title, start: c.start / 1000, end: c.end / 1000 })),
       scenes: scenes.map((t) => ({
         n: t.n,
         scene: t.path,
@@ -444,7 +480,9 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         persona: t.persona?.name ?? null,
         start: Number((t.start / fps).toFixed(3)),
         sec: Number((t.frames / fps).toFixed(3)),
+        settled: Number((t.settled / fps).toFixed(3)),
         say: t.scene.say ?? null,
+        parts: t.parts.map((p) => ({ text: p.text, start: Number(((t.start + t.lead) / fps + VOICE_AT + p.start).toFixed(3)), end: Number(((t.start + t.lead) / fps + VOICE_AT + p.end).toFixed(3)) })),
         voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kokoro' : 'silent',
       })),
       silent,
@@ -461,7 +499,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     for (const f of fallbacks) log(`reel: fallback: ${f.what}: ${f.used} (${f.why})`)
     const m = Math.floor(report.seconds / 60)
     const sec = (report.seconds - m * 60).toFixed(1).padStart(4, '0')
-    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${chapters.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
+    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${spans.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
     return 0
   } catch (error) {
     // stopped by a signal: the stop says so, and removes what is held

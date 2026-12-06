@@ -1,8 +1,8 @@
 // grimoire · tests for the pinned tools (spec D16), with fake binaries and a stand-in render: the
 // versions read from fake binaries, FFmpeg's SSIM summary line parsed, and the check's course. The
 // first check stores the reference. An unchanged check renders nothing. A changed version renders the
-// reference and gives a verdict, passed or failed. A new engine stores it again. The real renders are
-// in check-render.test.mjs.
+// reference and gives a verdict, passed or failed. A new engine stores it again. The reference renders
+// as a stage, with title beats and every kind of move. The real renders are in check-render.test.mjs.
 //   Run:  node tools/reel/tests/check.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,6 +16,25 @@ test('the reference reel holds every scene kind, once, and holds as a storyboard
   const kinds = reference.chapters.flatMap((c) => c.scenes.map((s) => s.kind))
   assert.deepEqual([...kinds].sort(), [...reel.SCENE_KINDS].sort())
   assert.deepEqual(reel.checkReel(reference).problems, [])
+})
+
+test('the reference reel renders as a stage: two title beats, and a pan, a push and a pull, so the check covers the camera and its focus pulls', () => {
+  const reference = JSON.parse(readFileSync(path.join(ROOT, 'tools', 'reel', 'reference.json'), 'utf8'))
+  const scenes = reel.planScenes(reference, path.join(ROOT, 'tools', 'reel'))
+  reel.layout(scenes, reference.fps)
+  const staged = reference.chapters.map((_, c) => reel.stage(scenes.filter((t) => t.chapter === c), reference.fps))
+  // the first chapter opens on its title scene; the two others on their title beats
+  assert.deepEqual(staged.map((s) => s.beats.map((b) => b.kind)), [
+    ['title', 'points', 'decision'],
+    ['chapter', 'bars', 'flow', 'stats'],
+    ['chapter', 'compare', 'clip', 'stills', 'status', 'ask', 'html'],
+  ])
+  // after a title, the camera pushes; it pans onto each diagram; it pushes onto each screen; onto words it pushes and pulls in turn
+  assert.deepEqual(staged.map((s) => s.moves.map((m) => m.kind)), [
+    ['push', 'pull'],
+    ['pan', 'pan', 'pan'],
+    ['push', 'push', 'push', 'pull', 'push', 'pan'],
+  ])
 })
 
 test('the versions come from fake binaries: Chrome from REEL_CHROME, FFmpeg from PATH, Kokoro from installed.json', () => {

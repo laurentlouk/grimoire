@@ -1,7 +1,11 @@
-// grimoire · tests for reel's scene pages (src/reel/scenes.ts): every scene kind's page holds no
-// http: or https: URL and links nothing, grimoire's look is the system font stack, and a look's
-// tokens are CSS variables the templates read. A stills scene carries its images in its page, and
-// pans a full-length page from its top to its bottom; a picture over 16 MB is never carried.
+// grimoire · tests for reel's stage (src/reel/stage.ts) and its chapter pages (src/reel/scenes.ts).
+// The director places a chapter's beats in reading order and moves the camera between them: a push
+// after the title, push and pull in turn, a straight pan onto a diagram, no move before the first
+// beat. A chapter's page holds the set, one camera wrapper per move, each beat with its body timed
+// from its reveal, the title beat revealed word by word, and the captions' strip outside the camera.
+// It loads nothing, every animation ends, a diagram is still, and a screen fills the frame with no
+// window around it. A stills scene carries its pictures, cuts from a to b and pans a full-length
+// page; a picture over 16 MB is never carried. Another look changes the tokens only.
 //   Run:  node tools/reel/tests/scenes.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,13 +15,26 @@ import { FIXTURES, makePng, reel, temp } from './support.mjs'
 
 const storyboard = JSON.parse(readFileSync(path.join(FIXTURES, 'every-kind.json'), 'utf8'))
 
-/** Every scene's page, with its line's captions timed as if it were silent. */
-function pages(look) {
-  const scenes = reel.planScenes(storyboard, FIXTURES)
-  return scenes.map((t) => {
-    if (t.scene.say) t.parts = reel.silentParts(t.scene.say)
-    return { t, html: reel.sceneHtml(storyboard, t, storyboard.chapters.length, look) }
+/** Each chapter's scenes and page, laid out with every line silent (its captions at a reading pace), as a render with no voice does. */
+function chapterPages(story, look, base = FIXTURES) {
+  const scenes = reel.planScenes(story, base)
+  for (const t of scenes) {
+    if (!t.scene.say) continue
+    t.parts = reel.silentParts(t.scene.say)
+    t.voiceSec = t.parts.at(-1).end
+  }
+  reel.layout(scenes, story.fps ?? 30)
+  return story.chapters.map((_, c) => {
+    const own = scenes.filter((t) => t.chapter === c)
+    return { own, html: reel.chapterHtml(story, own, look) }
   })
+}
+
+/** A beat's section in a page, from its opening tag to its end. */
+function beatOf(html, n) {
+  const at = html.search(new RegExp(`<section class="beat k-[a-z]+" data-beat="${n}"`))
+  assert.ok(at >= 0, `no beat ${n} in the page`)
+  return html.slice(at, html.indexOf('</section>', at) + '</section>'.length)
 }
 
 /** A storyboard's scenes, laid out at 10 fps with no line, split by chapter. */
@@ -74,61 +91,155 @@ test('the director: a chapter that opens on a title scene has no title beat and 
   assert.deepEqual(second.moves.map((m) => [m.kind, m.at, m.from, m.to]), [['pan', 1.6, 0, 1]])
 })
 
-test('every scene kind renders with no http: or https: URL in its page', () => {
-  const all = pages()
-  assert.deepEqual([...new Set(all.map(({ t }) => t.scene.kind))].sort(), [...reel.SCENE_KINDS].sort(), 'the fixture holds every scene kind')
-  for (const { t, html } of all) {
-    assert.doesNotMatch(html, /https?:/i, `${t.path} (${t.scene.kind})`)
-    assert.doesNotMatch(html, /<link\b|@import|@font-face|\burl\(/i, `${t.path} (${t.scene.kind}) loads nothing`)
+test('every chapter\'s page holds no http: or https: URL, loads nothing, and every animation ends', () => {
+  const all = chapterPages(storyboard)
+  assert.deepEqual([...new Set(all.flatMap(({ own }) => own.map((t) => t.scene.kind)))].sort(), [...reel.SCENE_KINDS].sort(), 'the fixture holds every scene kind')
+  for (const [c, { html }] of all.entries()) {
+    assert.doesNotMatch(html, /https?:/i, `chapter ${c}`)
+    assert.doesNotMatch(html, /<link\b|@import|@font-face|\burl\(/i, `chapter ${c} loads nothing`)
+    assert.doesNotMatch(html, /\binfinite\b/, `chapter ${c}: every animation ends`)
+    // no slide's top bar or track: the chapter's title beat says where the reel is
+    assert.doesNotMatch(html, /class="(top|track)"/, `chapter ${c}`)
   }
+  // each kind's CSS holds for its own beats only
+  assert.match(all[0].html, /@scope \(\.k-title\)\{/)
+  assert.match(all[0].html, /@scope \(\.k-points\)\{/)
+  assert.doesNotMatch(all[0].html, /\.k-bars/)
 })
 
-test('grimoire\'s look is the system font stack, and its tokens are CSS variables the templates read', () => {
-  assert.match(reel.lookCss(reel.GRIMOIRE_LOOK), /--sans:ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif/)
-  assert.match(reel.lookCss(reel.GRIMOIRE_LOOK), /--serif:ui-serif, "New York", "Iowan Old Style", Georgia, serif/)
-  const plain = pages()
-  const other = pages({ ...reel.GRIMOIRE_LOOK, bg: '#ffffff', red: '#123456', serif: 'Fraunces, serif' })
-  for (const [i, { t, html }] of plain.entries()) {
-    assert.match(html, /font:400 32px\/1\.35 var\(--sans\)/, t.path)
-    // another look changes the tokens only: the page past its :root is the same
-    const body = (h) => h.slice(h.indexOf('}', h.indexOf(':root{')))
-    assert.equal(body(other[i].html), body(html), `${t.path}: only the tokens change`)
-    assert.match(other[i].html, /--bg:#ffffff;.*--red:#123456;.*--serif:Fraunces, serif/)
-  }
+test('a chapter that does not open on a title scene opens on its title beat: the reel and the chapter, then its title word by word', () => {
+  const [open, middle] = chapterPages(storyboard)
+  // the first chapter opens on its title scene: no title beat
+  assert.doesNotMatch(open.html, /class="beat chap"/)
+  const chap = (html) => html.slice(html.indexOf('<section class="beat chap"'), html.indexOf('</section>', html.indexOf('<section class="beat chap"')) + '</section>'.length)
+  // six words from 0.15 s, 0.11 s apart; the beat loses focus as the camera pushes into the first beat, at 1.6 s
+  assert.equal(
+    chap(middle.html),
+    '<section class="beat chap" style="left:0px;top:0px;animation:defocus 1.100s ease-in 1.600s forwards"><main class="stage"><p class="kick fade" style="--d:.1s">Every kind · Chapter 2 of 3</p><h1>' +
+      '<span class="w" style="--w:0.150s">The</span> <span class="w" style="--w:0.260s">middle;</span> <span class="w" style="--w:0.370s">with</span> <span class="w" style="--w:0.480s">=</span> <span class="w" style="--w:0.590s">and</span> <span class="w" style="--w:0.700s">#</span>' +
+      '</h1></main></section>',
+  )
+  // a marked word takes the accent; a long title's words share 0.6 s
+  const long = { title: 'R', chapters: [{ id: 'a', title: 'Save the cart *for later*, before a line is built', scenes: [{ kind: 'points', heading: 'P', points: ['One'] }] }] }
+  const [{ html }] = chapterPages(long)
+  assert.ok(
+    chap(html).includes(
+      '<h1><span class="w" style="--w:0.150s">Save</span> <span class="w" style="--w:0.217s">the</span> <span class="w" style="--w:0.283s">cart</span> <span class="w acc" style="--w:0.350s">for</span> <span class="w acc" style="--w:0.417s">later,</span> <span class="w" style="--w:0.483s">before</span> <span class="w" style="--w:0.550s">a</span> <span class="w" style="--w:0.617s">line</span> <span class="w" style="--w:0.683s">is</span> <span class="w" style="--w:0.750s">built</span></h1>',
+    ),
+    chap(html),
+  )
 })
 
-test('a line\'s captions are on its page, timed from when the line starts', () => {
-  const flow = pages().find(({ t }) => t.scene.kind === 'flow')
-  // the line starts at VOICE_AT (0.45 s): its one sentence shows then
-  assert.match(flow.html, /<p class="cap"><span class="last" style="--a:0\.450s;--b:2\.108s">This line fails \(fail\)\.<\/span><\/p>/)
-  assert.match(flow.html, /<b>Marco<\/b><span>Architect<\/span>/)
-  const noCaptions = reel.sceneHtml({ ...storyboard, captions: false }, flow.t, 3)
-  assert.doesNotMatch(noCaptions, /class="cap"/)
+/** A move's keyframes: each step's [percent, x, y, scale]. */
+function stepsOf(html, i) {
+  const body = new RegExp(`@keyframes cam${i}\\{((?:[\\d.]+%\\{[^}]*\\})+)\\}`).exec(html)?.[1] ?? ''
+  return [...body.matchAll(/([\d.]+)%\{transform:translate\((-?[\d.]+)px,(-?[\d.]+)px\) scale\(([\d.]+)\)\}/g)].map((m) => m.slice(1).map(Number))
+}
+
+test('the camera is one wrapper per move, nested, with the field inside the last; a pan stays level and square', () => {
+  const [open, middle] = chapterPages(storyboard)
+  // the first chapter: one move, a push at 3.9 s from its title scene to its points (2300, 300)
+  assert.equal([...open.html.matchAll(/<div class="cam"/g)].length, 1)
+  assert.ok(open.html.includes('<div class="cam" style="animation:cam0 1.100s linear 3.900s both"><div class="field">\n'))
+  // the frame's centre eased from beat to beat, the camera backing off to 0.86 halfway, then square on the beat reached
+  const push = stepsOf(open.html, 0)
+  assert.equal(push.length, 25)
+  assert.deepEqual(push[0], [0, 0, 0, 1])
+  assert.deepEqual(push[12], [50, -854.6, -53.4, 0.86])
+  assert.deepEqual(push[24], [100, -2300, -300, 1])
+  // the second: its title beat, then six beats, so six moves, nested in order
+  assert.ok(
+    middle.html.includes(
+      '<div class="cam" style="animation:cam0 1.100s linear 1.600s both"><div class="cam" style="animation:cam1 1.100s linear 4.600s both"><div class="cam" style="animation:cam2 1.100s linear 7.100s both"><div class="cam" style="animation:cam3 1.100s linear 10.300s both"><div class="cam" style="animation:cam4 1.100s linear 12.800s both"><div class="cam" style="animation:cam5 1.100s linear 15.300s both"><div class="field">\n',
+    ),
+  )
+  assert.equal([...middle.html.matchAll(/<div class="cam"/g)].length, 6)
+  assert.ok(middle.html.includes('\n</div></div></div></div></div></div></div>\n'), 'the field, then each wrapper, closed')
+  // cam1 pans onto the bars, from (2300, 300) to (4600, 300): every step level, at scale 1, moving right to left
+  const pan = stepsOf(middle.html, 1)
+  assert.equal(pan.length, 25)
+  assert.ok(pan.every(([, , y, s]) => y === 0 && s === 1), JSON.stringify(pan))
+  assert.deepEqual([pan[0][1], pan[12][1], pan[24][1]], [0, -1150, -2300])
+  assert.ok(pan.every(([, x], i) => i === 0 || x <= pan[i - 1][1]))
 })
 
-test('a stills scene carries its two images in its page, each under its label, and pans a full-length page', () => {
+test('a diagram is still: one plain fade once the camera parks, its bars at their length and its numbers at their value', () => {
+  const [, middle, close] = chapterPages(storyboard)
+  // bars, at 10 fps: the camera pans onto it at 4.6 s and parks at 5.7 s, when its body fades in
+  assert.equal(
+    beatOf(middle.html, 3),
+    '<section class="beat k-bars" data-beat="3" style="left:4600px;top:300px;animation:focus 1.100s ease-out 4.600s backwards,defocus 1.100s ease-in 7.100s forwards"><main class="stage still" data-t0="5.700"><h2>Bars</h2><div class="rows"><div class="rl">Ours</div><div class="bar"><i style="width:574px;background:var(--green)"></i><b>12</b></div><div class="rl">Theirs</div><div class="bar"><i style="width:980px;background:var(--slate)"></i><b>20.5</b></div></div></main></section>',
+  )
+  assert.equal(
+    beatOf(middle.html, 4),
+    '<section class="beat k-flow" data-beat="4" style="left:6900px;top:300px;animation:focus 1.100s ease-out 7.100s backwards,defocus 1.100s ease-in 10.300s forwards"><main class="stage still" data-t0="8.200"><h2>A flow</h2><div class="steps" style="--k:2"><div class="step"><small>1</small><b>Step one</b><span>a note</span></div><div class="step you"><small>2</small><b>You</b></div></div></main></section>',
+  )
+  assert.equal(
+    beatOf(close.html, 9),
+    '<section class="beat k-stats" data-beat="9" style="left:4600px;top:300px;animation:focus 1.100s ease-out 4.100s backwards,defocus 1.100s ease-in 6.600s forwards"><main class="stage still" data-t0="5.200"><h2>Stats</h2><div class="grid" style="--k:2"><div class="stat" style="--k2:var(--slate)"><div class="v">42<small>k</small></div><div class="l">tokens</div></div><div class="stat" style="--k2:var(--amber)"><div class="v">3:30</div><div class="l">minutes</div></div></div></main></section>',
+  )
+  // nothing counts up: no animated number anywhere
+  for (const { html } of [middle, close]) assert.doesNotMatch(html, /@property|counter\(|class="num/)
+  // an html scene is a diagram too: its own markup, faded in once parked, its CSS kept to its beat
+  assert.equal(beatOf(close.html, 11), '<section class="beat k-html" data-beat="11" style="left:9200px;top:0px;animation:focus 1.100s ease-out 9.300s backwards"><main class="stage still" data-t0="10.400"><h2 class="in">Free <em>html</em></h2></main></section>')
+  assert.ok(close.html.includes('@scope ([data-beat="11"]){h2{color:var(--amber)}}'))
+  // its keyframes are lifted out of the scope, where Chrome reads them
+  const spin = { title: 'H', chapters: [{ id: 'h', title: 'H', scenes: [{ kind: 'html', html: '<h2>Spin</h2>', css: '@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(90deg)}}h2{animation:spin 1s both}' }] }] }
+  assert.ok(chapterPages(spin)[0].html.includes('@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(90deg)}}@scope ([data-beat="0"]){h2{animation:spin 1s both}}'))
+})
+
+test('a screen fills the frame above the captions\' strip, with no window around it: compare plays A then B, a clip fits its picture', () => {
+  const [, middle] = chapterPages(storyboard)
+  // compare, its clips not probed (0 s, 16:9): A, then B in its place 1.3 s into the beat, as large as the frame above the strip allows
+  assert.equal(
+    beatOf(middle.html, 5),
+    '<section class="beat k-compare" data-beat="5" style="left:9200px;top:0px;animation:focus 1.100s ease-out 10.300s backwards,defocus 1.100s ease-in 12.800s forwards"><main class="screen" data-t0="11.000"><div class="side cut" style="--c:0.600s"><div class="tag glass"><b>Before</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="a"></div></div><div class="side later" style="--c:0.600s"><div class="tag glass"><b class="acc">After</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="b"></div></div></main></section>',
+  )
+  assert.equal(
+    beatOf(middle.html, 6),
+    '<section class="beat k-clip" data-beat="6" style="left:11500px;top:300px;animation:focus 1.100s ease-out 12.800s backwards,defocus 1.100s ease-in 15.300s forwards"><main class="screen" data-t0="13.500"><div class="tag glass">A clip</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="clip"></div></main></section>',
+  )
+  // probed: B comes in as A ends, each fitted to its own picture; a phone's portrait screen takes the full height, centred
+  const scenes = reel.planScenes(storyboard, FIXTURES)
+  Object.assign(scenes[5].clips[0], { sec: 2, w: 1920, h: 1080 })
+  Object.assign(scenes[5].clips[1], { sec: 3, w: 1280, h: 1024 })
+  Object.assign(scenes[6].clips[0], { sec: 1, w: 1080, h: 1920 })
+  reel.layout(scenes, 10)
+  const html = reel.chapterHtml(storyboard, scenes.filter((t) => t.chapter === 1))
+  assert.ok(beatOf(html, 5).includes('<div class="side cut" style="--c:2.600s"><div class="tag glass"><b>Before</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="a"></div></div><div class="side later" style="--c:2.600s"><div class="tag glass"><b class="acc">After</b>Before and after</div><div class="scr" style="left:463px;top:108px;width:995px;height:796px" data-slot="b"></div></div>'), beatOf(html, 5))
+  assert.ok(beatOf(html, 6).includes('<div class="scr" style="left:736px;top:108px;width:448px;height:796px" data-slot="clip"></div>'), beatOf(html, 6))
+  // with the captions off, a screen takes the whole frame
+  const [, quiet] = chapterPages({ ...storyboard, captions: false })
+  assert.ok(beatOf(quiet.html, 5).includes('<div class="scr" style="left:128px;top:108px;width:1664px;height:936px" data-slot="a"></div>'), beatOf(quiet.html, 5))
+})
+
+test('a stills scene carries its two pictures in its page, shows a then cuts to b, and pans a full-length page', () => {
   const dir = temp('stills')
   const phone = makePng(path.join(dir, 'phone.png'), 9, 16)
   const page = makePng(path.join(dir, 'page.png'), 8, 40, (x, y) => [y * 6, 90, 120])
-  const storyboard = { title: 'Stills', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
-    { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'phone.png' }, b: { label: 'After', image: 'page.png' } },
+  const story = { title: 'Stills', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
+    { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'phone.png' }, b: { label: 'After', image: 'page.png' }, hold: 6 },
     { kind: 'stills', heading: 'A new state', a: { label: 'Before: none, a new state' }, b: { label: 'After', image: 'phone.png' } },
   ] }] }
-  assert.deepEqual(reel.checkReel(storyboard).problems, [])
-  const [both, one] = reel.planScenes(storyboard, dir)
-  assert.deepEqual(both.stills, [{ slot: 'a', file: phone }, { slot: 'b', file: page }])
-  assert.deepEqual(one.stills, [{ slot: 'b', file: phone }])
-  both.frames = 150 // 5 s at 30 fps, as the layout gives it
-  const html = reel.sceneHtml(storyboard, both, 1)
-  // each image is in the page as a data: URL, so the page still loads nothing
+  assert.deepEqual(reel.checkReel(story).problems, [])
+  const [{ own, html }] = chapterPages(story, undefined, dir)
+  assert.deepEqual(own[0].stills, [{ slot: 'a', file: phone }, { slot: 'b', file: page }])
+  assert.deepEqual(own[1].stills, [{ slot: 'b', file: phone }])
+  // each picture is in the page as a data: URL, so the page still loads nothing
   const data = (file) => `data:image/png;base64,${readFileSync(file).toString('base64')}`
-  assert.ok(html.includes(`<figure class="in" style="--i:2"><p>Before</p><div class="shot"><img src="${data(phone)}" alt=""></div></figure>`), html)
-  // the after side's label is the accent's, as compare's B; a page five times taller than wide pans,
-  // from 1 s into the scene to 0.6 s before its end
-  assert.ok(html.includes(`<figure class="in" style="--i:3"><p class="b">After</p><div class="shot pan" style="--pan:3.400s"><img src="${data(page)}" alt=""></div></figure>`), html)
+  // at 30 fps: the title beat (1.6 s), then this beat (6 s); its screen shows 0.7 s in (2.3 s), the camera parks 0.4 s later, and b cuts
+  // in halfway through the rest, 2.85 s after it shows. The page five times taller than wide pans while b shows, from 0.3 s after
+  // the cut to 0.6 s before the beat's end; the phone's screen and the page take the full height, centred
+  assert.equal(
+    beatOf(html, 0),
+    `<section class="beat k-stills" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards,defocus 1.100s ease-in 7.600s forwards"><main class="screen" data-t0="2.300"><div class="side cut" style="--c:2.850s"><div class="tag glass"><b>Before</b>The summary</div><div class="scr" style="left:736px;top:108px;width:448px;height:796px"><img src="${data(phone)}" alt=""></div></div><div class="side later" style="--c:2.850s"><div class="tag glass"><b class="acc">After</b>The summary</div><div class="scr pan" style="left:736px;top:108px;width:448px;height:796px;--pd:3.150s;--pan:1.550s"><img src="${data(page)}" alt=""></div></div></main></section>`,
+  )
+  // a side with no picture is an empty frame the size of the other
+  assert.equal(
+    beatOf(html, 1),
+    `<section class="beat k-stills" data-beat="1" style="left:4600px;top:0px;animation:focus 1.100s ease-out 7.600s backwards"><main class="screen" data-t0="8.300"><div class="side cut" style="--c:1.100s"><div class="tag glass"><b>Before: none, a new state</b>A new state</div><div class="scr none" style="left:736px;top:108px;width:448px;height:796px"></div></div><div class="side later" style="--c:1.100s"><div class="tag glass"><b class="acc">After</b>A new state</div><div class="scr" style="left:736px;top:108px;width:448px;height:796px"><img src="${data(phone)}" alt=""></div></div></main></section>`,
+  )
   assert.doesNotMatch(html, /https?:|<link\b|@import|\burl\(/i)
-  // a side with no image is an empty frame under its label
-  assert.match(reel.sceneHtml(storyboard, one, 1), /<figure class="in" style="--i:2"><p>Before: none, a new state<\/p><div class="shot none"><\/div><\/figure>/)
 })
 
 test('a picture over 16 MB is never carried in the page: its side is an empty frame that says so', () => {
@@ -136,13 +247,55 @@ test('a picture over 16 MB is never carried in the page: its side is an empty fr
   const huge = makePng(path.join(dir, 'huge.png'), 9, 16)
   truncateSync(huge, 16 * 1024 * 1024 + 1) // a sparse file: its size, not its bytes, is over the cap
   const small = makePng(path.join(dir, 'small.png'), 9, 16)
-  const storyboard = { title: 'Stills', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
+  const story = { title: 'Stills', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
     { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'huge.png' }, b: { label: 'After', image: 'small.png' } },
   ] }] }
-  const [t] = reel.planScenes(storyboard, dir)
-  t.frames = 150
-  const html = reel.sceneHtml(storyboard, t, 1)
-  assert.ok(html.includes('<figure class="in" style="--i:2"><p>Before</p><div class="shot none"><span>The picture is over 16 MB: too large to show</span></div></figure>'), html)
+  const [{ html }] = chapterPages(story, undefined, dir)
+  assert.ok(html.includes('<div class="scr none" style="left:736px;top:108px;width:448px;height:796px"><span>The picture is over 16 MB: too large to show</span></div>'), html)
   assert.ok(html.includes(`<img src="data:image/png;base64,${readFileSync(small).toString('base64')}" alt="">`))
   assert.ok(html.length < 1024 * 1024, 'the large picture is not in the page')
+})
+
+test('the captions\' strip is fixed outside the camera: the speaker of each run of beats, and each sentence timed in the chapter', () => {
+  const [open, middle] = chapterPages(storyboard)
+  const strip = (html) => html.slice(html.indexOf('<div class="strip'), html.lastIndexOf('\n<script>'))
+  // the first chapter: Ava speaks its title scene, then Iris its points. Each line starts 0.9 s into its beat; a beat's last
+  // sentence stays until 0.2 s before the beat ends, and the chapter's last until the cut
+  assert.equal(
+    strip(open.html),
+    '<div class="strip glass"><div class="spk"><div class="who" style="animation:capout .2s ease-in 3.700s forwards"><i style="background:#ff5a4f"></i><div><b>Ava</b><span>Product owner</span></div></div><div class="who" style="animation:capin .2s ease-out 3.900s both"><i style="background:#c9a2ff"></i><div><b>Iris</b><span>Designer</span></div></div></div>' +
+      '<div class="capt"><span style="--a:0.900s;--b:2.020s">One.</span><span style="--a:2.120s;--b:3.700s">Two.</span><span class="last" style="--a:4.800s">Only one.</span></div></div>',
+  )
+  // the second: only the flow has a speaker and a line, the beats around it none
+  assert.equal(
+    strip(middle.html),
+    '<div class="strip glass"><div class="spk"><div class="who" style="animation:capin .2s ease-out 7.100s both,capout .2s ease-in 10.100s forwards"><i style="background:#7ab8d6"></i><div><b>Marco</b><span>Architect</span></div></div></div><div class="capt"><span style="--a:8.000s;--b:10.100s">This line fails (fail).</span></div></div>',
+  )
+  // the strip lies outside the camera: after the field and its wrappers
+  assert.ok(open.html.indexOf('<div class="strip') > open.html.lastIndexOf('</section>'))
+  // captions off: no strip, and the page says so for the screens' frame
+  for (const { html } of chapterPages({ ...storyboard, captions: false })) {
+    assert.doesNotMatch(html, /class="strip/)
+    assert.match(html, /<body class="bare">/)
+  }
+})
+
+test('grimoire\'s look is light and in the system fonts, and a look\'s tokens are CSS variables: another look changes the tokens only', () => {
+  const system = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif'
+  assert.equal(
+    reel.lookCss(reel.GRIMOIRE_LOOK),
+    `:root{--bg:#f4f1ec;--panel:#ffffff;--deep:#e8e4dc;--ink:#191c21;--mute:#5b616c;--rule:#d9d4cb;--red:#c8372e;--slate:#067596;--amber:#8f6500;--green:#007c51;--violet:#7d55c2;--on-red:#ffffff;--on-slate:#ffffff;--on-amber:#ffffff;--on-green:#ffffff;--on-violet:#ffffff;--on-mute:#ffffff;--sans:${system};--serif:${system}}`,
+  )
+  const plain = chapterPages(storyboard)
+  const other = chapterPages(storyboard, { ...reel.GRIMOIRE_LOOK, bg: '#ffffff', red: '#123456', serif: 'Fraunces, serif' })
+  for (const [c, { html }] of plain.entries()) {
+    assert.match(html, /font:400 32px\/1\.35 var\(--sans\)/)
+    // the set, behind everything, drawn from the tokens
+    assert.ok(html.includes('<body>\n<div class="set"></div>\n'), `chapter ${c}`)
+    assert.match(html, /\.set\{[^}]*color-mix\(in srgb,var\(--red\) 16%,transparent\)/)
+    // another look changes the tokens only: the page past its :root is the same
+    const body = (h) => h.slice(h.indexOf('}', h.indexOf(':root{')))
+    assert.equal(body(other[c].html), body(html), `chapter ${c}: only the tokens change`)
+    assert.match(other[c].html, /--bg:#ffffff;.*--red:#123456;.*--serif:Fraunces, serif/)
+  }
 })
