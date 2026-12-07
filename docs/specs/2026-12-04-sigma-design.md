@@ -210,7 +210,7 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 2. **The webapp, pages without data.** Routes are captured from the running app and components extracted from the React tree, and the creative-development question excludes the scroll story.
    - **Demo:** the board shows the webapp's static pages and their UI components beside the app's.
 3. **Data, discovered and consented.** The setup finds the sources, proposes them, and records then replays.
-   - **Demo:** orbit and profile pages appear, empty and filled.
+   - **Demo:** guild and profile pages appear, empty and filled.
 4. **Copy for Claude.** This brings the element references, the MCP tools, and recapture of the screens a change reaches.
    - **Demo:** Claude changes a button's padding from a copied reference, and the board shows before and after.
 5. **Gate, PR diff and other open PRs.**

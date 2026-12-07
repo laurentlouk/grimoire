@@ -39,9 +39,9 @@ const { idStems, tableStem, placeholders, modelLinks } = await import('../lib/da
 
 // ── 1 · the lead rule ──
 console.log('\n1 · the lead rule (lib/data/links.mjs)')
-eq(['orbit_id', 'orbitId', 'actor_user_id', 'ORBIT_ID', 'reactions[].user_id', 'id', 'name', 'identity', 'orbitIds'].map(idStems),
-  [['orbit'], ['orbit'], ['actoruser', 'user'], ['orbit'], ['user'], [], [], [], []], 'a name ending in id gives its stems, longest first; `id` alone, `identity` and a plural are none')
-eq(['users', 'Orbit', '{env}-{project}-orbit', 'chat_messages', 'categories', '{env}-{project}', 'user:{id}', 'auth.users'].map(tableStem), ['users', 'orbit', 'orbit', 'chatmessages', 'categories', null, null, 'users'],
+eq(['guild_id', 'guildId', 'actor_user_id', 'GUILD_ID', 'reactions[].user_id', 'id', 'name', 'identity', 'guildIds'].map(idStems),
+  [['guild'], ['guild'], ['actoruser', 'user'], ['guild'], ['user'], [], [], [], []], 'a name ending in id gives its stems, longest first; `id` alone, `identity` and a plural are none')
+eq(['users', 'Guild', '{env}-{project}-guild', 'chat_messages', 'categories', '{env}-{project}', 'user:{id}', 'auth.users'].map(tableStem), ['users', 'guild', 'guild', 'chatmessages', 'categories', null, null, 'users'],
   'a table\'s stem: its name after the last unknown part (or its schema), no case nor separator; none when nothing literal follows')
 {
   const { forms } = await import('../lib/data/links.mjs')
@@ -49,7 +49,7 @@ eq(['users', 'Orbit', '{env}-{project}-orbit', 'chat_messages', 'categories', '{
   ok(['users:user', 'addresses:address', 'movies:movie', 'categories:category', 'statuses:status', 'boxes:box', 'branches:branch', 'class:'].every((x) => { const [w, f] = x.split(':'); return f ? sg(w).includes(f) : !sg(w).length }),
     `a table name's singular forms (addresses → address, movies → movie, statuses → status; class stays): ${['addresses', 'movies', 'statuses', 'class'].map((w) => `${w}: ${forms(w).join('/')}`).join(' · ')}`)
 }
-eq(placeholders('{}orbit:{orbit_id}:members:{user_id}'), ['orbit_id', 'user_id'], 'a key template\'s placeholders, in order (a hash tag `{}` is none)')
+eq(placeholders('{}guild:{guild_id}:members:{user_id}'), ['guild_id', 'user_id'], 'a key template\'s placeholders, in order (a hash tag `{}` is none)')
 {
   const T = (name, fields, keys = [], extra = {}) => ({ name, kind: 'table', fields: fields.map((n) => ({ name: n })), keys, relations: [], indexes: [], ...extra })
   const pk = (c) => ({ role: 'primary', parts: [c] })

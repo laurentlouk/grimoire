@@ -4,7 +4,7 @@ export default function AppLayout() {
   return (
     <Stack>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-      <Stack.Screen name="orbit" options={{ headerShown: false }} />
+      <Stack.Screen name="guild" options={{ headerShown: false }} />
       <Stack.Screen
         name="profile"
         options={{ animation: "slide_from_right" }}

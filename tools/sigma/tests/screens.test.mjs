@@ -20,9 +20,9 @@ let screensCache = null
 /** The fixture app's screens against its capture, built once. */
 const screens = () => (screensCache ??= catalogOf({ root: ROOT, manifest: SCREENS_MANIFEST, treeOf: () => TREE }).screens)
 
-const ORBIT_PANE = 'components/organisms/orbit-pane/orbit-pane.tsx#OrbitPane'
-const ORBIT_HEADER = 'components/molecules/orbit-header/orbit-header.tsx#OrbitHeader'
-const ACTIONS = 'components/organisms/orbit-actions-sheet/orbit-actions-sheet.tsx#OrbitActionsSheet'
+const GUILD_PANE = 'components/organisms/guild-pane/guild-pane.tsx#GuildPane'
+const GUILD_HEADER = 'components/molecules/guild-header/guild-header.tsx#GuildHeader'
+const ACTIONS = 'components/organisms/guild-actions-sheet/guild-actions-sheet.tsx#GuildActionsSheet'
 const SHARE = 'components/organisms/share-sheet/share-sheet.tsx#ShareSheet'
 const MODAL = 'components/molecules/modal/modal.tsx#Modal'
 const FEED = 'components/organisms/feed/feed.tsx#Feed'
@@ -53,7 +53,7 @@ test('has one screen per route file: groups and index leave the path, layouts an
       ['app/(app)/(tabs)/index.tsx', '/', 'tabs', null],
       ['app/(app)/(tabs)/chat.tsx', '/chat', 'tabs', null],
       ['app/(app)/notifications.tsx', '/notifications', 'standalone', 'modal'],
-      ['app/(app)/orbit.tsx', '/orbit', 'standalone', null],
+      ['app/(app)/guild.tsx', '/guild', 'standalone', null],
       ['app/(app)/(picker-modal)/picker.tsx', '/picker', 'standalone', 'formSheet'],
       ['app/auth/login.tsx', '/auth/login', 'auth', null],
       ['app/auth/sign-up.tsx', '/auth/sign-up', 'auth', null],
@@ -81,36 +81,36 @@ test('ties a story to the route its file imports, or to the route that reaches t
     hasStory: true,
   })
 
-  assert.deepEqual(screenAt('/orbit'), {
-    ...bare('app/(app)/orbit.tsx', '/orbit', 'standalone'),
+  assert.deepEqual(screenAt('/guild'), {
+    ...bare('app/(app)/guild.tsx', '/guild', 'standalone'),
     variants: [
       {
-        storyId: 'screens-orbit--joinable',
+        storyId: 'screens-guild--joinable',
         name: 'Joinable',
         exportName: 'Joinable',
-        storyFile: '.storybook/stories/screens/orbit.stories.tsx',
+        storyFile: '.storybook/stories/screens/guild.stories.tsx',
         mappedBy: 'shares-components',
-        captures: { ios: captured('orbitjoinios'), android: captured('orbitjoinand') },
+        captures: { ios: captured('guildjoinios'), android: captured('guildjoinand') },
       },
       {
-        storyId: 'screens-orbit--locked',
-        name: 'Locked orbit',
+        storyId: 'screens-guild--locked',
+        name: 'Locked guild',
         exportName: 'Locked',
-        storyFile: '.storybook/stories/screens/orbit.stories.tsx',
+        storyFile: '.storybook/stories/screens/guild.stories.tsx',
         mappedBy: 'shares-components',
-        captures: { ios: captured('orbitlockios'), android: { status: 'failed', imageHash: null, window: null } },
+        captures: { ios: captured('guildlockios'), android: { status: 'failed', imageHash: null, window: null } },
       },
     ],
     modals: [
       {
         componentId: ACTIONS,
-        name: 'OrbitActionsSheet',
-        file: 'components/organisms/orbit-actions-sheet/orbit-actions-sheet.tsx',
-        storyIds: ['organisms-orbitactionssheet--default', 'organisms-orbitactionssheet--open'],
+        name: 'GuildActionsSheet',
+        file: 'components/organisms/guild-actions-sheet/guild-actions-sheet.tsx',
+        storyIds: ['organisms-guildactionssheet--default', 'organisms-guildactionssheet--open'],
       },
     ],
-    imports: [ORBIT_PANE],
-    components: [MODAL, ORBIT_HEADER, ACTIONS, ORBIT_PANE, SHARE],
+    imports: [GUILD_PANE],
+    components: [MODAL, GUILD_HEADER, ACTIONS, GUILD_PANE, SHARE],
     hasStory: true,
   })
 
@@ -146,7 +146,7 @@ test('tells routes of one path apart by their groups, and leaves the root group 
       ['/', ['tabs']],
       ['/chat', ['tabs']],
       ['/notifications', []],
-      ['/orbit', []],
+      ['/guild', []],
       ['/picker', ['picker-modal']],
       ['/auth/login', []],
       ['/auth/sign-up', []],
@@ -206,17 +206,17 @@ test('keeps the component catalog as it was: a screen story is still unmatched t
   assert.ok(catalog.unmatchedStories.map((s) => s.storyId).includes('screens-nowhere--default'))
   assert.deepEqual(
     catalog.components.map((c) => c.name),
-    ['Badge', 'Modal', 'OrbitHeader', 'Feed', 'OrbitActionsSheet', 'OrbitPane', 'ShareSheet'],
+    ['Badge', 'Modal', 'GuildHeader', 'Feed', 'GuildActionsSheet', 'GuildPane', 'ShareSheet'],
   )
 })
 
 test('builds without a capture: the variants are there, with no captures', { skip: NEEDS_DEPS }, () => {
-  const orbit = catalogOf({ root: ROOT }).screens.screens.find((s) => s.route === '/orbit')
+  const guild = catalogOf({ root: ROOT }).screens.screens.find((s) => s.route === '/guild')
   assert.deepEqual(
-    orbit.variants.map((v) => [v.storyId, v.name, v.captures]),
+    guild.variants.map((v) => [v.storyId, v.name, v.captures]),
     [
-      ['screens-orbit--joinable', 'Joinable', {}],
-      ['screens-orbit--locked', 'Locked orbit', {}],
+      ['screens-guild--joinable', 'Joinable', {}],
+      ['screens-guild--locked', 'Locked guild', {}],
     ],
   )
 })

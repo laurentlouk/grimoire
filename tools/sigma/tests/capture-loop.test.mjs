@@ -266,12 +266,12 @@ describe('captureAll', () => {
     const { results } = await run({
       stories: [STORIES[0], STORIES[1]],
       images: { 'atoms-pill--time': shot(1), 'molecules-button--primary': shot(2) },
-      assetFailing: { 'atoms-pill--time': new StateFailedError('replay-miss', 'no recorded answer for graphql Orbit {"id":"o2"} (api-graphql, scenario filled)') },
+      assetFailing: { 'atoms-pill--time': new StateFailedError('replay-miss', 'no recorded answer for graphql Guild {"id":"o2"} (api-graphql, scenario filled)') },
     })
     assert.deepEqual(
       results.map(({ id, status, failure }) => ({ id, status, failure })),
       [
-        { id: 'atoms-pill--time', status: 'failed', failure: { class: 'replay-miss', reason: 'no recorded answer for graphql Orbit {"id":"o2"} (api-graphql, scenario filled)' } },
+        { id: 'atoms-pill--time', status: 'failed', failure: { class: 'replay-miss', reason: 'no recorded answer for graphql Guild {"id":"o2"} (api-graphql, scenario filled)' } },
         { id: 'molecules-button--primary', status: 'captured', failure: null },
       ],
     )

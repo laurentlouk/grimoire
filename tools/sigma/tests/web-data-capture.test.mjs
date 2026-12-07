@@ -13,17 +13,17 @@ import { FIXTURES, needsChromium, sigma } from './support.mjs'
 const DATA_APP = path.join(FIXTURES, 'web-data-app')
 const NEEDS_CHROMIUM = needsChromium()
 
-const ORBIT = (id) => ({ operation: 'Orbit', variables: { id } })
+const GUILD = (id) => ({ operation: 'Guild', variables: { id } })
 
-/** The recorded answers of the API: an orbit by default, none when empty, a failure in error, and a scenario that holds nothing of its own. */
+/** The recorded answers of the API: an guild by default, none when empty, a failure in error, and a scenario that holds nothing of its own. */
 const writeStore = (store) => {
   const write = (scenario, value) => {
     mkdirSync(path.join(store, scenario), { recursive: true })
     writeFileSync(path.join(store, scenario, 'answers.json'), JSON.stringify(value))
   }
-  write('default', { answers: [{ request: ORBIT('o1'), response: { status: 200, json: { data: { orbit: { name: 'Sunset walk', participantCount: 3 } } } } }] })
-  write('empty', { answers: [{ request: ORBIT('o1'), response: { status: 200, json: { data: { orbit: null } } } }] })
-  write('error', { answers: [{ request: ORBIT('o1'), response: { status: 500, text: 'down' } }] })
+  write('default', { answers: [{ request: GUILD('o1'), response: { status: 200, json: { data: { guild: { name: 'Sunset walk', participantCount: 3 } } } } }] })
+  write('empty', { answers: [{ request: GUILD('o1'), response: { status: 200, json: { data: { guild: null } } } }] })
+  write('error', { answers: [{ request: GUILD('o1'), response: { status: 500, text: 'down' } }] })
   write('stale', { answers: [] })
 }
 
@@ -40,10 +40,10 @@ const configFor = (out, scenarios) => ({
 })
 
 const SCENARIOS = [
-  { name: 'filled', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }, { route: '/[lng]/team/[member]', params: { member: ['ada'] } }] },
-  { name: 'empty', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }] },
-  { name: 'error', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }] },
-  { name: 'stale', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o2'] } }] },
+  { name: 'filled', pages: [{ route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } }, { route: '/[lng]/team/[member]', params: { member: ['ada'] } }] },
+  { name: 'empty', pages: [{ route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } }] },
+  { name: 'error', pages: [{ route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } }] },
+  { name: 'stale', pages: [{ route: '/[lng]/guild/[[...slug]]', params: { slug: ['o2'] } }] },
 ]
 
 const ENTRY = (store) => ({ kind: 'graphql', seam: 'API_GRAPHQL_URL', consent: true, from: null, store, include: true, devHosts: [], redact: [] })
@@ -78,21 +78,21 @@ test('each page that needs data is captured in each scenario from the recorded a
     manifest.stories.map((story) => [story.id, story.name, story.status, story.failure, story.quarantine && story.quarantine.reason]),
     [
       ['en-about--390x844', 'en · 390×844', 'captured', null, null],
-      ['en-orbit-o1--empty--390x844', 'empty · en · 390×844', 'captured', null, null],
-      ['en-orbit-o1--error--390x844', 'error · en · 390×844', 'captured', null, null],
-      ['en-orbit-o1--filled--390x844', 'filled · en · 390×844', 'captured', null, null],
-      ['en-orbit-o2--stale--390x844', 'stale · en · 390×844', 'failed', { class: 'replay-miss', reason: 'no recorded answer for graphql Orbit {"id":"o2"} (api-graphql, scenario stale)' }, null],
+      ['en-guild-o1--empty--390x844', 'empty · en · 390×844', 'captured', null, null],
+      ['en-guild-o1--error--390x844', 'error · en · 390×844', 'captured', null, null],
+      ['en-guild-o1--filled--390x844', 'filled · en · 390×844', 'captured', null, null],
+      ['en-guild-o2--stale--390x844', 'stale · en · 390×844', 'failed', { class: 'replay-miss', reason: 'no recorded answer for graphql Guild {"id":"o2"} (api-graphql, scenario stale)' }, null],
       ['en-team-ada--filled--390x844', 'filled · en · 390×844', 'captured', null, null],
       ['lng-news', 'not captured', 'quarantined', null, 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)'],
     ],
   )
   // Each scenario's answers drew its page.
-  assert.deepEqual(textsOf(out, 'en-orbit-o1--filled--390x844'), ['Sunset walk', '3 going'])
-  assert.deepEqual(textsOf(out, 'en-orbit-o1--empty--390x844'), ['This orbit is not here'])
-  assert.deepEqual(textsOf(out, 'en-orbit-o1--error--390x844'), ['Something went wrong'])
+  assert.deepEqual(textsOf(out, 'en-guild-o1--filled--390x844'), ['Sunset walk', '3 going'])
+  assert.deepEqual(textsOf(out, 'en-guild-o1--empty--390x844'), ['This guild is not here'])
+  assert.deepEqual(textsOf(out, 'en-guild-o1--error--390x844'), ['Something went wrong'])
   assert.deepEqual(textsOf(out, 'en-team-ada--filled--390x844'), ['ada'])
   // The same request, three scenarios, three images.
-  const hashes = manifest.stories.filter((story) => story.id.startsWith('en-orbit-o1--')).map((story) => story.image.hash)
+  const hashes = manifest.stories.filter((story) => story.id.startsWith('en-guild-o1--')).map((story) => story.image.hash)
   assert.equal(new Set(hashes).size, 3)
 })
 
@@ -106,7 +106,7 @@ test('without the owner’s yes in the hub, nothing is replayed: the pages that 
       ['en-about--390x844', 'captured', null],
       ['en-team-ada--filled--390x844', 'captured', null],
       ['lng-news', 'quarantined', 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)'],
-      ['lng-orbit-slug', 'quarantined', 'needs data: reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts), which captures do not replay (sigma setup asks)'],
+      ['lng-guild-slug', 'quarantined', 'needs data: reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts), which captures do not replay (sigma setup asks)'],
     ],
   )
 })
@@ -120,9 +120,9 @@ test('sigma capture reads the owner’s data decisions from the hub’s sigma bl
   writeFileSync(path.join(hub, 'sigma', 'site', 'capture.json'), JSON.stringify(config))
   const block = { apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: [], data: { 'api-graphql': ENTRY('sigma/site/data/api-graphql') } }], out: 'sigma/captures', publish: { target: 'local' } }
   writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ sigma: block }))
-  const result = spawnSync(process.execPath, [SIGMA, 'capture', '--hub', hub, '--app', DATA_APP, '--config', path.join(hub, 'sigma', 'site', 'capture.json'), '--only', 'orbit'], { encoding: 'utf8' })
+  const result = spawnSync(process.execPath, [SIGMA, 'capture', '--hub', hub, '--app', DATA_APP, '--config', path.join(hub, 'sigma', 'site', 'capture.json'), '--only', 'guild'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   const manifest = JSON.parse(readFileSync(path.join(hub, 'sigma', 'captures', 'site', 'manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.stories.map((story) => [story.id, story.status]), [['en-orbit-o1--filled--390x844', 'captured']])
-  assert.deepEqual(textsOf(path.join(hub, 'sigma', 'captures', 'site'), 'en-orbit-o1--filled--390x844'), ['Sunset walk', '3 going'])
+  assert.deepEqual(manifest.stories.map((story) => [story.id, story.status]), [['en-guild-o1--filled--390x844', 'captured']])
+  assert.deepEqual(textsOf(path.join(hub, 'sigma', 'captures', 'site'), 'en-guild-o1--filled--390x844'), ['Sunset walk', '3 going'])
 })

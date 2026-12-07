@@ -3,7 +3,7 @@
 // disagree about a line:
 //
 //   lead      an attribute, a column no foreign key covers, or a key template's placeholder whose name
-//             ends in `id` (`orbit_id`, `orbitId`, `actor_user_id`), matched to the one table whose name
+//             ends in `id` (`guild_id`, `guildId`, `actor_user_id`), matched to the one table whose name
 //             stem it names: in the same store, another store of the same repository, or the logical
 //             table such a table belongs to; never in another repository. Stems are tried from the
 //             longest suffix to the shortest (`actoruser`, then `user`); letter case, `_` and `-` are
@@ -57,7 +57,7 @@ export function idStems(name) {
   const before = ws.slice(0, -1)
   return before.map((_, k) => before.slice(k).join(''))
 }
-// A table's stem: its name after its last unknown part (`{env}-{project}-orbit` → orbit), null when no
+// A table's stem: its name after its last unknown part (`{env}-{project}-guild` → guild), null when no
 // literal part follows it.
 export function tableStem(name) {
   let n = String(name)

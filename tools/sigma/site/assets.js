@@ -2,7 +2,7 @@
  * Sigma: the assets, as one pannable and zoomable canvas.
  *
  * Reads window.CANVAS_CATALOG (`assets`, `components`). One section per folder
- * of the asset bucket (levels, trophies, boosters, coin); in it one dashed
+ * of the asset bucket (levels, rewards, bonuses, coin); in it one dashed
  * frame per art, the full size and its small twin together, each image loaded
  * from the asset CDN itself. What the code builds that the bucket lacks is
  * flagged `missing`, what the bucket holds that nothing builds `unused`. Plain

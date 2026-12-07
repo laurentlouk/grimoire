@@ -77,7 +77,7 @@ node <plugin root>/tools/sigma/sigma.mjs record --hub <hub> --app <name> --sourc
 - **While recording,** start the app with its seam pointed at the proxy the command prints, open the pages of the scenario, then Ctrl-C.
 - **Personal data blocks the write.** Show the owner `findings.json`. Add `redact` rules to the source (`{ "path": "$.data.user.email", "replace": "someone@example.invalid" }` or a `pattern`) and record again. A body that is not text (an image) cannot be scanned, so it is a finding too. Pass `--accept-findings` only on the owner's yes.
 - **A scenario is a folder of answers** in the source's store: `default`, then `empty`, `error` and others over it. A file is checked strictly, and can be written by hand.
-- **The capture config's `data.scenarios`** name the pages each scenario is captured on, with the values of their dynamic segments: `{ "name": "filled", "pages": [{ "route": "/[lng]/orbit/[[...slug]]", "params": { "slug": ["o1"] } }] }`.
+- **The capture config's `data.scenarios`** name the pages each scenario is captured on, with the values of their dynamic segments: `{ "name": "filled", "pages": [{ "route": "/[lng]/guild/[[...slug]]", "params": { "slug": ["o1"] } }] }`.
 - **A replay miss fails the state**, naming the request. The recording is stale: record that scenario again, with consent.
 - **A source with no seam stays off the board.** Sigma never edits the app: tell the owner what the source would need.
 

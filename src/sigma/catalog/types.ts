@@ -176,9 +176,9 @@ export type ScreenModal = {
 
 /** One expo-router route of `app/`. */
 export type ScreenEntry = {
-  /** The route file: `app/(app)/orbit.tsx`. */
+  /** The route file: `app/(app)/guild.tsx`. */
   id: string
-  /** The URL path: groups left out, `index` left out (`/orbit`, `/chat/[id]`). */
+  /** The URL path: groups left out, `index` left out (`/guild`, `/chat/[id]`). */
   route: string
   file: string
   /** The groups the route sits in below the root group, e.g. `["tabs"]`: no path segment, but they tell routes of one path apart. */

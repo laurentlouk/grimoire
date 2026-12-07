@@ -127,7 +127,7 @@ describe("installStoryGuard: GraphQL answers", () => {
     method: "POST",
     body: JSON.stringify({ query, variables }),
   });
-  const SEARCH = "query SearchOrbits($filters: Filters) { searchOrbits { items { id } } }";
+  const SEARCH = "query SearchGuilds($filters: Filters) { searchGuilds { items { id } } }";
   const PROFILE = "query Profile { profile { id } }";
 
   type JsonResponse = {
@@ -141,8 +141,8 @@ describe("installStoryGuard: GraphQL answers", () => {
     const guard = installStoryGuard(global);
     guard.setStory("screens-tabs-chat--with-chats");
     guard.answerGraphQL({
-      SearchOrbits: (variables) => ({
-        searchOrbits: { items: [{ id: "o1" }], asked: variables },
+      SearchGuilds: (variables) => ({
+        searchGuilds: { items: [{ id: "o1" }], asked: variables },
       }),
     });
 
@@ -155,7 +155,7 @@ describe("installStoryGuard: GraphQL answers", () => {
     expect(response.headers.get("content-type")).toBe("application/json");
     expect(await response.json()).toEqual({
       data: {
-        searchOrbits: {
+        searchGuilds: {
           items: [{ id: "o1" }],
           asked: { filters: { onlyAttending: true } },
         },
@@ -169,7 +169,7 @@ describe("installStoryGuard: GraphQL answers", () => {
     const { global } = target();
     const guard = installStoryGuard(global);
     guard.setStory("screens-tabs-chat--with-chats");
-    guard.answerGraphQL({ SearchOrbits: () => ({}) });
+    guard.answerGraphQL({ SearchGuilds: () => ({}) });
 
     await expect(
       global.fetch("https://api.example.com/graphql", post(PROFILE, {})),
@@ -183,12 +183,12 @@ describe("installStoryGuard: GraphQL answers", () => {
     const { global } = target();
     const guard = installStoryGuard(global);
     guard.setStory("a--b");
-    guard.answerGraphQL({ SearchOrbits: () => ({}) });
+    guard.answerGraphQL({ SearchGuilds: () => ({}) });
     guard.answerGraphQL(null);
 
     await expect(
       global.fetch("https://api.example.com/graphql", post(SEARCH, {})),
-    ).rejects.toThrow("POST https://api.example.com/graphql (SearchOrbits)");
+    ).rejects.toThrow("POST https://api.example.com/graphql (SearchGuilds)");
   });
 });
 
@@ -197,13 +197,13 @@ describe("installStoryGuard: an operation left loading", () => {
     const { global } = target();
     const guard = installStoryGuard(global);
     guard.setStory("screens-tabs-discover--loading");
-    guard.answerGraphQL({ SearchOrbits: () => STILL_LOADING });
+    guard.answerGraphQL({ SearchGuilds: () => STILL_LOADING });
 
     const settled = jest.fn();
     void global
       .fetch(
         "https://api.example.com/graphql",
-        { method: "POST", body: JSON.stringify({ query: "query SearchOrbits { x }", variables: {} }) },
+        { method: "POST", body: JSON.stringify({ query: "query SearchGuilds { x }", variables: {} }) },
       )
       .then(settled, settled);
     await new Promise((resolve) => setTimeout(resolve, 20));

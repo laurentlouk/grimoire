@@ -1,6 +1,6 @@
-// The data fixture app's "dev server": a stand-in for `next dev` whose orbit page fetches its data
+// The data fixture app's "dev server": a stand-in for `next dev` whose guild page fetches its data
 // server-side, as a Next server component does, from the GraphQL endpoint API_GRAPHQL_URL names
-// (the seam Sigma points at its fixture server). A missing orbit is Next's notFound (404), an API
+// (the seam Sigma points at its fixture server). A missing guild is Next's notFound (404), an API
 // error the error page (500). The script playing React's part hands a fiber per `data-owner` to
 // `__REACT_DEVTOOLS_GLOBAL_HOOK__` (see the web-app fixture's server.mjs).
 import { createServer } from 'node:http'
@@ -42,16 +42,16 @@ const page = (lang, body) => `<!doctype html>
 const card = (title, text = '') => `<section class="card" data-owner="Card"><h2>${title}</h2>${text === '' ? '' : `<p>${text}</p>`}</section>`
 const escape = (text) => String(text).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`)
 
-const ORBIT = 'query Orbit($id: ID!) { orbit(id: $id) { name participantCount } }'
+const GUILD = 'query Guild($id: ID!) { guild(id: $id) { name participantCount } }'
 
-/** What the orbit page's server component does: one GraphQL query, at request time. */
-const fetchOrbit = async (id) => {
+/** What the guild page's server component does: one GraphQL query, at request time. */
+const fetchGuild = async (id) => {
   const endpoint = process.env.API_GRAPHQL_URL
   if (!endpoint) return { status: 404 }
-  const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: ORBIT, variables: { id } }) })
+  const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: GUILD, variables: { id } }) })
   if (!response.ok) return { status: 500 }
   const payload = await response.json()
-  return payload.data?.orbit ? { status: 200, orbit: payload.data.orbit } : { status: 404 }
+  return payload.data?.guild ? { status: 200, guild: payload.data.guild } : { status: 404 }
 }
 
 const server = createServer(async (request, response) => {
@@ -64,12 +64,12 @@ const server = createServer(async (request, response) => {
   if (about) return send(200, page(about[1], card(about[1] === 'fr' ? 'À propos' : 'About us')))
   const member = /^\/(en|fr)\/team\/([^/]+)$/.exec(path)
   if (member) return send(200, page(member[1], card(escape(decodeURIComponent(member[2])))))
-  const orbit = /^\/(en|fr)\/orbit(?:\/([^/]+))?$/.exec(path)
-  if (orbit) {
-    const found = orbit[2] === undefined ? { status: 404 } : await fetchOrbit(decodeURIComponent(orbit[2]))
-    if (found.status === 200) return send(200, page(orbit[1], card(escape(found.orbit.name), `${found.orbit.participantCount} going`)))
-    if (found.status === 404) return send(404, page(orbit[1], card('This orbit is not here')))
-    return send(500, page(orbit[1], card('Something went wrong')))
+  const guild = /^\/(en|fr)\/guild(?:\/([^/]+))?$/.exec(path)
+  if (guild) {
+    const found = guild[2] === undefined ? { status: 404 } : await fetchGuild(decodeURIComponent(guild[2]))
+    if (found.status === 200) return send(200, page(guild[1], card(escape(found.guild.name), `${found.guild.participantCount} going`)))
+    if (found.status === 404) return send(404, page(guild[1], card('This guild is not here')))
+    return send(500, page(guild[1], card('Something went wrong')))
   }
   return send(404, page('en', '<p>not found</p>'))
 })

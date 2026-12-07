@@ -2,7 +2,7 @@ mod chain;
 mod db;
 pub mod derive;
 mod far;
-mod orbit;
+mod guild;
 mod purge;
 mod retention;
 mod svc;

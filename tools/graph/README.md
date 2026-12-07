@@ -2526,12 +2526,12 @@ A client whose commands are read is no gap (`check.mjs`).
 
 `lib/data/links.mjs` is one module for `graph_data` and the page, so they never disagree (spec `docs/specs/2026-11-09-key-value-diagram-design.md`, D3 to D5, D7, D10). It draws four kinds of link.
 
-**A lead** is an attribute, a SQL column no foreign key covers, or a key template's placeholder whose name splits into words ending in `id` (`orbit_id`, `orbitId`, `actor_user_id`; `id` alone is none). It is matched to the one table whose name stem it names:
+**A lead** is an attribute, a SQL column no foreign key covers, or a key template's placeholder whose name splits into words ending in `id` (`guild_id`, `guildId`, `actor_user_id`; `id` alone is none). It is matched to the one table whose name stem it names:
 
 - Stems are tried from the longest suffix to the shortest (`actoruser`, then `user`).
 - Case, `_` and `-` are ignored, and a table matches in its singular forms (`addresses`, `movies`, `statuses`, `categories`).
 - A schema-qualified table matches by its table part (`auth.users`).
-- A name template's stem is what follows its last unknown part (`{env}-{project}-orbit` → `orbit`), none when nothing does.
+- A name template's stem is what follows its last unknown part (`{env}-{project}-guild` → `guild`), none when nothing does.
 
 Then a column named exactly like another table's whole one-column key (`issue_id` → the table keyed by `issue_id`), unless the column is part of its own table's key.
 

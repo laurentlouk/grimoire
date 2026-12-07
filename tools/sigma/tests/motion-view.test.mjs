@@ -123,10 +123,10 @@ describe('motion in the design system canvas', { skip: NEEDS_DEPS }, () => {
 
 describe('motion in the screens canvas', { skip: NEEDS_DEPS }, () => {
   const WINDOW = { width: 402, height: 874, scale: 3, fontScale: 1 }
-  const tree = { ...treeOf('OrbitActionsSheet', box(20, 500, 360, 300)), window: WINDOW }
+  const tree = { ...treeOf('GuildActionsSheet', box(20, 500, 360, 300)), window: WINDOW }
   const screensManifest = {
     ...SCREENS_MANIFEST,
-    stories: SCREENS_MANIFEST.stories.map((story) => (story.platform === 'ios' && story.id === 'screens-orbit--joinable' ? { ...story, clip: CLIP } : story)),
+    stories: SCREENS_MANIFEST.stories.map((story) => (story.platform === 'ios' && story.id === 'screens-guild--joinable' ? { ...story, clip: CLIP } : story)),
   }
 
   test("plays a screen's clip over its whole window", () => {
@@ -141,7 +141,7 @@ describe('motion in the screens canvas', { skip: NEEDS_DEPS }, () => {
     assert.equal(video.getAttribute('style'), 'width: 402px; height: 874px; left: 0px; top: 0px;')
     assert.equal(joinable.querySelector('.motion-badge')?.textContent, '■ motion')
     // The screen's other story has no clip.
-    const locked = [...doc.querySelectorAll('.variant')].find((node) => node.querySelector('.variant-label')?.textContent === 'Locked orbit')
+    const locked = [...doc.querySelectorAll('.variant')].find((node) => node.querySelector('.variant-label')?.textContent === 'Locked guild')
     assert.equal(locked.querySelector('.motion-badge'), null)
   })
 })

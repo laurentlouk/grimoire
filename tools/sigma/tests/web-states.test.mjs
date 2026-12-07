@@ -95,23 +95,23 @@ test('planWebStates lists a page with a locale segment as not captured when the 
 
 const DATA_APP = path.join(FIXTURES, 'web-data-app')
 
-/** The data scenarios of the data fixture: the orbit page filled and empty, a team member filled, and one scenario that leaves a member out. */
+/** The data scenarios of the data fixture: the guild page filled and empty, a team member filled, and one scenario that leaves a member out. */
 const SCENARIOS = [
   {
     name: 'filled',
     pages: [
-      { route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } },
+      { route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } },
       { route: '/[lng]/team/[member]', params: { member: ['ada lovelace'] } },
     ],
   },
   {
     name: 'empty',
     pages: [
-      { route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } },
+      { route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } },
       { route: '/[lng]/team/[member]', params: {} },
     ],
   },
-  { name: 'teaser', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: {} }] },
+  { name: 'teaser', pages: [{ route: '/[lng]/guild/[[...slug]]', params: {} }] },
 ]
 
 test('a page that needs data is captured once per scenario that names it, its dynamic segments filled from the scenario', () => {
@@ -128,13 +128,13 @@ test('a page that needs data is captured once per scenario that names it, its dy
     viewport: PHONE,
     scenario,
   })
-  const orbit = 'src/app/[lng]/orbit/[[...slug]]/page.tsx'
+  const guild = 'src/app/[lng]/guild/[[...slug]]/page.tsx'
   assert.deepEqual(plan, {
     states: [
       state('/[lng]/about', 'src/app/[lng]/about/page.tsx', '/en/about', null, 'en-about--390x844'),
-      state('/[lng]/orbit/[[...slug]]', orbit, '/en/orbit/o1', 'filled', 'en-orbit-o1--filled--390x844'),
-      state('/[lng]/orbit/[[...slug]]', orbit, '/en/orbit/o1', 'empty', 'en-orbit-o1--empty--390x844'),
-      state('/[lng]/orbit/[[...slug]]', orbit, '/en/orbit', 'teaser', 'en-orbit--teaser--390x844'),
+      state('/[lng]/guild/[[...slug]]', guild, '/en/guild/o1', 'filled', 'en-guild-o1--filled--390x844'),
+      state('/[lng]/guild/[[...slug]]', guild, '/en/guild/o1', 'empty', 'en-guild-o1--empty--390x844'),
+      state('/[lng]/guild/[[...slug]]', guild, '/en/guild', 'teaser', 'en-guild--teaser--390x844'),
       state('/[lng]/team/[member]', 'src/app/[lng]/team/[member]/page.tsx', '/en/team/ada%20lovelace', 'filled', 'en-team-ada20lovelace--filled--390x844'),
     ],
     skipped: [
@@ -150,12 +150,12 @@ test('a page reaching a source captures do not replay, or named by no scenario, 
   const reasons = (replay) => Object.fromEntries(sigma.planWebStates({ ...base, replay }).skipped.map((skipped) => [skipped.id, skipped.reason]))
   assert.deepEqual(reasons(null), {
     'lng-news': 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)',
-    'lng-orbit-slug': 'needs data: reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts), which captures do not replay (sigma setup asks)',
+    'lng-guild-slug': 'needs data: reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts), which captures do not replay (sigma setup asks)',
     'lng-team-member': 'needs data: no data scenario names /[lng]/team/[member] (its path has [member])',
   })
   assert.deepEqual(reasons({ sources: ['api-graphql'], scenarios: [] }), {
     'lng-news': 'needs data (no seam): reaches sanity via next-sanity (src/sanity/client.ts)',
-    'lng-orbit-slug': 'needs data: no data scenario names /[lng]/orbit/[[...slug]] (it reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts))',
+    'lng-guild-slug': 'needs data: no data scenario names /[lng]/guild/[[...slug]] (it reaches graphql endpoint API_GRAPHQL_URL (src/server/graphql.ts))',
     'lng-team-member': 'needs data: no data scenario names /[lng]/team/[member] (its path has [member])',
   })
   // A catch-all takes one value or more; a single segment exactly one.

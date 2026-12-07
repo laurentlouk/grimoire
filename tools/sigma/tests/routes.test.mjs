@@ -9,7 +9,7 @@ import { sigma } from './support.mjs'
 const { areaCandidateOf, groupsOf, isRouteFile, routePathOf, storyId, storyNameFromExport } = sigma
 
 for (const [file, expected] of [
-  ['app/(app)/orbit.tsx', true],
+  ['app/(app)/guild.tsx', true],
   ['app/auth/login.tsx', true],
   ['app/(app)/chat/[id].tsx', true],
   ['app/(app)/_layout.tsx', false],
@@ -17,8 +17,8 @@ for (const [file, expected] of [
   ['app/+not-found.tsx', false],
   ['app/+html.tsx', false],
   ['app/+native-intent.tsx', false],
-  ['app/(app)/__tests__/orbit.test.tsx', false],
-  ['app/(app)/orbit.test.tsx', false],
+  ['app/(app)/__tests__/guild.test.tsx', false],
+  ['app/(app)/guild.test.tsx', false],
   ['components/atoms/pill/pill.tsx', false],
 ]) {
   test(`isRouteFile: ${file} → ${expected}`, () => {
@@ -55,7 +55,7 @@ for (const [file, expected] of [
   ['app/(app)/(menu)/rules.tsx', 'menu'],
   ['app/(app)/admin/entitlements/premium.tsx', 'admin'],
   ['app/auth/login.tsx', 'auth'],
-  ['app/(app)/orbit.tsx', 'standalone'],
+  ['app/(app)/guild.tsx', 'standalone'],
   ['app/priming.tsx', 'standalone'],
   ['app/(app)/(address-picker-modal)/address-picker.tsx', 'address-picker-modal'],
 ]) {
@@ -66,9 +66,9 @@ for (const [file, expected] of [
 
 for (const [file, expected] of [
   ['app/(app)/(tabs)/chat.tsx', ['tabs']],
-  ['app/(app)/(edit-orbit)/[id].tsx', ['edit-orbit']],
+  ['app/(app)/(edit-guild)/[id].tsx', ['edit-guild']],
   ['app/(app)/admin/reports/[id].tsx', []],
-  ['app/(app)/orbit.tsx', []],
+  ['app/(app)/guild.tsx', []],
   ['app/auth/login.tsx', []],
 ]) {
   test(`groupsOf: ${file} → ${JSON.stringify(expected)}`, () => {
@@ -79,9 +79,9 @@ for (const [file, expected] of [
 for (const [title, exportName, id] of [
   ['Atoms/Pill', 'Time', 'atoms-pill--time'],
   ['Atoms/Pill', 'XP', 'atoms-pill--xp'],
-  ['Molecules/AchievementToggleTabs', 'TrophiesSelected', 'molecules-achievementtoggletabs--trophies-selected'],
-  ['Screens/OrbitDetail/Locked', 'Locked', 'screens-orbitdetail-locked--locked'],
-  ['Molecules/Card', 'MyOrbitsPublic', 'molecules-card--my-orbits-public'],
+  ['Molecules/MilestoneToggleTabs', 'RewardsSelected', 'molecules-milestonetoggletabs--rewards-selected'],
+  ['Screens/GuildDetail/Locked', 'Locked', 'screens-guilddetail-locked--locked'],
+  ['Molecules/Card', 'MyGuildsPublic', 'molecules-card--my-guilds-public'],
   ['Atoms/Level', 'Step2Done', 'atoms-level--step-2-done'],
   ['Atoms/Text', 'XPValue', 'atoms-text--xp-value'],
 ]) {

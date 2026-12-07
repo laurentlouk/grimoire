@@ -20,7 +20,7 @@ const TREE = {
       leaf({
         owners: ['Pill'],
         box: { x: 100, y: 300, width: 60, height: 20 },
-        children: [leaf({ type: 'RCTText', owners: ['Pill', 'Animated(Anonymous)'], text: 'Time left before the orbit closes for good', box: { x: 104, y: 302, width: 52, height: 16 } })],
+        children: [leaf({ type: 'RCTText', owners: ['Pill', 'Animated(Anonymous)'], text: 'Time left before the guild closes for good', box: { x: 104, y: 302, width: 52, height: 16 } })],
       }),
     ],
   }),
@@ -60,7 +60,7 @@ describe('copy for Claude', { skip: NEEDS_DEPS }, () => {
     const { doc } = await openAt(110, 308)
     const section = doc.querySelector('.copy-ref')
     assert.equal(section.querySelector('code').textContent, 'sigma://mobile/ios/atoms-pill--time#@story-root/Pill:RCTView/Animated(Anonymous):RCTText')
-    assert.equal(section.querySelector('.ref-summary').textContent, 'Pill · components/atoms/pill/pill.tsx:14 · RCTText 52×16 pt "Time left before the orbit closes for…"')
+    assert.equal(section.querySelector('.ref-summary').textContent, 'Pill · components/atoms/pill/pill.tsx:14 · RCTText 52×16 pt "Time left before the guild closes for…"')
   })
 
   test('the button copies the reference and the summary on one line, the reference first, and says it did', async () => {

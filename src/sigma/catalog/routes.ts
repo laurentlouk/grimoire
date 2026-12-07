@@ -42,7 +42,7 @@ export const routePathOf = (file: string, dir: string): string => {
 /**
  * The folder or group a route lives in, below the app's root group:
  * `app/(app)/(tabs)/chat.tsx` → `tabs`, `app/auth/login.tsx` → `auth`. A route
- * with no folder of its own (`app/(app)/orbit.tsx`) is `standalone`.
+ * with no folder of its own (`app/(app)/guild.tsx`) is `standalone`.
  */
 export const areaCandidateOf = (file: string, dir: string): string => {
   const segments = routeSegments(file, dir)

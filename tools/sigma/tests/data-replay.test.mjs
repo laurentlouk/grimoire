@@ -15,7 +15,7 @@ const writeAnswers = (store, scenario, value) => {
   writeFileSync(path.join(store, scenario, 'answers.json'), `${JSON.stringify(value, null, 2)}\n`)
 }
 
-const ORBIT = { name: 'Sunset walk', participantCount: 3 }
+const GUILD = { name: 'Sunset walk', participantCount: 3 }
 
 /** A GraphQL source and a REST one, with a default set and three scenarios over it. */
 const stores = () => {
@@ -24,12 +24,12 @@ const stores = () => {
   const rest = path.join(root, 'cms')
   writeAnswers(graphql, 'default', {
     answers: [
-      { request: { operation: 'Orbit', variables: { id: 'o1', locale: 'en' } }, response: { status: 200, json: { data: { orbit: ORBIT } } } },
+      { request: { operation: 'Guild', variables: { id: 'o1', locale: 'en' } }, response: { status: 200, json: { data: { guild: GUILD } } } },
       { request: { operation: 'Viewer', variables: {} }, response: { status: 200, json: { data: { viewer: null } } } },
     ],
   })
-  writeAnswers(graphql, 'empty', { answers: [{ request: { operation: 'Orbit', variables: { locale: 'en', id: 'o1' } }, response: { status: 200, json: { data: { orbit: null } } } }] })
-  writeAnswers(graphql, 'error', { answers: [{ request: { operation: 'Orbit', variables: { id: 'o1', locale: 'en' } }, response: { status: 500, text: 'boom' } }] })
+  writeAnswers(graphql, 'empty', { answers: [{ request: { operation: 'Guild', variables: { locale: 'en', id: 'o1' } }, response: { status: 200, json: { data: { guild: null } } } }] })
+  writeAnswers(graphql, 'error', { answers: [{ request: { operation: 'Guild', variables: { id: 'o1', locale: 'en' } }, response: { status: 500, text: 'boom' } }] })
   writeAnswers(graphql, 'loading', { otherwise: 'hold', answers: [] })
   writeAnswers(rest, 'default', {
     answers: [
@@ -41,7 +41,7 @@ const stores = () => {
 }
 
 test('a GraphQL key is the operation and its variables in canonical order; a REST key is method, path, sorted query and the body hash', () => {
-  assert.equal(sigma.requestKey('graphql', { method: 'POST', path: '/', query: '', body: JSON.stringify({ query: 'query Orbit($id: ID!) { orbit(id: $id) { name } }', variables: { b: [2, { y: 1, x: 0 }], a: 1 } }) }), 'graphql Orbit {"a":1,"b":[2,{"x":0,"y":1}]}')
+  assert.equal(sigma.requestKey('graphql', { method: 'POST', path: '/', query: '', body: JSON.stringify({ query: 'query Guild($id: ID!) { guild(id: $id) { name } }', variables: { b: [2, { y: 1, x: 0 }], a: 1 } }) }), 'graphql Guild {"a":1,"b":[2,{"x":0,"y":1}]}')
   assert.equal(sigma.requestKey('graphql', { method: 'POST', path: '/', query: '', body: JSON.stringify({ operationName: 'Named', query: 'query Other { x }' }) }), 'graphql Named {}')
   assert.equal(sigma.requestKey('graphql', { method: 'GET', path: '/', query: 'query=query%20Me%20%7B%20me%20%7D&variables=%7B%22z%22%3A1%7D', body: '' }), 'graphql Me {"z":1}')
   assert.equal(sigma.requestKey('graphql', { method: 'POST', path: '/', query: '', body: JSON.stringify({ query: '{ me { id } }' }) }), 'graphql (anonymous c53d78fa) {}')
@@ -54,19 +54,19 @@ test('a GraphQL key is the operation and its variables in canonical order; a RES
 test("a scenario's answers are its own over the default set, and what it says about the rest", () => {
   const { graphql } = stores()
   const empty = sigma.loadAnswerSet(graphql, 'graphql', 'empty')
-  assert.deepEqual([...empty.answers.keys()].sort(), ['graphql Orbit {"id":"o1","locale":"en"}', 'graphql Viewer {}'])
-  assert.deepEqual(empty.answers.get('graphql Orbit {"id":"o1","locale":"en"}'), { kind: 'answer', status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":{"orbit":null}}') })
+  assert.deepEqual([...empty.answers.keys()].sort(), ['graphql Guild {"id":"o1","locale":"en"}', 'graphql Viewer {}'])
+  assert.deepEqual(empty.answers.get('graphql Guild {"id":"o1","locale":"en"}'), { kind: 'answer', status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":{"guild":null}}') })
   assert.equal(empty.otherwise, 'miss')
   const loading = sigma.loadAnswerSet(graphql, 'graphql', 'loading')
   assert.equal(loading.otherwise, 'hold')
   assert.equal(loading.answers.size, 0)
   // A scenario no folder holds is the default set alone.
-  assert.deepEqual([...sigma.loadAnswerSet(graphql, 'graphql', 'filled').answers.keys()].sort(), ['graphql Orbit {"id":"o1","locale":"en"}', 'graphql Viewer {}'])
+  assert.deepEqual([...sigma.loadAnswerSet(graphql, 'graphql', 'filled').answers.keys()].sort(), ['graphql Guild {"id":"o1","locale":"en"}', 'graphql Viewer {}'])
 })
 
 test('an answers file is checked, naming every problem', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'sigma-replay-bad-'))
-  writeAnswers(root, 'default', { otherwise: 'later', answers: [{ request: { operation: 'Orbit' }, response: { status: 'ok', json: 1, text: 'x' } }, { request: { method: 'GET' }, hold: 'yes' }], extra: 1 })
+  writeAnswers(root, 'default', { otherwise: 'later', answers: [{ request: { operation: 'Guild' }, response: { status: 'ok', json: 1, text: 'x' } }, { request: { method: 'GET' }, hold: 'yes' }], extra: 1 })
   assert.throws(() => sigma.loadAnswerSet(root, 'graphql', 'default'), {
     message: [
       `${path.join(root, 'default', 'answers.json')} is not a valid answers file:`,
@@ -108,13 +108,13 @@ test('the fixture server replays the selected scenario, holds a loading one, and
     assert.match(server.origin, /^http:\/\/127\.0\.0\.1:\d+$/)
     assert.equal(server.urlOf('api-graphql'), `${server.origin}/api-graphql`)
     const ask = (variables) =>
-      fetch(server.urlOf('api-graphql'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'query Orbit($id: ID!, $locale: String) { orbit(id: $id) { name } }', variables }) })
+      fetch(server.urlOf('api-graphql'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: 'query Guild($id: ID!, $locale: String) { guild(id: $id) { name } }', variables }) })
 
     await sigma.selectScenario(server.origin, 'default')
     const filled = await ask({ locale: 'en', id: 'o1' })
     assert.equal(filled.status, 200)
     assert.equal(filled.headers.get('content-type'), 'application/json')
-    assert.deepEqual(await filled.json(), { data: { orbit: ORBIT } })
+    assert.deepEqual(await filled.json(), { data: { guild: GUILD } })
     const posts = await fetch(`${server.urlOf('cms')}/v1/posts?a=1&b=2`)
     assert.deepEqual(await posts.json(), [{ title: 'First' }])
     const search = await fetch(`${server.urlOf('cms')}/v1/search`, { method: 'POST', body: '{"page":1,"q":"walk"}' })
@@ -123,13 +123,13 @@ test('the fixture server replays the selected scenario, holds a loading one, and
     assert.deepEqual(await sigma.takeMisses(server.origin), [])
 
     await sigma.selectScenario(server.origin, 'empty')
-    assert.deepEqual(await (await ask({ id: 'o1', locale: 'en' })).json(), { data: { orbit: null } })
+    assert.deepEqual(await (await ask({ id: 'o1', locale: 'en' })).json(), { data: { guild: null } })
     const missed = await ask({ id: 'o2', locale: 'en' })
     assert.equal(missed.status, 502)
-    assert.deepEqual(await missed.json(), { errors: [{ message: 'sigma replay-miss: no recorded answer for graphql Orbit {"id":"o2","locale":"en"} in scenario empty of api-graphql' }] })
+    assert.deepEqual(await missed.json(), { errors: [{ message: 'sigma replay-miss: no recorded answer for graphql Guild {"id":"o2","locale":"en"} in scenario empty of api-graphql' }] })
     await fetch(`${server.urlOf('cms')}/v1/drafts`)
     assert.deepEqual(await sigma.takeMisses(server.origin), [
-      { source: 'api-graphql', scenario: 'empty', request: 'graphql Orbit {"id":"o2","locale":"en"}' },
+      { source: 'api-graphql', scenario: 'empty', request: 'graphql Guild {"id":"o2","locale":"en"}' },
       { source: 'cms', scenario: 'empty', request: 'GET /v1/drafts' },
     ])
     // Taken once: the list starts again.
@@ -146,7 +146,7 @@ test('the fixture server replays the selected scenario, holds a loading one, and
 
     // A scenario no source has a folder for is the default set alone.
     await sigma.selectScenario(server.origin, 'filled')
-    assert.deepEqual(await (await ask({ id: 'o1', locale: 'en' })).json(), { data: { orbit: ORBIT } })
+    assert.deepEqual(await (await ask({ id: 'o1', locale: 'en' })).json(), { data: { guild: GUILD } })
   } finally {
     // Closing ends the held request too.
     await server.close()

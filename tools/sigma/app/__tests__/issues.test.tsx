@@ -62,8 +62,8 @@ describe("the asset hosts", () => {
     await render(
       <View testID="root3">
         <Image source={{ uri: "https://assets.example.com/levels/lvl-1.png" }} />
-        <Image source={[{ uri: "https://assets.example.com/boosters/booster-3.png" }]} />
-        <Image source={{ uri: "https://cdn.example.net/orbits/a.jpg" }} />
+        <Image source={[{ uri: "https://assets.example.com/bonuses/bonus-3.png" }]} />
+        <Image source={{ uri: "https://cdn.example.net/guilds/a.jpg" }} />
         <Image source={{ uri: "http://assets.example.com/levels/lvl-2.png" }} />
         <Image source={{ uri: "https://assets.example.com.evil.example/a.png" }} />
       </View>,
@@ -72,10 +72,10 @@ describe("the asset hosts", () => {
     expect(remoteImageUris(fiberOf("root3"), HOSTS)).toEqual([
       "http://assets.example.com/levels/lvl-2.png",
       "https://assets.example.com.evil.example/a.png",
-      "https://cdn.example.net/orbits/a.jpg",
+      "https://cdn.example.net/guilds/a.jpg",
     ]);
     expect(assetImageUris(fiberOf("root3"), HOSTS)).toEqual([
-      "https://assets.example.com/boosters/booster-3.png",
+      "https://assets.example.com/bonuses/bonus-3.png",
       "https://assets.example.com/levels/lvl-1.png",
     ]);
   });
