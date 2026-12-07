@@ -14,7 +14,10 @@
 // literal segments are hashed (sha1, 12 hex digits): the index never holds a literal that is not a
 // route's own path, so matching compares hashes, and an answer shows the route's template, never
 // the call's text. A query string, a fragment, a scheme and a host are dropped before anything is
-// read; a part the code fills in is one unknown segment, a leading one an unknown prefix.
+// read; a part the code fills in is one unknown segment, a leading one an unknown prefix. A URL with a
+// scheme and a host is another site's: an HTTP call at most, never a screen of this app (a deep link in
+// the app's own scheme included, unread). A path the code compares with a value (`pathname === '/x'`,
+// a switch's case, `p.startsWith('/x')`) reads where the user is and goes nowhere: no ref.
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { familyOf } from './langs.mjs'
@@ -134,6 +137,65 @@ const NEXT_FILES = /^(page|layout|loading|error|not-found|template|default|globa
 const SCREEN_PLATFORM = /\.(web|ios|android|native)$/
 const SCANNED = new Set([...STRINGS_LIST(), 'call_expression', 'call', 'method_invocation', 'jsx_self_closing_element', 'jsx_opening_element', 'binary_expression', 'binary_operator'])
 const SKIP = new Set(['literal_type', 'import_statement', 'import_declaration', 'import_from_statement', 'import_spec_list', 'import_spec', 'comment', 'line_comment', 'block_comment'])
+
+// A URL with a scheme and a host (`https://store.example.com/search`): another site's address. A deep
+// link in the app's own scheme (`myapp://settings`) is not read either: the graph knows no scheme as the app's
+const ABSOLUTE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//
+// A path the code compares with a value (where the user is, the path a request came in on) reads the
+// route and never goes to it. No call site, in each grammar the walk reads, for:
+// - an operand of an equality (`===`, `!=`, …) or of a membership test (Python's `in`, Kotlin's `in`);
+// - a case label: a switch's, a `match` arm's, a `when` branch's, a C# switch expression's;
+// - an argument of a string's test (`p.startsWith('/a')`, `p.StartsWith("/a")`, `p.start_with?('/a')`,
+//   `strings.HasPrefix(p, "/a")`, PHP's `str_starts_with($p, '/a')`), or its receiver (`"/a".equals(p)`);
+// - an item of a list the path is looked up in (`['/a', '/b'].includes(p)`, `p in ('/a', '/b')`,
+//   `setOf("/a").contains(p)`, `in_array($p, ['/a'])`).
+const COMPARISONS = new Set(['binary_expression', 'comparison_operator', 'equality_expression', 'binary', 'check_expression'])
+const EQ_OPS = ['===', '!==', '==', '!=', 'in', 'not in', '!in']
+const CASE_LABELS = new Set(['switch_case', 'expression_case', 'case_pattern', 'switch_label', 'case_switch_label', 'case_statement', 'when_condition', 'switch_pattern', 'match_pattern', 'constant_pattern', 'when'])
+// a node around an operand that changes nothing (parentheses, an argument's wrapper, a pattern's), and a
+// list's literal, with its items' wrappers
+const WRAPS = new Set(['parenthesized_expression', 'expression_list', 'argument', 'value_argument', 'pattern', 'array_element_initializer', 'initializer_expression',
+  'array', 'list', 'tuple', 'set', 'array_literal', 'array_expression', 'array_creation_expression', 'implicit_array_creation_expression'])
+const ARG_LISTS = new Set(['arguments', 'argument_list', 'value_arguments'])
+// a property or method read on a value: the value is its first child
+const MEMBERS = new Set(['member_expression', 'attribute', 'selector_expression', 'field_expression', 'member_access_expression', 'navigation_expression'])
+const TESTS = new Set(['startsWith', 'endsWith', 'includes', 'indexOf', 'lastIndexOf', 'match', 'matches', 'equals', 'equalsIgnoreCase', 'contains',
+  'startswith', 'endswith', 'HasPrefix', 'HasSuffix', 'Contains', 'StartsWith', 'EndsWith', 'IndexOf', 'Equals', 'hasPrefix', 'hasSuffix',
+  'start_with?', 'end_with?', 'include?', 'match?', 'eql?', 'starts_with', 'ends_with'])
+// a function that tests its arguments, with no receiver
+const FREE_TESTS = new Set(['str_starts_with', 'str_ends_with', 'str_contains', 'strpos', 'stripos', 'in_array'])
+// a call that only builds a list of its arguments (`setOf("/a")`, `List.of("/a")`): its items are the list's
+const LISTS = new Set(['listOf', 'setOf', 'arrayOf', 'mutableListOf', 'mutableSetOf', 'hashSetOf', 'of', 'asList'])
+// the name a call ends in, and its receiver: callee() where it knows the grammar, else the callee's text
+const testOf = (call) => {
+  if (!call) return null
+  const c = callee(call)
+  if (c?.name) return c
+  const f = field(call, 'function') || call.namedChildren[0]
+  const m = f && /(?:([.:>])\s*)?([A-Za-z_][A-Za-z0-9_]*[?!]?)\s*$/.exec(f.text)
+  return m ? { name: m[2], recv: m[1] ? f : null } : null
+}
+const callOf = (n) => (n?.type === 'call_suffix' ? n.parent : n) // Kotlin and Swift put a call's arguments in a suffix
+function compared(n) {
+  let x = n
+  for (let k = 0; k < 8 && x.parent; k++) {
+    const p = x.parent
+    if (WRAPS.has(p.type)) { x = p; continue }
+    if (COMPARISONS.has(p.type)) return EQ_OPS.some((op) => hasToken(p, op))
+    if (CASE_LABELS.has(p.type)) return true // a case's statements are wrapped: a string directly under it is its label
+    if (ARG_LISTS.has(p.type)) {
+      const call = callOf(p.parent), t = testOf(call)
+      if (t && LISTS.has(t.name)) { x = call; continue }
+      return !!t && ((!!t.recv && TESTS.has(t.name)) || FREE_TESTS.has(t.name))
+    }
+    // the receiver of a test: `"/login".equals(p)`, `['/a', '/b'].includes(p)`
+    const call = MEMBERS.has(p.type) ? (p.namedChildren[0]?.id === x.id ? callOf(p.parent) : null)
+      : (p.type === 'method_invocation' || p.type === 'call') && (field(p, 'object') || field(p, 'receiver'))?.id === x.id ? p : null
+    if (call) { const t = testOf(call); return !!t && TESTS.has(t.name) }
+    return false
+  }
+  return false
+}
 
 // The callee of a call: { name, recv: receiver node | null }
 const calleeMemo = new WeakMap()
@@ -899,8 +961,12 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
     // value of a `pathname`, the href object a router takes, or a path naming a group, which no URL does
     const screenish = family === 'js' && (text.split(/[/?#]/).some((g) => GROUP.test(g)) || (n.parent?.type === 'pair' && field(n.parent, 'key')?.text === 'pathname'))
     if (routeTree || !text.includes('/') || (!root && !urlPattern(text, { inCall: true, nav: screenish }))) return // climb only for what may be a URL
+    if (compared(n)) return
     let ctx = pairedMethod.has(n.id) ? { kind: 'http', method: pairedMethod.get(n.id), inCall: true } : ctxOf(n)
     if (screenish && ctx.kind === 'any' && !ctx.method) ctx = { kind: 'screen', inCall: false, nav: true }
+    // a URL with a scheme and a host is another site's (a store's page, a help center): never a screen of
+    // this app, wherever it sits (a link, a push, a constant); an HTTP call at most
+    if (ABSOLUTE.test(text)) { if (ctx.kind === 'screen') return; if (ctx.kind === 'any') ctx = { ...ctx, kind: 'http', nav: false } }
     const u = root ? (ctx.kind === 'screen' ? { toks: [], lead: false } : null) : urlPattern(text, { inCall: !!ctx.inCall, nav: !!ctx.nav })
     if (!u) return
     const k = `${line(n)}|${u.toks.join('/')}`

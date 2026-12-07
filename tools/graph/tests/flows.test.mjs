@@ -324,5 +324,84 @@ console.log('\n8 · the CLI on two apps: tabs, groups, the ways in from outside,
   }
 }
 
+console.log('\n9 · the CLI: what is no navigation, and a layout reached through the code is one site')
+{
+  const { findDeps } = await import('../lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-flows3-')))
+    try {
+      const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: true }); writeFileSync(path.join(P, p), s) }
+      const screen = (name) => `export default function ${name}() { return null }\n`
+      put('package.json', JSON.stringify({ name: 'shop', main: 'expo-router/entry', dependencies: { 'expo-router': '*' } }))
+      put('app/_layout.tsx', "import { Stack } from 'expo-router'\nexport default function Root() { return <Stack /> }\n")
+      // the tabs' layout listens for a notification's tap, through a hook and a helper shared with other code
+      put('app/(tabs)/_layout.tsx', "import { Tabs } from 'expo-router'\nimport { usePush } from '../../hooks/use-push'\nexport default function TabLayout() {\n  usePush()\n  return <Tabs />\n}\n")
+      put('hooks/use-push.ts', "import { useEffect } from 'react'\nimport { router } from 'expo-router'\nimport { onTap } from 'push-lib'\nimport { routeFor } from '../utils/route-for'\nexport function usePush() {\n  useEffect(() => {\n    onTap((id: string) => {\n      const r = routeFor('reward', id)\n      if (r) router.push(r)\n    })\n  }, [])\n}\n")
+      put('utils/route-for.ts', "export function routeFor(kind: string, id: string) {\n  switch (kind) {\n    case 'liked': return { pathname: '/profile/[id]', params: { id } }\n    case 'reward': return { pathname: '/details', params: { id } }\n  }\n  return null\n}\n")
+      put('app/(tabs)/index.tsx', screen('Home'))
+      put('app/(tabs)/search.tsx', screen('Search'))
+      // the menu renders a badge holding the store's web address: another site's /search, not this app's
+      put('app/(tabs)/menu.tsx', "import { Link } from 'expo-router'\nimport { StoreBadge } from '../../components/StoreBadge'\nexport default function Menu() {\n  return <><Link href=\"/admin\">Admin</Link><StoreBadge /></>\n}\n")
+      put('components/StoreBadge.tsx', "import { Linking } from 'react-native'\nconst STORE_URL = 'https://store.example.com/search?term=shop'\nexport function StoreBadge() {\n  return <Button title=\"Get the app\" onPress={() => Linking.openURL(STORE_URL)} />\n}\n")
+      put('app/details.tsx', screen('Details'))
+      put('app/chat/[id].tsx', screen('Chat'))
+      // a profile reads where the user is: comparisons, no navigation
+      put('app/profile/[id].tsx', "import { useWhere } from '../../hooks/use-where'\nexport default function Profile({ id }) {\n  useWhere(id)\n  return null\n}\n")
+      put('hooks/use-where.ts', "import { usePathname } from 'expo-router'\nexport function useWhere(id: string) {\n  const pathname = usePathname()\n  if (pathname === '/details' && id) return 'details'\n  if (pathname === `/chat/${id}`) return 'chat'\n  return pathname.startsWith('/search') ? 'search' : null\n}\n")
+      // the admin area's layout renders a gate; the gate sends a visitor who is no admin to the menu
+      put('app/admin/_layout.tsx', "import { Stack } from 'expo-router'\nimport { AdminGate } from '../../components/AdminGate'\nexport default function AdminLayout() {\n  return <AdminGate><Stack /></AdminGate>\n}\n")
+      put('components/AdminGate.tsx', "import { Redirect } from 'expo-router'\nimport { DENIED_HREF, useIsAdmin } from '../hooks/use-admin-access'\nexport function AdminGate({ children }) {\n  if (!useIsAdmin()) return <Redirect href={DENIED_HREF} />\n  return children\n}\n")
+      put('hooks/use-admin-access.ts', "export const DENIED_HREF = '/menu'\nexport function useIsAdmin() { return false }\n")
+      put('app/admin/index.tsx', screen('Admin'))
+      put('app/admin/users.tsx', screen('Users'))
+      put('app/admin/events.tsx', screen('Events'))
+      const git = (...a) => spawnSync('git', ['-C', P, ...a], { encoding: 'utf8' })
+      git('init', '-q', '-b', 'main'); git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init')
+      const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', '--liftoff-only', path.join(ROOT, 'graph.mjs'), ...a, '--root', P], { encoding: 'utf8', env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0' } })
+      const ix = cli('index')
+      ok(ix.status === 0, `the app indexes (${ix.stderr.trim().slice(-200)})`)
+      const dr = cli('flows', 'draft')
+      ok(dr.status === 0, `draft: written (${dr.stdout.trim().slice(0, 300)})`)
+      const file = path.join(P, 'docs/architecture/app.flows.json')
+      const doc = JSON.parse(readFileSync(file, 'utf8'))
+      eq(doc.states.map((s) => s.id), ['home', 'menu', 'admin', 'search', 'details', 'chat-id', 'admin-users', 'admin-events', 'profile-id'], 'every screen a state')
+      const repo = path.basename(P)
+      eq(doc.steps.map((s) => [s.from, s.to, s.label, s.when || '', s.by || 'user', s.sources[0].replace(`${repo}:`, '')]), [
+        ['home', 'details', 'you go to details', "kind is 'reward'", 'app', 'utils/route-for.ts:4'],
+        ['home', 'profile-id', 'you go to profile › id', "kind is 'liked'", 'app', 'utils/route-for.ts:3'],
+        ['menu', 'admin', 'you tap "Admin"', '', 'user', 'app/(tabs)/menu.tsx:4'],
+        ['admin', 'menu', 'you go to menu', '', 'user', 'hooks/use-admin-access.ts:1'],
+      ], 'one step per navigation: a comparison with where the user is and another site\'s address are none; a gate a layout renders and a helper a layout\'s hook calls are one step each, from the shallowest screen under the layout')
+      eq(doc.steps.map((s) => s.note), [
+        'code: on routeFor(); in a layout (app/(tabs)/_layout.tsx, through a component or a function it uses): it applies to the 3 screens under it, drawn once',
+        'code: on routeFor(); in a layout (app/(tabs)/_layout.tsx, through a component or a function it uses): it applies to the 3 screens under it, drawn once',
+        'code: on press of <Link "Admin">',
+        'in a layout (app/admin/_layout.tsx, through a component or a function it uses): it applies to the 3 screens under it, drawn once',
+      ], 'a step a layout reaches through the code says which layout, and how many screens it guards')
+      // the map leaves the gate out: one warning for the layout, never one per screen under it
+      doc.steps = doc.steps.filter((s) => !(s.from === 'admin' && s.to === 'menu'))
+      for (const s of doc.states) if (s.id === 'admin') s.end = true
+      writeFileSync(file, JSON.stringify(doc, null, 2))
+      const ck = cli('flows', 'check')
+      eq(ck.stdout.split('\n').filter((l) => /^\s*warning: the code /.test(l)).map((l) => l.trim()), [
+        `warning: the code goes from the 3 screens under a layout ("/admin" …) to "/menu" (${repo}:hooks/use-admin-access.ts:1), and no step draws it (admin → menu)`,
+      ], `check: a gate the layout renders is one site (${ck.stdout.trim().slice(0, 600)})`)
+      // the helper the tabs' layout reaches goes to the details under two conditions: two sites, one
+      // pair of states; the step drawn without a condition is one warning, as for a screen's own sites
+      put('utils/route-for.ts', "export function routeFor(kind: string, id: string) {\n  switch (kind) {\n    case 'liked': return { pathname: '/profile/[id]', params: { id } }\n    case 'reward': return { pathname: '/details', params: { id } }\n    case 'boost': return { pathname: '/details', params: { id, boost: '1' } }\n  }\n  return null\n}\n")
+      git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'boost')
+      ok(cli('index').status === 0, 'the app indexes again')
+      for (const s of doc.steps) if (s.from === 'home' && s.to === 'details') delete s.when
+      writeFileSync(file, JSON.stringify(doc, null, 2))
+      const ck2 = cli('flows', 'check')
+      eq(ck2.stdout.split('\n').filter((l) => /^\s*warning: the code /.test(l)).map((l) => l.trim()), [
+        `warning: the code goes from the 3 screens under a layout ("/admin" …) to "/menu" (${repo}:hooks/use-admin-access.ts:1), and no step draws it (admin → menu)`,
+        `warning: the code goes from the 3 screens under a layout ("/" …) to "/details" only when kind is 'reward' (${repo}:utils/route-for.ts:4), and the step home → details states no condition: say when, in the user's words`,
+      ], `check: two guarded sites of one layout into one screen, and a step with no condition: one warning (${ck2.stdout.trim().slice(0, 900)})`)
+    } finally { rmSync(P, { recursive: true, force: true }) }
+  }
+}
+
 console.log(`\n${PASS} passed, ${FAIL} failed`)
 process.exit(FAIL ? 1 : 0)
