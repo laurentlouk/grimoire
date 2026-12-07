@@ -12,8 +12,9 @@
 //        (FFmpeg holds the frames, places each recorded clip in its beat's time), then the segments
 //        joined with a cut, the voices laid and the chapters written, each from its title beat. The
 //        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
-//        the silent lines, every fallback and the tools' versions, and when each scene settles and
-//        each sentence is said. <out.mp4>.thumbs.jpg, from the finished MP4, holds a picture of
+//        the silent lines, every fallback and the tools' versions, when each scene settles and each
+//        sentence is said, and each screen's ring: the box around what changed, in the after's own
+//        pixels, or why there is none. <out.mp4>.thumbs.jpg, from the finished MP4, holds a picture of
 //        every 2 s for the review page's timeline, its layout in the report. A render that cannot
 //        write it delivers the MP4 all the same, and names the fallback.
 //        A line with no voice renders silent, with its caption. The network is blocked in the browser,
@@ -79,9 +80,10 @@ import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
 import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stopping } from './held.ts'
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook, setOf } from './look.ts'
 import type { WornLook } from './look.ts'
-import { GRIMOIRE_LOOK, chapterHtml, lookCss } from './scenes.ts'
+import { GRIMOIRE_LOOK, NO_RING, RING_CELL, RING_NOISE, RING_THRESHOLD, RING_WHOLE, chapterHtml, lookCss } from './scenes.ts'
+import type { Ring } from './scenes.ts'
 import { stage } from './stage.ts'
-import { AFTER_ITEMS, CLIP_AT, FPS, HEADING_AT, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
+import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
@@ -96,20 +98,32 @@ import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCac
 export {
   Browser,
   AFTER_ITEMS,
-  CLIP_AT,
+  BEFORE_HOLD,
+  CLIP_AFTER,
+  CURSOR_AFTER,
+  CURSOR_MOVE,
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,
+  IN_PLACE_AT,
   ITEM_IN,
   ITEM_STEP,
   KOKORO_ENV,
   KOKORO_SCRIPT,
+  LEAD_HOLD,
   LIFT,
   LIFT_AFTER,
   LOOK_USAGE,
   MOVE,
+  NO_RING,
   PULL,
+  PUSH_IN,
+  RING_CELL,
+  RING_IN,
+  RING_NOISE,
+  RING_THRESHOLD,
+  RING_WHOLE,
   SCENE_KINDS,
   STRIKE,
   TITLE_BEAT,
@@ -118,10 +132,13 @@ export {
   TYPE_CAP,
   TYPE_STEP,
   VOICE_AT,
+  WIPE,
   WORD_RISE,
   batchTimeoutMs,
   chapterHtml,
   chapterSpans,
+  clipAt,
+  clipTimes,
   checkReel,
   checkWalk,
   contrastOf,
@@ -340,17 +357,10 @@ const framesOf = (own: readonly Timed[]): number => own.reduce((sum, t) => sum +
 /** When a scene's beat starts, in seconds of its chapter: after its chapter's title beat, if it opens the chapter. */
 const beatAt = (t: Timed, own: readonly Timed[], fps: number): number => (t.start + t.lead - (own[0]?.start ?? 0)) / fps
 
-/**
- * Where each of a scene's clips plays, in seconds of its chapter: from CLIP_AT into its beat, once
- * the camera has parked, to the beat's end, its last frame held. Compare plays A, then B in its
- * place as A ends.
- */
+/** Where each of a scene's clips plays, in seconds of its chapter: its beat's times (`clipTimes`), after the beats before it. */
 function clipWindows(t: Timed, own: readonly Timed[], fps: number): { slot: string; file: string; from: number; to: number }[] {
-  const at = beatAt(t, own, fps) + CLIP_AT
-  const end = (t.start + t.frames - (own[0]?.start ?? 0)) / fps
-  if (t.scene.kind !== 'compare') return t.clips.map((k) => ({ slot: k.slot, file: k.file, from: at, to: end }))
-  const [a, b] = t.clips
-  return a && b ? [{ slot: a.slot, file: a.file, from: at, to: at + a.sec }, { slot: b.slot, file: b.file, from: at + a.sec, to: end }] : []
+  const at = beatAt(t, own, fps)
+  return clipTimes(t, fps).map((w) => ({ ...w, from: at + w.from, to: at + w.to }))
 }
 
 type Fallback = { what: string; used: string; why: string }
@@ -429,6 +439,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     const chapters = reel.chapters.map((_, c) => scenes.filter((t) => t.chapter === c))
     const browser = await Browser.launch(chrome.path, { offline: true })
     const slots = new Map<number, Slot[]>()
+    const rings = new Map<number, Ring>()
     let captured = 0
     let chromeVersion = ''
     try {
@@ -441,12 +452,13 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         mkdirSync(dirname(file), { recursive: true })
         writeFileSync(file, chapterHtml(reel, own, look))
         await page.goto(pathToFileURL(file).href)
-        const info = await page.eval<{ end: number; spans: [number, number][] }>('window.__reel.ready()')
+        const info = await page.eval<{ end: number; spans: [number, number][]; rings: { n: number; ring: Ring }[] }>('window.__reel.ready()')
+        for (const r of info.rings) rings.set(r.n, r.ring)
         if (worn) noteFaces(worn, await page.eval<[string, string, string][]>(FACES_SCRIPT))
-        // a beat's clip slots are read once the camera has parked on it, when its clips start
+        // a beat's clip slots are read once the camera has pushed into its screen, when its clips start
         for (const t of own) {
           if (t.clips.length === 0) continue
-          await page.eval(`window.__reel.seek(${(beatAt(t, own, fps) + CLIP_AT) * 1000})`)
+          await page.eval(`window.__reel.seek(${(beatAt(t, own, fps) + clipAt(t)) * 1000})`)
           slots.set(t.n, await page.eval<Slot[]>(`window.__reel.slots(${t.n})`))
         }
         const plan = framePlan({ frames, fps, spans: info.spans, end: info.end })
@@ -558,6 +570,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
         say: t.scene.say ?? null,
         parts: t.parts.map((p) => ({ text: p.text, start: Number(((t.start + t.lead) / fps + VOICE_AT + p.start).toFixed(3)), end: Number(((t.start + t.lead) / fps + VOICE_AT + p.end).toFixed(3)) })),
         voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kokoro' : 'silent',
+        ...(isScreen(t.scene.kind) ? { ring: rings.get(t.n) ?? null } : {}),
       })),
       silent,
       fallbacks,

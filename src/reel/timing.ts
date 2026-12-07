@@ -9,6 +9,10 @@
 // The words move on the voice (spec D3): a beat's heading word by word, then its items, item i at the
 // start of sentence i of its line, the sentences the captions use. `revealsOf` holds those times, so
 // the page, the beat's settled moment and its length all read them from one place.
+//
+// A screen leads in (spec D5): its heading reveals on the set, then the camera pushes into the screen
+// and the heading shrinks into its label. A stills scene then shows its before, wipes to its after,
+// and its cursor rings what changed. Its clips start once the push is done.
 import type { Part, Scene, Timed } from './types.ts'
 
 export const FPS = 30
@@ -56,14 +60,25 @@ export const LIFT = 0.8
 export const TITLE_IN_LIFT = 0.35
 /** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
 export const DIAGRAM_IN = 0.5
-/** Seconds a screen's fade lasts, from its reveal. */
-export const SCREEN_IN = 0.4
+/** Seconds a screen's heading holds on the set, once its last word is in, before the camera pushes into the screen (spec D5). */
+export const LEAD_HOLD = 0.3
+/** Seconds the push into a screen lasts, as its heading shrinks into its label (spec D9: about 0.9 s). */
+export const PUSH_IN = 0.9
+/** Seconds a before shows, full frame, before the wipe reveals the after in its place. */
+export const BEFORE_HOLD = 1
+/** Seconds the wipe from a before to its after lasts, and from a compare's A to its B. */
+export const WIPE = 0.8
+/** Seconds after the wipe when the cursor sets off, its travel to what changed, and the ring drawn around it once it is there. */
+export const CURSOR_AFTER = 0.2
+export const CURSOR_MOVE = 0.6
+export const RING_IN = 0.5
 /** Seconds of breath after a line, or after a beat's last reveal. */
 const TAIL = 0.75
 /** The shortest scene, in seconds: its move included. */
 const MIN_SCENE = 2.5
-/** Seconds into a beat when a clip starts: once the camera has parked and its screen has shown. */
-export const CLIP_AT = 1.3
+/** Seconds after the push into a screen when its clip starts, and into its beat when a clip plays in its still's place. */
+export const CLIP_AFTER = 0.2
+export const IN_PLACE_AT = 0.5
 /** Seconds a clip's last frame stays before the scene ends. */
 const CLIP_TAIL = 0.6
 /** The diagrams and charts (spec D4): flat and still, one plain fade once the camera parks, and only ever panned onto. */
@@ -105,13 +120,13 @@ export const round3 = (x: number): number => Math.round(x * 1000) / 1000
 
 /**
  * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath
- * after), its longest clip (from CLIP_AT, its last frame held a moment) or its reveals (`shown`: the
+ * after), its longest clip (from `clipAt`, its last frame held a moment) or its reveals (`shown`: the
  * second its last one is done, with a breath after), and never less than its hold or the shortest
  * scene.
  */
-export function sceneSeconds({ voiceSec, clipSecs, hold, shown = 0 }: { voiceSec: number; clipSecs: readonly number[]; hold?: number; shown?: number }): number {
+export function sceneSeconds({ voiceSec, clipSecs, clipAt = 0, hold, shown = 0 }: { voiceSec: number; clipSecs: readonly number[]; clipAt?: number; hold?: number; shown?: number }): number {
   const voice = voiceSec > 0 ? VOICE_AT + voiceSec + TAIL : 0
-  const clip = clipSecs.length > 0 ? CLIP_AT + Math.max(...clipSecs) + CLIP_TAIL : 0
+  const clip = clipSecs.length > 0 ? round3(clipAt + Math.max(...clipSecs) + CLIP_TAIL) : 0
   return Math.max(MIN_SCENE, hold ?? 0, voice, clip, shown > 0 ? round3(shown + TAIL) : 0)
 }
 
@@ -136,10 +151,25 @@ export function wordTimes(line: string, at: number): number[] {
  * A beat's reveals, in seconds from its reveal: a title's prompt, each character typed, and when its
  * line lifts (none: empty, null); its heading's words (a decision's question); a decision's focus pull
  * from its question to its choice (null: none); when the heading is in (a decision's choice, once the
- * pull is done); each item; each of a decision's rejected options struck; what comes last (a title's
- * sub, a pill, an ask's footer; null: nothing); and when its last reveal is done.
+ * pull is done; a screen's label, once the push is done); each item; each of a decision's rejected
+ * options struck; what comes last (a title's sub, a pill, an ask's footer; null: nothing); and when its
+ * last reveal is done. A screen's too: when the camera pushes into it, when a stills scene's wipe
+ * starts, and when its cursor sets off (null: none).
  */
-export type Reveals = { typed: number[]; lift: number | null; words: number[]; pull: number | null; headingIn: number; items: number[]; struck: number[]; last: number | null; done: number }
+export type Reveals = {
+  typed: number[]
+  lift: number | null
+  words: number[]
+  pull: number | null
+  headingIn: number
+  items: number[]
+  struck: number[]
+  last: number | null
+  done: number
+  push: number | null
+  wipe: number | null
+  cursor: number | null
+}
 
 /**
  * When each of `count` items shows: item i at the start of sentence i of the line (`said`, from the
@@ -157,7 +187,7 @@ function itemTimes(parts: readonly Part[], count: number, from: number, said: nu
   return out
 }
 
-/** The heading a beat reveals word by word (spec D3): a decision's is its question. Diagrams (D4) and screens (D5) have none. */
+/** The heading a beat's words reveal word by word (spec D3): a decision's is its question. Diagrams (D4) have none, and a screen's leads in on its own (D5). */
 function headingOf(scene: Scene): string | null {
   switch (scene.kind) {
     case 'title':
@@ -172,12 +202,37 @@ function headingOf(scene: Scene): string | null {
   }
 }
 
+/** A clip right after its stills scene, in the same chapter, plays in the still's place: no move opens its beat (layout), so a clip with none is one. */
+export const inPlace = (t: Pick<Timed, 'scene' | 'moves'>): boolean => t.scene.kind === 'clip' && !t.moves
+
 /**
- * The reveals of a beat whose words move (spec D3); null for a diagram or a screen, which show as one.
- * Its heading word by word, then its items on the line's sentences, then what comes last.
+ * A screen's reveals (spec D5). Its heading word by word on the set; once it is in and has held, the
+ * camera pushes into the screen and the heading shrinks into its label. A stills scene with a before
+ * shows it, then wipes to its after, then its cursor sets off for what changed (an after with no
+ * picture has nothing to ring). A screen with an empty heading pushes in at once; a clip in its
+ * still's place shows at once.
+ */
+function screenReveals(t: Pick<Timed, 'scene' | 'moves'>, heading: string): Reveals {
+  const none = { typed: [], lift: null, pull: null, items: [], struck: [], last: null }
+  if (inPlace(t)) return { ...none, words: [], headingIn: 0, done: 0, push: null, wipe: null, cursor: null }
+  const s = t.scene
+  const words = wordTimes(heading, HEADING_AT)
+  const lastWord = words.at(-1)
+  const push = lastWord === undefined ? 0 : round3(lastWord + WORD_RISE + LEAD_HOLD)
+  const headingIn = round3(push + PUSH_IN)
+  const wipe = s.kind === 'stills' && s.a.image !== undefined ? round3(headingIn + BEFORE_HOLD) : null
+  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined ? round3(wipe + WIPE + CURSOR_AFTER) : null
+  const done = cursor !== null ? round3(cursor + CURSOR_MOVE + RING_IN) : wipe !== null ? round3(wipe + WIPE) : headingIn
+  return { ...none, words, headingIn, done, push, wipe, cursor }
+}
+
+/**
+ * The reveals of a beat whose words move (spec D3), or of a screen (D5); null for a diagram, which
+ * shows as one. Its heading word by word, then its items on the line's sentences, then what comes last.
  */
 export function revealsOf(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): Reveals | null {
   const s = t.scene
+  if (s.kind === 'stills' || s.kind === 'clip' || s.kind === 'compare') return screenReveals(t, s.heading)
   const heading = headingOf(s)
   if (heading === null) return null
   // a title's prompt: typed, then its line lifts, and the title's words rise into the lift
@@ -201,7 +256,7 @@ export function revealsOf(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): Reveals 
   const done = round3(
     Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, struck.length && pull !== null ? Math.max(pull + FADE, (struck.at(-1) ?? 0) + STRIKE) : 0, last === null ? 0 : last + takes),
   )
-  return { typed, lift, words, pull, headingIn, items, struck, last, done }
+  return { typed, lift, words, pull, headingIn, items, struck, last, done, push: null, wipe: null, cursor: null }
 }
 
 /** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */
@@ -216,26 +271,47 @@ export function revealAt(kind: Scene['kind'], moves: boolean): number {
   return isDiagram(kind) ? MOVE : REVEAL_AT
 }
 
-/** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade, a screen's, done). */
+/** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade done, a screen's label in). */
 export function settledAt(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): number {
   const { kind } = t.scene
-  const takes = revealsOf(t)?.headingIn ?? (isDiagram(kind) ? DIAGRAM_IN : SCREEN_IN)
-  return Math.max(t.moves ? MOVE : 0, revealAt(kind, t.moves) + takes)
+  const takes = revealsOf(t)?.headingIn ?? DIAGRAM_IN
+  return round3(Math.max(t.moves ? MOVE : 0, revealAt(kind, t.moves) + takes))
+}
+
+/** Seconds into a beat when its clips start: once the camera has pushed into its screen, and a moment more; at IN_PLACE_AT for a clip in its still's place. */
+export function clipAt(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): number {
+  if (inPlace(t)) return IN_PLACE_AT
+  return round3(revealAt(t.scene.kind, t.moves) + (revealsOf(t)?.headingIn ?? 0) + CLIP_AFTER)
+}
+
+/**
+ * When each of a beat's clips plays, in seconds into the beat (its chapter's title beat left out):
+ * from `clipAt` to the beat's end, its last frame held. A compare plays A, then wipes to B (WIPE),
+ * then plays B to the end.
+ */
+export function clipTimes(t: Pick<Timed, 'scene' | 'parts' | 'moves' | 'clips' | 'frames' | 'lead'>, fps: number): { slot: string; file: string; from: number; to: number }[] {
+  const at = clipAt(t)
+  const end = round3((t.frames - t.lead) / fps)
+  if (t.scene.kind !== 'compare') return t.clips.map((k) => ({ slot: k.slot, file: k.file, from: at, to: end }))
+  const [a, b] = t.clips
+  return a && b ? [{ slot: a.slot, file: a.file, from: at, to: round3(at + a.sec) }, { slot: b.slot, file: b.file, from: round3(at + a.sec + WIPE), to: end }] : []
 }
 
 /**
  * Gives every scene its first frame in the reel, its length in frames, its chapter's title beat
  * (`lead`, its chapter's first scene only), whether a move opens its beat, and the frame it settles
- * at. A compare plays A then B, so it lasts both clips. Returns the reel's length in frames.
+ * at. A compare plays A, the wipe, then B, so it lasts both clips and the wipe. Returns the reel's
+ * length in frames.
  */
 export function layout(scenes: Timed[], fps: number): number {
   let start = 0
   scenes.forEach((t, i) => {
-    const opens = scenes[i - 1]?.chapter !== t.chapter
+    const prev = scenes[i - 1]
+    const opens = prev?.chapter !== t.chapter
     t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
     t.moves = !opens || t.lead > 0
-    const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
-    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold, shown: shownAt(t) }) * fps)
+    const clipSecs = t.scene.kind === 'compare' ? [round3(t.clips.reduce((sum, k) => sum + k.sec, 0) + WIPE)] : t.clips.map((k) => k.sec)
+    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, clipAt: clipAt(t), hold: t.scene.hold, shown: shownAt(t) }) * fps)
     t.start = start
     t.settled = start + t.lead + Math.round(settledAt(t) * fps)
     start += t.frames

@@ -6,17 +6,20 @@
 // voice (D3): a heading word by word, its marked word in the accent, then the items on the line's
 // sentences; a decision pulls focus from its question to its choice and strikes what it rejected; a
 // title's prompt is typed live, then lifts into the title (D6). A diagram is still, one plain fade
-// once the camera parks (D4); a screen fills the frame above the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
-// them and seeks each frame: nothing reads the real clock. A page loads nothing: no font, image or
-// style is fetched. A stills scene's pictures are read from their files and carried in the page, as
-// data: URLs, up to 16 MB each.
+// once the camera parks (D4). A screen fills the frame above the strip, with no window around it
+// (D5): its heading reveals on the set, the camera pushes into it, and the heading shrinks into its
+// label; a before wipes to its after, then a cursor rings what changed. The page finds what changed
+// itself, comparing the two pictures on a canvas before any frame is drawn. Every animation is a CSS
+// animation, so the engine pauses them and seeks each frame: nothing reads the real clock. A page
+// loads nothing: no font, image or style is fetched. A stills scene's pictures are read from their
+// files and carried in the page, as data: URLs, up to 16 MB each.
 import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { GLASS, GRIMOIRE_SET, STAGE_CSS, cameraRig, focusOf, setCss, stage } from './stage.ts'
 import type { StageBeat, StageSet } from './stage.ts'
-import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, LIFT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, SCREEN_IN, STRIKE, VOICE_AT, WORD_RISE, isDiagram, isScreen, promptChars, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
+import { CURSOR_MOVE, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, LIFT, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, PUSH_IN, RING_IN, STRIKE, VOICE_AT, WIPE, WORD_RISE, clipAt, isDiagram, isScreen, promptChars, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
 import type { Reveals } from './timing.ts'
-import type { Mark, Persona, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
+import type { Mark, Persona, Reel, Scene, StillsScene, Timed, Tone } from './types.ts'
 
 /** A look: the tokens every template reads. */
 export type Look = {
@@ -116,6 +119,65 @@ function fit(w: number, h: number, box: Box): Box {
   return { x: box.x + Math.round((box.w - fw) / 2), y: box.y + Math.round((box.h - fh) / 2), w: fw, h: fh }
 }
 const boxCss = (b: Box): string => `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`
+/** The smallest box around two. */
+const unionOf = (a: Box, b: Box): Box => {
+  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)]
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
+}
+/** A box, from the top left of another. */
+const within = (b: Box, of: Box): Box => ({ x: b.x - of.x, y: b.y - of.y, w: b.w, h: b.h })
+
+/** A screen's corners, in pixels of the page: its frame's, and the clip FFmpeg lays in it (cli.ts). */
+export const SCREEN_RADIUS = 20
+/** The wipe from a before to its after, and from a compare's A to its B: left to right, eased in and out. */
+export const WIPE_EASE = 'cubic-bezier(.65,0,.35,1)'
+/**
+ * A screen's lead-in (spec D5): its heading on the set, its top LEAD_TOP px down the frame. As the
+ * camera pushes into the screen, the heading shrinks into its label at the top left: to LEAD_SCALE of
+ * its size (its 68 px to the label's 26 px), its top left moved to the label's text. The screen grows
+ * from PUSH_FROM of its size, and its label fades in over the push's second half.
+ */
+const LEAD_TOP = 400
+const LEAD_SCALE = 0.38
+const LEAD_TO = { x: -76, y: -356 }
+const PUSH_FROM = 0.72
+const LABEL_IN = round3(PUSH_IN / 2)
+/**
+ * The cursor's ring (spec D5): what changed between a before and its after, found in the page. A pixel
+ * differs when its red, green, blue and alpha differ by more than RING_THRESHOLD in all, of 1020. The
+ * picture is read in cells of RING_CELL × RING_CELL pixels: a cell with fewer than RING_NOISE pixels
+ * that differ is noise (an edge smoothed, a dithered gradient), and left out. The box around the rest
+ * is what changed. A box over RING_WHOLE of the picture is the whole screen: no ring.
+ */
+export const RING_THRESHOLD = 60
+export const RING_CELL = 8
+export const RING_NOISE = 4
+export const RING_WHOLE = 0.5
+/** The most pixels the page reads of a picture: a larger one is compared at a smaller scale, both pictures alike. */
+const RING_PIXELS = 8_000_000
+/** The ring around what changed: RING_PAD px of the page around it, RING_MIN px a side at least. The cursor's tip, in its own pixels. */
+const RING_PAD = 14
+const RING_MIN = 72
+const CURSOR_TIP = 4
+/**
+ * Pixels past a wipe's box that its clip reaches, so a screen's shadow is wiped with it. Its edge, a
+ * line of the accent, travels with the wipe.
+ */
+const WIPE_MARGIN = 180
+/** Why a screen has no ring: the report's `ring`, when there is none. */
+export const NO_RING = {
+  noBefore: 'there is no before: a new state',
+  noAfter: 'there is no after',
+  large: 'a picture is over 16 MB: too large to show',
+  pans: 'the page pans: it is more than 3 times as tall as it is wide',
+  size: 'the two pictures differ in size',
+  unread: 'a picture could not be read',
+  same: 'the two pictures are the same',
+  whole: 'more than half the picture differs: the whole screen changed',
+  clip: 'a clip: there are no two pictures to compare',
+} as const
+/** A screen's ring, as the report gives it: the box around what changed, in the picture's own pixels, or why there is none. */
+export type Ring = { x: number; y: number; w: number; h: number } | { why: string }
 
 /** Seconds a sentence's caption stays after it is said; seconds before a beat ends when its last caption and its speaker leave. */
 const CAPTION_HOLD = 0.12
@@ -151,17 +213,33 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .w{display:inline-block;animation:word ${WORD_RISE}s ${EASE} var(--w) both}
 @keyframes word{from{opacity:0;transform:translateY(30px);filter:blur(10px)}}
 .still{animation:fade ${DIAGRAM_IN}s ease-out both}
-.screen{position:absolute;inset:0;animation:fade ${SCREEN_IN}s ease-out both}
-.side{position:absolute;inset:0}
-.side.cut{animation:cut .001s linear var(--c) forwards}
-.side.later{animation:later .001s linear var(--c) both}
+.screen{position:absolute;inset:0}
 @keyframes cut{to{opacity:0}}@keyframes later{from{opacity:0}}
-.tag{position:absolute;left:${SCREEN_X}px;top:36px;display:inline-flex;align-items:center;gap:14px;padding:8px 24px;border-radius:30px;font-size:26px;font-weight:600;line-height:1.35}
-.tag b{color:var(--mute)}.tag b.acc{color:var(--red)}
-.scr{position:absolute;border-radius:20px;overflow:hidden;background:var(--deep);box-shadow:0 46px 110px rgba(30,45,80,.2),0 10px 28px rgba(30,45,80,.08)}
+.lead{position:absolute;left:140px;right:140px;top:${LEAD_TOP}px;transform-origin:0 0;animation:shrink ${PUSH_IN}s ${EASE} var(--o) forwards}
+.lead h2{margin:0}
+@keyframes shrink{to{opacity:0;transform:translate(${LEAD_TO.x}px,${LEAD_TO.y}px) scale(${LEAD_SCALE})}}
+.shot{position:absolute;inset:0;transform-origin:50% 47%;animation:push ${PUSH_IN}s ${EASE} var(--p) both}
+@keyframes push{from{opacity:0;transform:scale(${PUSH_FROM})}}
+.tag{position:absolute;left:${SCREEN_X}px;top:36px;display:inline-flex;align-items:center;gap:14px;padding:8px 24px;border-radius:30px;font-size:26px;font-weight:600;line-height:1.35;animation:fade ${LABEL_IN}s ease-out var(--ti) both}
+.tag.cut{animation:fade ${LABEL_IN}s ease-out var(--ti) both,cut .001s linear var(--c) forwards}
+.tag.later{animation:later .001s linear var(--c) both}
+.tag b{color:var(--mute)}.tag b.acc{color:var(--red)}.tag i{font-style:normal;color:var(--mute)}
+.tag .all{display:none;color:var(--mute)}[data-all] .tag .all{display:inline}
+.scr{position:absolute;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:var(--deep);box-shadow:0 46px 110px rgba(30,45,80,.2),0 10px 28px rgba(30,45,80,.08)}
 .scr img{display:block;width:100%;height:100%;object-fit:contain}
-.scr.pan img{object-fit:cover;object-position:50% 0;animation:pan var(--pan) linear var(--pd) both}
+.scr.tall img{object-fit:cover;object-position:50% 0}.scr.pan img{animation:pan var(--pan) linear var(--pd) both}
 @keyframes pan{to{object-position:50% 100%}}
+.wipe,.unwipe{position:absolute}
+.wipe{animation:wipe ${WIPE}s ${WIPE_EASE} var(--w) backwards}.unwipe{animation:unwipe ${WIPE}s ${WIPE_EASE} var(--w) forwards}
+@keyframes wipe{from{clip-path:inset(-${WIPE_MARGIN}px calc(100% + ${WIPE_MARGIN}px) -${WIPE_MARGIN}px -${WIPE_MARGIN}px)}to{clip-path:inset(-${WIPE_MARGIN}px)}}
+@keyframes unwipe{from{clip-path:inset(-${WIPE_MARGIN}px)}to{clip-path:inset(-${WIPE_MARGIN}px -${WIPE_MARGIN}px -${WIPE_MARGIN}px calc(100% + ${WIPE_MARGIN}px))}}
+.edge{position:absolute;width:4px;margin-left:-2px;border-radius:2px;background:var(--red);box-shadow:0 0 18px var(--red);animation:edge ${WIPE}s ${WIPE_EASE} var(--w) both,edgeop ${WIPE}s linear var(--w) both}
+@keyframes edge{from{transform:translateX(-${WIPE_MARGIN}px)}to{transform:translateX(var(--ew))}}@keyframes edgeop{0%,100%{opacity:0}12%,88%{opacity:1}}
+.ring{position:absolute;border:4px solid var(--red);border-radius:16px;box-shadow:0 0 0 8px color-mix(in srgb,var(--red) 18%,transparent);animation:ring ${RING_IN}s cubic-bezier(.3,1.4,.5,1) var(--r) both}
+@keyframes ring{from{opacity:0;transform:scale(1.25)}}
+.cur{position:absolute;left:0;top:0;animation:cursor ${CURSOR_MOVE}s cubic-bezier(.45,0,.2,1) var(--c) both}
+@keyframes cursor{from{opacity:0;transform:translate(var(--x0),var(--y0))}to{opacity:1;transform:translate(var(--x1),var(--y1))}}
+.cur svg{display:block;transform-origin:${CURSOR_TIP}px ${CURSOR_TIP}px;animation:press .3s ease-in-out var(--k) both}
 .scr.none{background:none;box-shadow:none;border:3px dashed var(--rule);display:grid;place-items:center}
 .scr.none span{font-size:30px;color:var(--mute);padding:0 60px;text-align:center}
 .strip{position:absolute;left:40px;right:40px;bottom:32px;height:120px;display:flex;align-items:center;padding:0 40px;border-radius:26px}
@@ -179,12 +257,12 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 export const STILLS_PAN_RATIO = 3
 /** The largest picture a page carries (16 MB): a larger one is an empty frame that says so, never base64 in the page. */
 export const STILLS_MAX_BYTES = 16 * 1024 * 1024
-/** Seconds after a side shows (and the camera has parked) when a full-length page starts to pan, and before the side gives way when it stops; the shortest pan. */
+/** Seconds after a full-length page shows when it starts to pan, and before its beat ends when it stops; the shortest pan. */
 const PAN_LEAD = 0.3
 const PAN_TAIL = 0.6
 const PAN_MIN = 1
 
-/** Each kind's own CSS, kept to its beats by a scope. A screen's is the base's: a screen is a frame and its tag. */
+/** Each kind's own CSS, kept to its beats by a scope. A screen's is the base's: a screen is a frame, its wipe, its ring and its label. */
 const KIND: Record<Scene['kind'], string> = {
   title: `.tab{display:inline-block;background:var(--red);color:var(--on-red);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 20px;border-radius:30px;margin-bottom:40px;align-self:flex-start}
 h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}
@@ -244,8 +322,8 @@ export function pngSize(bytes: Buffer): { width: number; height: number } | null
   return bytes.length >= 24 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.toString('latin1', 12, 16) === 'IHDR' ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : null
 }
 
-/** A stills side's picture: carried in the page, with the frame it fills (null: the area's, its size unknown), or the reason it is not. */
-type Shot = { img: string; box: Box | null; pan: boolean } | { why: string }
+/** A stills side's picture: carried in the page, with its size (null: not a PNG), the frame it fills (null: the area's, its size unknown) and whether it pans; or the reason it is not carried. */
+type Shot = { img: string; size: { width: number; height: number } | null; box: Box | null; pan: boolean } | { why: string }
 
 function shotOf(file: string | undefined, area: Box): Shot {
   if (file === undefined) return { why: '' }
@@ -253,43 +331,114 @@ function shotOf(file: string | undefined, area: Box): Shot {
   const bytes = readFileSync(file)
   const size = pngSize(bytes)
   const img = `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
-  if (size === null || size.width === 0 || size.height === 0) return { img, box: null, pan: false }
-  if (size.height <= size.width * STILLS_PAN_RATIO) return { img, box: fit(size.width, size.height, area), pan: false }
+  if (size === null || size.width === 0 || size.height === 0) return { img, size: null, box: null, pan: false }
+  if (size.height <= size.width * STILLS_PAN_RATIO) return { img, size, box: fit(size.width, size.height, area), pan: false }
   // a full-length page pans in a frame of the area's height, as wide as a portrait screen or as the page, whichever is wider
   const w = Math.min(area.w, Math.max(Math.round((area.h * 9) / 16), size.width))
-  return { img, box: { x: area.x + Math.round((area.w - w) / 2), y: area.y, w, h: area.h }, pan: true }
+  return { img, size, box: { x: area.x + Math.round((area.w - w) / 2), y: area.y, w, h: area.h }, pan: true }
 }
 
-/** A screen's tag, top left above it: its side's label, then the scene's heading. */
-const tagOf = (label: string | undefined, heading: string, after: boolean): string => `<div class="tag glass">${label ? `<b${after ? ' class="acc"' : ''}>${esc(label)}</b>` : ''}${md(heading)}</div>`
-
-/** One side of a stills scene: its tag and its frame. `from` and `to` are when it shows, from the reveal: a full-length page pans between them. */
-function sideOf(side: Still, shot: Shot, box: Box, heading: string, after: boolean, cut: number, from: number, to: number): string {
-  let frame: string
-  if ('why' in shot) frame = `<div class="scr none" style="${boxCss(box)}">${shot.why ? `<span>${esc(shot.why)}</span>` : ''}</div>`
-  else if (shot.pan) {
-    const at = round3(from + PAN_LEAD)
-    frame = `<div class="scr pan" style="${boxCss(box)};--pd:${at.toFixed(3)}s;--pan:${round3(Math.max(PAN_MIN, to - PAN_TAIL - at)).toFixed(3)}s"><img src="${shot.img}" alt=""></div>`
-  } else frame = `<div class="scr" style="${boxCss(box)}"><img src="${shot.img}" alt=""></div>`
-  return `<div class="side ${after ? 'later' : 'cut'}" style="--c:${cut.toFixed(3)}s">${tagOf(side.label, heading, after)}${frame}</div>`
+/** A full-length page's pan: from PAN_LEAD after it shows (`from`, from the reveal) to PAN_TAIL before the beat's end, PAN_MIN at least. */
+function panOf(from: number, end: number): string {
+  const at = round3(from + PAN_LEAD)
+  return `;--pd:${at.toFixed(3)}s;--pan:${round3(Math.max(PAN_MIN, end - PAN_TAIL - at)).toFixed(3)}s`
 }
 
-/** Seconds from a beat's reveal until the camera parks on it. */
-const parkOf = (t: Timed): number => round3((t.moves ? MOVE : 0) - revealAt(t.scene.kind, t.moves))
+/**
+ * A picture in its frame, or an empty frame that says why there is none. `pic`: the page compares it,
+ * as the before (a) or the after (b). `pan`: its pan, if it is a full-length page that pans; one that
+ * does not shows its top.
+ */
+function frameOf(shot: Shot, box: Box, pic: 'a' | 'b' | null, pan: string | null): string {
+  if ('why' in shot) return `<div class="scr none" style="${boxCss(box)}">${shot.why ? `<span>${esc(shot.why)}</span>` : ''}</div>`
+  const cls = !shot.pan ? 'scr' : pan === null ? 'scr tall' : 'scr tall pan'
+  return `<div class="${cls}" style="${boxCss(box)}${shot.pan && pan !== null ? pan : ''}"><img src="${shot.img}" alt=""${pic ? ` data-pic="${pic}"` : ''}></div>`
+}
 
-/** A stills scene: a full frame, then b cut in its place halfway through the rest of the beat once the camera has parked. A side with no picture is an empty frame the size of the other. */
-function stillsBody(s: StillsScene, t: Timed, b: StageBeat, area: Box): string {
+/**
+ * A wipe over `box`, `w` seconds from the reveal: what leaves (`out`) is cut away from the left as
+ * what arrives (`into`) is revealed in its place. Their frames are placed from the box's top left.
+ */
+const wipeOf = (out: string, into: string, box: Box, w: number): string => {
+  const style = `${boxCss(box)};--w:${at(w)}`
+  return `<div class="unwipe" style="${style}">${out}</div><div class="wipe" style="${style}">${into}</div><i class="edge" style="left:${box.x}px;top:${box.y}px;height:${box.h}px;--w:${at(w)};--ew:${box.w + WIPE_MARGIN}px"></i>`
+}
+
+/** The cursor: an arrow in the ink, outlined in the panel, its tip CURSOR_TIP px from its top left. */
+const CURSOR = `<svg width="44" height="44" viewBox="0 0 22 22"><path d="M2 2v17.5l4.8-4.6 3 6.8 3.2-1.4-3-6.7h6.7z" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.2" stroke-linejoin="round"/></svg>`
+
+/**
+ * The ring and the cursor that goes to it, over the after's frame. The page places both once it has
+ * compared the pictures (PAGE_SCRIPT), or removes them. The cursor sets off from the frame's lower
+ * right at `c` seconds from the reveal, and the ring is drawn as it arrives.
+ */
+function ringOf(frame: Box, c: number): string {
+  const x = frame.x + Math.round(frame.w * 0.8) - CURSOR_TIP
+  const y = frame.y + Math.round(frame.h * 0.9) - CURSOR_TIP
+  const there = at(round3(c + CURSOR_MOVE))
+  return `<div class="ring" data-frame="${frame.x},${frame.y},${frame.w},${frame.h}" style="--r:${there}"></div><div class="cur" style="--c:${at(c)};--k:${there};--x0:${x}px;--y0:${y}px;--x1:${x}px;--y1:${y}px">${CURSOR}</div>`
+}
+
+/**
+ * A screen's label, top left: its side's label, a dot, then the scene's heading. It fades in over the
+ * push's second half, as the heading shrinks into it. `cls` and `style`: when it gives way to the next,
+ * or takes over from the last. `all`: the note the page shows when the whole screen changed.
+ */
+function tagOf(label: string, heading: string, accent: boolean, cls: string, style: string, all = false): string {
+  if (!label && !heading) return ''
+  const side = label ? `<b${accent ? ' class="acc"' : ''}>${esc(label)}</b>${heading ? '<i>·</i>' : ''}` : ''
+  return `<div class="tag glass${cls}" style="${style}">${side}${md(heading)}${all ? '<span class="all">· the whole screen changed</span>' : ''}</div>`
+}
+
+/**
+ * A screen's beat (spec D5): the shot the camera pushes into at `push`, then its heading's lead-in on
+ * the set, which shrinks away as the push starts, then its labels. `why`: why it has no ring, or empty
+ * when the page compares its pictures.
+ */
+function screenOf(heading: string, r: Reveals, why: string, shot: string, tags: string): string {
+  const push = at(r.push ?? 0)
+  const lead = r.words.length ? `<div class="lead" style="--o:${push}"><h2>${wordsOf(heading, r.words)}</h2></div>` : ''
+  return `<div class="shot" data-ring="${esc(why)}" style="--p:${push}">${shot}</div>${lead}${tags}`
+}
+
+/** Why a stills scene has no ring, as far as its files tell (the page tells the rest); null: the page compares them. */
+function ringWhy(a: Shot, z: Shot): string | null {
+  if ('why' in a) return a.why ? NO_RING.large : NO_RING.noBefore
+  if ('why' in z) return z.why ? NO_RING.large : NO_RING.noAfter
+  if (a.pan || z.pan) return NO_RING.pans
+  if (a.size && z.size && (a.size.width !== z.size.width || a.size.height !== z.size.height)) return NO_RING.size
+  return null
+}
+
+/**
+ * A stills scene (spec D5). Its before fills the frame once the push is done; a wipe then reveals the
+ * after in its place, and the cursor goes to what changed and rings it. With no before, the after
+ * shows alone, labelled New. A side with no picture is an empty frame the size of the other.
+ */
+function stillsBody(s: StillsScene, t: Timed, b: StageBeat, area: Box, r: Reveals): string {
   const file = (slot: string) => t.stills?.find((k) => k.slot === slot)?.file
   const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
   const own = (x: Shot): Box | null => ('img' in x ? (x.box ?? area) : null)
-  const park = parkOf(t)
   const end = round3(b.end - b.reveal)
-  const cut = round3(park + (end - park) / 2)
-  return sideOf(s.a, a, own(a) ?? own(z) ?? area, s.heading, false, cut, park, cut) + sideOf(s.b, z, own(z) ?? own(a) ?? area, s.heading, true, cut, cut, end)
+  const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
+  const why = ringWhy(a, z)
+  const zBox = own(z) ?? own(a) ?? area
+  if (r.wipe === null) return screenOf(s.heading, r, why ?? NO_RING.noBefore, frameOf(z, zBox, null, panOf(r.headingIn, end)), tagOf('New', s.heading, true, '', ti))
+  const aBox = own(a) ?? own(z) ?? area
+  const box = unionOf(aBox, zBox)
+  const pics = why === null
+  const shot =
+    wipeOf(frameOf(a, within(aBox, box), pics ? 'a' : null, null), frameOf(z, within(zBox, box), pics ? 'b' : null, panOf(round3(r.wipe + WIPE), end)), box, r.wipe) +
+    (pics && r.cursor !== null ? ringOf(zBox, r.cursor) : '')
+  const mid = `--c:${at(round3(r.wipe + WIPE / 2))}`
+  return screenOf(s.heading, r, why ?? '', shot, tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid, pics))
 }
 
 /** A clip's frame: fitted to its picture once probed, else to a 16:9 one. */
 const clipBox = (k: Timed['clips'][number] | undefined, area: Box): Box => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH, PAGE_HEIGHT, area))
+
+/** A clip's slot, where FFmpeg lays it (cli.ts), at its place in a box. */
+const slotOf = (name: string, box: Box): string => `<div class="scr" style="${boxCss(box)}" data-slot="${name}"></div>`
 
 /** Seconds after a prompt's last character when its send key is pressed, and the key: an arrow drawn in its on-colour. */
 const SEND_AFTER = 0.1
@@ -297,7 +446,7 @@ const SEND_KEY = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" st
 
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
-  const r: Reveals = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
+  const r: Reveals = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0, push: null, wipe: null, cursor: null }
   const item = (i: number): string => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
     case 'title': {
@@ -338,16 +487,20 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
         .map((st, i) => `<div class="step${st.you ? ' you' : ''}"><small>${i + 1}</small><b>${md(st.title)}</b>${st.note ? `<span>${md(st.note)}</span>` : ''}</div>`)
         .join('')}</div>`
     case 'compare': {
-      // A, then B in its place once A has played: each fitted to its own clip
+      // A, then a wipe to B in its place once A has played: each fitted to its own clip
       const [ka, kb] = t.clips
-      const cut = round3(CLIP_AT + (ka?.sec ?? 0) - revealAt(s.kind, t.moves))
-      return `<div class="side cut" style="--c:${cut.toFixed(3)}s">${tagOf(s.a.label, s.heading, false)}<div class="scr" style="${boxCss(clipBox(ka, area))}" data-slot="a"></div></div><div class="side later" style="--c:${cut.toFixed(3)}s">${tagOf(s.b.label, s.heading, true)}<div class="scr" style="${boxCss(clipBox(kb, area))}" data-slot="b"></div></div>`
+      const [aBox, bBox] = [clipBox(ka, area), clipBox(kb, area)]
+      const box = unionOf(aBox, bBox)
+      const wipe = round3(clipAt(t) + (ka?.sec ?? 0) - revealAt(s.kind, t.moves))
+      const mid = `--c:${at(round3(wipe + WIPE / 2))}`
+      const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
+      return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box)), slotOf('b', within(bBox, box)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
     }
     case 'clip':
       // a phone's portrait clip takes the full height, centred
-      return `${tagOf(s.label, s.heading, false)}<div class="scr" style="${boxCss(clipBox(t.clips[0], area))}" data-slot="clip"></div>`
+      return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area)), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
     case 'stills':
-      return stillsBody(s, t, b, area)
+      return stillsBody(s, t, b, area, r)
     case 'status':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2><div class="rows">${s.rows
         .map((row, i) => `<div class="r item" ${item(i)}>${markOf(row.mark)}<div><b>${md(row.text)}</b>${row.why ? `<span>${md(row.why)}</span>` : ''}</div></div>`)
@@ -459,16 +612,23 @@ function scopedCss(css: string, n: number): string {
 }
 
 /**
- * The page the engine reads after loading a chapter. `ready` pauses every animation, shifts each one
- * inside a beat's body by the body's reveal (`data-t0`), and says what animates when. `slots(n)` is
- * where beat n's clips go; `seek` sets the clock. The animations are kept: one done and not filling
+ * The page the engine reads after loading a chapter. `ready` waits for the pictures, places each
+ * screen's ring (`rings`), then pauses every animation, shifts each one inside a beat's body by the
+ * body's reveal (`data-t0`), and says what animates when, and each screen's ring. `slots(n)` is where
+ * beat n's clips go; `seek` sets the clock. The animations are kept: one done and not filling
  * forwards leaves `document.getAnimations()`, and a seek back needs it.
+ *
+ * `rings` reads each screen's ring before any frame is drawn: the reason its files gave
+ * (`data-ring`), or the box around what changed, from `compare` (spec D5). A ring is placed over the
+ * after as the page draws it; a screen with no ring loses its ring and its cursor. `compare` reads
+ * the two pictures on a canvas: they are data: URLs, so the canvas can.
  */
 const PAGE_SCRIPT = `window.__reel={
   anims:[],
   async ready(){
     await document.fonts.ready;
     await Promise.all([...document.images].map(i=>i.decode().catch(()=>{})));
+    const rings=this.rings();
     await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     const a=document.getAnimations();a.forEach(x=>x.pause());
     for(const x of a){const el=x.effect&&x.effect.target;const at=el&&el.closest&&el.closest('[data-t0]');
@@ -477,7 +637,45 @@ const PAGE_SCRIPT = `window.__reel={
     let end=0;const spans=[];
     for(const x of a){const tm=x.effect.getTiming(),ct=x.effect.getComputedTiming();const s0=tm.delay||0,e0=s0+ct.activeDuration;
       if(!Number.isFinite(e0)){end=-1;break}spans.push([s0,e0]);end=Math.max(end,e0)}
-    return{end,spans,anims:a.length};
+    return{end,spans,anims:a.length,rings};
+  },
+  rings(){
+    const out=[];
+    for(const shot of document.querySelectorAll('.shot[data-ring]')){
+      const beat=shot.closest('[data-beat]');if(!beat)continue;
+      const b=beat.querySelector('[data-pic="b"]');
+      const ring=shot.dataset.ring?{why:shot.dataset.ring}:this.compare(beat.querySelector('[data-pic="a"]'),b);
+      const mark=shot.querySelector('.ring'),cur=shot.querySelector('.cur');
+      if('why' in ring||!mark||!cur){
+        if(ring.why===${JSON.stringify(NO_RING.whole)})shot.closest('[data-t0]').dataset.all='';
+        if(mark)mark.remove();if(cur)cur.remove();
+      }else{
+        const [fx,fy,fw,fh]=mark.dataset.frame.split(',').map(Number);
+        const k=Math.min(fw/b.naturalWidth,fh/b.naturalHeight),ox=fx+(fw-b.naturalWidth*k)/2,oy=fy+(fh-b.naturalHeight*k)/2;
+        const w=Math.max(${RING_MIN},ring.w*k+${2 * RING_PAD}),h=Math.max(${RING_MIN},ring.h*k+${2 * RING_PAD});
+        const cx=ox+(ring.x+ring.w/2)*k,cy=oy+(ring.y+ring.h/2)*k;
+        Object.assign(mark.style,{left:(cx-w/2).toFixed(1)+'px',top:(cy-h/2).toFixed(1)+'px',width:w.toFixed(1)+'px',height:h.toFixed(1)+'px'});
+        cur.style.setProperty('--x1',(cx-${CURSOR_TIP}).toFixed(1)+'px');cur.style.setProperty('--y1',(cy-${CURSOR_TIP}).toFixed(1)+'px');
+      }
+      out.push({n:Number(beat.dataset.beat),ring});
+    }
+    return out;
+  },
+  compare(a,b){
+    if(!a||!b||!a.naturalWidth||!a.naturalHeight||!b.naturalWidth||!b.naturalHeight)return{why:${JSON.stringify(NO_RING.unread)}};
+    const w=a.naturalWidth,h=a.naturalHeight;
+    if(w!==b.naturalWidth||h!==b.naturalHeight)return{why:${JSON.stringify(NO_RING.size)}};
+    const s=Math.min(1,Math.sqrt(${RING_PIXELS}/(w*h))),cw=Math.max(1,Math.round(w*s)),ch=Math.max(1,Math.round(h*s));
+    const c=document.createElement('canvas');c.width=cw;c.height=ch;const g=c.getContext('2d',{willReadFrequently:true});
+    const read=i=>{g.clearRect(0,0,cw,ch);g.drawImage(i,0,0,cw,ch);return g.getImageData(0,0,cw,ch).data};
+    const p=read(a),q=read(b),C=${RING_CELL},gw=Math.ceil(cw/C),cells=new Uint32Array(gw*Math.ceil(ch/C)),hit=new Uint8Array(cw*ch);
+    for(let y=0,i=0;y<ch;y++)for(let x=0;x<cw;x++,i+=4){
+      if(Math.abs(p[i]-q[i])+Math.abs(p[i+1]-q[i+1])+Math.abs(p[i+2]-q[i+2])+Math.abs(p[i+3]-q[i+3])>${RING_THRESHOLD}){hit[y*cw+x]=1;cells[((y/C)|0)*gw+((x/C)|0)]++}}
+    let x0=cw,y0=ch,x1=-1,y1=-1;
+    for(let y=0;y<ch;y++)for(let x=0;x<cw;x++)if(hit[y*cw+x]&&cells[((y/C)|0)*gw+((x/C)|0)]>=${RING_NOISE}){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+    if(x1<0)return{why:${JSON.stringify(NO_RING.same)}};
+    const X=Math.floor(x0/s),Y=Math.floor(y0/s),box={x:X,y:Y,w:Math.min(w,Math.ceil((x1+1)/s))-X,h:Math.min(h,Math.ceil((y1+1)/s))-Y};
+    return box.w*box.h>${RING_WHOLE}*w*h?{why:${JSON.stringify(NO_RING.whole)}}:box;
   },
   slots(n){return[...document.querySelectorAll('[data-beat="'+n+'"] [data-slot]')].map(e=>{const r=e.getBoundingClientRect();return{name:e.dataset.slot,x:r.x,y:r.y,w:r.width,h:r.height}})},
   async seek(ms){for(const x of this.anims)x.currentTime=ms;await new Promise(r=>requestAnimationFrame(r));}
