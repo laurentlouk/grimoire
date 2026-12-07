@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.81.0 — Styled reels 5, a company's set: the field, the light and the glass from its own look, light or dark
+
+A company's look changed the set's tokens, never the set: a dark design system got the light set's strengths and a navy shadow that glowed. Now the set is derived from the look's tokens. Design: `docs/specs/2026-12-06-styled-reels-design.md`, D7, slice 5 of 5.
+
+- **The set from a look's tokens** (`setOf` in `src/reel/look.ts`, drawn by `setCss` in `src/reel/stage.ts`):
+  - the field from `bg`, faded down from 40% of `panel` at its top, as grimoire's;
+  - the light from the accent at the top left, and from two tones at the top right and the foot. The two tones are the first two of the look's own slate, green, violet and amber. The slate and the green come first, as in grimoire's set. The amber comes last: it marks what waits on the owner, and a set lit by it reads as a warning;
+  - the glass from `panel`, at 66% with its 24 px blur, on both sets.
+- **Light or dark, judged by the field.** A field is dark when white reads on it better than black: the rule the look already uses for `deep`. A dark set changes three things:
+  - its lights shine at three quarters of their strength (`DARK_LIGHT`, 0.75). Measured as a colour difference (CIE ΔE), the dark fixture's lights at full strength move its field by 16 to 23, where grimoire's move its own by 12 to 14. At 0.75 they move it by 13 to 18;
+  - the glass's rim is the ink at 12%: a rim of the panel is lost on a dark field;
+  - the glass's and the screens' shadows are black, at three times the base's alpha. The base's navy is lighter than a dark field, and would glow on it.
+  - A beat out of focus still fades to 12% into the set itself, so neither set needs a fade colour.
+- **A grey or low-chroma system casts no light.** Only the look's own colours light the set. A token the look file names as a fallback is grimoire's, and a colour under chroma 20 (`TONE_CHROMA`) is a grey: neither casts any. A place with no colour stays unlit, and the field shows there. So a grey system keeps a calm field of its own background, with no muddy grey light and no grimoire colour across it. Each unlit place is named as a fallback (`set.lights[i]`).
+- **The ink holds the 4.5:1 floor** on the set and on its glass, where the set is most lit. `setOf` reads the set every 24 px, layer by layer as Chrome draws it. When the ink would fall under the floor, the lights dim a quarter at a time (`set.lights`). What an unlit set still cannot carry is named (`contrast.ink/set`, `contrast.ink/glass`).
+- **No new token.** The look file D14 writes is read as it is: its tokens, and the fallbacks it names. `reel look` writes the same file. A bare look file, with no fallbacks, still renders, every token its own.
+- **Grimoire's own set** is drawn as 0.78.0 drew it, byte for byte. Derived from grimoire's tokens, the rule gives that same set.
+- **The render report** gains `set`: light or dark, its field, each light's token, colour and strength, the ink's lowest contrasts (`ink/set`, `ink/glass`), and its source. A render with no look file names grimoire's. The set's fallbacks join the report's `fallbacks`, after the look file's.
+- **The fixture catalogs' sets:**
+
+  | Catalog | Set | Field | Lights | Glass | Ink on the set, on the glass |
+  | --- | --- | --- | --- | --- | --- |
+  | `light` | light | `#ffffff` | accent `#2563eb` 16%, slate `#0891b2` 20%, green `#16a34a` 18% | `#f3f4f6` at 66% | 13.68, 15.27 |
+  | `dark` | dark | `#0b1120` | accent `#6366f1` 12%, slate `#38bdf8` 15%, green `#22c55e` 13.5% | `#151e32` at 66%, an ink rim | 11.31, 12.81 |
+  | `grey` | light | `#fafafa` | none: its accent and tones are grimoire's | `#f0f0f0` at 66% | 16.1, 15.55 |
+
+- **Tests**: `tools/reel/tests/look.test.mjs` covers grimoire's set and its page, the light, dark, grey and low-ink fixtures' sets, a one-tone look, the lights dimming for a grey ink, and a look file's set in the page and the report. `look-render.test.mjs` renders the dark look: the report's set, and the frame's pixels reading dark, with the accent's and the slate's light at three quarters.
+
 ## 0.80.0 — Styled reels 4, explore on the review page: a timeline with pictures, the transcript, the keys and a link per chapter
 
 The review page played a reel by chapter, but exploring it was slow: a strip of numbered buttons, no transcript, no keys, no link to a moment. Now a reel is quick to scan. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 4 of 5 (D10).
