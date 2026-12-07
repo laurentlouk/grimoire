@@ -251,7 +251,7 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     }
     // a Rust path from the crate itself (`crate::`, `self::`, `super::`) is never a dependency's, even unresolved
     const external = targets.length === 0 && !(from.family === 'rust' && /^(crate|self|super)(::|$)/.test(imp.source))
-    for (const n of imp.names) { const [local, orig = local] = n.split('='); b.names.set(local, { orig, files: targets, external }) }
+    for (const n of imp.names) { const [local, orig = local] = n.split('='); b.names.set(local, { orig, files: targets, external, inScope: !!imp.flags.local }) }
     if (imp.alias) { b.quals.set(imp.alias, { files: targets, external }); b.spaces.add(imp.alias) }
     // `use std::fs; fs::read()`, `import a.b.Helper; Helper.help()`: an imported name used as a qualifier.
     for (const n of imp.names) { const [local] = n.split('='); if (!b.quals.has(local)) b.quals.set(local, { files: targets, external }) }
@@ -689,7 +689,12 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     }
     const srcNode = nodeById.get(r.src_id)
     const prod = !(srcNode ? isTest(srcNode) : from.is_test)
-    const bound = !r.qual && b.names.get(r.name)
+    // a bare call through a parameter or a local named like one of the file's module-level imports: the
+    // local shadows the import (a function's locals are its own, never the file's). The import neither
+    // links the call nor makes it a dependency's (`heavyFiles(files, codeOf)` calling `codeOf(file)`, in a
+    // file that imports `codeOf`). An import inside a callable's scope is the local's own source.
+    const shadowed = !r.qual && r.from_type === LOCAL_CALL && b.names.get(r.name)?.inScope === false ? b.names.get(r.name) : null
+    const bound = !r.qual && !shadowed && b.names.get(r.name)
     if (bound && bound.external) { dep(r); continue } // imported from a dependency
     let name = bound ? bound.orig : r.name
     // a name imported from a file that only passes it on (`export { X } from './x'`, `export * from`,
@@ -726,9 +731,11 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     }
     // a bare call through a local or a parameter calls the value it holds: a definition of this file
     // (`const Framed = memo(function Framed() {…})`), or a top-level one of a file the caller imports
-    // (`const { load } = await import('./x')`), never one elsewhere by name alone (still a possible caller)
+    // (`const { load } = await import('./x')`), never one elsewhere by name alone (still a possible caller),
+    // nor the definition an import of the name it shadows binds
     if (!qual && r.from_type === LOCAL_CALL && !guess.some((c) => c.file_id === from.id)) {
-      pick = firstRule(guess, [['import', (c) => !c.parent_id && (b.files.has(c.file_id) || !!(boundFiles && boundFiles.some((f) => f.id === c.file_id)))]])
+      const hidden = shadowed ? new Set(shadowed.files.map((f) => f.id)) : null
+      pick = firstRule(guess, [['import', (c) => !c.parent_id && !hidden?.has(c.file_id) && (b.files.has(c.file_id) || !!(boundFiles && boundFiles.some((f) => f.id === c.file_id)))]])
       if (!pick) continue
     }
     // a receiver holding what a call returns (bindings.mjs deferred): the types its callee declares

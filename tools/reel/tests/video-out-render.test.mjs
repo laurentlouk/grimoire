@@ -1,11 +1,15 @@
 // grimoire · video out rendered: the skeleton `reel facts out` writes for a rough run, its words filled
 // with placeholders, holds under `reel narrated`, then renders with Chrome and FFmpeg into an MP4
-// whose ten chapters and duration ffprobe reads back. It drives a browser and an encoder: it runs
-// alone, after the other test files (scripts/run-tests.mjs, SERIAL).
+// whose ten chapters and duration ffprobe reads back. Its screens chapter, from the fixture Sigma
+// recapture (the fake `sigma` of sigma-screens.test.mjs), renders full frame: the changed state wipes
+// to its after and its ring is drawn, its clip plays in the after's place, and the new state shows
+// alone. It drives a browser and an encoder: it runs alone, after the other test files
+// (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/video-out-render.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { CHROME, FIXTURES, HAS_FFMPEG, needs, probe, renderEnv, runCli, temp } from './support.mjs'
 
@@ -49,4 +53,96 @@ test('the skeleton with placeholder words renders, with video out\'s ten chapter
     'Quality',
     'The bill and your call',
   ])
+})
+
+const CLEAN = '20261201-090000-ledger-clean'
+const RUN_BRANCH = 'grimoire/shop-run'
+
+/** A git command in a test's own repository, unsigned. */
+function git(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+}
+
+/**
+ * The fixture recapture, as sigma-screens.test.mjs sets it up: a hub whose shop app is a repo on the
+ * run branch, its board captured before the run (the summary and the cart), the clean run landed
+ * there, and the fake `sigma` that copies the fixture capture. Its summary changed and has a clip;
+ * its promo code is a new state.
+ */
+function sigmaFixture() {
+  const hub = temp('hub')
+  const shop = path.join(hub, 'shop')
+  mkdirSync(path.join(shop, 'src'), { recursive: true })
+  git(shop, 'init', '-q', '-b', 'main')
+  writeFileSync(path.join(shop, 'src', 'Summary.tsx'), 'export const total = 1\n')
+  git(shop, 'add', '.')
+  git(shop, 'commit', '-q', '-m', 'the base')
+  git(shop, 'checkout', '-q', '-b', RUN_BRANCH)
+  writeFileSync(path.join(shop, 'src', 'Summary.tsx'), 'export const total = 2\n')
+  git(shop, 'commit', '-q', '-am', 'the run')
+  const app = { name: 'shop', repo: 'shop', kind: 'react-native', build: 'sigma/shop.build.json', capture: 'sigma/shop.capture.json' }
+  writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ repos: [{ name: 'shop', path: 'shop' }], sigma: { out: 'sigma/captures', apps: [app] } }))
+  mkdirSync(path.join(hub, 'sigma', 'captures', 'shop'), { recursive: true })
+  writeFileSync(path.join(hub, 'sigma', 'shop.capture.json'), JSON.stringify({ outDir: 'sigma/captures/shop' }))
+  const story = (id, title, name, hash) => ({ id, title, name, level: 'screen', platform: 'ios', status: 'captured', image: { hash, width: 9, height: 16 }, failure: null, clip: null })
+  const board = [story('checkout--summary', 'Checkout', 'Summary', '51174918fc0d1b7e'), story('cart--empty', 'Cart', 'Empty', 'a116d80a41fe6372')]
+  writeFileSync(path.join(hub, 'sigma', 'captures', 'shop', 'manifest.json'), JSON.stringify({ version: 1, stories: board }))
+  const run = path.join(temp('runs'), CLEAN)
+  cpSync(path.join(FIXTURES, 'runs', CLEAN), run, { recursive: true })
+  const landed = path.join(run, 'landed.jsonl')
+  const rows = readFileSync(landed, 'utf8').trim().split('\n').map((l) => ({ ...JSON.parse(l), repo: 'shop', runBranch: RUN_BRANCH }))
+  writeFileSync(landed, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
+  const recap = path.join(temp('recap'), 'recap.json')
+  writeFileSync(recap, JSON.stringify({ schema: 1, kind: 'recap', id: CLEAN, title: 'Shop', base: 'main', drift: [], counts: {} }))
+  const state = (id, via) => ({ id, platforms: ['ios'], via: [via] })
+  const states = { shop: { changed: ['src/checkout/Promo.tsx', 'src/checkout/Summary.tsx'], states: [state('checkout--summary', 'src/checkout/Summary.tsx'), state('checkout--promo', 'src/checkout/Promo.tsx')], unreached: [], unmapped: [] } }
+  const env = {
+    ...process.env,
+    CLAUDE_CONFIG_DIR: temp('claude'),
+    REEL_SIGMA: path.join(FIXTURES, 'sigma', 'fake-sigma.mjs'),
+    REEL_WAIT_LOCKS: '',
+    REEL_WAIT_TIMEOUT: '',
+    FAKE_SIGMA_CAPTURE: path.join(FIXTURES, 'sigma', 'capture'),
+    FAKE_SIGMA_STATES: JSON.stringify(states),
+    SIGMA_GATE_LOCK_DIR: path.join(temp('lock'), 'gate.lock'),
+  }
+  return { hub, run, recap, env }
+}
+
+test('video out\'s screens chapter, from the fixture Sigma recapture: full frame, the wipe and its ring, the clip in the after\'s place, the new state alone', { skip, timeout: 600000 }, async () => {
+  const { hub, run, recap, env } = sigmaFixture()
+  const root = temp('video-out-screens')
+  const facts = await runCli(['facts', 'out', '--run', run, '--root', root, '--recap', recap, '--sigma', hub], env)
+  assert.equal(facts.code, 0, facts.stderr)
+  const dir = path.join(root, '.grimoire', 'reels', `${CLEAN}-out`)
+  const skeleton = JSON.parse(readFileSync(path.join(dir, 'skeleton.json'), 'utf8'))
+  const reel = structuredClone(skeleton)
+  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of ['say', 'heading', 'sub', 'label']) if (scene[key] === '') scene[key] = `Placeholder ${key} for ${scene.id}.`
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(reel))
+  const held = await runCli(['narrated', path.join(dir, 'skeleton.json'), path.join(dir, 'reel.json')], process.env)
+  assert.equal(held.code, 0, held.stderr)
+
+  // the screens chapter alone, small and fast: the changed summary, its clip, the new promo code, then the rows
+  const screens = { ...reel, fps: 10, width: 640, height: 360, chapters: reel.chapters.filter((c) => c.id === 'screens') }
+  writeFileSync(path.join(dir, 'screens.json'), JSON.stringify(screens))
+  const out = path.join(dir, 'screens.mp4')
+  const r = await runCli(['render', path.join(dir, 'screens.json'), out], renderEnv())
+  assert.equal(r.code, 0, r.stderr)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  // each screen's ring: the summary's two pictures differ in one band, two rows of seven pixels; a clip and a new state have none
+  assert.deepEqual(report.scenes.map((s) => [s.scene, s.kind, s.ring ?? '-']), [
+    ['chapters[0].scenes[0]', 'stills', { x: 1, y: 12, w: 7, h: 2 }],
+    ['chapters[0].scenes[1]', 'clip', { why: 'a clip: there are no two pictures to compare' }],
+    ['chapters[0].scenes[2]', 'stills', { why: 'there is no before: a new state' }],
+    ['chapters[0].scenes[3]', 'status', '-'],
+  ])
+  // the clip in the after's place: no move into it, so it settles as it starts, right after the still
+  const [shot, motion] = report.scenes
+  assert.equal(motion.start, Number((shot.start + shot.sec).toFixed(3)))
+  assert.equal(motion.settled, motion.start)
+  assert.deepEqual(report.fallbacks, [])
+  const p = probe(out)
+  assert.ok(Math.abs(Number(p.format.duration) - report.seconds) < 0.1, `${p.format.duration} s, not ${report.seconds} s`)
+  assert.deepEqual(p.chapters.map((c) => c.tags.title), ['What changed on screen'])
 })

@@ -510,14 +510,25 @@ const LIFT = 0.8
 const TITLE_IN_LIFT = 0.35
 /** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
 const DIAGRAM_IN = 0.5
-/** Seconds a screen's fade lasts, from its reveal. */
-const SCREEN_IN = 0.4
+/** Seconds a screen's heading holds on the set, once its last word is in, before the camera pushes into the screen (spec D5). */
+const LEAD_HOLD = 0.3
+/** Seconds the push into a screen lasts, as its heading shrinks into its label (spec D9: about 0.9 s). */
+const PUSH_IN = 0.9
+/** Seconds a before shows, full frame, before the wipe reveals the after in its place. */
+const BEFORE_HOLD = 1
+/** Seconds the wipe from a before to its after lasts, and from a compare's A to its B. */
+const WIPE = 0.8
+/** Seconds after the wipe when the cursor sets off, its travel to what changed, and the ring drawn around it once it is there. */
+const CURSOR_AFTER = 0.2
+const CURSOR_MOVE = 0.6
+const RING_IN = 0.5
 /** Seconds of breath after a line, or after a beat's last reveal. */
 const TAIL = 0.75
 /** The shortest scene, in seconds: its move included. */
 const MIN_SCENE = 2.5
-/** Seconds into a beat when a clip starts: once the camera has parked and its screen has shown. */
-const CLIP_AT = 1.3
+/** Seconds after the push into a screen when its clip starts, and into its beat when a clip plays in its still's place. */
+const CLIP_AFTER = 0.2
+const IN_PLACE_AT = 0.5
 /** Seconds a clip's last frame stays before the scene ends. */
 const CLIP_TAIL = 0.6
 /** The diagrams and charts (spec D4): flat and still, one plain fade once the camera parks, and only ever panned onto. */
@@ -559,13 +570,13 @@ const round3 = (x) => Math.round(x * 1000) / 1000
 
 /**
  * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath
- * after), its longest clip (from CLIP_AT, its last frame held a moment) or its reveals (`shown`: the
+ * after), its longest clip (from `clipAt`, its last frame held a moment) or its reveals (`shown`: the
  * second its last one is done, with a breath after), and never less than its hold or the shortest
  * scene.
  */
-function sceneSeconds({ voiceSec, clipSecs, hold, shown = 0 }) {
+function sceneSeconds({ voiceSec, clipSecs, clipAt = 0, hold, shown = 0 }) {
   const voice = voiceSec > 0 ? VOICE_AT + voiceSec + TAIL : 0
-  const clip = clipSecs.length > 0 ? CLIP_AT + Math.max(...clipSecs) + CLIP_TAIL : 0
+  const clip = clipSecs.length > 0 ? round3(clipAt + Math.max(...clipSecs) + CLIP_TAIL) : 0
   return Math.max(MIN_SCENE, hold ?? 0, voice, clip, shown > 0 ? round3(shown + TAIL) : 0)
 }
 
@@ -602,7 +613,7 @@ function itemTimes(parts, count, from, said) {
   return out
 }
 
-/** The heading a beat reveals word by word (spec D3): a decision's is its question. Diagrams (D4) and screens (D5) have none. */
+/** The heading a beat's words reveal word by word (spec D3): a decision's is its question. Diagrams (D4) have none, and a screen's leads in on its own (D5). */
 function headingOf(scene) {
   switch (scene.kind) {
     case 'title':
@@ -618,11 +629,43 @@ function headingOf(scene) {
 }
 
 /**
- * The reveals of a beat whose words move (spec D3); null for a diagram or a screen, which show as one.
- * Its heading word by word, then its items on the line's sentences, then what comes last.
+ * Whether a clip plays in the place of the stills scene before it (spec D5): one right after it, in
+ * the same chapter, whose after has a picture. The clip takes the after's frame, so no move opens its
+ * beat (layout).
+ */
+const followsStills = (t, prev) =>
+  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined
+/** A clip in its still's place, once laid out: a clip with no move into its beat. */
+const inPlace = (t) => t.scene.kind === 'clip' && !t.moves
+
+/**
+ * A screen's reveals (spec D5). Its heading word by word on the set; once it is in and has held, the
+ * camera pushes into the screen and the heading shrinks into its label. A stills scene with a before
+ * shows it, then wipes to its after, then its cursor sets off for what changed (an after with no
+ * picture has nothing to ring). A screen with an empty heading pushes in at once; a clip in its
+ * still's place shows at once.
+ */
+function screenReveals(t, heading) {
+  const none = { typed: [], lift: null, pull: null, items: [], struck: [], last: null }
+  if (inPlace(t)) return { ...none, words: [], headingIn: 0, done: 0, push: null, wipe: null, cursor: null }
+  const s = t.scene
+  const words = wordTimes(heading, HEADING_AT)
+  const lastWord = words.at(-1)
+  const push = lastWord === undefined ? 0 : round3(lastWord + WORD_RISE + LEAD_HOLD)
+  const headingIn = round3(push + PUSH_IN)
+  const wipe = s.kind === 'stills' && s.a.image !== undefined ? round3(headingIn + BEFORE_HOLD) : null
+  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined ? round3(wipe + WIPE + CURSOR_AFTER) : null
+  const done = cursor !== null ? round3(cursor + CURSOR_MOVE + RING_IN) : wipe !== null ? round3(wipe + WIPE) : headingIn
+  return { ...none, words, headingIn, done, push, wipe, cursor }
+}
+
+/**
+ * The reveals of a beat whose words move (spec D3), or of a screen (D5); null for a diagram, which
+ * shows as one. Its heading word by word, then its items on the line's sentences, then what comes last.
  */
 function revealsOf(t) {
   const s = t.scene
+  if (s.kind === 'stills' || s.kind === 'clip' || s.kind === 'compare') return screenReveals(t, s.heading)
   const heading = headingOf(s)
   if (heading === null) return null
   // a title's prompt: typed, then its line lifts, and the title's words rise into the lift
@@ -646,7 +689,7 @@ function revealsOf(t) {
   const done = round3(
     Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, struck.length && pull !== null ? Math.max(pull + FADE, (struck.at(-1) ?? 0) + STRIKE) : 0, last === null ? 0 : last + takes),
   )
-  return { typed, lift, words, pull, headingIn, items, struck, last, done }
+  return { typed, lift, words, pull, headingIn, items, struck, last, done, push: null, wipe: null, cursor: null }
 }
 
 /** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */
@@ -661,26 +704,47 @@ function revealAt(kind, moves) {
   return isDiagram(kind) ? MOVE : REVEAL_AT
 }
 
-/** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade, a screen's, done). */
+/** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade done, a screen's label in). */
 function settledAt(t) {
   const { kind } = t.scene
-  const takes = revealsOf(t)?.headingIn ?? (isDiagram(kind) ? DIAGRAM_IN : SCREEN_IN)
-  return Math.max(t.moves ? MOVE : 0, revealAt(kind, t.moves) + takes)
+  const takes = revealsOf(t)?.headingIn ?? DIAGRAM_IN
+  return round3(Math.max(t.moves ? MOVE : 0, revealAt(kind, t.moves) + takes))
+}
+
+/** Seconds into a beat when its clips start: once the camera has pushed into its screen, and a moment more; at IN_PLACE_AT for a clip in its still's place. */
+function clipAt(t) {
+  if (inPlace(t)) return IN_PLACE_AT
+  return round3(revealAt(t.scene.kind, t.moves) + (revealsOf(t)?.headingIn ?? 0) + CLIP_AFTER)
+}
+
+/**
+ * When each of a beat's clips plays, in seconds into the beat (its chapter's title beat left out):
+ * from `clipAt` to the beat's end, its last frame held. A compare plays A, then wipes to B (WIPE),
+ * then plays B to the end.
+ */
+function clipTimes(t, fps) {
+  const at = clipAt(t)
+  const end = round3((t.frames - t.lead) / fps)
+  if (t.scene.kind !== 'compare') return t.clips.map((k) => ({ slot: k.slot, file: k.file, from: at, to: end }))
+  const [a, b] = t.clips
+  return a && b ? [{ slot: a.slot, file: a.file, from: at, to: round3(at + a.sec) }, { slot: b.slot, file: b.file, from: round3(at + a.sec + WIPE), to: end }] : []
 }
 
 /**
  * Gives every scene its first frame in the reel, its length in frames, its chapter's title beat
  * (`lead`, its chapter's first scene only), whether a move opens its beat, and the frame it settles
- * at. A compare plays A then B, so it lasts both clips. Returns the reel's length in frames.
+ * at. A clip in its still's place has no move. A compare plays A, the wipe, then B, so it lasts both
+ * clips and the wipe. Returns the reel's length in frames.
  */
 function layout(scenes, fps) {
   let start = 0
   scenes.forEach((t, i) => {
-    const opens = scenes[i - 1]?.chapter !== t.chapter
+    const prev = scenes[i - 1]
+    const opens = prev?.chapter !== t.chapter
     t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
-    t.moves = !opens || t.lead > 0
-    const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
-    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold, shown: shownAt(t) }) * fps)
+    t.moves = (!opens || t.lead > 0) && !followsStills(t, prev)
+    const clipSecs = t.scene.kind === 'compare' ? [round3(t.clips.reduce((sum, k) => sum + k.sec, 0) + WIPE)] : t.clips.map((k) => k.sec)
+    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, clipAt: clipAt(t), hold: t.scene.hold, shown: shownAt(t) }) * fps)
     t.start = start
     t.settled = start + t.lead + Math.round(settledAt(t) * fps)
     start += t.frames
@@ -958,8 +1022,13 @@ const ENGINE_FILE = fileURLToPath(import.meta.url)
 /** The reference's clips: FFmpeg's test sources, made at each check, one per clip the reel names. */
 const REFERENCE_SOURCES = ['testsrc', 'testsrc2', 'smptebars']
 const REFERENCE_CLIP_SECONDS = 1
-/** The reference's still pictures: one frame of a test source each, made at each check; a phone screen, then a full-length page that pans. */
-const REFERENCE_STILL_SIZES = ['180x320', '120x480']
+/**
+ * The reference's still pictures, made at each check (spec D11): a phone screen, one frame of a test
+ * source, before; the same frame after, with one box drawn on it. Of one size and differing in one
+ * box, so the page draws its ring and the check pins it.
+ */
+const REFERENCE_STILL = 'testsrc=size=180x320:rate=10'
+const REFERENCE_STILL_CHANGES = [null, 'drawbox=x=36:y=150:w=72:h=40:color=0x2a6fdb:t=fill']
 const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
@@ -1127,8 +1196,8 @@ async function renderReference(work, render, env, reelFile) {
   for (const [i, still] of stillsOf(reel).entries()) {
     const file = join(work, still)
     mkdirSync(dirname(file), { recursive: true })
-    const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
-    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=${REFERENCE_STILL_SIZES[i % REFERENCE_STILL_SIZES.length]}:rate=10`, '-frames:v', '1', '-threads', PIN_THREADS, file], env)
+    const change = REFERENCE_STILL_CHANGES[i % REFERENCE_STILL_CHANGES.length]
+    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', REFERENCE_STILL, ...(change ? ['-vf', change] : []), '-frames:v', '1', '-threads', PIN_THREADS, file], env)
   }
   const file = join(work, STORED_MP4)
   const code = await render(copy, file)
@@ -1313,6 +1382,8 @@ async function checkBeforeRender({ env, log, render, wait, storyboard, title, ou
 //     straight pan, level. After the title beat the camera pushes in; onto a screen it pushes; onto
 //     words it pushes and pulls in turn.
 //   - The beat the camera leaves loses focus, and the beat it reaches gains it, over the move.
+//   - A clip in its still's place (spec D5) has no move: its beat lies on the still's, and cuts in
+//     over it as the still's is cut away.
 // Also the set behind the field (spec D7: look.ts derives a look's set, and setCss draws it) and the
 // camera's CSS. Each move is its own short animation on its own nested wrapper, so the frame plan sees
 // the moves only and holds a parked camera's frames.
@@ -1339,15 +1410,21 @@ function stage(scenes, fps) {
   if (!first) return { beats: [], moves: [] }
   const sec = (frame) => round3((frame - first.start) / fps)
   const beats = []
-  if (first.lead > 0) beats.push({ scene: null, kind: 'chapter', x: 0, y: 0, start: 0, end: sec(first.start + first.lead), reveal: 0, arrive: null, leave: null })
+  if (first.lead > 0) beats.push({ scene: null, kind: 'chapter', x: 0, y: 0, start: 0, end: sec(first.start + first.lead), reveal: 0, arrive: null, leave: null, cutIn: null, cutOut: null })
   for (const t of scenes) {
     const start = sec(t.start + t.lead)
-    beats.push({ scene: t.n, kind: t.scene.kind, x: 0, y: 0, start, end: sec(t.start + t.frames), reveal: round3(start + revealAt(t.scene.kind, t.moves)), arrive: null, leave: null })
+    beats.push({ scene: t.n, kind: t.scene.kind, x: 0, y: 0, start, end: sec(t.start + t.frames), reveal: round3(start + revealAt(t.scene.kind, t.moves)), arrive: null, leave: null, cutIn: null, cutOut: null })
   }
+  const here = new Set(scenes.filter(inPlace).map((t) => t.n))
   const moves = []
   beats.forEach((b, i) => {
     const prev = beats[i - 1]
     if (!prev) return
+    if (b.scene !== null && here.has(b.scene)) {
+      // in its still's place: the camera stays, and the clip's beat cuts in over the still's
+      ;[b.x, b.y, b.cutIn, prev.cutOut] = [prev.x, prev.y, b.start, b.start]
+      return
+    }
     const kind = isDiagram(b.kind) ? 'pan' : prev.kind === 'chapter' || isScreen(b.kind) ? 'push' : moves.at(-1)?.kind === 'push' ? 'pull' : 'push'
     b.x = prev.x + PAGE_WIDTH + BEAT_GAP
     b.y = kind === 'pan' ? prev.y : prev.y === 0 ? BEAT_RISE : 0
@@ -1398,11 +1475,17 @@ function cameraRig(staging) {
   return { css, open, close }
 }
 
-/** A beat's focus: it comes into focus over the move that reaches it, and loses it over the move that leaves it. */
+/**
+ * A beat's focus: it comes into focus over the move that reaches it, and loses it over the move that
+ * leaves it. A clip in its still's place cuts in, and the still's beat is cut away (`later` and `cut`,
+ * the page's keyframes).
+ */
 function focusOf(b) {
   const parts = [
+    ...(b.cutIn === null ? [] : [`later .001s linear ${b.cutIn.toFixed(3)}s both`]),
     ...(b.arrive === null ? [] : [`focus ${MOVE.toFixed(3)}s ease-out ${b.arrive.toFixed(3)}s backwards`]),
     ...(b.leave === null ? [] : [`defocus ${MOVE.toFixed(3)}s ease-in ${b.leave.toFixed(3)}s forwards`]),
+    ...(b.cutOut === null ? [] : [`cut .001s linear ${b.cutOut.toFixed(3)}s forwards`]),
   ]
   return parts.length ? `;animation:${parts.join(',')}` : ''
 }
@@ -1480,10 +1563,15 @@ const STAGE_CSS = `
 // voice (D3): a heading word by word, its marked word in the accent, then the items on the line's
 // sentences; a decision pulls focus from its question to its choice and strikes what it rejected; a
 // title's prompt is typed live, then lifts into the title (D6). A diagram is still, one plain fade
-// once the camera parks (D4); a screen fills the frame above the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
-// them and seeks each frame: nothing reads the real clock. A page loads nothing: no font, image or
-// style is fetched. A stills scene's pictures are read from their files and carried in the page, as
-// data: URLs, up to 16 MB each.
+// once the camera parks (D4). A screen fills the frame above the strip, with no window around it
+// (D5): its heading reveals on the set, the camera pushes into it, and the heading shrinks into its
+// label; a before wipes to its after, then a cursor rings what changed. The page finds what changed
+// itself, comparing the two pictures on a canvas before any frame is drawn. A clip right after its
+// stills cuts in over them, in the after's frame. A clip's first and last frames wait in its screen
+// before and after it plays, so a screen is never an empty frame. Every animation is a CSS
+// animation, so the engine pauses them and seeks each frame: nothing reads the real clock. A page
+// loads nothing: no font, image or style is fetched. A stills scene's pictures are read from their
+// files and carried in the page, as data: URLs, up to 16 MB each.
 import { statSync } from 'node:fs'
 import { extname } from 'node:path'
 
@@ -1556,6 +1644,63 @@ function fit(w, h, box) {
   return { x: box.x + Math.round((box.w - fw) / 2), y: box.y + Math.round((box.h - fh) / 2), w: fw, h: fh }
 }
 const boxCss = (b) => `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`
+/** The smallest box around two. */
+const unionOf = (a, b) => {
+  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)]
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
+}
+/** A box, from the top left of another. */
+const within = (b, of) => ({ x: b.x - of.x, y: b.y - of.y, w: b.w, h: b.h })
+
+/** A screen's corners, in pixels of the page: its frame's, and the clip FFmpeg lays in it (cli.ts). */
+const SCREEN_RADIUS = 20
+/** The wipe from a before to its after, and from a compare's A to its B: left to right, eased in and out. */
+const WIPE_EASE = 'cubic-bezier(.65,0,.35,1)'
+/**
+ * A screen's lead-in (spec D5): its heading on the set, its top LEAD_TOP px down the frame. As the
+ * camera pushes into the screen, the heading shrinks into its label at the top left: to LEAD_SCALE of
+ * its size (its 68 px to the label's 26 px), its top left moved to the label's text. The screen grows
+ * from PUSH_FROM of its size, and its label fades in over the push's second half.
+ */
+const LEAD_TOP = 400
+const LEAD_SCALE = 0.38
+const LEAD_TO = { x: -76, y: -356 }
+const PUSH_FROM = 0.72
+const LABEL_IN = round3(PUSH_IN / 2)
+/**
+ * The cursor's ring (spec D5): what changed between a before and its after, found in the page. A pixel
+ * differs when its red, green, blue and alpha differ by more than RING_THRESHOLD in all, of 1020. The
+ * picture is read in cells of RING_CELL × RING_CELL pixels: a cell with fewer than RING_NOISE pixels
+ * that differ is noise (an edge smoothed, a dithered gradient), and left out. The box around the rest
+ * is what changed. A box over RING_WHOLE of the picture is the whole screen: no ring.
+ */
+const RING_THRESHOLD = 60
+const RING_CELL = 8
+const RING_NOISE = 4
+const RING_WHOLE = 0.5
+/** The most pixels the page reads of a picture: a larger one is compared at a smaller scale, both pictures alike. */
+const RING_PIXELS = 8_000_000
+/** The ring around what changed: RING_PAD px of the page around it, RING_MIN px a side at least. The cursor's tip, in its own pixels. */
+const RING_PAD = 14
+const RING_MIN = 72
+const CURSOR_TIP = 4
+/**
+ * Pixels past a wipe's box that its clip reaches, so a screen's shadow is wiped with it. Its edge, a
+ * line of the accent, travels with the wipe.
+ */
+const WIPE_MARGIN = 180
+/** Why a screen has no ring: the report's `ring`, when there is none. */
+const NO_RING = {
+  noBefore: 'there is no before: a new state',
+  noAfter: 'there is no after',
+  large: 'a picture is over 16 MB: too large to show',
+  pans: 'the page pans: it is more than 3 times as tall as it is wide',
+  size: 'the two pictures differ in size',
+  unread: 'a picture could not be read',
+  same: 'the two pictures are the same',
+  whole: 'more than half the picture differs: the whole screen changed',
+  clip: 'a clip: there are no two pictures to compare',
+}
 
 /** Seconds a sentence's caption stays after it is said; seconds before a beat ends when its last caption and its speaker leave. */
 const CAPTION_HOLD = 0.12
@@ -1591,17 +1736,34 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .w{display:inline-block;animation:word ${WORD_RISE}s ${EASE} var(--w) both}
 @keyframes word{from{opacity:0;transform:translateY(30px);filter:blur(10px)}}
 .still{animation:fade ${DIAGRAM_IN}s ease-out both}
-.screen{position:absolute;inset:0;animation:fade ${SCREEN_IN}s ease-out both}
-.side{position:absolute;inset:0}
-.side.cut{animation:cut .001s linear var(--c) forwards}
-.side.later{animation:later .001s linear var(--c) both}
+.screen{position:absolute;inset:0}
 @keyframes cut{to{opacity:0}}@keyframes later{from{opacity:0}}
-.tag{position:absolute;left:${SCREEN_X}px;top:36px;display:inline-flex;align-items:center;gap:14px;padding:8px 24px;border-radius:30px;font-size:26px;font-weight:600;line-height:1.35}
-.tag b{color:var(--mute)}.tag b.acc{color:var(--red)}
-.scr{position:absolute;border-radius:20px;overflow:hidden;background:var(--deep);box-shadow:0 46px 110px rgba(30,45,80,.2),0 10px 28px rgba(30,45,80,.08)}
+.lead{position:absolute;left:140px;right:140px;top:${LEAD_TOP}px;transform-origin:0 0;animation:shrink ${PUSH_IN}s ${EASE} var(--o) forwards}
+.lead h2{margin:0}
+@keyframes shrink{to{opacity:0;transform:translate(${LEAD_TO.x}px,${LEAD_TO.y}px) scale(${LEAD_SCALE})}}
+.shot{position:absolute;inset:0;transform-origin:50% 47%;animation:push ${PUSH_IN}s ${EASE} var(--p) both}.shot.here{animation:none}
+@keyframes push{from{opacity:0;transform:scale(${PUSH_FROM})}}
+.tag{position:absolute;left:${SCREEN_X}px;top:36px;display:inline-flex;align-items:center;gap:14px;padding:8px 24px;border-radius:30px;font-size:26px;font-weight:600;line-height:1.35;animation:fade ${LABEL_IN}s ease-out var(--ti) both}
+.tag.cut{animation:fade ${LABEL_IN}s ease-out var(--ti) both,cut .001s linear var(--c) forwards}
+.tag.later{animation:later .001s linear var(--c) both}
+.tag b{color:var(--mute)}.tag b.acc{color:var(--red)}.tag i{font-style:normal;color:var(--mute)}
+.tag .all{display:none;color:var(--mute)}[data-all] .tag .all{display:inline}
+.scr{position:absolute;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:var(--deep);box-shadow:0 46px 110px rgba(30,45,80,.2),0 10px 28px rgba(30,45,80,.08)}
 .scr img{display:block;width:100%;height:100%;object-fit:contain}
-.scr.pan img{object-fit:cover;object-position:50% 0;animation:pan var(--pan) linear var(--pd) both}
+.scr .poster{position:absolute;left:0;top:0}.poster.later{animation:later .001s linear var(--c) both}
+.scr.tall img{object-fit:cover;object-position:50% 0}.scr.pan img{animation:pan var(--pan) linear var(--pd) both}
 @keyframes pan{to{object-position:50% 100%}}
+.wipe,.unwipe{position:absolute}
+.wipe{animation:wipe ${WIPE}s ${WIPE_EASE} var(--w) backwards}.unwipe{animation:unwipe ${WIPE}s ${WIPE_EASE} var(--w) forwards}
+@keyframes wipe{from{clip-path:inset(-${WIPE_MARGIN}px calc(100% + ${WIPE_MARGIN}px) -${WIPE_MARGIN}px -${WIPE_MARGIN}px)}to{clip-path:inset(-${WIPE_MARGIN}px)}}
+@keyframes unwipe{from{clip-path:inset(-${WIPE_MARGIN}px)}to{clip-path:inset(-${WIPE_MARGIN}px -${WIPE_MARGIN}px -${WIPE_MARGIN}px calc(100% + ${WIPE_MARGIN}px))}}
+.edge{position:absolute;width:4px;margin-left:-2px;border-radius:2px;background:var(--red);box-shadow:0 0 18px var(--red);animation:edge ${WIPE}s ${WIPE_EASE} var(--w) both,edgeop ${WIPE}s linear var(--w) both}
+@keyframes edge{from{transform:translateX(-${WIPE_MARGIN}px)}to{transform:translateX(var(--ew))}}@keyframes edgeop{0%,100%{opacity:0}12%,88%{opacity:1}}
+.ring{position:absolute;border:4px solid var(--red);border-radius:16px;box-shadow:0 0 0 8px color-mix(in srgb,var(--red) 18%,transparent);animation:ring ${RING_IN}s cubic-bezier(.3,1.4,.5,1) var(--r) both}
+@keyframes ring{from{opacity:0;transform:scale(1.25)}}
+.cur{position:absolute;left:0;top:0;animation:cursor ${CURSOR_MOVE}s cubic-bezier(.45,0,.2,1) var(--c) both}
+@keyframes cursor{from{opacity:0;transform:translate(var(--x0),var(--y0))}to{opacity:1;transform:translate(var(--x1),var(--y1))}}
+.cur svg{display:block;transform-origin:${CURSOR_TIP}px ${CURSOR_TIP}px;animation:press .3s ease-in-out var(--k) both}
 .scr.none{background:none;box-shadow:none;border:3px dashed var(--rule);display:grid;place-items:center}
 .scr.none span{font-size:30px;color:var(--mute);padding:0 60px;text-align:center}
 .strip{position:absolute;left:40px;right:40px;bottom:32px;height:120px;display:flex;align-items:center;padding:0 40px;border-radius:26px}
@@ -1619,12 +1781,12 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 const STILLS_PAN_RATIO = 3
 /** The largest picture a page carries (16 MB): a larger one is an empty frame that says so, never base64 in the page. */
 const STILLS_MAX_BYTES = 16 * 1024 * 1024
-/** Seconds after a side shows (and the camera has parked) when a full-length page starts to pan, and before the side gives way when it stops; the shortest pan. */
+/** Seconds after a full-length page shows when it starts to pan, and before its beat ends when it stops; the shortest pan. */
 const PAN_LEAD = 0.3
 const PAN_TAIL = 0.6
 const PAN_MIN = 1
 
-/** Each kind's own CSS, kept to its beats by a scope. A screen's is the base's: a screen is a frame and its tag. */
+/** Each kind's own CSS, kept to its beats by a scope. A screen's is the base's: a screen is a frame, its wipe, its ring and its label. */
 const KIND = {
   title: `.tab{display:inline-block;background:var(--red);color:var(--on-red);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 20px;border-radius:30px;margin-bottom:40px;align-self:flex-start}
 h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}
@@ -1678,6 +1840,8 @@ const markOf = (mark) => {
 const labelOf = (label, rises = true) => (label ? `<div class="label${rises ? ' in' : ''}">${esc(label)}</div>` : '')
 
 const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+/** A picture the page carries, as a data: URL. */
+const dataOf = (file, bytes = readFileSync(file)) => `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
 
 /** A PNG's size, from its header; null for any other file. */
 function pngSize(bytes) {
@@ -1689,52 +1853,137 @@ function shotOf(file, area) {
   if (statSync(file).size > STILLS_MAX_BYTES) return { why: `The picture is over ${STILLS_MAX_BYTES / 1024 / 1024} MB: too large to show` }
   const bytes = readFileSync(file)
   const size = pngSize(bytes)
-  const img = `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
-  if (size === null || size.width === 0 || size.height === 0) return { img, box: null, pan: false }
-  if (size.height <= size.width * STILLS_PAN_RATIO) return { img, box: fit(size.width, size.height, area), pan: false }
+  const img = dataOf(file, bytes)
+  if (size === null || size.width === 0 || size.height === 0) return { img, size: null, box: null, pan: false }
+  if (size.height <= size.width * STILLS_PAN_RATIO) return { img, size, box: fit(size.width, size.height, area), pan: false }
   // a full-length page pans in a frame of the area's height, as wide as a portrait screen or as the page, whichever is wider
   const w = Math.min(area.w, Math.max(Math.round((area.h * 9) / 16), size.width))
-  return { img, box: { x: area.x + Math.round((area.w - w) / 2), y: area.y, w, h: area.h }, pan: true }
+  return { img, size, box: { x: area.x + Math.round((area.w - w) / 2), y: area.y, w, h: area.h }, pan: true }
 }
 
-/** A screen's tag, top left above it: its side's label, then the scene's heading. */
-const tagOf = (label, heading, after) => `<div class="tag glass">${label ? `<b${after ? ' class="acc"' : ''}>${esc(label)}</b>` : ''}${md(heading)}</div>`
-
-/** One side of a stills scene: its tag and its frame. `from` and `to` are when it shows, from the reveal: a full-length page pans between them. */
-function sideOf(side, shot, box, heading, after, cut, from, to) {
-  let frame
-  if ('why' in shot) frame = `<div class="scr none" style="${boxCss(box)}">${shot.why ? `<span>${esc(shot.why)}</span>` : ''}</div>`
-  else if (shot.pan) {
-    const at = round3(from + PAN_LEAD)
-    frame = `<div class="scr pan" style="${boxCss(box)};--pd:${at.toFixed(3)}s;--pan:${round3(Math.max(PAN_MIN, to - PAN_TAIL - at)).toFixed(3)}s"><img src="${shot.img}" alt=""></div>`
-  } else frame = `<div class="scr" style="${boxCss(box)}"><img src="${shot.img}" alt=""></div>`
-  return `<div class="side ${after ? 'later' : 'cut'}" style="--c:${cut.toFixed(3)}s">${tagOf(side.label, heading, after)}${frame}</div>`
+/** A full-length page's pan: from PAN_LEAD after it shows (`from`, from the reveal) to PAN_TAIL before the beat's end, PAN_MIN at least. */
+function panOf(from, end) {
+  const at = round3(from + PAN_LEAD)
+  return `;--pd:${at.toFixed(3)}s;--pan:${round3(Math.max(PAN_MIN, end - PAN_TAIL - at)).toFixed(3)}s`
 }
 
-/** Seconds from a beat's reveal until the camera parks on it. */
-const parkOf = (t) => round3((t.moves ? MOVE : 0) - revealAt(t.scene.kind, t.moves))
+/**
+ * A picture in its frame, or an empty frame that says why there is none. `pic`: the page compares it,
+ * as the before (a) or the after (b). `pan`: its pan, if it is a full-length page that pans; one that
+ * does not shows its top.
+ */
+function frameOf(shot, box, pic, pan) {
+  if ('why' in shot) return `<div class="scr none" style="${boxCss(box)}">${shot.why ? `<span>${esc(shot.why)}</span>` : ''}</div>`
+  const cls = !shot.pan ? 'scr' : pan === null ? 'scr tall' : 'scr tall pan'
+  return `<div class="${cls}" style="${boxCss(box)}${shot.pan && pan !== null ? pan : ''}"><img src="${shot.img}" alt=""${pic ? ` data-pic="${pic}"` : ''}></div>`
+}
 
-/** A stills scene: a full frame, then b cut in its place halfway through the rest of the beat once the camera has parked. A side with no picture is an empty frame the size of the other. */
-function stillsBody(s, t, b, area) {
+/**
+ * A wipe over `box`, `w` seconds from the reveal: what leaves (`out`) is cut away from the left as
+ * what arrives (`into`) is revealed in its place. Their frames are placed from the box's top left.
+ */
+const wipeOf = (out, into, box, w) => {
+  const style = `${boxCss(box)};--w:${at(w)}`
+  return `<div class="unwipe" style="${style}">${out}</div><div class="wipe" style="${style}">${into}</div><i class="edge" style="left:${box.x}px;top:${box.y}px;height:${box.h}px;--w:${at(w)};--ew:${box.w + WIPE_MARGIN}px"></i>`
+}
+
+/** The cursor: an arrow in the ink, outlined in the panel, its tip CURSOR_TIP px from its top left. */
+const CURSOR = `<svg width="44" height="44" viewBox="0 0 22 22"><path d="M2 2v17.5l4.8-4.6 3 6.8 3.2-1.4-3-6.7h6.7z" fill="var(--ink)" stroke="var(--panel)" stroke-width="1.2" stroke-linejoin="round"/></svg>`
+
+/**
+ * The ring and the cursor that goes to it, over the after's frame. The page places both once it has
+ * compared the pictures (PAGE_SCRIPT), or removes them. The cursor sets off from the frame's lower
+ * right at `c` seconds from the reveal, and the ring is drawn as it arrives.
+ */
+function ringOf(frame, c) {
+  const x = frame.x + Math.round(frame.w * 0.8) - CURSOR_TIP
+  const y = frame.y + Math.round(frame.h * 0.9) - CURSOR_TIP
+  const there = at(round3(c + CURSOR_MOVE))
+  return `<div class="ring" data-frame="${frame.x},${frame.y},${frame.w},${frame.h}" style="--r:${there}"></div><div class="cur" style="--c:${at(c)};--k:${there};--x0:${x}px;--y0:${y}px;--x1:${x}px;--y1:${y}px">${CURSOR}</div>`
+}
+
+/**
+ * A screen's label, top left: its side's label, a dot, then the scene's heading. It fades in over the
+ * push's second half, as the heading shrinks into it. `cls` and `style`: when it gives way to the next,
+ * or takes over from the last. `all`: the note the page shows when the whole screen changed.
+ */
+function tagOf(label, heading, accent, cls, style, all = false) {
+  if (!label && !heading) return ''
+  const side = label ? `<b${accent ? ' class="acc"' : ''}>${esc(label)}</b>${heading ? '<i>·</i>' : ''}` : ''
+  return `<div class="tag glass${cls}" style="${style}">${side}${md(heading)}${all ? '<span class="all">· the whole screen changed</span>' : ''}</div>`
+}
+
+/**
+ * A screen's beat (spec D5): the shot the camera pushes into at `push`, then its heading's lead-in on
+ * the set, which shrinks away as the push starts, then its labels. `why`: why it has no ring, or empty
+ * when the page compares its pictures.
+ */
+function screenOf(heading, r, why, shot, tags) {
+  // a clip in its still's place has no push: it is there at once
+  if (r.push === null) return `<div class="shot here" data-ring="${esc(why)}">${shot}</div>${tags}`
+  const push = at(r.push)
+  const lead = r.words.length ? `<div class="lead" style="--o:${push}"><h2>${wordsOf(heading, r.words)}</h2></div>` : ''
+  return `<div class="shot" data-ring="${esc(why)}" style="--p:${push}">${shot}</div>${lead}${tags}`
+}
+
+/** Why a stills scene has no ring, as far as its files tell (the page tells the rest); null: the page compares them. */
+function ringWhy(a, z) {
+  if ('why' in a) return a.why ? NO_RING.large : NO_RING.noBefore
+  if ('why' in z) return z.why ? NO_RING.large : NO_RING.noAfter
+  if (a.pan || z.pan) return NO_RING.pans
+  if (a.size && z.size && (a.size.width !== z.size.width || a.size.height !== z.size.height)) return NO_RING.size
+  return null
+}
+
+/** A stills scene's pictures, and the frames they fill: each its own, or the other's when it has no picture, else the area. */
+function stillsShots(t, area) {
   const file = (slot) => t.stills?.find((k) => k.slot === slot)?.file
   const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
   const own = (x) => ('img' in x ? (x.box ?? area) : null)
-  const park = parkOf(t)
+  return { a, z, aBox: own(a) ?? own(z) ?? area, zBox: own(z) ?? own(a) ?? area }
+}
+
+/**
+ * A stills scene (spec D5). Its before fills the frame once the push is done; a wipe then reveals the
+ * after in its place, and the cursor goes to what changed and rings it. With no before, the after
+ * shows alone, labelled New. A side with no picture is an empty frame the size of the other.
+ */
+function stillsBody(s, t, b, area, r) {
+  const { a, z, aBox, zBox } = stillsShots(t, area)
   const end = round3(b.end - b.reveal)
-  const cut = round3(park + (end - park) / 2)
-  return sideOf(s.a, a, own(a) ?? own(z) ?? area, s.heading, false, cut, park, cut) + sideOf(s.b, z, own(z) ?? own(a) ?? area, s.heading, true, cut, cut, end)
+  const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
+  const why = ringWhy(a, z)
+  if (r.wipe === null) return screenOf(s.heading, r, why ?? NO_RING.noBefore, frameOf(z, zBox, null, panOf(r.headingIn, end)), tagOf('New', s.heading, true, '', ti))
+  const box = unionOf(aBox, zBox)
+  const pics = why === null
+  const shot =
+    wipeOf(frameOf(a, within(aBox, box), pics ? 'a' : null, null), frameOf(z, within(zBox, box), pics ? 'b' : null, panOf(round3(r.wipe + WIPE), end)), box, r.wipe) +
+    (pics && r.cursor !== null ? ringOf(zBox, r.cursor) : '')
+  const mid = `--c:${at(round3(r.wipe + WIPE / 2))}`
+  return screenOf(s.heading, r, why ?? '', shot, tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid, pics))
 }
 
 /** A clip's frame: fitted to its picture once probed, else to a 16:9 one. */
 const clipBox = (k, area) => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH, PAGE_HEIGHT, area))
 
+/**
+ * A clip's slot, where FFmpeg lays it (cli.ts), at its place in a box. Its posters, once the render
+ * has made them (`first`, `last`): the clip's first frame until it plays at `from` (seconds from the
+ * reveal), then its last, under the clip as it plays and after. So the screen is never an empty
+ * frame: not during the push, the wipe or the move away.
+ */
+function slotOf(name, box, k, from = 0) {
+  const posters = k?.first && k.last ? `<img class="poster" src="${dataOf(k.first)}" alt=""><img class="poster later" style="--c:${at(from)}" src="${dataOf(k.last)}" alt="">` : ''
+  return `<div class="scr" style="${boxCss(box)}" data-slot="${name}">${posters}</div>`
+}
+
 /** Seconds after a prompt's last character when its send key is pressed, and the key: an arrow drawn in its on-colour. */
 const SEND_AFTER = 0.1
 const SEND_KEY = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>'
 
-/** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
-function sceneBody(s, t, b, area) {
-  const r = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
+/** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. `prev`: the scene before it in its chapter. */
+function sceneBody(s, t, b, area, prev) {
+  const r = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0, push: null, wipe: null, cursor: null }
   const item = (i) => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
     case 'title': {
@@ -1775,16 +2024,25 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
         .map((st, i) => `<div class="step${st.you ? ' you' : ''}"><small>${i + 1}</small><b>${md(st.title)}</b>${st.note ? `<span>${md(st.note)}</span>` : ''}</div>`)
         .join('')}</div>`
     case 'compare': {
-      // A, then B in its place once A has played: each fitted to its own clip
+      // A, then a wipe to B in its place once A has played: each fitted to its own clip
       const [ka, kb] = t.clips
-      const cut = round3(CLIP_AT + (ka?.sec ?? 0) - revealAt(s.kind, t.moves))
-      return `<div class="side cut" style="--c:${cut.toFixed(3)}s">${tagOf(s.a.label, s.heading, false)}<div class="scr" style="${boxCss(clipBox(ka, area))}" data-slot="a"></div></div><div class="side later" style="--c:${cut.toFixed(3)}s">${tagOf(s.b.label, s.heading, true)}<div class="scr" style="${boxCss(clipBox(kb, area))}" data-slot="b"></div></div>`
+      const [aBox, bBox] = [clipBox(ka, area), clipBox(kb, area)]
+      const box = unionOf(aBox, bBox)
+      const from = round3(clipAt(t) - revealAt(s.kind, t.moves))
+      const wipe = round3(from + (ka?.sec ?? 0))
+      const mid = `--c:${at(round3(wipe + WIPE / 2))}`
+      const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
+      return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box), ka, from), slotOf('b', within(bBox, box), kb, round3(wipe + WIPE)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
     }
-    case 'clip':
+    case 'clip': {
+      const from = round3(clipAt(t) - revealAt(s.kind, t.moves))
+      // in its still's place, the after's frame exactly, its label at once
+      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox, t.clips[0], from), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
       // a phone's portrait clip takes the full height, centred
-      return `${tagOf(s.label, s.heading, false)}<div class="scr" style="${boxCss(clipBox(t.clips[0], area))}" data-slot="clip"></div>`
+      return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area), t.clips[0], from), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
+    }
     case 'stills':
-      return stillsBody(s, t, b, area)
+      return stillsBody(s, t, b, area, r)
     case 'status':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2><div class="rows">${s.rows
         .map((row, i) => `<div class="r item" ${item(i)}>${markOf(row.mark)}<div><b>${md(row.text)}</b>${row.why ? `<span>${md(row.why)}</span>` : ''}</div></div>`)
@@ -1801,10 +2059,10 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
 }
 
 /** A scene's beat: its section on the field, in focus while the camera is on it, its body timed from its reveal (`data-t0`). */
-function sceneBeat(t, b, area) {
+function sceneBeat(t, b, area, prev) {
   const kind = t.scene.kind
   const main = isScreen(kind) ? 'screen' : isDiagram(kind) ? 'stage still' : 'stage'
-  return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area)}</main></section>`
+  return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area, prev)}</main></section>`
 }
 
 /** A line revealed word by word, each word rising out of a blur at its time (`wordTimes`); a word marked `*so*` takes the accent. */
@@ -1896,16 +2154,23 @@ function scopedCss(css, n) {
 }
 
 /**
- * The page the engine reads after loading a chapter. `ready` pauses every animation, shifts each one
- * inside a beat's body by the body's reveal (`data-t0`), and says what animates when. `slots(n)` is
- * where beat n's clips go; `seek` sets the clock. The animations are kept: one done and not filling
+ * The page the engine reads after loading a chapter. `ready` waits for the pictures, places each
+ * screen's ring (`rings`), then pauses every animation, shifts each one inside a beat's body by the
+ * body's reveal (`data-t0`), and says what animates when, and each screen's ring. `slots(n)` is where
+ * beat n's clips go; `seek` sets the clock. The animations are kept: one done and not filling
  * forwards leaves `document.getAnimations()`, and a seek back needs it.
+ *
+ * `rings` reads each screen's ring before any frame is drawn: the reason its files gave
+ * (`data-ring`), or the box around what changed, from `compare` (spec D5). A ring is placed over the
+ * after as the page draws it; a screen with no ring loses its ring and its cursor. `compare` reads
+ * the two pictures on a canvas: they are data: URLs, so the canvas can.
  */
 const PAGE_SCRIPT = `window.__reel={
   anims:[],
   async ready(){
     await document.fonts.ready;
     await Promise.all([...document.images].map(i=>i.decode().catch(()=>{})));
+    const rings=this.rings();
     await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     const a=document.getAnimations();a.forEach(x=>x.pause());
     for(const x of a){const el=x.effect&&x.effect.target;const at=el&&el.closest&&el.closest('[data-t0]');
@@ -1914,7 +2179,45 @@ const PAGE_SCRIPT = `window.__reel={
     let end=0;const spans=[];
     for(const x of a){const tm=x.effect.getTiming(),ct=x.effect.getComputedTiming();const s0=tm.delay||0,e0=s0+ct.activeDuration;
       if(!Number.isFinite(e0)){end=-1;break}spans.push([s0,e0]);end=Math.max(end,e0)}
-    return{end,spans,anims:a.length};
+    return{end,spans,anims:a.length,rings};
+  },
+  rings(){
+    const out=[];
+    for(const shot of document.querySelectorAll('.shot[data-ring]')){
+      const beat=shot.closest('[data-beat]');if(!beat)continue;
+      const b=beat.querySelector('[data-pic="b"]');
+      const ring=shot.dataset.ring?{why:shot.dataset.ring}:this.compare(beat.querySelector('[data-pic="a"]'),b);
+      const mark=shot.querySelector('.ring'),cur=shot.querySelector('.cur');
+      if('why' in ring||!mark||!cur){
+        if(ring.why===${JSON.stringify(NO_RING.whole)})shot.closest('[data-t0]').dataset.all='';
+        if(mark)mark.remove();if(cur)cur.remove();
+      }else{
+        const [fx,fy,fw,fh]=mark.dataset.frame.split(',').map(Number);
+        const k=Math.min(fw/b.naturalWidth,fh/b.naturalHeight),ox=fx+(fw-b.naturalWidth*k)/2,oy=fy+(fh-b.naturalHeight*k)/2;
+        const w=Math.max(${RING_MIN},ring.w*k+${2 * RING_PAD}),h=Math.max(${RING_MIN},ring.h*k+${2 * RING_PAD});
+        const cx=ox+(ring.x+ring.w/2)*k,cy=oy+(ring.y+ring.h/2)*k;
+        Object.assign(mark.style,{left:(cx-w/2).toFixed(1)+'px',top:(cy-h/2).toFixed(1)+'px',width:w.toFixed(1)+'px',height:h.toFixed(1)+'px'});
+        cur.style.setProperty('--x1',(cx-${CURSOR_TIP}).toFixed(1)+'px');cur.style.setProperty('--y1',(cy-${CURSOR_TIP}).toFixed(1)+'px');
+      }
+      out.push({n:Number(beat.dataset.beat),ring});
+    }
+    return out;
+  },
+  compare(a,b){
+    if(!a||!b||!a.naturalWidth||!a.naturalHeight||!b.naturalWidth||!b.naturalHeight)return{why:${JSON.stringify(NO_RING.unread)}};
+    const w=a.naturalWidth,h=a.naturalHeight;
+    if(w!==b.naturalWidth||h!==b.naturalHeight)return{why:${JSON.stringify(NO_RING.size)}};
+    const s=Math.min(1,Math.sqrt(${RING_PIXELS}/(w*h))),cw=Math.max(1,Math.round(w*s)),ch=Math.max(1,Math.round(h*s));
+    const c=document.createElement('canvas');c.width=cw;c.height=ch;const g=c.getContext('2d',{willReadFrequently:true});
+    const read=i=>{g.clearRect(0,0,cw,ch);g.drawImage(i,0,0,cw,ch);return g.getImageData(0,0,cw,ch).data};
+    const p=read(a),q=read(b),C=${RING_CELL},gw=Math.ceil(cw/C),cells=new Uint32Array(gw*Math.ceil(ch/C)),hit=new Uint8Array(cw*ch);
+    for(let y=0,i=0;y<ch;y++)for(let x=0;x<cw;x++,i+=4){
+      if(Math.abs(p[i]-q[i])+Math.abs(p[i+1]-q[i+1])+Math.abs(p[i+2]-q[i+2])+Math.abs(p[i+3]-q[i+3])>${RING_THRESHOLD}){hit[y*cw+x]=1;cells[((y/C)|0)*gw+((x/C)|0)]++}}
+    let x0=cw,y0=ch,x1=-1,y1=-1;
+    for(let y=0;y<ch;y++)for(let x=0;x<cw;x++)if(hit[y*cw+x]&&cells[((y/C)|0)*gw+((x/C)|0)]>=${RING_NOISE}){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+    if(x1<0)return{why:${JSON.stringify(NO_RING.same)}};
+    const X=Math.floor(x0/s),Y=Math.floor(y0/s),box={x:X,y:Y,w:Math.min(w,Math.ceil((x1+1)/s))-X,h:Math.min(h,Math.ceil((y1+1)/s))-Y};
+    return box.w*box.h>${RING_WHOLE}*w*h?{why:${JSON.stringify(NO_RING.whole)}}:box;
   },
   slots(n){return[...document.querySelectorAll('[data-beat="'+n+'"] [data-slot]')].map(e=>{const r=e.getBoundingClientRect();return{name:e.dataset.slot,x:r.x,y:r.y,w:r.width,h:r.height}})},
   async seek(ms){for(const x of this.anims)x.currentTime=ms;await new Promise(r=>requestAnimationFrame(r));}
@@ -1936,8 +2239,9 @@ function chapterHtml(reel, scenes, look = GRIMOIRE_LOOK) {
   const own = scenes.map((t) => (t.scene.kind === 'html' && t.scene.css ? scopedCss(t.scene.css, t.n) : ''))
   const css = lookCss(look) + BASE + setCss(look.set ?? GRIMOIRE_SET) + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
   const beats = staging.beats.map((b) => {
-    const t = scenes.find((x) => x.n === b.scene)
-    return t ? sceneBeat(t, b, area) : titleBeat(reel, c, b)
+    const i = scenes.findIndex((x) => x.n === b.scene)
+    const t = scenes[i]
+    return t ? sceneBeat(t, b, area, scenes[i - 1]) : titleBeat(reel, c, b)
   })
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <style>${css}</style></head><body${strip ? '' : ' class="bare"'}>
@@ -6399,11 +6703,13 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        <user cache>/grimoire/reel/voices), each scene's length, then each chapter as one page (a
 //        stage the camera moves across, its scenes as beats: stage.ts, scenes.ts), the capture of the
 //        frames that move only (Chrome, the engine holding the clock), one segment per chapter
-//        (FFmpeg holds the frames, places each recorded clip in its beat's time), then the segments
+//        (FFmpeg holds the frames, places each recorded clip in its beat's time, its corners rounded
+//        as its screen's; the page shows its first and last frames around it), then the segments
 //        joined with a cut, the voices laid and the chapters written, each from its title beat. The
 //        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
-//        the silent lines, every fallback and the tools' versions, and when each scene settles and
-//        each sentence is said. <out.mp4>.thumbs.jpg, from the finished MP4, holds a picture of
+//        the silent lines, every fallback and the tools' versions, when each scene settles and each
+//        sentence is said, and each screen's ring: the box around what changed, in the after's own
+//        pixels, or why there is none. <out.mp4>.thumbs.jpg, from the finished MP4, holds a picture of
 //        every 2 s for the review page's timeline, its layout in the report. A render that cannot
 //        write it delivers the MP4 all the same, and names the fallback.
 //        A line with no voice renders silent, with its caption. The network is blocked in the browser,
@@ -6464,20 +6770,32 @@ import { execFileSync } from 'node:child_process'
 export {
   Browser,
   AFTER_ITEMS,
-  CLIP_AT,
+  BEFORE_HOLD,
+  CLIP_AFTER,
+  CURSOR_AFTER,
+  CURSOR_MOVE,
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,
+  IN_PLACE_AT,
   ITEM_IN,
   ITEM_STEP,
   KOKORO_ENV,
   KOKORO_SCRIPT,
+  LEAD_HOLD,
   LIFT,
   LIFT_AFTER,
   LOOK_USAGE,
   MOVE,
+  NO_RING,
   PULL,
+  PUSH_IN,
+  RING_CELL,
+  RING_IN,
+  RING_NOISE,
+  RING_THRESHOLD,
+  RING_WHOLE,
   SCENE_KINDS,
   STRIKE,
   TITLE_BEAT,
@@ -6486,10 +6804,13 @@ export {
   TYPE_CAP,
   TYPE_STEP,
   VOICE_AT,
+  WIPE,
   WORD_RISE,
   batchTimeoutMs,
   chapterHtml,
   chapterSpans,
+  clipAt,
+  clipTimes,
   checkReel,
   checkWalk,
   contrastOf,
@@ -6499,6 +6820,7 @@ export {
   framePlan,
   holdChild,
   holdList,
+  inPlace,
   killNow,
   layout,
   lchOf,
@@ -6639,6 +6961,26 @@ function probeClip(file) {
   return { sec: Number(p.format?.duration), w: turn ? h : w, h: turn ? w : h }
 }
 
+/**
+ * A clip's first and last frames, as JPEG files beside `base`: its screen shows them before it plays
+ * and after (scenes.ts). The last is the last frame of its last second, as FFmpeg decodes it.
+ */
+async function postersOf(clip, base) {
+  const [first, last] = [`${base}-first.jpg`, `${base}-last.jpg`]
+  await ffmpeg(['-threads', THREADS, '-i', clip, '-an', '-frames:v', '1', '-q:v', '3', '-update', '1', '-threads', THREADS, first])
+  await ffmpeg(['-threads', THREADS, '-sseof', '-1', '-i', clip, '-an', '-q:v', '3', '-update', '1', '-threads', THREADS, last])
+  return { first, last }
+}
+
+/**
+ * A screen's rounded corners for a clip laid in it, `r` pixels of the video: FFmpeg's geq gives each
+ * pixel its alpha, 255 inside and 0 past a corner's arc, with a pixel of soft edge.
+ */
+function roundedAlpha(r) {
+  const R = r.toFixed(3)
+  return `255*clip(${R}+0.5-hypot(max(0\\,max(${R}-X-0.5\\,X+0.5-W+${R}))\\,max(0\\,max(${R}-Y-0.5\\,Y+0.5-H+${R})))\\,0\\,1)`
+}
+
 /** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
 const concatLine = (file) => `file '${file.replace(/'/g, "'\\''")}'`
 
@@ -6702,17 +7044,10 @@ const framesOf = (own) => own.reduce((sum, t) => sum + t.frames, 0)
 /** When a scene's beat starts, in seconds of its chapter: after its chapter's title beat, if it opens the chapter. */
 const beatAt = (t, own, fps) => (t.start + t.lead - (own[0]?.start ?? 0)) / fps
 
-/**
- * Where each of a scene's clips plays, in seconds of its chapter: from CLIP_AT into its beat, once
- * the camera has parked, to the beat's end, its last frame held. Compare plays A, then B in its
- * place as A ends.
- */
+/** Where each of a scene's clips plays, in seconds of its chapter: its beat's times (`clipTimes`), after the beats before it. */
 function clipWindows(t, own, fps) {
-  const at = beatAt(t, own, fps) + CLIP_AT
-  const end = (t.start + t.frames - (own[0]?.start ?? 0)) / fps
-  if (t.scene.kind !== 'compare') return t.clips.map((k) => ({ slot: k.slot, file: k.file, from: at, to: end }))
-  const [a, b] = t.clips
-  return a && b ? [{ slot: a.slot, file: a.file, from: at, to: at + a.sec }, { slot: b.slot, file: b.file, from: at + a.sec, to: end }] : []
+  const at = beatAt(t, own, fps)
+  return clipTimes(t, fps).map((w) => ({ ...w, from: at + w.from, to: at + w.to }))
 }
 
 /** Renders a storyboard into an MP4 and its report, the tools checked first (`check`). Resolves to the exit code. */
@@ -6774,6 +7109,8 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   const fallbacks = [...(worn?.fallbacks ?? [])]
   try {
     for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
+    mkdirSync(join(work, 'posters'), { recursive: true })
+    for (const t of scenes) for (const k of t.clips) Object.assign(k, await postersOf(k.file, join(work, 'posters', `${pad2(t.n)}-${k.slot}`)))
 
     // The voices, then each scene's length.
     const tv = performance.now()
@@ -6789,6 +7126,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     const chapters = reel.chapters.map((_, c) => scenes.filter((t) => t.chapter === c))
     const browser = await Browser.launch(chrome.path, { offline: true })
     const slots = new Map()
+    const rings = new Map()
     let captured = 0
     let chromeVersion = ''
     try {
@@ -6802,11 +7140,12 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
         writeFileSync(file, chapterHtml(reel, own, look))
         await page.goto(pathToFileURL(file).href)
         const info = await page.eval('window.__reel.ready()')
+        for (const r of info.rings) rings.set(r.n, r.ring)
         if (worn) noteFaces(worn, await page.eval(FACES_SCRIPT))
-        // a beat's clip slots are read once the camera has parked on it, when its clips start
+        // a beat's clip slots are read once the camera has pushed into its screen, when its clips start
         for (const t of own) {
           if (t.clips.length === 0) continue
-          await page.eval(`window.__reel.seek(${(beatAt(t, own, fps) + CLIP_AT) * 1000})`)
+          await page.eval(`window.__reel.seek(${(beatAt(t, own, fps) + clipAt(t)) * 1000})`)
           slots.set(t.n, await page.eval(`window.__reel.slots(${t.n})`))
         }
         const plan = framePlan({ frames, fps, spans: info.spans, end: info.end })
@@ -6843,10 +7182,13 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
           const s = placed.find((x) => x.name === w.slot)
           if (!s) throw new Error(`${t.path}: its page has no slot named ${w.slot}`)
           const [x, y, sw, sh] = [Math.round(s.x * scale), Math.round(s.y * scale), even(s.w * scale), even(s.h * scale)]
-          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side
+          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side.
+          // Its corners are the screen's: one frame of rounded alpha, held for the whole clip
           const [from, to] = [(w.from - 0.5 / fps).toFixed(6), (w.to - 0.5 / fps).toFixed(6)]
           inputs.push('-i', w.file)
-          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
+          graph += `;color=c=white:s=${sw}x${sh}:r=${fps}:d=${(1 / fps).toFixed(6)},format=gray,geq=lum='${roundedAlpha(SCREEN_RADIUS * scale)}'[m${i}]`
+          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},format=yuva420p[k${i}]`
+          graph += `;[k${i}][m${i}]alphamerge,setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
           graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat:enable='gte(t,${from})*lt(t,${to})'[b${i + 1}]`
           i++
         }
@@ -6918,6 +7260,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
         say: t.scene.say ?? null,
         parts: t.parts.map((p) => ({ text: p.text, start: Number(((t.start + t.lead) / fps + VOICE_AT + p.start).toFixed(3)), end: Number(((t.start + t.lead) / fps + VOICE_AT + p.end).toFixed(3)) })),
         voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kokoro' : 'silent',
+        ...(isScreen(t.scene.kind) ? { ring: rings.get(t.n) ?? null } : {}),
       })),
       silent,
       fallbacks,
@@ -7065,4 +7408,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e9415a971832e4da696751a49c5218324fbe9c64b22ef1b552323374465cc4b8 · body 3de179ffd168057ab0d85e53967cd169483375c99b56f433b1b40c3800348837 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e4dc33bd9ceff7a441b53c8fa49a5daff1cecef667121accbe3da6f304372745 · body 65f346893a74667b994e2f68d553e2390307292235baf1d2522d0952c0e749d7 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

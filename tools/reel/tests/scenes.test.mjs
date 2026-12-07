@@ -5,8 +5,11 @@
 // from its reveal, the title beat revealed word by word, and the captions' strip outside the camera.
 // It loads nothing, every animation ends, a diagram is still, and a screen fills the frame with no
 // window around it. The words move: a heading word by word with its accent, items on the line's
-// sentences, a decision's focus pull and struck options, and a title's prompt typed, then lifted. A stills scene carries its pictures, cuts from a to b and pans a full-length
-// page; a picture over 16 MB is never carried. Another look changes the tokens only.
+// sentences, a decision's focus pull and struck options, and a title's prompt typed, then lifted. A
+// screen's heading leads in on the set, then the camera pushes into it. A stills scene carries its
+// pictures, wipes from the before to the after, rings what changed, and pans a full-length page; a
+// picture over 16 MB is never carried. Compare plays A, wipes, then plays B. Another look changes the
+// tokens only.
 //   Run:  node tools/reel/tests/scenes.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -63,8 +66,9 @@ test('the director: a title beat, then the beats in reading order; a push after 
     [0, 'points', 2300, 300, 1.6, 4.3, 2.3, 1.6, 4.3], // its words show 0.7 s into the move
     [1, 'decision', 4600, 0, 4.3, 7.7, 5, 4.3, 7.7],
     [2, 'bars', 6900, 0, 7.7, 10.2, 8.8, 7.7, 10.2], // a diagram fades in once the camera has parked, 1.1 s in
-    [3, 'stills', 9200, 300, 10.2, 12.7, 10.9, 10.2, 12.7],
-    [4, 'status', 11500, 0, 12.7, 15.4, 13.4, 12.7, null],
+    // a screen's heading leads in, then the camera pushes into it: 0.7 + 0.15 + 0.62 + 0.3 + 0.9 s, and a breath: 3.4 s
+    [3, 'stills', 9200, 300, 10.2, 13.6, 10.9, 10.2, 13.6],
+    [4, 'status', 11500, 0, 13.6, 16.3, 14.3, 13.6, null],
   ])
   // [kind, at, sec, from, to]: one move into each beat but the first
   assert.deepEqual(moves.map((m) => [m.kind, m.at, m.sec, m.from, m.to]), [
@@ -72,7 +76,7 @@ test('the director: a title beat, then the beats in reading order; a push after 
     ['pull', 4.3, 1.1, 1, 2],
     ['pan', 7.7, 1.1, 2, 3], // onto a diagram: straight, level
     ['push', 10.2, 1.1, 3, 4], // onto a screen
-    ['pull', 12.7, 1.1, 4, 5],
+    ['pull', 13.6, 1.1, 4, 5],
   ])
 })
 
@@ -92,6 +96,23 @@ test('the director: a chapter that opens on a title scene has no title beat and 
   const second = reel.stage(b, 10)
   assert.deepEqual(second.beats.map((x) => [x.scene, x.kind, x.x, x.y, x.start, x.reveal]), [[null, 'chapter', 0, 0, 0, 0], [2, 'flow', 2300, 0, 1.6, 2.7]])
   assert.deepEqual(second.moves.map((m) => [m.kind, m.at, m.from, m.to]), [['pan', 1.6, 0, 1]])
+})
+
+test('the director: a clip right after its stills plays in its place, so the camera stays and the clip\'s beat cuts in over the still\'s', () => {
+  const story = { title: 'Stage', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'stills', heading: 'Screens', a: { label: 'Before', image: 'a.png' }, b: { label: 'After', image: 'b.png' } }, { kind: 'clip', heading: 'In motion', clip: 'c.mp4' }, words('points', 'Points'),
+  ] }] }
+  const [chapter] = chaptersOf(story)
+  const { beats, moves } = reel.stage(chapter, 10)
+  // [scene, kind, x, y, start, end, reveal, arrive, leave, cutIn, cutOut]: the clip's beat at the still's place, from the cut
+  assert.deepEqual(beats.map((b) => [b.scene, b.kind, b.x, b.y, b.start, b.end, b.reveal, b.arrive, b.leave, b.cutIn, b.cutOut]), [
+    [null, 'chapter', 0, 0, 0, 1.6, 0, null, 1.6, null, null],
+    [0, 'stills', 2300, 300, 1.6, 8.1, 2.3, 1.6, null, null, 8.1],
+    [1, 'clip', 2300, 300, 8.1, 10.6, 8.1, null, 10.6, 8.1, null],
+    [2, 'points', 4600, 0, 10.6, 13.3, 11.3, 10.6, null, null, null],
+  ])
+  // no move into the clip: the camera pushes into the screen, then leaves it from the clip's beat
+  assert.deepEqual(moves.map((m) => [m.kind, m.at, m.from, m.to]), [['push', 1.6, 0, 1], ['pull', 10.6, 2, 3]])
 })
 
 test('every chapter\'s page holds no http: or https: URL, loads nothing, and every animation ends', () => {
@@ -281,7 +302,7 @@ test('the camera is one wrapper per move, nested, with the field inside the last
   // the second: its title beat, then six beats, so six moves, nested in order
   assert.ok(
     middle.html.includes(
-      '<div class="cam" style="animation:cam0 1.100s linear 1.600s both"><div class="cam" style="animation:cam1 1.100s linear 6.300s both"><div class="cam" style="animation:cam2 1.100s linear 8.800s both"><div class="cam" style="animation:cam3 1.100s linear 12.000s both"><div class="cam" style="animation:cam4 1.100s linear 14.500s both"><div class="cam" style="animation:cam5 1.100s linear 17.000s both"><div class="field">\n',
+      '<div class="cam" style="animation:cam0 1.100s linear 1.600s both"><div class="cam" style="animation:cam1 1.100s linear 6.300s both"><div class="cam" style="animation:cam2 1.100s linear 8.800s both"><div class="cam" style="animation:cam3 1.100s linear 12.000s both"><div class="cam" style="animation:cam4 1.100s linear 16.500s both"><div class="cam" style="animation:cam5 1.100s linear 20.100s both"><div class="field">\n',
     ),
   )
   assert.equal([...middle.html.matchAll(/<div class="cam"/g)].length, 6)
@@ -320,38 +341,59 @@ test('a diagram is still: one plain fade once the camera parks, its bars at thei
   assert.ok(chapterPages(spin)[0].html.includes('@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(90deg)}}@scope ([data-beat="0"]){h2{animation:spin 1s both}}'))
 })
 
-test('a screen fills the frame above the captions\' strip, with no window around it: compare plays A then B, a clip fits its picture', () => {
+test('a screen fills the frame above the captions\' strip, with no window around it: its heading leads in, then compare plays A, wipes, then plays B', () => {
   const [, middle] = chapterPages(storyboard)
-  // compare, its clips not probed (0 s, 16:9): A, then B in its place 1.3 s into the beat, as large as the frame above the strip allows
+  // compare, its clips not probed (0 s, 16:9). Its heading rises word by word on the set, holds, then the camera pushes into
+  // the screen (1.29 s from the reveal) as the heading shrinks into its label (in from 1.74 s). A plays once the push is done
+  // and 0.2 s more (3.09 s into the beat), then the wipe (0.7 s earlier from the reveal: 2.39 s) brings B in its place, and the
+  // label turns from A's to B's halfway through it. Each is as large as the frame above the strip allows
   assert.equal(
     beatOf(middle.html, 5),
-    '<section class="beat k-compare" data-beat="5" style="left:9200px;top:0px;animation:focus 1.100s ease-out 12.000s backwards,defocus 1.100s ease-in 14.500s forwards"><main class="screen" data-t0="12.700"><div class="side cut" style="--c:0.600s"><div class="tag glass"><b>Before</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="a"></div></div><div class="side later" style="--c:0.600s"><div class="tag glass"><b class="acc">After</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="b"></div></div></main></section>',
+    '<section class="beat k-compare" data-beat="5" style="left:9200px;top:0px;animation:focus 1.100s ease-out 12.000s backwards,defocus 1.100s ease-in 16.500s forwards"><main class="screen" data-t0="12.700">' +
+      '<div class="shot" data-ring="a clip: there are no two pictures to compare" style="--p:1.290s">' +
+      '<div class="unwipe" style="left:253px;top:108px;width:1415px;height:796px;--w:2.390s"><div class="scr" style="left:0px;top:0px;width:1415px;height:796px" data-slot="a"></div></div>' +
+      '<div class="wipe" style="left:253px;top:108px;width:1415px;height:796px;--w:2.390s"><div class="scr" style="left:0px;top:0px;width:1415px;height:796px" data-slot="b"></div></div>' +
+      '<i class="edge" style="left:253px;top:108px;height:796px;--w:2.390s;--ew:1595px"></i></div>' +
+      '<div class="lead" style="--o:1.290s"><h2><span class="w" style="--w:0.150s">Before</span> <span class="w" style="--w:0.260s">and</span> <span class="w" style="--w:0.370s">after</span></h2></div>' +
+      '<div class="tag glass cut" style="--ti:1.740s;--c:2.790s"><b>Before</b><i>·</i>Before and after</div><div class="tag glass later" style="--c:2.790s"><b class="acc">After</b><i>·</i>Before and after</div></main></section>',
   )
+  // a clip: its heading leads in the same way, then it plays in its frame
   assert.equal(
     beatOf(middle.html, 6),
-    '<section class="beat k-clip" data-beat="6" style="left:11500px;top:300px;animation:focus 1.100s ease-out 14.500s backwards,defocus 1.100s ease-in 17.000s forwards"><main class="screen" data-t0="15.200"><div class="tag glass">A clip</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="clip"></div></main></section>',
+    '<section class="beat k-clip" data-beat="6" style="left:11500px;top:300px;animation:focus 1.100s ease-out 16.500s backwards,defocus 1.100s ease-in 20.100s forwards"><main class="screen" data-t0="17.200">' +
+      '<div class="shot" data-ring="a clip: there are no two pictures to compare" style="--p:1.180s"><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="clip"></div></div>' +
+      '<div class="lead" style="--o:1.180s"><h2><span class="w" style="--w:0.150s">A</span> <span class="w" style="--w:0.260s">clip</span></h2></div><div class="tag glass" style="--ti:1.630s">A clip</div></main></section>',
   )
-  // probed: B comes in as A ends, each fitted to its own picture; a phone's portrait screen takes the full height, centred
+  // probed: the wipe starts as A ends, each fitted to its own picture, the wipe over both; a phone's portrait screen takes the full height, centred
   const scenes = reel.planScenes(storyboard, FIXTURES)
   Object.assign(scenes[5].clips[0], { sec: 2, w: 1920, h: 1080 })
   Object.assign(scenes[5].clips[1], { sec: 3, w: 1280, h: 1024 })
   Object.assign(scenes[6].clips[0], { sec: 1, w: 1080, h: 1920 })
   reel.layout(scenes, 10)
   const html = reel.chapterHtml(storyboard, scenes.filter((t) => t.chapter === 1))
-  assert.ok(beatOf(html, 5).includes('<div class="side cut" style="--c:2.600s"><div class="tag glass"><b>Before</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="a"></div></div><div class="side later" style="--c:2.600s"><div class="tag glass"><b class="acc">After</b>Before and after</div><div class="scr" style="left:463px;top:108px;width:995px;height:796px" data-slot="b"></div></div>'), beatOf(html, 5))
+  assert.ok(
+    beatOf(html, 5).includes(
+      '<div class="unwipe" style="left:253px;top:108px;width:1415px;height:796px;--w:4.390s"><div class="scr" style="left:0px;top:0px;width:1415px;height:796px" data-slot="a"></div></div>' +
+        '<div class="wipe" style="left:253px;top:108px;width:1415px;height:796px;--w:4.390s"><div class="scr" style="left:210px;top:0px;width:995px;height:796px" data-slot="b"></div></div>',
+    ),
+    beatOf(html, 5),
+  )
+  assert.ok(beatOf(html, 5).includes('<div class="tag glass cut" style="--ti:1.740s;--c:4.790s">'), beatOf(html, 5))
   assert.ok(beatOf(html, 6).includes('<div class="scr" style="left:736px;top:108px;width:448px;height:796px" data-slot="clip"></div>'), beatOf(html, 6))
   // with the captions off, a screen takes the whole frame
   const [, quiet] = chapterPages({ ...storyboard, captions: false })
-  assert.ok(beatOf(quiet.html, 5).includes('<div class="scr" style="left:128px;top:108px;width:1664px;height:936px" data-slot="a"></div>'), beatOf(quiet.html, 5))
+  assert.ok(beatOf(quiet.html, 5).includes('<div class="unwipe" style="left:128px;top:108px;width:1664px;height:936px;--w:2.390s">'), beatOf(quiet.html, 5))
 })
 
-test('a stills scene carries its two pictures in its page, shows a then cuts to b, and pans a full-length page', () => {
+test('a stills scene carries its pictures in its page: the before, a wipe to the after in its place, then the cursor goes to what changed and rings it', () => {
   const dir = temp('stills')
   const phone = makePng(path.join(dir, 'phone.png'), 9, 16)
   const page = makePng(path.join(dir, 'page.png'), 8, 40, (x, y) => [y * 6, 90, 120])
+  const button = makePng(path.join(dir, 'button.png'), 9, 16, (x, y) => (y > 10 && y < 13 ? [200, 40, 40] : [255, 255, 255]))
   const story = { title: 'Stills', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
     { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'phone.png' }, b: { label: 'After', image: 'page.png' }, hold: 6 },
     { kind: 'stills', heading: 'A new state', a: { label: 'Before: none, a new state' }, b: { label: 'After', image: 'phone.png' } },
+    { kind: 'stills', heading: 'One button', a: { label: 'Before', image: 'phone.png' }, b: { label: 'After', image: 'button.png' } },
   ] }] }
   assert.deepEqual(reel.checkReel(story).problems, [])
   const [{ own, html }] = chapterPages(story, undefined, dir)
@@ -359,19 +401,67 @@ test('a stills scene carries its two pictures in its page, shows a then cuts to 
   assert.deepEqual(own[1].stills, [{ slot: 'b', file: phone }])
   // each picture is in the page as a data: URL, so the page still loads nothing
   const data = (file) => `data:image/png;base64,${readFileSync(file).toString('base64')}`
-  // at 30 fps: the title beat (1.6 s), then this beat (6 s); its screen shows 0.7 s in (2.3 s), the camera parks 0.4 s later, and b cuts
-  // in halfway through the rest, 2.85 s after it shows. The page five times taller than wide pans while b shows, from 0.3 s after
-  // the cut to 0.6 s before the beat's end; the phone's screen and the page take the full height, centred
+  // at 30 fps: the title beat (1.6 s), then this beat; its heading shows 0.7 s in (2.3 s) and the camera pushes in 1.18 s later.
+  // The before shows once the push is done, for 1 s, then the wipe brings the after in its place: 3.08 s from the reveal. The
+  // page five times taller than wide pans: from 0.3 s after the wipe to 0.6 s before the beat's end, no cursor. The phone's
+  // screen and the page take the full height, centred. The beat lasts its reveals, the cursor's time included, and a breath
   assert.equal(
     beatOf(html, 0),
-    `<section class="beat k-stills" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards,defocus 1.100s ease-in 7.600s forwards"><main class="screen" data-t0="2.300"><div class="side cut" style="--c:2.850s"><div class="tag glass"><b>Before</b>The summary</div><div class="scr" style="left:736px;top:108px;width:448px;height:796px"><img src="${data(phone)}" alt=""></div></div><div class="side later" style="--c:2.850s"><div class="tag glass"><b class="acc">After</b>The summary</div><div class="scr pan" style="left:736px;top:108px;width:448px;height:796px;--pd:3.150s;--pan:1.550s"><img src="${data(page)}" alt=""></div></div></main></section>`,
+    '<section class="beat k-stills" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards,defocus 1.100s ease-in 8.233s forwards"><main class="screen" data-t0="2.300">' +
+      '<div class="shot" data-ring="the page pans: it is more than 3 times as tall as it is wide" style="--p:1.180s">' +
+      `<div class="unwipe" style="left:736px;top:108px;width:448px;height:796px;--w:3.080s"><div class="scr" style="left:0px;top:0px;width:448px;height:796px"><img src="${data(phone)}" alt=""></div></div>` +
+      `<div class="wipe" style="left:736px;top:108px;width:448px;height:796px;--w:3.080s"><div class="scr tall pan" style="left:0px;top:0px;width:448px;height:796px;--pd:4.180s;--pan:1.153s"><img src="${data(page)}" alt=""></div></div>` +
+      '<i class="edge" style="left:736px;top:108px;height:796px;--w:3.080s;--ew:628px"></i></div>' +
+      '<div class="lead" style="--o:1.180s"><h2><span class="w" style="--w:0.150s">The</span> <span class="w" style="--w:0.260s">summary</span></h2></div>' +
+      '<div class="tag glass cut" style="--ti:1.630s;--c:3.480s"><b>Before</b><i>·</i>The summary</div><div class="tag glass later" style="--c:3.480s"><b class="acc">After</b><i>·</i>The summary</div></main></section>',
   )
-  // a side with no picture is an empty frame the size of the other
+  // a new state: the after alone, labelled New, with no wipe and no cursor
   assert.equal(
     beatOf(html, 1),
-    `<section class="beat k-stills" data-beat="1" style="left:4600px;top:0px;animation:focus 1.100s ease-out 7.600s backwards"><main class="screen" data-t0="8.300"><div class="side cut" style="--c:1.100s"><div class="tag glass"><b>Before: none, a new state</b>A new state</div><div class="scr none" style="left:736px;top:108px;width:448px;height:796px"></div></div><div class="side later" style="--c:1.100s"><div class="tag glass"><b class="acc">After</b>A new state</div><div class="scr" style="left:736px;top:108px;width:448px;height:796px"><img src="${data(phone)}" alt=""></div></div></main></section>`,
+    '<section class="beat k-stills" data-beat="1" style="left:4600px;top:0px;animation:focus 1.100s ease-out 8.233s backwards,defocus 1.100s ease-in 11.867s forwards"><main class="screen" data-t0="8.933">' +
+      `<div class="shot" data-ring="there is no before: a new state" style="--p:1.290s"><div class="scr" style="left:736px;top:108px;width:448px;height:796px"><img src="${data(phone)}" alt=""></div></div>` +
+      '<div class="lead" style="--o:1.290s"><h2><span class="w" style="--w:0.150s">A</span> <span class="w" style="--w:0.260s">new</span> <span class="w" style="--w:0.370s">state</span></h2></div>' +
+      '<div class="tag glass" style="--ti:1.740s"><b class="acc">New</b><i>·</i>A new state</div></main></section>',
   )
+  // two pictures of one size: the page compares them (data-ring empty), and places the ring and the cursor's end once it has. The
+  // cursor sets off from the frame's lower right 0.2 s after the wipe, and the ring is drawn as it arrives 0.6 s later. The after's
+  // label can say the whole screen changed, if the page finds it did
+  const svg = (h) => h.replace(/<svg[^]*?<\/svg>/g, '<svg/>')
+  assert.equal(
+    svg(beatOf(html, 2)),
+    '<section class="beat k-stills" data-beat="2" style="left:6900px;top:300px;animation:focus 1.100s ease-out 11.867s backwards"><main class="screen" data-t0="12.567">' +
+      '<div class="shot" data-ring="" style="--p:1.180s">' +
+      `<div class="unwipe" style="left:736px;top:108px;width:448px;height:796px;--w:3.080s"><div class="scr" style="left:0px;top:0px;width:448px;height:796px"><img src="${data(phone)}" alt="" data-pic="a"></div></div>` +
+      `<div class="wipe" style="left:736px;top:108px;width:448px;height:796px;--w:3.080s"><div class="scr" style="left:0px;top:0px;width:448px;height:796px"><img src="${data(button)}" alt="" data-pic="b"></div></div>` +
+      '<i class="edge" style="left:736px;top:108px;height:796px;--w:3.080s;--ew:628px"></i>' +
+      '<div class="ring" data-frame="736,108,448,796" style="--r:4.680s"></div><div class="cur" style="--c:4.080s;--k:4.680s;--x0:1090px;--y0:820px;--x1:1090px;--y1:820px"><svg/></div></div>' +
+      '<div class="lead" style="--o:1.180s"><h2><span class="w" style="--w:0.150s">One</span> <span class="w" style="--w:0.260s">button</span></h2></div>' +
+      '<div class="tag glass cut" style="--ti:1.630s;--c:3.480s"><b>Before</b><i>·</i>One button</div><div class="tag glass later" style="--c:3.480s"><b class="acc">After</b><i>·</i>One button<span class="all">· the whole screen changed</span></div></main></section>',
+  )
+  // the page's own check, before any frame: the threshold, the cells and the share past which the whole screen changed
+  assert.match(html, /rings\(\)\{/)
+  for (const [name, value] of [['RING_THRESHOLD', 60], ['RING_CELL', 8], ['RING_NOISE', 4], ['RING_WHOLE', 0.5]]) assert.equal(reel[name], value, name)
   assert.doesNotMatch(html, /https?:|<link\b|@import|\burl\(/i)
+})
+
+test('a clip right after its stills takes the after\'s frame exactly: it cuts in over the still at once, with no lead-in', () => {
+  const dir = temp('in-place')
+  makePng(path.join(dir, 'phone.png'), 9, 16)
+  makePng(path.join(dir, 'button.png'), 9, 16, (x, y) => (y > 10 && y < 13 ? [200, 40, 40] : [255, 255, 255]))
+  const story = { title: 'In place', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
+    { kind: 'stills', heading: 'One button', a: { label: 'Before', image: 'phone.png' }, b: { label: 'After', image: 'button.png' } },
+    { kind: 'clip', heading: 'In motion', clip: 'clips/c.mp4' },
+  ] }] }
+  const [{ html }] = chapterPages(story, undefined, dir)
+  // the still's beat is cut away as the clip's comes in, at its place: 1.6 + 6.633 s
+  assert.ok(beatOf(html, 0).startsWith('<section class="beat k-stills" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards,cut .001s linear 8.233s forwards">'), beatOf(html, 0))
+  // the clip's slot is the after's frame, the phone's, not the 16:9 frame an unprobed clip would get alone; its label shows at once
+  assert.equal(
+    beatOf(html, 1),
+    '<section class="beat k-clip" data-beat="1" style="left:2300px;top:300px;animation:later .001s linear 8.233s both"><main class="screen" data-t0="8.233">' +
+      '<div class="shot here" data-ring="a clip: there are no two pictures to compare"><div class="scr" style="left:736px;top:108px;width:448px;height:796px" data-slot="clip"></div></div>' +
+      '<div class="tag glass later" style="--c:0.000s">In motion</div></main></section>',
+  )
 })
 
 test('a picture over 16 MB is never carried in the page: its side is an empty frame that says so', () => {
@@ -383,7 +473,9 @@ test('a picture over 16 MB is never carried in the page: its side is an empty fr
     { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'huge.png' }, b: { label: 'After', image: 'small.png' } },
   ] }] }
   const [{ html }] = chapterPages(story, undefined, dir)
-  assert.ok(html.includes('<div class="scr none" style="left:736px;top:108px;width:448px;height:796px"><span>The picture is over 16 MB: too large to show</span></div>'), html)
+  // its frame is the before's, inside the wipe's box; nothing is compared
+  assert.ok(html.includes('<div class="unwipe" style="left:736px;top:108px;width:448px;height:796px;--w:3.080s"><div class="scr none" style="left:0px;top:0px;width:448px;height:796px"><span>The picture is over 16 MB: too large to show</span></div></div>'), html)
+  assert.ok(html.includes('<div class="shot" data-ring="a picture is over 16 MB: too large to show"'), html)
   assert.ok(html.includes(`<img src="data:image/png;base64,${readFileSync(small).toString('base64')}" alt="">`))
   assert.ok(html.length < 1024 * 1024, 'the large picture is not in the page')
 })
