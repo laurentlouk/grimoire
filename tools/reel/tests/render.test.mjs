@@ -44,8 +44,11 @@ const EXPECTED = [
  * question is done. A diagram's fade is done 0.5 s after it parks, a screen's when it parks.
  */
 const SETTLED = [1, 5.5, 11.2, 15.2, 17.7, 20.4, 25.3, 28.2, 32.7, 35.8, 38.3, 41.9]
-/** The share of frames a render of this fixture captures, at most (0.659 measured): its beats are short and their reveals dense; a parked camera's frames are held. */
-const CAPTURED_SHARE = 0.7
+/**
+ * The share of frames a render of this fixture captures, at most (0.703 measured): its beats are short
+ * and their reveals dense, more so since the words move on the voice; a parked camera's frames are held.
+ */
+const CAPTURED_SHARE = 0.75
 
 test('a full render: its duration, its chapters read back by ffprobe, no network request, and its silent line named', { skip, timeout: 600000 }, async () => {
   const dir = temp('render')
