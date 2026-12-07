@@ -2,7 +2,8 @@
 // the fake voice environment, rendered as one page and one segment per chapter into an MP4 whose
 // duration and chapters ffprobe reads back, joined with a cut. The report says when each scene
 // settles and when each sentence is said, names the silent line, and shows a parked camera's frames
-// held. The network blocked in the browser for every target (a page, its iframe, its worker, a
+// held. A thumbnail sheet beside the MP4 holds a picture of every 2 s, its layout in the report; a
+// render that cannot write it still delivers the MP4, and says why. The network blocked in the browser for every target (a page, its iframe, its worker, a
 // WebSocket), and a scene that tries it stops the render. A Chrome that dies mid-render, or a
 // SIGTERM, leaves no process, no folder and no partial MP4. A walk is recorded as a clip. A clip
 // plays in its beat's time only, its screen fitted above the strip. It drives a browser and an
@@ -49,6 +50,12 @@ const SETTLED = [1, 5.5, 11.2, 15.2, 17.7, 20.4, 25.3, 28.2, 32.7, 35.8, 38.3, 4
  * and their reveals dense, more so since the words move on the voice; a parked camera's frames are held.
  */
 const CAPTURED_SHARE = 0.75
+/**
+ * A sheet's picture and the video's frame at its moment, both 240 × 135, differ by less than this, 0 to
+ * 255: the JPEG's loss only. Measured: 4.6 at most, on the clips' test pattern. The frame of the next
+ * picture's moment differs by up to 56.
+ */
+const SAME_PICTURE = 8
 
 test('a full render: its duration, its chapters read back by ffprobe, no network request, and its silent line named', { skip, timeout: 600000 }, async () => {
   const dir = temp('render')
@@ -62,10 +69,20 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
   assert.equal(r.code, 0, r.stderr)
   const work = /the work folder is kept: (\S+)/.exec(r.stderr)?.[1]
   try {
-    // written under a temporary name, then renamed: only the MP4 and its report are left
-    assert.deepEqual(readdirSync(path.join(dir, 'out')).sort(), ['every-kind.mp4', 'every-kind.mp4.report.json'])
+    // written under a temporary name, then renamed: only the MP4, its report and its thumbnail sheet are left
+    assert.deepEqual(readdirSync(path.join(dir, 'out')).sort(), ['every-kind.mp4', 'every-kind.mp4.report.json', 'every-kind.mp4.thumbs.jpg'])
     assert.doesNotMatch(r.stderr, /tried to reach the network/)
     const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+    // the sheet: a picture every 2 s, so each 20th of the 428 frames (0 to 420), 240 × 135, ten to a row
+    assert.deepEqual(report.thumbs, { file: 'every-kind.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 3, count: 22 })
+    const sheet = `${out}.thumbs.jpg`
+    assert.deepEqual(probe(sheet).streams.map((s) => [s.width, s.height]), [[2400, 405]])
+    // each picture is the video at its moment, row by row
+    for (let k = 0; k < 22; k++) {
+      const tile = grey(sheet, `crop=240:135:${(k % 10) * 240}:${Math.floor(k / 10) * 135}`)
+      const near = mad(tile, grey(out, 'scale=240:135', k * 2))
+      assert.ok(near < SAME_PICTURE, `picture ${k} differs from the video at ${k * 2} s by ${near.toFixed(2)}`)
+    }
     const seconds = EXPECTED.reduce((a, b) => a + b, 0) / 10
     assert.deepEqual(report.scenes.map((s) => Math.round(s.sec * 10)), EXPECTED)
     assert.equal(report.seconds, seconds)
@@ -265,6 +282,18 @@ function frameAt(file, at, [w, h], fmt = 'rgb24') {
   return r.stdout
 }
 
+/** A picture's grey pixels, through the filter `vf`: the frame of a video at `at` seconds, or an image's only one. */
+function grey(file, vf, at) {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...(at === undefined ? [] : ['-ss', String(at)]), '-i', file, '-frames:v', '1', '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'gray', '-threads', '4', '-'], { maxBuffer: 1 << 24 })
+  if (r.status !== 0) throw new Error(`ffmpeg could not read ${file}: ${r.stderr}`)
+  return r.stdout
+}
+
+/** The mean difference between two pictures of the same size, 0 to 255. */
+function mad(a, b) {
+  return a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length
+}
+
 /** A frame's mean brightness, 0 to 255. */
 function meanLuma(file, at, size) {
   const px = frameAt(file, at, size, 'gray')
@@ -325,5 +354,27 @@ test('a work folder whose path holds a quote still joins its chapters', { skip, 
   const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ TMPDIR: tmp }))
   assert.equal(r.code, 0, r.stderr)
   const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  assert.ok(Math.abs(Number(probe(out).format.duration) - report.seconds) < 0.1, `${probe(out).format.duration} s, not ${report.seconds} s`)
+})
+
+test('a render that cannot write its thumbnail sheet still delivers its MP4, says why, and leaves no sheet of an earlier render', { skip, timeout: 120000 }, async () => {
+  const dir = temp('no-sheet')
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Plain', fps: 10, width: 320, height: 180, chapters: [{ id: 'one', title: 'One', scenes: [{ kind: 'title', tab: 'T', heading: 'Only one' }] }] }))
+  // an FFmpeg that refuses the sheet's grid, and runs the real one for anything else
+  const bin = temp('bin')
+  const real = spawnSync('sh', ['-c', 'command -v ffmpeg'], { encoding: 'utf8' }).stdout.trim()
+  writeFileSync(path.join(bin, 'ffmpeg'), `#!/bin/sh\nfor a in "$@"; do case "$a" in *tile=*) echo 'no grid here' >&2; exit 1;; esac; done\nexec '${real}' "$@"\n`)
+  chmodSync(path.join(bin, 'ffmpeg'), 0o755)
+  const out = path.join(dir, 'out', 'plain.mp4')
+  mkdirSync(path.dirname(out))
+  writeFileSync(`${out}.thumbs.jpg`, 'the sheet of an earlier render')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH}` }))
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(readdirSync(path.dirname(out)).sort(), ['plain.mp4', 'plain.mp4.report.json'])
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  assert.equal(report.thumbs, null)
+  const used = "no thumbnail sheet: the review page's timeline shows its chapters without pictures"
+  assert.deepEqual(report.fallbacks, [{ what: 'thumbnails', used, why: 'ffmpeg failed: no grid here' }])
+  assert.ok(r.stderr.includes(`reel: fallback: thumbnails: ${used} (ffmpeg failed: no grid here)\n`), r.stderr)
   assert.ok(Math.abs(Number(probe(out).format.duration) - report.seconds) < 0.1, `${probe(out).format.duration} s, not ${report.seconds} s`)
 })

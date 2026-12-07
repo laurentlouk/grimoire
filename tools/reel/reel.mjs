@@ -6186,7 +6186,9 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        joined with a cut, the voices laid and the chapters written, each from its title beat. The
 //        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
 //        the silent lines, every fallback and the tools' versions, and when each scene settles and
-//        each sentence is said.
+//        each sentence is said. <out.mp4>.thumbs.jpg, from the finished MP4, holds a picture of
+//        every 2 s for the review page's timeline, its layout in the report. A render that cannot
+//        write it delivers the MP4 all the same, and names the fallback.
 //        A line with no voice renders silent, with its caption. The network is blocked in the browser,
 //        for every target (pages, iframes, workers): a scene that tries it fails the render, naming the
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
@@ -6316,6 +6318,18 @@ const stdoutLine = (line) => console.log(line)
 /** Where a render writes its report: beside the MP4, as `<out>.report.json`. */
 export const reportPath = (out) => `${out}.report.json`
 
+/** Where a render writes its thumbnail sheet: beside the MP4, as `<out>.thumbs.jpg`. */
+export const sheetPath = (out) => `${out}.thumbs.jpg`
+
+/**
+ * The thumbnail sheet: a picture of every SHEET_EVERY seconds, SHEET_WIDTH px wide, SHEET_COLUMNS to
+ * a row, at JPEG quality SHEET_QUALITY (FFmpeg's -q:v, 2 the best, 31 the worst).
+ */
+const SHEET_EVERY = 2
+const SHEET_WIDTH = 240
+const SHEET_COLUMNS = 10
+const SHEET_QUALITY = 5
+
 /** The lock files REEL_WAIT_LOCKS names: a colon-separated list. */
 export const lockPaths = (env) =>
   (env.REEL_WAIT_LOCKS ?? '')
@@ -6407,6 +6421,27 @@ function probeClip(file) {
 
 /** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
 const concatLine = (file) => `file '${file.replace(/'/g, "'\\''")}'`
+
+/** How many frames a video holds, as its container counts them; `fallback` when it does not say. */
+function videoFrames(file, fallback) {
+  const said = Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim())
+  return Number.isSafeInteger(said) && said > 0 ? said : fallback
+}
+
+/**
+ * Writes the thumbnail sheet of `video` (`frames` frames at `fps`, `width` × `height`) to `file`, with
+ * one FFmpeg call: every (SHEET_EVERY × fps)th frame from the first, scaled to SHEET_WIDTH px wide,
+ * laid row by row in a grid of SHEET_COLUMNS. Resolves to its layout, named `name`.
+ */
+async function writeSheet(video, file, name, { frames, fps, width, height }) {
+  const step = SHEET_EVERY * fps
+  const count = Math.max(1, Math.ceil(videoFrames(video, frames) / step))
+  const rows = Math.ceil(count / SHEET_COLUMNS)
+  const tall = Math.max(1, Math.round((SHEET_WIDTH * height) / width))
+  // -update 1: the name is a file's, never a pattern, whatever it holds
+  await ffmpeg(['-threads', THREADS, '-i', video, '-an', '-vf', `select=not(mod(n\\,${step})),scale=${SHEET_WIDTH}:${tall},tile=${SHEET_COLUMNS}x${rows}`, '-frames:v', '1', '-update', '1', '-q:v', String(SHEET_QUALITY), '-threads', THREADS, file])
+  return { file: name, every: SHEET_EVERY, width: SHEET_WIDTH, height: tall, columns: SHEET_COLUMNS, rows, count }
+}
 
 /** FFmpeg's version, from its first line: ffmpeg version 4.4.8 …. */
 function ffmpegVersion() {
@@ -6514,6 +6549,8 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   mkdirSync(dirname(out), { recursive: true })
   const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
   holdPath(temp)
+  const sheetTemp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.thumbs.jpg`)
+  holdPath(sheetTemp)
   const fallbacks = [...(worn?.fallbacks ?? [])]
   try {
     for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
@@ -6615,7 +6652,21 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     writeFileSync(join(work, 'meta.txt'), ffmetadata(reel.title, spans))
     await ffmpeg(['-i', join(work, 'video.mp4'), '-i', join(work, 'audio.wav'), '-i', join(work, 'meta.txt'), '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', '-threads', THREADS, temp])
     const encodeMs = sinceMs(te)
+
+    // The thumbnail sheet, from the finished MP4 before it takes its name. One that cannot be written
+    // leaves the MP4 as it is, says why, and leaves no sheet of an earlier render beside it.
+    const ts = performance.now()
+    let thumbs = null
+    try {
+      thumbs = await writeSheet(temp, sheetTemp, basename(sheetPath(out)), { frames: total, fps, width, height })
+    } catch (error) {
+      if (stopping()) throw error
+      fallbacks.push({ what: 'thumbnails', used: "no thumbnail sheet: the review page's timeline shows its chapters without pictures", why: (error).message.split('\n')[0] ?? '' })
+    }
+    const thumbsMs = sinceMs(ts)
     renameSync(temp, out)
+    if (thumbs) renameSync(sheetTemp, sheetPath(out))
+    else rmSync(sheetPath(out), { force: true })
 
     const kokoro = findKokoro(env)
     const silent = scenes.filter((t) => t.silent !== undefined).map((t) => ({ scene: t.path, n: t.n, persona: t.persona?.name ?? null, line: t.scene.say ?? '', why: t.silent ?? '' }))
@@ -6634,6 +6685,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
       look: look.name,
       ...lookReport(worn),
       chapters: spans.map((c) => ({ title: c.title, start: c.start / 1000, end: c.end / 1000 })),
+      thumbs,
       scenes: scenes.map((t) => ({
         n: t.n,
         scene: t.path,
@@ -6651,7 +6703,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
       fallbacks,
       tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kokoro: 'why' in kokoro ? null : kokoro.version },
       voices: { made: voices.made, cached: voices.cached },
-      ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, total: sinceMs(t0) },
+      ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, thumbs: thumbsMs, total: sinceMs(t0) },
       bytes: statSync(out).size,
     }
     const reportFile = reportPath(out)
@@ -6661,7 +6713,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     for (const f of fallbacks) log(`reel: fallback: ${f.what}: ${f.used} (${f.why})`)
     const m = Math.floor(report.seconds / 60)
     const sec = (report.seconds - m * 60).toFixed(1).padStart(4, '0')
-    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${spans.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
+    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${spans.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}${thumbs ? `; thumbnails: ${sheetPath(out)}` : ''}`)
     return 0
   } catch (error) {
     // stopped by a signal: the stop says so, and removes what is held
@@ -6670,6 +6722,8 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   } finally {
     rmSync(temp, { force: true })
     dropPath(temp)
+    rmSync(sheetTemp, { force: true })
+    dropPath(sheetTemp)
     if (env.REEL_KEEP_WORK === '1') log(`reel: the work folder is kept: ${work}`)
     else rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     dropPath(work)
@@ -6791,4 +6845,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 ec972ce09f2cd49c40542e6dfdd06253a9561bfa401f6eae750fdbf5c6aca9ae · body c58e18fdec647582d940a80c487f09298265c4d3b212662e42b74d024336d151 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 ff4f4638411f6f2c9f71824b34da613cadb254d6a7f4e4a236433457cfdc29b8 · body d09740305d225da58a876dbad24419ae37792d354eba7d32e73075cf9096bf16 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
