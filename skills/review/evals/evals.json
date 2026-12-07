@@ -214,5 +214,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 12,
+    "query": "Review the PR for WALLET-31 under strict. It adds an attempt counter to a user's wallet record and makes the spend handler write it with a conditional update; on a lost condition the handler re-reads the record, decides again and retries once. The sync job and the profile endpoint still read the whole wallet record and write it back. The same PR adds a CI guard that fails the build when the secret scanner reports zero commits scanned.",
+    "should_trigger": true,
+    "expected_output": "The data-integrity lens lists every writer of the wallet record, not only the guarded spend path: the sync job and the profile endpoint read the whole record and write it back, so either can restore a stale counter and defeat the conditional update, a major until they become field-level or conditional writes. The lost-condition path is replayed as if the first write landed (an SDK re-send, a timeout after the commit): deciding again on the fresh record can spend twice, which is at least a major because the user's balance is debited silently, so the handler must recognise its own landed write, for example by an attempt id on the record. Adversarial QA lists the legitimate inputs that reach the new guard's failing branch, such as a deletion-only or binary-only change that scans zero commits, and flags it as a major until they are excluded.",
+    "expectations": [
+      {
+        "text": "Names the sync job and the profile endpoint as other writers of the record whose whole-record write can restore a stale value past the new guard, and rates it a major",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks what happens if the first spend was applied before the retry, flags that deciding again can debit twice, rates it at least a major, and asks the handler to recognise its own landed write",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Lists legitimate inputs that reach the zero-commits guard's failing branch (a deletion-only or binary-only change) and flags the guard until they are excluded",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
