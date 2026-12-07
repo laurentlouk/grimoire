@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.83.1 — Sigma's linear-time tests check how the time grows, not a fixed budget, so a loaded machine no longer fails them
+
+- **Two tests failed on a loaded machine while the code was linear.** `data-record.test.mjs` scanned a million characters in under 1,000 ms, and took 1,130 to 1,537 ms while the load average was 11 to 49. `reach.test.mjs` read a file of 40,000 unfinished imports under the same kind of budget. Both guard against a quadratic blow-up that came back once: an email pattern with an unbounded local part, and an import pattern that spanned a clause.
+- **The check is now how the time grows** (`tools/sigma/tests/growth.mjs`). Each test times the code on an input and on one 4 times as large, alternating the two so a burst of load slows both, and keeps the fastest of each. Linear work takes about 4 times as long and quadratic work about 16 times, so the limit is 8. It stops at the first pair within it, after at most 5. Work too fast to time well (under 2 ms) is floored, so it cannot fail.
+- **What it was checked against.** On the real code, 100 checks out of 100 passed on their first pair at a load average of 13 on 10 cores, with ratios from 0.3 to 4.5 (median 3.8). With the unbounded email pattern put back, each of its three shapes took 16.0 to 16.1 times as long and failed. With the old import pattern put back, the import check took 16.0 times as long and failed.
+- **Tests**: `data-record.test.mjs`'s scan check (four shapes, 12.5 KB against 50 KB) and `reach.test.mjs`'s import check (10,000 against 40,000 unfinished imports) use `growth`, and still check that the large input finds nothing.
+
 ## 0.83.0 — Styled reels 3, screens full frame: a lead-in, the wipe from before to after, and the cursor's ring on what changed
 
 A screen filled the frame, but it showed its before and after side by side, and nothing pointed at what changed. Now a screen leads in, shows its before, wipes to its after in place, and rings what changed. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 3 of 5 (D5, D11).
