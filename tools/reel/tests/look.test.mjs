@@ -373,6 +373,64 @@ linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
   assert.equal(reel.setOf({ ...lookOf('no-face').look, name: 'no-face' }).tone, 'dark')
 })
 
+test('a grey app\'s set casts no light: its accent and tones are grimoire\'s fallbacks, and the field stays calm, each unlit place named', () => {
+  const none = 'of its slate, green, violet and amber, none is the look\'s own colour: each fell back or is a grey'
+  const set = setOfLook(lookOf('grey'))
+  assert.deepEqual(set, {
+    tone: 'light',
+    field: '#fafafa',
+    lights: [null, null, null],
+    contrast: { 'ink/set': 16.1, 'ink/glass': 15.55 },
+    from: 'the grey look: the field from its background, no light, the glass from its panel',
+    fallbacks: [
+      { what: 'set.lights[0]', used: 'unlit', why: 'the accent is grimoire\'s, not the look\'s own (look.red fell back)' },
+      { what: 'set.lights[1]', used: 'unlit', why: none },
+      { what: 'set.lights[2]', used: 'unlit', why: none },
+    ],
+  })
+  // the field alone: its background, faded down from a touch of its panel
+  const page = firstPage({ ...lookOf('grey').look, name: 'grey', set })
+  assert.ok(page.includes('\n.set{position:absolute;inset:0;background:\nlinear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}\n.cam{'))
+  // a grey accent casts no light either, and the first two tones of its own light the rest: here its amber alone
+  const fell = ['slate', 'green', 'violet'].map((k) => ({ what: `look.${k}`, used: G[k], why: 'no colour of the palette lies near its hue' }))
+  assert.deepEqual(reel.setOf({ ...G, name: 'mono', red: '#737373' }, fell), {
+    tone: 'light',
+    field: G.bg,
+    lights: [null, lit('amber', G.amber, 20), null],
+    contrast: { 'ink/set': 12.16, 'ink/glass': 15.28 },
+    from: 'the mono look: the field from its background, the light from its amber, the glass from its panel',
+    fallbacks: [
+      { what: 'set.lights[0]', used: 'unlit', why: 'the accent, #737373, is a grey (chroma 0, under 20)' },
+      { what: 'set.lights[2]', used: 'unlit', why: 'of its slate, green, violet and amber, only its amber is the look\'s own colour: the others fell back or are grey' },
+    ],
+  })
+})
+
+test('the set keeps the ink at the 4.5:1 floor: its lights dim a quarter at a time, and an ink no set can carry is named', () => {
+  // a grey ink, 5.1:1 on grimoire's field: at full strength the slate's light takes it to 4.03:1, at half it holds
+  assert.deepEqual(reel.setOf({ ...G, name: 'grey-ink', ink: '#666666' }), {
+    tone: 'light',
+    field: G.bg,
+    lights: [lit('red', G.red, 8), lit('slate', G.slate, 10), lit('green', G.green, 9)],
+    contrast: { 'ink/set': 4.64, 'ink/glass': 5.37 },
+    from: `the grey-ink look: the field from its background, ${FULLY_LIT}, the glass from its panel`,
+    fallbacks: [{ what: 'set.lights', used: 'at 50% of their strength', why: 'at full strength the ink reads at 4.03:1 on the set where it is most lit, under the 4.5:1 floor' }],
+  })
+  // an ink that fails on the field itself: every light goes, and what still fails is named, never left silent
+  assert.deepEqual(reel.setOf({ ...G, name: 'pale-ink', ink: '#999999' }), {
+    tone: 'light',
+    field: G.bg,
+    lights: [null, null, null],
+    contrast: { 'ink/set': 2.53, 'ink/glass': 2.73 },
+    from: 'the pale-ink look: the field from its background, no light, the glass from its panel',
+    fallbacks: [
+      { what: 'set.lights', used: 'unlit', why: 'at full strength the ink reads at 2:1 on the set where it is most lit, under the 4.5:1 floor' },
+      { what: 'contrast.ink/set', used: '#999999 on the set, unlit', why: 'it reads at 2.53:1, under the 4.5:1 floor' },
+      { what: 'contrast.ink/glass', used: '#999999 on the glass, unlit', why: 'it reads at 2.73:1, under the 4.5:1 floor' },
+    ],
+  })
+})
+
 test('reel look writes the look file and names its fallbacks; a call or a file it cannot read is refused', async () => {
   const dir = temp('cli')
   const capture = path.join(dir, 'captures', 'shop', 'site', 'data')

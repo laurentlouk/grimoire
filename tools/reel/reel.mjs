@@ -2389,6 +2389,14 @@ function lookOfCatalog(raw, { catalog, root, name }) {
 /** Pixels between two points of the frame where the ink's contrast on the set is read. */
 const SET_STEP = 24
 
+/**
+ * The tones that light the set beside the accent, in the order they are taken: the first two the look
+ * gives itself. The slate and the green come first, as in grimoire's set. The amber comes last: it
+ * marks what waits on the owner, and a set lit by it reads as a warning.
+ */
+const LIGHT_TONES = ['slate', 'green', 'violet', 'amber']
+/** How the set's lights dim, a share of their strength, while the ink reads under the floor where the set is most lit. */
+const LIGHT_DIMS = [1, 0.75, 0.5, 0.25, 0]
 /** What the set's `from` calls each light's token. */
 const LIGHT_SAID = { red: 'its accent', slate: 'its slate', green: 'its green', violet: 'its violet', amber: 'its amber' }
 /** "a", "a and b", "a, b and c". */
@@ -2430,18 +2438,47 @@ function setOf(look, fallbacks = []) {
   const fell = new Set(fallbacks.map((f) => f.what))
   const fellBack = (k) => (fell.has(`look.${k}`) ? ` (look.${k} fell back)` : '')
   const tone = isDarkColor(look.bg) ? 'dark' : 'light'
-  const picks = ['red', 'slate', 'green']
+  // only the look's own colours light it: a token its look file names as a fallback is grimoire's,
+  // and a grey's hue means nothing. A place with none stays unlit, and the field shows there.
+  const own = (k) => !fell.has(`look.${k}`) && lchOf(look[k]).c >= TONE_CHROMA
+  const tones = LIGHT_TONES.filter(own)
+  const picks = [own('red') ? 'red' : null, tones[0] ?? null, tones[1] ?? null]
+  const fallen = []
+  if (picks[0] === null)
+    fallen.push({ what: 'set.lights[0]', used: 'unlit', why: fell.has('look.red') ? 'the accent is grimoire\'s, not the look\'s own (look.red fell back)' : `the accent, ${look.red}, is a grey (chroma ${Math.round(lchOf(look.red).c)}, under ${TONE_CHROMA})` })
+  const fewTones = tones[0] === undefined ? 'none is the look\'s own colour: each fell back or is a grey' : `only its ${tones[0]} is the look's own colour: the others fell back or are grey`
+  for (const i of [1, 2]) if (picks[i] === null) fallen.push({ what: `set.lights[${i}]`, used: 'unlit', why: `of its slate, green, violet and amber, ${fewTones}` })
   const scale = tone === 'dark' ? DARK_LIGHT : 1
-  const lights = picks.map((token, i) => ({ token, color: look[token], strength: Number(((LIGHT_PLACES[i]?.strength ?? 0) * scale).toFixed(3)) }))
-  const ink = inkOnSet(look, lights)
+  const cast = (dim) =>
+    picks.map((token, i) => (token === null || dim === 0 ? null : { token, color: look[token], strength: Number(((LIGHT_PLACES[i]?.strength ?? 0) * scale * dim).toFixed(3)) }))
+
+  // The ink must read at the floor on the set, and on its glass, where the set is most lit: the lights
+  // dim until it does. When even an unlit set cannot carry it, what still fails is named.
+  const full = inkOnSet(look, cast(1))
+  let lights = cast(1)
+  let ink = full
+  let dim = 1
+  for (const d of picks.some((t) => t !== null) ? LIGHT_DIMS : [1]) {
+    dim = d
+    lights = cast(d)
+    ink = d === 1 ? full : inkOnSet(look, lights)
+    if (ink.set >= CONTRAST_FLOOR && ink.glass >= CONTRAST_FLOOR) break
+  }
+  if (dim < 1) {
+    const where = full.set <= full.glass ? 'on the set' : 'on its glass'
+    fallen.push({ what: 'set.lights', used: dim === 0 ? 'unlit' : `at ${dim * 100}% of their strength`, why: `at full strength the ink reads at ${roundRatio(Math.min(full.set, full.glass))}:1 ${where} where it is most lit, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  for (const [pair, ratio, on] of [['ink/set', ink.set, 'the set'], ['ink/glass', ink.glass, 'the glass']]) {
+    if (ratio < CONTRAST_FLOOR) fallen.push({ what: `contrast.${pair}`, used: `${look.ink} on ${on}, unlit`, why: `it reads at ${roundRatio(ratio)}:1, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
   const lit = lights.flatMap((l) => (l ? [LIGHT_SAID[l.token]] : []))
   return {
     tone,
     field: look.bg,
     lights,
     contrast: { 'ink/set': roundRatio(ink.set), 'ink/glass': roundRatio(ink.glass) },
-    from: `the ${look.name} look: the field from its background${fellBack('bg')}, the light from ${listed(lit)}, the glass from its panel${fellBack('panel')}`,
-    fallbacks: [],
+    from: `the ${look.name} look: the field from its background${fellBack('bg')}, ${lit.length > 0 ? `the light from ${listed(lit)}` : 'no light'}, the glass from its panel${fellBack('panel')}`,
+    fallbacks: fallen,
   }
 }
 
@@ -7019,4 +7056,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 6b84c028d278333ae78df02c0865555fb16e0970cad45ed6b8bc653fc3c18000 · body 9ebd018e0765ccbe50a4c402972d086220ee783e1f207c8176e4c3118860d35e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 dbff36f73f83b1d8512222b749261244f7df02189c6f1c91df5ee3a189a7f4ff · body a60f12fb50e7c863ca609123ed3c28e7eb06dfc4ae1b9924e88442a69db996d4 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
