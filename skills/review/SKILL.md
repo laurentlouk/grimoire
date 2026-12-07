@@ -47,8 +47,8 @@ The repository's own rules are part of the issue. The spec hawk reads its `AGENT
 A panel of lenses, run in parallel. Each lens is applied only to the repositories it fits, and each fails only on blocker or major findings.
 
 - **Reliability and release readiness**: hot paths, query patterns, backpressure, backwards compatibility, deploy ordering.
-- **Eventing and data integrity**: idempotency, ordering and replay, migration drift.
-- **Adversarial QA**: races, offline, forged input, abuse vectors. Also a new limit or check that a retry, resend or second path skips, or that runs after what it guards, or on a different reading of the input than the use it guards (a text filter in front of an engine that splits statements differently). Plus dead code the change left behind.
+- **Eventing and data integrity**: idempotency, ordering and replay, migration drift. Also every other writer of a record whose invariant the change tightens, and a retry or re-decide that does not recognise its own landed write. A path that can debit twice is at least a major, however narrow.
+- **Adversarial QA**: races, offline, forged input, abuse vectors. Also a new limit or check that a retry, resend or second path skips, or that runs after what it guards, or on a different reading of the input than the use it guards (a text filter in front of an engine that splits statements differently). Also a new fail-closed check that a legitimate input fails (empty, deleted-only, binary-only, first run). Plus dead code the change left behind.
 - **Cross-repo contracts**: both sides agree, release ordering stated.
 - **Human interface craft.**
 - **Accessibility.**
