@@ -17,9 +17,9 @@ const SNAPSHOT = {
     object('levels/lvl-1.png', 90_000, 1148, 860),
     object('levels/lvl-1-small.png', 9_000, 287, 215),
     object('levels-lock/lvl-1.png', 80_000, 1148, 860),
-    object('participates/orbitNewbie.png', 70_000, 1181, 877),
-    object('boosters/booster-1.png', 60_000, 1148, 860),
-    object('boosters/booster-1-small.png', 6_000, 287, 215),
+    object('participates/guildNewbie.png', 70_000, 1181, 877),
+    object('bonuses/bonus-1.png', 60_000, 1148, 860),
+    object('bonuses/bonus-1-small.png', 6_000, 287, 215),
     object('coin/coin.png', 50_000, 1188, 892),
   ],
 }
@@ -30,8 +30,8 @@ const BUILDERS = [
     urls: ['https://asset.example.com/levels/lvl-1.png', 'https://asset.example.com/levels/lvl-1-small.png', 'https://asset.example.com/levels-lock/lvl-1.png', 'https://asset.example.com/levels-lock/mystery.png'],
     calledFrom: ['components/atoms/pill/pill.tsx'], componentIds: ['components/atoms/pill/pill.tsx#Pill'],
   },
-  { id: 'trophy-icon', symbol: 'getTrophyIconUrl', file: 'constants/achievements.ts', line: 138, keys: 'backend-catalog', urls: ['https://asset.example.com/participates/orbitNewbie.png'], calledFrom: [], componentIds: [] },
-  { id: 'booster-artwork', symbol: 'boosterArtworkUri', file: 'utils/wallet/booster-artwork.ts', line: 38, keys: 'code', urls: ['https://asset.example.com/boosters/booster-1.png'], calledFrom: [], componentIds: [] },
+  { id: 'reward-icon', symbol: 'getRewardIconUrl', file: 'constants/milestones.ts', line: 138, keys: 'backend-catalog', urls: ['https://asset.example.com/participates/guildNewbie.png'], calledFrom: [], componentIds: [] },
+  { id: 'bonus-artwork', symbol: 'bonusArtworkUri', file: 'utils/wallet/bonus-artwork.ts', line: 38, keys: 'code', urls: ['https://asset.example.com/bonuses/bonus-1.png'], calledFrom: [], componentIds: [] },
 ]
 
 let built = null
@@ -61,8 +61,8 @@ test("has a section per folder in the order the build config gives, with the cou
   assert.deepEqual(texts(doc.querySelectorAll('.ds-level > h2')), [
     'Levels2 assets',
     'Levels locked2 assets, 1 missing',
-    'Trophies: participates1 asset',
-    'Boosters2 assets, 1 unused',
+    'Rewards: participates1 asset',
+    'Bonuses2 assets, 1 unused',
     'Coin1 asset, 1 unused',
   ])
 })
@@ -88,10 +88,10 @@ test('flags what the code builds and the bucket lacks, and what the bucket has a
   assert.equal(missing.querySelector('img'), null)
   assert.equal(missing.querySelector('.variant-missing')?.textContent, 'Not in the bucket: levels-lock/mystery.png')
   assert.deepEqual(texts(frameOf(doc, 'coin/coin').querySelectorAll('.badge')), ['unused'])
-  // The small twin of the booster art is the one nothing builds.
-  const booster = frameOf(doc, 'boosters/booster-1')
+  // The small twin of the bonus art is the one nothing builds.
+  const bonus = frameOf(doc, 'bonuses/bonus-1')
   assert.deepEqual(
-    [...booster.querySelectorAll('.variant')].map((v) => texts(v.querySelectorAll('.variant-label, .badge'))),
+    [...bonus.querySelectorAll('.variant')].map((v) => texts(v.querySelectorAll('.variant-label, .badge'))),
     [['full · 1148×860'], ['small · 287×215', 'unused']],
   )
   assert.deepEqual(texts(frameOf(doc, 'levels/lvl-1').querySelectorAll('.badge')), [])
@@ -136,7 +136,7 @@ test('marks what matches the search, by name, key, builder or story', { skip: NE
   const doc = openSite('#/assets')
   const search = doc.querySelector('input[type="search"]')
   for (const [query, expected] of [
-    ['orbitnewbie', ['participates/orbitNewbie']],
+    ['guildnewbie', ['participates/guildNewbie']],
     ['getimageuri', ['levels/lvl-1', 'levels-lock/lvl-1', 'levels-lock/mystery']],
     ['atoms-pill--time', ['levels/lvl-1']],
   ]) {

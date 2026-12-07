@@ -352,8 +352,8 @@ function requestKey(kind, request) {
 //    "otherwise": "default",                       // or "hold"; "default" when left out
 //    "recorded": { "from": "http://localhost:8080/graphql", "at": "2026-12-04T10:00:00.000Z" },
 //    "answers": [
-//      { "request": { "operation": "Orbit", "variables": { "id": "o1" } },          // a GraphQL source
-//        "response": { "status": 200, "json": { "data": { "orbit": null } } } },
+//      { "request": { "operation": "Guild", "variables": { "id": "o1" } },          // a GraphQL source
+//        "response": { "status": 200, "json": { "data": { "guild": null } } } },
 //      { "request": { "method": "GET", "path": "/v1/posts", "query": "a=1" },        // any other source
 //        "response": { "status": 500, "text": "boom" } },
 //      { "request": { "method": "POST", "path": "/v1/search", "bodySha256": "bbd4cc666967b857" }, "hold": true }
@@ -882,8 +882,8 @@ function replayedSources(dataSources, data, warn) {
 //  A state is a page opened at a path, in a viewport: one per locale value when the route has the
 //  locale segment (`/[lng]/about` → `/en/about`, `/fr/about`). A page that needs data (it reaches a
 //  data source, or its path has another dynamic segment) is captured once per data scenario that
-//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
-//  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
+//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/guild/[[...slug]]` with
+//  `slug: ['o1']` → `/en/guild/o1`) and the fixture server answers its data from that scenario. A
 //  page is not captured, and is listed with why, when:
 //    • it renders from a folder the board leaves out (creative development, the setup's answer): it,
 //      or one of its layouts, imports that folder directly. Shared UI borrowing a helper from it does not count;
@@ -1945,7 +1945,7 @@ const routePathOf = (file, dir) => {
 /**
  * The folder or group a route lives in, below the app's root group:
  * `app/(app)/(tabs)/chat.tsx` → `tabs`, `app/auth/login.tsx` → `auth`. A route
- * with no folder of its own (`app/(app)/orbit.tsx`) is `standalone`.
+ * with no folder of its own (`app/(app)/guild.tsx`) is `standalone`.
  */
 const areaCandidateOf = (file, dir) => {
   const segments = routeSegments(file, dir)
@@ -2070,7 +2070,7 @@ const screenCaptureOf = (
 
 /**
  * The last resort between routes that reach exactly as much: the story's title
- * names one of them (`Screens/OrbitDetail` and `/orbit`).
+ * names one of them (`Screens/GuildDetail` and `/guild`).
  */
 const titleNames = (title, route) => {
   const squashed = (title ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -12691,4 +12691,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 fb9c74fcc98b38eb8e9d092c383838a4e2fefe8ce70b523b32bbaddfb5a78488 · body 1267955954f2a14c6b01c4c5614caad12da4537ed5a80e42635b00b2eb5ac86c · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 eb3b0be7fd31974bc6eaaf8b15cb7999ddaf5e9c15681675103032f6b23caa45 · body 1cb47787801110629b6838bea52eb061ff54714a90d89d5c644f2ee3d9823839 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

@@ -14,14 +14,14 @@ const TREE = {
   window: WINDOW,
   root: {
     type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 402, height: 874 },
-    children: [{ type: 'RCTText', testID: null, className: null, style: {}, text: 'x', owners: ['OrbitActionsSheet', 'ShareSheet'], box: { x: 20, y: 500, width: 360, height: 300 }, children: [] }],
+    children: [{ type: 'RCTText', testID: null, className: null, style: {}, text: 'x', owners: ['GuildActionsSheet', 'ShareSheet'], box: { x: 20, y: 500, width: 360, height: 300 }, children: [] }],
   },
 }
 
 let built = null
 const catalog = () => (built ??= catalogOf({ root: SCREENS_APP, manifest: SCREENS_MANIFEST, treeOf: () => TREE }))
 
-const ORBIT = 'app/(app)/orbit.tsx'
+const GUILD = 'app/(app)/guild.tsx'
 
 const openSite = (hash) => openSiteOn(catalog(), SCREENS_MANIFEST, hash)
 
@@ -38,7 +38,7 @@ const type = (doc, value) => {
 }
 
 const backFrom = async (doc) => {
-  click(doc, frame(doc, '/orbit').querySelector('a.variant-image'))
+  click(doc, frame(doc, '/guild').querySelector('a.variant-image'))
   doc.defaultView.dispatchEvent(new doc.defaultView.HashChangeEvent('hashchange'))
   await new Promise((resolve) => setTimeout(resolve, 50))
   return doc.querySelector('.story header a')
@@ -55,7 +55,7 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
       'Profile2 screens, 1 without a story',
       'Screen stories no route claims3 stories',
     ])
-    assert.deepEqual(texts(doc.querySelectorAll('.sc-level .sc-frame .frame-title')), ['/  (tabs)', '/orbit', '/auth/sign-up', '/profile/edit'])
+    assert.deepEqual(texts(doc.querySelectorAll('.sc-level .sc-frame .frame-title')), ['/  (tabs)', '/guild', '/auth/sign-up', '/profile/edit'])
     assert.equal(doc.body.textContent.includes('Board'), false)
   })
 
@@ -74,30 +74,30 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
 
   test('shows every variant of a screen as the whole window at its natural size, then its modals beside them', () => {
     const doc = openSite('#/screens')
-    const orbit = frame(doc, '/orbit')
-    assert.deepEqual(texts(orbit.querySelectorAll('.sc-variants .variant-label')), ['Joinable', 'Locked orbit'])
+    const guild = frame(doc, '/guild')
+    assert.deepEqual(texts(guild.querySelectorAll('.sc-variants .variant-label')), ['Joinable', 'Locked guild'])
     assert.deepEqual(
-      [...orbit.querySelectorAll('.sc-variants img')].map((img) => [img.getAttribute('src'), img.getAttribute('style')]),
+      [...guild.querySelectorAll('.sc-variants img')].map((img) => [img.getAttribute('src'), img.getAttribute('style')]),
       [
-        ['../images/orbitjoinios.png', 'width:402px;height:874px'],
-        ['../images/orbitlockios.png', 'width:402px;height:874px'],
+        ['../images/guildjoinios.png', 'width:402px;height:874px'],
+        ['../images/guildlockios.png', 'width:402px;height:874px'],
       ],
     )
     assert.deepEqual(
-      [...orbit.querySelectorAll('.sc-variants a.variant-image')].map((a) => a.getAttribute('href')),
-      ['#/story/ios/screens-orbit--joinable', '#/story/ios/screens-orbit--locked'],
+      [...guild.querySelectorAll('.sc-variants a.variant-image')].map((a) => a.getAttribute('href')),
+      ['#/story/ios/screens-guild--joinable', '#/story/ios/screens-guild--locked'],
     )
-    assert.deepEqual(texts(orbit.querySelectorAll('.sc-modals-head')), ['Modals and sheets'])
-    assert.deepEqual(texts(orbit.querySelectorAll('.sc-modal-title')), ['OrbitActionsSheet'])
-    assert.deepEqual(texts(orbit.querySelectorAll('.sc-modal .variant-label')), ['Default', 'Open'])
-    const actions = catalog().components.find((c) => c.name === 'OrbitActionsSheet')
+    assert.deepEqual(texts(guild.querySelectorAll('.sc-modals-head')), ['Modals and sheets'])
+    assert.deepEqual(texts(guild.querySelectorAll('.sc-modal-title')), ['GuildActionsSheet'])
+    assert.deepEqual(texts(guild.querySelectorAll('.sc-modal .variant-label')), ['Default', 'Open'])
+    const actions = catalog().components.find((c) => c.name === 'GuildActionsSheet')
     assert.deepEqual(
-      [...orbit.querySelectorAll('.sc-modal img')].map((img) => img.getAttribute('src')),
+      [...guild.querySelectorAll('.sc-modal img')].map((img) => img.getAttribute('src')),
       (actions?.variants ?? []).map((v) => v.captures.ios?.cropImage ?? ''),
     )
     assert.deepEqual(
-      [...orbit.querySelectorAll('.sc-modal a.variant-image')].map((a) => a.getAttribute('href')),
-      ['#/story/ios/organisms-orbitactionssheet--default', '#/story/ios/organisms-orbitactionssheet--open'],
+      [...guild.querySelectorAll('.sc-modal a.variant-image')].map((a) => a.getAttribute('href')),
+      ['#/story/ios/organisms-guildactionssheet--default', '#/story/ios/organisms-guildactionssheet--open'],
     )
     assert.equal(frame(doc, '/profile/edit').querySelector('.sc-modals'), null)
   })
@@ -105,27 +105,27 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
   test('switches platform: a variant shows what that platform captured, or why not', () => {
     const doc = openSite('#/screens')
     click(doc, button(doc, 'Android'))
-    const orbit = frame(doc, '/orbit')
-    assert.deepEqual([...orbit.querySelectorAll('.sc-variants img')].map((img) => img.getAttribute('src')), ['../images/orbitjoinand.png'])
-    assert.deepEqual(texts(orbit.querySelectorAll('.sc-variants .variant-missing')), ['Not captured: failed'])
-    assert.deepEqual(texts(orbit.querySelectorAll('.sc-modal .variant-missing')), ['Not captured on Android'])
+    const guild = frame(doc, '/guild')
+    assert.deepEqual([...guild.querySelectorAll('.sc-variants img')].map((img) => img.getAttribute('src')), ['../images/guildjoinand.png'])
+    assert.deepEqual(texts(guild.querySelectorAll('.sc-variants .variant-missing')), ['Not captured: failed'])
+    assert.deepEqual(texts(guild.querySelectorAll('.sc-modal .variant-missing')), ['Not captured on Android'])
     assert.deepEqual(texts(frame(doc, '/profile/edit').querySelectorAll('.variant-missing')), ['Not in this capture on Android'])
   })
 
   test('opens a side panel on a frame title: route, file, variants, modals and the components it uses', () => {
     const doc = openSite('#/screens')
-    click(doc, frame(doc, '/orbit').querySelector('.frame-title'))
+    click(doc, frame(doc, '/guild').querySelector('.frame-title'))
     const panel = doc.querySelector('.ds-panel')
     assert.equal(panel.hidden, false)
-    assert.equal(panel.querySelector('h2')?.textContent, '/orbit')
+    assert.equal(panel.querySelector('h2')?.textContent, '/guild')
     assert.deepEqual(texts(panel.querySelectorAll('.ds-panel-head .badge')), ['Standalone'])
-    assert.deepEqual(texts(panel.querySelectorAll('.kv .k, .kv code')), ['Route', '/orbit', 'File', 'app/(app)/orbit.tsx', 'Area', 'standalone'])
+    assert.deepEqual(texts(panel.querySelectorAll('.kv .k, .kv code')), ['Route', '/guild', 'File', 'app/(app)/guild.tsx', 'Area', 'standalone'])
     assert.deepEqual(texts(panel.querySelectorAll('.ds-section > h2')), ['Overview', 'Variants (2)', 'Modals and sheets (1)', 'Components it imports (1)', 'Components it reaches (4)'])
     assert.deepEqual(
       [...panel.querySelectorAll('.variant-row')].map((row) => texts(row.querySelectorAll('a, span'))),
       [
         ['Joinable', 'shares its components'],
-        ['Locked orbit', 'shares its components'],
+        ['Locked guild', 'shares its components'],
       ],
     )
     const linksIn = (title) => {
@@ -133,11 +133,11 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
       return [...(section?.querySelectorAll('a') ?? [])].map((a) => [a.textContent, a.getAttribute('href')])
     }
     assert.deepEqual(linksIn('Modals'), [
-      ['OrbitActionsSheet', '#/design-system?focus=components%2Forganisms%2Forbit-actions-sheet%2Forbit-actions-sheet.tsx%23OrbitActionsSheet&panel=1'],
+      ['GuildActionsSheet', '#/design-system?focus=components%2Forganisms%2Fguild-actions-sheet%2Fguild-actions-sheet.tsx%23GuildActionsSheet&panel=1'],
     ])
-    assert.deepEqual(linksIn('Components it imports').map(([name]) => name), ['OrbitPane'])
-    assert.deepEqual(linksIn('Components it reaches').map(([name]) => name), ['Modal', 'OrbitHeader', 'OrbitActionsSheet', 'ShareSheet'])
-    assert.equal(frame(doc, '/orbit').classList.contains('selected'), true)
+    assert.deepEqual(linksIn('Components it imports').map(([name]) => name), ['GuildPane'])
+    assert.deepEqual(linksIn('Components it reaches').map(([name]) => name), ['GuildHeader', 'Modal', 'GuildActionsSheet', 'ShareSheet'])
+    assert.equal(frame(doc, '/guild').classList.contains('selected'), true)
   })
 
   test('flags a modal route in its frame and panel, and a screen with no story in its panel', () => {
@@ -151,9 +151,9 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
   })
 
   test('opens straight on a screen from the hash, panel closed unless asked', () => {
-    const doc = openSite(`#/screens?focus=${encodeURIComponent(ORBIT)}`)
+    const doc = openSite(`#/screens?focus=${encodeURIComponent(GUILD)}`)
     assert.equal(doc.querySelector('.ds-panel').hidden, true)
-    assert.equal(frame(doc, '/orbit').classList.contains('selected'), true)
+    assert.equal(frame(doc, '/guild').classList.contains('selected'), true)
   })
 
   test('marks what a search finds, a tag included, and dims the rest', () => {
@@ -161,7 +161,7 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
     type(doc, 'chat')
     assert.deepEqual(texts(doc.querySelectorAll('.ds-frame.match')), ['/chat  (tabs)'])
     type(doc, 'joinable')
-    assert.deepEqual(texts(doc.querySelectorAll('.ds-frame.match .frame-title')), ['/orbit'])
+    assert.deepEqual(texts(doc.querySelectorAll('.ds-frame.match .frame-title')), ['/guild'])
     type(doc, '')
     assert.equal(doc.querySelectorAll('.ds-frame.match').length, 0)
   })
@@ -177,16 +177,16 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
   })
 
   test('brings a story opened from a screen back to the canvas, on the screen you were at', async () => {
-    const doc = openSite(`#/screens?focus=${encodeURIComponent(ORBIT)}&panel=1`)
+    const doc = openSite(`#/screens?focus=${encodeURIComponent(GUILD)}&panel=1`)
     const back = await backFrom(doc)
     assert.equal(back?.textContent, '← Screens')
-    assert.equal(back?.getAttribute('href'), `#/screens?focus=${encodeURIComponent(ORBIT)}&panel=1`)
+    assert.equal(back?.getAttribute('href'), `#/screens?focus=${encodeURIComponent(GUILD)}&panel=1`)
   })
 
   test('brings it back with the panel as you left it, and to the plain canvas when nothing was selected', async () => {
-    const closed = openSite(`#/screens?focus=${encodeURIComponent(ORBIT)}&panel=1`)
+    const closed = openSite(`#/screens?focus=${encodeURIComponent(GUILD)}&panel=1`)
     click(closed, button(closed, '×'))
-    assert.equal((await backFrom(closed))?.getAttribute('href'), `#/screens?focus=${encodeURIComponent(ORBIT)}`)
+    assert.equal((await backFrom(closed))?.getAttribute('href'), `#/screens?focus=${encodeURIComponent(GUILD)}`)
     const plain = openSite('')
     assert.equal((await backFrom(plain))?.getAttribute('href'), '#/screens')
   })

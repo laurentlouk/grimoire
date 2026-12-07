@@ -8,11 +8,11 @@ The graph page's Data tab draws each SQL store as an ERD: tables as boxes, forei
 - **DynamoDB tables** are drawn as a grid of key cards. `render.mjs:556` packs every `dynamodb` store as `cards` with no layout (`render.mjs:642-650`).
 - **Redis key spaces** are drawn as one card with their templates as a prefix tree (`data-view.mjs:590`).
 
-Nothing joins one table to another. On the probed project, `infra:dynamodb` holds 21 tables, 17 of them bound to item types, and a message's `orbit_id`, a report's `reported_orbit_id` and a participant's `user_id` all point somewhere. The page draws 21 separate cards.
+Nothing joins one table to another. On the probed project, `infra:dynamodb` holds 21 tables, 17 of them bound to item types, and a message's `guild_id`, a report's `reported_guild_id` and a participant's `user_id` all point somewhere. The page draws 21 separate cards.
 
 Relations are also lost where they already exist.
 - **Refined relations.** A refined relation on a key-value table is checked (`check.mjs:405`), but only SQL stores attach it as a line: `packStore` adds it through its `else` branch (`render.mjs:624`). On a key card it is only listed.
-- **Lineage.** It is drawn as one isolated row per claim, two boxes and an arrow (`lineageSvg`, `data-view.mjs:815`), never inside a store's drawing. So from DynamoDB's `orbit` you cannot see the Redis `{}orbit:{orbit_id}` that mirrors it.
+- **Lineage.** It is drawn as one isolated row per claim, two boxes and an arrow (`lineageSvg`, `data-view.mjs:815`), never inside a store's drawing. So from DynamoDB's `guild` you cannot see the Redis `{}guild:{guild_id}` that mirrors it.
 
 ## Goals
 
@@ -70,9 +70,9 @@ Relations are also lost where they already exist.
 - The legend names all three. The page and `graph_data` use the same words.
 
 **D4. The lead rule: deterministic, same repository only.** *(owner)*
-- **Candidates.** An attribute (declared, or a bound item's field; for a nested one, its last segment), or a key template's placeholder, whose name splits into words ending in `id` (`orbit_id`, `orbitId`, `actor_user_id`).
+- **Candidates.** An attribute (declared, or a bound item's field; for a nested one, its last segment), or a key template's placeholder, whose name splits into words ending in `id` (`guild_id`, `guildId`, `actor_user_id`).
 - **Stems.** The words before `id`, tried from the longest suffix to the shortest (`actoruser`, then `user`). Letter case and `_` are ignored; a trailing `s` or `ies` is dropped on both sides. *(Amended after the review of 2026-11-20: a table matches in its singular forms, `addresses` and `movies` included; a schema-qualified table by its table part; a column named exactly like another table's whole one-column key is a lead to it; a placeholder is matched in the repositories that write its template; names over 128 characters or 8 words are none.)*
-- **Targets.** A table whose name stem matches. A name template is cut after its last unknown part (`{env}-{project}-orbit` → `orbit`); a name with no literal part has no stem. The target must be:
+- **Targets.** A table whose name stem matches. A name template is cut after its last unknown part (`{env}-{project}-guild` → `guild`); a name with no literal part has no stem. The target must be:
   - in the same store; or
   - in another store of the same repository; or
   - the logical table such a table belongs to.
@@ -85,9 +85,9 @@ Relations are also lost where they already exist.
 
   | Scope | Lines | Wrong | Missed |
   | --- | --- | --- | --- |
-  | Inside `infra:dynamodb` | 22 of 39 id-like attributes | 1: `user_likes.like_id` holds a user id (`user_like.rs:13,101`) | about 10 user references named by role (`owner_id` ×4, `sender_id`, `blocker_id`, `blocked_id`, `liker_id`, `reported_sender_id`) and the polymorphic `target_id` (`moderation_audit.rs:130`) |
-  | Redis placeholders → same repository (`{user_id}` ×4, `{orbit_id}`) | 5 | 0 | — |
-  | Redis placeholders → another repository (web's `{eventId}` → the backend's `events`) | 10 | all 10: web's `eventId` is a vote event read from a query parameter (`web/src/server/vote.ts:11`, `app/api/vote/snapshot/route.ts:26`); `events` holds async job statuses (`events.rs:30`) | — |
+  | Inside `infra:dynamodb` | 22 of 39 id-like attributes | 1: `user_likes.like_id` holds a user id (read in its entity file) | about 10 user references named by role (`owner_id` ×4, `sender_id`, `blocker_id`, `blocked_id`, `liker_id`, `reported_sender_id`) and the polymorphic `target_id` of an audit entity |
+  | Redis placeholders → same repository (`{user_id}` ×4, `{guild_id}`) | 5 | 0 | — |
+  | Redis placeholders → another repository (web's `{eventId}` → the backend's `events`) | 10 | all 10: web's `eventId` is a vote event read from a query parameter, in two of its routes; `events` holds async job statuses | — |
 
 - Rejected:
   - **Refined only.** The probed project's refine file has no relation, so its diagrams would draw no line until `/grimoire:data-model` runs.
@@ -110,16 +110,16 @@ Relations are also lost where they already exist.
 **D6. A Redis key space in diagram mode.**
 - **A key template is a box:**
   - its type badge (`hash`, `json`, `stream`…);
-  - its placeholders as key rows (`{orbit_id}`);
+  - its placeholders as key rows (`{guild_id}`);
   - its fields;
   - its lifetime, or the no-expiry lead.
 - **A search index is a box** with extracted lines to the templates its `PREFIX` covers (D3).
-- **Leads.** Placeholders draw leads (D4), mostly as stubs, since a cache is keyed by another store's ids. On the probed project, `backend:redis` gets 2 coverage lines and 5 lead stubs to `Users` and `Orbits`.
+- **Leads.** Placeholders draw leads (D4), mostly as stubs, since a cache is keyed by another store's ids. On the probed project, `backend:redis` gets 2 coverage lines and 5 lead stubs to `Users` and `Guilds`.
 - **Channels stay in the card.** They are pub/sub names, not stored data.
 - **The passport** is the template's row from the card: readers, writers, conflicts.
 
 **D7. Refining the links: no new claim kind, schema 1 unchanged.**
-- **Placeholders count as fields.** When a `relations` or `lineage` claim names a key template's placeholder, `fieldIn` (`check.mjs:358`) accepts it as one of the template's fields, so `backend:redis/{}orbit:{orbit_id}(orbit_id) → …/{env}-{project}-orbit(id)` can be claimed and checked. A citation still has to name it.
+- **Placeholders count as fields.** When a `relations` or `lineage` claim names a key template's placeholder, `fieldIn` (`check.mjs:358`) accepts it as one of the template's fields, so `backend:redis/{}guild:{guild_id}(guild_id) → …/{env}-{project}-guild(id)` can be claimed and checked. A citation still has to name it.
 - **`/grimoire:data-model` gains a step:** read the store's leads from `graph_data`, and confirm each one by the code that looks the target up with that attribute (the access patterns point to it). It writes a refined relation for:
   - every lead it confirms;
   - the real target of a lead it finds wrong (`like_id` → `user`);
@@ -154,7 +154,7 @@ Each is demoed on a fixture of its own and, read only, on the probed project.
 1. **DynamoDB diagram, refined lines.** D1, D2 compact, the key card as passport, refined relations drawn (D3), on every declaration of a logical table. An overlay switches to the cards. *Demo:* a fixture of three DynamoDB tables with two refined relations. the probed project's `infra:dynamodb` as 21 boxes and no line: the honest picture before leads.
 2. **Leads within a store.** `lib/data/links.mjs` (D4), dotted lines, a refined relation replacing a lead, `graph_data` listing leads and ambiguities (D8). *Demo:* the probed project's 22 lines, `like_id` drawn as a lead. On the fixture, a refined `like_id → user` replaces it.
 3. **The Fields switch and the overlays in the diagram.** D2's every-field rows, D9. *Demo:* a branch adding a GSI drawn green on its box, and a delta proposing a table drawn as a ghost box.
-4. **Stubs across stores** (D5), in every diagram including the SQL ERDs. *Demo:* the probed project's `orbit` ↔ `{}orbit:{orbit_id}` and `message` ↔ `chat_messages`, each opening the other store.
+4. **Stubs across stores** (D5), in every diagram including the SQL ERDs. *Demo:* the probed project's `guild` ↔ `{}guild:{guild_id}` and `message` ↔ `chat_messages`, each opening the other store.
 5. **Redis in diagram mode** (D6). *Demo:* `backend:redis` with its coverage lines and lead stubs. `web:redis` still opens as its tree.
 6. **Refining the links** (D7). Placeholders in the check, the data-model skill's new step and its eval. *Demo:* the fixture refined until no dotted line is left. The probed project's own refine pass is its owner's call.
 7. **SQL in the same system** (D10). Leads on un-keyed `*_id` columns, the shared legend and stubs on the ERDs. *Demo:* `fixtures/diagram`'s SQLite store: `orders.coupon_id`, `audit_log.actor_user_id` and `audit_log.order_id` dotted, the DynamoDB tables and key templates that name its tables as stubs.
@@ -162,7 +162,7 @@ Each is demoed on a fixture of its own and, read only, on the probed project.
 ## Edge cases and failure modes
 
 - **A name with no literal part,** or a Terraform `${…}` value no file states, gives no stem and no lead, never a guess.
-- **Two tables with one stem** (`orbit` and `orbits` in one store) make no lead. Both are listed as rivals.
+- **Two tables with one stem** (`guild` and `guilds` in one store) make no lead. Both are listed as rivals.
 - **The logical table.** A lead or refined line to a table with several declarations is drawn wherever both ends are declared. When the local store lacks the other end (the probed project's 6 tables only in prod), no line is drawn there, and no stub stands in for it.
 - **A refined relation that drifts** is never drawn, and the lead it replaced comes back. The drift is listed, as today.
 - **A large store** (more than 60 tables) starts as names. Lines still run between the named boxes; a focus or a search draws boxes with rows, as the SQL ERD does.
@@ -215,8 +215,8 @@ None. The design changes how the Data tab draws the model and adds a module insi
   - the compact box's rows against every field's (D2);
   - `graph.mjs data` (0.43.2): 8 stores, 12 logical tables, 25 refined claims, no relation among them.
 - **The probed project's code, read** to judge the leads:
-  - `backend/lib/src/db/entities/user_like.rs`, `events.rs`, `user.rs`, `moderation_audit.rs`, `message.rs`;
-  - `web/src/server/vote.ts` and its routes.
+  - the backend's entity files for likes, events, users, moderation audits and messages;
+  - the web app's vote handler and its routes.
 
 ## Self-answered questions
 

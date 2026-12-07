@@ -47,7 +47,7 @@ const screenCaptureOf = (
 
 /**
  * The last resort between routes that reach exactly as much: the story's title
- * names one of them (`Screens/OrbitDetail` and `/orbit`).
+ * names one of them (`Screens/GuildDetail` and `/guild`).
  */
 const titleNames = (title: string | null, route: string): boolean => {
   const squashed = (title ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')

@@ -157,8 +157,8 @@ The spec's six slices, with its first one split in two: the comparison ships fir
 - **The reference project:**
   - `API_GRAPHQL_URL` is recorded from the local stack.
   - Sanity is handled as the owner decides at setup.
-  - The orbit and profile pages appear, empty and filled.
-- **Demo:** the setup's questions, then the orbit and profile pages on the board.
+  - The guild and profile pages appear, empty and filled.
+- **Demo:** the setup's questions, then the guild and profile pages on the board.
 
 ### 5. Copy for Claude (grimoire) · D11
 

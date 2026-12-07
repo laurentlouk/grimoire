@@ -38,7 +38,7 @@ const MANIFEST = {
     story({}),
     story({ id: 'molecules-button--primary', title: 'Molecules/Button', name: 'Primary', level: 'molecules', image: { hash: 'h-ios-btn', width: 1206, height: 2622 }, tree: 'trees/ios/molecules-button--primary.json' }),
     story({ id: 'organisms-locationslider--default', title: 'components/organisms/LocationSlider', name: 'Default', level: 'organisms', status: 'quarantined', image: null, tree: null, quarantine }),
-    story({ id: 'screens-orbitdetail-locked--locked', title: 'Screens/OrbitDetail/Locked', name: 'Locked', level: 'screens', image: { hash: 'h-ios-locked', width: 1206, height: 2622 }, tree: 'trees/ios/screens-orbitdetail-locked--locked.json' }),
+    story({ id: 'screens-guilddetail-locked--locked', title: 'Screens/GuildDetail/Locked', name: 'Locked', level: 'screens', image: { hash: 'h-ios-locked', width: 1206, height: 2622 }, tree: 'trees/ios/screens-guilddetail-locked--locked.json' }),
     story({ id: 'atoms-pill--time', platform: 'android', image: { hash: 'h-and-time', width: 1080, height: 2400 }, tree: 'trees/android/atoms-pill--time.json' }),
     story({
       id: 'molecules-button--primary', title: 'Molecules/Button', name: 'Primary', level: 'molecules', platform: 'android', status: 'failed', image: null, tree: null, clip: null,
@@ -73,9 +73,9 @@ test('indexes every story by id, with a tile per platform, and lists the platfor
         id: 'organisms-locationslider--default', name: 'Default', title: 'components/organisms/LocationSlider',
         tiles: { ios: { status: 'quarantined', quarantine }, android: { status: 'quarantined', quarantine } },
       },
-      'screens-orbitdetail-locked--locked': {
-        id: 'screens-orbitdetail-locked--locked', name: 'Locked', title: 'Screens/OrbitDetail/Locked',
-        tiles: { ios: { status: 'captured', image: { url: '../images/h-ios-locked.png', width: 1206, height: 2622 }, data: 'data/story/ios/screens-orbitdetail-locked--locked.js' } },
+      'screens-guilddetail-locked--locked': {
+        id: 'screens-guilddetail-locked--locked', name: 'Locked', title: 'Screens/GuildDetail/Locked',
+        tiles: { ios: { status: 'captured', image: { url: '../images/h-ios-locked.png', width: 1206, height: 2622 }, data: 'data/story/ios/screens-guilddetail-locked--locked.js' } },
       },
     },
   })

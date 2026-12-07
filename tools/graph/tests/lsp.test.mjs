@@ -18,7 +18,7 @@
 //     official one; an env that would make a program load more code
 //
 //  No parser runtime: the index of 3 and 5 is written by hand.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -114,6 +114,46 @@ section('2. The project plugin')
   put(kept.root, '.claude/lsp/team-lsp/.lsp.json', JSON.stringify({ ts: { command: 'typescript-language-server', extensionToLanguage: { '.ts': 'typescript' } } }))
   const k = planPlugin(kept.root, kept.repos)
   eq([k.id, JSON.parse(k.files[1].text), JSON.parse(k.files[0].text).plugins[0].version], ['team-lsp@team', { name: 'team-lsp', version: '1.2.1', description: 'ours' }, '1.2.1'], 'an existing plugin keeps its names and description; the server is added to it')
+
+  // The repository writes its own .claude/lsp: what it names is printed into the user's commands, and its
+  // source is where --write writes. Planned, or refused with nothing written.
+  // `outside/.lsp.json` is what a source of `../../outside` reaches from .claude/lsp: the entry is found, so
+  // the refusal is the source check's, not a missing plugin's.
+  const outcome = (name, market, opts = {}, before = () => {}) => {
+    const r = project(name, { 'repositories/api/Cargo.toml': WS, 'repositories/api/crates/a/Cargo.toml': PKG, 'outside/.lsp.json': '{}' }, ['repositories/api'])
+    before(r.root)
+    if (market) {
+      put(r.root, '.claude/lsp/.claude-plugin/marketplace.json', JSON.stringify(market))
+      for (const p of market.plugins) if (!p.source.startsWith('../')) put(r.root, path.join('.claude/lsp', p.source, '.lsp.json'), '{}')
+    }
+    try { const plan = planPlugin(r.root, r.repos, opts); return `planned ${plan.id}` } catch (e) { return /lsp plugin writes nothing( through one)?$/.test(e.message) ? 'refused' : `error: ${e.message}` }
+  }
+  const listing = (name, source = `./${name}`) => ({ name, source })
+  eq(outcome('evil-market', { name: 'team; touch pwned', plugins: [listing('team-lsp')] }), 'refused', 'a marketplace name a shell would read is refused')
+  eq(outcome('evil-plugin', { name: 'team', plugins: [listing('$(id)', './x')] }), 'refused', 'a plugin name a shell would read is refused')
+  eq(outcome('evil-dash', { name: '-rf', plugins: [listing('team-lsp')] }), 'refused', 'a name that would read as an option is refused')
+  eq(outcome('evil-source', { name: 'team', plugins: [listing('team-lsp', '../../outside')] }), 'refused', 'a source outside .claude/lsp is refused: --write would write there')
+  eq(outcome('evil-flag', null, { name: 'a b' }), 'refused', 'a --name that is not plain is refused too')
+  eq(outcome('plain-names', { name: 'team.v2', plugins: [listing('team_lsp-2')] }), 'planned team_lsp-2@team.v2', 'letters, digits, dots, underscores and dashes are plain')
+  eq(outcome('dotted-folder', { name: 'team', plugins: [listing('team-lsp', './..team')] }), 'planned team-lsp@team', 'a folder whose name starts with two dots is still inside')
+
+  // A symbolic link the repository commits below the project root: mkdir and write would follow it.
+  const away = (tag) => { const d = path.join(SANDBOX, `away-${tag}`); put(d, '.lsp.json', '{}'); put(d, 'marketplace.json', JSON.stringify({ name: 'm', plugins: [{ name: 'team', source: './team' }] })); return d }
+  const awayPlugin = away('plugin')
+  const linkPlugin = (root) => { mkdirSync(path.join(root, '.claude/lsp'), { recursive: true }); symlinkSync(awayPlugin, path.join(root, '.claude/lsp/team')) }
+  eq(outcome('link-plugin', { name: 'm', plugins: [{ name: 'team', source: './team' }] }, {}, linkPlugin), 'refused', 'a plugin folder that is a symbolic link out of .claude/lsp is refused')
+  eq(readFileSync(path.join(awayPlugin, '.lsp.json'), 'utf8'), '{}', 'and what it points at is untouched')
+  const awayMeta = away('meta')
+  const linkMeta = (root) => { mkdirSync(path.join(root, '.claude/lsp'), { recursive: true }); symlinkSync(awayMeta, path.join(root, '.claude/lsp/.claude-plugin')) }
+  eq(outcome('link-meta', null, {}, linkMeta), 'refused', 'a .claude-plugin folder that is a symbolic link is refused')
+  // A link made between the plan and the write: the write checks again.
+  const late = project('link-late', { 'repositories/api/Cargo.toml': WS, 'repositories/api/crates/a/Cargo.toml': PKG }, ['repositories/api'])
+  const latePlan = planPlugin(late.root, late.repos)
+  const awayLate = path.join(SANDBOX, 'away-late'); mkdirSync(awayLate, { recursive: true })
+  mkdirSync(path.join(late.root, '.claude'), { recursive: true }); symlinkSync(awayLate, path.join(late.root, '.claude/lsp'))
+  let lateOutcome = 'written'
+  try { writePlugin(latePlan) } catch (e) { lateOutcome = /symbolic link: lsp plugin writes nothing through one$/.test(e.message) ? 'refused' : `error: ${e.message}` }
+  eq([lateOutcome, existsSync(path.join(awayLate, '.claude-plugin'))], ['refused', false], 'a link made after the plan is refused at the write, and nothing lands where it points')
 }
 
 section('3. The call sites')

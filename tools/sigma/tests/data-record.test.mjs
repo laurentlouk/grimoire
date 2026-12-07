@@ -199,7 +199,7 @@ const startBackend = async () => {
       if (request.url === '/graphql') {
         const { variables } = JSON.parse(body)
         response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'set-cookie': 'session=secret', 'x-trace': 't1' })
-        response.end(JSON.stringify({ data: { orbit: variables.id === 'o1' ? { name: 'Sunset walk', host: { email: 'host@mailbox.fr' } } : null } }))
+        response.end(JSON.stringify({ data: { guild: variables.id === 'o1' ? { name: 'Sunset walk', host: { email: 'host@mailbox.fr' } } : null } }))
       } else if (request.url?.startsWith('/graphql/health')) {
         response.writeHead(200, { 'content-type': 'text/plain' })
         response.end('ok')
@@ -213,16 +213,16 @@ const startBackend = async () => {
   return { url: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise((resolve) => server.close(resolve)) }
 }
 
-const ORBIT_QUERY = 'query Orbit($id: ID!) { orbit(id: $id) { name host { email } } }'
+const GUILD_QUERY = 'query Guild($id: ID!) { guild(id: $id) { name host { email } } }'
 
 test('the recording proxy forwards to the backend and keeps each GraphQL operation once, its last answer', { timeout: 20000 }, async () => {
   const backend = await startBackend()
   const proxy = await sigma.startRecordingProxy({ from: `${backend.url}/graphql`, kind: 'graphql' })
   try {
-    const ask = (id) => fetch(proxy.origin, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer t0k3n' }, body: JSON.stringify({ query: ORBIT_QUERY, variables: { id } }) })
+    const ask = (id) => fetch(proxy.origin, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer t0k3n' }, body: JSON.stringify({ query: GUILD_QUERY, variables: { id } }) })
     const first = await ask('o1')
     assert.equal(first.status, 200)
-    assert.deepEqual(await first.json(), { data: { orbit: { name: 'Sunset walk', host: { email: 'host@mailbox.fr' } } } })
+    assert.deepEqual(await first.json(), { data: { guild: { name: 'Sunset walk', host: { email: 'host@mailbox.fr' } } } })
     await (await ask('o2')).json()
     await (await ask('o1')).json()
     assert.equal(await (await fetch(`${proxy.origin}/health`)).text(), 'ok')
@@ -236,8 +236,8 @@ test('the recording proxy forwards to the backend and keeps each GraphQL operati
     // Only the content type of an answer is kept: never a cookie, never a request header.
     assert.deepEqual(proxy.recorded(), {
       answers: [
-        { request: { operation: 'Orbit', variables: { id: 'o1' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { orbit: { name: 'Sunset walk', host: { email: 'host@mailbox.fr' } } } } } },
-        { request: { operation: 'Orbit', variables: { id: 'o2' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { orbit: null } } } },
+        { request: { operation: 'Guild', variables: { id: 'o1' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { guild: { name: 'Sunset walk', host: { email: 'host@mailbox.fr' } } } } } },
+        { request: { operation: 'Guild', variables: { id: 'o2' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { guild: null } } } },
       ],
       skipped: ['GET /health: not a GraphQL operation'],
     })
@@ -299,7 +299,7 @@ const record = (args, drive = async () => {}) =>
     child.on('exit', (code) => resolve({ code, stdout, stderr }))
   })
 
-const askOrbit = (proxyUrl, id) => fetch(proxyUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: ORBIT_QUERY, variables: { id } }) }).then((answer) => answer.text())
+const askGuild = (proxyUrl, id) => fetch(proxyUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: GUILD_QUERY, variables: { id } }) }).then((answer) => answer.text())
 
 test('sigma record refuses a source the owner has not consented to, and a production backend', { timeout: 20000 }, async () => {
   const unconsented = hubWith({ ...ENTRY, consent: false, include: false })
@@ -325,7 +325,7 @@ test('sigma record blocks a recording that holds personal data until it is accep
     const hub = hubWith(ENTRY)
     const scenarioDir = path.join(hub, 'sigma', 'site', 'data', 'api-graphql', 'filled')
     const args = ['--hub', hub, '--app', 'site', '--source', 'api-graphql', '--from', `${backend.url}/graphql`, '--scenario', 'filled']
-    const blocked = await record(args, (proxyUrl) => askOrbit(proxyUrl, 'o1'))
+    const blocked = await record(args, (proxyUrl) => askGuild(proxyUrl, 'o1'))
     assert.equal(blocked.code, 1, blocked.stderr)
     assert.match(blocked.stdout, /^sigma record: recording api-graphql \(graphql\) from http:\/\/127\.0\.0\.1:\d+\/graphql into sigma\/site\/data\/api-graphql\/filled$/m)
     assert.match(blocked.stdout, /^Point the app's API_GRAPHQL_URL at http:\/\/127\.0\.0\.1:\d+ and open the pages of scenario filled; Ctrl-C ends the recording\.$/m)
@@ -333,22 +333,22 @@ test('sigma record blocks a recording that holds personal data until it is accep
       blocked.stderr,
       [
         'sigma record: 1 answer recorded, with 1 finding of personal data (sigma/site/data/api-graphql/filled/findings.json):',
-        '  response $.data.orbit.host.email: email in graphql Orbit {"id":"o1"}',
+        '  response $.data.guild.host.email: email in graphql Guild {"id":"o1"}',
         'Nothing else was written. Add redact rules to the source in the hub\'s sigma block, or record again with --accept-findings.',
         '',
       ].join('\n'),
     )
     assert.equal(existsSync(path.join(scenarioDir, 'answers.json')), false)
     assert.deepEqual(JSON.parse(readFileSync(path.join(scenarioDir, 'findings.json'), 'utf8')), {
-      findings: [{ answer: 'graphql Orbit {"id":"o1"}', where: 'response', path: '$.data.orbit.host.email', kind: 'email', sample: 'ho… (15 characters)' }],
+      findings: [{ answer: 'graphql Guild {"id":"o1"}', where: 'response', path: '$.data.guild.host.email', kind: 'email', sample: 'ho… (15 characters)' }],
       accepted: false,
     })
 
     // With a rule, the address is replaced as it is recorded, and the recording is written.
-    const redacting = hubWith({ ...ENTRY, redact: [{ path: '$.data.orbit.host.email', replace: 'host@example.invalid' }] })
+    const redacting = hubWith({ ...ENTRY, redact: [{ path: '$.data.guild.host.email', replace: 'host@example.invalid' }] })
     const written = await record(['--hub', redacting, ...args.slice(2)], async (proxyUrl) => {
-      await askOrbit(proxyUrl, 'o1')
-      await askOrbit(proxyUrl, 'o2')
+      await askGuild(proxyUrl, 'o1')
+      await askGuild(proxyUrl, 'o2')
     })
     assert.equal(written.code, 0, written.stderr)
     const redactedDir = path.join(redacting, 'sigma', 'site', 'data', 'api-graphql', 'filled')
@@ -357,16 +357,16 @@ test('sigma record blocks a recording that holds personal data until it is accep
     assert.deepEqual({ ...file, recorded: { ...file.recorded, at: 'AT' } }, {
       recorded: { from: `${backend.url}/graphql`, at: 'AT' },
       answers: [
-        { request: { operation: 'Orbit', variables: { id: 'o1' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { orbit: { name: 'Sunset walk', host: { email: 'host@example.invalid' } } } } } },
-        { request: { operation: 'Orbit', variables: { id: 'o2' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { orbit: null } } } },
+        { request: { operation: 'Guild', variables: { id: 'o1' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { guild: { name: 'Sunset walk', host: { email: 'host@example.invalid' } } } } } },
+        { request: { operation: 'Guild', variables: { id: 'o2' } }, response: { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, json: { data: { guild: null } } } },
       ],
     })
     assert.match(written.stdout, /^wrote 2 answers to sigma\/site\/data\/api-graphql\/filled\/answers\.json \(no personal data found\)$/m)
     // What was written replays.
-    assert.deepEqual([...sigma.loadAnswerSet(path.join(redacting, 'sigma', 'site', 'data', 'api-graphql'), 'graphql', 'filled').answers.keys()], ['graphql Orbit {"id":"o1"}', 'graphql Orbit {"id":"o2"}'])
+    assert.deepEqual([...sigma.loadAnswerSet(path.join(redacting, 'sigma', 'site', 'data', 'api-graphql'), 'graphql', 'filled').answers.keys()], ['graphql Guild {"id":"o1"}', 'graphql Guild {"id":"o2"}'])
 
     // Accepted as it is: written, and the findings kept beside it.
-    const accepted = await record([...args, '--accept-findings'], (proxyUrl) => askOrbit(proxyUrl, 'o1'))
+    const accepted = await record([...args, '--accept-findings'], (proxyUrl) => askGuild(proxyUrl, 'o1'))
     assert.equal(accepted.code, 0, accepted.stderr)
     assert.equal(JSON.parse(readFileSync(path.join(scenarioDir, 'answers.json'), 'utf8')).answers.length, 1)
     assert.equal(JSON.parse(readFileSync(path.join(scenarioDir, 'findings.json'), 'utf8')).accepted, true)
@@ -392,7 +392,7 @@ test('the backend is named, logged and stored without its user, password, query 
     const hub = hubWith(ENTRY)
     const port = new URL(backend.url).port
     const from = `http://ada:s3cret@127.0.0.1:${port}/graphql?token=abc`
-    const result = await record(['--hub', hub, '--app', 'site', '--source', 'api-graphql', '--from', from, '--scenario', 'filled', '--accept-findings'], (proxyUrl) => askOrbit(proxyUrl, 'o1'))
+    const result = await record(['--hub', hub, '--app', 'site', '--source', 'api-graphql', '--from', from, '--scenario', 'filled', '--accept-findings'], (proxyUrl) => askGuild(proxyUrl, 'o1'))
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, new RegExp(`^sigma record: recording api-graphql \\(graphql\\) from http://127\\.0\\.0\\.1:${port}/graphql into `, 'm'))
     const file = JSON.parse(readFileSync(path.join(hub, 'sigma', 'site', 'data', 'api-graphql', 'filled', 'answers.json'), 'utf8'))

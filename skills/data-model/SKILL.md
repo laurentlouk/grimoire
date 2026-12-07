@@ -89,7 +89,7 @@ Never describe a template, type or field the map already reads.
 
 `graph_data` with a store lists:
 
-- its **Leads**: an attribute, a column no foreign key covers or a key template's placeholder named like an id (`orbit_id`), matched to the one table of the same repository its stem names;
+- its **Leads**: an attribute, a column no foreign key covers or a key template's placeholder named like an id (`guild_id`), matched to the one table of the same repository its stem names;
 - its **Ambiguous names**: a stem two tables share (no lead);
 - its **Links to other stores**.
 
@@ -99,7 +99,7 @@ The Data tab draws each lead dotted, and each refined relation dashed. Turn them
 - **A lead whose target is wrong** (`like_id` holding a user's id): write a relation to its real target, which replaces the lead.
 - **The references the rule misses**, named by role (`owner_id`, `sender_id`, a polymorphic `target_id`) or ambiguous: find them through the same lookups.
 
-A key template's placeholder can be claimed as a column (`backend:redis/{}orbit:{orbit_id}`, columns `["orbit_id"]`).
+A key template's placeholder can be claimed as a column (`backend:redis/{}guild:{guild_id}`, columns `["guild_id"]`).
 
 A refined relation is re-checked on every render; a lead never is. So a fully refined store shows no dotted line.
 

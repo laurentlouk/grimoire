@@ -14,7 +14,7 @@ for (const uri of ['https://asset.example.com/levels/lvl-1.png', 'https://ASSET.
 
 for (const uri of [
   'http://asset.example.com/levels/lvl-1.png',
-  'https://cdn.example.com/orbits/a.jpg',
+  'https://cdn.example.com/guilds/a.jpg',
   'https://asset.example.com.evil.example/levels/lvl-1.png',
   'https://asset.example.com@evil.example/levels/lvl-1.png',
   'https://evil.example/https://asset.example.com/levels/lvl-1.png',

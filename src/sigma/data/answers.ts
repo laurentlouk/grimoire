@@ -13,8 +13,8 @@
 //    "otherwise": "default",                       // or "hold"; "default" when left out
 //    "recorded": { "from": "http://localhost:8080/graphql", "at": "2026-12-04T10:00:00.000Z" },
 //    "answers": [
-//      { "request": { "operation": "Orbit", "variables": { "id": "o1" } },          // a GraphQL source
-//        "response": { "status": 200, "json": { "data": { "orbit": null } } } },
+//      { "request": { "operation": "Guild", "variables": { "id": "o1" } },          // a GraphQL source
+//        "response": { "status": 200, "json": { "data": { "guild": null } } } },
 //      { "request": { "method": "GET", "path": "/v1/posts", "query": "a=1" },        // any other source
 //        "response": { "status": 500, "text": "boom" } },
 //      { "request": { "method": "POST", "path": "/v1/search", "bodySha256": "bbd4cc666967b857" }, "hold": true }

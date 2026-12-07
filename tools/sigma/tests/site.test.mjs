@@ -218,7 +218,7 @@ test("the views say what the build config's site settings say: the title, the as
     storiesDir: 'src/stories',
     assetFolders: [
       { folder: 'coin', label: 'Coins' },
-      { folder: 'boosters', label: 'Boosts' },
+      { folder: 'bonuses', label: 'Bonuses' },
     ],
     rem: 16,
   }
@@ -226,7 +226,7 @@ test("the views say what the build config's site settings say: the title, the as
   const catalog = {
     ...catalogOf({ root: FIXTURE_APP, manifest: FIXTURE_MANIFEST }),
     assets: sigma.buildAssetCatalog({
-      snapshot: { version: 1, bucket: 'asset-bucket', region: 'eu-west-1', host: 'asset.example.com', listedAt: '2026-12-02T07:56:22.020Z', objects: ['boosters/booster-1.png', 'coin/coin.png', 'art/zebra.png'].map(object) },
+      snapshot: { version: 1, bucket: 'asset-bucket', region: 'eu-west-1', host: 'asset.example.com', listedAt: '2026-12-02T07:56:22.020Z', objects: ['bonuses/bonus-1.png', 'coin/coin.png', 'art/zebra.png'].map(object) },
       builders: [],
       shownBy: new Map(),
     }),
@@ -235,7 +235,7 @@ test("the views say what the build config's site settings say: the title, the as
   const assets = openSite(catalog, FIXTURE_MANIFEST, '#/assets', settings)
   assert.equal(assets.querySelector('header.bar h1')?.textContent, 'Acme board')
   // The configured folders first, in the config's order with its labels; any other by name after.
-  assert.deepEqual(texts(assets.querySelectorAll('.ds-level > h2')), ['Coins1 asset, 1 unused', 'Boosts1 asset, 1 unused', 'art1 asset, 1 unused'])
+  assert.deepEqual(texts(assets.querySelectorAll('.ds-level > h2')), ['Coins1 asset, 1 unused', 'Bonuses1 asset, 1 unused', 'art1 asset, 1 unused'])
 
   const orphan = openSite(catalog, FIXTURE_MANIFEST, `#/design-system?focus=${encodeURIComponent('components/molecules/orphan/orphan.tsx#Orphan')}&panel=1`, settings)
   assert.ok(

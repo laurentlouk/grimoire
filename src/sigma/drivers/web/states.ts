@@ -5,8 +5,8 @@
 //  A state is a page opened at a path, in a viewport: one per locale value when the route has the
 //  locale segment (`/[lng]/about` → `/en/about`, `/fr/about`). A page that needs data (it reaches a
 //  data source, or its path has another dynamic segment) is captured once per data scenario that
-//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/orbit/[[...slug]]` with
-//  `slug: ['o1']` → `/en/orbit/o1`) and the fixture server answers its data from that scenario. A
+//  names it (spec D7): the scenario fills its dynamic segments (`/[lng]/guild/[[...slug]]` with
+//  `slug: ['o1']` → `/en/guild/o1`) and the fixture server answers its data from that scenario. A
 //  page is not captured, and is listed with why, when:
 //    • it renders from a folder the board leaves out (creative development, the setup's answer): it,
 //      or one of its layouts, imports that folder directly. Shared UI borrowing a helper from it does not count;

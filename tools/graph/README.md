@@ -166,6 +166,7 @@ Every other confidence is called *resolved by syntax* here, though `import`, `sa
 Claude Code starts a plugin's language server on the project root. Started there, a server must still find the code. `setup` runs both commands (`lib/lsp.mjs`):
 
 - **`lsp plugin`** writes, under `.claude/lsp/`, the project plugin rust-analyzer needs. rust-analyzer finds a `Cargo.toml` only at the root and one folder below, so a hub's crates are named in its `linkedProjects`. It is a dry run without `--write`. It keeps what the plugin holds, and bumps its version on a change. The install commands it prints are the user's to run.
+  - The names and the folder it keeps come from `.claude/lsp/.claude-plugin/marketplace.json`, which the repository can write. So the plugin's and the marketplace's names must be plain (a letter or digit, then letters, digits, `.`, `_`, `-`), and the plugin's `source` a folder inside `.claude/lsp/`. No path it writes may go through a symbolic link below the project root, checked when planning and again before each write. Otherwise it refuses, and prints no command and writes no file.
 - **`lsp check`** starts each server the project would use, as Claude Code starts it: the root as `rootUri` and working directory, the plugin's startup options, its `settings` as the answer to `workspace/configuration`. The project's own plugin serves its extensions first, then the official plugin of each other extension the index holds.
   - It asks each server where a few calls go: calls the index resolved into another file (`import`, `qualified`, `typed`, `same-package`), at most `--calls` (2) per repository, one per file.
   - An answer in the call's own file is asked again: typescript-language-server's first answers come from a syntax server, and point at the import line.
@@ -2526,12 +2527,12 @@ A client whose commands are read is no gap (`check.mjs`).
 
 `lib/data/links.mjs` is one module for `graph_data` and the page, so they never disagree (spec `docs/specs/2026-11-09-key-value-diagram-design.md`, D3 to D5, D7, D10). It draws four kinds of link.
 
-**A lead** is an attribute, a SQL column no foreign key covers, or a key template's placeholder whose name splits into words ending in `id` (`orbit_id`, `orbitId`, `actor_user_id`; `id` alone is none). It is matched to the one table whose name stem it names:
+**A lead** is an attribute, a SQL column no foreign key covers, or a key template's placeholder whose name splits into words ending in `id` (`guild_id`, `guildId`, `actor_user_id`; `id` alone is none). It is matched to the one table whose name stem it names:
 
 - Stems are tried from the longest suffix to the shortest (`actoruser`, then `user`).
 - Case, `_` and `-` are ignored, and a table matches in its singular forms (`addresses`, `movies`, `statuses`, `categories`).
 - A schema-qualified table matches by its table part (`auth.users`).
-- A name template's stem is what follows its last unknown part (`{env}-{project}-orbit` → `orbit`), none when nothing does.
+- A name template's stem is what follows its last unknown part (`{env}-{project}-guild` → `guild`), none when nothing does.
 
 Then a column named exactly like another table's whole one-column key (`issue_id` → the table keyed by `issue_id`), unless the column is part of its own table's key.
 

@@ -12,7 +12,7 @@ const png = (width, height) =>
 
 const OBJECTS = [
   { Key: 'levels/lvl-1.png', Size: 4200, LastModified: '2025-07-04T20:57:23+00:00', ETag: '"aaa"' },
-  { Key: 'boosters/booster-1-small.png', Size: 900, LastModified: '2025-07-04T20:57:24+00:00', ETag: '"bbb"' },
+  { Key: 'bonuses/bonus-1-small.png', Size: 900, LastModified: '2025-07-04T20:57:24+00:00', ETag: '"bbb"' },
   { Key: 'coin/', Size: 0, LastModified: '2025-07-04T20:57:00+00:00', ETag: '"ccc"' },
   { Key: 'notes.txt', Size: 12, LastModified: '2025-07-04T20:58:00+00:00', ETag: '"ddd"' },
 ]
@@ -39,8 +39,8 @@ describe('listAssetSnapshot', () => {
       listedAt: '2026-12-02T10:00:00.000Z',
       objects: [
         {
-          key: 'boosters/booster-1-small.png',
-          folder: 'boosters',
+          key: 'bonuses/bonus-1-small.png',
+          folder: 'bonuses',
           size: 900,
           lastModified: '2025-07-04T20:57:24.000Z',
           etag: 'bbb',

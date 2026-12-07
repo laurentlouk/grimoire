@@ -103,14 +103,14 @@ test('readWebCaptureConfig reads the file and resolves outDir from the hub it is
 test('a web capture config may name its data scenarios: each page by route, its dynamic segments given values', () => {
   const data = {
     scenarios: [
-      { name: 'filled', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }] },
-      { name: 'empty', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: {} }], $comment: 'the teaser' },
+      { name: 'filled', pages: [{ route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } }] },
+      { name: 'empty', pages: [{ route: '/[lng]/guild/[[...slug]]', params: {} }], $comment: 'the teaser' },
     ],
   }
   assert.deepEqual(sigma.parseWebCaptureConfig({ ...CONFIG, data }, HUB).data, {
     scenarios: [
-      { name: 'filled', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: { slug: ['o1'] } }] },
-      { name: 'empty', pages: [{ route: '/[lng]/orbit/[[...slug]]', params: {} }] },
+      { name: 'filled', pages: [{ route: '/[lng]/guild/[[...slug]]', params: { slug: ['o1'] } }] },
+      { name: 'empty', pages: [{ route: '/[lng]/guild/[[...slug]]', params: {} }] },
     ],
   })
   // Left out, a config replays nothing.
@@ -122,7 +122,7 @@ test('a web capture config may name its data scenarios: each page by route, its 
           ...CONFIG,
           data: {
             scenarios: [
-              { name: 'filled', pages: [{ route: 'orbit', params: { slug: 'o1' } }] },
+              { name: 'filled', pages: [{ route: 'guild', params: { slug: 'o1' } }] },
               { name: 'filled', pages: [] },
               { name: 'Bad name', pages: [{ route: '/x', params: {}, extra: 1 }] },
             ],

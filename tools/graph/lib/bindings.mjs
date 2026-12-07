@@ -122,12 +122,12 @@ const deferred = (kind, qual, name) => {
   return s.length <= 400 ? s : null
 }
 export const concreteType = (t) => (t && t[0] !== DEFERRED ? t : null)
-// `self.repo`, `this.repo`, `s.repo` (s typed), `self.repos.orbit` (a field of a field, up to three):
+// `self.repo`, `this.repo`, `s.repo` (s typed), `self.repos.guild` (a field of a field, up to three):
 // the field of self's type or of s's, deferred for resolve.mjs to read off the type's declaration
 // (a struct's methods may sit in another file)
 const FIELD_PATH = /^([\p{L}_$][\p{L}\p{N}_$]*)((?:(?:\.|->)[\p{L}_][\p{L}\p{N}_]*){1,3})$/u
 export function fieldOf(text, look) {
-  const m = FIELD_PATH.exec((text || '').replace(/\s+/g, '')) // a chain split over lines: `self\n  .repos\n  .orbit`
+  const m = FIELD_PATH.exec((text || '').replace(/\s+/g, '')) // a chain split over lines: `self\n  .repos\n  .guild`
   if (!m) return null
   let owner = /^(self|this|\$this)$/.test(m[1]) ? '' : look ? look(varName(m[1])) || null : null
   if (owner === null) return null

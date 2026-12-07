@@ -25,8 +25,8 @@ const SNAPSHOT = {
   host: 'asset.example.com',
   listedAt: '2026-12-02T07:56:22.020Z',
   objects: [
-    object('boosters/booster-1-small.png', 100, 287, 215),
-    object('boosters/booster-1.png', 900, 1148, 860),
+    object('bonuses/bonus-1-small.png', 100, 287, 215),
+    object('bonuses/bonus-1.png', 900, 1148, 860),
     object('coin/coin.png', 50, 64, 64),
     object('levels/lvl-1.png', 400, 512, 512),
     object('levels/lvl-10.png', 410, 512, 512),
@@ -51,14 +51,14 @@ const BUILDERS = [
     componentIds: ['components/atoms/level/level.tsx#Level'],
   },
   {
-    id: 'booster-artwork',
-    symbol: 'boosterArtworkUri',
-    file: 'utils/wallet/booster-artwork.ts',
+    id: 'bonus-artwork',
+    symbol: 'bonusArtworkUri',
+    file: 'utils/wallet/bonus-artwork.ts',
     line: 38,
     keys: 'code',
-    urls: ['https://asset.example.com/boosters/booster-1.png'],
-    calledFrom: ['app/(app)/admin/entitlements/boosters.tsx'],
-    componentIds: ['components/atoms/booster-artwork/booster-artwork.tsx#BoosterArtwork'],
+    urls: ['https://asset.example.com/bonuses/bonus-1.png'],
+    calledFrom: ['app/(app)/admin/entitlements/bonuses.tsx'],
+    componentIds: ['components/atoms/bonus-artwork/bonus-artwork.tsx#BonusArtwork'],
   },
 ]
 
@@ -68,7 +68,7 @@ const build = () =>
     builders: BUILDERS,
     shownBy: new Map([
       ['levels/lvl-1.png', ['atoms-level--default', 'organisms-badge--one']],
-      ['boosters/booster-1.png', ['atoms-booster--one']],
+      ['bonuses/bonus-1.png', ['atoms-bonus--one']],
     ]),
   })
 
@@ -76,8 +76,8 @@ test('is one entry per bucket object and per address the code builds that the bu
   assert.deepEqual(
     build().assets.map((a) => [a.key, a.status]),
     [
-      ['boosters/booster-1.png', 'referenced'],
-      ['boosters/booster-1-small.png', 'unused'],
+      ['bonuses/bonus-1.png', 'referenced'],
+      ['bonuses/bonus-1-small.png', 'unused'],
       ['coin/coin.png', 'unused'],
       ['levels/lvl-1.png', 'referenced'],
       ['levels/lvl-2.png', 'referenced'],
@@ -110,11 +110,11 @@ test('describes an asset in the bucket with its object, what builds it and what 
 test('pairs a -small file with its full-size twin, both ways', () => {
   assert.deepEqual(
     build()
-      .assets.filter((a) => a.folder === 'boosters')
+      .assets.filter((a) => a.folder === 'bonuses')
       .map((a) => [a.key, a.variant, a.pair, a.name]),
     [
-      ['boosters/booster-1.png', 'full', 'boosters/booster-1-small.png', 'booster-1'],
-      ['boosters/booster-1-small.png', 'small', 'boosters/booster-1.png', 'booster-1'],
+      ['bonuses/bonus-1.png', 'full', 'bonuses/bonus-1-small.png', 'bonus-1'],
+      ['bonuses/bonus-1-small.png', 'small', 'bonuses/bonus-1.png', 'bonus-1'],
     ],
   )
 })
@@ -142,14 +142,14 @@ test('flags an address the code can build that the bucket does not have, with no
 test('ignores an address off the asset CDN host', () => {
   const catalog = buildAssetCatalog({
     snapshot: SNAPSHOT,
-    builders: [{ ...BUILDERS[1], urls: ['https://asset.example.com.evil.test/boosters/booster-1.png', 'https://cdn.example.com/boosters/booster-1.png'] }],
+    builders: [{ ...BUILDERS[1], urls: ['https://asset.example.com.evil.test/bonuses/bonus-1.png', 'https://cdn.example.com/bonuses/bonus-1.png'] }],
     shownBy: new Map(),
   })
   assert.deepEqual(
     catalog.assets.map((a) => [a.key, a.status, a.builtBy]),
     [
-      ['boosters/booster-1.png', 'unused', []],
-      ['boosters/booster-1-small.png', 'unused', []],
+      ['bonuses/bonus-1.png', 'unused', []],
+      ['bonuses/bonus-1-small.png', 'unused', []],
       ['coin/coin.png', 'unused', []],
       ['levels/lvl-1.png', 'unused', []],
       ['levels/lvl-2.png', 'unused', []],
@@ -174,7 +174,7 @@ test('summarises totals and per-folder counts, and carries the bucket and the bu
     unused: 2,
     missing: 1,
     byFolder: {
-      boosters: { total: 2, unused: 1, missing: 0 },
+      bonuses: { total: 2, unused: 1, missing: 0 },
       coin: { total: 1, unused: 1, missing: 0 },
       levels: { total: 3, unused: 0, missing: 0 },
       'levels-lock': { total: 1, unused: 0, missing: 1 },
@@ -192,13 +192,13 @@ test('summarises totals and per-folder counts, and carries the bucket and the bu
       componentIds: ['components/atoms/level/level.tsx#Level'],
     },
     {
-      id: 'booster-artwork',
-      symbol: 'boosterArtworkUri',
-      file: 'utils/wallet/booster-artwork.ts',
+      id: 'bonus-artwork',
+      symbol: 'bonusArtworkUri',
+      file: 'utils/wallet/bonus-artwork.ts',
       line: 38,
       keys: 'code',
-      calledFrom: ['app/(app)/admin/entitlements/boosters.tsx'],
-      componentIds: ['components/atoms/booster-artwork/booster-artwork.tsx#BoosterArtwork'],
+      calledFrom: ['app/(app)/admin/entitlements/bonuses.tsx'],
+      componentIds: ['components/atoms/bonus-artwork/bonus-artwork.tsx#BonusArtwork'],
     },
   ])
 })

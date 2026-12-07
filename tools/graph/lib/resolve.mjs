@@ -528,9 +528,9 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
       if (ext) picked = membersUp(ext, callables) // a dependency's type, given methods by a repository trait
       else if (!Array.isArray(types) || !types.length) return null // a dependency's value or an unknown one: what its method returns is not known here
       else picked = membersUp(types, callables)
-      // a getter the code does not write (`#[derive(Getters)]`, a macro): `x.orbit()` on a type that
-      // declares no method `orbit` but a field `orbit` (or one only a derive generates, extract.mjs)
-      // returns what the field holds; `orbit_mut()` too
+      // a getter the code does not write (`#[derive(Getters)]`, a macro): `x.guild()` on a type that
+      // declares no method `guild` but a field `guild` (or one only a derive generates, extract.mjs)
+      // returns what the field holds; `guild_mut()` too
       if (!ext && !picked.some((c) => c.via !== 'derive')) {
         const ft = fieldType(types, name, from, prod) || (name.endsWith('_mut') ? fieldType(types, name.slice(0, -4), from, prod) : null)
         if (Array.isArray(ft)) return ft
