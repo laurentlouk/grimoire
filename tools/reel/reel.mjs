@@ -1313,8 +1313,9 @@ async function checkBeforeRender({ env, log, render, wait, storyboard, title, ou
 //     straight pan, level. After the title beat the camera pushes in; onto a screen it pushes; onto
 //     words it pushes and pulls in turn.
 //   - The beat the camera leaves loses focus, and the beat it reaches gains it, over the move.
-// Also the set behind the field and the camera's CSS. Each move is its own short animation on its
-// own nested wrapper, so the frame plan sees the moves only and holds a parked camera's frames.
+// Also the set behind the field (spec D7: look.ts derives a look's set, and setCss draws it) and the
+// camera's CSS. Each move is its own short animation on its own nested wrapper, so the frame plan sees
+// the moves only and holds a parked camera's frames.
 
 /** Pixels between two beats on the field. */
 const BEAT_GAP = 380
@@ -1406,18 +1407,62 @@ function focusOf(b) {
   return parts.length ? `;animation:${parts.join(',')}` : ''
 }
 
+// ── the set (spec D7) ──
+
 /**
- * The stage's CSS: the set, fixed behind everything, drawn from the look's tokens (a field of the
- * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus:
- * a beat's, and a pull's inside a beat (`focus` for what it reaches, `dim` for what it leaves).
+ * Where the set's three lights fall, at the top left, the top right and the foot: each an ellipse of
+ * `rx` × `ry` px centred at (`x`%, `y`%) of the frame, its light gone at `fade`% of the ellipse.
+ * `strength` is its light on a light field.
+ */
+const LIGHT_PLACES = [
+  { rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
+  { rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
+  { rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
+]
+/** A light's strength on a dark field, against a light one: against a dark field a light shows more. */
+const DARK_LIGHT = 0.75
+/** The panel's share of the field at its top: the field fades from it down to the background. */
+const FIELD_PANEL = 40
+/** The panel's share of the glass, laid over the set and blurred behind it. */
+const GLASS = 66
+
+/** Grimoire's own set: its light field lit by its accent, its slate and its green. What a look with no set of its own draws. */
+const GRIMOIRE_SET = {
+  tone: 'light',
+  lights: [
+    { token: 'red', strength: LIGHT_PLACES[0].strength },
+    { token: 'slate', strength: LIGHT_PLACES[1].strength },
+    { token: 'green', strength: LIGHT_PLACES[2].strength },
+  ],
+}
+
+/**
+ * What a dark set changes past the base rules: the glass's rim is the ink, since a rim of the panel is
+ * lost on a dark field; the glass's and the screens' shadows are black, at three times the alpha of
+ * the base's navy, which is lighter than a dark field and would glow on it.
+ */
+const DARK_GLASS = '\n.glass{border-color:color-mix(in srgb,var(--ink) 12%,transparent);box-shadow:0 30px 80px rgba(0,0,0,.36),0 8px 24px rgba(0,0,0,.18)}\n.scr{box-shadow:0 46px 110px rgba(0,0,0,.6),0 10px 28px rgba(0,0,0,.24)}'
+
+/**
+ * The set's CSS, fixed behind everything: a field of the background, fading down from a touch of the
+ * panel, each lit place a soft radial light of its token's colour. A dark set then changes the glass's
+ * rim and the shadows. It comes after the base rules, and sets no corner, so each glass keeps its own.
  * Nothing is fetched: gradients only.
  */
+function setCss(set) {
+  const lights = set.lights.flatMap((l, i) => {
+    const p = LIGHT_PLACES[i]
+    return l && p ? [`radial-gradient(${p.rx}px ${p.ry}px at ${p.x}% ${p.y}%,color-mix(in srgb,var(--${l.token}) ${l.strength}%,transparent),transparent ${p.fade}%),\n`] : []
+  })
+  const field = `\n.set{position:absolute;inset:0;background:\n${lights.join('')}linear-gradient(180deg,color-mix(in srgb,var(--panel) ${FIELD_PANEL}%,var(--bg)),var(--bg))}`
+  return set.tone === 'dark' ? field + DARK_GLASS : field
+}
+
+/**
+ * The stage's CSS past the set: the camera's wrappers, the beats, and focus: a beat's, and a pull's
+ * inside a beat (`focus` for what it reaches, `dim` for what it leaves).
+ */
 const STAGE_CSS = `
-.set{position:absolute;inset:0;background:
-radial-gradient(1150px 800px at 12% 4%,color-mix(in srgb,var(--red) 16%,transparent),transparent 66%),
-radial-gradient(1100px 900px at 94% 16%,color-mix(in srgb,var(--slate) 20%,transparent),transparent 64%),
-radial-gradient(1100px 760px at 60% 112%,color-mix(in srgb,var(--green) 18%,transparent),transparent 64%),
-linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
 .cam{position:absolute;left:0;top:0;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px;transform-origin:0 0}
 .field{position:absolute;left:0;top:0}
 .beat{position:absolute;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px}
@@ -1526,7 +1571,7 @@ em,.acc{font-style:normal;color:var(--red)}
 .bare .stage{bottom:110px}
 .label{font-size:24px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--slate);margin-bottom:18px}
 h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
-.glass{background:color-mix(in srgb,var(--panel) 66%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
+.glass{background:color-mix(in srgb,var(--panel) ${GLASS}%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
 .in{animation:rise .62s ${EASE} both;animation-delay:calc(var(--i,0) * 110ms + 80ms)}
 .slide{animation:slide .48s ${EASE} both;animation-delay:calc(var(--i,0) * 150ms + 350ms)}
 .item{animation:slide ${ITEM_IN}s ${EASE} var(--d) both}
@@ -1889,7 +1934,7 @@ function chapterHtml(reel, scenes, look = GRIMOIRE_LOOK) {
   const c = scenes[0]?.chapter ?? 0
   const kinds = [...new Set(scenes.map((t) => t.scene.kind))]
   const own = scenes.map((t) => (t.scene.kind === 'html' && t.scene.css ? scopedCss(t.scene.css, t.n) : ''))
-  const css = lookCss(look) + BASE + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
+  const css = lookCss(look) + BASE + setCss(look.set ?? GRIMOIRE_SET) + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
   const beats = staging.beats.map((b) => {
     const t = scenes.find((x) => x.n === b.scene)
     return t ? sceneBeat(t, b, area) : titleBeat(reel, c, b)
@@ -2340,6 +2385,104 @@ function lookOfCatalog(raw, { catalog, root, name }) {
   return { schema: 1, name, catalog, root, look: ordered, from: orderedFrom, faces, contrast, fallbacks }
 }
 
+// ── the set (spec D7, the company's half) ──
+
+/** Pixels between two points of the frame where the ink's contrast on the set is read. */
+const SET_STEP = 24
+
+/**
+ * The tones that light the set beside the accent, in the order they are taken: the first two the look
+ * gives itself. The slate and the green come first, as in grimoire's set. The amber comes last: it
+ * marks what waits on the owner, and a set lit by it reads as a warning.
+ */
+const LIGHT_TONES = ['slate', 'green', 'violet', 'amber']
+/** How the set's lights dim, a share of their strength, while the ink reads under the floor where the set is most lit. */
+const LIGHT_DIMS = [1, 0.75, 0.5, 0.25, 0]
+/** What the set's `from` calls each light's token. */
+const LIGHT_SAID = { red: 'its accent', slate: 'its slate', green: 'its green', violet: 'its violet', amber: 'its amber' }
+/** "a", "a and b", "a, b and c". */
+const listed = (items) => (items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`)
+
+/**
+ * The ink's lowest contrast on the set, and on the glass over it, read every SET_STEP px of the frame.
+ * The set is laid as Chrome draws it: the field's gradient, then each light, the foot's first (the CSS
+ * lists the top left's first, so it lies on top), each fading out across its ellipse.
+ */
+function inkOnSet(look, lights) {
+  const top = mixColors(look.bg, look.panel, FIELD_PANEL / 100)
+  let set = Infinity
+  let glass = Infinity
+  for (let y = 0; y <= PAGE_HEIGHT; y += SET_STEP) {
+    for (let x = 0; x <= PAGE_WIDTH; x += SET_STEP) {
+      let at = mixColors(top, look.bg, y / PAGE_HEIGHT)
+      for (const i of [2, 1, 0]) {
+        const l = lights[i]
+        const p = LIGHT_PLACES[i]
+        if (!l || !p) continue
+        const d = Math.hypot((x - (p.x / 100) * PAGE_WIDTH) / p.rx, (y - (p.y / 100) * PAGE_HEIGHT) / p.ry)
+        const a = (l.strength / 100) * Math.max(0, 1 - d / (p.fade / 100))
+        if (a > 0) at = mixColors(at, l.color, a)
+      }
+      set = Math.min(set, contrastOf(look.ink, at))
+      glass = Math.min(glass, contrastOf(look.ink, mixColors(at, look.panel, GLASS / 100)))
+    }
+  }
+  return { set, glass }
+}
+
+/**
+ * A look's set (D7): the field from its background, the light from its accent and two tones, the glass
+ * from its panel. No token is added: the set is read from the look's own, and from the fallbacks its
+ * look file names.
+ */
+function setOf(look, fallbacks = []) {
+  const fell = new Set(fallbacks.map((f) => f.what))
+  const fellBack = (k) => (fell.has(`look.${k}`) ? ` (look.${k} fell back)` : '')
+  const tone = isDarkColor(look.bg) ? 'dark' : 'light'
+  // only the look's own colours light it: a token its look file names as a fallback is grimoire's,
+  // and a grey's hue means nothing. A place with none stays unlit, and the field shows there.
+  const own = (k) => !fell.has(`look.${k}`) && lchOf(look[k]).c >= TONE_CHROMA
+  const tones = LIGHT_TONES.filter(own)
+  const picks = [own('red') ? 'red' : null, tones[0] ?? null, tones[1] ?? null]
+  const fallen = []
+  if (picks[0] === null)
+    fallen.push({ what: 'set.lights[0]', used: 'unlit', why: fell.has('look.red') ? 'the accent is grimoire\'s, not the look\'s own (look.red fell back)' : `the accent, ${look.red}, is a grey (chroma ${Math.round(lchOf(look.red).c)}, under ${TONE_CHROMA})` })
+  const fewTones = tones[0] === undefined ? 'none is the look\'s own colour: each fell back or is a grey' : `only its ${tones[0]} is the look's own colour: the others fell back or are grey`
+  for (const i of [1, 2]) if (picks[i] === null) fallen.push({ what: `set.lights[${i}]`, used: 'unlit', why: `of its slate, green, violet and amber, ${fewTones}` })
+  const scale = tone === 'dark' ? DARK_LIGHT : 1
+  const cast = (dim) =>
+    picks.map((token, i) => (token === null || dim === 0 ? null : { token, color: look[token], strength: Number(((LIGHT_PLACES[i]?.strength ?? 0) * scale * dim).toFixed(3)) }))
+
+  // The ink must read at the floor on the set, and on its glass, where the set is most lit: the lights
+  // dim until it does. When even an unlit set cannot carry it, what still fails is named.
+  const full = inkOnSet(look, cast(1))
+  let lights = cast(1)
+  let ink = full
+  let dim = 1
+  for (const d of picks.some((t) => t !== null) ? LIGHT_DIMS : [1]) {
+    dim = d
+    lights = cast(d)
+    ink = d === 1 ? full : inkOnSet(look, lights)
+    if (ink.set >= CONTRAST_FLOOR && ink.glass >= CONTRAST_FLOOR) break
+  }
+  if (dim < 1) {
+    const where = full.set <= full.glass ? 'on the set' : 'on its glass'
+    fallen.push({ what: 'set.lights', used: dim === 0 ? 'unlit' : `at ${dim * 100}% of their strength`, why: `at full strength the ink reads at ${roundRatio(Math.min(full.set, full.glass))}:1 ${where} where it is most lit, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  for (const [pair, ratio, on] of [['ink/set', ink.set, 'the set'], ['ink/glass', ink.glass, 'the glass']]) {
+    if (ratio < CONTRAST_FLOOR) fallen.push({ what: `contrast.${pair}`, used: `${look.ink} on ${on}, unlit`, why: `it reads at ${roundRatio(ratio)}:1, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  const lit = lights.flatMap((l) => (l ? [LIGHT_SAID[l.token]] : []))
+  return {
+    tone,
+    field: look.bg,
+    lights,
+    contrast: { 'ink/set': roundRatio(ink.set), 'ink/glass': roundRatio(ink.glass) },
+    from: `the ${look.name} look: the field from its background${fellBack('bg')}, ${lit.length > 0 ? `the light from ${listed(lit)}` : 'no light'}, the glass from its panel${fellBack('panel')}`,
+    fallbacks: fallen,
+  }
+}
+
 /** The app a catalog belongs to: `<capture>/site/data/catalog.json` names its capture folder, which is the app's. */
 function catalogName(catalog) {
   const dir = dirname(resolve(catalog))
@@ -2400,7 +2543,9 @@ const FONT_MIME = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff
  * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
  * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
  * a page still loads nothing from the network. A face that fails a check or cannot be read is never
- * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
+ * embedded, and is named as a fallback. The set comes from the tokens and the fallbacks the file
+ * names (setOf), and its own fallbacks follow the file's. Throws, naming the field, on a file that is
+ * not a look.
  */
 function readLook(file) {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -2423,6 +2568,7 @@ function readLook(file) {
     if (!e || typeof e['what'] !== 'string' || typeof e['used'] !== 'string' || typeof e['why'] !== 'string') throw new Error(`fallbacks[${i}]: must be { what, used, why }`)
     return { what: e['what'], used: e['used'], why: e['why'] }
   })
+  const set = setOf(look, fallbacks)
   const contrast = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
   const root = raw['root']
@@ -2453,7 +2599,8 @@ function readLook(file) {
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)
   })
-  return { file: resolve(file), look: { ...look, faces: rules.join('') }, faces, contrast, fallbacks }
+  fallbacks.push(...set.fallbacks)
+  return { file: resolve(file), look: { ...look, faces: rules.join(''), set }, faces, contrast, fallbacks, set }
 }
 
 /** Run in a scene's page once it has settled: each face of the page, with how it loaded. */
@@ -2473,10 +2620,12 @@ function noteFaces(worn, seen) {
 const faceFallbacks = (worn) =>
   worn.faces.filter((f) => f.status === 'error').map((f) => ({ what: `look.${f.role}`, used: 'the system font stack', why: `Chrome could not load ${f.file}` }))
 
-/** What a render's report says of its look, beside its name: the file, each face and how it fared, and the contrasts. */
+const setReport = (s) => ({ tone: s.tone, field: s.field, lights: s.lights, contrast: s.contrast, from: s.from })
+
+/** What a render's report says of its look, beside its name: the file, each face and how it fared, the contrasts, and the set (grimoire's, with no look file). */
 function lookReport(worn) {
-  if (!worn) return { lookFile: null, faces: [], contrast: null }
-  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast }
+  if (!worn) return { lookFile: null, faces: [], contrast: null, set: setReport(setOf(GRIMOIRE_LOOK)) }
+  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast, set: setReport(worn.set) }
 }
 
 // ── src/reel/types.ts
@@ -6262,8 +6411,9 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4> --look <look.json>
-//      → the same, in a look `reel look` wrote: its tokens, and its faces embedded in each page. The
-//        report adds the look's fallbacks, each face and whether Chrome loaded it, and the contrasts.
+//      → the same, in a look `reel look` wrote: its tokens, its faces embedded in each page, and the
+//        set its tokens give (look.ts, setOf), light or dark. The report adds the look's fallbacks and
+//        the set's, each face and whether Chrome loaded it, the contrasts, and the set and its source.
 //
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
@@ -6355,6 +6505,7 @@ export {
   lineKey,
   lookCss,
   lookOfCatalog,
+  lookReport,
   readLook,
   personasOf,
   readCached,
@@ -6364,6 +6515,7 @@ export {
   runBatch,
   sceneSeconds,
   sentences,
+  setOf,
   sigmaBrowsersDir,
   silentParts,
   stage,
@@ -6913,4 +7065,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 051afa43a43ef6d8721ce5bc259165c8cfb7f99b874f3a24530e19776ccd2fa3 · body 6c614d94587e8e994ae0ec4c370e99be42e3ee4b98ae04cb60dd808bebe20e56 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e9415a971832e4da696751a49c5218324fbe9c64b22ef1b552323374465cc4b8 · body 3de179ffd168057ab0d85e53967cd169483375c99b56f433b1b40c3800348837 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

@@ -21,8 +21,9 @@
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4> --look <look.json>
-//      → the same, in a look `reel look` wrote: its tokens, and its faces embedded in each page. The
-//        report adds the look's fallbacks, each face and whether Chrome loaded it, and the contrasts.
+//      → the same, in a look `reel look` wrote: its tokens, its faces embedded in each page, and the
+//        set its tokens give (look.ts, setOf), light or dark. The report adds the look's fallbacks and
+//        the set's, each face and whether Chrome loaded it, the contrasts, and the set and its source.
 //
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
@@ -76,7 +77,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkBeforeRender, checkCommand, checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine } from './check.ts'
 import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
 import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stopping } from './held.ts'
-import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook } from './look.ts'
+import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook, setOf } from './look.ts'
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, chapterHtml, lookCss } from './scenes.ts'
 import { stage } from './stage.ts'
@@ -136,6 +137,7 @@ export {
   lineKey,
   lookCss,
   lookOfCatalog,
+  lookReport,
   readLook,
   personasOf,
   readCached,
@@ -145,6 +147,7 @@ export {
   runBatch,
   sceneSeconds,
   sentences,
+  setOf,
   sigmaBrowsersDir,
   silentParts,
   stage,
