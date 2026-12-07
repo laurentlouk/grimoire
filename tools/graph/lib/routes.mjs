@@ -142,19 +142,56 @@ const SKIP = new Set(['literal_type', 'import_statement', 'import_declaration', 
 // link in the app's own scheme (`myapp://settings`) is not read either: the graph knows no scheme as the app's
 const ABSOLUTE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//
 // A path the code compares with a value (where the user is, the path a request came in on) reads the
-// route and never goes to it: an operand of `===`, `!==`, `==` or `!=`, a switch's case, or the argument
-// of a string's test (`pathname.startsWith('/admin')`, `strings.HasPrefix(p, "/static/")`). No call site.
-const EQ_OPS = ['===', '!==', '==', '!=']
-const CASE_LABELS = new Set(['switch_case', 'expression_case', 'case_pattern', 'when'])
-const STRING_TESTS = new Set(['startsWith', 'endsWith', 'includes', 'indexOf', 'lastIndexOf', 'startswith', 'endswith', 'HasPrefix', 'HasSuffix', 'Contains'])
+// route and never goes to it. No call site, in each grammar the walk reads, for:
+// - an operand of an equality (`===`, `!=`, …) or of a membership test (Python's `in`, Kotlin's `in`);
+// - a case label: a switch's, a `match` arm's, a `when` branch's, a C# switch expression's;
+// - an argument of a string's test (`p.startsWith('/a')`, `p.StartsWith("/a")`, `p.start_with?('/a')`,
+//   `strings.HasPrefix(p, "/a")`, PHP's `str_starts_with($p, '/a')`), or its receiver (`"/a".equals(p)`);
+// - an item of a list the path is looked up in (`['/a', '/b'].includes(p)`, `p in ('/a', '/b')`,
+//   `setOf("/a").contains(p)`, `in_array($p, ['/a'])`).
+const COMPARISONS = new Set(['binary_expression', 'comparison_operator', 'equality_expression', 'binary', 'check_expression'])
+const EQ_OPS = ['===', '!==', '==', '!=', 'in', 'not in', '!in']
+const CASE_LABELS = new Set(['switch_case', 'expression_case', 'case_pattern', 'switch_label', 'case_switch_label', 'case_statement', 'when_condition', 'switch_pattern', 'match_pattern', 'constant_pattern', 'when'])
+// a node around an operand that changes nothing (parentheses, an argument's wrapper, a pattern's), and a
+// list's literal, with its items' wrappers
+const WRAPS = new Set(['parenthesized_expression', 'expression_list', 'argument', 'value_argument', 'pattern', 'array_element_initializer', 'initializer_expression',
+  'array', 'list', 'tuple', 'set', 'array_literal', 'array_expression', 'array_creation_expression', 'implicit_array_creation_expression'])
+const ARG_LISTS = new Set(['arguments', 'argument_list', 'value_arguments'])
+// a property or method read on a value: the value is its first child
+const MEMBERS = new Set(['member_expression', 'attribute', 'selector_expression', 'field_expression', 'member_access_expression', 'navigation_expression'])
+const TESTS = new Set(['startsWith', 'endsWith', 'includes', 'indexOf', 'lastIndexOf', 'match', 'matches', 'equals', 'equalsIgnoreCase', 'contains',
+  'startswith', 'endswith', 'HasPrefix', 'HasSuffix', 'Contains', 'StartsWith', 'EndsWith', 'IndexOf', 'Equals', 'hasPrefix', 'hasSuffix',
+  'start_with?', 'end_with?', 'include?', 'match?', 'eql?', 'starts_with', 'ends_with'])
+// a function that tests its arguments, with no receiver
+const FREE_TESTS = new Set(['str_starts_with', 'str_ends_with', 'str_contains', 'strpos', 'stripos', 'in_array'])
+// a call that only builds a list of its arguments (`setOf("/a")`, `List.of("/a")`): its items are the list's
+const LISTS = new Set(['listOf', 'setOf', 'arrayOf', 'mutableListOf', 'mutableSetOf', 'hashSetOf', 'of', 'asList'])
+// the name a call ends in, and its receiver: callee() where it knows the grammar, else the callee's text
+const testOf = (call) => {
+  if (!call) return null
+  const c = callee(call)
+  if (c?.name) return c
+  const f = field(call, 'function') || call.namedChildren[0]
+  const m = f && /(?:([.:>])\s*)?([A-Za-z_][A-Za-z0-9_]*[?!]?)\s*$/.exec(f.text)
+  return m ? { name: m[2], recv: m[1] ? f : null } : null
+}
+const callOf = (n) => (n?.type === 'call_suffix' ? n.parent : n) // Kotlin and Swift put a call's arguments in a suffix
 function compared(n) {
   let x = n
-  for (let k = 0; k < 4 && x.parent; k++) {
+  for (let k = 0; k < 8 && x.parent; k++) {
     const p = x.parent
-    if (p.type === 'parenthesized_expression' || p.type === 'expression_list') { x = p; continue }
-    if (p.type === 'binary_expression' || p.type === 'comparison_operator') return EQ_OPS.some((op) => hasToken(p, op))
+    if (WRAPS.has(p.type)) { x = p; continue }
+    if (COMPARISONS.has(p.type)) return EQ_OPS.some((op) => hasToken(p, op))
     if (CASE_LABELS.has(p.type)) return true // a case's statements are wrapped: a string directly under it is its label
-    if (p.type === 'arguments' || p.type === 'argument_list') { const c = callee(p.parent); return !!c && !!c.recv && STRING_TESTS.has(c.name) }
+    if (ARG_LISTS.has(p.type)) {
+      const call = callOf(p.parent), t = testOf(call)
+      if (t && LISTS.has(t.name)) { x = call; continue }
+      return !!t && ((!!t.recv && TESTS.has(t.name)) || FREE_TESTS.has(t.name))
+    }
+    // the receiver of a test: `"/login".equals(p)`, `['/a', '/b'].includes(p)`
+    const call = MEMBERS.has(p.type) ? (p.namedChildren[0]?.id === x.id ? callOf(p.parent) : null)
+      : (p.type === 'method_invocation' || p.type === 'call') && (field(p, 'object') || field(p, 'receiver'))?.id === x.id ? p : null
+    if (call) { const t = testOf(call); return !!t && TESTS.has(t.name) }
     return false
   }
   return false

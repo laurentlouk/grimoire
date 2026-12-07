@@ -230,6 +230,100 @@ console.log('\n1b · declarations, file by file')
   eq(refsOf(cmpPy), ['4 http GET 1'], 'python: a path compared (`==`, startswith) is no call site; the redirect is')
   const cmpGo = await read('go', 'mw.go', 'package main\nimport (\n\t"net/http"\n\t"strings"\n)\nfunc guard(r *http.Request) bool {\n\treturn r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/")\n}\n')
   eq(refsOf(cmpGo), [], 'go: a path compared (`==`, strings.HasPrefix) is no call site')
+  // the same in each grammar the walk reads: an equality, a string's test (a method or a function), a
+  // list the path is looked up in, a case label. Only the last line's path, a value, stays a ref
+  const linesOf = (f) => f.refs.map((r) => r.line)
+  const cmpEach = [
+    ['typescript', 'hooks/use-tab-bar.ts', [
+      'export function useTabBar(pathname: string, go: (p: string) => void) {',
+      "  if (['/chat', '/settings'].includes(pathname)) return false",
+      "  if (pathname.match('/onboarding/') || ['/a', '/b'].indexOf(pathname) >= 0) return false",
+      "  go('/home')",
+      '}',
+    ], [4]],
+    ['python', 'app/guard.py', [
+      'def guard(request):',
+      "    if request.path in ('/login', '/signup') or '/static/' in request.path:",
+      '        return None',
+      "    if request.path not in ['/health'] or request.path.startswith(('/admin', '/staff')):",
+      '        return None',
+      "    return redirect('/login')",
+    ], [6]],
+    ['java', 'src/main/java/app/Guard.java', [
+      'class Guard {',
+      '  String next(String p) {',
+      '    if ("/login".equals(p) || p.equalsIgnoreCase("/signup") || p.startsWith("/static/")) return null;',
+      '    if (List.of("/health", "/ready").contains(p)) return null;',
+      '    switch (p) { case "/admin": return null; default: break; }',
+      '    return "/login";',
+      '  }',
+      '}',
+    ], [6]],
+    ['kotlin', 'src/main/kotlin/Guard.kt', [
+      'fun next(p: String): String? {',
+      '    if (p == "/login" || p.startsWith("/static/")) return null',
+      '    if (p in setOf("/health", "/ready") || listOf("/a").contains(p)) return null',
+      '    when (p) {',
+      '        "/admin" -> return null',
+      '    }',
+      '    return "/login"',
+      '}',
+    ], [7]],
+    ['csharp', 'Guard.cs', [
+      'class Guard {',
+      '  string Next(string p) {',
+      '    if (p == "/login" || p.StartsWith("/static/") || p.Equals("/signup")) return null;',
+      '    if (new[] { "/health", "/ready" }.Contains(p)) return null;',
+      '    switch (p) { case "/admin": return null; }',
+      '    return p switch {',
+      '      "/staff" => null,',
+      '      _ => "/login",',
+      '    };',
+      '  }',
+      '}',
+    ], [8]],
+    ['ruby', 'app/guard.rb', [
+      'def next_path(p)',
+      "  return nil if p == '/login' || p.start_with?('/static/')",
+      "  return nil if ['/health', '/ready'].include?(p)",
+      '  case p',
+      "  when '/admin' then return nil",
+      '  end',
+      "  redirect_to('/login')",
+      'end',
+    ], [7]],
+    ['php', 'src/guard.php', [
+      '<?php',
+      'function next_path($p) {',
+      "  if ($p === '/login' || str_starts_with($p, '/static/')) return null;",
+      "  if (in_array($p, ['/health', '/ready'])) return null;",
+      "  switch ($p) { case '/admin': return null; }",
+      "  return '/login';",
+      '}',
+    ], [6]],
+    ['swift', 'Sources/Guard.swift', [
+      'func nextPath(_ p: String) -> String? {',
+      // one test an `if`: Swift's grammar reads `p == "/a" || q` as `p == ("/a" || q)`
+      '    if p == "/login" { return nil }',
+      '    if p.hasPrefix("/static/") { return nil }',
+      '    if ["/health", "/ready"].contains(p) { return nil }',
+      '    switch p {',
+      '    case "/admin": return nil',
+      '    default: break',
+      '    }',
+      '    return "/login"',
+      '}',
+    ], [9]],
+    ['rust', 'src/guard.rs', [
+      'fn next_path(p: &str) -> Option<&\'static str> {',
+      '    if p == "/login" || p.starts_with("/static/") { return None; }',
+      '    if ["/health", "/ready"].contains(&p) { return None; }',
+      '    match p { "/admin" => return None, _ => {} }',
+      '    Some("/login")',
+      '}',
+    ], [5]],
+  ]
+  for (const [lang, rel, src, want] of cmpEach) eq(linesOf(await read(lang, rel, src.join('\n') + '\n')), want, `${lang}: a path compared, tested or looked up in a list is no call site; the path the code goes to is`)
   // a URL with a scheme and a host is another site's, never a screen of this app: an HTTP call at most
   const ext = await read('tsx', 'components/StoreBadge.tsx', [
     "import { Linking } from 'react-native'",
