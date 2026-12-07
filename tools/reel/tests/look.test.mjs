@@ -431,6 +431,35 @@ test('the set keeps the ink at the 4.5:1 floor: its lights dim a quarter at a ti
   })
 })
 
+test('a look file is read as it is: its set goes to the page and the report, its unlit places to the fallbacks, and a bare file still renders', () => {
+  const grey = lookOf('grey')
+  const file = path.join(grey.root, 'look.json')
+  writeFileSync(file, JSON.stringify(grey))
+  const worn = reel.readLook(file)
+  const set = setOfLook(grey)
+  assert.deepEqual(worn.set, set)
+  assert.deepEqual(worn.look.set, set, 'the look the pages wear carries it')
+  // the look file's own fallbacks, then the set's
+  assert.deepEqual(worn.fallbacks, [...grey.fallbacks, ...set.fallbacks])
+  // the report names the set and its source; its fallbacks are the report's own list
+  const { fallbacks, ...named } = set
+  assert.equal(fallbacks.length, 3)
+  assert.deepEqual(reel.lookReport(worn).set, named)
+  // a render in no look file wears grimoire's set, named the same way
+  const { fallbacks: none, ...own } = reel.setOf(G)
+  assert.deepEqual(none, [])
+  assert.deepEqual(reel.lookReport(null), { lookFile: null, faces: [], contrast: null, set: own })
+
+  // a bare look file, with its tokens and root alone (no fallbacks, no contrasts, no faces): every token is its own
+  const dark = lookOf('dark')
+  const bare = path.join(dark.root, 'bare.json')
+  writeFileSync(bare, JSON.stringify({ schema: 1, name: 'bare', root: dark.root, look: dark.look }))
+  const plain = reel.readLook(bare)
+  assert.deepEqual(plain.set, reel.setOf({ ...dark.look, name: 'bare' }))
+  assert.deepEqual(plain.fallbacks, [])
+  assert.ok(firstPage(plain.look).includes(DARK_GLASS), 'its page is drawn as a dark set')
+})
+
 test('reel look writes the look file and names its fallbacks; a call or a file it cannot read is refused', async () => {
   const dir = temp('cli')
   const capture = path.join(dir, 'captures', 'shop', 'site', 'data')

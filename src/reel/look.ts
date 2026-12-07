@@ -626,15 +626,17 @@ export function lookMain(argv: readonly string[], log: (line: string) => void): 
 
 const FONT_MIME: Record<FaceFormat, string> = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff', woff2: 'font/woff2' }
 export type FaceStatus = 'loaded' | 'error' | 'unused' | 'unread'
-/** A look a render wears: the tokens (with its faces as @font-face rules), its fallbacks, and how each face fared. */
-export type WornLook = { file: string; look: Look; faces: (LookFace & { status: FaceStatus })[]; contrast: Record<string, number>; fallbacks: LookFallback[] }
+/** A look a render wears: the tokens (with its faces as @font-face rules, and its set), its fallbacks, how each face fared, and its set. */
+export type WornLook = { file: string; look: Look; faces: (LookFace & { status: FaceStatus })[]; contrast: Record<string, number>; fallbacks: LookFallback[]; set: LookSet }
 
 /**
  * Reads a look file for a render. Each face's file is checked again as `reel look` checked it (inside
  * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
  * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
  * a page still loads nothing from the network. A face that fails a check or cannot be read is never
- * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
+ * embedded, and is named as a fallback. The set comes from the tokens and the fallbacks the file
+ * names (setOf), and its own fallbacks follow the file's. Throws, naming the field, on a file that is
+ * not a look.
  */
 export function readLook(file: string): WornLook {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -657,6 +659,7 @@ export function readLook(file: string): WornLook {
     if (!e || typeof e['what'] !== 'string' || typeof e['used'] !== 'string' || typeof e['why'] !== 'string') throw new Error(`fallbacks[${i}]: must be { what, used, why }`)
     return { what: e['what'], used: e['used'], why: e['why'] }
   })
+  const set = setOf(look, fallbacks)
   const contrast: Record<string, number> = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
   const root = raw['root']
@@ -687,7 +690,8 @@ export function readLook(file: string): WornLook {
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)
   })
-  return { file: resolve(file), look: { ...look, faces: rules.join('') }, faces, contrast, fallbacks }
+  fallbacks.push(...set.fallbacks)
+  return { file: resolve(file), look: { ...look, faces: rules.join(''), set }, faces, contrast, fallbacks, set }
 }
 
 /** Run in a scene's page once it has settled: each face of the page, with how it loaded. */
@@ -707,8 +711,12 @@ export function noteFaces(worn: WornLook, seen: [string, string, string][]): voi
 export const faceFallbacks = (worn: WornLook): LookFallback[] =>
   worn.faces.filter((f) => f.status === 'error').map((f) => ({ what: `look.${f.role}`, used: 'the system font stack', why: `Chrome could not load ${f.file}` }))
 
-/** What a render's report says of its look, beside its name: the file, each face and how it fared, and the contrasts. */
-export function lookReport(worn: WornLook | null): { lookFile: string | null; faces: { role: string; family: string; file: string; weight: string; status: FaceStatus }[]; contrast: Record<string, number> | null } {
-  if (!worn) return { lookFile: null, faces: [], contrast: null }
-  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast }
+/** What a render's report says of a set: light or dark, its field, its lights, the ink's contrasts and its source. Its fallbacks join the report's own. */
+export type SetReport = Omit<LookSet, 'fallbacks'>
+const setReport = (s: LookSet): SetReport => ({ tone: s.tone, field: s.field, lights: s.lights, contrast: s.contrast, from: s.from })
+
+/** What a render's report says of its look, beside its name: the file, each face and how it fared, the contrasts, and the set (grimoire's, with no look file). */
+export function lookReport(worn: WornLook | null): { lookFile: string | null; faces: { role: string; family: string; file: string; weight: string; status: FaceStatus }[]; contrast: Record<string, number> | null; set: SetReport } {
+  if (!worn) return { lookFile: null, faces: [], contrast: null, set: setReport(setOf(GRIMOIRE_LOOK)) }
+  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast, set: setReport(worn.set) }
 }

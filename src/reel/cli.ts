@@ -21,8 +21,9 @@
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4> --look <look.json>
-//      → the same, in a look `reel look` wrote: its tokens, and its faces embedded in each page. The
-//        report adds the look's fallbacks, each face and whether Chrome loaded it, and the contrasts.
+//      → the same, in a look `reel look` wrote: its tokens, its faces embedded in each page, and the
+//        set its tokens give (look.ts, setOf), light or dark. The report adds the look's fallbacks and
+//        the set's, each face and whether Chrome loaded it, the contrasts, and the set and its source.
 //
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
@@ -136,6 +137,7 @@ export {
   lineKey,
   lookCss,
   lookOfCatalog,
+  lookReport,
   readLook,
   personasOf,
   readCached,

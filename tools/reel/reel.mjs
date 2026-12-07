@@ -2542,7 +2542,9 @@ const FONT_MIME = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff
  * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
  * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
  * a page still loads nothing from the network. A face that fails a check or cannot be read is never
- * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
+ * embedded, and is named as a fallback. The set comes from the tokens and the fallbacks the file
+ * names (setOf), and its own fallbacks follow the file's. Throws, naming the field, on a file that is
+ * not a look.
  */
 function readLook(file) {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -2565,6 +2567,7 @@ function readLook(file) {
     if (!e || typeof e['what'] !== 'string' || typeof e['used'] !== 'string' || typeof e['why'] !== 'string') throw new Error(`fallbacks[${i}]: must be { what, used, why }`)
     return { what: e['what'], used: e['used'], why: e['why'] }
   })
+  const set = setOf(look, fallbacks)
   const contrast = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
   const root = raw['root']
@@ -2595,7 +2598,8 @@ function readLook(file) {
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)
   })
-  return { file: resolve(file), look: { ...look, faces: rules.join('') }, faces, contrast, fallbacks }
+  fallbacks.push(...set.fallbacks)
+  return { file: resolve(file), look: { ...look, faces: rules.join(''), set }, faces, contrast, fallbacks, set }
 }
 
 /** Run in a scene's page once it has settled: each face of the page, with how it loaded. */
@@ -2615,10 +2619,12 @@ function noteFaces(worn, seen) {
 const faceFallbacks = (worn) =>
   worn.faces.filter((f) => f.status === 'error').map((f) => ({ what: `look.${f.role}`, used: 'the system font stack', why: `Chrome could not load ${f.file}` }))
 
-/** What a render's report says of its look, beside its name: the file, each face and how it fared, and the contrasts. */
+const setReport = (s) => ({ tone: s.tone, field: s.field, lights: s.lights, contrast: s.contrast, from: s.from })
+
+/** What a render's report says of its look, beside its name: the file, each face and how it fared, the contrasts, and the set (grimoire's, with no look file). */
 function lookReport(worn) {
-  if (!worn) return { lookFile: null, faces: [], contrast: null }
-  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast }
+  if (!worn) return { lookFile: null, faces: [], contrast: null, set: setReport(setOf(GRIMOIRE_LOOK)) }
+  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast, set: setReport(worn.set) }
 }
 
 // ── src/reel/types.ts
@@ -6404,8 +6410,9 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4> --look <look.json>
-//      → the same, in a look `reel look` wrote: its tokens, and its faces embedded in each page. The
-//        report adds the look's fallbacks, each face and whether Chrome loaded it, and the contrasts.
+//      → the same, in a look `reel look` wrote: its tokens, its faces embedded in each page, and the
+//        set its tokens give (look.ts, setOf), light or dark. The report adds the look's fallbacks and
+//        the set's, each face and whether Chrome loaded it, the contrasts, and the set and its source.
 //
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
@@ -6497,6 +6504,7 @@ export {
   lineKey,
   lookCss,
   lookOfCatalog,
+  lookReport,
   readLook,
   personasOf,
   readCached,
@@ -7056,4 +7064,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 dbff36f73f83b1d8512222b749261244f7df02189c6f1c91df5ee3a189a7f4ff · body a60f12fb50e7c863ca609123ed3c28e7eb06dfc4ae1b9924e88442a69db996d4 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c89787b0d415ae00f0003aa5c25128b3fb64a80922e9a138b025bd859c07308f · body 3058f4377a9fb3a763855d67edb995abc83e9cbdc186e6486ef3f6ceeddbf3e9 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
