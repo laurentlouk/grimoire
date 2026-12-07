@@ -78,7 +78,7 @@ import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, l
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, chapterHtml, lookCss } from './scenes.ts'
 import { stage } from './stage.ts'
-import { CLIP_AT, FPS, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
+import { AFTER_ITEMS, CLIP_AT, FPS, HEADING_AT, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
@@ -92,17 +92,30 @@ import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCac
 
 export {
   Browser,
+  AFTER_ITEMS,
   CLIP_AT,
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
+  HEADING_AT,
+  ITEM_IN,
+  ITEM_STEP,
   KOKORO_ENV,
   KOKORO_SCRIPT,
+  LIFT,
+  LIFT_AFTER,
   LOOK_USAGE,
   MOVE,
+  PULL,
   SCENE_KINDS,
+  STRIKE,
   TITLE_BEAT,
+  TITLE_IN_LIFT,
+  TYPE_AT,
+  TYPE_CAP,
+  TYPE_STEP,
   VOICE_AT,
+  WORD_RISE,
   batchTimeoutMs,
   chapterHtml,
   chapterSpans,
@@ -125,6 +138,7 @@ export {
   personasOf,
   readCached,
   readRunCost,
+  revealsOf,
   rowLine,
   runBatch,
   sceneSeconds,
@@ -133,9 +147,11 @@ export {
   silentParts,
   stage,
   stopAll,
+  typedTimes,
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
+  wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 

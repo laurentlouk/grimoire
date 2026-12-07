@@ -666,7 +666,8 @@ export function inStoryboard(facts: InFacts): { skeleton: Reel; placed: Record<s
     switch (chapter) {
       case 'summary':
         return [
-          { kind: 'title', id: 'summary-title', ...persona('summary'), ...words, tab: 'Video in', heading: '', sub: '' },
+          // the opening types the intent live (spec D6): a prototype that records none has no prompt
+          { kind: 'title', id: 'summary-title', ...persona('summary'), ...words, tab: 'Video in', heading: '', sub: '', ...(facts.intent ? { prompt: facts.intent } : {}) },
           { kind: 'stats', id: 'summary-decisions', ...persona('summary'), ...words, label: '', heading: '', items: [stat(String(d.total), 'decisions', 'slate'), stat(String(d.sourced), 'settled by a source', 'green'), stat(String(d.recommendations), d.recommendations === 1 ? 'recommendation' : 'recommendations', d.recommendations ? 'amber' : 'mute'), stat(String(d.oneWay), d.oneWay === 1 ? 'one-way door' : 'one-way doors', d.oneWay ? 'red' : 'mute')] },
           { kind: 'stats', id: 'summary-built', ...persona('summary'), ...words, label: '', heading: '', items: [builtStat('a'), builtStat('b')] },
         ]
