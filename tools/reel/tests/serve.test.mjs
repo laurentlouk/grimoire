@@ -4,6 +4,9 @@
 //   • a reel's page: its chapters, each card under its chapter with its moment from the render report
 //     (when its scene settles, else its scene's start, else its chapter's), and the page's own markup
 //     (review.js) drawing them, its texts escaped;
+//   • a reel's transcript, sentence by sentence from the report's `parts`, else each scene's `say` at its
+//     start, and its thumbnail sheet's address and layout; an old reel with neither still opens, and a
+//     sheet the page cannot use is named;
 //   • a note saved to notes.json (written to a .part file, then renamed), and a bad note refused;
 //   • a link planted at the .part file's name never followed: nothing lands outside the folder;
 //   • an entry of notes.json it does not know kept; 2000 notes at most; a write too big answered 413;
@@ -25,7 +28,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, REEL, runCli, temp } from './support.mjs'
-import { cardMoment, listHtml, notesHtml, reelHtml } from '../site/review.js'
+import * as page from '../site/review.js'
+import { KEYS, STEP, chapterAt, chapterJump, keyAction, lineAt, linkTarget, listHtml, notesHtml, reelHtml, sheetStyle, thumbAt, timelineHtml, transcriptHtml } from '../site/review.js'
 
 const SITE = path.join(path.dirname(REEL), 'site')
 const ADDED = '20261203-110000-ledger-added'
@@ -61,14 +65,26 @@ const DEMO_REPORT = {
     { title: 'What was added', start: 12.5, end: 20 },
     { title: 'The bill and your call', start: 20, end: 30 },
   ],
+  thumbs: { file: 'video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 2, count: 15 },
   scenes: [
-    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'What you got', kind: 'title', start: 0, sec: 6 },
-    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', start: 6, sec: 6.5, settled: 7.5 },
-    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', start: 12.5, sec: 7.5, settled: 15.6 },
-    // a report written before the stage: no settled moment
-    { n: 3, scene: 'chapters[2].scenes[0]', chapter: 'The bill and your call', kind: 'ask', start: 20, sec: 10 },
+    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'What you got', kind: 'title', persona: null, start: 0, sec: 6, say: null, parts: [] },
+    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', persona: 'Ada', start: 6, sec: 6.5, settled: 7.5, say: 'Two tasks landed. One <b>halted</b>.', parts: [{ text: 'Two tasks landed.', start: 6.9, end: 7.9 }, { text: 'One <b>halted</b>.', start: 8.12, end: 9.12 }] },
+    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', persona: 'Ada', start: 12.5, sec: 7.5, settled: 15.6, say: 'A flag was added.', parts: [{ text: 'A flag was added.', start: 14, end: 15 }] },
+    // a scene of a report written before the stage: no settled moment, and no sentence times
+    { n: 3, scene: 'chapters[2].scenes[0]', chapter: 'The bill and your call', kind: 'ask', persona: 'Marco', start: 20, sec: 10, say: 'Your call.' },
   ],
 }
+/** The demo's transcript as the API serves it: each sentence the report times, else its scene's line at its start, to its end. */
+const DEMO_TRANSCRIPT = [
+  { text: 'Two tasks landed.', start: 6.9, end: 7.9, chapter: 'got', persona: 'Ada' },
+  { text: 'One <b>halted</b>.', start: 8.12, end: 9.12, chapter: 'got', persona: 'Ada' },
+  { text: 'A flag was added.', start: 14, end: 15, chapter: 'added', persona: 'Ada' },
+  { text: 'Your call.', start: 20, end: 30, chapter: 'bill', persona: 'Marco' },
+]
+/** The demo's thumbnail sheet as the API serves it: its address, and its layout as the report gives it. */
+const DEMO_THUMBS = { url: '/reels/demo/video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 2, count: 15 }
+/** The sheet's bytes: a stand-in, as the server only serves it. */
+const SHEET = Buffer.from('a stand-in for the sheet')
 /** The MP4's bytes: a pattern, so any range of it is known. */
 const VIDEO = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
 
@@ -100,6 +116,7 @@ async function makeRoot() {
   writeFileSync(path.join(demo, 'cards.json'), JSON.stringify(DEMO_CARDS))
   writeFileSync(path.join(demo, 'video.mp4'), VIDEO)
   writeFileSync(path.join(demo, 'video.mp4.report.json'), JSON.stringify(DEMO_REPORT))
+  writeFileSync(path.join(demo, 'video.mp4.thumbs.jpg'), SHEET)
   const r = await runCli(['facts', 'out', '--run', path.join(FIXTURES, 'runs', ADDED), '--recap', path.join(FIXTURES, 'runs', 'recaps', `${ADDED}.json`), '--root', root], { ...process.env, CLAUDE_CONFIG_DIR: temp('claude') })
   assert.equal(r.code, 0, r.stderr)
   writeFileSync(path.join(reels, 'stray.txt'), 'not a reel')
@@ -250,10 +267,16 @@ test("a reel's page: the video, its chapters, each card under its chapter at its
     video: '/reels/demo/video.mp4',
     seconds: 30,
     chapters: DEMO_CHAPTERS,
+    transcript: DEMO_TRANSCRIPT,
+    thumbs: DEMO_THUMBS,
     notes: { schema: 1, reel: 'demo', notes: [], choices: {} },
     missing: [],
   })
   assert.equal((await ask(s.port, { path: '/api/reels/nope' })).status, 404)
+  // the sheet is one of the reel's images, served where the JSON says
+  const sheet = await ask(s.port, { path: DEMO_THUMBS.url })
+  assert.deepEqual([sheet.status, sheet.headers['content-type']], [200, 'image/jpeg'])
+  assert.ok(sheet.body.equals(SHEET))
 
   // the page draws it: the player, each chapter in order with its start, each card under it with its moment
   const html = reelHtml(view)
@@ -275,9 +298,250 @@ test("a reel's page: the video, its chapters, each card under its chapter at its
   // with no render report, the cards cannot seek, and the page says why
   const bare = json(await ask(s.port, { path: `/api/reels/${ADDED_REEL}` }))
   assert.equal(bare.video, null)
+  assert.deepEqual([bare.transcript, bare.thumbs], [[], null])
   assert.deepEqual(bare.missing, ['no MP4 in the reel\'s folder: render it with reel render', 'no render report: the cards cannot seek to their moment'])
   assert.deepEqual(bare.chapters.map((c) => [c.id, c.start, c.end]), [['got', null, null], ['run', null, null], ['screens', null, null], ['built', null, null], ['plan', null, null], ['well-wrong', null, null], ['added', null, null], ['hard', null, null], ['quality', null, null], ['bill', null, null]])
   assert.ok(bare.chapters.flatMap((c) => c.cards).every((c) => c.at === null))
+})
+
+/** A reel rendered before the thumbnail sheet and the sentences' times: no `thumbs`, no `parts`, no `settled`. */
+const OLD_CARDS = { schema: 1, chapters: [{ id: 'before', title: 'Before', cards: [] }, { id: 'after', title: 'After', cards: [card('after-1', 'plan', 'planned', 'A card', { scene: 'after-1', path: 'chapters[1].scenes[0]' })] }] }
+const OLD_REPORT = {
+  schema: 1,
+  reel: 'An old reel',
+  seconds: 12,
+  chapters: [{ title: 'Before', start: 0, end: 5 }, { title: 'After', start: 5, end: 12 }],
+  scenes: [
+    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'Before', kind: 'title', persona: null, start: 0, sec: 5, say: 'It began <here>.' },
+    { n: 1, scene: 'chapters[1].scenes[0]', chapter: 'After', kind: 'points', persona: 'Ada', start: 5, sec: 4, say: null },
+    { n: 2, scene: 'chapters[1].scenes[1]', chapter: 'After', kind: 'ask', persona: 'Ada', start: 9, sec: 3, say: 'Then it ended. For good.' },
+  ],
+}
+/** The old reel as the API serves it: each scene's line at its start, to its end, and no sheet. */
+const OLD_VIEW = {
+  id: 'old',
+  title: 'An old reel',
+  video: '/reels/old/video.mp4',
+  seconds: 12,
+  chapters: [
+    { id: 'before', title: 'Before', start: 0, end: 5, cards: [] },
+    { id: 'after', title: 'After', start: 5, end: 12, cards: [{ ...OLD_CARDS.chapters[1].cards[0], at: 5, keepable: false }] },
+  ],
+  transcript: [
+    { text: 'It began <here>.', start: 0, end: 5, chapter: 'before', persona: null },
+    { text: 'Then it ended. For good.', start: 9, end: 12, chapter: 'after', persona: 'Ada' },
+  ],
+  thumbs: null,
+  notes: { schema: 1, reel: 'old', notes: [], choices: {} },
+  missing: ['no thumbnail sheet: the timeline shows its chapters without pictures', "the render report has no sentence times: the transcript shows each scene's line at its start"],
+}
+
+/** Writes the old reel in `reels`/old. */
+function makeOld(reels) {
+  const dir = path.join(reels, 'old')
+  mkdirSync(dir)
+  writeFileSync(path.join(dir, 'cards.json'), JSON.stringify(OLD_CARDS))
+  writeFileSync(path.join(dir, 'video.mp4'), VIDEO)
+  writeFileSync(path.join(dir, 'video.mp4.report.json'), JSON.stringify(OLD_REPORT))
+  return dir
+}
+
+test('an old reel, rendered before the thumbnail sheet and the sentences\' times, still opens: each scene\'s line at its start, and no sheet', async () => {
+  const { root, reels } = await makeRoot()
+  makeOld(reels)
+  const s = await serve(root)
+  const r = await ask(s.port, { path: '/api/reels/old' })
+  assert.equal(r.status, 200)
+  assert.deepEqual(json(r), OLD_VIEW)
+
+  // the page: a mark per chapter, with no picture
+  const html = reelHtml(json(r))
+  assert.deepEqual(marksOf(html), [['before', 0, 5, 0, 41.667], ['after', 5, 12, 41.667, 58.333]])
+  assert.match(html, /<div class="preview" id="preview" hidden><span class="at" id="preview-at"><\/span>/)
+  assert.doesNotMatch(html, /class="thumb"/)
+  assert.equal(thumbAt(OLD_VIEW.thumbs, 3), null)
+  // its transcript: each scene's line at its start, escaped
+  assert.deepEqual(linesOf(html), [[0, 5, 'It began &lt;here&gt;.'], [9, 12, 'Then it ended. For good.']])
+  // and why there is no picture
+  assert.ok(html.includes("<ul class=\"missing-list\"><li>no thumbnail sheet: the timeline shows its chapters without pictures</li><li>the render report has no sentence times: the transcript shows each scene&#39;s line at its start</li></ul>"), html)
+})
+
+/** The timeline's marks in a page's markup: each chapter's id, start, end, and its left and width in % of the video. */
+const marksOf = (html) => [...html.matchAll(/<button class="mark" type="button" data-chapter="([^"]*)" data-start="([^"]*)" data-end="([^"]*)" data-left="([^"]*)" data-width="([^"]*)"/g)].map((m) => [m[1], ...m.slice(2).map(Number)])
+/** The transcript's lines in a page's markup: each one's start, end and text. */
+const linesOf = (html) => [...html.matchAll(/<button class="line" type="button" data-line="\d+" data-at="([^"]*)" data-end="([^"]*)">.*?<span class="text">(.*?)<\/span><\/button>/g)].map((m) => [Number(m[1]), Number(m[2]), m[3]])
+
+/** The demo reel as the page receives it. */
+const demoView = (fields = {}) => ({ id: 'demo', title: 'T', video: '/reels/demo/video.mp4', seconds: 30, chapters: DEMO_CHAPTERS, transcript: DEMO_TRANSCRIPT, thumbs: DEMO_THUMBS, notes: { schema: 1, reel: 'demo', notes: [], choices: {} }, missing: [], ...fields })
+
+test('the timeline replaces the strip of buttons: a mark per chapter, at its share of the video, every text escaped', () => {
+  const chapters = [
+    { id: 'one', title: 'One', start: 0, end: 10, cards: [] },
+    { id: 'x"<y>', title: 'A <b>bold</b> & "quoted" one', start: 10, end: 40, cards: [] },
+  ]
+  const view = demoView({ seconds: 40, chapters, transcript: [], thumbs: null })
+  assert.equal(
+    timelineHtml(view),
+    '<div class="timeline" id="timeline" data-seconds="40"><div class="track" id="track" role="group" aria-label="The timeline: a picture of the moment under the pointer, and a click goes to it">' +
+      '<button class="mark" type="button" data-chapter="one" data-start="0" data-end="10" data-left="0" data-width="25"><span class="n">1</span><span class="label">One</span></button>' +
+      '<button class="mark" type="button" data-chapter="x&quot;&lt;y&gt;" data-start="10" data-end="40" data-left="25" data-width="75"><span class="n">2</span><span class="label">A &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quoted&quot; one</span></button>' +
+      '<span class="playhead" id="playhead"></span></div>' +
+      '<div class="preview" id="preview" hidden><span class="at" id="preview-at"></span><span class="title" id="preview-title"></span></div></div>',
+  )
+  // with a sheet, the preview holds a picture
+  assert.match(timelineHtml(demoView()), /<div class="preview" id="preview" hidden><span class="thumb" id="thumb"><\/span><span class="at" id="preview-at"><\/span>/)
+  // the demo's three chapters in its 30 s
+  assert.deepEqual(marksOf(timelineHtml(demoView())), [['got', 0, 12.5, 0, 41.667], ['added', 12.5, 20, 41.667, 25], ['bill', 20, 30, 66.667, 33.333]])
+  // no timeline without the chapters' times
+  assert.equal(timelineHtml(demoView({ seconds: null, chapters: chapters.map((c) => ({ ...c, start: null, end: null })) })), '')
+  // the page draws it under the video, in place of the strip
+  const html = reelHtml(view)
+  assert.ok(html.includes(`<video id="video" src="/reels/demo/video.mp4" controls preload="metadata" playsinline></video>${timelineHtml(view)}`), html)
+  assert.doesNotMatch(html, /class="strip"|class="seg"/)
+})
+
+test('a picture of the moment under the pointer, cut from the sheet with CSS', () => {
+  assert.deepEqual(sheetStyle(DEMO_THUMBS), { backgroundImage: 'url("/reels/demo/video.mp4.thumbs.jpg")', backgroundSize: '2400px 270px', width: '240px', height: '135px' })
+  // a picture every 2 s, ten to a row: the moment's latest, never one past the sheet's last
+  for (const [t, index, position] of [
+    [0, 0, '0px 0px'],
+    [1.99, 0, '0px 0px'],
+    [2, 1, '-240px 0px'],
+    [19.5, 9, '-2160px 0px'],
+    [20, 10, '0px -135px'],
+    [29.9, 14, '-960px -135px'],
+    [300, 14, '-960px -135px'],
+    [-3, 0, '0px 0px'],
+  ]) {
+    assert.deepEqual(thumbAt(DEMO_THUMBS, t), { index, position }, String(t))
+  }
+  assert.equal(thumbAt(DEMO_THUMBS, Number.NaN), null)
+  // a quote or a backslash in the sheet's address stays inside its CSS string
+  assert.equal(sheetStyle({ ...DEMO_THUMBS, url: '/reels/a"b\\c/x.jpg' }).backgroundImage, 'url("/reels/a\\22 b\\5c c/x.jpg")')
+})
+
+test('the transcript beside the video: each sentence at its moment, under its chapter, with its speaker, every text escaped', () => {
+  const line = (k, at, end, time, who, text) => `<li><button class="line" type="button" data-line="${k}" data-at="${at}" data-end="${end}"><span class="time">${time}</span>${who ? `<span class="who">${who}</span>` : ''}<span class="text">${text}</span></button></li>`
+  assert.equal(
+    transcriptHtml(demoView()),
+    '<section class="transcript" aria-label="Transcript"><h2>Transcript</h2><ol class="lines" id="lines">' +
+      '<li class="from">What you got</li>' +
+      line(0, 6.9, 7.9, '0:06', 'Ada', 'Two tasks landed.') +
+      line(1, 8.12, 9.12, '0:08', '', 'One &lt;b&gt;halted&lt;/b&gt;.') +
+      '<li class="from">What was added</li>' +
+      line(2, 14, 15, '0:14', 'Ada', 'A flag was added.') +
+      '<li class="from">The bill and your call</li>' +
+      line(3, 20, 30, '0:20', 'Marco', 'Your call.') +
+      '</ol></section>',
+  )
+  // a chapter's title and a speaker are escaped too; a line with no end or no chapter still shows
+  const odd = transcriptHtml({ chapters: [{ id: 'c', title: '<i>C</i>', start: 0, end: 9, cards: [] }], transcript: [{ text: 'a', start: 1, end: null, chapter: 'c', persona: '<b>Bo</b>' }, { text: 'b', start: 2, end: 3, chapter: null, persona: null }] })
+  assert.equal(odd, `<section class="transcript" aria-label="Transcript"><h2>Transcript</h2><ol class="lines" id="lines"><li class="from">&lt;i&gt;C&lt;/i&gt;</li>${line(0, 1, '', '0:01', '&lt;b&gt;Bo&lt;/b&gt;', 'a')}${line(1, 2, 3, '0:02', '', 'b')}</ol></section>`)
+  // nothing said, no transcript
+  assert.equal(transcriptHtml(demoView({ transcript: [] })), '')
+  // the page sets it beside the video, above the note box
+  const html = reelHtml(demoView())
+  assert.match(html, /<\/div>\n<section class="transcript" aria-label="Transcript">[^]*<\/section>\n<section class="notes" aria-label="Notes">/)
+  assert.ok(html.includes(transcriptHtml(demoView())))
+})
+
+test('the sentence being said is lit: the last one begun, until it ends', () => {
+  for (const [t, k] of [[0, -1], [6.9, 0], [7.5, 0], [7.9, -1], [8, -1], [8.12, 1], [14.99, 2], [15, -1], [20, 3], [29.99, 3], [30, -1]]) assert.equal(lineAt(DEMO_TRANSCRIPT, t), k, String(t))
+  // a line with no end is said until the next one begins
+  const open = [{ text: 'a', start: 1, end: null }, { text: 'b', start: 4, end: null }]
+  for (const [t, k] of [[0.5, -1], [1, 0], [3.99, 0], [4, 1], [100, 1]]) assert.equal(lineAt(open, t), k, String(t))
+  assert.equal(lineAt([], 3), -1)
+})
+
+test('the keys: Space, ← →, [ ] and N; none acts while the note box or any text field has focus, or with ⌘, Ctrl or Alt held', () => {
+  assert.deepEqual(KEYS, { ' ': 'play', ArrowLeft: 'back', ArrowRight: 'forward', '[': 'previous', ']': 'next', n: 'note', N: 'note' })
+  assert.equal(STEP, 5)
+  const body = { tagName: 'BODY' }
+  for (const [key, action] of Object.entries(KEYS)) assert.equal(keyAction({ key, target: body }), action, key)
+  // on a button, the checkbox or the video, Space plays or pauses rather than presses it
+  for (const target of [{ tagName: 'BUTTON' }, { tagName: 'INPUT', type: 'checkbox' }, { tagName: 'VIDEO' }, { tagName: 'A' }]) assert.equal(keyAction({ key: ' ', target }), 'play', target.tagName)
+  // the note box, or any text field, has focus: every key goes to it
+  for (const target of [{ tagName: 'TEXTAREA', id: 'note' }, { tagName: 'INPUT', type: 'text' }, { tagName: 'INPUT', type: 'search' }, { tagName: 'INPUT' }, { tagName: 'SELECT' }, { tagName: 'DIV', isContentEditable: true }]) {
+    for (const key of Object.keys(KEYS)) assert.equal(keyAction({ key, target }), null, `${key} in ${JSON.stringify(target)}`)
+  }
+  // with ⌘, Ctrl or Alt held, the browser keeps its own keys
+  for (const held of ['metaKey', 'ctrlKey', 'altKey']) for (const key of Object.keys(KEYS)) assert.equal(keyAction({ key, target: body, [held]: true }), null, `${held} ${key}`)
+  assert.equal(keyAction({ key: 'N', target: body, shiftKey: true }), 'note')
+  // a key held down: ← and → go on moving, Space and N act once
+  assert.equal(keyAction({ key: 'ArrowRight', target: body, repeat: true }), 'forward')
+  for (const key of [' ', 'n']) assert.equal(keyAction({ key, target: body, repeat: true }), null, key)
+  for (const key of ['x', 'Enter', 'Escape', 'ArrowUp', 'Tab']) assert.equal(keyAction({ key, target: body }), null, key)
+  // the page names them under the video
+  assert.match(reelHtml(demoView()), /<p class="keys"><kbd>Space<\/kbd> plays or pauses · <kbd>←<\/kbd> <kbd>→<\/kbd> 5 s · <kbd>\[<\/kbd> <kbd>\]<\/kbd> chapters · <kbd>N<\/kbd> the note box<\/p>/)
+})
+
+test('[ and ] go to the chapter before or after the one playing; past the last, nowhere', () => {
+  const to = (t, step) => chapterJump(DEMO_CHAPTERS, t, step)?.id ?? null
+  for (const [t, step, id] of [
+    [0, 1, 'added'],
+    [3, 1, 'added'],
+    [12.49, 1, 'added'],
+    [12.4995, 1, 'bill'], // a seek that lands a hair before the chapter's start is in it
+    [12.5, 1, 'bill'],
+    [25, 1, null],
+    [25, -1, 'added'],
+    [20, -1, 'added'],
+    [15, -1, 'got'],
+    [3, -1, 'got'], // the first chapter's previous is its own start
+  ]) {
+    assert.equal(to(t, step), id, `${t} ${step}`)
+  }
+  for (const [t, n] of [[0, 0], [12.49, 0], [12.4995, 1], [29, 2], [300, 2]]) assert.equal(chapterAt(DEMO_CHAPTERS, t), n, String(t))
+  assert.equal(chapterJump(DEMO_CHAPTERS.map((c) => ({ ...c, start: null, end: null })), 3, 1), null)
+})
+
+test('a link per chapter: /reel/<id>#<chapter id> opens paused at its start; an unknown chapter opens at the start, and the page says so', () => {
+  assert.deepEqual(linkTarget(DEMO_CHAPTERS, '#added'), { at: 12.5, chapter: 'added', say: null })
+  for (const hash of ['', '#', undefined]) assert.equal(linkTarget(DEMO_CHAPTERS, hash), null, String(hash))
+  assert.deepEqual(linkTarget(DEMO_CHAPTERS, '#gone'), { at: 0, chapter: null, say: 'No chapter "gone" in this reel\'s video: it opens at the start.' })
+  // an id is encoded in its link, and decoded back; one that does not decode is taken as it is
+  const odd = [{ id: 'a b/ç', title: 'Odd', start: 4, end: 9, cards: [] }]
+  assert.deepEqual(linkTarget(odd, `#${encodeURIComponent('a b/ç')}`), { at: 4, chapter: 'a b/ç', say: null })
+  assert.deepEqual(linkTarget(odd, '#%E0%A4%A'), { at: 0, chapter: null, say: 'No chapter "%E0%A4%A" in this reel\'s video: it opens at the start.' })
+  // a chapter the video does not hold (no render report) is unknown to it
+  assert.deepEqual(linkTarget([{ ...odd[0], start: null, end: null }], `#${encodeURIComponent('a b/ç')}`), { at: 0, chapter: null, say: 'No chapter "a b/ç" in this reel\'s video: it opens at the start.' })
+  // each chapter's heading carries its link; the page has a line to say so
+  const html = reelHtml(demoView({ id: 'a b' }))
+  assert.deepEqual([...html.matchAll(/<a class="link-to" href="([^"]+)"/g)].map((m) => m[1]), ['/reel/a%20b#got', '/reel/a%20b#added', '/reel/a%20b#bill'])
+  assert.match(html, /<p class="linked" id="linked" role="status" hidden><\/p>/)
+  // no link to a chapter the video does not hold
+  assert.doesNotMatch(reelHtml(demoView({ chapters: odd.map((c) => ({ ...c, start: null, end: null })) })), /class="link-to"/)
+})
+
+test('a sheet the report names but the page cannot use: no sheet, and the page says why', async () => {
+  const { root, reels, outside } = await makeRoot()
+  const dir = makeOld(reels)
+  writeFileSync(path.join(outside, 'secret.jpg'), 'outside')
+  symlinkSync(path.join(outside, 'secret.jpg'), path.join(dir, 'peek.jpg'))
+  writeFileSync(path.join(dir, 'video.mp4.thumbs.jpg'), SHEET)
+  const s = await serve(root)
+  const good = { file: 'video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 1, count: 6 }
+  const without = "the timeline shows its chapters without pictures"
+  for (const [thumbs, why] of [
+    [null, `no thumbnail sheet: ${without}`],
+    [{ ...good, file: 'gone.jpg' }, `no gone.jpg in the reel's folder: ${without}`],
+    [{ ...good, file: 'peek.jpg' }, `peek.jpg leaves the reel's folder: ${without}`],
+    [{ ...good, file: '../escape/secret.jpg' }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, file: 'video.mp4.report.json' }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, count: 11 }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, every: 0 }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, width: 240.5 }, `the render report's thumbnail sheet is not one: ${without}`],
+  ]) {
+    writeFileSync(path.join(dir, 'video.mp4.report.json'), JSON.stringify({ ...OLD_REPORT, thumbs }))
+    const view = json(await ask(s.port, { path: '/api/reels/old' }))
+    assert.equal(view.thumbs, null, JSON.stringify(thumbs))
+    assert.deepEqual(view.missing, [why, OLD_VIEW.missing[1]], JSON.stringify(thumbs))
+  }
+  // the same report, with its sheet in place
+  writeFileSync(path.join(dir, 'video.mp4.report.json'), JSON.stringify({ ...OLD_REPORT, thumbs: good }))
+  const view = json(await ask(s.port, { path: '/api/reels/old' }))
+  assert.deepEqual(view.thumbs, { url: '/reels/old/video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 1, count: 6 })
+  assert.deepEqual(view.missing, [OLD_VIEW.missing[1]])
 })
 
 test('a note is saved to notes.json, beside the reel, through a renamed .part file', async () => {
@@ -645,23 +909,24 @@ test('the page loads nothing from the network: its own files only, and a policy 
   assert.equal((await ask(s.port, { path: '/nope' })).status, 404)
 })
 
-test("a card click seeks without playing, so a paused video stays on the card's moment; a chapter's button plays", () => {
-  const html = reelHtml({ id: 'demo', title: 'T', video: '/reels/demo/video.mp4', seconds: 30, chapters: DEMO_CHAPTERS, notes: { schema: 1, reel: 'demo', notes: [{ id: 'note-1', text: 'x', moment: 3 }], choices: {} }, missing: [] })
+test("a card, a sentence or the timeline seeks without playing, so a paused video stays on its moment; a chapter's button plays", () => {
+  const html = reelHtml(demoView({ notes: { schema: 1, reel: 'demo', notes: [{ id: 'note-1', text: 'x', moment: 3 }], choices: {} } }))
   const buttons = (cls) => [...html.matchAll(new RegExp(`<button class="${cls}"[^>]*>`, 'g'))].map((m) => m[0])
-  for (const [cls, n] of [['seg', 3], ['seek chapter-seek', 3]]) {
-    assert.equal(buttons(cls).length, n, cls)
-    for (const b of buttons(cls)) assert.match(b, / data-play="true"/, b)
-  }
-  for (const [cls, n] of [['card-seek', 4], ['seek moment', 1]]) {
+  assert.equal(buttons('seek chapter-seek').length, 3)
+  for (const b of buttons('seek chapter-seek')) assert.match(b, / data-play="true"/, b)
+  for (const [cls, n] of [['card-seek', 4], ['seek moment', 1], ['line', 4], ['mark', 3]]) {
     assert.equal(buttons(cls).length, n, cls)
     for (const b of buttons(cls)) assert.doesNotMatch(b, /data-play/, b)
   }
   assert.doesNotMatch(html, /<article [^>]*data-play/)
 })
 
-test('a card seeks just past its scene\'s fade-in, so the paused frame shows the scene, not the dip to black between scenes', () => {
-  // a scene fades in from black over 0.12 s, then its heading and rows slide in, the last of them by about 0.7 s
-  for (const at of [0, 12.5, 78.167]) assert.ok(Math.abs(cardMoment(at) - (at + 0.8)) < 1e-9, String(at))
+test("a card seeks to its scene's settled moment, as reel serve gives it: the page adds nothing to it", () => {
+  assert.equal('cardMoment' in page, false)
+  const html = reelHtml(demoView())
+  const ats = [...html.matchAll(/<article class="card[^"]*" data-card="([^"]+)" data-chapter="[^"]+" data-at="([^"]+)"/g)].map((m) => [m[1], Number(m[2])])
+  assert.deepEqual(ats, DEMO_CHAPTERS.flatMap((c) => c.cards.map((x) => [x.id, x.at])))
+  assert.deepEqual(ats, [['got-1', 7.5], ['added-1', 15.6], ['added-2', 12.5], ['call-1', 20]])
 })
 
 test('a reel id that does not decode: the page shows the error, never "Loading…" for good', async () => {

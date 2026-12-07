@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.80.0 — Styled reels 4, explore on the review page: a timeline with pictures, the transcript, the keys and a link per chapter
+
+The review page played a reel by chapter, but exploring it was slow: a strip of numbered buttons, no transcript, no keys, no link to a moment. Now a reel is quick to scan. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 4 of 5 (D10).
+
+- **The thumbnail sheet** (`src/reel/cli.ts`, `render`): one FFmpeg call on the finished MP4, before it takes its name, writes `<out>.thumbs.jpg`.
+  - It holds one picture every 2 s: every (2 × fps)th frame from the first, as the container counts them. Each is 240 px wide (135 px high at 16:9), 10 to a row, at JPEG quality 5 (`-q:v`). FFmpeg decodes and encodes with 4 threads.
+  - The report's `thumbs` gives its layout: `{ file, every, width, height, columns, rows, count }`. `ms.thumbs` gives its time.
+  - A render that cannot write it still delivers the MP4. Its report says `thumbs: null`, and a `thumbnails` fallback says why. No sheet of an earlier render is left beside it.
+  - Measured: a 15-minute reel's sheet is 2400 × 6075 px. The every-kind fixture's pictures weigh 1.8 KB each, so its 450 come to about 0.8 MB. FFmpeg's busiest test pattern makes 1.29 MB. A minute of 1080p at 30 fps decodes in 0.83 s, so the sheet of 15 minutes takes about 12 s.
+- **`reel serve`**: a reel's JSON (`GET /api/reels/<id>`) carries two more keys.
+  - `transcript`: each sentence the report times (a scene's `parts`), with its chapter's id and its speaker. A scene without `parts` has its `say` at its `start`, to its end.
+  - `thumbs`: the sheet's address and layout, or null. The sheet is one of the reel's images, served as before: no new route.
+  - A sheet that is missing, malformed or outside the reel's folder is never served, and `missing` says why. It also says when a report has no sentence times.
+- **The review page** (`tools/reel/site/review.js`, `review.css`):
+  - **A timeline** replaces the strip of numbered buttons. Each chapter has a mark at its share of the video, the one playing lit, under a playhead. Over it shows the moment under the pointer: its picture, cut from the sheet with `background-position`, its time and its chapter. A click goes to that moment and keeps playing or paused. A mark chosen from the keyboard goes to its chapter's start.
+  - **The transcript** sits beside the video, above the note box, each chapter's sentences under its title. The sentence being said is lit, and the list follows it. A click seeks to it.
+  - **Keys:** Space plays or pauses, ← and → move 5 s, `[` and `]` go to the chapter before or after, and `N` goes to the note box. No key acts while a text field has focus, or with ⌘, Ctrl or Alt held. A key held down repeats the arrows only. The page names the keys under the video.
+  - **A link per chapter**, beside its title: `/reel/<id>#<chapter id>` opens the page paused at the chapter's start. An unknown chapter opens at the start, and the page says so.
+  - **Cards seek to their scene's `settled` moment**, as `reel serve` gives it. `cardMoment` is gone.
+  - **A reel rendered before this slice** still opens: marks without pictures, and each scene's line at its start. The page says why.
+  - Every text is escaped. The page still loads nothing from the network, under the same policy.
+- **Tests**: `render.test.mjs` checks the sheet's layout, and each of its 22 pictures against the video's frame at its moment. A render whose FFmpeg refuses the grid still delivers its MP4. `serve.test.mjs` covers the JSON's transcript and sheet, an old reel, and a sheet the page cannot use. It also covers the timeline's and the transcript's markup, the pictures' positions, the sentence lit, the keys, the chapter jumps and the links.
+
 ## 0.79.0 — Styled reels 2, words that move: headings word by word, items on the voice, a decision's focus pull, and the intent typed live
 
 The stage of 0.78.0 moved the camera; the words on it still rose as one block. Now they carry the motion: what was done, and why. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 2 of 5 (D3, D6).
