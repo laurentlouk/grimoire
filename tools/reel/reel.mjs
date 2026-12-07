@@ -5577,11 +5577,17 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
 //   GET  /reel/<id>                   a reel's page (the same page; it reads the API below)
 //   GET  /site/<file>                 the page's own files, as committed in tools/reel/site/
 //   GET  /api/reels                   { dir, reels: [{ id, title, video, seconds, chapters, cards, notes, choices, updated }] }
-//   GET  /api/reels/<id>              { id, title, video, seconds, chapters: [{ id, title, start, end, cards }], notes, missing }
+//   GET  /api/reels/<id>              { id, title, video, seconds, chapters: [{ id, title, start, end, cards }],
+//                                       transcript, thumbs, notes, missing }
 //                                     each card as cards.json holds it, with `at` (its moment, in seconds:
 //                                     when its scene settles in the render report, else its scene's start,
-//                                     else its chapter's) and `keepable` (an item added without a plan line)
-//   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image or JSON
+//                                     else its chapter's) and `keepable` (an item added without a plan line);
+//                                     `transcript`: [{ text, start, end, chapter, persona }], each sentence
+//                                     the report times (a scene's `parts`), else its scene's `say` at its
+//                                     start, to its end; `thumbs`: the thumbnail sheet's address and layout
+//                                     { url, every, width, height, columns, rows, count }, or null
+//   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image (its
+//                                     thumbnail sheet too) or JSON
 //   POST /api/reels/<id>/notes        { text, chapter?, card?, moment? } → 201 { note, notes }
 //   POST /api/reels/<id>/choices      { card, choice: "keep" | "remove" | null } → 200 { notes }
 //
@@ -5647,6 +5653,8 @@ class ServeStop extends Error {
 const serveIsObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const serveStr = (v) => (typeof v === 'string' && v.trim() ? v : null)
 const serveNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+/** A whole number above 0, else null. */
+const serveCount = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null)
 const serveInside = (real, base) => real === base || real.startsWith(base + sep)
 
 /** A file of a reel's folder (`dir`, a real path), or false when it is not there or its real path leaves the folder. */
@@ -5699,6 +5707,61 @@ function serveChaptersOf(raw) {
 /** An item added without a plan line, which the owner keeps or removes (the video's "keep or remove" call). */
 const serveKeepable = (card) => card.group === 'added' && !card.missing
 
+const SERVE_NO_PICTURES = 'the timeline shows its chapters without pictures'
+
+/**
+ * The transcript, from the render report's scenes: each sentence its `parts` time, in seconds of the
+ * video. A scene without them (a report from before the sentences were timed) has its `say` at its
+ * `start`, to its end. `chapterOf` gives a chapter's id from its title. In the order they are said.
+ */
+function serveTranscriptOf(scenes, chapterOf) {
+  const lines = []
+  for (const s of scenes) {
+    const chapter = chapterOf(s.chapter)
+    const persona = serveStr(s.persona)
+    const parts = (Array.isArray(s.parts) ? s.parts : []).filter(serveIsObject).flatMap((p) => {
+      const text = serveStr(p.text)
+      const start = serveNum(p.start)
+      return text !== null && start !== null ? [{ text: text.trim(), start, end: serveNum(p.end), chapter, persona }] : []
+    })
+    const say = serveStr(s.say)
+    const start = serveNum(s.start)
+    const sec = serveNum(s.sec)
+    if (parts.length > 0) lines.push(...parts)
+    else if (say !== null && start !== null) lines.push({ text: say.trim(), start, end: sec === null ? null : Number((start + sec).toFixed(3)), chapter, persona })
+  }
+  return lines.sort((a, b) => a.start - b.start)
+}
+
+/**
+ * The thumbnail sheet the render report names, as the page reads it; else null, the reason in `missing`.
+ * It is a plain .jpg file name and a layout of whole numbers whose grid holds its count. Its file is in
+ * the reel's folder, its real path too.
+ */
+function serveThumbsOf(dir, id, report, missing) {
+  const raw = report.thumbs
+  if (!serveIsObject(raw)) {
+    missing.push(`no thumbnail sheet: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  const file = serveStr(raw.file)
+  const every = serveNum(raw.every)
+  const [width, height, columns, rows, count] = [raw.width, raw.height, raw.columns, raw.rows, raw.count].map(serveCount)
+  if (file === null || !/^[^/\\.][^/\\]*\.jpg$/i.test(file) || every === null || every <= 0 || !width || !height || !columns || !rows || !count || count > columns * rows) {
+    missing.push(`the render report's thumbnail sheet is not one: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  if (!existsSync(join(dir, file)) || !statSync(join(dir, file)).isFile()) {
+    missing.push(`no ${file} in the reel's folder: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  if (!serveOwnFile(dir, file)) {
+    missing.push(`${file} leaves the reel's folder: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  return { url: `/reels/${encodeURIComponent(id)}/${encodeURIComponent(file)}`, every, width, height, columns, rows, count }
+}
+
 /**
  * notes.json as it stands, or a fresh one. Throws ServeStop 409 when it does not parse, or when its
  * `notes` is no list or its `choices` no object. Every entry of `notes`, and any other key it holds
@@ -5746,6 +5809,9 @@ function serveReelView(dir, id) {
     missing.push((error).message)
     notes = serveNotesOf(null, id)
   }
+  const thumbs = serveIsObject(report) ? serveThumbsOf(dir, id, report, missing) : null
+  const transcript = serveTranscriptOf(scenes, (title) => list.find((c) => c.title === title)?.id ?? null)
+  if (transcript.length > 0 && !scenes.some((s) => Array.isArray(s.parts))) missing.push("the render report has no sentence times: the transcript shows each scene's line at its start")
   return {
     id,
     title: serveTitleOf(dir, report, cards, id),
@@ -5763,6 +5829,8 @@ function serveReelView(dir, id) {
         }),
       }
     }),
+    transcript,
+    thumbs,
     notes,
     missing,
   }
@@ -6845,4 +6913,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 ff4f4638411f6f2c9f71824b34da613cadb254d6a7f4e4a236433457cfdc29b8 · body d09740305d225da58a876dbad24419ae37792d354eba7d32e73075cf9096bf16 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 051afa43a43ef6d8721ce5bc259165c8cfb7f99b874f3a24530e19776ccd2fa3 · body 6c614d94587e8e994ae0ec4c370e99be42e3ee4b98ae04cb60dd808bebe20e56 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

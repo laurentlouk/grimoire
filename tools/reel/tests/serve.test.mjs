@@ -4,6 +4,9 @@
 //   • a reel's page: its chapters, each card under its chapter with its moment from the render report
 //     (when its scene settles, else its scene's start, else its chapter's), and the page's own markup
 //     (review.js) drawing them, its texts escaped;
+//   • a reel's transcript, sentence by sentence from the report's `parts`, else each scene's `say` at its
+//     start, and its thumbnail sheet's address and layout; an old reel with neither still opens, and a
+//     sheet the page cannot use is named;
 //   • a note saved to notes.json (written to a .part file, then renamed), and a bad note refused;
 //   • a link planted at the .part file's name never followed: nothing lands outside the folder;
 //   • an entry of notes.json it does not know kept; 2000 notes at most; a write too big answered 413;
@@ -61,14 +64,26 @@ const DEMO_REPORT = {
     { title: 'What was added', start: 12.5, end: 20 },
     { title: 'The bill and your call', start: 20, end: 30 },
   ],
+  thumbs: { file: 'video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 2, count: 15 },
   scenes: [
-    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'What you got', kind: 'title', start: 0, sec: 6 },
-    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', start: 6, sec: 6.5, settled: 7.5 },
-    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', start: 12.5, sec: 7.5, settled: 15.6 },
-    // a report written before the stage: no settled moment
-    { n: 3, scene: 'chapters[2].scenes[0]', chapter: 'The bill and your call', kind: 'ask', start: 20, sec: 10 },
+    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'What you got', kind: 'title', persona: null, start: 0, sec: 6, say: null, parts: [] },
+    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', persona: 'Ada', start: 6, sec: 6.5, settled: 7.5, say: 'Two tasks landed. One <b>halted</b>.', parts: [{ text: 'Two tasks landed.', start: 6.9, end: 7.9 }, { text: 'One <b>halted</b>.', start: 8.12, end: 9.12 }] },
+    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', persona: 'Ada', start: 12.5, sec: 7.5, settled: 15.6, say: 'A flag was added.', parts: [{ text: 'A flag was added.', start: 14, end: 15 }] },
+    // a scene of a report written before the stage: no settled moment, and no sentence times
+    { n: 3, scene: 'chapters[2].scenes[0]', chapter: 'The bill and your call', kind: 'ask', persona: 'Marco', start: 20, sec: 10, say: 'Your call.' },
   ],
 }
+/** The demo's transcript as the API serves it: each sentence the report times, else its scene's line at its start, to its end. */
+const DEMO_TRANSCRIPT = [
+  { text: 'Two tasks landed.', start: 6.9, end: 7.9, chapter: 'got', persona: 'Ada' },
+  { text: 'One <b>halted</b>.', start: 8.12, end: 9.12, chapter: 'got', persona: 'Ada' },
+  { text: 'A flag was added.', start: 14, end: 15, chapter: 'added', persona: 'Ada' },
+  { text: 'Your call.', start: 20, end: 30, chapter: 'bill', persona: 'Marco' },
+]
+/** The demo's thumbnail sheet as the API serves it: its address, and its layout as the report gives it. */
+const DEMO_THUMBS = { url: '/reels/demo/video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 2, count: 15 }
+/** The sheet's bytes: a stand-in, as the server only serves it. */
+const SHEET = Buffer.from('a stand-in for the sheet')
 /** The MP4's bytes: a pattern, so any range of it is known. */
 const VIDEO = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
 
@@ -100,6 +115,7 @@ async function makeRoot() {
   writeFileSync(path.join(demo, 'cards.json'), JSON.stringify(DEMO_CARDS))
   writeFileSync(path.join(demo, 'video.mp4'), VIDEO)
   writeFileSync(path.join(demo, 'video.mp4.report.json'), JSON.stringify(DEMO_REPORT))
+  writeFileSync(path.join(demo, 'video.mp4.thumbs.jpg'), SHEET)
   const r = await runCli(['facts', 'out', '--run', path.join(FIXTURES, 'runs', ADDED), '--recap', path.join(FIXTURES, 'runs', 'recaps', `${ADDED}.json`), '--root', root], { ...process.env, CLAUDE_CONFIG_DIR: temp('claude') })
   assert.equal(r.code, 0, r.stderr)
   writeFileSync(path.join(reels, 'stray.txt'), 'not a reel')
@@ -250,10 +266,16 @@ test("a reel's page: the video, its chapters, each card under its chapter at its
     video: '/reels/demo/video.mp4',
     seconds: 30,
     chapters: DEMO_CHAPTERS,
+    transcript: DEMO_TRANSCRIPT,
+    thumbs: DEMO_THUMBS,
     notes: { schema: 1, reel: 'demo', notes: [], choices: {} },
     missing: [],
   })
   assert.equal((await ask(s.port, { path: '/api/reels/nope' })).status, 404)
+  // the sheet is one of the reel's images, served where the JSON says
+  const sheet = await ask(s.port, { path: DEMO_THUMBS.url })
+  assert.deepEqual([sheet.status, sheet.headers['content-type']], [200, 'image/jpeg'])
+  assert.ok(sheet.body.equals(SHEET))
 
   // the page draws it: the player, each chapter in order with its start, each card under it with its moment
   const html = reelHtml(view)
@@ -275,9 +297,92 @@ test("a reel's page: the video, its chapters, each card under its chapter at its
   // with no render report, the cards cannot seek, and the page says why
   const bare = json(await ask(s.port, { path: `/api/reels/${ADDED_REEL}` }))
   assert.equal(bare.video, null)
+  assert.deepEqual([bare.transcript, bare.thumbs], [[], null])
   assert.deepEqual(bare.missing, ['no MP4 in the reel\'s folder: render it with reel render', 'no render report: the cards cannot seek to their moment'])
   assert.deepEqual(bare.chapters.map((c) => [c.id, c.start, c.end]), [['got', null, null], ['run', null, null], ['screens', null, null], ['built', null, null], ['plan', null, null], ['well-wrong', null, null], ['added', null, null], ['hard', null, null], ['quality', null, null], ['bill', null, null]])
   assert.ok(bare.chapters.flatMap((c) => c.cards).every((c) => c.at === null))
+})
+
+/** A reel rendered before the thumbnail sheet and the sentences' times: no `thumbs`, no `parts`, no `settled`. */
+const OLD_CARDS = { schema: 1, chapters: [{ id: 'before', title: 'Before', cards: [] }, { id: 'after', title: 'After', cards: [card('after-1', 'plan', 'planned', 'A card', { scene: 'after-1', path: 'chapters[1].scenes[0]' })] }] }
+const OLD_REPORT = {
+  schema: 1,
+  reel: 'An old reel',
+  seconds: 12,
+  chapters: [{ title: 'Before', start: 0, end: 5 }, { title: 'After', start: 5, end: 12 }],
+  scenes: [
+    { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'Before', kind: 'title', persona: null, start: 0, sec: 5, say: 'It began <here>.' },
+    { n: 1, scene: 'chapters[1].scenes[0]', chapter: 'After', kind: 'points', persona: 'Ada', start: 5, sec: 4, say: null },
+    { n: 2, scene: 'chapters[1].scenes[1]', chapter: 'After', kind: 'ask', persona: 'Ada', start: 9, sec: 3, say: 'Then it ended. For good.' },
+  ],
+}
+/** The old reel as the API serves it: each scene's line at its start, to its end, and no sheet. */
+const OLD_VIEW = {
+  id: 'old',
+  title: 'An old reel',
+  video: '/reels/old/video.mp4',
+  seconds: 12,
+  chapters: [
+    { id: 'before', title: 'Before', start: 0, end: 5, cards: [] },
+    { id: 'after', title: 'After', start: 5, end: 12, cards: [{ ...OLD_CARDS.chapters[1].cards[0], at: 5, keepable: false }] },
+  ],
+  transcript: [
+    { text: 'It began <here>.', start: 0, end: 5, chapter: 'before', persona: null },
+    { text: 'Then it ended. For good.', start: 9, end: 12, chapter: 'after', persona: 'Ada' },
+  ],
+  thumbs: null,
+  notes: { schema: 1, reel: 'old', notes: [], choices: {} },
+  missing: ['no thumbnail sheet: the timeline shows its chapters without pictures', "the render report has no sentence times: the transcript shows each scene's line at its start"],
+}
+
+/** Writes the old reel in `reels`/old. */
+function makeOld(reels) {
+  const dir = path.join(reels, 'old')
+  mkdirSync(dir)
+  writeFileSync(path.join(dir, 'cards.json'), JSON.stringify(OLD_CARDS))
+  writeFileSync(path.join(dir, 'video.mp4'), VIDEO)
+  writeFileSync(path.join(dir, 'video.mp4.report.json'), JSON.stringify(OLD_REPORT))
+  return dir
+}
+
+test('an old reel, rendered before the thumbnail sheet and the sentences\' times, still opens: each scene\'s line at its start, and no sheet', async () => {
+  const { root, reels } = await makeRoot()
+  makeOld(reels)
+  const s = await serve(root)
+  const r = await ask(s.port, { path: '/api/reels/old' })
+  assert.equal(r.status, 200)
+  assert.deepEqual(json(r), OLD_VIEW)
+})
+
+test('a sheet the report names but the page cannot use: no sheet, and the page says why', async () => {
+  const { root, reels, outside } = await makeRoot()
+  const dir = makeOld(reels)
+  writeFileSync(path.join(outside, 'secret.jpg'), 'outside')
+  symlinkSync(path.join(outside, 'secret.jpg'), path.join(dir, 'peek.jpg'))
+  writeFileSync(path.join(dir, 'video.mp4.thumbs.jpg'), SHEET)
+  const s = await serve(root)
+  const good = { file: 'video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 1, count: 6 }
+  const without = "the timeline shows its chapters without pictures"
+  for (const [thumbs, why] of [
+    [null, `no thumbnail sheet: ${without}`],
+    [{ ...good, file: 'gone.jpg' }, `no gone.jpg in the reel's folder: ${without}`],
+    [{ ...good, file: 'peek.jpg' }, `peek.jpg leaves the reel's folder: ${without}`],
+    [{ ...good, file: '../escape/secret.jpg' }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, file: 'video.mp4.report.json' }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, count: 11 }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, every: 0 }, `the render report's thumbnail sheet is not one: ${without}`],
+    [{ ...good, width: 240.5 }, `the render report's thumbnail sheet is not one: ${without}`],
+  ]) {
+    writeFileSync(path.join(dir, 'video.mp4.report.json'), JSON.stringify({ ...OLD_REPORT, thumbs }))
+    const view = json(await ask(s.port, { path: '/api/reels/old' }))
+    assert.equal(view.thumbs, null, JSON.stringify(thumbs))
+    assert.deepEqual(view.missing, [why, OLD_VIEW.missing[1]], JSON.stringify(thumbs))
+  }
+  // the same report, with its sheet in place
+  writeFileSync(path.join(dir, 'video.mp4.report.json'), JSON.stringify({ ...OLD_REPORT, thumbs: good }))
+  const view = json(await ask(s.port, { path: '/api/reels/old' }))
+  assert.deepEqual(view.thumbs, { url: '/reels/old/video.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 1, count: 6 })
+  assert.deepEqual(view.missing, [OLD_VIEW.missing[1]])
 })
 
 test('a note is saved to notes.json, beside the reel, through a renamed .part file', async () => {
