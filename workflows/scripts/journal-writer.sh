@@ -8,7 +8,7 @@ now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; ech
 NAPS=1; sleep 0.01 2>/dev/null && NAPS=20; I=0; CLK=1; [ "$(now)" = 0 ] && CLK=0
 nap() { I=$((I + 1)); sleep 0.05 2>/dev/null || sleep 1; }
 tick() { if [ "$CLK" = 1 ]; then now; else echo $((I / NAPS)); fi; } # seconds: the clock, or the naps taken where date +%s does not work
-own() { mkdir "$1" 2>/dev/null && ( set -C; echo $$ > "$1/pid" ) 2>/dev/null; } # <dir>: made, and its pid file created here, never overwritten (a mkdir that lost the race can still say it made it)
+own() { mkdir "$1" 2>/dev/null || return 1; ( set -C; { echo $$ >&3 || exit 3; } 3>"$1/pid" ) 2>/dev/null; } # <dir>: 0 = made, its pid file created here and written in that one open; 3 = created here but not written (still this shell's); else another's (a mkdir that lost the race can still say it made it)
 brk() { own "$B"; }
 relb() { [ "$(cat "$B/pid" 2>/dev/null)" = $$ ] && mv "$B" "$B.$$" 2>/dev/null && rm -rf "$B.$$"; }
 staleb() { _q=$(cat "$B/pid" 2>/dev/null)
@@ -33,7 +33,7 @@ while :; do
       [ "$P" = "$SEEN" ] || { SEEN=$P; TS=$N; }
       if { [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null; } || [ $((N - TS)) -ge "$LS" ]; then [ "$(cat "$L/pid" 2>/dev/null)" = "$P" ] && rm -rf "$L"; fi
     fi
-    own "$L" && HELD=1
+    own "$L"; case $? in 0|3) HELD=1 ;; esac # held even with its pid not written: with none in it, the lock is broken after LS
     relb
     [ "$HELD" = 1 ] && break
   fi

@@ -2188,20 +2188,23 @@ const PR_VIEW_JQ = String.raw`"\(.headRefName // "") \(.isDraft) " + ((([(.body 
 // The repo's ship lock: its path (in the git dir: never a file the gate would see as uncommitted) and
 // the functions that take it, release it and renew a gate's. GS=1: a gate's lock is stale (a halt: no
 // gate runs any more).
-// Every change of hands — take, takeover, release, the gate heartbeat's rewrite — happens under one
-// second lock, the mutex `<lock>.brk`, as in the journal's lock. Its holder is the shell that made it
-// AND created its pid file, with noclobber (the shell's own O_EXCL open): `mkdir` alone is no lock
-// everywhere, since uutils' mkdir (Ubuntu's coreutils since 25.10) can say it made a directory
-// another made a moment before, and two shells were in the mutex at once (on every one of 40 rounds
-// of six). The pid is written and read back before anything is done (a write that fails is a mutex
-// not entered), and read again right before the lock is removed or rewritten: a holder whose mutex
-// was broken meanwhile backs off and touches nothing. In it the owner line is read again and compared
-// whole (holder, time, kind) with the one the waiter judged; a release compares holder and kind (the
-// time is the heartbeat's) and, finding no lock, removes nothing. Two waiters that saw the same dead
-// holder once both removed the lock, the slower one a fresh holder's; a release once raced a takeover
-// (the gate's removed a ship's lock taken between its test and its `rm`), and the heartbeat wrote the
-// gate's line over a ship that had taken the lock over. A takeover takes the lock in the same
-// section, so no one sees the gap.
+// Every change of hands — take, takeover, release, the gate heartbeat's rewrite — happens under
+// one second lock, the mutex `<lock>.brk`, as in the journal's lock. Its holder is the shell that
+// made it AND created its pid file, with noclobber (the shell's own O_EXCL open), its pid written
+// through that open: `mkdir` alone is no lock everywhere, since uutils' mkdir (Ubuntu's coreutils
+// since 25.10) can say it made a directory another made a moment before, and two shells were in
+// the mutex at once (on every one of 40 rounds of six). The pid is read back before anything is
+// done (a write that fails is a mutex not entered, removed again) and read again right before the
+// lock is removed or rewritten: a holder whose mutex was broken meanwhile backs off and touches
+// nothing. A mutex with no pid that a shell can write is removed only by the age rule below: it may
+// be another's, made a moment before; one no pid can be created in is removed again at once. In it
+// the owner line is read again and compared whole (holder, time, kind) with
+// the one the waiter judged; a release compares holder and kind (the time is the heartbeat's) and,
+// finding no lock, removes nothing. Two waiters that saw the same dead holder once both removed
+// the lock, the slower one a fresh holder's; a release once raced a takeover (the gate's removed a
+// ship's lock taken between its test and its `rm`), and the heartbeat wrote the gate's line over a
+// ship that had taken the lock over. A takeover takes the lock in the same section, so no one sees
+// the gap.
 // The mutex is broken once its pid is gone; with no pid in it, once 5 s old by its own age; and in any
 // case once unchanged for SHIP_LOCK_BRK_CAP_SEC (its holder killed inside, its pid reused). Its age is
 // its mtime against a stamp the waiter makes beside it, `<lock>.<pid>.b`; a lock with no owner line is
@@ -2230,11 +2233,10 @@ lkout() { if lkmine; then rm -rf "$LKP.brk"; fi; } # leave the mutex: removed on
 lkbrk() { _r=; { read -r _r <"$LKP.brk/pid"; } 2>/dev/null; _bs=; [ "$_r" = "$1" ] && { [ -z "\${2:-}" ] || lkold "$LKP.brk" "$LKP.$$.b"; } && rm -rf "$LKP.brk"; } # <pid seen> [age]: another's mutex broken, its pid (and its age) read again right before
 lkin() { # one try at the mutex: 0 = in, 1 = another's, 2 = it cannot be made (or its pid not written), 3 = a stale one broken (try again at once)
   if mkdir "$LKP.brk" 2>/dev/null; then
-    if ( set -C; : >"$LKP.brk/pid" ) 2>/dev/null; then # its pid file created here, never over another's: the mutex is this shell's
-      if { echo $$ >"$LKP.brk/pid"; } 2>/dev/null && lkmine; then _bs=; return 0; fi
-      rm -rf "$LKP.brk"; return 2
-    fi
-    [ -e "$LKP.brk/pid" ] || { rmdir "$LKP.brk" 2>/dev/null; return 2; } # none there: it cannot be made; one there is another's, who made the mutex a moment before (this mkdir said it made it)
+    ( set -C; { echo $$ >&3 || exit 3; } 3>"$LKP.brk/pid" ) 2>/dev/null; _wp=$? # its pid file created and written in one open, never over another's: 0 = the mutex is this shell's, 3 = created but not written
+    if [ "$_wp" = 0 ]; then lkmine && { _bs=; return 0; }; return 2; fi
+    if [ "$_wp" = 3 ]; then rm -rf "$LKP.brk"; return 2; fi
+    [ -e "$LKP.brk/pid" ] || { [ -w "$LKP.brk" ] || rmdir "$LKP.brk" 2>/dev/null; return 2; } # none there: one no pid can be created in is removed again; a writable one may be another's, made a moment before, its pid not created yet (left to the age rule); one there is another's (this mkdir said it made it)
   fi
   lkmine && return 0 # already this shell's: its trap ran inside a section
   [ -d "$LKP.brk" ] || return 2 # gone again (tried again at once), or it cannot be made
@@ -2992,31 +2994,33 @@ ${[...(ROOT ? [rootCd()] : []), ...H, withShipLock(SHIP_LOCK_PARTS, L.join('\n')
 // the attempt. A flush of the same session never overwrites a newer lastSeq whatever the order the
 // writers run in; a session resumed from a newer checkpoint beats any writer of the one it resumed.
 //
-// The LOCK is a directory holding the writer's pid. Its holder is the shell that made it AND created
-// that pid file, with noclobber: the shell's own O_EXCL open, never overwritten. `mkdir` alone is no
-// lock everywhere: uutils' mkdir (Ubuntu's coreutils since 25.10, the CI runners' too) can say it
-// made a directory another made a moment before, so two writers both took the lock (the H-6a and U-6a
-// trials: 4 of 100 CI runs). Every change of hands — take, release, break — happens under a second
-// lock, the mutex (`.lock.brk`, taken the same way, held for a few system calls), so the pid read
-// under it is the holder's: two waiters that both saw a dead holder once both broke the lock, one of
-// them the other's fresh one (10 of 25 trials with 8 waiters). A lock whose pid is gone is broken at
-// once; one held by the same pid, or by none, for LOCK_STALE_SEC (the section it guards takes well
-// under a second) is broken then; a writer still without it after twice that goes on without it. Its
-// pid is read again right before it is broken. Time is counted with `date +%s`, never in sleeps: a
-// counter of 0.05-s naps took ~44 s to reach "30 s", and never reached it where `sleep` takes whole
-// seconds. Only where `date +%s` does not work are naps counted instead (the wait had no end there),
-// with a cap of three times the wait on naps whatever the clock says. A clock that jumps (the machine
-// slept) ages no lock: a live writer's lock was broken on wake. The MUTEX holds its holder's pid too.
-// A stale one is taken over, never removed by a waiter, and only one waiter takes it. When its pid is
-// gone, the waiter that renames the pid file away (one rename wins) links its own in. A mutex with no
-// pid (its writer killed between `mkdir` and writing it) is marked by each waiter with a file of its
-// own. One still marked after 5 s is taken by linking that file in as the pid: `ln` fails for all but
-// one, and on any mutex made since. A holder removes the mutex only while its pid is the holder's,
-// renamed away first so that no waiter's mark lands in it on the way out. Waiters used to remove a
-// stale mutex. Several did at once, the late ones a fresh mutex: two holders, then two writers inside
-// around a dead lock (every trial once a late remove was held, the test's U-6f). A 5-s timer alone
-// broke live mutexes before that. GRIMOIRE_LOCK_STALE (seconds) in the environment overrides
-// LOCK_STALE_SEC, at least 1 — the tests use it.
+// The LOCK is a directory holding the writer's pid. Its holder is the shell that made it AND
+// created that pid file, with noclobber: the shell's own O_EXCL open, never overwritten, its pid
+// written through that same open. A holder whose pid write fails still holds the lock, which, with
+// no pid in it, is broken after LOCK_STALE_SEC. `mkdir` alone is no lock everywhere: uutils' mkdir
+// (Ubuntu's coreutils since 25.10, the CI runners' too) can say it made a directory another made a
+// moment before, so two writers both took the lock (the H-6a and U-6a trials). Every change of
+// hands — take, release, break — happens under a second lock, the mutex (`.lock.brk`, taken the
+// same way, held for a few system calls), so the pid read under it is the holder's: two waiters
+// that both saw a dead holder once both broke the lock, one of them the other's fresh one (10 of
+// 25 trials with 8 waiters). A lock whose pid is gone is broken at once; one held by the same pid,
+// or by none, for LOCK_STALE_SEC (the section it guards takes well under a second) is broken then;
+// a writer still without it after twice that goes on without it. Its pid is read again right
+// before it is broken. Time is counted with `date +%s`, never in sleeps: a counter of 0.05-s naps
+// took ~44 s to reach "30 s", and never reached it where `sleep` takes whole seconds. Only where
+// `date +%s` does not work are naps counted instead (the wait had no end there), with a cap of
+// three times the wait on naps whatever the clock says. A clock that jumps (the machine slept)
+// ages no lock: a live writer's lock was broken on wake. The MUTEX holds its holder's pid too. A
+// stale one is taken over, never removed by a waiter, and only one waiter takes it. When its pid
+// is gone, the waiter that renames the pid file away (one rename wins) links its own in. A mutex
+// with no pid (its writer killed between `mkdir` and writing it) is marked by each waiter with a
+// file of its own. One still marked after 5 s is taken by linking that file in as the pid: `ln`
+// fails for all but one, and on any mutex made since. A holder removes the mutex only while its
+// pid is the holder's, renamed away first so that no waiter's mark lands in it on the way out.
+// Waiters used to remove a stale mutex. Several did at once, the late ones a fresh mutex: two
+// holders, then two writers inside around a dead lock (every trial once a late remove was held,
+// the test's U-6f). A 5-s timer alone broke live mutexes before that. GRIMOIRE_LOCK_STALE
+// (seconds) in the environment overrides LOCK_STALE_SEC, at least 1 — the tests use it.
 //
 // `landed.jsonl` is appended once per task head: a resent delta (its receipt was lost) skips the
 // lines whose key (`k`, a hash of id and head) the file already holds.
@@ -3041,7 +3045,7 @@ now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; ech
 NAPS=1; sleep 0.01 2>/dev/null && NAPS=20; I=0; CLK=1; [ "$(now)" = 0 ] && CLK=0
 nap() { I=$((I + 1)); sleep 0.05 2>/dev/null || sleep 1; }
 tick() { if [ "$CLK" = 1 ]; then now; else echo $((I / NAPS)); fi; } # seconds: the clock, or the naps taken where date +%s does not work
-own() { mkdir "$1" 2>/dev/null && ( set -C; echo $$ > "$1/pid" ) 2>/dev/null; } # <dir>: made, and its pid file created here, never overwritten (a mkdir that lost the race can still say it made it)
+own() { mkdir "$1" 2>/dev/null || return 1; ( set -C; { echo $$ >&3 || exit 3; } 3>"$1/pid" ) 2>/dev/null; } # <dir>: 0 = made, its pid file created here and written in that one open; 3 = created here but not written (still this shell's); else another's (a mkdir that lost the race can still say it made it)
 brk() { own "$B"; }
 relb() { [ "$(cat "$B/pid" 2>/dev/null)" = $$ ] && mv "$B" "$B.$$" 2>/dev/null && rm -rf "$B.$$"; }
 staleb() { _q=$(cat "$B/pid" 2>/dev/null)
@@ -3066,7 +3070,7 @@ while :; do
       [ "$P" = "$SEEN" ] || { SEEN=$P; TS=$N; }
       if { [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null; } || [ $((N - TS)) -ge "$LS" ]; then [ "$(cat "$L/pid" 2>/dev/null)" = "$P" ] && rm -rf "$L"; fi
     fi
-    own "$L" && HELD=1
+    own "$L"; case $? in 0|3) HELD=1 ;; esac # held even with its pid not written: with none in it, the lock is broken after LS
     relb
     [ "$HELD" = 1 ] && break
   fi

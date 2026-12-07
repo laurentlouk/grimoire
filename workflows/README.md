@@ -1387,11 +1387,15 @@ scripts guard themselves as follows.
 happens under one second lock, the mutex `<lock>.brk`, taken as the journal's lock is.
 
 - Its holder is the shell that made the directory and created its pid file in it, with
-  noclobber (the shell's own exclusive create). `mkdir` alone does not decide: uutils' mkdir
-  (Ubuntu's coreutils since 25.10) can say it made a directory another made a moment before.
-- The mutex holds its holder's pid. The pid is written and read back before anything is done,
-  and read again right before the lock is removed or rewritten. A holder whose mutex was broken
-  meanwhile backs off and touches nothing.
+  noclobber (the shell's own exclusive create). The pid is written through that same open.
+  `mkdir` alone does not decide: uutils' mkdir (Ubuntu's coreutils since 25.10) can say it made
+  a directory another made a moment before.
+- The mutex holds its holder's pid. The pid is read back before anything is done, and read
+  again right before the lock is removed or rewritten. A holder whose mutex was broken meanwhile
+  backs off and touches nothing.
+- A mutex with no pid that the shell can write is removed only by the age rule: it may be
+  another's, made a moment before, whose pid is not created yet. One no pid can be created in
+  (no shell can write it) is removed again at once.
 - Inside the mutex, the owner line is read again and compared whole before the lock is touched,
   and a takeover takes the lock in the same section. Two waiters that saw the same dead holder
   once both removed the lock, the slower one a fresh holder's; a release once raced a takeover.
@@ -2072,8 +2076,11 @@ The writer:
 - **Runs under a lock** in the run directory (a `.lock` directory holding the writer's pid), so
   two writers do not interleave.
   - Its holder is the writer that made the directory and created the pid file in it, with
-    noclobber (the shell's own exclusive create). `mkdir` alone does not decide: uutils' mkdir
-    (Ubuntu's coreutils since 25.10) can say it made a directory another made a moment before.
+    noclobber (the shell's own exclusive create), the pid written through that same open.
+    `mkdir` alone does not decide: uutils' mkdir (Ubuntu's coreutils since 25.10) can say it
+    made a directory another made a moment before.
+  - A holder whose pid write fails still holds the lock. With no pid in it, the lock is broken
+    after 30 s, like any lock held by no pid.
   - The lock changes hands (taken, released, broken) only under a second lock taken the same
     way, the mutex `.lock.brk`, so the pid read under it is the holder's. Two waiters that both saw a dead
     holder once both broke the lock, one of them the other's fresh one.

@@ -119,7 +119,7 @@ import { spawnProcess } from './drivers/rn/spawn.ts'
 import { WEB_CSS_PROPERTIES, webCollectorScript } from './drivers/web/collector.ts'
 import { parseCssGradients, webTreeNode } from './drivers/web/tree.ts'
 import { planWebStates } from './drivers/web/states.ts'
-import { startDevServer } from './drivers/web/server.ts'
+import { hasLivingMember, processRows, processTable, startDevServer } from './drivers/web/server.ts'
 import { parseWebCaptureArgs, runWebCapture, WEB_CAPTURE_USAGE } from './drivers/web/run.ts'
 import { parseCssColor } from './css-color.ts'
 import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source.ts'
@@ -220,6 +220,7 @@ export {
   formatSetupReport,
   freePort,
   groupsOf,
+  hasLivingMember,
   hasVisibleContent,
   hookLinesOf,
   hubApp,
@@ -267,6 +268,8 @@ export {
   parseWebCaptureConfig,
   planRouteStates,
   planWebStates,
+  processRows,
+  processTable,
   prepareAndroid,
   prepareIos,
   quarantineExclusion,

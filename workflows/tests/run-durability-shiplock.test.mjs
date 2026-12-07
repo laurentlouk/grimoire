@@ -14,11 +14,14 @@
 //   SL-5  the gate finds the file missing: BLOCKED (lock), sent again inline, takes, pushes, releases;
 //         gates (and ships) built with the file that answer after another switched the run: the same
 //   SL-6  the seal finds the file missing: sent again inline, the marker sealed
+//   SL-7  lkin alone, in every shell: its pid is written in the open that created it; a pid write that
+//         fails leaves no mutex; another's live mutex, which this shell's mkdir said it made (uutils'),
+//         is another's; a mutex no pid can be created in is removed again at once
 // The scripts run for real against a temp git sandbox with a fake gh (the lock windows themselves, in
 // both modes and every shell, are run-durability-final's F-6).
 
 import { run, by, happy, later, headOf, API, T, impl, QUIET, PR_URL, RUN_BRANCH, SCRIPTS, sandbox, getScripts, scriptOf, realRepo, receipt, SHELLS, spawnSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, join } from './support/script-harness.mjs'
-import { mkdtempSync, cpSync } from 'node:fs'
+import { mkdtempSync, cpSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 let PASS = 0
@@ -237,6 +240,47 @@ for (const [id, shell, what, setup] of [
   ok(r.labels.filter((l) => l === 'seal:api.inline').length === 1 && /^SEAL ok=1 url=\S+ edited=1$/m.test(outs[2] || '') && /<!-- grimoire:state v1 [A-Za-z0-9+/=]+ -->\n?$/.test(X.pr.body()), 'it is sent again inline, and seals the marker as the body\'s last line')
   ok(missingLog(r.logs) === 1 && r.result.telemetry.inlineShipLock === true, 'logged once; telemetry.inlineShipLock')
   X.done()
+}
+
+// ══════════════ SL-7 · lkin, one try at the mutex ══════════════
+// The lock's file is sourced in each shell and lkin called alone. The mutex's holder is the shell that
+// created its pid file with noclobber, its pid written through that same open. A `mkdir` that says it
+// made a directory another made a moment before (uutils' can) is played by a mkdir on PATH; a pid
+// write that fails (a full disk), by an `echo` that fails for this shell's pid.
+{
+  const realMkdir = spawnSync('/bin/sh', ['-c', 'command -v mkdir'], { encoding: 'utf8' }).stdout.trim()
+  const LIAR = fresh('liar')
+  writeFileSync(join(LIAR, 'mkdir'), `#!/bin/sh\n[ -d "$1" ] && exit 0\nexec ${realMkdir} "$@"\n`)
+  chmodSync(join(LIAR, 'mkdir'), 0o755)
+  const LYING = { PATH: `${LIAR}:${process.env.PATH}` }
+  const FAILPID = 'echo() { if [ "$1" = "$$" ]; then return 1; fi; command echo "$@"; }'
+  const once = (shell, D, pre = '', env = {}) => {
+    const s = `. '${FILE}'; LKP='${join(D, 'lk')}'; ${pre}\nlkin; rc=$?; pid=; [ -e "$LKP.brk/pid" ] && read -r pid < "$LKP.brk/pid"; [ -d "$LKP.brk" ] && d=1 || d=0; command echo "rc=$rc dir=$d pid=$pid self=$$"`
+    const out = (spawnSync(shell, ['-c', s], { encoding: 'utf8', env: { ...process.env, ...env } }).stdout || '').trim()
+    const m = /^rc=(\d+) dir=(\d) pid=(\S*) self=(\d+)$/.exec(out) || []
+    return { rc: Number(m[1]), dir: m[2] === '1', pid: m[3] ?? null, self: m[4] ?? null, out }
+  }
+  for (const shell of SHELLS) {
+    section(`SL-7 · [${shell}] lkin, one try at the mutex: its pid in the open that created it`)
+    const free = once(shell, fresh('lkin'))
+    ok(free.rc === 0 && free.dir && free.pid === free.self, `a free mutex: in (0), its pid this shell's (${free.out})`)
+    const unwritten = once(shell, fresh('lkin'), FAILPID)
+    ok(unwritten.rc === 2 && !unwritten.dir, `its pid not written: not in (2), the mutex it made removed again (${unwritten.out})`)
+    const D = fresh('lkin')
+    mkdirSync(join(D, 'lk.brk')); writeFileSync(join(D, 'lk.brk', 'pid'), `${process.pid}\n`)
+    const busy = once(shell, D, '', LYING)
+    ok(busy.rc === 1 && busy.dir && busy.pid === String(process.pid), `another's live mutex, this mkdir saying it made it: another's (1), its pid untouched (${busy.out})`)
+    if (process.getuid?.() === 0) { ok(true, 'a mutex no pid can be created in: skipped as root (root writes any directory)'); continue }
+    // A mutex no pid can be created in (no shell can write it) is of no use to anyone: removed again at
+    // once, the take ending in LOCK error (final's F-6, under umask 777). A writable one with no pid may
+    // be another's, made a moment before, its pid not created yet: it is left to the age rule. That
+    // case is checked by reading: no shell fails a create in a directory it can write on demand.
+    const E = fresh('lkin')
+    mkdirSync(join(E, 'lk.brk')); chmodSync(join(E, 'lk.brk'), 0o555)
+    const shut = once(shell, E, '', LYING)
+    if (existsSync(join(E, 'lk.brk'))) chmodSync(join(E, 'lk.brk'), 0o755)
+    ok(shut.rc === 2 && !shut.dir, `a mutex no pid can be created in, this mkdir saying it made it: not in (2), removed again at once (${shut.out})`)
+  }
 }
 
 rmSync(TMP, { recursive: true, force: true })

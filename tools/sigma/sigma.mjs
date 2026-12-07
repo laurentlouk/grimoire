@@ -9767,6 +9767,7 @@ function webTreeNode(raw, options) {
 //  error. A production NODE_ENV is refused before anything starts: a production build minifies the
 //  component names the board is made of.
 
+import { readdir, readFile } from 'node:fs/promises'
 
 const isTaken = (port) =>
   new Promise((resolve) => {
@@ -9786,6 +9787,49 @@ const signalGroup = (child, signal) => {
   } catch {
     // Already gone.
   }
+}
+
+/**
+ * The rows of a process table: `proc` reads the text of the `/proc/<pid>/stat` files (Linux), one
+ * per line; `ps` reads what `ps -A -o pgid= -o stat=` prints.
+ */
+function processRows(text, from) {
+  const rows = []
+  for (const line of text.split('\n')) {
+    let fields
+    if (from === 'proc') {
+      // The name, in parentheses, can hold spaces and parentheses itself: the fields start after the last `)`.
+      const end = line.lastIndexOf(')')
+      if (end < 0) continue
+      const rest = line.slice(end + 1).trim().split(/\s+/)
+      fields = [rest[2] ?? '', rest[0] ?? '']
+    } else {
+      fields = line.trim().split(/\s+/)
+    }
+    const pgid = Number(fields[0])
+    const state = fields[1] ?? ''
+    if (Number.isInteger(pgid) && pgid > 0 && state !== '') rows.push({ pgid, state })
+  }
+  return rows
+}
+
+/** Whether the group has a member that still runs: a zombie (`Z`) or a dead one (`X`) is only waiting to be collected. */
+const hasLivingMember = (rows, pgid) => rows.some((row) => row.pgid === pgid && !/^[ZX]/.test(row.state))
+
+/** The process table, from /proc on Linux, else from ps; null when neither can be read. */
+async function processTable() {
+  if (process.platform === 'linux') {
+    try {
+      const pids = (await readdir('/proc')).filter((name) => /^\d+$/.test(name))
+      const stats = await Promise.all(pids.map((pid) => readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')))
+      return processRows(stats.join('\n'), 'proc')
+    } catch {
+      // No /proc: ps below.
+    }
+  }
+  return new Promise((resolve) => {
+    execFile('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { timeout: 2000 }, (error, stdout) => resolve(error ? null : processRows(stdout, 'ps')))
+  })
 }
 
 /**
@@ -9827,10 +9871,17 @@ async function startDevServer({ appRoot, server, log, signal }) {
       return false
     }
   }
-  // Waits until the group has no member left, `ms` at most; says whether it emptied.
+  // Waits until the group has no member left, `ms` at most; says whether it emptied. A member that
+  // exited but was never collected (a zombie: its parent gone, and the process that inherits it
+  // collects nothing, such as a container whose first process is node) keeps the group's id taken,
+  // so every 250 ms the process table says whether any member still runs.
   const groupGone = async (ms) => {
     const until = Date.now() + ms
-    while (groupLives()) {
+    for (let look = 1; groupLives(); look++) {
+      if (look % 10 === 0 && child.pid !== undefined) {
+        const table = await processTable()
+        if (table !== null && !hasLivingMember(table, child.pid)) return true
+      }
       if (Date.now() >= until) return false
       await waitMs(25)
     }
@@ -9843,6 +9894,9 @@ async function startDevServer({ appRoot, server, log, signal }) {
   const stop = () => {
     stopping ??= (async () => {
       if (child.pid === undefined) return
+      // The shell gone and its group empty: nothing is left to stop, and the group's id may already
+      // be another process's, which a signal would reach.
+      if (exit !== null && !groupLives()) return
       signalGroup(child, 'SIGTERM')
       if (!(await groupGone(STOP_GRACE_MS))) {
         signalGroup(child, 'SIGKILL')
@@ -9872,7 +9926,11 @@ async function startDevServer({ appRoot, server, log, signal }) {
         await stop()
         throw new Error(`the dev server (${command}) was stopped while it started`)
       }
-      if (exit !== null) throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
+      if (exit !== null) {
+        // What the shell left running (a server it put in the background) is stopped with it.
+        await stop()
+        throw new Error(`the dev server (${command}) exited (${exit}) before it answered: ${output.trim().slice(-600)}`)
+      }
       try {
         const answer = await fetch(`${origin}${server.readyPath}`, { redirect: 'manual', signal: AbortSignal.timeout(30000) })
         if (answer.status < 500) break
@@ -11984,6 +12042,7 @@ export {
   formatSetupReport,
   freePort,
   groupsOf,
+  hasLivingMember,
   hasVisibleContent,
   hookLinesOf,
   hubApp,
@@ -12031,6 +12090,8 @@ export {
   parseWebCaptureConfig,
   planRouteStates,
   planWebStates,
+  processRows,
+  processTable,
   prepareAndroid,
   prepareIos,
   quarantineExclusion,
@@ -12630,4 +12691,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 7592da7cf8feedeaad4956e8d1a7d1032e755de4016d4fc423e4eedf59c23c25 · body 9953867e41d4ff9ebaf556504661ea03dd0e922455f73b6f9e76e7a19fdfcf5f · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 fb9c74fcc98b38eb8e9d092c383838a4e2fefe8ce70b523b32bbaddfb5a78488 · body 1267955954f2a14c6b01c4c5614caad12da4537ed5a80e42635b00b2eb5ac86c · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/cli.ts · do not edit: npm run build

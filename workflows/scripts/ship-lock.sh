@@ -9,11 +9,10 @@ lkout() { if lkmine; then rm -rf "$LKP.brk"; fi; } # leave the mutex: removed on
 lkbrk() { _r=; { read -r _r <"$LKP.brk/pid"; } 2>/dev/null; _bs=; [ "$_r" = "$1" ] && { [ -z "${2:-}" ] || lkold "$LKP.brk" "$LKP.$$.b"; } && rm -rf "$LKP.brk"; } # <pid seen> [age]: another's mutex broken, its pid (and its age) read again right before
 lkin() { # one try at the mutex: 0 = in, 1 = another's, 2 = it cannot be made (or its pid not written), 3 = a stale one broken (try again at once)
   if mkdir "$LKP.brk" 2>/dev/null; then
-    if ( set -C; : >"$LKP.brk/pid" ) 2>/dev/null; then # its pid file created here, never over another's: the mutex is this shell's
-      if { echo $$ >"$LKP.brk/pid"; } 2>/dev/null && lkmine; then _bs=; return 0; fi
-      rm -rf "$LKP.brk"; return 2
-    fi
-    [ -e "$LKP.brk/pid" ] || { rmdir "$LKP.brk" 2>/dev/null; return 2; } # none there: it cannot be made; one there is another's, who made the mutex a moment before (this mkdir said it made it)
+    ( set -C; { echo $$ >&3 || exit 3; } 3>"$LKP.brk/pid" ) 2>/dev/null; _wp=$? # its pid file created and written in one open, never over another's: 0 = the mutex is this shell's, 3 = created but not written
+    if [ "$_wp" = 0 ]; then lkmine && { _bs=; return 0; }; return 2; fi
+    if [ "$_wp" = 3 ]; then rm -rf "$LKP.brk"; return 2; fi
+    [ -e "$LKP.brk/pid" ] || { [ -w "$LKP.brk" ] || rmdir "$LKP.brk" 2>/dev/null; return 2; } # none there: one no pid can be created in is removed again; a writable one may be another's, made a moment before, its pid not created yet (left to the age rule); one there is another's (this mkdir said it made it)
   fi
   lkmine && return 0 # already this shell's: its trap ran inside a section
   [ -d "$LKP.brk" ] || return 2 # gone again (tried again at once), or it cannot be made
