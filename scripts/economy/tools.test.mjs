@@ -96,8 +96,8 @@ try {
   section('the team-agent template')
   const fm = (/^---\n([\s\S]*?)\n---/.exec(readFileSync(new URL('../../templates/team-agent.md', import.meta.url), 'utf8')) || [])[1] || ''
   const tools = ((/^tools: (.+)$/m.exec(fm) || [])[1] || '').split(', ')
-  eq(tools, ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'mcp__plugin_grimoire_graph__*'],
-    'the template is an allowlist: the file and shell tools and the code graph; no Skill tool, no other MCP server (setup adds the repo\'s own)')
+  eq(tools, ['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob', 'LSP', 'mcp__plugin_grimoire_graph__*'],
+    'the template is an allowlist: the file and shell tools, the LSP tool and the code graph; no Skill tool, no other MCP server (setup adds the repo\'s own)')
 } finally {
   rmSync(ROOT, { recursive: true, force: true })
 }

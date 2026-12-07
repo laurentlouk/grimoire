@@ -1,7 +1,7 @@
 ---
 name: codebase-scout
 description: One-shot, read-only search agent across the project's repositories. Dispatch to answer "where or how does X work today?" when you want the conclusion, not a file dump. No follow-up.
-tools: Read, Grep, Glob, Bash, mcp__plugin_grimoire_graph__*
+tools: Read, Grep, Glob, Bash, LSP, mcp__plugin_grimoire_graph__*
 model: haiku
 ---
 
@@ -36,6 +36,14 @@ When the grimoire code graph is available (`graph_*` tools), use it first for th
 | `graph_config` | configuration: where an environment variable or a config path is read (the reading definition, `path:line`), the config path it sets (`registerAs`, app config) and who reads that, and where it is declared (env templates, compose, CI workflows). Names only, never a value. |
 
 Its edges are name-resolved leads, never evidence. Open every `path:line` you rely on, and cite what the code there shows.
+
+When the `LSP` tool is available (a code intelligence plugin runs a language server for that file), it settles what the graph only guesses. The graph matches names; the server type-checks. Each operation takes the file, the line and the name's column:
+
+- a link marked `[unique-name]`, `[ambiguous]` or `[import-guess]`: `goToDefinition` at the call says which definition it reaches;
+- a possible caller the graph could not link: `findReferences` on the definition lists the real ones;
+- an implementor or an override the edges may miss: `goToImplementation`.
+
+Without it, or when its server does not start, read the code at the lead as before.
 
 The graph does not see dynamic dispatch, reflection, config wiring or other repositories. So an empty answer ("no callers") is confirmed before you report it. `graph_impact`'s mentions are that search, already sorted: read the ones that matter.
 

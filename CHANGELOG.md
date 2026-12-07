@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.79.0 — A language server settles what the code graph guesses: agents holding the graph hold the `LSP` tool, and setup proposes the code intelligence plugins
+
+- **The graph matches names; a language server type-checks.** In grimoire's own index, 971 of 14,577 call links (6.7%) are name guesses (`unique-name`, `ambiguous`, `import-guess`), and about 7,700 call sites naming a repository function are left unlinked. A Claude Code code intelligence plugin answers each of those through its `LSP` tool, as the type checker sees the code.
+- **Every agent holding the graph holds `LSP` beside it**: the codebase, contract, security and perf scouts, the planner, both specialists and the team-agent template. Each says when to use it: `goToDefinition` on a name guess, `findReferences` for the possible callers the graph could not link, `goToImplementation` for implementors. Implementers fix or rule out the errors the server reports after each edit. The `reviewer` holds neither.
+- **It is optional.** Without a plugin, or in a cloud session where plugin servers do not start, agents read the code at the lead as before. The index itself never asks a server.
+- **`setup` proposes the plugins.** It probes `PATH` for each language's server, pins the official plugin per language in `.claude/settings.json`, gives the install line of a missing binary, and on a re-run proposes `LSP` for a team agent that holds the graph without it.
+- **Drift check, group 15**: an agent or template whose `tools:` line holds the graph without `LSP`, one holding `LSP` whose body never names it, or a reviewer holding either, fails the build (`scripts/agent-tools.mjs`).
+- **Docs**: `AGENTS.md` (*A language server settles what the graph guesses*) and the graph README's name guesses.
+- **Tests**: `scripts/agent-tools.test.mjs` (the tools line in both forms, the rule's three failures and what it leaves alone, the repository passing), the team-agent template's allowlist in `scripts/economy/tools.test.mjs`, and setup's eval 19.
+
 ## 0.78.1 — The minors of 0.77.2's review: each lock's pid written in the open that creates it, no writable mutex removed for another, and Sigma's stop where zombies stay
 
 - **The ship lock wrote its mutex's pid through a second open.** `lkin` created the pid file with noclobber, then wrote the pid with a plain `>`. Between the two, the mutex could be removed and made again by another shell (only with a `mkdir` that says it made a directory another made, as uutils' can). The pid then landed in the new holder's file. It is now written through the descriptor the exclusive create opened. No test can stop a shell between two builtins, so this one is checked by reading.

@@ -54,6 +54,9 @@
 //                `export const meta`; a node one: an ES module), has its target's mode, and is
 //                marked linguist-generated; no stamped file, anywhere, outlived its target
 //                (build-ts --check, no TypeScript or parser needed).
+//  15 lsp        every agent (and the team-agent template) whose `tools:` line holds the code graph holds
+//                the `LSP` tool beside it, and every one holding `LSP` names it in its body; the reviewer
+//                holds neither (scripts/agent-tools.mjs).
 // Plain Node, no dependencies.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -67,6 +70,7 @@ import { loadRouter } from './policy-counterfactual.mjs'
 import { scanTree, report as namesReport } from './private-names.mjs'
 import { siteProblems } from './build-site.mjs'
 import { styleProblems } from './style-check.mjs'
+import { agentToolsProblems } from './agent-tools.mjs'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const rel = (...p) => path.join(ROOT, ...p)
@@ -335,6 +339,11 @@ group('style · no sentence over 60 words where agents read (skills/writing)', (
 // ─────────────────────────── 14 · typescript ───────────────────────────
 group('typescript · the files built from src/ (src/targets.json)', (bad) => {
   for (const p of checkTsBuild()) bad(p)
+})
+
+// ─────────────────────────── 15 · lsp ───────────────────────────
+group('lsp · an agent holding the code graph holds the LSP tool; the reviewer neither', (bad) => {
+  for (const p of agentToolsProblems(ROOT)) bad(p)
 })
 
 // ─────────────────────────── report ───────────────────────────

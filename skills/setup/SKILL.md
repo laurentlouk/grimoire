@@ -123,6 +123,8 @@ On a re-run, step 2's one-screen proposal is this diff: one for the whole setup,
   - Which languages the repos are written in. The graph extracts relations for TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP, Swift.
   - Whether Node is ≥ 22.5 (`node --version`; the graph uses `node:sqlite`).
   - Which trees are generated or vendored and should be excluded.
+- **Code intelligence.** For each of those languages, whether its language server is on `PATH` (`command -v <binary>`, the binaries in *Code intelligence* below). Also whether its plugin is already enabled in the user's or the project's settings.
+  - Probe for the status only, never read the file: `grep -q '"<plugin>@claude-plugins-official"' <file> && echo enabled`.
 - **Deploy facts.** Which merges deploy to production (CD on main, Vercel-style integrations). Those go into memory as facts the reviewer and orchestrator must know.
 
 ## 2 · Propose, in one screen
@@ -144,7 +146,7 @@ One per repository, from `templates/team-agent.md`. Each has:
 - its default model;
 - the template's `tools:` line.
 
-The `tools:` line is an allowlist: the file and shell tools plus the code graph, and, by name or as `mcp__<server>__*`, the project's own MCP servers this repo's work needs (a database, a design tool). Nothing else.
+The `tools:` line is an allowlist: the file and shell tools, the code graph and the `LSP` tool beside it, and, by name or as `mcp__<server>__*`, the project's own MCP servers this repo's work needs (a database, a design tool). Nothing else.
 
 - An agent with no `tools:` line inherits every tool, skill and MCP server of the session. On a machine with many plugins, that was ~56k of the ~70k tokens each dispatch started with, against ~14k with a list.
 - Leave out the Skill tool (it brings the whole skills listing). The skills the agent owns are read as files, which the loop's brief points at.
@@ -152,6 +154,7 @@ The `tools:` line is an allowlist: the file and shell tools plus the code graph,
 A team agent the project already has:
 
 - With no `tools:` line (or only a `disallowedTools` one): propose the allowlist.
+- With a `tools:` line that holds the graph but not `LSP`: propose adding `LSP`, and the template's paragraph on when to use it.
 - It keeps its definition. But if it lacks the template's *Explore before asking; don't guess* section, propose appending it. The rule ships in the plugin's agents, briefs and skills, and the project's own agents must carry it too.
 
 ### `grimoire.config.json`
@@ -217,7 +220,31 @@ Also propose:
   - Also the first index, once the files are written (`graph_index`, or `node <plugin>/tools/graph/graph.mjs index`). It installs the parser runtime (~50 MB, once per machine) into the user cache.
   - Say in one line what it is for: scouts and the design skills use it to map where things are and how they relate; what code does is always read in the code.
   - If Node is older than 22.5, say the graph is unavailable until it is upgraded, and leave `graph.enabled: false`.
+- **Code intelligence**: the plugin of each language the repos use, pinned beside grimoire's (*Code intelligence* below).
 - **Guard hook**: the plugin's `PreToolUse` guard is on once the plugin is enabled. Say in one line what it blocks (pushes to protected branches, recursive deletes outside the project, agent edits to `.claude/settings*.json` and `.claude/hooks/`), and how to turn it off (`guard.enabled: false`).
+
+### Code intelligence
+
+A code intelligence plugin runs a language server, which agents reach through the `LSP` tool. Scouts and implementers confirm the graph's name guesses with it, and implementers see the server's errors after each edit.
+
+- **Pin it for the team** in `.claude/settings.json`: `enabledPlugins["<plugin>@claude-plugins-official"] = true`, one per language the repos use. The official marketplace needs no `extraKnownMarketplaces` entry.
+- **The binary is per machine.** The plugin only names it. Where `command -v` found none, give its install line; the plugin's README has the steps.
+- **Keep what is there.** A plugin already enabled for that language stays, from any marketplace: each file extension gets one server.
+- **Say it is optional.** Without it, or in a cloud session where plugin servers do not start, agents read the code at each lead as before.
+
+| Language | Plugin | Binary |
+| --- | --- | --- |
+| TypeScript, JavaScript | `typescript-lsp` | `typescript-language-server` (`npm install -g typescript-language-server typescript`) |
+| Python | `pyright-lsp` | `pyright-langserver`, from the `pyright` package |
+| Rust | `rust-analyzer-lsp` | `rust-analyzer`, a rustup component |
+| Go | `gopls-lsp` | `gopls`, through `go install` |
+| Java | `jdtls-lsp` | `jdtls` |
+| Kotlin | `kotlin-lsp` | `kotlin-lsp` |
+| C, C++ | `clangd-lsp` | `clangd` |
+| C# | `csharp-lsp` | `csharp-ls`, a .NET tool |
+| Ruby | `ruby-lsp` | `ruby-lsp`, a gem |
+| PHP | `php-lsp` | `intelephense`, through npm |
+| Swift | `swift-lsp` | `sourcekit-lsp`, with the Swift toolchain |
 
 ## 3 · Write
 
