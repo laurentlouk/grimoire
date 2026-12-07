@@ -12,7 +12,8 @@
 //
 // A screen leads in (spec D5): its heading reveals on the set, then the camera pushes into the screen
 // and the heading shrinks into its label. A stills scene then shows its before, wipes to its after,
-// and its cursor rings what changed. Its clips start once the push is done.
+// and its cursor rings what changed. Its clips start once the push is done. A clip right after a
+// stills scene of its chapter plays in the after's place: no move and no lead-in.
 import type { Part, Scene, Timed } from './types.ts'
 
 export const FPS = 30
@@ -202,7 +203,14 @@ function headingOf(scene: Scene): string | null {
   }
 }
 
-/** A clip right after its stills scene, in the same chapter, plays in the still's place: no move opens its beat (layout), so a clip with none is one. */
+/**
+ * Whether a clip plays in the place of the stills scene before it (spec D5): one right after it, in
+ * the same chapter, whose after has a picture. The clip takes the after's frame, so no move opens its
+ * beat (layout).
+ */
+const followsStills = (t: Pick<Timed, 'scene' | 'chapter'>, prev: Pick<Timed, 'scene' | 'chapter'> | undefined): boolean =>
+  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined
+/** A clip in its still's place, once laid out: a clip with no move into its beat. */
 export const inPlace = (t: Pick<Timed, 'scene' | 'moves'>): boolean => t.scene.kind === 'clip' && !t.moves
 
 /**
@@ -300,8 +308,8 @@ export function clipTimes(t: Pick<Timed, 'scene' | 'parts' | 'moves' | 'clips' |
 /**
  * Gives every scene its first frame in the reel, its length in frames, its chapter's title beat
  * (`lead`, its chapter's first scene only), whether a move opens its beat, and the frame it settles
- * at. A compare plays A, the wipe, then B, so it lasts both clips and the wipe. Returns the reel's
- * length in frames.
+ * at. A clip in its still's place has no move. A compare plays A, the wipe, then B, so it lasts both
+ * clips and the wipe. Returns the reel's length in frames.
  */
 export function layout(scenes: Timed[], fps: number): number {
   let start = 0
@@ -309,7 +317,7 @@ export function layout(scenes: Timed[], fps: number): number {
     const prev = scenes[i - 1]
     const opens = prev?.chapter !== t.chapter
     t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
-    t.moves = !opens || t.lead > 0
+    t.moves = (!opens || t.lead > 0) && !followsStills(t, prev)
     const clipSecs = t.scene.kind === 'compare' ? [round3(t.clips.reduce((sum, k) => sum + k.sec, 0) + WIPE)] : t.clips.map((k) => k.sec)
     t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, clipAt: clipAt(t), hold: t.scene.hold, shown: shownAt(t) }) * fps)
     t.start = start

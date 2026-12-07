@@ -98,6 +98,23 @@ test('the director: a chapter that opens on a title scene has no title beat and 
   assert.deepEqual(second.moves.map((m) => [m.kind, m.at, m.from, m.to]), [['pan', 1.6, 0, 1]])
 })
 
+test('the director: a clip right after its stills plays in its place, so the camera stays and the clip\'s beat cuts in over the still\'s', () => {
+  const story = { title: 'Stage', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'stills', heading: 'Screens', a: { label: 'Before', image: 'a.png' }, b: { label: 'After', image: 'b.png' } }, { kind: 'clip', heading: 'In motion', clip: 'c.mp4' }, words('points', 'Points'),
+  ] }] }
+  const [chapter] = chaptersOf(story)
+  const { beats, moves } = reel.stage(chapter, 10)
+  // [scene, kind, x, y, start, end, reveal, arrive, leave, cutIn, cutOut]: the clip's beat at the still's place, from the cut
+  assert.deepEqual(beats.map((b) => [b.scene, b.kind, b.x, b.y, b.start, b.end, b.reveal, b.arrive, b.leave, b.cutIn, b.cutOut]), [
+    [null, 'chapter', 0, 0, 0, 1.6, 0, null, 1.6, null, null],
+    [0, 'stills', 2300, 300, 1.6, 8.1, 2.3, 1.6, null, null, 8.1],
+    [1, 'clip', 2300, 300, 8.1, 10.6, 8.1, null, 10.6, 8.1, null],
+    [2, 'points', 4600, 0, 10.6, 13.3, 11.3, 10.6, null, null, null],
+  ])
+  // no move into the clip: the camera pushes into the screen, then leaves it from the clip's beat
+  assert.deepEqual(moves.map((m) => [m.kind, m.at, m.from, m.to]), [['push', 1.6, 0, 1], ['pull', 10.6, 2, 3]])
+})
+
 test('every chapter\'s page holds no http: or https: URL, loads nothing, and every animation ends', () => {
   const all = chapterPages(storyboard)
   assert.deepEqual([...new Set(all.flatMap(({ own }) => own.map((t) => t.scene.kind)))].sort(), [...reel.SCENE_KINDS].sort(), 'the fixture holds every scene kind')
@@ -425,6 +442,26 @@ test('a stills scene carries its pictures in its page: the before, a wipe to the
   assert.match(html, /rings\(\)\{/)
   for (const [name, value] of [['RING_THRESHOLD', 60], ['RING_CELL', 8], ['RING_NOISE', 4], ['RING_WHOLE', 0.5]]) assert.equal(reel[name], value, name)
   assert.doesNotMatch(html, /https?:|<link\b|@import|\burl\(/i)
+})
+
+test('a clip right after its stills takes the after\'s frame exactly: it cuts in over the still at once, with no lead-in', () => {
+  const dir = temp('in-place')
+  makePng(path.join(dir, 'phone.png'), 9, 16)
+  makePng(path.join(dir, 'button.png'), 9, 16, (x, y) => (y > 10 && y < 13 ? [200, 40, 40] : [255, 255, 255]))
+  const story = { title: 'In place', chapters: [{ id: 'screens', title: 'What changed on screen', scenes: [
+    { kind: 'stills', heading: 'One button', a: { label: 'Before', image: 'phone.png' }, b: { label: 'After', image: 'button.png' } },
+    { kind: 'clip', heading: 'In motion', clip: 'clips/c.mp4' },
+  ] }] }
+  const [{ html }] = chapterPages(story, undefined, dir)
+  // the still's beat is cut away as the clip's comes in, at its place: 1.6 + 6.633 s
+  assert.ok(beatOf(html, 0).startsWith('<section class="beat k-stills" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards,cut .001s linear 8.233s forwards">'), beatOf(html, 0))
+  // the clip's slot is the after's frame, the phone's, not the 16:9 frame an unprobed clip would get alone; its label shows at once
+  assert.equal(
+    beatOf(html, 1),
+    '<section class="beat k-clip" data-beat="1" style="left:2300px;top:300px;animation:later .001s linear 8.233s both"><main class="screen" data-t0="8.233">' +
+      '<div class="shot here" data-ring="a clip: there are no two pictures to compare"><div class="scr" style="left:736px;top:108px;width:448px;height:796px" data-slot="clip"></div></div>' +
+      '<div class="tag glass later" style="--c:0.000s">In motion</div></main></section>',
+  )
 })
 
 test('a picture over 16 MB is never carried in the page: its side is an empty frame that says so', () => {

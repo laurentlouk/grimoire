@@ -83,7 +83,7 @@ import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, NO_RING, RING_CELL, RING_NOISE, RING_THRESHOLD, RING_WHOLE, chapterHtml, lookCss } from './scenes.ts'
 import type { Ring } from './scenes.ts'
 import { stage } from './stage.ts'
-import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
+import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, inPlace, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
@@ -148,6 +148,7 @@ export {
   framePlan,
   holdChild,
   holdList,
+  inPlace,
   killNow,
   layout,
   lchOf,

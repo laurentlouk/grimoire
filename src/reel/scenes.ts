@@ -9,7 +9,8 @@
 // once the camera parks (D4). A screen fills the frame above the strip, with no window around it
 // (D5): its heading reveals on the set, the camera pushes into it, and the heading shrinks into its
 // label; a before wipes to its after, then a cursor rings what changed. The page finds what changed
-// itself, comparing the two pictures on a canvas before any frame is drawn. Every animation is a CSS
+// itself, comparing the two pictures on a canvas before any frame is drawn. A clip right after its
+// stills cuts in over them, in the after's frame. Every animation is a CSS
 // animation, so the engine pauses them and seeks each frame: nothing reads the real clock. A page
 // loads nothing: no font, image or style is fetched. A stills scene's pictures are read from their
 // files and carried in the page, as data: URLs, up to 16 MB each.
@@ -17,7 +18,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { GLASS, GRIMOIRE_SET, STAGE_CSS, cameraRig, focusOf, setCss, stage } from './stage.ts'
 import type { StageBeat, StageSet } from './stage.ts'
-import { CURSOR_MOVE, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, LIFT, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, PUSH_IN, RING_IN, STRIKE, VOICE_AT, WIPE, WORD_RISE, clipAt, isDiagram, isScreen, promptChars, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
+import { CURSOR_MOVE, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, LIFT, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, PUSH_IN, RING_IN, STRIKE, VOICE_AT, WIPE, WORD_RISE, clipAt, inPlace, isDiagram, isScreen, promptChars, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
 import type { Reveals } from './timing.ts'
 import type { Mark, Persona, Reel, Scene, StillsScene, Timed, Tone } from './types.ts'
 
@@ -218,7 +219,7 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .lead{position:absolute;left:140px;right:140px;top:${LEAD_TOP}px;transform-origin:0 0;animation:shrink ${PUSH_IN}s ${EASE} var(--o) forwards}
 .lead h2{margin:0}
 @keyframes shrink{to{opacity:0;transform:translate(${LEAD_TO.x}px,${LEAD_TO.y}px) scale(${LEAD_SCALE})}}
-.shot{position:absolute;inset:0;transform-origin:50% 47%;animation:push ${PUSH_IN}s ${EASE} var(--p) both}
+.shot{position:absolute;inset:0;transform-origin:50% 47%;animation:push ${PUSH_IN}s ${EASE} var(--p) both}.shot.here{animation:none}
 @keyframes push{from{opacity:0;transform:scale(${PUSH_FROM})}}
 .tag{position:absolute;left:${SCREEN_X}px;top:36px;display:inline-flex;align-items:center;gap:14px;padding:8px 24px;border-radius:30px;font-size:26px;font-weight:600;line-height:1.35;animation:fade ${LABEL_IN}s ease-out var(--ti) both}
 .tag.cut{animation:fade ${LABEL_IN}s ease-out var(--ti) both,cut .001s linear var(--c) forwards}
@@ -396,7 +397,9 @@ function tagOf(label: string, heading: string, accent: boolean, cls: string, sty
  * when the page compares its pictures.
  */
 function screenOf(heading: string, r: Reveals, why: string, shot: string, tags: string): string {
-  const push = at(r.push ?? 0)
+  // a clip in its still's place has no push: it is there at once
+  if (r.push === null) return `<div class="shot here" data-ring="${esc(why)}">${shot}</div>${tags}`
+  const push = at(r.push)
   const lead = r.words.length ? `<div class="lead" style="--o:${push}"><h2>${wordsOf(heading, r.words)}</h2></div>` : ''
   return `<div class="shot" data-ring="${esc(why)}" style="--p:${push}">${shot}</div>${lead}${tags}`
 }
@@ -410,21 +413,25 @@ function ringWhy(a: Shot, z: Shot): string | null {
   return null
 }
 
+/** A stills scene's pictures, and the frames they fill: each its own, or the other's when it has no picture, else the area. */
+function stillsShots(t: Timed, area: Box): { a: Shot; z: Shot; aBox: Box; zBox: Box } {
+  const file = (slot: string) => t.stills?.find((k) => k.slot === slot)?.file
+  const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
+  const own = (x: Shot): Box | null => ('img' in x ? (x.box ?? area) : null)
+  return { a, z, aBox: own(a) ?? own(z) ?? area, zBox: own(z) ?? own(a) ?? area }
+}
+
 /**
  * A stills scene (spec D5). Its before fills the frame once the push is done; a wipe then reveals the
  * after in its place, and the cursor goes to what changed and rings it. With no before, the after
  * shows alone, labelled New. A side with no picture is an empty frame the size of the other.
  */
 function stillsBody(s: StillsScene, t: Timed, b: StageBeat, area: Box, r: Reveals): string {
-  const file = (slot: string) => t.stills?.find((k) => k.slot === slot)?.file
-  const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
-  const own = (x: Shot): Box | null => ('img' in x ? (x.box ?? area) : null)
+  const { a, z, aBox, zBox } = stillsShots(t, area)
   const end = round3(b.end - b.reveal)
   const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
   const why = ringWhy(a, z)
-  const zBox = own(z) ?? own(a) ?? area
   if (r.wipe === null) return screenOf(s.heading, r, why ?? NO_RING.noBefore, frameOf(z, zBox, null, panOf(r.headingIn, end)), tagOf('New', s.heading, true, '', ti))
-  const aBox = own(a) ?? own(z) ?? area
   const box = unionOf(aBox, zBox)
   const pics = why === null
   const shot =
@@ -444,8 +451,8 @@ const slotOf = (name: string, box: Box): string => `<div class="scr" style="${bo
 const SEND_AFTER = 0.1
 const SEND_KEY = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>'
 
-/** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
-function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
+/** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. `prev`: the scene before it in its chapter. */
+function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box, prev: Timed | undefined): string {
   const r: Reveals = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0, push: null, wipe: null, cursor: null }
   const item = (i: number): string => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
@@ -497,6 +504,8 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
       return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box)), slotOf('b', within(bBox, box)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
     }
     case 'clip':
+      // in its still's place, the after's frame exactly, its label at once
+      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
       // a phone's portrait clip takes the full height, centred
       return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area)), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
     case 'stills':
@@ -517,10 +526,10 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
 }
 
 /** A scene's beat: its section on the field, in focus while the camera is on it, its body timed from its reveal (`data-t0`). */
-function sceneBeat(t: Timed, b: StageBeat, area: Box): string {
+function sceneBeat(t: Timed, b: StageBeat, area: Box, prev: Timed | undefined): string {
   const kind = t.scene.kind
   const main = isScreen(kind) ? 'screen' : isDiagram(kind) ? 'stage still' : 'stage'
-  return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area)}</main></section>`
+  return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area, prev)}</main></section>`
 }
 
 /** A line revealed word by word, each word rising out of a blur at its time (`wordTimes`); a word marked `*so*` takes the accent. */
@@ -697,8 +706,9 @@ export function chapterHtml(reel: Reel, scenes: readonly Timed[], look: Look = G
   const own = scenes.map((t) => (t.scene.kind === 'html' && t.scene.css ? scopedCss(t.scene.css, t.n) : ''))
   const css = lookCss(look) + BASE + setCss(look.set ?? GRIMOIRE_SET) + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
   const beats = staging.beats.map((b) => {
-    const t = scenes.find((x) => x.n === b.scene)
-    return t ? sceneBeat(t, b, area) : titleBeat(reel, c, b)
+    const i = scenes.findIndex((x) => x.n === b.scene)
+    const t = scenes[i]
+    return t ? sceneBeat(t, b, area, scenes[i - 1]) : titleBeat(reel, c, b)
   })
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <style>${css}</style></head><body${strip ? '' : ' class="bare"'}>

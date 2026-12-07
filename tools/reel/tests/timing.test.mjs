@@ -257,6 +257,37 @@ test('a screen leads in: its heading on the set, the push into the screen as the
   ])
 })
 
+test('a clip right after a stills scene of its chapter plays in its after\'s place: no move, no lead-in, from 0.5 s', () => {
+  const stills = (heading, after) => ({ kind: 'stills', heading, a: { label: 'Before', image: 'a.png' }, b: after ? { label: 'After', image: 'b.png' } : { label: 'No after' } })
+  const clip = (heading) => ({ kind: 'clip', heading, clip: 'c.mp4' })
+  const story = { title: 'In place', fps: 10, chapters: [
+    { id: 'a', title: 'A', scenes: [stills('The summary', true), clip('In motion'), stills('No after', false), clip('Moves'), stills('Last one', true)] },
+    { id: 'b', title: 'B', scenes: [clip('Next')] },
+  ] }
+  const scenes = reel.planScenes(story, '/')
+  for (const t of scenes) for (const k of t.clips) k.sec = 1
+  reel.layout(scenes, 10)
+  // in place: after a stills scene whose after has a picture, in the same chapter. Not after an after with no picture, and
+  // never across a chapter's cut
+  assert.deepEqual(scenes.map((t) => t.moves), [true, false, true, true, true, true])
+  assert.deepEqual(scenes.map((t) => reel.inPlace(t)), [false, true, false, false, false, false])
+  // nothing leads in: no words, no push, its label at once
+  const r = reel.revealsOf(scenes[1])
+  assert.deepEqual([r.words, r.push, r.headingIn, r.wipe, r.cursor, r.done], [[], null, 0, null, null, 0])
+  // its clip from 0.5 s into its beat; the others once the camera has pushed into theirs: 0.7 + 0.15 + 0.62 + 0.3 + 0.9 + 0.2 s
+  assert.equal(reel.IN_PLACE_AT, 0.5)
+  assert.deepEqual([1, 3, 5].map((i) => reel.clipAt(scenes[i])), [0.5, 2.87, 2.87])
+  // [frames, settled from the scene's start], at 10 fps
+  assert.deepEqual(scenes.map((t) => [t.frames, t.settled - t.start]), [
+    [16 + 66, 16 + 28],
+    [25, 0], // in place: its clip from 0.5 s, 1 s, then 0.6 s, under the shortest scene, 2.5 s; settled at once
+    [53, 28], // an after with no picture: the wipe to its empty frame, and no cursor: 0.7 + 3.88 + 0.75 = 5.33 s
+    [45, 27], // a clip with its own beat: from 2.87 s, 1 s, then 0.6 s: 4.47 s
+    [66, 28],
+    [16 + 45, 16 + 27], // the next chapter's first beat opens on its title beat, then a move
+  ])
+})
+
 test('the frame plan captures only the frames inside an animation, and a hold repeats one frame', () => {
   // 90 frames at 30 fps; one animation from 100 ms to 500 ms, another from 1000 ms to 1100 ms
   const frames = reel.framePlan({ frames: 90, fps: 30, spans: [[100, 500], [1000, 1100]], end: 1100 })

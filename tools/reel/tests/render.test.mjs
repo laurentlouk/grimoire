@@ -7,7 +7,8 @@
 // WebSocket), and a scene that tries it stops the render. A Chrome that dies mid-render, or a
 // SIGTERM, leaves no process, no folder and no partial MP4. A walk is recorded as a clip. A clip
 // plays in its beat's time only, its screen fitted above the strip. A stills scene rings what
-// changed, and its report says where, or why there is no ring. It drives a browser and an
+// changed, and its report says where, or why there is no ring. A clip right after its stills plays
+// in the after's frame. It drives a browser and an
 // encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/render.test.mjs
 import { test } from 'node:test'
@@ -397,6 +398,44 @@ test('a stills scene rings what changed: the page compares the two pictures and 
   assert.ok(accentIn(out, end(first), [640, 360], [262, 112, 66, 46]) > 40, 'the ring is drawn around what changed')
   assert.equal(accentIn(out, end(first), [640, 360], [275, 125, 40, 20]), 0, 'the ring leaves what changed in view')
   for (const s of rest) assert.equal(accentIn(out, end(s), [640, 360], [14, 36, 612, 266]), 0, `scene ${s.n} has no ring`)
+})
+
+/** The box around the pixels `is` picks in a frame, [x, y, w, h]; null when there are none. */
+function boxOf(file, at, [w, h], is) {
+  const px = frameAt(file, at, [w, h])
+  let [x0, y0, x1, y1] = [w, h, -1, -1]
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 3
+      if (!is(px[i], px[i + 1], px[i + 2])) continue
+      ;[x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)]
+    }
+  return x1 < 0 ? null : [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+}
+
+test('a clip right after its stills plays in its place: the after\'s frame exactly, with no move', { skip, timeout: 120000 }, async () => {
+  const dir = temp('in-place')
+  // a green screen, and the same with a blue rectangle; then its motion, a blue clip of the same size
+  const screen = () => [40, 170, 90]
+  makePng(path.join(dir, 'before.png'), 360, 640, screen)
+  makePng(path.join(dir, 'after.png'), 360, 640, (x, y) => (x >= 60 && x < 180 && y >= 200 && y < 280 ? [40, 110, 200] : screen()))
+  mkdirSync(path.join(dir, 'clips'))
+  flatClip(path.join(dir, 'clips', 'motion.mp4'), '360x640', 'blue')
+  const scenes = [{ kind: 'stills', heading: 'Changed', a: { label: 'Before', image: 'before.png' }, b: { label: 'After', image: 'after.png' } }, { kind: 'clip', heading: 'In motion', clip: 'clips/motion.mp4' }]
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'In place', fps: 10, width: 640, height: 360, chapters: [{ id: 'screens', title: 'What changed', scenes }] }))
+  const out = path.join(dir, 'in-place.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv())
+  assert.equal(r.code, 0, r.stderr)
+  const [still, clip] = JSON.parse(readFileSync(`${out}.report.json`, 'utf8')).scenes
+  // no move into the clip: it settles as it starts, right after the still
+  assert.equal(clip.start, Number((still.start + still.sec).toFixed(3)))
+  assert.equal(clip.settled, clip.start)
+  // the after's frame at the end of the still's beat, and the clip's at the end of its own: one box, within a pixel or two
+  const green = boxOf(out, still.start + still.sec - 0.2, [640, 360], (r, g, b) => g > 130 && r < 90 && b < 130)
+  const blue = boxOf(out, clip.start + clip.sec - 0.2, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
+  // the phone's frame is 448 × 796 at (736, 108) of the page: a third of that in the video
+  assert.ok(green && green.every((v, i) => Math.abs(v - [245, 36, 149, 265][i]) <= 2), `the after's frame: ${green}`)
+  assert.ok(blue && blue.every((v, i) => Math.abs(v - green[i]) <= 2), `the clip's frame ${blue}, the after's ${green}`)
 })
 
 test('a work folder whose path holds a quote still joins its chapters', { skip, timeout: 120000 }, async () => {

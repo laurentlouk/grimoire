@@ -628,7 +628,14 @@ function headingOf(scene) {
   }
 }
 
-/** A clip right after its stills scene, in the same chapter, plays in the still's place: no move opens its beat (layout), so a clip with none is one. */
+/**
+ * Whether a clip plays in the place of the stills scene before it (spec D5): one right after it, in
+ * the same chapter, whose after has a picture. The clip takes the after's frame, so no move opens its
+ * beat (layout).
+ */
+const followsStills = (t, prev) =>
+  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined
+/** A clip in its still's place, once laid out: a clip with no move into its beat. */
 const inPlace = (t) => t.scene.kind === 'clip' && !t.moves
 
 /**
@@ -726,8 +733,8 @@ function clipTimes(t, fps) {
 /**
  * Gives every scene its first frame in the reel, its length in frames, its chapter's title beat
  * (`lead`, its chapter's first scene only), whether a move opens its beat, and the frame it settles
- * at. A compare plays A, the wipe, then B, so it lasts both clips and the wipe. Returns the reel's
- * length in frames.
+ * at. A clip in its still's place has no move. A compare plays A, the wipe, then B, so it lasts both
+ * clips and the wipe. Returns the reel's length in frames.
  */
 function layout(scenes, fps) {
   let start = 0
@@ -735,7 +742,7 @@ function layout(scenes, fps) {
     const prev = scenes[i - 1]
     const opens = prev?.chapter !== t.chapter
     t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
-    t.moves = !opens || t.lead > 0
+    t.moves = (!opens || t.lead > 0) && !followsStills(t, prev)
     const clipSecs = t.scene.kind === 'compare' ? [round3(t.clips.reduce((sum, k) => sum + k.sec, 0) + WIPE)] : t.clips.map((k) => k.sec)
     t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, clipAt: clipAt(t), hold: t.scene.hold, shown: shownAt(t) }) * fps)
     t.start = start
@@ -1370,6 +1377,8 @@ async function checkBeforeRender({ env, log, render, wait, storyboard, title, ou
 //     straight pan, level. After the title beat the camera pushes in; onto a screen it pushes; onto
 //     words it pushes and pulls in turn.
 //   - The beat the camera leaves loses focus, and the beat it reaches gains it, over the move.
+//   - A clip in its still's place (spec D5) has no move: its beat lies on the still's, and cuts in
+//     over it as the still's is cut away.
 // Also the set behind the field (spec D7: look.ts derives a look's set, and setCss draws it) and the
 // camera's CSS. Each move is its own short animation on its own nested wrapper, so the frame plan sees
 // the moves only and holds a parked camera's frames.
@@ -1396,15 +1405,21 @@ function stage(scenes, fps) {
   if (!first) return { beats: [], moves: [] }
   const sec = (frame) => round3((frame - first.start) / fps)
   const beats = []
-  if (first.lead > 0) beats.push({ scene: null, kind: 'chapter', x: 0, y: 0, start: 0, end: sec(first.start + first.lead), reveal: 0, arrive: null, leave: null })
+  if (first.lead > 0) beats.push({ scene: null, kind: 'chapter', x: 0, y: 0, start: 0, end: sec(first.start + first.lead), reveal: 0, arrive: null, leave: null, cutIn: null, cutOut: null })
   for (const t of scenes) {
     const start = sec(t.start + t.lead)
-    beats.push({ scene: t.n, kind: t.scene.kind, x: 0, y: 0, start, end: sec(t.start + t.frames), reveal: round3(start + revealAt(t.scene.kind, t.moves)), arrive: null, leave: null })
+    beats.push({ scene: t.n, kind: t.scene.kind, x: 0, y: 0, start, end: sec(t.start + t.frames), reveal: round3(start + revealAt(t.scene.kind, t.moves)), arrive: null, leave: null, cutIn: null, cutOut: null })
   }
+  const here = new Set(scenes.filter(inPlace).map((t) => t.n))
   const moves = []
   beats.forEach((b, i) => {
     const prev = beats[i - 1]
     if (!prev) return
+    if (b.scene !== null && here.has(b.scene)) {
+      // in its still's place: the camera stays, and the clip's beat cuts in over the still's
+      ;[b.x, b.y, b.cutIn, prev.cutOut] = [prev.x, prev.y, b.start, b.start]
+      return
+    }
     const kind = isDiagram(b.kind) ? 'pan' : prev.kind === 'chapter' || isScreen(b.kind) ? 'push' : moves.at(-1)?.kind === 'push' ? 'pull' : 'push'
     b.x = prev.x + PAGE_WIDTH + BEAT_GAP
     b.y = kind === 'pan' ? prev.y : prev.y === 0 ? BEAT_RISE : 0
@@ -1455,11 +1470,17 @@ function cameraRig(staging) {
   return { css, open, close }
 }
 
-/** A beat's focus: it comes into focus over the move that reaches it, and loses it over the move that leaves it. */
+/**
+ * A beat's focus: it comes into focus over the move that reaches it, and loses it over the move that
+ * leaves it. A clip in its still's place cuts in, and the still's beat is cut away (`later` and `cut`,
+ * the page's keyframes).
+ */
 function focusOf(b) {
   const parts = [
+    ...(b.cutIn === null ? [] : [`later .001s linear ${b.cutIn.toFixed(3)}s both`]),
     ...(b.arrive === null ? [] : [`focus ${MOVE.toFixed(3)}s ease-out ${b.arrive.toFixed(3)}s backwards`]),
     ...(b.leave === null ? [] : [`defocus ${MOVE.toFixed(3)}s ease-in ${b.leave.toFixed(3)}s forwards`]),
+    ...(b.cutOut === null ? [] : [`cut .001s linear ${b.cutOut.toFixed(3)}s forwards`]),
   ]
   return parts.length ? `;animation:${parts.join(',')}` : ''
 }
@@ -1540,7 +1561,8 @@ const STAGE_CSS = `
 // once the camera parks (D4). A screen fills the frame above the strip, with no window around it
 // (D5): its heading reveals on the set, the camera pushes into it, and the heading shrinks into its
 // label; a before wipes to its after, then a cursor rings what changed. The page finds what changed
-// itself, comparing the two pictures on a canvas before any frame is drawn. Every animation is a CSS
+// itself, comparing the two pictures on a canvas before any frame is drawn. A clip right after its
+// stills cuts in over them, in the after's frame. Every animation is a CSS
 // animation, so the engine pauses them and seeks each frame: nothing reads the real clock. A page
 // loads nothing: no font, image or style is fetched. A stills scene's pictures are read from their
 // files and carried in the page, as data: URLs, up to 16 MB each.
@@ -1713,7 +1735,7 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .lead{position:absolute;left:140px;right:140px;top:${LEAD_TOP}px;transform-origin:0 0;animation:shrink ${PUSH_IN}s ${EASE} var(--o) forwards}
 .lead h2{margin:0}
 @keyframes shrink{to{opacity:0;transform:translate(${LEAD_TO.x}px,${LEAD_TO.y}px) scale(${LEAD_SCALE})}}
-.shot{position:absolute;inset:0;transform-origin:50% 47%;animation:push ${PUSH_IN}s ${EASE} var(--p) both}
+.shot{position:absolute;inset:0;transform-origin:50% 47%;animation:push ${PUSH_IN}s ${EASE} var(--p) both}.shot.here{animation:none}
 @keyframes push{from{opacity:0;transform:scale(${PUSH_FROM})}}
 .tag{position:absolute;left:${SCREEN_X}px;top:36px;display:inline-flex;align-items:center;gap:14px;padding:8px 24px;border-radius:30px;font-size:26px;font-weight:600;line-height:1.35;animation:fade ${LABEL_IN}s ease-out var(--ti) both}
 .tag.cut{animation:fade ${LABEL_IN}s ease-out var(--ti) both,cut .001s linear var(--c) forwards}
@@ -1888,7 +1910,9 @@ function tagOf(label, heading, accent, cls, style, all = false) {
  * when the page compares its pictures.
  */
 function screenOf(heading, r, why, shot, tags) {
-  const push = at(r.push ?? 0)
+  // a clip in its still's place has no push: it is there at once
+  if (r.push === null) return `<div class="shot here" data-ring="${esc(why)}">${shot}</div>${tags}`
+  const push = at(r.push)
   const lead = r.words.length ? `<div class="lead" style="--o:${push}"><h2>${wordsOf(heading, r.words)}</h2></div>` : ''
   return `<div class="shot" data-ring="${esc(why)}" style="--p:${push}">${shot}</div>${lead}${tags}`
 }
@@ -1902,21 +1926,25 @@ function ringWhy(a, z) {
   return null
 }
 
+/** A stills scene's pictures, and the frames they fill: each its own, or the other's when it has no picture, else the area. */
+function stillsShots(t, area) {
+  const file = (slot) => t.stills?.find((k) => k.slot === slot)?.file
+  const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
+  const own = (x) => ('img' in x ? (x.box ?? area) : null)
+  return { a, z, aBox: own(a) ?? own(z) ?? area, zBox: own(z) ?? own(a) ?? area }
+}
+
 /**
  * A stills scene (spec D5). Its before fills the frame once the push is done; a wipe then reveals the
  * after in its place, and the cursor goes to what changed and rings it. With no before, the after
  * shows alone, labelled New. A side with no picture is an empty frame the size of the other.
  */
 function stillsBody(s, t, b, area, r) {
-  const file = (slot) => t.stills?.find((k) => k.slot === slot)?.file
-  const [a, z] = [shotOf(file('a'), area), shotOf(file('b'), area)]
-  const own = (x) => ('img' in x ? (x.box ?? area) : null)
+  const { a, z, aBox, zBox } = stillsShots(t, area)
   const end = round3(b.end - b.reveal)
   const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
   const why = ringWhy(a, z)
-  const zBox = own(z) ?? own(a) ?? area
   if (r.wipe === null) return screenOf(s.heading, r, why ?? NO_RING.noBefore, frameOf(z, zBox, null, panOf(r.headingIn, end)), tagOf('New', s.heading, true, '', ti))
-  const aBox = own(a) ?? own(z) ?? area
   const box = unionOf(aBox, zBox)
   const pics = why === null
   const shot =
@@ -1936,8 +1964,8 @@ const slotOf = (name, box) => `<div class="scr" style="${boxCss(box)}" data-slot
 const SEND_AFTER = 0.1
 const SEND_KEY = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>'
 
-/** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
-function sceneBody(s, t, b, area) {
+/** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. `prev`: the scene before it in its chapter. */
+function sceneBody(s, t, b, area, prev) {
   const r = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0, push: null, wipe: null, cursor: null }
   const item = (i) => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
@@ -1989,6 +2017,8 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
       return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box)), slotOf('b', within(bBox, box)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
     }
     case 'clip':
+      // in its still's place, the after's frame exactly, its label at once
+      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
       // a phone's portrait clip takes the full height, centred
       return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area)), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
     case 'stills':
@@ -2009,10 +2039,10 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
 }
 
 /** A scene's beat: its section on the field, in focus while the camera is on it, its body timed from its reveal (`data-t0`). */
-function sceneBeat(t, b, area) {
+function sceneBeat(t, b, area, prev) {
   const kind = t.scene.kind
   const main = isScreen(kind) ? 'screen' : isDiagram(kind) ? 'stage still' : 'stage'
-  return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area)}</main></section>`
+  return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area, prev)}</main></section>`
 }
 
 /** A line revealed word by word, each word rising out of a blur at its time (`wordTimes`); a word marked `*so*` takes the accent. */
@@ -2189,8 +2219,9 @@ function chapterHtml(reel, scenes, look = GRIMOIRE_LOOK) {
   const own = scenes.map((t) => (t.scene.kind === 'html' && t.scene.css ? scopedCss(t.scene.css, t.n) : ''))
   const css = lookCss(look) + BASE + setCss(look.set ?? GRIMOIRE_SET) + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
   const beats = staging.beats.map((b) => {
-    const t = scenes.find((x) => x.n === b.scene)
-    return t ? sceneBeat(t, b, area) : titleBeat(reel, c, b)
+    const i = scenes.findIndex((x) => x.n === b.scene)
+    const t = scenes[i]
+    return t ? sceneBeat(t, b, area, scenes[i - 1]) : titleBeat(reel, c, b)
   })
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <style>${css}</style></head><body${strip ? '' : ' class="bare"'}>
@@ -6768,6 +6799,7 @@ export {
   framePlan,
   holdChild,
   holdList,
+  inPlace,
   killNow,
   layout,
   lchOf,
@@ -7330,4 +7362,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 56dccff4fb5456fb6b2aeefaf580601a87df6c4c5dac466b9f91b006e88e87da · body 3eda5b6745a5a4e5a8d431f6213f177f3d998961bafe1a1f0e6b0c1edadaa6f7 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 0ba8acf5803b57464ba966ac470cf1fc84ea2dccc008af96bc0cfa7e20d5ab62 · body 6b4d052b69b43142c7aa572e22f6a924edbee26371e350beeda1b91c9a9e601c · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
