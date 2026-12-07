@@ -1,6 +1,7 @@
 // grimoire · tests for the web app's dev server, as the web driver starts and stops it: a free port
 // or the config's, ready once it answers, stopped with its children, refused in production.
 //   Run:  node tools/sigma/tests/web-server.test.mjs
+import { spawn } from 'node:child_process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -19,11 +20,20 @@ const isListening = (port) =>
     probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(false)))
   })
 
-/** Whether a process is alive. */
+/**
+ * Whether a process is alive: a zombie (exited, never collected: in a container whose first process
+ * is node, nothing collects an orphan) is not. Its state is read from /proc on Linux.
+ */
 const alive = (pid) => {
   try {
     process.kill(pid, 0)
-    return true
+  } catch {
+    return false
+  }
+  if (process.platform !== 'linux') return true
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 1).trim())
   } catch {
     return false
   }
@@ -72,6 +82,72 @@ test('startDevServer stops what the shell left behind, even once the shell itsel
   assert.equal(await isListening(port), true, 'the server outlives its shell')
   await server.stop()
   assert.equal(await isListening(port), false, 'stop() leaves no server listening once its shell has exited')
+})
+
+// Once the shell has exited and its group is empty, the group's id is free for the system to give
+// again: stop() signals nothing then. process.kill is watched while it runs.
+test('startDevServer\'s stop() sends no signal once the shell has exited and its group is empty', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-server-'))
+  const go = path.join(dir, 'go'), pids = path.join(dir, 'pids')
+  const command = `echo $$ > '${pids}'; node server.mjs & echo $! >> '${pids}'; until [ -e '${go}' ]; do sleep 0.05; done; kill $!; wait; exit 0`
+  const server = await sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command }, log: () => undefined })
+  assert.equal((await fetch(`${server.origin}/terms`)).status, 200)
+  const [shell, served] = readFileSync(pids, 'utf8').trim().split('\n').map(Number)
+  writeFileSync(go, '')
+  await waitFor(() => !alive(shell) && !alive(served)) // the shell stopped its server, then exited
+  const sent = []
+  const kill = process.kill
+  process.kill = (pid, signal) => {
+    if (pid < 0 && signal !== 0) sent.push(signal)
+    return kill.call(process, pid, signal)
+  }
+  try {
+    await server.stop()
+  } finally {
+    process.kill = kill
+  }
+  assert.deepEqual(sent, [], 'stop() signalled a group that no longer exists')
+})
+
+// A shell that puts its server in the background and exits before it answers: the start fails, and
+// what the shell left running is stopped first.
+test('startDevServer stops what a shell that exits before it answers left running', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-server-'))
+  const pids = path.join(dir, 'pids')
+  const command = `node -e "setInterval(() => {}, 1000)" & echo $! > '${pids}'; exit 3`
+  let child = 0
+  try {
+    await assert.rejects(sigma.startDevServer({ appRoot: WEB_APP, server: { ...SERVER, command }, log: () => undefined }), { message: /^the dev server \(.*\) exited \(code 3\) before it answered/ })
+    child = Number(readFileSync(pids, 'utf8').trim())
+    await waitFor(() => !alive(child), 3000)
+  } finally {
+    if (child && alive(child)) process.kill(child, 'SIGKILL')
+  }
+})
+
+// stop() waits until no member of the group still runs: a member that exited but is never collected
+// (a zombie, in a container whose first process collects nothing) no longer keeps it waiting.
+test('processRows reads /proc stat lines and ps lines, and hasLivingMember counts no zombie', () => {
+  const proc = ['4242 (node (worker) a) S 1 4242 4242 0 -1 4194560', '4250 (sh) Z 4242 4242 4242 0 -1 4227084', '1 (init) S 0 1 1 0 -1 4194560'].join('\n')
+  assert.deepEqual(sigma.processRows(proc, 'proc'), [{ pgid: 4242, state: 'S' }, { pgid: 4242, state: 'Z' }, { pgid: 1, state: 'S' }])
+  assert.deepEqual(sigma.processRows(' 4242 Z+  \n4242 Ss\n    1 Ss\n\n', 'ps'), [{ pgid: 4242, state: 'Z+' }, { pgid: 4242, state: 'Ss' }, { pgid: 1, state: 'Ss' }])
+  assert.equal(sigma.hasLivingMember([{ pgid: 4242, state: 'Z' }, { pgid: 4242, state: 'Z+' }, { pgid: 7, state: 'S' }], 4242), false, 'zombies only')
+  assert.equal(sigma.hasLivingMember([{ pgid: 4242, state: 'Z' }, { pgid: 4242, state: 'R+' }], 4242), true, 'one running')
+  assert.equal(sigma.hasLivingMember([], 4242), false, 'none')
+})
+
+test('processTable shows a living process group, and no longer once it is gone', async () => {
+  const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' })
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  try {
+    const table = await sigma.processTable()
+    assert.ok(table !== null, 'the process table can be read here')
+    assert.equal(sigma.hasLivingMember(table, child.pid), true)
+  } finally {
+    child.kill('SIGKILL')
+  }
+  await exited
+  assert.equal(sigma.hasLivingMember(await sigma.processTable(), child.pid), false)
 })
 
 test('startDevServer puts the port in the command and in PORT', async () => {
