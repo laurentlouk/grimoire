@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.78.0 — Styled reels 1, the stage: a chapter is one page the camera moves across, in grimoire's calm light look
+
+A reel was a slideshow: one page per scene, each faded in and out. Now each chapter is a stage, and the camera parks between its moves. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 1 of 5.
+
+- **A chapter is one page** (`chapterHtml` in `src/reel/scenes.ts`, which replaces `sceneHtml`):
+  - the set, fixed behind everything and drawn from the look's tokens: a field of its background, lit softly by its accent and two tones;
+  - the field inside the camera's wrappers, one nested wrapper per move;
+  - each scene as a beat on the field, its body timed from its reveal;
+  - the chapter's title beat, 1.6 s: the reel and the chapter, then its title word by word. A chapter that opens on a `title` scene has none;
+  - the captions' strip, fixed outside the camera: the speaker of each run of beats, and each sentence of its line.
+- **The director** (`src/reel/stage.ts`) is a pure function from a chapter's timed scenes to each beat's place and each move.
+  - The beats lie left to right in reading order, 380 px apart. A push or a pull moves the next one 300 px up or down.
+  - A move lasts 1.1 s. The camera pushes after the title beat and onto a screen, and pushes and pulls in turn onto words. Onto a diagram (`flow`, `bars`, `stats`, `html`) it pans, straight and level. No move comes before a chapter's first beat.
+  - Over the move, the beat left loses focus (a 14 px blur, faded to 12%), and the beat reached gains it.
+  - Each move is its own CSS animation on its own wrapper, so the frame plan captures the moves and holds a parked camera's frames.
+- **Diagrams are still**: one plain fade once the camera parks. Bars are drawn at their length and numbers show their value. The count-up, the slide and the rise are gone.
+- **Screens fill the frame above the strip, flat**, with no window around them. A tag sits top left with the side's label and the heading. The picture is fitted below it, rounded, with a soft shadow. A phone's portrait screen takes the full height, centred.
+  - `stills` shows a, then cuts to b halfway through the rest of its beat. `compare` plays A, then B in its place.
+  - The lead-in, the wipe and the cursor come in slice 3.
+- **Timing** (`src/reel/timing.ts`): a move opens each beat after a chapter's first. A line starts 0.9 s into its beat (`VOICE_AT`, 0.45 s before), and a clip 1.3 s in (`CLIP_AT`, 1 s before). A chapter's title beat counts in its first scene. `layout` gives each scene its `lead`, `moves` and `settled`.
+- **The render, per chapter** (`src/reel/cli.ts`):
+  - one page, captured with the frame plan;
+  - each beat's clip slots read once the camera has parked on it, and each clip overlaid in its beat's time only;
+  - one segment per chapter, joined with a cut: the fades are gone;
+  - the voices laid per scene, after the title beat, and the MP4's chapters starting at their title beats.
+- **The report** gains, per scene, `settled` (the camera parked and the heading in) and `parts` (each sentence, in seconds of the video).
+- **Grimoire's own look is a calm light set** (`GRIMOIRE_LOOK`): a warm off-white field (`#f4f1ec`), white glass, dark ink (`#191c21`, 15.16:1) and the system fonts. Grimoire's red is darkened to `#c8372e` to read on white. The four tones keep their hues, darkened so that white reads on each at 5:1 or more. A company's look still renders, its set drawn from its own tokens.
+- **`reel serve`**: a card's moment is its scene's `settled` when the report has it, else its `start`.
+- **The reference reel** renders as a stage, with two title beats and a pan, a push and a pull. The engine's id changes, so `reel check` stores the reference again once.
+- **Measured**: a render of the every-kind fixture captures 257 of its 390 frames (0.659). Its beats are short and their reveals dense.
+- **Tests**: the director and the chapter page in `tools/reel/tests/scenes.test.mjs`, and `layout` in `timing.test.mjs`. `render.test.mjs` renders a chapter per page: its chapters, `settled` and `parts`, a cut with no dip to black, the share of frames captured, and a clip in its beat's time only. `look.test.mjs` covers grimoire's light look, `check.test.mjs` the reference's stage, and `serve.test.mjs` the seek to `settled`.
+
 ## 0.77.3 — The setup diff masks the loop's structural credential shapes
 
 - **`config-merge.mjs` masks a PEM private key, a Google `AIza…` key or `ya29.…` token, and a `glpat-…` token.** Its own list missed them, so a setup re-run could print one in the diff of a settings file. It now reads the build loop's `grimoire:credential-shapes` block from `workflows/orchestrate-loop.js` (`loadCredentialShapes`, the way `loadRouter` reads the policy block) and adds its structural shapes after its own. One list serves the loop's records and this diff, so a shape added to one reaches both. Its pair shapes are not taken: this file's own pairs mask any value, where the loop's mask only one that looks like a credential. The shapes are read on first use, so importing the module reads nothing. The CLI reads them before it writes or prints anything: an engine without the block stops it with one line naming the file, exit 1, nothing written. The written file is unchanged: only the printed diff is masked.

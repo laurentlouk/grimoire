@@ -1,6 +1,8 @@
 // grimoire · tests for reel's timing (src/reel/timing.ts): a scene lasts as long as its line or its
-// clip and never less than its hold; only the frames inside an animation are captured, and a hold
-// repeats one frame; a silent line's captions keep a reading pace; chapters are written for FFmpeg.
+// clip and never less than its hold; a move opens every beat but its chapter's first, a chapter that
+// does not open on a title scene opens on a title beat, and each scene says when it settles; only
+// the frames inside an animation are captured, and a hold repeats one frame; a silent line's
+// captions keep a reading pace; chapters are written for FFmpeg.
 //   Run:  node tools/reel/tests/timing.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -19,6 +21,53 @@ test('a scene lasts as long as its line or its clip, and never less than its hol
   assert.equal(sceneSeconds({ voiceSec: 8, clipSecs: [], hold: 6 }), VOICE_AT + 8 + 0.75)
   // and never less than the shortest scene, 2.5 s
   assert.equal(sceneSeconds({ voiceSec: 0, clipSecs: [] }), 2.5)
+})
+
+/** Two chapters: one opens on a title scene, the other on a diagram, so it gets a title beat. */
+const STAGED = {
+  title: 'Staged',
+  fps: 10,
+  chapters: [
+    { id: 'a', title: 'A', scenes: [{ kind: 'title', tab: 'T', heading: 'Opening' }, { kind: 'points', heading: 'Points', points: ['One'] }] },
+    { id: 'b', title: 'B', scenes: [{ kind: 'bars', heading: 'Bars', rows: [{ label: 'x', value: 1 }] }, { kind: 'stills', heading: 'Screens', a: { label: 'Before' }, b: { label: 'After' } }] },
+  ],
+}
+
+test('layout: a move opens every beat but its chapter\'s first, and a chapter that opens on another kind than a title gets a title beat', () => {
+  const scenes = reel.planScenes(STAGED, '/')
+  assert.equal(reel.layout(scenes, 10), 116)
+  // [start, frames, lead (the title beat's frames), moves, settled], in frames at 10 fps, with no line:
+  assert.deepEqual(scenes.map((t) => [t.start, t.frames, t.lead, t.moves, t.settled]), [
+    [0, 25, 0, false, 8], // the chapter's first beat: no move; the shortest scene, 2.5 s; its heading in 0.8 s after it shows
+    [25, 25, 0, true, 40], // a move of 1.1 s; its words show 0.7 s in and its heading is in 0.8 s later: 1.5 s
+    [50, 41, 16, true, 82], // the title beat (1.6 s), then a move; a diagram fades in once parked, over 0.5 s: 1.6 s after its beat
+    [91, 25, 0, true, 102], // a screen shows 0.7 s in, over 0.4 s: settled when the camera parks, 1.1 s
+  ])
+  // each chapter starts at its title beat
+  assert.deepEqual(reel.chapterSpans(scenes, ['A', 'B'], 10), [{ title: 'A', start: 0, end: 5000 }, { title: 'B', start: 5000, end: 11600 }])
+  assert.equal(reel.MOVE, 1.1)
+  assert.equal(reel.TITLE_BEAT, 1.6)
+})
+
+test('layout with a voice: the line starts 0.9 s into its beat, so the beat lasts its line and a breath; settled does not wait for it', () => {
+  const scenes = reel.planScenes(STAGED, '/')
+  scenes[1].voiceSec = 2.34
+  scenes[2].voiceSec = 2.34
+  reel.layout(scenes, 10)
+  assert.equal(reel.VOICE_AT, 0.9)
+  // 0.9 s, the line's 2.34 s, then 0.75 s: 3.99 s; the title beat's 16 frames come first
+  assert.deepEqual(scenes.map((t) => [t.start, t.frames, t.settled]), [[0, 25, 8], [25, 40, 40], [65, 56, 97], [121, 25, 132]])
+})
+
+test('layout: compare plays A then B, so it lasts both clips; a clip starts once the camera has parked', () => {
+  const storyboard = { title: 'C', chapters: [{ id: 'c', title: 'C', scenes: [{ kind: 'title', tab: 'T', heading: 'H' }, { kind: 'compare', heading: 'A then B', a: { label: 'A', clip: 'a.mp4' }, b: { label: 'B', clip: 'b.mp4' } }] }] }
+  const scenes = reel.planScenes(storyboard, '/')
+  scenes[1].clips[0].sec = 1
+  scenes[1].clips[1].sec = 2
+  reel.layout(scenes, 10)
+  // from 1.3 s, A's 1 s then B's 2 s, the last frame held 0.6 s: 4.9 s
+  assert.equal(reel.CLIP_AT, 1.3)
+  assert.equal(scenes[1].frames, 49)
 })
 
 test('the frame plan captures only the frames inside an animation, and a hold repeats one frame', () => {

@@ -1,10 +1,12 @@
 // grimoire · a full render with Chrome and FFmpeg: a storyboard with every scene kind, two clips and
-// the fake voice environment, rendered into an MP4 whose duration and chapters ffprobe reads back,
-// with a silent line named in the report. The network blocked in the browser for every target (a
-// page, its iframe, its worker, a WebSocket), and a scene that tries it stops the render. A Chrome
-// that dies mid-render, or a SIGTERM, leaves no process, no folder and no partial MP4. A walk is
-// recorded as a clip. It drives a browser and an encoder: it runs alone, after the other test files
-// (scripts/run-tests.mjs, SERIAL).
+// the fake voice environment, rendered as one page and one segment per chapter into an MP4 whose
+// duration and chapters ffprobe reads back, joined with a cut. The report says when each scene
+// settles and when each sentence is said, names the silent line, and shows a parked camera's frames
+// held. The network blocked in the browser for every target (a page, its iframe, its worker, a
+// WebSocket), and a scene that tries it stops the render. A Chrome that dies mid-render, or a
+// SIGTERM, leaves no process, no folder and no partial MP4. A walk is recorded as a clip. A clip
+// plays in its beat's time only, its screen fitted above the strip. It drives a browser and an
+// encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/render.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,21 +19,27 @@ import { CHROME, FIXTURES, HAS_FFMPEG, REEL, makeClip, needs, probe, reel, rende
 
 const skip = needs(CHROME !== null, 'a Chrome (or REEL_CHROME)') || needs(HAS_FFMPEG, 'FFmpeg')
 
-// Each scene's frames at 10 fps, by the timing's rules, with the fake voices' 1 s sentences:
+// Each scene's frames at 10 fps, by the timing's rules, with the fake voices' 1 s sentences. A line
+// starts 0.9 s into its beat and is followed by 0.75 s; a chapter that does not open on a title scene
+// opens on its title beat, 1.6 s, counted in its first scene:
 const EXPECTED = [
-  34, // title: two sentences, 2.22 s, from 0.45 s, then 0.75 s: 3.42 s
-  25, // points: one sentence, 1 s: 2.2 s, so the shortest scene, 2.5 s
-  30, // decision: no line, a hold of 3 s
-  25, // bars: no line
-  27, // flow: its line fails, so it is silent, read at 2.6 words a second: 1.538 s, so 2.738 s
-  36, // compare: the longest clip, 2 s, from 1 s, its last frame held 0.6 s: 3.6 s
-  26, // clip: 1 s, so 2.6 s
+  39, // title: two sentences, 2.22 s, from 0.9 s, then 0.75 s: 3.87 s
+  27, // points: one sentence, 1 s: 2.65 s
+  46, // decision: the title beat, then no line and a hold of 3 s
+  25, // bars: no line, so the shortest scene, 2.5 s
+  32, // flow: its line fails, so it is silent, read at 2.6 words a second: 1.538 s, so 3.188 s
+  49, // compare: A's 1 s then B's 2 s, from 1.3 s, the last frame held 0.6 s: 4.9 s
+  29, // clip: 1 s, so 2.9 s
   25, // stills: no line, and two phone screens, which do not pan
-  25, // status
+  41, // status: the title beat, then 2.5 s
   25, // stats
-  25, // ask: one sentence
+  27, // ask: one sentence
   25, // html
 ]
+/** When each scene settles, in seconds: the camera parked and its heading in (0.8 s after its words show, 0.7 s into its move), a diagram's fade done 0.5 s after it parks, a screen's when it parks. */
+const SETTLED = [0.8, 5.4, 9.7, 12.8, 15.3, 18, 22.9, 25.8, 30.3, 32.9, 35.3, 38.1]
+/** The share of frames a render of this fixture captures, at most (0.659 measured): its beats are short and their reveals dense; a parked camera's frames are held. */
+const CAPTURED_SHARE = 0.7
 
 test('a full render: its duration, its chapters read back by ffprobe, no network request, and its silent line named', { skip, timeout: 600000 }, async () => {
   const dir = temp('render')
@@ -52,6 +60,22 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     const seconds = EXPECTED.reduce((a, b) => a + b, 0) / 10
     assert.deepEqual(report.scenes.map((s) => Math.round(s.sec * 10)), EXPECTED)
     assert.equal(report.seconds, seconds)
+    assert.deepEqual(report.scenes.map((s) => s.settled), SETTLED)
+    // each sentence in seconds of the video: its beat's start (after the title beat, if any), then 0.9 s, then its time in the line
+    assert.deepEqual(report.scenes.map((s) => s.parts), [
+      [{ text: 'One.', start: 0.9, end: 1.9 }, { text: 'Two.', start: 2.12, end: 3.12 }],
+      [{ text: 'Only one.', start: 4.8, end: 5.8 }],
+      [],
+      [],
+      [{ text: 'This line fails (fail).', start: 14.6, end: 16.138 }],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [{ text: 'Your call.', start: 34.7, end: 35.7 }],
+      [],
+    ])
 
     // what ffprobe reads back: the duration, the picture's size, a sound track, and the chapters
     const p = probe(out)
@@ -60,20 +84,25 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.equal(p.streams.filter((s) => s.codec_type === 'audio').length, 1)
     assert.deepEqual(
       p.chapters.map((c) => [c.tags.title, Number(c.start_time), Number(c.end_time)]),
-      [['The opening', 0, 5.9], ['The middle; with = and #', 5.9, 22.8], ['The close', 22.8, 32.8]],
+      [['The opening', 0, 6.6], ['The middle; with = and #', 6.6, 27.2], ['The close', 27.2, 39]],
     )
+    // one page and one segment per chapter, joined with a cut: no dip to black on either side of a chapter's start
+    assert.deepEqual(readdirSync(path.join(work, 'chapters')).sort(), ['00.html', '01.html', '02.html'])
+    assert.deepEqual(readdirSync(path.join(work, 'seg')).filter((f) => f.endsWith('.mp4')).sort(), ['00.mp4', '01.mp4', '02.mp4'])
+    for (const at of [6.5, 6.6, 27.1, 27.2]) assert.ok(meanLuma(out, at, [640, 360]) > 120, `the frame at ${at} s is dark: ${meanLuma(out, at, [640, 360])}`)
 
     // the silent line: named in the report, with its reason, and its caption still on its page
     assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kokoro failed on this line: the fake voice fails on (fail)' }])
     assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, null, 'kokoro', null])
-    assert.match(readFileSync(path.join(work, 'scenes', '04.html'), 'utf8'), /<p class="cap"><span class="last"[^>]*>This line fails \(fail\)\.<\/span>/)
+    assert.ok(readFileSync(path.join(work, 'chapters', '01.html'), 'utf8').includes('<div class="capt"><span style="--a:8.000s;--b:10.100s">This line fails (fail).</span></div>'))
     assert.deepEqual(report.fallbacks, [])
     assert.equal(report.tools.node, process.version)
     assert.match(report.tools.chrome, /Chrome\/\d+/)
     assert.match(report.tools.ffmpeg, /^\S+$/)
     assert.equal(report.tools.kokoro, 'kokoro-onnx==fake')
-    // only the frames that move were captured
-    assert.ok(report.captured < report.frames, `${report.captured} of ${report.frames} frames captured`)
+    // only the frames that move were captured: a parked camera's are held
+    assert.ok(report.capturedShare <= CAPTURED_SHARE, `${report.captured} of ${report.frames} frames captured (${report.capturedShare})`)
+    assert.equal(report.capturedShare, Number((report.captured / report.frames).toFixed(3)))
   } finally {
     if (work) rmSync(work, { recursive: true, force: true })
   }
@@ -124,21 +153,21 @@ test('a scene that tries the network stops the render, naming the scene and the 
   await server.close()
   assert.equal(r.code, 1)
   // the iframe holds the page's load until its request fails: it is always seen
-  assert.ok(r.stderr.includes('chapters[0].scenes[0] (a html scene) tried to reach the network, and was blocked: '), r.stderr)
+  assert.ok(r.stderr.includes('chapter 1 (chapters[0].scenes[0], a html scene) tried to reach the network, and was blocked: '), r.stderr)
   assert.ok(r.stderr.includes(`${server.url}/iframe`), r.stderr)
   assert.equal(server.hits(), 0, 'nothing reached the server')
   assert.deepEqual(readdirSync(dir), ['reel.json'])
 })
 
-/** A storyboard of `n` still scenes with no voice, long enough to stop in the middle of. */
+/** A storyboard of `n` chapters of one still scene with no voice, long enough to stop in the middle of. */
 function stills(dir, n) {
-  const scenes = Array.from({ length: n }, (_, i) => ({ kind: 'title', tab: 'T', heading: `Scene ${i + 1}` }))
-  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Stills', fps: 10, width: 320, height: 180, chapters: [{ id: 'a', title: 'A', scenes }] }))
+  const chapters = Array.from({ length: n }, (_, i) => ({ id: `c${i}`, title: `Chapter ${i + 1}`, scenes: [{ kind: 'title', tab: 'T', heading: `Scene ${i + 1}` }] }))
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Stills', fps: 10, width: 320, height: 180, chapters }))
 }
 
 /**
  * Starts a render of `dir`/reel.json with a temp folder of its own (TMPDIR) and a Chrome that writes
- * its pid first. Resolves once the render has captured its first scene: Chrome is then running.
+ * its pid first. Resolves once the render has captured its first chapter: Chrome is then running.
  */
 async function renderUntilCaptured(dir) {
   const tmp = path.join(dir, 'tmp')
@@ -151,8 +180,8 @@ async function renderUntilCaptured(dir) {
   let stderr = ''
   child.stderr.on('data', (d) => (stderr += d))
   const closed = new Promise((r) => child.on('close', (code) => r(code)))
-  for (let i = 0; i < 1200 && !/scene 1\/\d+ captured/.test(stderr); i++) await sleep(50)
-  assert.match(stderr, /scene 1\/\d+ captured/)
+  for (let i = 0; i < 1200 && !/chapter 1\/\d+ captured/.test(stderr); i++) await sleep(50)
+  assert.match(stderr, /chapter 1\/\d+ captured/)
   return { child, closed, tmp, out: path.join(dir, 'out'), chromePid: Number(readFileSync(pidFile, 'utf8')), stderr: () => stderr }
 }
 
@@ -220,47 +249,69 @@ function flatClip(file, size, color) {
   if (r.status !== 0) throw new Error(`ffmpeg could not make ${file}: ${r.stderr}`)
 }
 
-/** The tallest run of blue pixels in any column of the frame at `at` seconds: the height a blue clip takes on screen. */
-function blueHeight(file, at, [w, h]) {
-  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(at), '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '4', '-'], { maxBuffer: w * h * 3 + 1024 })
+/** A frame's pixels at `at` seconds, as RGB. */
+function frameAt(file, at, [w, h], fmt = 'rgb24') {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', String(at), '-i', file, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', fmt, '-threads', '4', '-'], { maxBuffer: w * h * 3 + 1024 })
   if (r.status !== 0) throw new Error(`ffmpeg could not read a frame of ${file}: ${r.stderr}`)
-  let tallest = 0
-  for (let x = 0; x < w; x++) {
-    let n = 0
-    for (let y = 0; y < h; y++) {
-      const i = (y * w + x) * 3
-      if (r.stdout[i + 2] > 170 && r.stdout[i] < 90 && r.stdout[i + 1] < 90) n++
-    }
-    tallest = Math.max(tallest, n)
-  }
-  return tallest
+  return r.stdout
 }
 
-test('a portrait clip takes the stage\'s full height; a landscape clip keeps its wide slot', { skip, timeout: 120000 }, async () => {
+/** A frame's mean brightness, 0 to 255. */
+function meanLuma(file, at, size) {
+  const px = frameAt(file, at, size, 'gray')
+  return px.reduce((a, v) => a + v, 0) / px.length
+}
+
+/** The blue a clip draws in the frame at `at` seconds: its tallest run in any column and its widest run in any row. */
+function blueOf(file, at, [w, h]) {
+  const px = frameAt(file, at, [w, h])
+  const blue = (x, y) => {
+    const i = (y * w + x) * 3
+    return px[i + 2] > 170 && px[i] < 90 && px[i + 1] < 90
+  }
+  let height = 0
+  let width = 0
+  for (let x = 0; x < w; x++) {
+    let n = 0
+    for (let y = 0; y < h; y++) if (blue(x, y)) n++
+    height = Math.max(height, n)
+  }
+  for (let y = 0; y < h; y++) {
+    let n = 0
+    for (let x = 0; x < w; x++) if (blue(x, y)) n++
+    width = Math.max(width, n)
+  }
+  return { height, width }
+}
+
+test('a screen fills the frame above the strip: a portrait clip and a landscape one both take its full height, each in its own beat\'s time', { skip, timeout: 120000 }, async () => {
   const dir = temp('portrait')
   mkdirSync(path.join(dir, 'clips'))
   flatClip(path.join(dir, 'clips', 'tall.mp4'), '300x660', 'blue')
   flatClip(path.join(dir, 'clips', 'wide.mp4'), '640x400', 'blue')
-  const scene = (heading, clip) => ({ kind: 'clip', heading, clip, notes: ['A note'] })
+  const scene = (heading, clip) => ({ kind: 'clip', heading, clip })
   writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Clips', fps: 10, width: 640, height: 360, chapters: [{ id: 'clips', title: 'Clips', scenes: [scene('A phone', 'clips/tall.mp4'), scene('A page', 'clips/wide.mp4')] }] }))
   const out = path.join(dir, 'clips.mp4')
   const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv())
   assert.equal(r.code, 0, r.stderr)
   const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
-  // a frame late in each scene: the clip has played and holds its last frame
-  const [tall, wide] = report.scenes.map((s) => blueHeight(out, s.start + s.sec - 0.4, [640, 360]))
-  // the slot runs from below the chapter's track to above the captions: 785 of the page's 1080 rows
-  assert.ok(tall >= 255, `the portrait clip is ${tall} rows of 360 high`)
-  // the wide slot is 920 × 575 on the page: a 16:10 clip fills its height, 575 of 1080 rows
-  assert.ok(Math.abs(wide - 192) <= 4, `the landscape clip is ${wide} rows of 360 high`)
+  // a frame late in each beat: its clip has played and holds its last frame
+  const [tall, wide] = report.scenes.map((s) => blueOf(out, s.start + s.sec - 0.4, [640, 360]))
+  // the screen's area is 1840 × 796 of the page's 1920 × 1080, above the strip: at a third of the size, 613 × 265
+  // a 300 × 660 clip fits it at 362 × 796, a 640 × 400 one at 1274 × 796
+  assert.ok(Math.abs(tall.height - 265) <= 3 && Math.abs(tall.width - 121) <= 3, `the portrait clip is ${tall.width} × ${tall.height}`)
+  assert.ok(Math.abs(wide.height - 265) <= 3 && Math.abs(wide.width - 425) <= 3, `the landscape clip is ${wide.width} × ${wide.height}`)
+  // the first clip leaves with its beat: as the camera moves to the next, neither clip is drawn
+  const second = report.scenes[1]
+  assert.deepEqual(blueOf(out, second.start + 0.3, [640, 360]), { height: 0, width: 0 })
 })
 
-test('a work folder whose path holds a quote still joins its scenes', { skip, timeout: 120000 }, async () => {
+test('a work folder whose path holds a quote still joins its chapters', { skip, timeout: 120000 }, async () => {
   const dir = temp('quote')
   const tmp = path.join(dir, "it's here")
   mkdirSync(tmp)
   const scene = (heading) => ({ kind: 'points', heading, points: ['One', 'Two'] })
-  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Quoted', fps: 10, width: 320, height: 180, chapters: [{ id: 'one', title: 'One', scenes: [scene('First'), scene('Second')] }] }))
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Quoted', fps: 10, width: 320, height: 180, chapters: [{ id: 'one', title: 'One', scenes: [scene('First')] }, { id: 'two', title: 'Two', scenes: [scene('Second')] }] }))
   const out = path.join(dir, 'quoted.mp4')
   const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ TMPDIR: tmp }))
   assert.equal(r.code, 0, r.stderr)

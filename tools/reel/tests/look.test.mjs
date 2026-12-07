@@ -2,8 +2,9 @@
 // scene tokens by spec D14's rules. Five fixture catalogs (fixtures/looks/) each give their tokens,
 // faces and fallbacks: a dark app, a light app, an app with no saturated colour, an app whose ink fails
 // the 4.5:1 floor, and an app with a missing face. Then `reel look` on the command line, a look file a
-// render refuses, and a look's faces embedded in a scene's page. No real font is committed: each test
-// writes stubs that start like their format.
+// render refuses, and a look's faces embedded in a chapter's page. Grimoire's own look, the fallback
+// for each of them, is a calm light set. No real font is committed: each test writes stubs that start
+// like their format.
 //   Run:  node tools/reel/tests/look.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -51,6 +52,23 @@ function lightAndDark() {
   return raw
 }
 const app = (sans = 'reel-sans', serif = sans) => ({ sans: `"${sans}", ${SYSTEM}`, serif: `"${serif}", ${SYSTEM}` })
+
+test('grimoire\'s own look is a calm light set: dark ink on a warm light field, its tones dark enough to read on it, white on each', () => {
+  // a light field and white glass; the ink reads at 15:1 on the field
+  assert.ok(reel.lchOf(G.bg).l > 90 && reel.lchOf(G.panel).l > 99, `${G.bg}, ${G.panel}`)
+  assert.equal(Number(reel.contrastOf(G.ink, G.bg).toFixed(2)), 15.16)
+  // the secondary text, the accent and every tone read as text on the field at 4.5:1 or more
+  for (const k of ['mute', 'red', 'slate', 'amber', 'green', 'violet']) assert.ok(reel.contrastOf(G[k], G.bg) >= 4.5, `${k} ${G[k]} on ${G.bg}: ${reel.contrastOf(G[k], G.bg).toFixed(2)}`)
+  // white is drawn on every tone, at 5:1 or more
+  for (const t of TONES) {
+    assert.equal(G[onOf(t)], '#ffffff', onOf(t))
+    assert.ok(reel.contrastOf(G[onOf(t)], G[t]) >= 5, `white on ${t} ${G[t]}: ${reel.contrastOf(G[onOf(t)], G[t]).toFixed(2)}`)
+  }
+  // the system fonts, for the body and the headings
+  assert.equal(G.sans, 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif')
+  assert.equal(G.serif, G.sans)
+  assert.equal(G.faces, undefined)
+})
 
 test('a dark app: its tokens from the catalog, an opaque background past a translucent scrim, and its two faces', () => {
   const look = lookOf('dark')
@@ -138,11 +156,11 @@ test('an app with no saturated colour: the accent and the four tones are grimoir
     amber: G.amber,
     green: G.green,
     violet: G.violet,
-    onRed: '#1a1a1a', // the ink reads better than the background on grimoire's light tones
-    onSlate: '#1a1a1a',
-    onAmber: '#1a1a1a',
-    onGreen: '#1a1a1a',
-    onViolet: '#1a1a1a',
+    onRed: '#fafafa', // the background reads better than the ink on grimoire's dark tones
+    onSlate: '#fafafa',
+    onAmber: '#fafafa',
+    onGreen: '#fafafa',
+    onViolet: '#fafafa',
     onMute: '#fafafa',
     ...app(),
   })
@@ -172,9 +190,9 @@ test('an app whose ink fails the 4.5:1 floor: its background, ink and surfaces a
     violet: '#7c3aed',
     onRed: '#ffffff',
     onSlate: '#000000',
-    onAmber: G.bg,
-    onGreen: G.bg,
-    onViolet: G.ink,
+    onAmber: G.ink, // grimoire's ink is dark and its background light: the ink reads on the light tones, the background on the dark one
+    onGreen: G.ink,
+    onViolet: G.bg,
     onMute: G.bg,
     ...app(),
   })
@@ -186,10 +204,10 @@ test('an app whose ink fails the 4.5:1 floor: its background, ink and surfaces a
     { what: 'look.panel', used: G.panel, why: surface },
     { what: 'look.mute', used: G.mute, why: surface },
     { what: 'look.rule', used: G.rule, why: surface },
-    { what: 'look.onRed', used: '#ffffff', why: 'no text colour of the app reads on the accent, #e11d48, at 4.5:1 (the best, #e9eef0, is 4.02:1)' },
-    { what: 'look.onSlate', used: '#000000', why: 'no text colour of the app reads on the slate, #0284c7, at 4.5:1 (the best, #10191e, is 4.35:1)' },
+    { what: 'look.onRed', used: '#ffffff', why: 'no text colour of the app reads on the accent, #e11d48, at 4.5:1 (the best, #f4f1ec, is 4.17:1)' },
+    { what: 'look.onSlate', used: '#000000', why: 'no text colour of the app reads on the slate, #0284c7, at 4.5:1 (the best, #191c21, is 4.17:1)' },
   ])
-  assert.equal(look.contrast['ink/bg'], 15.22, 'the contrast the video shows: grimoire\'s')
+  assert.equal(look.contrast['ink/bg'], 15.16, 'the contrast the video shows: grimoire\'s')
 })
 
 test('an app with a missing face: the system font stack, named, for the body and for the headings', () => {
@@ -249,13 +267,13 @@ test('a light tone beside a dark one: each pill and each mark wears the on-colou
       { kind: 'status', heading: 'S', rows: [{ mark: 'done', text: 'Done' }, { mark: 'extra', text: 'Extra' }] },
     ] }],
   }
-  const [points, status] = reel.planScenes(storyboard, FIXTURES)
-  const pill = reel.sceneHtml(storyboard, points, 1, { ...look.look, name: 'tones' })
-  assert.match(pill, /--on-amber:#0b1120;/)
-  assert.match(pill, /<span class="pill pop" style="background:var\(--amber\);color:var\(--on-amber\);/)
-  const marks = reel.sceneHtml(storyboard, status, 1, { ...look.look, name: 'tones' })
-  assert.match(marks, /<i class="m" style="background:var\(--green\)"><svg [^>]*stroke="var\(--on-green\)"/)
-  assert.match(marks, /<i class="m" style="background:var\(--violet\)"><svg [^>]*stroke="var\(--on-violet\)"/)
+  const scenes = reel.planScenes(storyboard, FIXTURES)
+  reel.layout(scenes, 30)
+  const html = reel.chapterHtml(storyboard, scenes, { ...look.look, name: 'tones' })
+  assert.match(html, /--on-amber:#0b1120;/)
+  assert.match(html, /<span class="pill pop" style="background:var\(--amber\);color:var\(--on-amber\);/)
+  assert.match(html, /<i class="m" style="background:var\(--green\)"><svg [^>]*stroke="var\(--on-green\)"/)
+  assert.match(html, /<i class="m" style="background:var\(--violet\)"><svg [^>]*stroke="var\(--on-violet\)"/)
 })
 
 test('every text pair the look reports reads at 4.5:1 or is named in its fallbacks; the accent and the tones on the background are shown', () => {
@@ -334,8 +352,9 @@ test('a look\'s faces are embedded in the page as data: URLs, each checked again
     { what: 'look.serif', used: 'the system font stack', why: `${faces[3].file} lies outside the repository (${look.root})` },
   ])
   const storyboard = JSON.parse(readFileSync(path.join(FIXTURES, 'every-kind.json'), 'utf8'))
-  const [t] = reel.planScenes(storyboard, FIXTURES)
-  const html = reel.sceneHtml(storyboard, t, storyboard.chapters.length, worn.look)
+  const scenes = reel.planScenes(storyboard, FIXTURES)
+  reel.layout(scenes, 10)
+  const html = reel.chapterHtml(storyboard, scenes.filter((t) => t.chapter === 0), worn.look)
   assert.match(html, /@font-face\{font-family:"reel-sans";src:url\(data:font\/ttf;base64,AAEAAA[A-Za-z0-9+/=]*\) format\("truetype"\);font-weight:1 450;font-style:normal;font-display:block\}/)
   assert.equal((html.match(/@font-face/g) ?? []).length, 2)
   assert.doesNotMatch(html, /font-family:"reel-serif"|T1RUTw/, 'neither the face outside nor the file its path named is embedded')

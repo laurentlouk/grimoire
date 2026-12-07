@@ -1,7 +1,7 @@
 // grimoire · a render in an app's own look, with Chrome and FFmpeg: `reel look` maps the dark fixture
 // catalog, whose body face is a real font copied from this machine at run time (none is committed) and
 // whose headings' face is broken, then `reel render --look` wears it. The frames show the app's
-// background, Chrome loads the body's face, and the report names the face Chrome refused. It drives a
+// background on the set, Chrome loads the body's face, and the report names the face Chrome refused. It drives a
 // browser and an encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/look-render.test.mjs
 import { test } from 'node:test'
@@ -81,7 +81,8 @@ test('a render in an app\'s look: its background on the frames, its body face lo
   ])
   assert.match(r.stderr, /reel: fallback: look\.serif: the system font stack \(Chrome could not load fonts\/Head-Bold\.ttf\)/)
   assert.equal(report.contrast['ink/bg'], 15.27)
-  // a corner of a settled frame is the app's background, #0b1120, give or take the video's colour rounding
-  const [red, green, blue] = pixel(out, 10, 4, 4)
+  // the set is drawn from the look's tokens: its field's foot, left of the captions' strip, is the app's background, #0b1120,
+  // give or take the video's colour rounding (the light the accent and two tones cast is higher up)
+  const [red, green, blue] = pixel(out, 10, 4, 356)
   for (const [got, want] of [[red, 0x0b], [green, 0x11], [blue, 0x20]]) assert.ok(Math.abs(got - want) <= 6, `the background's pixel is ${[red, green, blue]}, not #0b1120`)
 })

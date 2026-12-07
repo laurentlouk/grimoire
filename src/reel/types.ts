@@ -78,8 +78,11 @@ export type Timed = {
   parts: Part[] // when each sentence is spoken
   clips: { slot: string; file: string; sec: number; w?: number; h?: number }[] // w, h: the clip's picture, once probed
   stills?: { slot: string; file: string }[] // a stills scene's pictures, from the storyboard's folder: the page carries them
-  frames: number // the scene's length in frames
+  frames: number // the scene's length in frames, its chapter's title beat included when it opens the chapter
   start: number // its first frame in the reel
+  lead: number // the frames of its chapter's title beat, before its own beat: its chapter's first scene only, else 0
+  moves: boolean // a move of the camera opens its beat: every beat but its chapter's first
+  settled: number // the frame at which the camera has parked on its beat and its heading is in
 }
 
 /** The engine's five personas (spec D3). A storyboard's own `personas` replace one by its id, or add one. */

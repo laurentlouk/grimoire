@@ -1,8 +1,9 @@
 // grimoire · tests for the review page (src/reel/serve.ts, tools/reel/site/): `reel serve` started
 // through the CLI on a hand-made reels folder, and asked over HTTP as a browser would:
 //   • the list of .grimoire/reels/*, a folder that leaves it never listed;
-//   • a reel's page: its chapters, each card under its chapter with its moment from the render report,
-//     and the page's own markup (review.js) drawing them, its texts escaped;
+//   • a reel's page: its chapters, each card under its chapter with its moment from the render report
+//     (when its scene settles, else its scene's start, else its chapter's), and the page's own markup
+//     (review.js) drawing them, its texts escaped;
 //   • a note saved to notes.json (written to a .part file, then renamed), and a bad note refused;
 //   • a link planted at the .part file's name never followed: nothing lands outside the folder;
 //   • an entry of notes.json it does not know kept; 2000 notes at most; a write too big answered 413;
@@ -62,8 +63,9 @@ const DEMO_REPORT = {
   ],
   scenes: [
     { n: 0, scene: 'chapters[0].scenes[0]', chapter: 'What you got', kind: 'title', start: 0, sec: 6 },
-    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', start: 6, sec: 6.5 },
-    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', start: 12.5, sec: 7.5 },
+    { n: 1, scene: 'chapters[0].scenes[1]', chapter: 'What you got', kind: 'status', start: 6, sec: 6.5, settled: 7.5 },
+    { n: 2, scene: 'chapters[1].scenes[0]', chapter: 'What was added', kind: 'status', start: 12.5, sec: 7.5, settled: 15.6 },
+    // a report written before the stage: no settled moment
     { n: 3, scene: 'chapters[2].scenes[0]', chapter: 'The bill and your call', kind: 'ask', start: 20, sec: 10 },
   ],
 }
@@ -72,18 +74,18 @@ const VIDEO = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
 
 /** The demo reel as the API serves it: each card with its moment and whether it can be kept or removed. */
 const DEMO_CHAPTERS = [
-  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 6, keepable: false }] },
+  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 7.5, keepable: false }] }, // when its scene settles
   {
     id: 'added',
     title: 'What was added',
     start: 12.5,
     end: 20,
     cards: [
-      { ...DEMO_CARDS.chapters[1].cards[0], at: 12.5, keepable: true },
+      { ...DEMO_CARDS.chapters[1].cards[0], at: 15.6, keepable: true },
       { ...DEMO_CARDS.chapters[1].cards[1], at: 12.5, keepable: true }, // on the page only: its chapter's start
     ],
   },
-  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false }] },
+  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false }] }, // no settled moment: its scene's start
 ]
 
 /**
@@ -259,7 +261,7 @@ test("a reel's page: the video, its chapters, each card under its chapter at its
   const chapters = [...html.matchAll(/<section class="chapter[^"]*" data-chapter="([^"]+)" data-start="([^"]+)" data-end="([^"]+)"/g)].map((m) => [m[1], Number(m[2]), Number(m[3])])
   assert.deepEqual(chapters, [['got', 0, 12.5], ['added', 12.5, 20], ['bill', 20, 30]])
   const cards = [...html.matchAll(/<article class="card[^"]*" data-card="([^"]+)" data-chapter="([^"]+)" data-at="([^"]+)"/g)].map((m) => [m[1], m[2], Number(m[3])])
-  assert.deepEqual(cards, [['got-1', 'got', 6], ['added-1', 'added', 12.5], ['added-2', 'added', 12.5], ['call-1', 'bill', 20]])
+  assert.deepEqual(cards, [['got-1', 'got', 7.5], ['added-1', 'added', 15.6], ['added-2', 'added', 12.5], ['call-1', 'bill', 20]])
   // keep or remove, on the added items only
   assert.deepEqual([...html.matchAll(/<button class="choice" data-card="([^"]+)" data-choice="(keep|remove)" aria-pressed="false"[^>]*>/g)].map((m) => `${m[1]}:${m[2]}`), ['added-1:keep', 'added-1:remove', 'added-2:keep', 'added-2:remove'])
   // a choice made shows pressed
