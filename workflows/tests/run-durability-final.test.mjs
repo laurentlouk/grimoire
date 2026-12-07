@@ -247,7 +247,7 @@ F6.catch(() => {}) // a crash is reported where it is awaited, after F-5, not as
     const LK = join(R, '.git', 'grimoire-ship-api.lock')
     const OCC = join(R, 'occ')
     mkdirSync(LK, { recursive: true }); writeFileSync(join(LK, 'owner'), `999999 ${Math.floor(Date.now() / 1000)} ship\n`)
-    const body = `${prefix.split(`P='${P}'`).join(`P='${R}'`)}\nif shiplock ship; then if mkdir "${OCC}" 2>/dev/null; then sleep 0.3; rmdir "${OCC}"; echo OK; else echo VIOLATION; fi; shipunlock; else echo BUSY; fi${close}`
+    const body = `${prefix.split(`P='${P}'`).join(`P='${R}'`)}\nif shiplock ship; then if ( set -C; : >"${OCC}" ) 2>/dev/null; then sleep 0.3; rm -f "${OCC}"; echo OK; else echo VIOLATION; fi; shipunlock; else echo BUSY; fi${close}` // the occupant: a file created with noclobber, never a mkdir (uutils' can say it made a directory another just made, and hide two holders)
     const outs = await Promise.all(Array.from({ length: 6 }, () => new Promise((res) => {
       const p = spawn(SHELL, ['-c', body], { cwd: X.T0, env: { ...process.env, GRIMOIRE_SHIP_LOCK_WAIT: '30', PATH: `${X.BIN}:${process.env.PATH}` } })
       let o = ''
