@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { describeGrowth, growth } from './growth.mjs'
 import { fixtureConfig, sigma } from './support.mjs'
 
 const write = (root, files) => {
@@ -86,14 +87,15 @@ test('the import graph reads every form of import: multi-line clauses, types, de
   assert.deepEqual(graph.imports.get('entry.tsx'), ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'])
 })
 
-test('reading imports is linear: a file of 40 000 unfinished imports is read in well under a second', () => {
+test('reading imports is linear: a file of unfinished imports takes about 4 times as long when it is 4 times as long', () => {
   // A clause with no `from` once took time quadratic in the file's length: 280 KB took seconds.
-  const root = write(mkdtempSync(path.join(tmpdir(), 'sigma-reach-long-')), { 'a.ts': 'export const a = 1\n', 'long.ts': `import { a } from './a'\n${'import '.repeat(40_000)}\n` })
-  const started = performance.now()
-  const graph = sigma.buildImportGraph(root, { importAlias: null, skipAtRoot: [] })
-  const ms = performance.now() - started
-  assert.ok(ms < 1000, `took ${Math.round(ms)} ms`)
-  assert.deepEqual(graph.imports.get('long.ts'), ['a.ts'])
+  // The check is how the time grows (growth.mjs), not a fixed budget, which a loaded machine can miss.
+  const app = (imports) => write(mkdtempSync(path.join(tmpdir(), 'sigma-reach-long-')), { 'a.ts': 'export const a = 1\n', 'long.ts': `import { a } from './a'\n${'import '.repeat(imports)}\n` })
+  const read = (root) => sigma.buildImportGraph(root, { importAlias: null, skipAtRoot: [] })
+  const big = app(40_000)
+  const verdict = growth(read, app(10_000), big)
+  assert.ok(verdict.ratio <= verdict.limit, describeGrowth(verdict))
+  assert.deepEqual(read(big).imports.get('long.ts'), ['a.ts'])
 })
 
 /** The catalog fields the selection reads: stories through components, screens and unmatched stories. */

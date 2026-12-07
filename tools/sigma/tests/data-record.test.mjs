@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { describeGrowth, growth } from './growth.mjs'
 import { SIGMA, sigma } from './support.mjs'
 
 test('a recording targets only a local host, a host labelled dev, staging, test, qa, sandbox or preview, or one the config lists', () => {
@@ -154,16 +155,17 @@ test('object keys, phone-like numbers and a REST request path are scanned too; a
   ])
 })
 
-test('the scan is linear: a long leaf with no personal data in it scans in well under a second', () => {
+test('the scan is linear: a long leaf with no personal data in it takes about 4 times as long on 4 times the text', () => {
   // A local part with no end once took time quadratic in its length: 100 KB took seconds, 1 MB minutes.
-  for (const size of [100_000, 1_000_000]) {
-    for (const text of ['a'.repeat(size), 'a.'.repeat(size / 2), `${'a'.repeat(size - 2)}@x`, '1 A'.repeat(Math.floor(size / 3))]) {
-      const started = performance.now()
-      const findings = sigma.scanForPersonalData([{ request: { method: 'GET', path: '/x' }, response: { status: 200, text } }])
-      const ms = performance.now() - started
-      assert.ok(ms < 1000, `${size} characters (${text.slice(0, 8)}…) took ${Math.round(ms)} ms`)
-      assert.deepEqual(findings, [])
-    }
+  // A fixed budget for 1 MB failed on a loaded machine while the scan was linear, so the check is how the
+  // time grows (growth.mjs): 50 KB of a quadratic scan takes 16 times as long as 12.5 KB, a linear one 4.
+  const scan = (text) => sigma.scanForPersonalData([{ request: { method: 'GET', path: '/x' }, response: { status: 200, text } }])
+  const shapes = { letters: (n) => 'a'.repeat(n), dots: (n) => 'a.'.repeat(n / 2), 'no domain': (n) => `${'a'.repeat(n - 2)}@x`, 'digits and capitals': (n) => '1 A'.repeat(Math.floor(n / 3)) }
+  for (const [shape, make] of Object.entries(shapes)) {
+    const big = make(50_000)
+    const verdict = growth(scan, make(12_500), big)
+    assert.ok(verdict.ratio <= verdict.limit, `${shape}: ${describeGrowth(verdict)}`)
+    assert.deepEqual(scan(big), [], shape)
   }
 })
 
