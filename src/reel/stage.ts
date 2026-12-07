@@ -124,13 +124,14 @@ export type SetLight = { token: LightToken; strength: number }
 export type StageSet = { tone: 'light' | 'dark'; lights: readonly (SetLight | null)[] }
 
 /**
- * Where the set's three lights fall: each an ellipse of `rx` × `ry` px centred at (`x`%, `y`%) of
- * the frame, its light gone at `fade`% of the ellipse. `strength` is its light on a light field.
+ * Where the set's three lights fall, at the top left, the top right and the foot: each an ellipse of
+ * `rx` × `ry` px centred at (`x`%, `y`%) of the frame, its light gone at `fade`% of the ellipse.
+ * `strength` is its light on a light field.
  */
 export const LIGHT_PLACES = [
-  { called: 'the top left', rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
-  { called: 'the top right', rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
-  { called: 'the foot', rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
+  { rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
+  { rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
+  { rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
 ] as const
 /** A light's strength on a dark field, against a light one: against a dark field a light shows more. */
 export const DARK_LIGHT = 0.75

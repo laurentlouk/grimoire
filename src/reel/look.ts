@@ -626,7 +626,7 @@ export function lookMain(argv: readonly string[], log: (line: string) => void): 
 
 const FONT_MIME: Record<FaceFormat, string> = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff', woff2: 'font/woff2' }
 export type FaceStatus = 'loaded' | 'error' | 'unused' | 'unread'
-/** A look a render wears: the tokens (with its faces as @font-face rules, and its set), its fallbacks, how each face fared, and its set. */
+/** A look a render wears: the tokens (with its faces as @font-face rules, and its set), its fallbacks (the set's last), how each face fared, and its set. */
 export type WornLook = { file: string; look: Look; faces: (LookFace & { status: FaceStatus })[]; contrast: Record<string, number>; fallbacks: LookFallback[]; set: LookSet }
 
 /**

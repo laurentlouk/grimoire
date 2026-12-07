@@ -1410,13 +1410,14 @@ function focusOf(b) {
 // ── the set (spec D7) ──
 
 /**
- * Where the set's three lights fall: each an ellipse of `rx` × `ry` px centred at (`x`%, `y`%) of
- * the frame, its light gone at `fade`% of the ellipse. `strength` is its light on a light field.
+ * Where the set's three lights fall, at the top left, the top right and the foot: each an ellipse of
+ * `rx` × `ry` px centred at (`x`%, `y`%) of the frame, its light gone at `fade`% of the ellipse.
+ * `strength` is its light on a light field.
  */
 const LIGHT_PLACES = [
-  { called: 'the top left', rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
-  { called: 'the top right', rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
-  { called: 'the foot', rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
+  { rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
+  { rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
+  { rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
 ]
 /** A light's strength on a dark field, against a light one: against a dark field a light shows more. */
 const DARK_LIGHT = 0.75
@@ -7064,4 +7065,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 c89787b0d415ae00f0003aa5c25128b3fb64a80922e9a138b025bd859c07308f · body 3058f4377a9fb3a763855d67edb995abc83e9cbdc186e6486ef3f6ceeddbf3e9 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e9415a971832e4da696751a49c5218324fbe9c64b22ef1b552323374465cc4b8 · body 3de179ffd168057ab0d85e53967cd169483375c99b56f433b1b40c3800348837 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
