@@ -37,6 +37,12 @@
 //             on an error or a broken rule. flows touched --base <ref> [--ref <ref>] | --files a,b
 //             [--json]: the states and steps a change touches, each with the path from a start that
 //             reaches it, and each rule's path to replay: what a runtime verifier walks.
+//             lsp plugin [--write] [--name n] [--dir d] [--json]: the project plugin rust-analyzer needs
+//             when a crate sits deeper than the root and one folder below (lib/lsp.mjs), written under
+//             .claude/lsp with --write; prints the commands that install it, which are the user's to run.
+//             lsp check [--server s] [--calls n] [--wait s] [--json]: start each language server the
+//             project would use as Claude Code starts it, ask where a few calls the index resolved go;
+//             exit 1 when a server sees syntax only or fails.
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { TOOLS, call } from './lib/commands.mjs'
@@ -50,6 +56,7 @@ import { openStore } from './lib/store.mjs'
 import { readDelta } from './lib/docs.mjs'
 import { Graph, clean } from './lib/query.mjs'
 import { readRefine, readRefines, refineCheck } from './lib/data/check.mjs'
+import { planPlugin, writePlugin, checkProject, FAILING, PLUGIN_DIR } from './lib/lsp.mjs'
 
 // `--root=/p`, and `--root /p` passed as one word, are two arguments: zsh does not split an unquoted
 // variable (`R="--root /p"; graph.mjs search x $R`), and a lone word would leave --root unset, so the
@@ -314,6 +321,63 @@ if (cmd === 'data' && argv[0] === 'check') {
     process.exit(1)
   }
 }
+// `lsp plugin` and `lsp check`: setup's code intelligence (lib/lsp.mjs).
+if (cmd === 'lsp') {
+  const sub = argv.shift()
+  const opt = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null }
+  const flag = (k) => argv.includes(`--${k}`)
+  const usage = 'usage: graph lsp plugin [--write] [--name n] [--dir d] [--json] | check [--server s] [--calls n] [--wait s] [--dir d] [--json]'
+  if (!['plugin', 'check'].includes(sub)) { console.error(usage); process.exit(2) }
+  try {
+    const project = loadProject(opt('root'))
+    const dir = opt('dir') || PLUGIN_DIR
+    if (sub === 'plugin') {
+      const plan = planPlugin(project.root, project.repos, { dir, name: opt('name') })
+      const write = flag('write')
+      if (write) writePlugin(plan)
+      if (flag('json')) { console.log(JSON.stringify({ ...plan, files: plan.files.map(({ abs, ...f }) => f) }, null, 2)); process.exit(0) }
+      if (!plan.roots.length) console.log('No Cargo.toml in the repositories: rust-analyzer has nothing to find.')
+      else {
+        console.log(`Cargo roots (rust-analyzer looks at the project root and one folder below):`)
+        for (const c of plan.roots) console.log(`  ${c.file}  depth ${c.depth}${c.workspace ? ', workspace' : ''}`)
+        console.log(plan.needed ? `rust-analyzer needs linkedProjects: ${plan.deep.length} of them sit deeper than it looks.` : 'rust-analyzer finds each of them from the project root.')
+      }
+      if (!plan.files.length) { console.log('No project plugin needed.'); process.exit(0) }
+      console.log(`\nPlugin ${plan.id} in ${path.relative(project.root, plan.dir) || '.'}${write ? ' (written)' : ' (dry run: --write writes it)'}:`)
+      for (const f of plan.files) console.log(`  ${f.status.padEnd(7)} ${f.path}`)
+      const lsp = plan.files.find((f) => f.path.endsWith('.lsp.json'))
+      if (lsp.status !== 'same') console.log(`\n${lsp.path}:\n${lsp.text}`)
+      console.log(`\nOnce per machine, the user runs (they write the user's own settings):\n${plan.commands.install.map((c) => `  ${c}`).join('\n')}`)
+      if (plan.commands.update.length) console.log(`\nAfter this change, on a machine that has it installed:\n${plan.commands.update.map((c) => `  ${c}`).join('\n')}`)
+      console.log('\nThen restart the Claude sessions in this project.')
+      process.exit(0)
+    }
+    if (!existsSync(project.dbPath)) { console.error('graph lsp check: no index yet: run `graph index` first'); process.exit(1) }
+    const db = await openStore(project.dbPath, { readOnly: true })
+    const wait = Number(opt('wait')) || 300
+    const results = await checkProject(project, db, { dir, perRepo: Number(opt('calls')) || 2, wait, only: opt('server') })
+    if (flag('json')) console.log(JSON.stringify(results, null, 2))
+    else {
+      if (!results.length) console.log('No language server to check: the index holds no file a known server reads.')
+      const says = {
+        resolves: (r) => `resolves: ${r.sites.filter((s) => s.ok).length} of ${r.sites.length} calls land where the index puts them`,
+        'resolves-elsewhere': () => 'answers across files, but never where the index puts the call: read those lines before trusting either',
+        'syntax-only': () => `syntax only: no call resolved into another file (the first one waited ${wait} s)`,
+        failed: (r) => `failed: ${r.error}`,
+        'not-installed': (r) => `not installed: ${r.error}`,
+        'no-calls': () => 'no call the index resolved across files to ask it about',
+      }
+      for (const r of results) {
+        console.log(`${r.id} · ${r.plugin} · ${r.exts.join(' ')}\n  ${says[r.status](r)}`)
+        for (const s of r.sites) console.log(`    ${s.file}:${s.line}:${s.col} ${s.name} → ${s.got ? s.got.map((g) => `${g.file}:${g.line}`).join(', ') : s.error || 'no answer'}${s.ok ? '  ok' : `  (index: ${s.expect.file}:${s.expect.from})`}`)
+      }
+    }
+    process.exit(results.some((r) => FAILING.has(r.status)) ? 1 : 0)
+  } catch (e) {
+    console.error(`graph lsp ${sub}: ${e.message}`)
+    process.exit(1)
+  }
+}
 // `data list [<store>]` and `data show <entity>`: graph_data's two questions, as subcommands.
 if (cmd === 'data' && ['list', 'show'].includes(argv[0])) {
   const sub = argv.shift()
@@ -326,7 +390,8 @@ if (!tool) {
   ${'render'.padEnd(12)} Refresh, then write the browsable page and print its path.
   ${'serve'.padEnd(12)} Serve the page on 127.0.0.1, with notes editable in its Docs tab and a delta's changes acknowledged in its Data tab.
   ${'architecture'.padEnd(12)} draft: write a diagram drafted from the graph · check: check diagrams against the index.
-  ${'data check'.padEnd(12)} Re-check the refine files (docs/architecture/*.data.json) against the code and the model; exit 1 on drift.`)
+  ${'data check'.padEnd(12)} Re-check the refine files (docs/architecture/*.data.json) against the code and the model; exit 1 on drift.
+  ${'lsp'.padEnd(12)} plugin: the project plugin rust-analyzer needs for deep crates · check: does each language server resolve from the project root.`)
   process.exit(cmd ? 1 : 0)
 }
 const args = {}

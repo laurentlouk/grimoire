@@ -161,6 +161,17 @@ And these rules hold:
 
 Every other confidence is called *resolved by syntax* here, though `import`, `same-file` and `same-package` still match a name within the scope the syntax gives.
 
+### The language servers beside it (`lsp plugin`, `lsp check`)
+
+Claude Code starts a plugin's language server on the project root. Started there, a server must still find the code. `setup` runs both commands (`lib/lsp.mjs`):
+
+- **`lsp plugin`** writes, under `.claude/lsp/`, the project plugin rust-analyzer needs. rust-analyzer finds a `Cargo.toml` only at the root and one folder below, so a hub's crates are named in its `linkedProjects`. It is a dry run without `--write`. It keeps what the plugin holds, and bumps its version on a change. The install commands it prints are the user's to run.
+- **`lsp check`** starts each server the project would use, as Claude Code starts it: the root as `rootUri` and working directory, the plugin's startup options, its `settings` as the answer to `workspace/configuration`. The project's own plugin serves its extensions first, then the official plugin of each other extension the index holds.
+  - It asks each server where a few calls go: calls the index resolved into another file (`import`, `qualified`, `typed`, `same-package`), at most `--calls` (2) per repository, one per file.
+  - An answer in the call's own file is asked again: typescript-language-server's first answers come from a syntax server, and point at the import line.
+  - Each server's line: `resolves` (some calls land where the index puts them), `answers across files` (never where the index does: read one), `syntax only`, `failed`, `not installed`, or no call to ask about. It exits 1 on `syntax only` and `failed`.
+  - Servers run one at a time, at a lower priority. The first call of each waits up to `--wait` (300 s) while the server loads the project.
+
 **What stays unresolved.**
 
 - A call on a receiver whose type the repository does not define (a `HashMap`, a `Request`), or a name with more than three candidates. Those go to dependencies.
@@ -394,6 +405,8 @@ node tools/graph/graph.mjs data show books            # one entity: books, drizz
 node tools/graph/graph.mjs data check [<file>…]       # the refine files re-checked; exit 1 on drift or a file that does not validate
 node tools/graph/graph.mjs changes [--base main]      # the data model against a base (default: baseBranch, else the base branch, else main)
 node tools/graph/graph.mjs changes --delta docs/specs/2026-11-06-loans.delta.json   # a design's changes, each with its state
+node tools/graph/graph.mjs lsp plugin [--write]       # the project plugin rust-analyzer needs for deep crates (The language servers beside it)
+node tools/graph/graph.mjs lsp check [--server s]     # does each language server resolve from the project root; exit 1 when one sees syntax only
 ```
 
 `--root <dir>` points it at another project. Otherwise it serves `$GRIMOIRE_PROJECT_DIR`, `$CLAUDE_PROJECT_DIR` or the current directory.
