@@ -130,6 +130,7 @@ export function collectFacts(root) {
       name, file, description: fm.description || '', model: fm.model || null,
       tools, denied, writes: canWrite,
       graph: !!tools?.some((t) => t.startsWith('mcp__plugin_grimoire_graph__')),
+      lsp: !!tools?.includes('LSP'),
       memory: existsSync(path.join(root, 'memory', 'agents', `${name}.md`)) ? `memory/agents/${name}.md` : null,
     }
   })

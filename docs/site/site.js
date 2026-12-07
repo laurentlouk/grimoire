@@ -202,7 +202,7 @@
   })
   world.append(band('◈', 'The roster', 'the agents the skills dispatch', teamGroup, (map.roster || []).map((g) => group({ ...g, items: g.agents }, AGENT, agentNode))))
 
-  world.append(band('⌗', 'The code graph', `${tools.size} tools served to the scouts over MCP`, group({ name: 'Research where, never what', layout: 'grid', cols: 6, items: [...tools.keys()] }, AGENT, (name) => {
+  world.append(band('⌗', 'The code graph', `${tools.size} tools served over MCP, a language server beside them`, group({ name: 'Research where, never what', layout: 'grid', cols: 6, items: [...tools.keys()] }, AGENT, (name) => {
     const t = tools.get(name)
     const el = node('tool', name, { name, desc: firstSentence(t.description), color: '#30363d' })
     el.classList.add('tool')
@@ -477,7 +477,7 @@
     const a = agents.get(name)
     const g = (map.roster || []).find((x) => x.agents.includes(name))
     return { color: a.model === 'sonnet' ? '#a371f7' : a.model === 'opus' ? '#d29922' : AGENT, body: [
-      h('div', { class: 'pills' }, pill(g ? `Agent, ${g.name.toLowerCase()}` : 'Agent'), a.model ? pill(`model: ${a.model}`) : null, pill(a.writes ? 'writes code' : 'read-only'), a.graph ? pill('uses the code graph') : null),
+      h('div', { class: 'pills' }, pill(g ? `Agent, ${g.name.toLowerCase()}` : 'Agent'), a.model ? pill(`model: ${a.model}`) : null, pill(a.writes ? 'writes code' : 'read-only'), a.graph ? pill('uses the code graph') : null, a.lsp ? pill('asks a language server') : null),
       h('h2', { id: 'detail-title', text: name }),
       h('p', { class: 'tagline', text: cap(map.agents?.[name]?.tagline || '') }),
       part('What it does', h('p', {}, inline(a.description))),
@@ -520,6 +520,7 @@
       h('h2', { id: 'detail-title', text: name }),
       part('What it answers', ...t.description.split(/\n\n+/).map((p) => h('p', {}, inline(p)))),
       part('Agents that have it', h('div', { class: 'links' }, facts.agents.filter((a) => a.graph).map((a) => chip('agent', a.name)))),
+      part('Its guesses, settled', h('p', {}, inline('The graph matches names. A language server reads the types, so the same agents hold the `LSP` tool: it answers which definition a name really means, and who really calls it.'))),
       h('a', { class: 'source', href: blob('tools/graph/README.md') }, 'Read the graph’s reference on GitHub'),
     ] }
   }
