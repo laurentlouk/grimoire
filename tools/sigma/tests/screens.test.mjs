@@ -52,8 +52,8 @@ test('has one screen per route file: groups and index leave the path, layouts an
     [
       ['app/(app)/(tabs)/index.tsx', '/', 'tabs', null],
       ['app/(app)/(tabs)/chat.tsx', '/chat', 'tabs', null],
-      ['app/(app)/notifications.tsx', '/notifications', 'standalone', 'modal'],
       ['app/(app)/guild.tsx', '/guild', 'standalone', null],
+      ['app/(app)/notifications.tsx', '/notifications', 'standalone', 'modal'],
       ['app/(app)/(picker-modal)/picker.tsx', '/picker', 'standalone', 'formSheet'],
       ['app/auth/login.tsx', '/auth/login', 'auth', null],
       ['app/auth/sign-up.tsx', '/auth/sign-up', 'auth', null],
@@ -110,7 +110,7 @@ test('ties a story to the route its file imports, or to the route that reaches t
       },
     ],
     imports: [GUILD_PANE],
-    components: [MODAL, GUILD_HEADER, ACTIONS, GUILD_PANE, SHARE],
+    components: [GUILD_HEADER, MODAL, ACTIONS, GUILD_PANE, SHARE],
     hasStory: true,
   })
 
@@ -145,8 +145,8 @@ test('tells routes of one path apart by their groups, and leaves the root group 
     [
       ['/', ['tabs']],
       ['/chat', ['tabs']],
-      ['/notifications', []],
       ['/guild', []],
+      ['/notifications', []],
       ['/picker', ['picker-modal']],
       ['/auth/login', []],
       ['/auth/sign-up', []],
@@ -206,7 +206,7 @@ test('keeps the component catalog as it was: a screen story is still unmatched t
   assert.ok(catalog.unmatchedStories.map((s) => s.storyId).includes('screens-nowhere--default'))
   assert.deepEqual(
     catalog.components.map((c) => c.name),
-    ['Badge', 'Modal', 'GuildHeader', 'Feed', 'GuildActionsSheet', 'GuildPane', 'ShareSheet'],
+    ['Badge', 'GuildHeader', 'Modal', 'Feed', 'GuildActionsSheet', 'GuildPane', 'ShareSheet'],
   )
 })
 

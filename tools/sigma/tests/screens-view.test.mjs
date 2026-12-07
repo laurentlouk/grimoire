@@ -136,7 +136,7 @@ describe('screens canvas', { skip: NEEDS_DEPS }, () => {
       ['GuildActionsSheet', '#/design-system?focus=components%2Forganisms%2Fguild-actions-sheet%2Fguild-actions-sheet.tsx%23GuildActionsSheet&panel=1'],
     ])
     assert.deepEqual(linksIn('Components it imports').map(([name]) => name), ['GuildPane'])
-    assert.deepEqual(linksIn('Components it reaches').map(([name]) => name), ['Modal', 'GuildHeader', 'GuildActionsSheet', 'ShareSheet'])
+    assert.deepEqual(linksIn('Components it reaches').map(([name]) => name), ['GuildHeader', 'Modal', 'GuildActionsSheet', 'ShareSheet'])
     assert.equal(frame(doc, '/guild').classList.contains('selected'), true)
   })
 
