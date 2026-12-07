@@ -13,7 +13,8 @@
 // A screen leads in (spec D5): its heading reveals on the set, then the camera pushes into the screen
 // and the heading shrinks into its label. A stills scene then shows its before, wipes to its after,
 // and its cursor rings what changed. Its clips start once the push is done. A clip right after a
-// stills scene of its chapter plays in the after's place: no move and no lead-in.
+// stills scene of its chapter plays in the after's place: no move and no lead-in. Two different
+// screens in one stills scene (`ring: false`) wipe the same way, with no cursor, and no clip takes their place.
 import type { Part, Scene, Timed } from './types.ts'
 
 export const FPS = 30
@@ -206,10 +207,10 @@ function headingOf(scene: Scene): string | null {
 /**
  * Whether a clip plays in the place of the stills scene before it (spec D5): one right after it, in
  * the same chapter, whose after has a picture. The clip takes the after's frame, so no move opens its
- * beat (layout).
+ * beat (layout). Never after two different screens (`ring: false`): the clip need not be the second's.
  */
 const followsStills = (t: Pick<Timed, 'scene' | 'chapter'>, prev: Pick<Timed, 'scene' | 'chapter'> | undefined): boolean =>
-  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined
+  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined && prev.scene.ring !== false
 /** A clip in its still's place, once laid out: a clip with no move into its beat. */
 export const inPlace = (t: Pick<Timed, 'scene' | 'moves'>): boolean => t.scene.kind === 'clip' && !t.moves
 
@@ -229,7 +230,7 @@ function screenReveals(t: Pick<Timed, 'scene' | 'moves'>, heading: string): Reve
   const push = lastWord === undefined ? 0 : round3(lastWord + WORD_RISE + LEAD_HOLD)
   const headingIn = round3(push + PUSH_IN)
   const wipe = s.kind === 'stills' && s.a.image !== undefined ? round3(headingIn + BEFORE_HOLD) : null
-  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined ? round3(wipe + WIPE + CURSOR_AFTER) : null
+  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined && s.ring !== false ? round3(wipe + WIPE + CURSOR_AFTER) : null
   const done = cursor !== null ? round3(cursor + CURSOR_MOVE + RING_IN) : wipe !== null ? round3(wipe + WIPE) : headingIn
   return { ...none, words, headingIn, done, push, wipe, cursor }
 }

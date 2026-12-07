@@ -288,6 +288,20 @@ test('a clip right after a stills scene of its chapter plays in its after\'s pla
   ])
 })
 
+test('two screens in one stills scene (`ring: false`): the wipe, no cursor to wait for, and the clip after them gets its own beat', () => {
+  const two = { kind: 'stills', heading: '', a: { label: 'Cart · ios', image: 'a.png' }, b: { label: 'Checkout · ios', image: 'b.png' }, ring: false }
+  const story = { title: 'Two screens', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [two, { kind: 'clip', heading: '', clip: 'c.mp4' }] }] }
+  const scenes = reel.planScenes(story, '/')
+  for (const t of scenes) for (const k of t.clips) k.sec = 1
+  reel.layout(scenes, 10)
+  const r = reel.revealsOf(scenes[0])
+  // the wipe still shows one screen after the other; nothing is compared, so no cursor sets off and the beat settles with the wipe
+  assert.equal(r.cursor, null)
+  assert.equal(r.done, Math.round((r.wipe + reel.WIPE) * 1000) / 1000)
+  // the clip is not the second screen's: it gets its own move and lead-in, never that screen's frame
+  assert.deepEqual([scenes[1].moves, reel.inPlace(scenes[1])], [true, false])
+})
+
 test('the frame plan captures only the frames inside an animation, and a hold repeats one frame', () => {
   // 90 frames at 30 fps; one animation from 100 ms to 500 ms, another from 1000 ms to 1100 ms
   const frames = reel.framePlan({ frames: 90, fps: 30, spans: [[100, 500], [1000, 1100]], end: 1100 })

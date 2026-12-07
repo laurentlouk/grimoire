@@ -631,10 +631,10 @@ function headingOf(scene) {
 /**
  * Whether a clip plays in the place of the stills scene before it (spec D5): one right after it, in
  * the same chapter, whose after has a picture. The clip takes the after's frame, so no move opens its
- * beat (layout).
+ * beat (layout). Never after two different screens (`ring: false`): the clip need not be the second's.
  */
 const followsStills = (t, prev) =>
-  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined
+  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined && prev.scene.ring !== false
 /** A clip in its still's place, once laid out: a clip with no move into its beat. */
 const inPlace = (t) => t.scene.kind === 'clip' && !t.moves
 
@@ -654,7 +654,7 @@ function screenReveals(t, heading) {
   const push = lastWord === undefined ? 0 : round3(lastWord + WORD_RISE + LEAD_HOLD)
   const headingIn = round3(push + PUSH_IN)
   const wipe = s.kind === 'stills' && s.a.image !== undefined ? round3(headingIn + BEFORE_HOLD) : null
-  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined ? round3(wipe + WIPE + CURSOR_AFTER) : null
+  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined && s.ring !== false ? round3(wipe + WIPE + CURSOR_AFTER) : null
   const done = cursor !== null ? round3(cursor + CURSOR_MOVE + RING_IN) : wipe !== null ? round3(wipe + WIPE) : headingIn
   return { ...none, words, headingIn, done, push, wipe, cursor }
 }
@@ -1700,6 +1700,7 @@ const NO_RING = {
   same: 'the two pictures are the same',
   whole: 'more than half the picture differs: the whole screen changed',
   clip: 'a clip: there are no two pictures to compare',
+  two: 'two screens, not one before and after: nothing to compare',
 }
 
 /** Seconds a sentence's caption stays after it is said; seconds before a beat ends when its last caption and its speaker leave. */
@@ -1926,10 +1927,11 @@ function screenOf(heading, r, why, shot, tags) {
   return `<div class="shot" data-ring="${esc(why)}" style="--p:${push}">${shot}</div>${lead}${tags}`
 }
 
-/** Why a stills scene has no ring, as far as its files tell (the page tells the rest); null: the page compares them. */
-function ringWhy(a, z) {
+/** Why a stills scene has no ring, as far as its scene and files tell (the page tells the rest); null: the page compares them. */
+function ringWhy(s, a, z) {
   if ('why' in a) return a.why ? NO_RING.large : NO_RING.noBefore
   if ('why' in z) return z.why ? NO_RING.large : NO_RING.noAfter
+  if (s.ring === false) return NO_RING.two
   if (a.pan || z.pan) return NO_RING.pans
   if (a.size && z.size && (a.size.width !== z.size.width || a.size.height !== z.size.height)) return NO_RING.size
   return null
@@ -1946,13 +1948,14 @@ function stillsShots(t, area) {
 /**
  * A stills scene (spec D5). Its before fills the frame once the push is done; a wipe then reveals the
  * after in its place, and the cursor goes to what changed and rings it. With no before, the after
- * shows alone, labelled New. A side with no picture is an empty frame the size of the other.
+ * shows alone, labelled New. A side with no picture is an empty frame the size of the other. Two
+ * different screens (`ring: false`) wipe the same way, and nothing is compared or ringed.
  */
 function stillsBody(s, t, b, area, r) {
   const { a, z, aBox, zBox } = stillsShots(t, area)
   const end = round3(b.end - b.reveal)
   const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
-  const why = ringWhy(a, z)
+  const why = ringWhy(s, a, z)
   if (r.wipe === null) return screenOf(s.heading, r, why ?? NO_RING.noBefore, frameOf(z, zBox, null, panOf(r.headingIn, end)), tagOf('New', s.heading, true, '', ti))
   const box = unionOf(aBox, zBox)
   const pics = why === null
@@ -3026,7 +3029,7 @@ const KINDS = {
   flow: [{ heading: text, steps: listOf(shape({ title: text }, { note: text, you: flag }), 1) }, { label: text }],
   compare: [{ heading: text, a: clipField, b: clipField }, { label: text }],
   clip: [{ heading: text, clip: text }, { label: text, notes: listOf(text) }],
-  stills: [{ heading: text, a: stillField, b: stillField }, { label: text }],
+  stills: [{ heading: text, a: stillField, b: stillField }, { label: text, ring: flag }],
   status: [{ heading: text, rows: listOf(shape({ mark: oneOf(MARKS), text }, { why: text }), 1) }, { label: text }],
   stats: [{ items: listOf(shape({ value: text, label: text }, { unit: text, tone: oneOf(TONES) }), 1) }, { label: text, heading: text }],
   ask: [{ heading: text, items: listOf(text, 1) }, { footer: text }],
@@ -5396,7 +5399,7 @@ function inStoryboard(facts) {
     return stat(`${x.built}/${x.slices ?? '?'}`, `${v.toUpperCase()}: slices built${x.stoppedBy ? `, stopped by ${x.stoppedBy}` : ''}`, tone)
   }
 
-  /** A variant's screens: two to a stills scene, then the clips of those shown; the rest are rows. */
+  /** A variant's screens: two to a stills scene, then the clips of those shown; the rest are rows. Two screens are not a before and an after: no ring. */
   const shotScenes = (g) => {
     const shots = of(g).filter((i) => i.screen)
     const shown = shots.slice(0, IN_PAIRS * 2)
@@ -5408,7 +5411,7 @@ function inStoryboard(facts) {
       if (y) placed[y.id] = id
       const still = (i) => ({ label: `${i.screen.title} · ${i.screen.platform}`, image: i.screen.image })
       const tall = x.screen.tall || (y?.screen?.tall ?? false)
-      scenes.push({ kind: 'stills', id, ...persona(g), ...words, label: '', heading: '', a: still(x), b: y ? still(y) : { label: 'No other screen' }, ...(tall ? { hold: IN_PAN_HOLD } : {}) })
+      scenes.push({ kind: 'stills', id, ...persona(g), ...words, label: '', heading: '', a: still(x), b: y ? still(y) : { label: 'No other screen' }, ...(y ? { ring: false } : {}), ...(tall ? { hold: IN_PAN_HOLD } : {}) })
     }
     shown.filter((i) => i.screen.clip).slice(0, IN_CLIPS).forEach((i, n) => scenes.push({ kind: 'clip', id: `${g}-motion-${n + 1}`, ...persona(g), ...words, label: '', heading: '', clip: i.screen.clip }))
     return scenes
@@ -7408,4 +7411,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e4dc33bd9ceff7a441b53c8fa49a5daff1cecef667121accbe3da6f304372745 · body 65f346893a74667b994e2f68d553e2390307292235baf1d2522d0952c0e749d7 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 34d01bdf0973666d6524bd4abac48a280995118d7eb1889f5a33b4815563e4ee · body 70bc3e500f81adf4b325890c3910678158bdad0367682625a7af790a011e979b · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

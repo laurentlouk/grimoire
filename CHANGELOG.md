@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.84.8 — video in's two screens are not a before and an after: no ring, no cursor, and the clip after them gets its own beat
+
+- **The bug.** Video in shows a prototype's screens two to a stills scene, such as the cart, then the checkout. The stage treated each pair as one screen before and after a change. It compared the two pictures, and either ringed the region where they differed or labelled the frame "the whole screen changed". The clip that followed played in the second screen's frame, though it need not be that screen's. These were #207's review follow-ups 1 and 2.
+- **The fix.** A stills scene can now say `ring: false`: two different screens, one after the other.
+  - The stage still wipes from the first to the second. It compares nothing, and draws no cursor and no ring. The report gives the reason: "two screens, not one before and after: nothing to compare" (`NO_RING.two`, `src/reel/scenes.ts`).
+  - The beat settles once the wipe ends, with no wait for a cursor. In the demo render, that made the scene 1.3 s shorter (`screenReveals`, `src/reel/timing.ts`).
+  - A clip right after such a scene gets its own move and lead-in (`followsStills`).
+  - `reel facts in` marks its screen pairs `ring: false` (`shotScenes`, `src/reel/facts-in.ts`). The side-by-side scene shows one state in A and in B, so it keeps its ring.
+- **The spec.** The styled reels design's cursor rules get a dated amendment for the case.
+- **Tests:** in `tools/reel/tests/`, `timing.test.mjs` checks there is no cursor, the end of the beat, and that the clip gets its own move. `scenes.test.mjs` checks the page marks nothing for comparing, draws no ring or cursor, and gives the reason. `facts-in.test.mjs` checks that the screen pair says `ring: false`, while the A-and-B pair does not. Each fails on 0.84.7.
+
 ## 0.84.7 — crystallize the dark factory and styled reels: `tdd` tests what a cut-short process leaves, `to-issues` declares the wiring, `roast` checks readers and pairings
 
 - **`tdd`, new section "A process, a lock, or a file written in steps"** lists the failing tests to write first:

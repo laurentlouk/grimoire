@@ -40,8 +40,11 @@ export type CompareScene = Base & { kind: 'compare'; label?: string; heading: st
 export type ClipScene = Base & { kind: 'clip'; label?: string; heading: string; clip: string; notes?: string[] }
 /** One side of a stills scene: its label, and its picture (a PNG, from the storyboard's folder). No image: an empty frame, its label saying why. */
 export type Still = { label: string; image?: string }
-/** Two pictures side by side: a screen before and after a change, or A and B. */
-export type StillsScene = Base & { kind: 'stills'; label?: string; heading: string; a: Still; b: Still }
+/**
+ * Two pictures: a screen before and after a change, or one state in A and in B. `ring: false`: two
+ * different screens, one after the other: nothing is compared or ringed, and a clip after them gets its own beat.
+ */
+export type StillsScene = Base & { kind: 'stills'; label?: string; heading: string; a: Still; b: Still; ring?: false }
 export type Mark = 'done' | 'other' | 'missing' | 'extra' | 'hard' | 'stop'
 const MARKS: readonly Mark[] = ['done', 'other', 'missing', 'extra', 'hard', 'stop']
 export type StatusScene = Base & { kind: 'status'; label?: string; heading: string; rows: { mark: Mark; text: string; why?: string }[] }
@@ -174,7 +177,7 @@ const KINDS: Record<Scene['kind'], [Record<string, Field>, Record<string, Field>
   flow: [{ heading: text, steps: listOf(shape({ title: text }, { note: text, you: flag }), 1) }, { label: text }],
   compare: [{ heading: text, a: clipField, b: clipField }, { label: text }],
   clip: [{ heading: text, clip: text }, { label: text, notes: listOf(text) }],
-  stills: [{ heading: text, a: stillField, b: stillField }, { label: text }],
+  stills: [{ heading: text, a: stillField, b: stillField }, { label: text, ring: flag }],
   status: [{ heading: text, rows: listOf(shape({ mark: oneOf(MARKS), text }, { why: text }), 1) }, { label: text }],
   stats: [{ items: listOf(shape({ value: text, label: text }, { unit: text, tone: oneOf(TONES) }), 1) }, { label: text, heading: text }],
   ask: [{ heading: text, items: listOf(text, 1) }, { footer: text }],

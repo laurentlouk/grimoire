@@ -464,6 +464,23 @@ test('a clip right after its stills takes the after\'s frame exactly: it cuts in
   )
 })
 
+test('two screens in one stills scene (`ring: false`): the page compares nothing, draws no ring and no cursor, and says why', () => {
+  const dir = temp('two-screens')
+  makePng(path.join(dir, 'cart.png'), 9, 16)
+  makePng(path.join(dir, 'checkout.png'), 9, 16, (x, y) => (y > 10 && y < 13 ? [200, 40, 40] : [255, 255, 255]))
+  const story = { title: 'Two screens', chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'stills', heading: '', a: { label: 'Cart · ios', image: 'cart.png' }, b: { label: 'Checkout · ios', image: 'checkout.png' }, ring: false },
+  ] }] }
+  const [{ html }] = chapterPages(story, undefined, dir)
+  const beat = beatOf(html, 0)
+  assert.ok(beat.includes('<div class="shot" data-ring="two screens, not one before and after: nothing to compare"'), beat)
+  // no frame is marked for the page's compare, no ring or cursor is drawn, and no label says the whole screen changed
+  assert.doesNotMatch(beat, /data-pic=|class="ring"|class="cur"|class="all"/)
+  // both screens still show, one wiped in after the other, each under its own label
+  assert.match(beat, /Cart · ios/)
+  assert.match(beat, /Checkout · ios/)
+})
+
 test('a picture over 16 MB is never carried in the page: its side is an empty frame that says so', () => {
   const dir = temp('huge')
   const huge = makePng(path.join(dir, 'huge.png'), 9, 16)

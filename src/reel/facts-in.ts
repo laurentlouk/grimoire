@@ -587,7 +587,7 @@ export function inStoryboard(facts: InFacts): { skeleton: Reel; placed: Record<s
     return stat(`${x.built}/${x.slices ?? '?'}`, `${v.toUpperCase()}: slices built${x.stoppedBy ? `, stopped by ${x.stoppedBy}` : ''}`, tone)
   }
 
-  /** A variant's screens: two to a stills scene, then the clips of those shown; the rest are rows. */
+  /** A variant's screens: two to a stills scene, then the clips of those shown; the rest are rows. Two screens are not a before and an after: no ring. */
   const shotScenes = (g: 'a' | 'b'): Scene[] => {
     const shots = of(g).filter((i) => i.screen)
     const shown = shots.slice(0, IN_PAIRS * 2)
@@ -599,7 +599,7 @@ export function inStoryboard(facts: InFacts): { skeleton: Reel; placed: Record<s
       if (y) placed[y.id] = id
       const still = (i: InItem) => ({ label: `${i.screen!.title} · ${i.screen!.platform}`, image: i.screen!.image })
       const tall = x.screen!.tall || (y?.screen?.tall ?? false)
-      scenes.push({ kind: 'stills', id, ...persona(g), ...words, label: '', heading: '', a: still(x), b: y ? still(y) : { label: 'No other screen' }, ...(tall ? { hold: IN_PAN_HOLD } : {}) })
+      scenes.push({ kind: 'stills', id, ...persona(g), ...words, label: '', heading: '', a: still(x), b: y ? still(y) : { label: 'No other screen' }, ...(y ? { ring: false as const } : {}), ...(tall ? { hold: IN_PAN_HOLD } : {}) })
     }
     shown.filter((i) => i.screen!.clip).slice(0, IN_CLIPS).forEach((i, n) => scenes.push({ kind: 'clip', id: `${g}-motion-${n + 1}`, ...persona(g), ...words, label: '', heading: '', clip: i.screen!.clip! }))
     return scenes

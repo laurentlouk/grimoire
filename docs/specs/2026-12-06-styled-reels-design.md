@@ -95,7 +95,8 @@ Owner decisions are marked *(owner, Qn)* or *(owner, Mn)* for a message. The res
     - the two pictures differ in size;
     - more than half the picture differs (the label says the whole screen changed);
     - there is no before (a new state: the label says "New");
-    - the page is taller than three times its width and pans (`STILLS_PAN_RATIO`).
+    - the page is taller than three times its width and pans (`STILLS_PAN_RATIO`);
+    - *amended 2026-12-07, from #207's review:* the scene holds two different screens, not one before and after. Video in shows a prototype's screens two to a scene, so it marks them `ring: false`. They still wipe, and a clip after them gets its own beat, since it need not be the second screen's.
 - **A clip** plays in the screen's frame while the camera is parked. FFmpeg overlays it as today, at the slot's place read when the camera has parked.
   - A clip right after a `stills` scene in the same chapter takes the after's frame exactly, so the still turns into motion in place.
   - `compare` plays A full frame, then B full frame, one after the other. The scene lasts both clips.
