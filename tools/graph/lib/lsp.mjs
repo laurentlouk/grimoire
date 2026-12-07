@@ -350,10 +350,23 @@ export function lspClient(child, { settings } = {}) {
 const RETRY = new Set([-32801, -32802]) // ContentModified, ServerCancelled: asked again, the server is still loading
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// Variables that make a program load or run code beyond the command it names: a preload library, a
-// runtime's startup options or module path, a shell's startup file. No official plugin sets one. A server
-// whose config does is refused, never started, even from an installed copy.
-export const LOADER_ENV = /^(?:LD_\w+|DYLD_\w+|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|ZDOTDIR|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS)$/i
+// Variables that change which program runs, or make it load or run code beyond the command it names. No
+// official plugin sets one. A server whose config does is refused, never started, even from an installed
+// copy. PATH is one: the check finds the command on its own PATH, but the server would be started with the
+// plugin's, which could point into the project.
+export const LOADER_ENV = new RegExp(`^(?:${[
+  'PATH', 'PATHEXT', // where a bare command is looked up
+  'LD_\\w+', 'DYLD_\\w+', // a preload library
+  'BASH_ENV', 'ENV', 'ZDOTDIR', 'BASH_FUNC_.+', 'SHELLOPTS', 'BASHOPTS', 'PROMPT_COMMAND', 'PS4', // a shell's startup
+  'NODE_OPTIONS', 'NODE_PATH',
+  'PYTHONSTARTUP', 'PYTHONPATH', 'PYTHONHOME', 'PYTHONUSERBASE',
+  'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'PERL5DB', 'RUBYOPT', 'RUBYLIB', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT\\w*',
+  'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'CLASSPATH',
+  'DOTNET_STARTUP_HOOKS', 'DOTNET_ADDITIONAL_DEPS', 'CORECLR_\\w+', 'COR_PROFILER\\w*', // a .NET startup hook or profiler
+  'RUSTC', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CARGO_BUILD_\\w+', 'CARGO_TARGET_\\w+', // the compiler cargo runs
+  'GOFLAGS', // -toolexec
+  'GIT_\\w+', // an ssh command, a diff driver, config that runs a hook
+].join('|')})$`, 'i')
 
 // Start one server as Claude Code starts a plugin's server, ask each site's definition, and stop it.
 // `wait` bounds the first site (the server loads the project then), `each` every later one, in seconds.
@@ -364,7 +377,7 @@ export async function checkServer(server, sites, { root, wait = 300, each = 30, 
   if (server.notInstalled) return { ...result, status: 'not-installed', error: `the project's plugin ${server.plugin} is not installed here, and nothing in its folder is started until it is (\`graph.mjs lsp plugin\` prints the install commands)` }
   const envConf = conf.env && typeof conf.env === 'object' ? conf.env : {}
   const loaders = Object.keys(envConf).filter((k) => LOADER_ENV.test(k))
-  if (loaders.length) return { ...result, status: 'refused', error: `its env sets ${loaders.join(', ')}, which can make a program run code beyond its command: not started` }
+  if (loaders.length) return { ...result, status: 'refused', error: `its env sets ${loaders.join(', ')}, which can change the program that runs or make it run code beyond its command: not started` }
   const command = sub(conf.command)
   if (!onPath(command)) return { ...result, status: 'not-installed', error: `${command} is not on PATH` }
   if (!sites.length) return { ...result, status: 'no-calls' }
