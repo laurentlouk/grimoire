@@ -188,7 +188,7 @@ The graph matches names: it has no type checker. When two classes both define `s
 
 `/grimoire:setup` proposes the official plugin for each language the repositories use. Some servers cannot see the code from the project root: rust-analyzer misses the crates of a hub that holds several repositories. For those, `graph.mjs lsp plugin` writes a plugin of the project's own. `graph.mjs lsp check` then starts each server as Claude Code would, and checks that it resolves calls from the root.
 
-The check only starts servers from plugins you installed, never one the repository names on its own. It refuses a server whose settings change which program runs (`PATH`, a preload, a compiler wrapper). The reference is [`tools/graph/README.md`](tools/graph/README.md#the-language-servers-beside-it-lsp-plugin-lsp-check).
+The check never starts what the repository's own `.claude/lsp` folder names, except from the copy you installed. The official servers it reads from this machine's copy of the official marketplace. It refuses a server whose `env` changes which program runs (`PATH`, a preload, a compiler wrapper). The reference is [`tools/graph/README.md`](tools/graph/README.md#the-language-servers-beside-it-lsp-plugin-lsp-check).
 
 ### Architecture diagrams, backed by the code
 
