@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.83.2 — The code graph: a parameter or a local named like an import shadows it, so its calls are never linked to the import
+
+- **The bug.** A function's parameter can carry the name of a function the file imports: `heavyFiles(firstLoad, codeOf)`, calling `codeOf(file)`, in a file that imports `codeOf`. The call is the parameter's. The index linked it to the imported function, at the confidence `import`, which counts as resolved by syntax, not as a name guess. A language server asked for its definition answers the parameter (found by `graph.mjs lsp check` on a hub).
+- **The rule** (`lib/resolve.mjs`). A bare call through a parameter or a local named like one of the file's module-level imports is never linked to that import, nor counted as a dependency's call. It stays unlinked, a possible caller to read. A local's scope is its function's, never the file's, so such a binding is always an inner one.
+- **An import inside the function is the local's own.** `const { disconnect } = await import('../session')`, or a `require` in a function, binds the local it names: its call still links to that file's definition. The extractor marks an import found in a callable's scope (`lib/extract.mjs`, the import's `local` flag). The index schema is 31: an older index is rebuilt.
+- **Tests** (`tools/graph/tests/graph.test.mjs`): in TypeScript, a parameter and a destructured local shadowing an import, beside a call through the import itself, which still links. The shadowed calls stay possible callers, and none counts as a dependency's. In Python, a parameter shadowing an imported task. The four fail on the previous resolver; the dynamic import's link still holds.
+
 ## 0.83.1 — Sigma's linear-time tests check how the time grows, not a fixed budget, so a loaded machine no longer fails them
 
 - **Two tests failed on a loaded machine while the code was linear.** `data-record.test.mjs` scanned a million characters in under 1,000 ms, and took 1,130 to 1,537 ms while the load average was 11 to 49. `reach.test.mjs` read a file of 40,000 unfinished imports under the same kind of budget. Both guard against a quadratic blow-up that came back once: an email pattern with an unbounded local part, and an import pattern that spanned a clause.
