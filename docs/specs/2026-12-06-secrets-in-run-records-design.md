@@ -83,7 +83,7 @@ Rejected: only what leaves the machine. Every local reader that publishes would 
 **D5 — The shapes live in the engine** *(self-answered)*. The engine imports nothing (the Workflow tool runs one file), so the list is a marked block in `orchestrate-loop.js`, like its policy block.
 
 - A script that needs it later loads the block the way `scripts/policy-counterfactual.mjs` `loadRouter` loads the router.
-- `config-merge.mjs` keeps its broad mask for config files, where a name says the value is secret. Follow-up: give it the structural shapes it lacks (PEM, `AIza`, `ya29.`, `glpat`) from the engine's block.
+- `config-merge.mjs` keeps its broad mask for config files, where a name says the value is secret. Follow-up, done in 0.77.1: it takes the structural shapes it lacked (PEM, `AIza`, `ya29.`, `glpat`) from the engine's block, which it reads with `loadCredentialShapes`.
 
 **D6 — Mask before any cut** *(self-answered)*. A credential cut in two by `trim` or `clip` leaves a piece no shape matches.
 

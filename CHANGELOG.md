@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.77.3 — The setup diff masks the loop's structural credential shapes
+
+- **`config-merge.mjs` masks a PEM private key, a Google `AIza…` key or `ya29.…` token, and a `glpat-…` token.** Its own list missed them, so a setup re-run could print one in the diff of a settings file. It now reads the build loop's `grimoire:credential-shapes` block from `workflows/orchestrate-loop.js` (`loadCredentialShapes`, the way `loadRouter` reads the policy block) and adds its structural shapes after its own. One list serves the loop's records and this diff, so a shape added to one reaches both. Its pair shapes are not taken: this file's own pairs mask any value, where the loop's mask only one that looks like a credential. The shapes are read on first use, so importing the module reads nothing. The CLI reads them before it writes or prints anything: an engine without the block stops it with one line naming the file, exit 1, nothing written. The written file is unchanged: only the printed diff is masked.
+- **Tests**: `scripts/config-merge.test.mjs` section 23. Each of the four shapes, built from pieces at run time, prints as `«redacted»` in the text and `--json` output. Neither the head nor the tail of any of them appears. A branch named like a prefix (`glpat-rotation-notes-2`) stays. The CLI beside an engine with no block stops in one line and writes nothing. With the engine's shapes taken out, all four leak.
+
 ## 0.77.2 — Tests that failed at random: two lock races on the CI runners, and Sigma's dev server stop
 
 Three tests failed CI at random across the recent runs (#175 to #198, and main). Each had a real cause, fixed where it was. None got a retry, a skip or a longer timeout.
