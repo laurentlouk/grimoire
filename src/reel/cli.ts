@@ -9,7 +9,8 @@
 //        <user cache>/grimoire/reel/voices), each scene's length, then each chapter as one page (a
 //        stage the camera moves across, its scenes as beats: stage.ts, scenes.ts), the capture of the
 //        frames that move only (Chrome, the engine holding the clock), one segment per chapter
-//        (FFmpeg holds the frames, places each recorded clip in its beat's time), then the segments
+//        (FFmpeg holds the frames, places each recorded clip in its beat's time, its corners rounded
+//        as its screen's; the page shows its first and last frames around it), then the segments
 //        joined with a cut, the voices laid and the chapters written, each from its title beat. The
 //        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
 //        the silent lines, every fallback and the tools' versions, when each scene settles and each
@@ -80,7 +81,7 @@ import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
 import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stopping } from './held.ts'
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook, setOf } from './look.ts'
 import type { WornLook } from './look.ts'
-import { GRIMOIRE_LOOK, NO_RING, RING_CELL, RING_NOISE, RING_THRESHOLD, RING_WHOLE, chapterHtml, lookCss } from './scenes.ts'
+import { GRIMOIRE_LOOK, NO_RING, RING_CELL, RING_NOISE, RING_THRESHOLD, RING_WHOLE, SCREEN_RADIUS, chapterHtml, lookCss } from './scenes.ts'
 import type { Ring } from './scenes.ts'
 import { stage } from './stage.ts'
 import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, inPlace, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
@@ -293,6 +294,26 @@ function probeClip(file: string): { sec: number; w: number; h: number } {
   return { sec: Number(p.format?.duration), w: turn ? h : w, h: turn ? w : h }
 }
 
+/**
+ * A clip's first and last frames, as JPEG files beside `base`: its screen shows them before it plays
+ * and after (scenes.ts). The last is the last frame of its last second, as FFmpeg decodes it.
+ */
+async function postersOf(clip: string, base: string): Promise<{ first: string; last: string }> {
+  const [first, last] = [`${base}-first.jpg`, `${base}-last.jpg`]
+  await ffmpeg(['-threads', THREADS, '-i', clip, '-an', '-frames:v', '1', '-q:v', '3', '-update', '1', '-threads', THREADS, first])
+  await ffmpeg(['-threads', THREADS, '-sseof', '-1', '-i', clip, '-an', '-q:v', '3', '-update', '1', '-threads', THREADS, last])
+  return { first, last }
+}
+
+/**
+ * A screen's rounded corners for a clip laid in it, `r` pixels of the video: FFmpeg's geq gives each
+ * pixel its alpha, 255 inside and 0 past a corner's arc, with a pixel of soft edge.
+ */
+function roundedAlpha(r: number): string {
+  const R = r.toFixed(3)
+  return `255*clip(${R}+0.5-hypot(max(0\\,max(${R}-X-0.5\\,X+0.5-W+${R}))\\,max(0\\,max(${R}-Y-0.5\\,Y+0.5-H+${R})))\\,0\\,1)`
+}
+
 /** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
 const concatLine = (file: string): string => `file '${file.replace(/'/g, "'\\''")}'`
 
@@ -425,6 +446,8 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   const fallbacks: Fallback[] = [...(worn?.fallbacks ?? [])]
   try {
     for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
+    mkdirSync(join(work, 'posters'), { recursive: true })
+    for (const t of scenes) for (const k of t.clips) Object.assign(k, await postersOf(k.file, join(work, 'posters', `${pad2(t.n)}-${k.slot}`)))
 
     // The voices, then each scene's length.
     const tv = performance.now()
@@ -496,10 +519,13 @@ export async function render(reelFile: string, outArg: string, { env = process.e
           const s = placed.find((x) => x.name === w.slot)
           if (!s) throw new Error(`${t.path}: its page has no slot named ${w.slot}`)
           const [x, y, sw, sh] = [Math.round(s.x * scale), Math.round(s.y * scale), even(s.w * scale), even(s.h * scale)]
-          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side
+          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side.
+          // Its corners are the screen's: one frame of rounded alpha, held for the whole clip
           const [from, to] = [(w.from - 0.5 / fps).toFixed(6), (w.to - 0.5 / fps).toFixed(6)]
           inputs.push('-i', w.file)
-          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
+          graph += `;color=c=white:s=${sw}x${sh}:r=${fps}:d=${(1 / fps).toFixed(6)},format=gray,geq=lum='${roundedAlpha(SCREEN_RADIUS * scale)}'[m${i}]`
+          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},format=yuva420p[k${i}]`
+          graph += `;[k${i}][m${i}]alphamerge,setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
           graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat:enable='gte(t,${from})*lt(t,${to})'[b${i + 1}]`
           i++
         }

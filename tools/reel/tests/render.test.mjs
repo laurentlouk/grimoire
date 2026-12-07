@@ -6,7 +6,8 @@
 // render that cannot write it still delivers the MP4, and says why. The network blocked in the browser for every target (a page, its iframe, its worker, a
 // WebSocket), and a scene that tries it stops the render. A Chrome that dies mid-render, or a
 // SIGTERM, leaves no process, no folder and no partial MP4. A walk is recorded as a clip. A clip
-// plays in its beat's time only, its screen fitted above the strip. A stills scene rings what
+// plays in its beat's time only, its screen fitted above the strip and its corners rounded; its
+// first frame waits in the screen before it plays, and its last stays after. A stills scene rings what
 // changed, and its report says where, or why there is no ring. A clip right after its stills plays
 // in the after's frame. It drives a browser and an
 // encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
@@ -50,10 +51,11 @@ const EXPECTED = [
  */
 const SETTLED = [1, 5.5, 11.2, 15.2, 17.7, 22.2, 29.6, 34.5, 41.5, 44.6, 47.1, 50.7]
 /**
- * The share of frames a render of this fixture captures, at most (0.703 measured): its beats are short
- * and their reveals dense, more so since the words move on the voice; a parked camera's frames are held.
+ * The share of frames a render of this fixture captures, at most (0.756 measured): its beats are short
+ * and their reveals dense, more so since the words move on the voice and the screens lead in, wipe and
+ * ring what changed; a parked camera's frames are held.
  */
-const CAPTURED_SHARE = 0.75
+const CAPTURED_SHARE = 0.8
 /**
  * A sheet's picture and the video's frame at its moment, both 240 × 135, differ by less than this, 0 to
  * 255: the JPEG's loss only. Measured: 4.6 at most, on the clips' test pattern. The frame of the next
@@ -346,9 +348,21 @@ test('a screen fills the frame above the strip: a portrait clip and a landscape 
   // a 300 × 660 clip fits it at 362 × 796, a 640 × 400 one at 1274 × 796
   assert.ok(Math.abs(tall.height - 265) <= 3 && Math.abs(tall.width - 121) <= 3, `the portrait clip is ${tall.width} × ${tall.height}`)
   assert.ok(Math.abs(wide.height - 265) <= 3 && Math.abs(wide.width - 425) <= 3, `the landscape clip is ${wide.width} × ${wide.height}`)
-  // the first clip leaves with its beat: as the camera moves to the next, neither clip is drawn
-  const second = report.scenes[1]
-  assert.deepEqual(blueOf(out, second.start + 0.3, [640, 360]), { height: 0, width: 0 })
+  // never an empty frame: before its clip plays, once the camera has pushed into the screen (0.2 s before the clip starts), the
+  // screen shows the clip's first frame; as the camera leaves for the next beat, its last
+  const [first, second] = report.scenes
+  const clipAt = (s, lead) => s.start + lead + 2.98 // 0.7 + 0.15 + 0.11 + 0.62 + 0.3 + 0.9 + 0.2 s into its beat, past the title beat
+  const near = (a, b, what) => assert.ok(Math.abs(a.height - b.height) <= 2 && Math.abs(a.width - b.width) <= 2, `${what}: ${a.width} × ${a.height}, not ${b.width} × ${b.height}`)
+  near(blueOf(out, clipAt(first, 1.6) - 0.1, [640, 360]), tall, 'the first frame waits in the screen')
+  near(blueOf(out, second.start, [640, 360]), tall, 'the last frame stays as the camera leaves')
+  near(blueOf(out, clipAt(second, 0) - 0.1, [640, 360]), wide, 'the first frame waits in the screen')
+  // the clip's corners are the screen's, rounded: a corner of the box around the clip is the set, its edges the clip
+  const late = second.start + second.sec - 0.4
+  const [x, y, w, h] = boxOf(out, late, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
+  const px = frameAt(out, late, [640, 360])
+  const isBlue = (px2, py) => px[(py * 640 + px2) * 3 + 2] > 170 && px[(py * 640 + px2) * 3] < 90
+  assert.deepEqual([isBlue(x, y), isBlue(x + w - 1, y), isBlue(x, y + h - 1), isBlue(x + w - 1, y + h - 1)], [false, false, false, false], `corners of ${[x, y, w, h]}`)
+  assert.deepEqual([isBlue(x + (w >> 1), y), isBlue(x, y + (h >> 1))], [true, true])
 })
 
 /** The accent's pixels in a frame, inside a box of the video ([x, y, w, h]): the ring's border, #c8372e, give or take the encoding. */
@@ -430,12 +444,16 @@ test('a clip right after its stills plays in its place: the after\'s frame exact
   // no move into the clip: it settles as it starts, right after the still
   assert.equal(clip.start, Number((still.start + still.sec).toFixed(3)))
   assert.equal(clip.settled, clip.start)
-  // the after's frame at the end of the still's beat, and the clip's at the end of its own: one box, within a pixel or two
+  // the after's frame at the end of the still's beat, and the clip's at the end of its own: one box, within 3 px of the video.
+  // The page's box is the after's exactly (scenes.test.mjs); FFmpeg lays the clip at even sizes, and its colour bleeds a pixel
   const green = boxOf(out, still.start + still.sec - 0.2, [640, 360], (r, g, b) => g > 130 && r < 90 && b < 130)
   const blue = boxOf(out, clip.start + clip.sec - 0.2, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
   // the phone's frame is 448 × 796 at (736, 108) of the page: a third of that in the video
   assert.ok(green && green.every((v, i) => Math.abs(v - [245, 36, 149, 265][i]) <= 2), `the after's frame: ${green}`)
-  assert.ok(blue && blue.every((v, i) => Math.abs(v - green[i]) <= 2), `the clip's frame ${blue}, the after's ${green}`)
+  assert.ok(blue && blue.every((v, i) => Math.abs(v - green[i]) <= 3), `the clip's frame ${blue}, the after's ${green}`)
+  // the clip's first frame is there at the cut, before it plays from 0.5 s: never an empty frame
+  const cut = boxOf(out, clip.start + 0.1, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
+  assert.ok(cut && cut.every((v, i) => Math.abs(v - green[i]) <= 2), `the frame at the cut: ${cut}`)
 })
 
 test('a work folder whose path holds a quote still joins its chapters', { skip, timeout: 120000 }, async () => {

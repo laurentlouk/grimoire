@@ -1562,7 +1562,8 @@ const STAGE_CSS = `
 // (D5): its heading reveals on the set, the camera pushes into it, and the heading shrinks into its
 // label; a before wipes to its after, then a cursor rings what changed. The page finds what changed
 // itself, comparing the two pictures on a canvas before any frame is drawn. A clip right after its
-// stills cuts in over them, in the after's frame. Every animation is a CSS
+// stills cuts in over them, in the after's frame. A clip's first and last frames wait in its screen
+// before and after it plays, so a screen is never an empty frame. Every animation is a CSS
 // animation, so the engine pauses them and seeks each frame: nothing reads the real clock. A page
 // loads nothing: no font, image or style is fetched. A stills scene's pictures are read from their
 // files and carried in the page, as data: URLs, up to 16 MB each.
@@ -1744,6 +1745,7 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .tag .all{display:none;color:var(--mute)}[data-all] .tag .all{display:inline}
 .scr{position:absolute;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:var(--deep);box-shadow:0 46px 110px rgba(30,45,80,.2),0 10px 28px rgba(30,45,80,.08)}
 .scr img{display:block;width:100%;height:100%;object-fit:contain}
+.scr .poster{position:absolute;left:0;top:0}.poster.later{animation:later .001s linear var(--c) both}
 .scr.tall img{object-fit:cover;object-position:50% 0}.scr.pan img{animation:pan var(--pan) linear var(--pd) both}
 @keyframes pan{to{object-position:50% 100%}}
 .wipe,.unwipe{position:absolute}
@@ -1833,6 +1835,8 @@ const markOf = (mark) => {
 const labelOf = (label, rises = true) => (label ? `<div class="label${rises ? ' in' : ''}">${esc(label)}</div>` : '')
 
 const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+/** A picture the page carries, as a data: URL. */
+const dataOf = (file, bytes = readFileSync(file)) => `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
 
 /** A PNG's size, from its header; null for any other file. */
 function pngSize(bytes) {
@@ -1844,7 +1848,7 @@ function shotOf(file, area) {
   if (statSync(file).size > STILLS_MAX_BYTES) return { why: `The picture is over ${STILLS_MAX_BYTES / 1024 / 1024} MB: too large to show` }
   const bytes = readFileSync(file)
   const size = pngSize(bytes)
-  const img = `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
+  const img = dataOf(file, bytes)
   if (size === null || size.width === 0 || size.height === 0) return { img, size: null, box: null, pan: false }
   if (size.height <= size.width * STILLS_PAN_RATIO) return { img, size, box: fit(size.width, size.height, area), pan: false }
   // a full-length page pans in a frame of the area's height, as wide as a portrait screen or as the page, whichever is wider
@@ -1957,8 +1961,16 @@ function stillsBody(s, t, b, area, r) {
 /** A clip's frame: fitted to its picture once probed, else to a 16:9 one. */
 const clipBox = (k, area) => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH, PAGE_HEIGHT, area))
 
-/** A clip's slot, where FFmpeg lays it (cli.ts), at its place in a box. */
-const slotOf = (name, box) => `<div class="scr" style="${boxCss(box)}" data-slot="${name}"></div>`
+/**
+ * A clip's slot, where FFmpeg lays it (cli.ts), at its place in a box. Its posters, once the render
+ * has made them (`first`, `last`): the clip's first frame until it plays at `from` (seconds from the
+ * reveal), then its last, under the clip as it plays and after. So the screen is never an empty
+ * frame: not during the push, the wipe or the move away.
+ */
+function slotOf(name, box, k, from = 0) {
+  const posters = k?.first && k.last ? `<img class="poster" src="${dataOf(k.first)}" alt=""><img class="poster later" style="--c:${at(from)}" src="${dataOf(k.last)}" alt="">` : ''
+  return `<div class="scr" style="${boxCss(box)}" data-slot="${name}">${posters}</div>`
+}
 
 /** Seconds after a prompt's last character when its send key is pressed, and the key: an arrow drawn in its on-colour. */
 const SEND_AFTER = 0.1
@@ -2011,16 +2023,19 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
       const [ka, kb] = t.clips
       const [aBox, bBox] = [clipBox(ka, area), clipBox(kb, area)]
       const box = unionOf(aBox, bBox)
-      const wipe = round3(clipAt(t) + (ka?.sec ?? 0) - revealAt(s.kind, t.moves))
+      const from = round3(clipAt(t) - revealAt(s.kind, t.moves))
+      const wipe = round3(from + (ka?.sec ?? 0))
       const mid = `--c:${at(round3(wipe + WIPE / 2))}`
       const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
-      return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box)), slotOf('b', within(bBox, box)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
+      return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box), ka, from), slotOf('b', within(bBox, box), kb, round3(wipe + WIPE)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
     }
-    case 'clip':
+    case 'clip': {
+      const from = round3(clipAt(t) - revealAt(s.kind, t.moves))
       // in its still's place, the after's frame exactly, its label at once
-      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
+      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox, t.clips[0], from), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
       // a phone's portrait clip takes the full height, centred
-      return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area)), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
+      return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area), t.clips[0], from), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
+    }
     case 'stills':
       return stillsBody(s, t, b, area, r)
     case 'status':
@@ -6683,7 +6698,8 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        <user cache>/grimoire/reel/voices), each scene's length, then each chapter as one page (a
 //        stage the camera moves across, its scenes as beats: stage.ts, scenes.ts), the capture of the
 //        frames that move only (Chrome, the engine holding the clock), one segment per chapter
-//        (FFmpeg holds the frames, places each recorded clip in its beat's time), then the segments
+//        (FFmpeg holds the frames, places each recorded clip in its beat's time, its corners rounded
+//        as its screen's; the page shows its first and last frames around it), then the segments
 //        joined with a cut, the voices laid and the chapters written, each from its title beat. The
 //        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
 //        the silent lines, every fallback and the tools' versions, when each scene settles and each
@@ -6940,6 +6956,26 @@ function probeClip(file) {
   return { sec: Number(p.format?.duration), w: turn ? h : w, h: turn ? w : h }
 }
 
+/**
+ * A clip's first and last frames, as JPEG files beside `base`: its screen shows them before it plays
+ * and after (scenes.ts). The last is the last frame of its last second, as FFmpeg decodes it.
+ */
+async function postersOf(clip, base) {
+  const [first, last] = [`${base}-first.jpg`, `${base}-last.jpg`]
+  await ffmpeg(['-threads', THREADS, '-i', clip, '-an', '-frames:v', '1', '-q:v', '3', '-update', '1', '-threads', THREADS, first])
+  await ffmpeg(['-threads', THREADS, '-sseof', '-1', '-i', clip, '-an', '-q:v', '3', '-update', '1', '-threads', THREADS, last])
+  return { first, last }
+}
+
+/**
+ * A screen's rounded corners for a clip laid in it, `r` pixels of the video: FFmpeg's geq gives each
+ * pixel its alpha, 255 inside and 0 past a corner's arc, with a pixel of soft edge.
+ */
+function roundedAlpha(r) {
+  const R = r.toFixed(3)
+  return `255*clip(${R}+0.5-hypot(max(0\\,max(${R}-X-0.5\\,X+0.5-W+${R}))\\,max(0\\,max(${R}-Y-0.5\\,Y+0.5-H+${R})))\\,0\\,1)`
+}
+
 /** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
 const concatLine = (file) => `file '${file.replace(/'/g, "'\\''")}'`
 
@@ -7068,6 +7104,8 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   const fallbacks = [...(worn?.fallbacks ?? [])]
   try {
     for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
+    mkdirSync(join(work, 'posters'), { recursive: true })
+    for (const t of scenes) for (const k of t.clips) Object.assign(k, await postersOf(k.file, join(work, 'posters', `${pad2(t.n)}-${k.slot}`)))
 
     // The voices, then each scene's length.
     const tv = performance.now()
@@ -7139,10 +7177,13 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
           const s = placed.find((x) => x.name === w.slot)
           if (!s) throw new Error(`${t.path}: its page has no slot named ${w.slot}`)
           const [x, y, sw, sh] = [Math.round(s.x * scale), Math.round(s.y * scale), even(s.w * scale), even(s.h * scale)]
-          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side
+          // the clip from its window's start, its last frame held to the window's end; half a frame of margin each side.
+          // Its corners are the screen's: one frame of rounded alpha, held for the whole clip
           const [from, to] = [(w.from - 0.5 / fps).toFixed(6), (w.to - 0.5 / fps).toFixed(6)]
           inputs.push('-i', w.file)
-          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
+          graph += `;color=c=white:s=${sw}x${sh}:r=${fps}:d=${(1 / fps).toFixed(6)},format=gray,geq=lum='${roundedAlpha(SCREEN_RADIUS * scale)}'[m${i}]`
+          graph += `;[${i + 1}:v]fps=${fps},scale=${sw}:${sh}:force_original_aspect_ratio=decrease,pad=${sw}:${sh}:(ow-iw)/2:(oh-ih)/2:color=${ffColor(look.deep)},format=yuva420p[k${i}]`
+          graph += `;[k${i}][m${i}]alphamerge,setpts=PTS-STARTPTS+${w.from.toFixed(6)}/TB[c${i}]`
           graph += `;[b${i}][c${i}]overlay=${x}:${y}:eof_action=repeat:enable='gte(t,${from})*lt(t,${to})'[b${i + 1}]`
           i++
         }
@@ -7362,4 +7403,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0ba8acf5803b57464ba966ac470cf1fc84ea2dccc008af96bc0cfa7e20d5ab62 · body 6b4d052b69b43142c7aa572e22f6a924edbee26371e350beeda1b91c9a9e601c · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 5c0f268c14d485e7a4632ffbbb439fe2aa042f5d9525a29e93c9cf3957bebaaa · body 46bda3e05d4cb4b94ac96a129a38a77c8122545eab484de6abb044b6473b4347 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

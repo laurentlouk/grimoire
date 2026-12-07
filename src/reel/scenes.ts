@@ -10,7 +10,8 @@
 // (D5): its heading reveals on the set, the camera pushes into it, and the heading shrinks into its
 // label; a before wipes to its after, then a cursor rings what changed. The page finds what changed
 // itself, comparing the two pictures on a canvas before any frame is drawn. A clip right after its
-// stills cuts in over them, in the after's frame. Every animation is a CSS
+// stills cuts in over them, in the after's frame. A clip's first and last frames wait in its screen
+// before and after it plays, so a screen is never an empty frame. Every animation is a CSS
 // animation, so the engine pauses them and seeks each frame: nothing reads the real clock. A page
 // loads nothing: no font, image or style is fetched. A stills scene's pictures are read from their
 // files and carried in the page, as data: URLs, up to 16 MB each.
@@ -228,6 +229,7 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .tag .all{display:none;color:var(--mute)}[data-all] .tag .all{display:inline}
 .scr{position:absolute;border-radius:${SCREEN_RADIUS}px;overflow:hidden;background:var(--deep);box-shadow:0 46px 110px rgba(30,45,80,.2),0 10px 28px rgba(30,45,80,.08)}
 .scr img{display:block;width:100%;height:100%;object-fit:contain}
+.scr .poster{position:absolute;left:0;top:0}.poster.later{animation:later .001s linear var(--c) both}
 .scr.tall img{object-fit:cover;object-position:50% 0}.scr.pan img{animation:pan var(--pan) linear var(--pd) both}
 @keyframes pan{to{object-position:50% 100%}}
 .wipe,.unwipe{position:absolute}
@@ -317,6 +319,8 @@ const markOf = (mark: Mark): string => {
 const labelOf = (label: string | undefined, rises = true): string => (label ? `<div class="label${rises ? ' in' : ''}">${esc(label)}</div>` : '')
 
 const IMAGE_MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+/** A picture the page carries, as a data: URL. */
+const dataOf = (file: string, bytes: Buffer = readFileSync(file)): string => `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
 
 /** A PNG's size, from its header; null for any other file. */
 export function pngSize(bytes: Buffer): { width: number; height: number } | null {
@@ -331,7 +335,7 @@ function shotOf(file: string | undefined, area: Box): Shot {
   if (statSync(file).size > STILLS_MAX_BYTES) return { why: `The picture is over ${STILLS_MAX_BYTES / 1024 / 1024} MB: too large to show` }
   const bytes = readFileSync(file)
   const size = pngSize(bytes)
-  const img = `data:${IMAGE_MIME[extname(file).toLowerCase()] ?? 'image/png'};base64,${bytes.toString('base64')}`
+  const img = dataOf(file, bytes)
   if (size === null || size.width === 0 || size.height === 0) return { img, size: null, box: null, pan: false }
   if (size.height <= size.width * STILLS_PAN_RATIO) return { img, size, box: fit(size.width, size.height, area), pan: false }
   // a full-length page pans in a frame of the area's height, as wide as a portrait screen or as the page, whichever is wider
@@ -444,8 +448,16 @@ function stillsBody(s: StillsScene, t: Timed, b: StageBeat, area: Box, r: Reveal
 /** A clip's frame: fitted to its picture once probed, else to a 16:9 one. */
 const clipBox = (k: Timed['clips'][number] | undefined, area: Box): Box => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH, PAGE_HEIGHT, area))
 
-/** A clip's slot, where FFmpeg lays it (cli.ts), at its place in a box. */
-const slotOf = (name: string, box: Box): string => `<div class="scr" style="${boxCss(box)}" data-slot="${name}"></div>`
+/**
+ * A clip's slot, where FFmpeg lays it (cli.ts), at its place in a box. Its posters, once the render
+ * has made them (`first`, `last`): the clip's first frame until it plays at `from` (seconds from the
+ * reveal), then its last, under the clip as it plays and after. So the screen is never an empty
+ * frame: not during the push, the wipe or the move away.
+ */
+function slotOf(name: string, box: Box, k?: Timed['clips'][number], from = 0): string {
+  const posters = k?.first && k.last ? `<img class="poster" src="${dataOf(k.first)}" alt=""><img class="poster later" style="--c:${at(from)}" src="${dataOf(k.last)}" alt="">` : ''
+  return `<div class="scr" style="${boxCss(box)}" data-slot="${name}">${posters}</div>`
+}
 
 /** Seconds after a prompt's last character when its send key is pressed, and the key: an arrow drawn in its on-colour. */
 const SEND_AFTER = 0.1
@@ -498,16 +510,19 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s
       const [ka, kb] = t.clips
       const [aBox, bBox] = [clipBox(ka, area), clipBox(kb, area)]
       const box = unionOf(aBox, bBox)
-      const wipe = round3(clipAt(t) + (ka?.sec ?? 0) - revealAt(s.kind, t.moves))
+      const from = round3(clipAt(t) - revealAt(s.kind, t.moves))
+      const wipe = round3(from + (ka?.sec ?? 0))
       const mid = `--c:${at(round3(wipe + WIPE / 2))}`
       const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
-      return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box)), slotOf('b', within(bBox, box)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
+      return screenOf(s.heading, r, NO_RING.clip, wipeOf(slotOf('a', within(aBox, box), ka, from), slotOf('b', within(bBox, box), kb, round3(wipe + WIPE)), box, wipe), tagOf(s.a.label, s.heading, false, ' cut', `${ti};${mid}`) + tagOf(s.b.label, s.heading, true, ' later', mid))
     }
-    case 'clip':
+    case 'clip': {
+      const from = round3(clipAt(t) - revealAt(s.kind, t.moves))
       // in its still's place, the after's frame exactly, its label at once
-      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
+      if (inPlace(t) && prev?.scene.kind === 'stills') return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', stillsShots(prev, area).zBox, t.clips[0], from), tagOf(s.label ?? '', s.heading, false, ' later', '--c:0.000s'))
       // a phone's portrait clip takes the full height, centred
-      return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area)), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
+      return screenOf(s.heading, r, NO_RING.clip, slotOf('clip', clipBox(t.clips[0], area), t.clips[0], from), tagOf(s.label ?? '', s.heading, false, '', `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`))
+    }
     case 'stills':
       return stillsBody(s, t, b, area, r)
     case 'status':

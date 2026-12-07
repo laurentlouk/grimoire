@@ -77,7 +77,7 @@ export type Timed = {
   silent?: string // why a line has no voice
   voiceSec: number // how long the line lasts: its wav, or its reading time when silent
   parts: Part[] // when each sentence is spoken
-  clips: { slot: string; file: string; sec: number; w?: number; h?: number }[] // w, h: the clip's picture, once probed
+  clips: { slot: string; file: string; sec: number; w?: number; h?: number; first?: string; last?: string }[] // w, h: the clip's picture, once probed; first, last: its first and last frames, as JPEG files, once the render has made them
   stills?: { slot: string; file: string }[] // a stills scene's pictures, from the storyboard's folder: the page carries them
   frames: number // the scene's length in frames, its chapter's title beat included when it opens the chapter
   start: number // its first frame in the reel
