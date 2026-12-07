@@ -691,8 +691,8 @@ export function resolveRepo(db, repo, repoAbs, rels = null) {
     const prod = !(srcNode ? isTest(srcNode) : from.is_test)
     // a bare call through a parameter or a local named like one of the file's module-level imports: the
     // local shadows the import (a function's locals are its own, never the file's). The import neither
-    // links the call nor makes it a dependency's (`heavyFiles(files, codeOf)` calling `codeOf(file)`, in a
-    // file that imports `codeOf`). An import inside a callable's scope is the local's own source.
+    // links the call nor makes it a dependency's (`renderAll(items, format)` calling `format(item)`, in a
+    // file that imports `format`). An import inside a callable's scope is the local's own source.
     const shadowed = !r.qual && r.from_type === LOCAL_CALL && b.names.get(r.name)?.inScope === false ? b.names.get(r.name) : null
     const bound = !r.qual && !shadowed && b.names.get(r.name)
     if (bound && bound.external) { dep(r); continue } // imported from a dependency
