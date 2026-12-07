@@ -1715,11 +1715,10 @@ lkout() { if lkmine; then rm -rf "$LKP.brk"; fi; } # leave the mutex: removed on
 lkbrk() { _r=; { read -r _r <"$LKP.brk/pid"; } 2>/dev/null; _bs=; [ "$_r" = "$1" ] && { [ -z "\${2:-}" ] || lkold "$LKP.brk" "$LKP.$$.b"; } && rm -rf "$LKP.brk"; } # <pid seen> [age]: another's mutex broken, its pid (and its age) read again right before
 lkin() { # one try at the mutex: 0 = in, 1 = another's, 2 = it cannot be made (or its pid not written), 3 = a stale one broken (try again at once)
   if mkdir "$LKP.brk" 2>/dev/null; then
-    if ( set -C; : >"$LKP.brk/pid" ) 2>/dev/null; then # its pid file created here, never over another's: the mutex is this shell's
-      if { echo $$ >"$LKP.brk/pid"; } 2>/dev/null && lkmine; then _bs=; return 0; fi
-      rm -rf "$LKP.brk"; return 2
-    fi
-    [ -e "$LKP.brk/pid" ] || { rmdir "$LKP.brk" 2>/dev/null; return 2; } # none there: it cannot be made; one there is another's, who made the mutex a moment before (this mkdir said it made it)
+    ( set -C; { echo $$ >&3 || exit 3; } 3>"$LKP.brk/pid" ) 2>/dev/null; _wp=$? # its pid file created and written in one open, never over another's: 0 = the mutex is this shell's, 3 = created but not written
+    if [ "$_wp" = 0 ]; then lkmine && { _bs=; return 0; }; return 2; fi
+    if [ "$_wp" = 3 ]; then rm -rf "$LKP.brk"; return 2; fi
+    [ -e "$LKP.brk/pid" ] || return 2 # none there: it cannot be made, or another made the mutex a moment before and has not created its pid yet (left to the age rule); one there is another's (this mkdir said it made it)
   fi
   lkmine && return 0 # already this shell's: its trap ran inside a section
   [ -d "$LKP.brk" ] || return 2 # gone again (tried again at once), or it cannot be made
@@ -2355,7 +2354,7 @@ now() { _n=$(date +%s 2>/dev/null); case "$_n" in ''|*[!0-9]*) _n=0 ;; esac; ech
 NAPS=1; sleep 0.01 2>/dev/null && NAPS=20; I=0; CLK=1; [ "$(now)" = 0 ] && CLK=0
 nap() { I=$((I + 1)); sleep 0.05 2>/dev/null || sleep 1; }
 tick() { if [ "$CLK" = 1 ]; then now; else echo $((I / NAPS)); fi; } # seconds: the clock, or the naps taken where date +%s does not work
-own() { mkdir "$1" 2>/dev/null && ( set -C; echo $$ > "$1/pid" ) 2>/dev/null; } # <dir>: made, and its pid file created here, never overwritten (a mkdir that lost the race can still say it made it)
+own() { mkdir "$1" 2>/dev/null || return 1; ( set -C; { echo $$ >&3 || exit 3; } 3>"$1/pid" ) 2>/dev/null; } # <dir>: 0 = made, its pid file created here and written in that one open; 3 = created here but not written (still this shell's); else another's (a mkdir that lost the race can still say it made it)
 brk() { own "$B"; }
 relb() { [ "$(cat "$B/pid" 2>/dev/null)" = $$ ] && mv "$B" "$B.$$" 2>/dev/null && rm -rf "$B.$$"; }
 staleb() { _q=$(cat "$B/pid" 2>/dev/null)
@@ -2380,7 +2379,7 @@ while :; do
       [ "$P" = "$SEEN" ] || { SEEN=$P; TS=$N; }
       if { [ -n "$P" ] && ! kill -0 "$P" 2>/dev/null; } || [ $((N - TS)) -ge "$LS" ]; then [ "$(cat "$L/pid" 2>/dev/null)" = "$P" ] && rm -rf "$L"; fi
     fi
-    own "$L" && HELD=1
+    own "$L"; case $? in 0|3) HELD=1 ;; esac # held even with its pid not written: with none in it, the lock is broken after LS
     relb
     [ "$HELD" = 1 ] && break
   fi
@@ -7261,4 +7260,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 73860c2b8a76944e02a69738b1b30d6f23fb78d541f191ae34e66617aed5b9ef · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 3e5006d2ab41350eb5457ffb586330b5f11ca2821990e8b07f03372bb6df71ea · do not edit: scripts/build-engine.mjs

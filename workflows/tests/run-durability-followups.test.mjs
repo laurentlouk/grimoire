@@ -12,6 +12,8 @@
 //        broke live locks at once; without `date +%s` the wait never ended; a run directory with a
 //        backslash in its path lost landed.jsonl's dedupe (`awk -v`); waiters that removed a stale
 //        mutex at once let two writers in around a dead lock (the late remove took a fresh mutex)
+//        (U-6g) a writer whose pid write failed counted the lock it made as not held: it waited on
+//        its own lock, then wrote without it
 //   U-7  a task a replan invented was absorbed from the checkpoint only: another machine redid it
 //   U-8  a local checkpoint behind a newer marker kept its counters, with no way to take the marker's
 //   U-9  the final flush carried at most 8 landed details: the rest never reached landed.jsonl
@@ -372,6 +374,30 @@ exec ${which('rm')} "$@"
   for (const [shell, ids] of await u6e) ok(ids.length === 3 && new Set(ids).size === 3, `${shell}: ${ids.length} lines for 3 tasks, each once (awk reads the path from ENVIRON, not -v)`)
   section('U-6f · a stale mutex is taken over by one waiter, never removed by two: a late remove cannot let two writers in around a dead lock')
   for (const [shell, { depth: d, entered, held, left }] of await u6f) ok(d === 1 && entered === 2 && held && !left, `${shell}: ${d} inside at most, ${entered}/2 got in, the dead lock broken through the held rm (${held}), nothing left (${!left})`)
+}
+
+// ══════════════ U-6g · a writer whose pid cannot be written still holds the lock it made ══════════════
+// The writer creates the lock's pid file with noclobber and writes its pid through that same open. A
+// write that fails (a full disk) leaves the file empty and the lock still this writer's: it holds it,
+// and the lock, with no pid in it, is broken after GRIMOIRE_LOCK_STALE like any lock held by no pid.
+// Taking that failed write for a lock not held kept the writer waiting on its own lock, then writing
+// without it at twice the stale age. The failing write is an `echo` that fails for this shell's pid
+// while the writer takes the lock (no shell lets a file be created and its write fail on demand).
+{
+  const WRITER = readFileSync(new URL('../scripts/journal-writer.sh', import.meta.url), 'utf8')
+  const FAILPID = 'echo() { if [ "${PF:-}" = 1 ] && [ "$1" = "$$" ]; then return 1; fi; command echo "$@"; }\n'
+  const failing = WRITER.replace('own "$L"', () => '{ PF=1; own "$L"; _pf=$?; PF=; (exit $_pf); }')
+  section('U-6g · a pid write that fails: the writer holds the lock it made at once, and leaves it with no pid')
+  ok(failing !== WRITER, 'the writer takes its lock with own "$L"')
+  const runs = await Promise.all(SHELLS.map(async (shell) => {
+    const D = fresh('nopid'), LOG = join(D, 'held.log')
+    const text = retarget(script, D).replace('\n. "$W"\n', () => `\n${FAILPID}${failing}`).replace('PREV=$(sed', () => `echo "held $HELD" >> '${LOG}'\nPREV=$(sed`)
+    const t0 = Date.now()
+    await runAsync(SH[shell], text, { GRIMOIRE_LOCK_STALE: '3' })
+    const pid = join(D, '.lock', 'pid')
+    return [shell, { held: existsSync(LOG) ? readFileSync(LOG, 'utf8').trim() : '', sec: (Date.now() - t0) / 1000, pid: existsSync(pid) ? readFileSync(pid, 'utf8') : null }]
+  }))
+  for (const [shell, { held, sec, pid }] of runs) ok(held === 'held 1' && sec < 3 && pid === '', `${shell}: ${held || 'no mark'} after ${sec.toFixed(1)} s (the stale age is 3 s), the lock left with an empty pid for the next writer to break (${JSON.stringify(pid)})`)
 }
 
 // ══════════════ U-7 · a task a replan invented, from the marker ══════════════
