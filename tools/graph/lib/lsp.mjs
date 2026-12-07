@@ -12,7 +12,7 @@
 //               across files sees syntax only. The project's own plugin is the repository's to write, so
 //               its servers start only from the copy the user installed, as Claude Code starts them.
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, statSync, lstatSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -32,6 +32,29 @@ const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')) } cat
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const shq = (s) => `'${String(s).replaceAll("'", "'\\''")}'`
 const real = (p) => { try { return realpathSync(p) } catch { return path.resolve(p) } }
+// The plugin's and marketplace's names go into the commands the user runs, and its source is the folder
+// `--write` writes to. An existing marketplace.json is the repository's to write, so each must be plain:
+// a letter or digit, then letters, digits, `.`, `_` or `-`. Such a name holds nothing a shell reads and
+// no `..` that leaves the folder. Anything else is refused, before a command is printed or a file written.
+const PLAIN = /^[a-z0-9][a-z0-9._-]*$/i
+const plain = (what, s) => {
+  if (typeof s === 'string' && PLAIN.test(s)) return s
+  throw new Error(`${what} ${JSON.stringify(s)} is not a plain name (letters, digits, '.', '_', '-'): lsp plugin writes nothing`)
+}
+// A path the plugin is written to goes through no symbolic link below the project root (below the plugin
+// folder when --dir puts it elsewhere): the repository can point one anywhere, and mkdir and write follow
+// it. Checked when planning, and again just before each write.
+const outside = (rel) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
+function noLink(root, base, abs) {
+  const from = outside(path.relative(root, base)) ? base : root
+  let at = from
+  for (const part of path.relative(from, abs).split(path.sep).filter(Boolean)) {
+    at = path.join(at, part)
+    let st
+    try { st = lstatSync(at) } catch { return } // the rest does not exist yet: mkdir makes plain folders
+    if (st.isSymbolicLink()) throw new Error(`${posix(path.relative(root, at))} is a symbolic link: lsp plugin writes nothing through one`)
+  }
+}
 
 // ── lsp plugin ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -71,8 +94,12 @@ export function planPlugin(root, repos, { dir = PLUGIN_DIR, name = null } = {}) 
   const entry = (market?.plugins || []).find((p) => typeof p?.source === 'string' && existsSync(path.join(base, p.source, '.lsp.json'))) || null
   const plugin = name || entry?.name || `${slugOf(path.basename(mainCheckout(root) || root))}-lsp`
   const marketName = market?.name || plugin
+  plain('the plugin name', plugin)
+  plain('the marketplace name', marketName)
   const source = entry?.source || `./${plugin}`
   const pdir = path.join(base, source)
+  const inside = path.relative(base, pdir)
+  if (!inside || outside(inside)) throw new Error(`the plugin's source ${JSON.stringify(source)} is not a folder inside ${posix(path.relative(root, base)) || '.'}: lsp plugin writes nothing`)
   const roots = cargoRoots(root, repos)
   const deep = roots.filter((c) => c.depth > RUST_DEPTH)
   const current = readJson(path.join(pdir, '.lsp.json'))
@@ -99,6 +126,7 @@ export function planPlugin(root, repos, { dir = PLUGIN_DIR, name = null } = {}) 
     : { name: marketName, owner: { name: path.basename(mainCheckout(root) || root) }, metadata: { description: 'Claude Code plugins of this project, written by grimoire setup.' }, plugins: [listing] }
   const file = (rel, value, { once = false } = {}) => {
     const abs = path.join(base, rel)
+    noLink(root, base, abs)
     const text = typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`
     const had = existsSync(abs) ? readFileSync(abs, 'utf8') : null
     const parsed = (t) => { try { return JSON.parse(t) } catch { return undefined } }
@@ -125,6 +153,7 @@ export function planPlugin(root, repos, { dir = PLUGIN_DIR, name = null } = {}) 
 export function writePlugin(plan) {
   for (const f of plan.files) {
     if (f.status === 'same') continue
+    noLink(plan.root, plan.dir, f.abs)
     mkdirSync(path.dirname(f.abs), { recursive: true })
     writeFileSync(f.abs, f.text)
   }
