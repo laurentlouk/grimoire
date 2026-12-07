@@ -17,6 +17,12 @@ Abuse vectors: scraping, harassment, gaming any scoring or economy the product h
 
 **A new limit, quota or check** holds on EVERY path that reaches the guarded action: retries, auto-resend, background jobs, batch and admin endpoints, a second client or tool surface. It runs BEFORE every use of what it guards, on the same reading of the input (a text filter in front of a parser that splits differently guards nothing). One path that skips it, or one use that runs first, is a major.
 
+**A new fail-closed check** (an empty-result guard, a strict validator, an alert threshold) is the converse case. List the legitimate inputs that reach its failing branch: empty, deleted-only, binary-only, first run, zero traffic. One that fails it is a major until it is excluded. An alert that fires in a normal quiet period is the same defect.
+
+**A tightened invariant on a stored record:** race the record's other writers against the guarded path. A writer that reads the whole record and writes it back after the guard has moved on restores a stale value, which is a major.
+
+**A retry or re-decide path:** replay it as if the previous attempt landed (a re-send after a lost answer, a timeout after the commit, a redelivery). A path that applies twice is a major. A double debit of a balance, inventory or currency is at least a major, however narrow.
+
 **Code that reads what someone else wrote** (a repository's files, an upload, a payload):
 
 - Time the hostile shapes the `tdd` skill lists under *Input you do not control* (overlapping quantifiers, deep nesting, a list scanned per item, expansion with no budget, a cache keyed by a path's spelling, fan-out), at a size where quadratic work takes seconds.
