@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.83.1 — The code graph: a parameter or a local named like an import shadows it, so its calls are never linked to the import
+
+- **The bug.** A function's parameter can carry the name of a function the file imports: `heavyFiles(firstLoad, codeOf)`, calling `codeOf(file)`, in a file that imports `codeOf`. The call is the parameter's. The index linked it to the imported function, at the confidence `import`, which counts as resolved by syntax, not as a name guess. A language server asked for its definition answers the parameter (found by `graph.mjs lsp check` on a hub).
+- **The rule** (`lib/resolve.mjs`). A bare call through a parameter or a local named like one of the file's module-level imports is never linked to that import, nor counted as a dependency's call. It stays unlinked, a possible caller to read. A local's scope is its function's, never the file's, so such a binding is always an inner one.
+- **An import inside the function is the local's own.** `const { disconnect } = await import('../session')`, or a `require` in a function, binds the local it names: its call still links to that file's definition. The extractor marks an import found in a callable's scope (`lib/extract.mjs`, the import's `local` flag). The index schema is 31: an older index is rebuilt.
+- **Tests** (`tools/graph/tests/graph.test.mjs`): in TypeScript, a parameter and a destructured local shadowing an import, beside a call through the import itself, which still links. The shadowed calls stay possible callers, and none counts as a dependency's. In Python, a parameter shadowing an imported task. The four fail on the previous resolver; the dynamic import's link still holds.
+
 ## 0.83.0 — Styled reels 3, screens full frame: a lead-in, the wipe from before to after, and the cursor's ring on what changed
 
 A screen filled the frame, but it showed its before and after side by side, and nothing pointed at what changed. Now a screen leads in, shows its before, wipes to its after in place, and rings what changed. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 3 of 5 (D5, D11).

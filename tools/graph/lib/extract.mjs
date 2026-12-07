@@ -141,7 +141,9 @@ export function extract(tree, lang, isTestFile, file = null) {
     if (ctx.locals) { const ls = localsOf(node); for (let i = 0; i < ls.length; i++) ctx.locals.add(varName(ls[i])) }
 
     const found = spec.imports[t] ? spec.imports[t](node).filter((i) => i && i.source) : NO_IMPORTS
-    for (const i of found) imports.push({ ...i, names: (i.names || []).filter(Boolean), line })
+    // an import inside a callable's scope (`const { load } = await import('./x')`, a `require` in a
+    // function) binds a local of its own: never one a call through that local shadows (resolve.mjs)
+    for (const i of found) imports.push({ ...i, names: (i.names || []).filter(Boolean), line, ...(ctx.locals ? { local: true } : {}) })
 
     const call = !found.length && spec.calls[t] // `require('x')` is an import, not a call
     if (call) {
