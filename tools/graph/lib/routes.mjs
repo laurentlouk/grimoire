@@ -15,9 +15,9 @@
 // route's own path, so matching compares hashes, and an answer shows the route's template, never
 // the call's text. A query string, a fragment, a scheme and a host are dropped before anything is
 // read; a part the code fills in is one unknown segment, a leading one an unknown prefix. A URL with a
-// scheme and a host is another site's: an HTTP call at most, never a screen of this app. A path the
-// code compares with a value (`pathname === '/x'`, a switch's case, `p.startsWith('/x')`) reads where
-// the user is and goes nowhere: no ref.
+// scheme and a host is another site's: an HTTP call at most, never a screen of this app (a deep link in
+// the app's own scheme included, unread). A path the code compares with a value (`pathname === '/x'`,
+// a switch's case, `p.startsWith('/x')`) reads where the user is and goes nowhere: no ref.
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { familyOf } from './langs.mjs'
@@ -138,7 +138,8 @@ const SCREEN_PLATFORM = /\.(web|ios|android|native)$/
 const SCANNED = new Set([...STRINGS_LIST(), 'call_expression', 'call', 'method_invocation', 'jsx_self_closing_element', 'jsx_opening_element', 'binary_expression', 'binary_operator'])
 const SKIP = new Set(['literal_type', 'import_statement', 'import_declaration', 'import_from_statement', 'import_spec_list', 'import_spec', 'comment', 'line_comment', 'block_comment'])
 
-// A URL with a scheme and a host (`https://store.example.com/search`): another site's address
+// A URL with a scheme and a host (`https://store.example.com/search`): another site's address. A deep
+// link in the app's own scheme (`myapp://settings`) is not read either: the graph knows no scheme as the app's
 const ABSOLUTE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//
 // A path the code compares with a value (where the user is, the path a request came in on) reads the
 // route and never goes to it: an operand of `===`, `!==`, `==` or `!=`, a switch's case, or the argument
