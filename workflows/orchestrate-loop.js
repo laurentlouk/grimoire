@@ -2196,8 +2196,9 @@ const PR_VIEW_JQ = String.raw`"\(.headRefName // "") \(.isDraft) " + ((([(.body 
 // the mutex at once (on every one of 40 rounds of six). The pid is read back before anything is
 // done (a write that fails is a mutex not entered, removed again) and read again right before the
 // lock is removed or rewritten: a holder whose mutex was broken meanwhile backs off and touches
-// nothing. A mutex with no pid is removed only by the age rule below: it may be another's, made a
-// moment before. In it the owner line is read again and compared whole (holder, time, kind) with
+// nothing. A mutex with no pid that a shell can write is removed only by the age rule below: it may
+// be another's, made a moment before; one no pid can be created in is removed again at once. In it
+// the owner line is read again and compared whole (holder, time, kind) with
 // the one the waiter judged; a release compares holder and kind (the time is the heartbeat's) and,
 // finding no lock, removes nothing. Two waiters that saw the same dead holder once both removed
 // the lock, the slower one a fresh holder's; a release once raced a takeover (the gate's removed a
@@ -2235,7 +2236,7 @@ lkin() { # one try at the mutex: 0 = in, 1 = another's, 2 = it cannot be made (o
     ( set -C; { echo $$ >&3 || exit 3; } 3>"$LKP.brk/pid" ) 2>/dev/null; _wp=$? # its pid file created and written in one open, never over another's: 0 = the mutex is this shell's, 3 = created but not written
     if [ "$_wp" = 0 ]; then lkmine && { _bs=; return 0; }; return 2; fi
     if [ "$_wp" = 3 ]; then rm -rf "$LKP.brk"; return 2; fi
-    [ -e "$LKP.brk/pid" ] || return 2 # none there: it cannot be made, or another made the mutex a moment before and has not created its pid yet (left to the age rule); one there is another's (this mkdir said it made it)
+    [ -e "$LKP.brk/pid" ] || { [ -w "$LKP.brk" ] || rmdir "$LKP.brk" 2>/dev/null; return 2; } # none there: one no pid can be created in is removed again; a writable one may be another's, made a moment before, its pid not created yet (left to the age rule); one there is another's (this mkdir said it made it)
   fi
   lkmine && return 0 # already this shell's: its trap ran inside a section
   [ -d "$LKP.brk" ] || return 2 # gone again (tried again at once), or it cannot be made

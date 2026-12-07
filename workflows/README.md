@@ -1393,8 +1393,9 @@ happens under one second lock, the mutex `<lock>.brk`, taken as the journal's lo
 - The mutex holds its holder's pid. The pid is read back before anything is done, and read
   again right before the lock is removed or rewritten. A holder whose mutex was broken meanwhile
   backs off and touches nothing.
-- A mutex with no pid is removed only by the age rule: it may be another's, made a moment
-  before, whose pid is not created yet.
+- A mutex with no pid that the shell can write is removed only by the age rule: it may be
+  another's, made a moment before, whose pid is not created yet. One no pid can be created in
+  (no shell can write it) is removed again at once.
 - Inside the mutex, the owner line is read again and compared whole before the lock is touched,
   and a takeover takes the lock in the same section. Two waiters that saw the same dead holder
   once both removed the lock, the slower one a fresh holder's; a release once raced a takeover.

@@ -94,7 +94,17 @@ test('startDevServer\'s stop() sends no signal once the shell has exited and its
   assert.equal((await fetch(`${server.origin}/terms`)).status, 200)
   const [shell, served] = readFileSync(pids, 'utf8').trim().split('\n').map(Number)
   writeFileSync(go, '')
-  await waitFor(() => !alive(shell) && !alive(served)) // the shell stopped its server, then exited
+  // Gone, not only exited: the shell is node's own child, its exit seen once node collects it, and the
+  // server is collected by the shell's `wait` (a zombie still keeps the group's id)
+  const gone = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  }
+  await waitFor(() => gone(shell) && gone(served)) // the shell stopped its server, then exited
   const sent = []
   const kill = process.kill
   process.kill = (pid, signal) => {

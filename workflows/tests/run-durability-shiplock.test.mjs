@@ -15,8 +15,8 @@
 //         gates (and ships) built with the file that answer after another switched the run: the same
 //   SL-6  the seal finds the file missing: sent again inline, the marker sealed
 //   SL-7  lkin alone, in every shell: its pid is written in the open that created it; a pid write that
-//         fails leaves no mutex; another's fresh mutex with no pid yet, which this shell's mkdir said it
-//         made (uutils'), is left to the age rule, never removed
+//         fails leaves no mutex; another's live mutex, which this shell's mkdir said it made (uutils'),
+//         is another's; a mutex no pid can be created in is removed again at once
 // The scripts run for real against a temp git sandbox with a fake gh (the lock windows themselves, in
 // both modes and every shell, are run-durability-final's F-6).
 
@@ -261,7 +261,7 @@ for (const [id, shell, what, setup] of [
     return { rc: Number(m[1]), dir: m[2] === '1', pid: m[3] ?? null, self: m[4] ?? null, out }
   }
   for (const shell of SHELLS) {
-    section(`SL-7 · [${shell}] lkin, one try at the mutex: its pid in the open that created it, a mutex with no pid left to the age rule`)
+    section(`SL-7 · [${shell}] lkin, one try at the mutex: its pid in the open that created it`)
     const free = once(shell, fresh('lkin'))
     ok(free.rc === 0 && free.dir && free.pid === free.self, `a free mutex: in (0), its pid this shell's (${free.out})`)
     const unwritten = once(shell, fresh('lkin'), FAILPID)
@@ -270,15 +270,16 @@ for (const [id, shell, what, setup] of [
     mkdirSync(join(D, 'lk.brk')); writeFileSync(join(D, 'lk.brk', 'pid'), `${process.pid}\n`)
     const busy = once(shell, D, '', LYING)
     ok(busy.rc === 1 && busy.dir && busy.pid === String(process.pid), `another's live mutex, this mkdir saying it made it: another's (1), its pid untouched (${busy.out})`)
-    if (process.getuid?.() === 0) { ok(true, 'another\'s fresh mutex with no pid yet: skipped as root (a directory it cannot write is how the test fails the create)'); continue }
-    // Another made the mutex a moment before and has not created its pid yet; this shell's mkdir says
-    // it made it, and its create fails (here: a directory it cannot write; in a race, another's pid
-    // there at the create, removed by the time it looks). Removing it would take another's mutex.
+    if (process.getuid?.() === 0) { ok(true, 'a mutex no pid can be created in: skipped as root (root writes any directory)'); continue }
+    // A mutex no pid can be created in (no shell can write it) is of no use to anyone: removed again at
+    // once, the take ending in LOCK error (final's F-6, under umask 777). A writable one with no pid may
+    // be another's, made a moment before, its pid not created yet: it is left to the age rule. That
+    // case is checked by reading: no shell fails a create in a directory it can write on demand.
     const E = fresh('lkin')
     mkdirSync(join(E, 'lk.brk')); chmodSync(join(E, 'lk.brk'), 0o555)
-    const fresh0 = once(shell, E, '', LYING)
-    if (existsSync(join(E, 'lk.brk'))) chmodSync(join(E, 'lk.brk'), 0o755) // gone: removed by this shell
-    ok(fresh0.rc === 2 && fresh0.dir, `another's fresh mutex with no pid yet, this mkdir saying it made it, its create failing: not in (2), the mutex left to the age rule (${fresh0.out})`)
+    const shut = once(shell, E, '', LYING)
+    if (existsSync(join(E, 'lk.brk'))) chmodSync(join(E, 'lk.brk'), 0o755)
+    ok(shut.rc === 2 && !shut.dir, `a mutex no pid can be created in, this mkdir saying it made it: not in (2), removed again at once (${shut.out})`)
   }
 }
 

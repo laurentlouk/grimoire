@@ -397,7 +397,8 @@ exec ${which('rm')} "$@"
     const pid = join(D, '.lock', 'pid')
     return [shell, { held: existsSync(LOG) ? readFileSync(LOG, 'utf8').trim() : '', sec: (Date.now() - t0) / 1000, pid: existsSync(pid) ? readFileSync(pid, 'utf8') : null }]
   }))
-  for (const [shell, { held, sec, pid }] of runs) ok(held === 'held 1' && sec < 3 && pid === '', `${shell}: ${held || 'no mark'} after ${sec.toFixed(1)} s (the stale age is 3 s), the lock left with an empty pid for the next writer to break (${JSON.stringify(pid)})`)
+  // held 1 only where the lock counts as held: a writer that took it for not held marks held 0, at twice the stale age
+  for (const [shell, { held, sec, pid }] of runs) ok(held === 'held 1' && pid === '', `${shell}: ${held || 'no mark'} after ${sec.toFixed(1)} s (the stale age is 3 s), the lock left with an empty pid for the next writer to break (${JSON.stringify(pid)})`)
 }
 
 // ══════════════ U-7 · a task a replan invented, from the marker ══════════════
