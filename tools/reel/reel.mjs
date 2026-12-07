@@ -4871,7 +4871,8 @@ function inStoryboard(facts) {
     switch (chapter) {
       case 'summary':
         return [
-          { kind: 'title', id: 'summary-title', ...persona('summary'), ...words, tab: 'Video in', heading: '', sub: '' },
+          // the opening types the intent live (spec D6): a prototype that records none has no prompt
+          { kind: 'title', id: 'summary-title', ...persona('summary'), ...words, tab: 'Video in', heading: '', sub: '', ...(facts.intent ? { prompt: facts.intent } : {}) },
           { kind: 'stats', id: 'summary-decisions', ...persona('summary'), ...words, label: '', heading: '', items: [stat(String(d.total), 'decisions', 'slate'), stat(String(d.sourced), 'settled by a source', 'green'), stat(String(d.recommendations), d.recommendations === 1 ? 'recommendation' : 'recommendations', d.recommendations ? 'amber' : 'mute'), stat(String(d.oneWay), d.oneWay === 1 ? 'one-way door' : 'one-way doors', d.oneWay ? 'red' : 'mute')] },
           { kind: 'stats', id: 'summary-built', ...persona('summary'), ...words, label: '', heading: '', items: [builtStat('a'), builtStat('b')] },
         ]
@@ -6623,4 +6624,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 3657b9bd8ea824cccaddf3d656e4f8387c99ef09080263277cbd3c4db9b20c0a · body 59f2026c8aea7b35ef4d0e2c24ae0f71b1a0f8ccfd7e87f7ec3077a3f61cdbde · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 8d72436d3f80880df72b4b7cb58d4618df259eba3706e5f630bab7134eb209d8 · body 0cc8b7d07e96418c0a84c3e14c4dcc9da9c454384d233e94a147fde78f953513 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
