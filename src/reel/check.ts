@@ -36,8 +36,13 @@ const ENGINE_FILE = fileURLToPath(import.meta.url)
 /** The reference's clips: FFmpeg's test sources, made at each check, one per clip the reel names. */
 const REFERENCE_SOURCES = ['testsrc', 'testsrc2', 'smptebars']
 const REFERENCE_CLIP_SECONDS = 1
-/** The reference's still pictures: one frame of a test source each, made at each check; a phone screen, then a full-length page that pans. */
-const REFERENCE_STILL_SIZES = ['180x320', '120x480']
+/**
+ * The reference's still pictures, made at each check (spec D11): a phone screen, one frame of a test
+ * source, before; the same frame after, with one box drawn on it. Of one size and differing in one
+ * box, so the page draws its ring and the check pins it.
+ */
+const REFERENCE_STILL = 'testsrc=size=180x320:rate=10'
+const REFERENCE_STILL_CHANGES = [null, 'drawbox=x=36:y=150:w=72:h=40:color=0x2a6fdb:t=fill']
 const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
@@ -229,8 +234,8 @@ async function renderReference(work: string, render: RenderReel, env: NodeJS.Pro
   for (const [i, still] of stillsOf(reel).entries()) {
     const file = join(work, still)
     mkdirSync(dirname(file), { recursive: true })
-    const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
-    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=${REFERENCE_STILL_SIZES[i % REFERENCE_STILL_SIZES.length]}:rate=10`, '-frames:v', '1', '-threads', PIN_THREADS, file], env)
+    const change = REFERENCE_STILL_CHANGES[i % REFERENCE_STILL_CHANGES.length]
+    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', REFERENCE_STILL, ...(change ? ['-vf', change] : []), '-frames:v', '1', '-threads', PIN_THREADS, file], env)
   }
   const file = join(work, STORED_MP4)
   const code = await render(copy, file)

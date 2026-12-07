@@ -1022,8 +1022,13 @@ const ENGINE_FILE = fileURLToPath(import.meta.url)
 /** The reference's clips: FFmpeg's test sources, made at each check, one per clip the reel names. */
 const REFERENCE_SOURCES = ['testsrc', 'testsrc2', 'smptebars']
 const REFERENCE_CLIP_SECONDS = 1
-/** The reference's still pictures: one frame of a test source each, made at each check; a phone screen, then a full-length page that pans. */
-const REFERENCE_STILL_SIZES = ['180x320', '120x480']
+/**
+ * The reference's still pictures, made at each check (spec D11): a phone screen, one frame of a test
+ * source, before; the same frame after, with one box drawn on it. Of one size and differing in one
+ * box, so the page draws its ring and the check pins it.
+ */
+const REFERENCE_STILL = 'testsrc=size=180x320:rate=10'
+const REFERENCE_STILL_CHANGES = [null, 'drawbox=x=36:y=150:w=72:h=40:color=0x2a6fdb:t=fill']
 const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
@@ -1191,8 +1196,8 @@ async function renderReference(work, render, env, reelFile) {
   for (const [i, still] of stillsOf(reel).entries()) {
     const file = join(work, still)
     mkdirSync(dirname(file), { recursive: true })
-    const source = REFERENCE_SOURCES[i % REFERENCE_SOURCES.length]
-    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `${source}=size=${REFERENCE_STILL_SIZES[i % REFERENCE_STILL_SIZES.length]}:rate=10`, '-frames:v', '1', '-threads', PIN_THREADS, file], env)
+    const change = REFERENCE_STILL_CHANGES[i % REFERENCE_STILL_CHANGES.length]
+    await checkFfmpeg(['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', REFERENCE_STILL, ...(change ? ['-vf', change] : []), '-frames:v', '1', '-threads', PIN_THREADS, file], env)
   }
   const file = join(work, STORED_MP4)
   const code = await render(copy, file)
@@ -7403,4 +7408,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 5c0f268c14d485e7a4632ffbbb439fe2aa042f5d9525a29e93c9cf3957bebaaa · body 46bda3e05d4cb4b94ac96a129a38a77c8122545eab484de6abb044b6473b4347 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e4dc33bd9ceff7a441b53c8fa49a5daff1cecef667121accbe3da6f304372745 · body 65f346893a74667b994e2f68d553e2390307292235baf1d2522d0952c0e749d7 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
