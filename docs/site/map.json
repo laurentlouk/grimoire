@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "title": "grimoire map",
-  "lede": "A spellbook for coding agents: portable skills, a roster of agents, a memory, and a build loop that learns from every pull request.",
+  "lede": "A spellbook for coding agents: portable skills, a roster of agents, a memory, a build loop that learns from every pull request, and a dark factory you steer with two videos.",
   "install": [
     { "label": "Add the marketplace", "command": "/plugin marketplace add laurentlouk/grimoire" },
     { "label": "Install the plugin", "command": "/plugin install grimoire@grimoire" },
@@ -118,6 +118,14 @@
       "summary": "Design it yourself, then orchestrate starts the loop: it builds each issue test-first, reviews it with its own panel, and opens the PRs. Crystallize learns from them after the run.",
       "skills": ["setup", "roast", "to-plan", "to-issues", "orchestrate", "crystallize", "logs"],
       "also": { "tdd": "inside the loop", "review": "inside the loop", "verify": "inside the loop, on runnable repos", "land": "takes its ready PRs to the merge", "adaptive-replanning": "explains a replan" },
+      "inside": true
+    },
+    {
+      "id": "factory",
+      "name": "Let the factory build it",
+      "summary": "Give the factory an intent. It prototypes A and B and pitches them in a video. You pick one, it builds it unattended, then a second video shows what you got, and your notes on the review page become issues.",
+      "skills": ["setup", "factory", "land", "crystallize"],
+      "also": { "prototype": "A and B, inside the factory", "sigma": "each prototype's screens, for the videos", "to-plan": "on the picked spec, inside the factory", "to-issues": "on the picked spec, inside the factory", "orchestrate": "builds the pick unattended", "tdd": "inside the loop", "review": "inside the loop", "roast": "when a note on video out is architectural" },
       "inside": true
     }
   ],

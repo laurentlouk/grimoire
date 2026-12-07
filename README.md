@@ -13,7 +13,8 @@ Open-source [Agent Skills](https://platform.claude.com/docs/en/agents-and-tools/
 
 - an agent roster (`AGENTS.md`);
 - curated memory (`memory/`);
-- an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills.
+- an unattended build loop (`workflows/`) that ends every run by crystallizing what it learned back into the skills;
+- a [dark factory](#-the-dark-factory-decide-on-two-videos) (`/grimoire:factory`): it pitches two prototypes in a video, builds the one you pick, and shows you the result in a second video.
 
 Stack-agnostic, tracker-agnostic (Jira, Linear, GitHub Issues, or other).
 
@@ -40,6 +41,9 @@ It explores the repositories and proposes, in one screen:
 - the memory stores, seeded only with facts found in your docs;
 - the roster (`AGENTS.md`);
 - the loop's `repos` configuration;
+- the trackers the team's briefing reads, through read-only official tools;
+- the design source (Sigma or Figma), and the look the videos wear;
+- a language server plugin per language, checked from the project root;
 - the lines to add to `CLAUDE.md`.
 
 Nothing is written until you say yes, and nothing existing is overwritten. A session-start hint points at it while the project has no roster.
@@ -94,6 +98,8 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 /land                # take a reviewed PR to its merge: CI, conflicts, every thread answered; a person merges
 /crystallize         # after the PR: patch/create skills, add memory facts, sync docs, one reviewable PR
 /orchestrate {specPath, planPath, project, repos}   # or run the whole build half unattended
+/grimoire:factory <intent>    # the dark factory: A and B pitched in a video, you pick, it builds, a second video shows the result
+/grimoire:prototype <intent>  # two throwaway prototypes, A and B, from a self-roast that asks nothing
 /grimoire:logs       # what the loop decided, and why: a local HTML report of every run
 /grimoire:graph      # the code graph as a local HTML page: architecture, system map, file map, neighbourhoods, hotspots, docs
 /grimoire:architecture  # an architecture diagram the code backs: drafted from the graph, refined from the code, checked
@@ -126,6 +132,28 @@ roast → to-plan → to-issues → build ⇄ verify + review → land → cryst
 
 There is nothing to paste into `CLAUDE.md`. The rule is carried by the skills that ask (`roast`, `to-plan`, `to-issues`, `implement`, `launch-agent`, `setup`), the team-agent template, every scout and the reviewer, and the loop's briefs and dispatch header. So no project can miss it.
 
+## 🏭 The dark factory: decide on two videos
+
+You give an intent. The factory takes it to a built feature, and you decide twice, each time on a video. Everything in between runs without a question.
+
+```text
+/grimoire:factory <intent>
+```
+
+1. **Two prototypes, A and B.** The `prototype` skill answers its own design questions. Each answer names its source, or is marked as a recommendation. A and B differ only where it was least sure. It builds both on local branches, each under a time and token cap.
+2. **Video in pitches them.** Its chapters: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call. With Sigma set up, it shows the screens each prototype reaches, still and in motion. The bill estimates each variant from this machine's past runs.
+3. **You pick: A, B or neither.** A hook records your answer. Another refuses any build on a variant you did not pick, and no setting turns either off. Neither starts a new round, with your notes as its sources.
+4. **It builds the pick, unattended.** It runs `to-plan` and `to-issues`, then `orchestrate`: test-first, gated by the review panel. When the loop's own estimate is over 1.5 times video in's, it asks first.
+5. **Video out shows what you got.** Its chapters include what you got, the app running, what changed on screen (before and after), the changes to the plan, what was added that the design did not ask for, what was hard, the quality, and the bill.
+6. **You leave notes on the review page.** It plays each video by chapter, with that chapter's cards under it. A cosmetic or functional note becomes an issue, on your yes. An architectural one goes back to `roast`, then to a new video in.
+
+How the videos are made (`tools/reel`):
+
+- **From the files, by scripts.** A script turns the prototype or the run into facts and a storyboard, never a model. A narrator agent writes only the words. A check refuses its storyboard if anything else changed.
+- **Rendered on your machine.** Chrome draws each chapter as a stage the camera moves across, with no network. FFmpeg places the recorded clips and writes the MP4. The voices are Kokoro, on your machine too.
+- **In your product's look.** Once Sigma has built a board, the videos can take an app's colours and fonts from its design system (`videos.look`). Where it lacks one, grimoire's fills the gap, and the render's report names it.
+- **The same every time.** The tools' versions are pinned. When Chrome, FFmpeg, Node or Kokoro changes, a reference reel renders again, and its frames are compared with the stored ones before any video renders.
+
 ## 🕸️ The code graph: research fast, then read the code
 
 The plugin ships a code graph (`tools/graph`). It parses every repository of the project with tree-sitter into a local SQLite graph of definitions and their relations: `CALLS`, `IMPORTS`, `EXTENDS` / `IMPLEMENTS`, `REFERENCES` for a function passed as a value, tests, and git co-change. It covers TypeScript/JavaScript, Python, Rust, Go, Java, Kotlin, C, C++, C#, Ruby, PHP and Swift.
@@ -148,6 +176,19 @@ It is a map for research, never the source of truth. Every answer is a `path:lin
 - hotspots by size and churn.
 
 Test code and ambiguous links are hidden until asked for, and unique-name matches are drawn dashed. `/grimoire:setup` proposes it; the reference is [`tools/graph/README.md`](tools/graph/README.md).
+
+### A language server settles what the graph guesses
+
+The graph matches names: it has no type checker. When two classes both define `save()`, it can only guess which one `order.save()` calls. A language server knows, because it reads the types as the compiler does. A Claude Code code intelligence plugin runs one per language, and agents reach it through the `LSP` tool.
+
+- **Who holds it.** Every agent that holds the graph: the scouts, the planner, the specialists and the team agents. The reviewer holds neither, since its verdict rests on the diff and the code alone. The drift check enforces both.
+- **What for.** The graph's weakest leads: a name guess, and a possible caller it could not link. `goToDefinition`, `findReferences` and `goToImplementation` answer them as the type checker sees the code.
+- **After each edit.** Implementers read the server's errors, and fix or rule out each one before they report done.
+- **Optional.** Without a plugin, or in a cloud session, agents read the code at each lead as before.
+
+`/grimoire:setup` proposes the official plugin for each language the repositories use. Some servers cannot see the code from the project root: rust-analyzer misses the crates of a hub that holds several repositories. For those, `graph.mjs lsp plugin` writes a plugin of the project's own. `graph.mjs lsp check` then starts each server as Claude Code would, and checks that it resolves calls from the root.
+
+The check never starts what the repository's own `.claude/lsp` folder names, except from the copy you installed. The official servers it reads from this machine's copy of the official marketplace. It refuses a server whose `env` changes which program runs (`PATH`, a preload, a compiler wrapper). The reference is [`tools/graph/README.md`](tools/graph/README.md#the-language-servers-beside-it-lsp-plugin-lsp-check).
 
 ### Architecture diagrams, backed by the code
 
@@ -308,6 +349,7 @@ Each worktree is its own checkout, but the project's settings are not per branch
 - **Cost fuse**: `maxCost` caps what a run really costs, in effective tokens with the cache included, read from Claude Code's transcripts after each journal flush. `maxOutputTokens` caps its output tokens. Both count across resumed sessions. At either cap the run stops dispatching, lets in-flight work settle and halts as `budget_exhausted`.
 - **Guard hook**: a `PreToolUse` hook denies pushes to protected branches, recursive deletes outside the project, and agent edits to the project's Claude settings and hooks (`hooks/README.md`). A seatbelt, not a sandbox.
 - **Pick gate**: a build on a prototype's spec waits for the owner's pick. One hook records the answer to the factory's pick question in `pick.json`; another refuses the launch until that pick names the spec's variant. No setting turns either off, and the guard refuses every tool's write to `pick.json` (`hooks/README.md`).
+- **Credentials masked**: a credential an agent quotes (a token, a key, a password in a URL) becomes `«redacted»` wherever the loop stores or publishes text: the journal, the run's files, the ledger and the PR bodies. Commands still run as written. The run counts what it masked, and the logs page and the briefing flag it, so the key gets rotated.
 - **Claims**: with `claim.identity` set, the loop assigns each issue to itself as it starts it, never builds an issue someone else has started, and hands back what it did not land.
 - **Cheap checks before expensive ones**: a haiku precheck rejects an empty or stubbed diff before any reviewer is paid. Each blocking finding is verified against the code before it buys a fix.
 - **Late is not dead**: an agent cannot be cancelled. So one past its time limit is waited for and its result accepted, never booked dead and retried into the checkout it is still writing. A writer that passes the hard limit fences its repo, and the run halts saying the agent may still commit.
@@ -365,7 +407,7 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`skills/manager`](skills/manager/SKILL.md) | The briefing: tracker issues ranked and grouped by what the team owes, by read-only scouts and a tested script |
 | [`skills/help`](skills/help/SKILL.md) | Which skill next: reads where the project stands (setup, specs, plans, open PRs, loop runs) and names one, read-only |
 | [`skills/writing`](skills/writing/SKILL.md) | The house style for what people and agents read, and how to rewrite a file without changing what it makes an agent do |
-| [`agents/`](agents) | scouts (`codebase-scout`, `reference-scout`, `contract-checker`, `tracker-scout`, `design-scout`, `security-scout`, `perf-scout`), the `reviewer`, and the specialists `migration-engineer` and `test-engineer` the loop can route tasks to |
+| [`agents/`](agents) | scouts (`codebase-scout`, `reference-scout`, `contract-checker`, `tracker-scout`, `design-scout`, `security-scout`, `perf-scout`), the `reviewer`, the loop's hands (`scribe`, `planner`), and the specialists `migration-engineer` and `test-engineer` the loop can route tasks to |
 | [`templates/`](templates) | the team-agent definition to copy per repository |
 | [`skills/implement`](skills/implement/SKILL.md) · [`skills/review`](skills/review/SKILL.md) | Build one issue through its team agent; gate it with the diverse-lens panel |
 | [`skills/verify`](skills/verify/SKILL.md) | Prove a branch on the real app before review: what the diff reaches, the touched features run like a user, claimed numbers measured against the base. Evidence, never a verdict |
@@ -374,7 +416,9 @@ Installed as a plugin, skills are called as `/grimoire:roast` (or just `/roast` 
 | [`AGENTS.md`](AGENTS.md) | The roster and the three learning stores |
 | [`workflows/`](workflows/README.md) | `orchestrate-loop.js` (engine, tested), `briefs/` and `personas/` (everything a dispatched agent reads) |
 | [`hooks/`](hooks/README.md) | the session-start hint and briefing headline, the `PreToolUse` guard, the pick gate and pick record, and the graph refresh after each subagent |
-| [`tools/graph/`](tools/graph/README.md) | the code graph: indexer, MCP server (`.mcp.json`), CLI, the page and its local server, research-only |
+| [`tools/graph/`](tools/graph/README.md) | the code graph: indexer, MCP server (`.mcp.json`), CLI, the page and its local server, research-only; `lsp plugin` and `lsp check` for the language servers beside it |
+| [`tools/reel/`](tools/reel) | the video engine: a storyboard rendered into an MP4, video in's and video out's facts, a native iOS flow filmed, the review page (`reel serve`) |
+| [`tools/sigma/`](tools/sigma) | Sigma: each app captured from its code, the design board, its MCP server |
 | [`docs/architecture/`](docs/architecture/grimoire.architecture.json) | grimoire's own architecture diagram, checked against its code graph |
 | [`docs/site/`](docs/site/map.json) | the public map's layout and page; `scripts/build-site.mjs` fills it from the repository and `.github/workflows/pages.yml` publishes it |
 | [`.harness/`](.harness/README.md) | the MCP policy and a manifest of the files that decide what agents may do; checked in CI |

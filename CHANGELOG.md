@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.84.9 — The README and the map catch up: the dark factory gets its own section and path, and the language server its place beside the graph
+
+- **The dark factory, featured.** The README gains *The dark factory: decide on two videos*: the six steps from an intent to the review page, and how the videos are made (from the files by scripts, rendered on the machine, in the product's look, with pinned tools). It is also in the README's opening list and in *Use*, with `/grimoire:prototype`. The map gains a third path, *Let the factory build it*, and its lede names the factory.
+- **The language server, explained.** The README's code graph section gains *A language server settles what the graph guesses*. It says who holds the `LSP` tool and what for, what `lsp plugin` and `lsp check` do for a hub, and what the check refuses to start. On the map, the graph band says a language server sits beside its tools. Each agent holding `LSP` gets the pill "asks a language server", and each graph tool's card says what the server settles (`scripts/build-site.mjs` reads `LSP` from each agent's tools).
+- **Other gaps filled in the README.** Setup's list names the briefing's trackers, the design source and the videos' look, and the language server plugins. The seatbelts gain *Credentials masked* (0.77.0), which the map's seatbelts section reads too. *What is in the box* gains `tools/reel/` and `tools/sigma/`, the `lsp` commands, and the loop's hands (`scribe`, `planner`).
+
 ## 0.84.8 — video in's two screens are not a before and an after: no ring, no cursor, and the clip after them gets its own beat
 
 - **The bug.** Video in shows a prototype's screens two to a stills scene, such as the cart, then the checkout. The stage treated each pair as one screen before and after a change. It compared the two pictures, and either ringed the region where they differed or labelled the frame "the whole screen changed". The clip that followed played in the second screen's frame, though it need not be that screen's. These were #207's review follow-ups 1 and 2.
