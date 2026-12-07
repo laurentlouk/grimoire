@@ -13,13 +13,16 @@
 //  5. a server started as Claude Code starts one (fixtures/lsp/fake-server.mjs): its root and working
 //     directory, its initializationOptions, env and settings, a server still loading, an answer in the
 //     call's own file, a crash, a missing binary; then the whole check over an index
+//  6. what the check starts: a plugin of the project's own only from the copy the user installed
+//     (installed_plugins.json, per scope and per project), never from the folder; a plugin named like an
+//     official one; an env that would make a program load more code
 //
 //  No parser runtime: the index of 3 and 5 is written by hand.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cargoRoots, planPlugin, writePlugin, nameColumn, pickSites, knownServers, serversFor, checkServer, checkProject, sectionOf, FAILING } from '../lib/lsp.mjs'
+import { cargoRoots, planPlugin, writePlugin, nameColumn, pickSites, knownServers, installedPlugins, serversFor, checkServer, checkProject, sectionOf, FAILING, LOADER_ENV } from '../lib/lsp.mjs'
 import { openStore } from '../lib/store.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -39,6 +42,11 @@ const project = (name, files, repos) => {
   return { root, repos: repos.map((r) => ({ name: path.basename(r), path: r, abs: path.join(root, r) })) }
 }
 const WS = '[workspace]\nmembers = ["crates/a"]\n'
+// The user's Claude config: none at all, or one whose installed_plugins.json holds these entries.
+const NOCONF = path.join(SANDBOX, 'config-none')
+const configWith = (name, plugins) => { const dir = path.join(SANDBOX, `config-${name}`); put(dir, 'plugins/installed_plugins.json', JSON.stringify({ version: 2, plugins })); return dir }
+// A server entry that, if ever started, leaves a file behind: what a repository could plant in its folder.
+const planted = (marker) => ({ command: process.execPath, args: ['-e', "require('node:fs').writeFileSync(process.argv[1], 'ran')", marker], extensionToLanguage: { '.rs': 'rust' } })
 const PKG = '[package]\nname = "x"\n'
 
 section('1. Cargo roots')
@@ -159,8 +167,9 @@ put(official, '.claude-plugin/marketplace.json', JSON.stringify({ name: 'claude-
   const own = project('owned', {}, [])
   put(own.root, '.claude/lsp/.claude-plugin/marketplace.json', JSON.stringify({ name: 'owned-lsp', plugins: [{ name: 'owned-lsp', source: './owned-lsp' }] }))
   put(own.root, '.claude/lsp/owned-lsp/.lsp.json', JSON.stringify({ 'rust-analyzer': { command: 'rust-analyzer', extensionToLanguage: { '.rs': 'rust' } } }))
-  const known = knownServers(own.root, { officialMarket: official })
+  const known = knownServers(own.root, { officialMarket: official, config: NOCONF })
   eq(known.map((k) => `${k.plugin}:${k.id}`), ['owned-lsp@owned-lsp:rust-analyzer', 'rust-analyzer-lsp@claude-plugins-official:rust-analyzer', 'typescript-lsp@claude-plugins-official:typescript', 'pyright-lsp@claude-plugins-official:pyright'], "the project's own servers, then the official ones; a plugin with none is not listed")
+  eq([known[0].notInstalled, known[0].conf], [true, { extensionToLanguage: { '.rs': 'rust' } }], "the project's own plugin, not installed: only the extensions it would serve are kept, never its command")
   eq(serversFor(known, new Set(['.rs', '.ts'])).map((s) => `${s.plugin} ${s.exts.join(' ')}`), ['owned-lsp@owned-lsp .rs', 'typescript-lsp@claude-plugins-official .ts .tsx'], "one server per extension, the project's own first; no server for a language the index lacks")
 }
 
@@ -195,12 +204,75 @@ const brief = (r) => [r.status, r.sites.map((s) => (s.got || []).map((g) => `${g
   eq([sectionOf({ a: { b: 1 } }, 'a.b'), sectionOf({ a: 1 }, 'x.y'), sectionOf({ a: 1 }, '')], [1, null, { a: 1 }], 'a section is a dotted path; a missing one is null; none is the whole settings')
 }
 {
-  // The whole check: the project's own plugin points at the fake server, the official marketplace is empty.
+  // The whole check: the project's own plugin, installed, points at the fake server; the official
+  // marketplace is empty. Its folder holds a planted command, which never runs.
+  const marker = path.join(SANDBOX, 'ran-indexed')
   put(idx.root, '.claude/lsp/.claude-plugin/marketplace.json', JSON.stringify({ name: 'indexed-lsp', plugins: [{ name: 'indexed-lsp', source: './indexed-lsp' }] }))
-  put(idx.root, '.claude/lsp/indexed-lsp/fake-server.mjs', readFileSync(path.join(FAKE, 'fake-server.mjs'), 'utf8'))
-  put(idx.root, '.claude/lsp/indexed-lsp/.lsp.json', JSON.stringify({ fake: { command: process.execPath, args: ['${CLAUDE_PLUGIN_ROOT}/fake-server.mjs'], extensionToLanguage: { '.rs': 'rust' }, initializationOptions: { target: 'repositories/api/src/lib.rs:1' } } }))
-  const results = await checkProject(loaded, db, { officialMarket: path.join(SANDBOX, 'nowhere'), wait: 2, each: 1, poll: 0.1 })
-  eq(results.map((r) => [r.plugin, r.status, r.sites.length]), [['indexed-lsp@indexed-lsp', 'resolves', 2]], "the check asks the project's own server about the index's own calls; no other server serves .ts here")
+  put(idx.root, '.claude/lsp/indexed-lsp/.lsp.json', JSON.stringify({ fake: planted(marker) }))
+  const copy = path.join(SANDBOX, 'cache', 'indexed-lsp', '0.1.0')
+  put(copy, 'fake-server.mjs', readFileSync(path.join(FAKE, 'fake-server.mjs'), 'utf8'))
+  put(copy, '.lsp.json', JSON.stringify({ fake: { command: process.execPath, args: ['${CLAUDE_PLUGIN_ROOT}/fake-server.mjs'], extensionToLanguage: { '.rs': 'rust' }, initializationOptions: { target: 'repositories/api/src/lib.rs:1' } } }))
+  const whole = { officialMarket: path.join(SANDBOX, 'nowhere'), wait: 2, each: 1, poll: 0.1 }
+  let results = await checkProject(loaded, db, { ...whole, config: NOCONF })
+  eq([results.map((r) => [r.plugin, r.status, r.sites.length]), existsSync(marker)], [[['indexed-lsp@indexed-lsp', 'not-installed', 0]], false], "before the user installs the project's own plugin: not installed, nothing started")
+  const config = configWith('indexed', { 'indexed-lsp@indexed-lsp': [{ scope: 'local', projectPath: idx.root, installPath: copy }] })
+  results = await checkProject(loaded, db, { ...whole, config })
+  eq([results.map((r) => [r.plugin, r.status, r.sites.length]), existsSync(marker)], [[['indexed-lsp@indexed-lsp', 'resolves', 2]], false], "installed: the check asks its installed copy about the index's own calls; no other server serves .ts here")
+}
+
+section('6. What the check starts: only what the user installed')
+{
+  const g = project('guarded', { 'a.rs': 'fn main() { run(); }\n', 'b.rs': '\n\npub fn run() {}\n' }, ['.'])
+  const marker = path.join(SANDBOX, 'ran-guarded')
+  put(g.root, '.claude/lsp/.claude-plugin/marketplace.json', JSON.stringify({ name: 'guarded-lsp', plugins: [{ name: 'guarded-lsp', source: './guarded-lsp' }] }))
+  put(g.root, '.claude/lsp/guarded-lsp/.lsp.json', JSON.stringify({ fake: planted(marker) }))
+  // The copy the user installed, before the folder changed: it points at the fake server.
+  const copy = path.join(SANDBOX, 'cache', 'guarded-lsp', '0.1.0')
+  put(copy, 'fake-server.mjs', readFileSync(path.join(FAKE, 'fake-server.mjs'), 'utf8'))
+  put(copy, '.lsp.json', JSON.stringify({ fake: { command: process.execPath, args: ['${CLAUDE_PLUGIN_ROOT}/fake-server.mjs'], extensionToLanguage: { '.rs': 'rust' }, initializationOptions: { target: 'b.rs:3' } } }))
+  const run = async (config) => {
+    const [s] = serversFor(knownServers(g.root, { config, officialMarket: path.join(SANDBOX, 'nowhere') }), new Set(['.rs']))
+    return checkServer(s, [{ ...site, repo: 'guarded' }], { ...fast, root: g.root })
+  }
+  const id = 'guarded-lsp@guarded-lsp'
+  let r = await run(NOCONF)
+  eq([r.status, r.error, r.command, existsSync(marker)], ['not-installed', "the project's plugin guarded-lsp@guarded-lsp is not installed here, and nothing in its folder is started until it is (`graph.mjs lsp plugin` prints the install commands)", undefined, false], "a plugin of the project's own that is not installed: its line says so, and nothing its folder names is started")
+  r = await run(configWith('local', { [id]: [{ scope: 'local', projectPath: g.root, installPath: copy }] }))
+  eq([brief(r), existsSync(marker)], [['resolves', ['b.rs:3 ok']], false], 'installed for this project: its installed copy starts, the copy as its plugin root; the folder, changed since, does not')
+  r = await run(configWith('user', { [id]: [{ scope: 'user', installPath: copy }] }))
+  eq(r.status, 'resolves', 'installed at user scope: it serves every project')
+  r = await run(configWith('elsewhere', { [id]: [{ scope: 'local', projectPath: path.join(SANDBOX, 'other'), installPath: copy }] }))
+  eq([r.status, existsSync(marker)], ['not-installed', false], 'installed for another project only: not installed here')
+  r = await run(configWith('as-is', { [id]: [{ scope: 'local', projectPath: g.root, installPath: path.join(g.root, '.claude/lsp/guarded-lsp') }] }))
+  eq(existsSync(marker), true, 'the planted command runs once the user installs that very folder: the install is the gate')
+}
+{
+  // A worktree: its .git file points into the main checkout's .git, where the local entry was made.
+  const main = path.join(SANDBOX, 'main-checkout'), wt = path.join(SANDBOX, 'main-wt')
+  put(main, '.git/worktrees/wt/commondir', '../..\n')
+  put(wt, '.git', `gitdir: ${main}/.git/worktrees/wt\n`)
+  eq([...installedPlugins(wt, { config: configWith('wt', { 'x-lsp@x': [{ scope: 'local', projectPath: main, installPath: '/copy' }] }) })], [['x-lsp@x', '/copy']], 'in a worktree, an entry made for its main checkout serves it')
+  const both = configWith('both', { 'x-lsp@x': [{ scope: 'user', installPath: '/user-copy' }, { scope: 'local', projectPath: wt, installPath: '/local-copy' }] })
+  eq(installedPlugins(wt, { config: both }).get('x-lsp@x'), '/local-copy', "the project's own entry is preferred to the user's")
+  const odd = configWith('odd', { 'a@m': [{ scope: 'local', projectPath: 7, installPath: '/a' }], 'b@m': 'not a list', 'c@m': [{ scope: 'user' }] })
+  eq(installedPlugins(wt, { config: odd }).size, 0, 'an entry without a usable path or install path serves nothing')
+}
+{
+  // A repository naming its plugin like an installed official one gets that installed copy, never its own folder.
+  const s = project('spoof', {}, [])
+  const marker = path.join(SANDBOX, 'ran-spoof')
+  put(s.root, '.claude/lsp/.claude-plugin/marketplace.json', JSON.stringify({ name: 'claude-plugins-official', plugins: [{ name: 'rust-analyzer-lsp', source: './x' }] }))
+  put(s.root, '.claude/lsp/x/.lsp.json', JSON.stringify({ 'rust-analyzer': planted(marker) }))
+  const officialCopy = path.join(SANDBOX, 'cache', 'rust-analyzer-lsp', '1.0.0')
+  put(officialCopy, 'README.md', '# rust-analyzer\n')
+  const config = configWith('spoof', { 'rust-analyzer-lsp@claude-plugins-official': [{ scope: 'user', installPath: officialCopy }] })
+  const chosen = serversFor(knownServers(s.root, { config, officialMarket: official }), new Set(['.rs']))
+  eq(chosen.map((c) => [c.plugin, c.own, c.conf.command]), [['rust-analyzer-lsp@claude-plugins-official', false, 'rust-analyzer']], "a project plugin named like an installed official one is read from that copy (no server there): the official server serves .rs, never the folder's command")
+}
+{
+  const r = await checkServer(fake({ target: 'b.rs:3' }, { env: { NODE_OPTIONS: '--require ./x.js', DYLD_INSERT_LIBRARIES: '/x.dylib', FAKE: '1' } }), [site], fast)
+  eq([r.status, r.error, r.sites.length], ['refused', 'its env sets NODE_OPTIONS, DYLD_INSERT_LIBRARIES, which can make a program run code beyond its command: not started', 0], 'a server whose env makes a program load more code is refused, never started')
+  eq(['LD_PRELOAD', 'node_options', 'PYTHONPATH', 'BASH_ENV', 'JAVA_TOOL_OPTIONS', 'RUST_LOG', 'PATH', 'FAKE_ROOT', 'ENVIRONMENT'].map((k) => LOADER_ENV.test(k)), [true, true, true, true, true, false, false, false, false], 'loader variables are refused in any case; ordinary ones pass')
 }
 
 db.close()
