@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.83.0 — Styled reels 3, screens full frame: a lead-in, the wipe from before to after, and the cursor's ring on what changed
+
+A screen filled the frame, but it showed its before and after side by side, and nothing pointed at what changed. Now a screen leads in, shows its before, wipes to its after in place, and rings what changed. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 3 of 5 (D5, D11).
+
+- **A screen leads in** (`stills`, `clip`, `compare`). Its heading reveals word by word on the set, as a title's, timed by `revealsOf`. It holds 0.3 s (`LEAD_HOLD`). Then the camera pushes into the screen in 0.9 s (`PUSH_IN`). The screen grows from 0.72 of its size (`PUSH_FROM`). The heading shrinks into its label at the top left, to 0.38 of its size (`LEAD_SCALE`). The label fades in over the push's second half: its side, a dot, then the heading, as "After · Checkout".
+- **A stills scene: the before, the wipe, the after.** The before shows full frame for 1 s (`BEFORE_HOLD`). A wipe reveals the after in its place, left to right, in 0.8 s (`WIPE`, eased by `WIPE_EASE`). A line of the accent travels with its edge. The wipe reaches 180 px past the frame (`WIPE_MARGIN`), so the screen's shadow is wiped with it. The label changes at the wipe's middle. Video in's two screens, A and B, play the same way.
+- **The cursor rings what changed** (spec D5). The page compares the two pictures on a canvas before `__reel.ready()` returns, so no frame is drawn before the ring is known.
+  - A pixel differs when its red, green, blue and alpha differ by more than 60 in all (`RING_THRESHOLD`, of 1020).
+  - The picture is read in cells of 8 × 8 px (`RING_CELL`). A cell with fewer than 4 differing pixels is noise and left out (`RING_NOISE`): an edge smoothed, a dithered gradient.
+  - The box around the rest is what changed. A picture over 8 million pixels is compared at a smaller scale, both alike.
+  - 0.2 s after the wipe (`CURSOR_AFTER`), the cursor moves there in 0.6 s (`CURSOR_MOVE`). The ring is drawn around it in 0.5 s (`RING_IN`), 14 px around the box (`RING_PAD`) and 72 px a side at least (`RING_MIN`).
+- **No ring, and the report says why** (`NO_RING`):
+  - the two pictures differ in size;
+  - more than half the picture differs (`RING_WHOLE`, 0.5, of the box's area): the label adds "· the whole screen changed";
+  - there is no before: the after shows alone, labelled New. Sigma's "no earlier picture" state shows that way too;
+  - the page pans: a picture more than 3 times as tall as it is wide;
+  - also a picture over 16 MB, one the page cannot read, two pictures that are the same, and a clip.
+- **The report gives each screen's `ring`**: the box around what changed, in the picture's own pixels, or `{ why }`.
+- **A clip right after its stills plays in the after's frame.** The rule: the clip follows a stills scene of its chapter whose after has a picture. No move opens its beat, and it has no lead-in. Its beat cuts in over the still's, at the same frame, and its clip starts 0.5 s in (`IN_PLACE_AT`).
+- **Compare plays A full frame, wipes, then plays B.** Each is fitted to its own clip. The scene lasts both clips, the wipe between them, and B's last frame held 0.6 s.
+- **A screen is never an empty frame** (a slice 1 follow-up). The render makes each clip's first and last frames, as JPEGs in the render's work folder. The page shows the first in the clip's slot until it plays, then the last, under the clip and after it. So the push, a compare's wipe and the move away show the clip.
+- **A clip's corners are the screen's** (a slice 1 follow-up). FFmpeg rounds the overlaid clip at 20 px (`SCREEN_RADIUS`), with one frame of alpha merged into it.
+- **Every new animation is bounded**: each has its own length, and none repeats.
+- **The reference reel**: its before and after are two phone screens of one size, 180 × 320 (`REFERENCE_STILL`). They differ in one box (`REFERENCE_STILL_CHANGES`), so the reference draws its ring. It no longer holds a page that pans: `scenes.test.mjs` covers the pan. The engine's id changes, so `reel check` stores the reference again once.
+- **Measured**: a render of the every-kind fixture captures 0.756 of its frames. A screen's lead-in, wipe and cursor move, so `render.test.mjs` allows 0.8 (was 0.75).
+- **Tests**:
+  - `timing.test.mjs`: the lead-in, the wipe and the cursor's times, and a clip in its still's place.
+  - `scenes.test.mjs`: the page of each screen kind, and the director's in-place beat.
+  - `render.test.mjs`: the ring within a few pixels, the no-ring reasons, a clip in the after's frame, compare lasting both clips, the posters and the rounded corners.
+  - `check.test.mjs`: the reference's two pictures and the box they differ in.
+  - `video-out-render.test.mjs`: video out's screens chapter, rendered from the fixture Sigma recapture.
+
 ## 0.82.1 — Three gaps in the review lenses: a tightened record's other writers, a retry that misses its own landed write, and a fail-closed check that fails legitimate input
 
 Each gap let a real change pass a strict review panel twice before an outside review caught it.
