@@ -28,7 +28,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, REEL, runCli, temp } from './support.mjs'
-import { cardMoment, listHtml, notesHtml, reelHtml } from '../site/review.js'
+import * as page from '../site/review.js'
+import { listHtml, notesHtml, reelHtml } from '../site/review.js'
 
 const SITE = path.join(path.dirname(REEL), 'site')
 const ADDED = '20261203-110000-ledger-added'
@@ -764,9 +765,12 @@ test("a card click seeks without playing, so a paused video stays on the card's 
   assert.doesNotMatch(html, /<article [^>]*data-play/)
 })
 
-test('a card seeks just past its scene\'s fade-in, so the paused frame shows the scene, not the dip to black between scenes', () => {
-  // a scene fades in from black over 0.12 s, then its heading and rows slide in, the last of them by about 0.7 s
-  for (const at of [0, 12.5, 78.167]) assert.ok(Math.abs(cardMoment(at) - (at + 0.8)) < 1e-9, String(at))
+test("a card seeks to its scene's settled moment, as reel serve gives it: the page adds nothing to it", () => {
+  assert.equal('cardMoment' in page, false)
+  const html = reelHtml({ id: 'demo', title: 'T', video: '/reels/demo/video.mp4', seconds: 30, chapters: DEMO_CHAPTERS, notes: { schema: 1, reel: 'demo', notes: [], choices: {} }, missing: [] })
+  const ats = [...html.matchAll(/<article class="card[^"]*" data-card="([^"]+)" data-chapter="[^"]+" data-at="([^"]+)"/g)].map((m) => [m[1], Number(m[2])])
+  assert.deepEqual(ats, DEMO_CHAPTERS.flatMap((c) => c.cards.map((x) => [x.id, x.at])))
+  assert.deepEqual(ats, [['got-1', 7.5], ['added-1', 15.6], ['added-2', 12.5], ['call-1', 20]])
 })
 
 test('a reel id that does not decode: the page shows the error, never "Loading…" for good', async () => {

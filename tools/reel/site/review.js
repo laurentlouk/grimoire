@@ -2,9 +2,9 @@
 // Two views: the list of reels at /, and a reel's page at /reel/<id>:
 //   • its video, played by chapter: a strip of its chapters, the one playing marked, and a switch that
 //     pauses at the end of each chapter;
-//   • each chapter's cards under it: a click on a card seeks to its moment, just past the scene's
-//     fade-in, without playing (a paused video stays on it, so a note is saved at that moment), and
-//     makes it what the next note is about;
+//   • each chapter's cards under it: a click on a card seeks to its scene's settled moment, without
+//     playing (a paused video stays on it, so a note is saved at that moment), and makes it what the
+//     next note is about;
 //     a chapter's button seeks and plays;
 //   • a note box, saved to the reel's notes.json;
 //   • "keep" or "remove" on each item added without a plan line.
@@ -16,12 +16,6 @@
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
 /** Seconds as m:ss; '' when not a number. */
-/**
- * Where a card's click seeks: just past its moment. A scene fades in from black over 0.12 s, then its
- * heading and rows slide in, the last by about 0.7 s, so a paused video shows the scene, never the dip.
- */
-export const cardMoment = (at) => at + 0.8
-
 export function clock(sec) {
   if (typeof sec !== 'number' || !Number.isFinite(sec)) return ''
   const s = Math.max(0, Math.floor(sec))
@@ -241,7 +235,7 @@ async function openReel(app, id) {
       const chapter = view.chapters.find((c) => c.id === card.dataset.chapter)
       const item = chapter?.cards.find((c) => c.id === card.dataset.card)
       setAbout({ card: card.dataset.card, label: item ? item.text : card.dataset.card })
-      seek(cardMoment(Number.parseFloat(card.dataset.at)), false)
+      seek(Number.parseFloat(card.dataset.at), false)
       return
     }
     const seeker = target.closest('button[data-at]')
