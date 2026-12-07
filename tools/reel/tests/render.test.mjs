@@ -6,7 +6,10 @@
 // render that cannot write it still delivers the MP4, and says why. The network blocked in the browser for every target (a page, its iframe, its worker, a
 // WebSocket), and a scene that tries it stops the render. A Chrome that dies mid-render, or a
 // SIGTERM, leaves no process, no folder and no partial MP4. A walk is recorded as a clip. A clip
-// plays in its beat's time only, its screen fitted above the strip. It drives a browser and an
+// plays in its beat's time only, its screen fitted above the strip and its corners rounded; its
+// first frame waits in the screen before it plays, and its last stays after. A stills scene rings what
+// changed, and its report says where, or why there is no ring. A clip right after its stills plays
+// in the after's frame. It drives a browser and an
 // encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/render.test.mjs
 import { test } from 'node:test'
@@ -16,7 +19,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { CHROME, FIXTURES, HAS_FFMPEG, REEL, makeClip, needs, probe, reel, renderEnv, runCli, temp } from './support.mjs'
+import { CHROME, FIXTURES, HAS_FFMPEG, REEL, makeClip, makePng, needs, probe, reel, renderEnv, runCli, temp } from './support.mjs'
 
 const skip = needs(CHROME !== null, 'a Chrome (or REEL_CHROME)') || needs(HAS_FFMPEG, 'FFmpeg')
 
@@ -30,9 +33,10 @@ const EXPECTED = [
   63, // decision: the title beat, then no line: the pull at 0.88 s, its reasons from 1.58 s, its struck option at 2.33 s, its pill at 2.93 s, popped by 3.29 s: 0.7 + 3.29 + 0.75 = 4.74 s, past its hold of 3 s
   25, // bars: no line, so the shortest scene, 2.5 s
   32, // flow: its line fails, so it is silent, read at 2.6 words a second: 1.538 s, so 3.188 s
-  49, // compare: A's 1 s then B's 2 s, from 1.3 s, the last frame held 0.6 s: 4.9 s
-  29, // clip: 1 s, so 2.9 s
-  25, // stills: no line, and two phone screens, which do not pan
+  // a screen's heading leads in, then the camera pushes into it: its clips start 0.2 s after the push, 0.7 + 0.37 + 0.62 + 0.3 + 0.9 + 0.2 = 3.09 s in
+  75, // compare: A's 1 s from 3.09 s, the wipe's 0.8 s, then B's 2 s, its last frame held 0.6 s: 7.49 s
+  46, // clip: its 1 s from 2.98 s, its last frame held 0.6 s: 4.58 s
+  70, // stills: two phone screens of one size, which do not pan: the before from 2.41 s, the wipe at 3.41 s, the cursor at 4.41 s, the ring drawn by 5.51 s: 0.7 + 5.51 + 0.75 = 6.96 s
   46, // status: the title beat, then its three rows from its heading in (0.77 s), 0.15 s apart, in by 1.55 s: 3 s
   25, // stats
   36, // ask: items at 0.88 and 1.03 s, the footer at 1.63 s, faded in by 2.13 s: 3.58 s
@@ -42,14 +46,16 @@ const EXPECTED = [
  * When each scene settles, in seconds: the camera parked and its heading in. Its words show 0.7 s into
  * its move (at once for the opening title), the first 0.15 s later, the next 0.11 s apart, each risen
  * 0.62 s after it starts. A decision's heading is its choice, in once the 0.7 s focus pull from its
- * question is done. A diagram's fade is done 0.5 s after it parks, a screen's when it parks.
+ * question is done. A diagram's fade is done 0.5 s after it parks; a screen's label is in once the push
+ * into the screen is done.
  */
-const SETTLED = [1, 5.5, 11.2, 15.2, 17.7, 20.4, 25.3, 28.2, 32.7, 35.8, 38.3, 41.9]
+const SETTLED = [1, 5.5, 11.2, 15.2, 17.7, 22.2, 29.6, 34.5, 41.5, 44.6, 47.1, 50.7]
 /**
- * The share of frames a render of this fixture captures, at most (0.703 measured): its beats are short
- * and their reveals dense, more so since the words move on the voice; a parked camera's frames are held.
+ * The share of frames a render of this fixture captures, at most (0.756 measured): its beats are short
+ * and their reveals dense, more so since the words move on the voice and the screens lead in, wipe and
+ * ring what changed; a parked camera's frames are held.
  */
-const CAPTURED_SHARE = 0.75
+const CAPTURED_SHARE = 0.8
 /**
  * A sheet's picture and the video's frame at its moment, both 240 × 135, differ by less than this, 0 to
  * 255: the JPEG's loss only. Measured: 4.6 at most, on the clips' test pattern. The frame of the next
@@ -73,12 +79,12 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.deepEqual(readdirSync(path.join(dir, 'out')).sort(), ['every-kind.mp4', 'every-kind.mp4.report.json', 'every-kind.mp4.thumbs.jpg'])
     assert.doesNotMatch(r.stderr, /tried to reach the network/)
     const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
-    // the sheet: a picture every 2 s, so each 20th of the 428 frames (0 to 420), 240 × 135, ten to a row
-    assert.deepEqual(report.thumbs, { file: 'every-kind.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 3, count: 22 })
+    // the sheet: a picture every 2 s, so each 20th of the 516 frames (0 to 500), 240 × 135, ten to a row
+    assert.deepEqual(report.thumbs, { file: 'every-kind.mp4.thumbs.jpg', every: 2, width: 240, height: 135, columns: 10, rows: 3, count: 26 })
     const sheet = `${out}.thumbs.jpg`
     assert.deepEqual(probe(sheet).streams.map((s) => [s.width, s.height]), [[2400, 405]])
     // each picture is the video at its moment, row by row
-    for (let k = 0; k < 22; k++) {
+    for (let k = 0; k < 26; k++) {
       const tile = grey(sheet, `crop=240:135:${(k % 10) * 240}:${Math.floor(k / 10) * 135}`)
       const near = mad(tile, grey(out, 'scale=240:135', k * 2))
       assert.ok(near < SAME_PICTURE, `picture ${k} differs from the video at ${k * 2} s by ${near.toFixed(2)}`)
@@ -99,7 +105,7 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
       [],
       [],
       [],
-      [{ text: 'Your call.', start: 37.6, end: 38.6 }],
+      [{ text: 'Your call.', start: 46.4, end: 47.4 }],
       [],
     ])
 
@@ -110,16 +116,19 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.equal(p.streams.filter((s) => s.codec_type === 'audio').length, 1)
     assert.deepEqual(
       p.chapters.map((c) => [c.tags.title, Number(c.start_time), Number(c.end_time)]),
-      [['The opening', 0, 7.3], ['The middle; with = and #', 7.3, 29.6], ['The close', 29.6, 42.8]],
+      [['The opening', 0, 7.3], ['The middle; with = and #', 7.3, 38.4], ['The close', 38.4, 51.6]],
     )
     // one page and one segment per chapter, joined with a cut: no dip to black on either side of a chapter's start
     assert.deepEqual(readdirSync(path.join(work, 'chapters')).sort(), ['00.html', '01.html', '02.html'])
     assert.deepEqual(readdirSync(path.join(work, 'seg')).filter((f) => f.endsWith('.mp4')).sort(), ['00.mp4', '01.mp4', '02.mp4'])
-    for (const at of [7.2, 7.3, 29.5, 29.6]) assert.ok(meanLuma(out, at, [640, 360]) > 120, `the frame at ${at} s is dark: ${meanLuma(out, at, [640, 360])}`)
+    for (const at of [7.2, 7.3, 38.3, 38.4]) assert.ok(meanLuma(out, at, [640, 360]) > 120, `the frame at ${at} s is dark: ${meanLuma(out, at, [640, 360])}`)
 
     // the silent line: named in the report, with its reason, and its caption still on its page
     assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kokoro failed on this line: the fake voice fails on (fail)' }])
     assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, null, 'kokoro', null])
+    // each screen's ring: a clip has none, and the two phone screens differ in one band, two rows of seven pixels
+    const clip = { why: 'a clip: there are no two pictures to compare' }
+    assert.deepEqual(report.scenes.map((s) => ('ring' in s ? s.ring : '-')), ['-', '-', '-', '-', '-', clip, clip, { x: 1, y: 12, w: 7, h: 2 }, '-', '-', '-', '-'])
     assert.ok(readFileSync(path.join(work, 'chapters', '01.html'), 'utf8').includes('<div class="capt"><span style="--a:9.700s;--b:11.800s">This line fails (fail).</span></div>'))
     assert.deepEqual(report.fallbacks, [])
     assert.equal(report.tools.node, process.version)
@@ -339,9 +348,112 @@ test('a screen fills the frame above the strip: a portrait clip and a landscape 
   // a 300 × 660 clip fits it at 362 × 796, a 640 × 400 one at 1274 × 796
   assert.ok(Math.abs(tall.height - 265) <= 3 && Math.abs(tall.width - 121) <= 3, `the portrait clip is ${tall.width} × ${tall.height}`)
   assert.ok(Math.abs(wide.height - 265) <= 3 && Math.abs(wide.width - 425) <= 3, `the landscape clip is ${wide.width} × ${wide.height}`)
-  // the first clip leaves with its beat: as the camera moves to the next, neither clip is drawn
-  const second = report.scenes[1]
-  assert.deepEqual(blueOf(out, second.start + 0.3, [640, 360]), { height: 0, width: 0 })
+  // never an empty frame: before its clip plays, once the camera has pushed into the screen (0.2 s before the clip starts), the
+  // screen shows the clip's first frame; as the camera leaves for the next beat, its last
+  const [first, second] = report.scenes
+  const clipAt = (s, lead) => s.start + lead + 2.98 // 0.7 + 0.15 + 0.11 + 0.62 + 0.3 + 0.9 + 0.2 s into its beat, past the title beat
+  const near = (a, b, what) => assert.ok(Math.abs(a.height - b.height) <= 2 && Math.abs(a.width - b.width) <= 2, `${what}: ${a.width} × ${a.height}, not ${b.width} × ${b.height}`)
+  near(blueOf(out, clipAt(first, 1.6) - 0.1, [640, 360]), tall, 'the first frame waits in the screen')
+  near(blueOf(out, second.start, [640, 360]), tall, 'the last frame stays as the camera leaves')
+  near(blueOf(out, clipAt(second, 0) - 0.1, [640, 360]), wide, 'the first frame waits in the screen')
+  // the clip's corners are the screen's, rounded: a corner of the box around the clip is the set, its edges the clip
+  const late = second.start + second.sec - 0.4
+  const [x, y, w, h] = boxOf(out, late, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
+  const px = frameAt(out, late, [640, 360])
+  const isBlue = (px2, py) => px[(py * 640 + px2) * 3 + 2] > 170 && px[(py * 640 + px2) * 3] < 90
+  assert.deepEqual([isBlue(x, y), isBlue(x + w - 1, y), isBlue(x, y + h - 1), isBlue(x + w - 1, y + h - 1)], [false, false, false, false], `corners of ${[x, y, w, h]}`)
+  assert.deepEqual([isBlue(x + (w >> 1), y), isBlue(x, y + (h >> 1))], [true, true])
+})
+
+/** The accent's pixels in a frame, inside a box of the video ([x, y, w, h]): the ring's border, #c8372e, give or take the encoding. */
+function accentIn(file, at, [w, h], [bx, by, bw, bh]) {
+  const px = frameAt(file, at, [w, h])
+  let n = 0
+  for (let y = by; y < by + bh; y++)
+    for (let x = bx; x < bx + bw; x++) {
+      const i = (y * w + x) * 3
+      if (px[i] > 150 && px[i + 1] < 110 && px[i + 2] < 110) n++
+    }
+  return n
+}
+
+test('a stills scene rings what changed: the page compares the two pictures and the report gives the box, or why there is none', { skip, timeout: 240000 }, async () => {
+  const dir = temp('rings')
+  // a screen of soft stripes, and the same screen with one rectangle changed: 120 × 80 at (60, 200)
+  const screen = (x, y) => (Math.floor(y / 40) % 2 ? [236, 238, 242] : [250, 250, 250])
+  const changed = (x, y) => (x >= 60 && x < 180 && y >= 200 && y < 280 ? [40, 110, 200] : screen(x, y))
+  makePng(path.join(dir, 'before.png'), 360, 640, screen)
+  makePng(path.join(dir, 'after.png'), 360, 640, changed)
+  makePng(path.join(dir, 'narrow.png'), 300, 640, changed)
+  makePng(path.join(dir, 'dark.png'), 360, 640, () => [30, 34, 44])
+  makePng(path.join(dir, 'long-a.png'), 100, 400, screen)
+  makePng(path.join(dir, 'long-b.png'), 100, 400, changed)
+  const stills = (heading, a, b) => ({ kind: 'stills', heading, a: a ? { label: 'Before', image: a } : { label: 'Before: none, a new state' }, b: { label: 'After', image: b } })
+  const scenes = [stills('Changed', 'before.png', 'after.png'), stills('Narrower', 'before.png', 'narrow.png'), stills('Darker', 'before.png', 'dark.png'), stills('Added', null, 'after.png'), stills('Long', 'long-a.png', 'long-b.png')]
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Rings', fps: 10, width: 640, height: 360, chapters: [{ id: 'screens', title: 'What changed', scenes }] }))
+  const out = path.join(dir, 'rings.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv())
+  assert.equal(r.code, 0, r.stderr)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  const [one, ...none] = report.scenes.map((s) => s.ring)
+  // the box around the changed rectangle, in the after's own pixels, within a few
+  assert.ok(['x', 'y', 'w', 'h'].every((k) => Math.abs(one[k] - { x: 60, y: 200, w: 120, h: 80 }[k]) <= 2), JSON.stringify(one))
+  // no ring when the sizes differ, when more than half the picture changed, when there is no before, and when the page pans
+  assert.deepEqual(none, [
+    { why: 'the two pictures differ in size' },
+    { why: 'more than half the picture differs: the whole screen changed' },
+    { why: 'there is no before: a new state' },
+    { why: 'the page pans: it is more than 3 times as tall as it is wide' },
+  ])
+  // at the end of each beat: the ring drawn around the rectangle, and none on the screens with no ring. The phone's
+  // frame fills the area's height, 796 px of the page: the rectangle lies at (810, 357) to (960, 456), a third of that in the video
+  const end = (s) => s.start + s.sec - 0.2
+  const [first, ...rest] = report.scenes
+  assert.ok(accentIn(out, end(first), [640, 360], [262, 112, 66, 46]) > 40, 'the ring is drawn around what changed')
+  assert.equal(accentIn(out, end(first), [640, 360], [275, 125, 40, 20]), 0, 'the ring leaves what changed in view')
+  for (const s of rest) assert.equal(accentIn(out, end(s), [640, 360], [14, 36, 612, 266]), 0, `scene ${s.n} has no ring`)
+})
+
+/** The box around the pixels `is` picks in a frame, [x, y, w, h]; null when there are none. */
+function boxOf(file, at, [w, h], is) {
+  const px = frameAt(file, at, [w, h])
+  let [x0, y0, x1, y1] = [w, h, -1, -1]
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 3
+      if (!is(px[i], px[i + 1], px[i + 2])) continue
+      ;[x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)]
+    }
+  return x1 < 0 ? null : [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+}
+
+test('a clip right after its stills plays in its place: the after\'s frame exactly, with no move', { skip, timeout: 120000 }, async () => {
+  const dir = temp('in-place')
+  // a green screen, and the same with a blue rectangle; then its motion, a blue clip of the same size
+  const screen = () => [40, 170, 90]
+  makePng(path.join(dir, 'before.png'), 360, 640, screen)
+  makePng(path.join(dir, 'after.png'), 360, 640, (x, y) => (x >= 60 && x < 180 && y >= 200 && y < 280 ? [40, 110, 200] : screen()))
+  mkdirSync(path.join(dir, 'clips'))
+  flatClip(path.join(dir, 'clips', 'motion.mp4'), '360x640', 'blue')
+  const scenes = [{ kind: 'stills', heading: 'Changed', a: { label: 'Before', image: 'before.png' }, b: { label: 'After', image: 'after.png' } }, { kind: 'clip', heading: 'In motion', clip: 'clips/motion.mp4' }]
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'In place', fps: 10, width: 640, height: 360, chapters: [{ id: 'screens', title: 'What changed', scenes }] }))
+  const out = path.join(dir, 'in-place.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv())
+  assert.equal(r.code, 0, r.stderr)
+  const [still, clip] = JSON.parse(readFileSync(`${out}.report.json`, 'utf8')).scenes
+  // no move into the clip: it settles as it starts, right after the still
+  assert.equal(clip.start, Number((still.start + still.sec).toFixed(3)))
+  assert.equal(clip.settled, clip.start)
+  // the after's frame at the end of the still's beat, and the clip's at the end of its own: one box, within 3 px of the video.
+  // The page's box is the after's exactly (scenes.test.mjs); FFmpeg lays the clip at even sizes, and its colour bleeds a pixel
+  const green = boxOf(out, still.start + still.sec - 0.2, [640, 360], (r, g, b) => g > 130 && r < 90 && b < 130)
+  const blue = boxOf(out, clip.start + clip.sec - 0.2, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
+  // the phone's frame is 448 × 796 at (736, 108) of the page: a third of that in the video
+  assert.ok(green && green.every((v, i) => Math.abs(v - [245, 36, 149, 265][i]) <= 2), `the after's frame: ${green}`)
+  assert.ok(blue && blue.every((v, i) => Math.abs(v - green[i]) <= 3), `the clip's frame ${blue}, the after's ${green}`)
+  // the clip's first frame is there at the cut, before it plays from 0.5 s: never an empty frame
+  const cut = boxOf(out, clip.start + 0.1, [640, 360], (r, g, b) => b > 170 && r < 90 && g < 90)
+  assert.ok(cut && cut.every((v, i) => Math.abs(v - green[i]) <= 2), `the frame at the cut: ${cut}`)
 })
 
 test('a work folder whose path holds a quote still joins its chapters', { skip, timeout: 120000 }, async () => {

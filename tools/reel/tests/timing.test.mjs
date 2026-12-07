@@ -4,20 +4,22 @@
 // the frames inside an animation are captured, and a hold repeats one frame; a silent line's
 // captions keep a reading pace; chapters are written for FFmpeg. A beat's reveals: its heading's
 // words, its items on its line's sentences, a decision's pull and strikes, a prompt's typing capped
-// at 2.5 s; a beat settles once its heading is in, and lasts until its last reveal is done.
+// at 2.5 s; a beat settles once its heading is in, and lasts until its last reveal is done. A
+// screen's heading leads in, then the camera pushes into it: a stills scene's wipe and cursor follow,
+// its clips start once the push is done, and a compare lasts both its clips and the wipe between.
 //   Run:  node tools/reel/tests/timing.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { reel } from './support.mjs'
 
 test('a scene lasts as long as its line or its clip, and never less than its hold', () => {
-  const { VOICE_AT, CLIP_AT, sceneSeconds } = reel
+  const { VOICE_AT, sceneSeconds } = reel
   // the line: from VOICE_AT, with 0.75 s of breath after it
   assert.equal(sceneSeconds({ voiceSec: 10, clipSecs: [] }), VOICE_AT + 10 + 0.75)
-  // the longest clip: from CLIP_AT, its last frame held 0.6 s
-  assert.equal(sceneSeconds({ voiceSec: 2, clipSecs: [4, 9] }), CLIP_AT + 9 + 0.6)
+  // the longest clip: from when its clips start, its last frame held 0.6 s
+  assert.equal(sceneSeconds({ voiceSec: 2, clipSecs: [4, 9], clipAt: 2.98 }), 2.98 + 9 + 0.6)
   // the longer of the two
-  assert.equal(sceneSeconds({ voiceSec: 12, clipSecs: [9] }), VOICE_AT + 12 + 0.75)
+  assert.equal(sceneSeconds({ voiceSec: 12, clipSecs: [9], clipAt: 2.98 }), VOICE_AT + 12 + 0.75)
   // never less than its hold
   assert.equal(sceneSeconds({ voiceSec: 2, clipSecs: [], hold: 6 }), 6)
   assert.equal(sceneSeconds({ voiceSec: 8, clipSecs: [], hold: 6 }), VOICE_AT + 8 + 0.75)
@@ -37,7 +39,7 @@ const STAGED = {
 
 test('layout: a move opens every beat but its chapter\'s first, and a chapter that opens on another kind than a title gets a title beat', () => {
   const scenes = reel.planScenes(STAGED, '/')
-  assert.equal(reel.layout(scenes, 10), 118)
+  assert.equal(reel.layout(scenes, 10), 127)
   // [start, frames, lead (the title beat's frames), moves, settled], in frames at 10 fps, with no line:
   assert.deepEqual(scenes.map((t) => [t.start, t.frames, t.lead, t.moves, t.settled]), [
     [0, 25, 0, false, 8], // the chapter's first beat: no move; the shortest scene, 2.5 s; its one word in 0.15 + 0.62 s after it shows
@@ -45,10 +47,12 @@ test('layout: a move opens every beat but its chapter\'s first, and a chapter th
     // over 0.48 s, and a breath of 0.75 s follows: 0.7 + 0.77 + 0.48 + 0.75 = 2.7 s
     [25, 27, 0, true, 40],
     [52, 41, 16, true, 84], // the title beat (1.6 s), then a move; a diagram fades in once parked, over 0.5 s: 1.6 s after its beat
-    [93, 25, 0, true, 104], // a screen shows 0.7 s in, over 0.4 s: settled when the camera parks, 1.1 s
+    // a screen's heading shows 0.7 s in; its one word is in 0.15 + 0.62 s later, holds 0.3 s, then the push into the screen
+    // takes 0.9 s: settled at 0.7 + 1.97 = 2.67 s. No before, so no wipe: 2.67 s and a breath of 0.75 s
+    [93, 34, 0, true, 120],
   ])
   // each chapter starts at its title beat
-  assert.deepEqual(reel.chapterSpans(scenes, ['A', 'B'], 10), [{ title: 'A', start: 0, end: 5200 }, { title: 'B', start: 5200, end: 11800 }])
+  assert.deepEqual(reel.chapterSpans(scenes, ['A', 'B'], 10), [{ title: 'A', start: 0, end: 5200 }, { title: 'B', start: 5200, end: 12700 }])
   assert.equal(reel.MOVE, 1.1)
   assert.equal(reel.TITLE_BEAT, 1.6)
 })
@@ -80,10 +84,10 @@ test('a heading reveals word by word, 0.11 s apart and all within 0.6 s; its bea
   // settled, in frames from the scene's start at 10 fps: the title shows at once, so 0.59 + 0.62 = 1.21 s; the
   // others show 0.7 s into their move: 0.7 + 0.37 + 0.62 = 1.69 s, 0.7 + 1.37 = 2.07 s, 0.7 + 0.77 = 1.47 s
   assert.deepEqual(scenes.map((t) => t.settled - t.start).slice(0, 4), [12, 17, 21, 15])
-  // diagrams and screens have no heading to reveal
+  // diagrams have no heading to reveal; a screen's heading reveals on the set before its screen pushes in
   const flat = reel.planScenes(STAGED, '/')
   reel.layout(flat, 10)
-  assert.deepEqual(flat.map((t) => reel.revealsOf(t)?.words ?? null), [[0.15], [0.15], null, null])
+  assert.deepEqual(flat.map((t) => reel.revealsOf(t)?.words ?? null), [[0.15], [0.15], null, [0.15]])
 })
 
 /** A line's parts as a voice says them: each sentence `sec` long, 0.22 s apart. */
@@ -210,18 +214,78 @@ test('layout with a voice: the line starts 0.9 s into its beat, so the beat last
   reel.layout(scenes, 10)
   assert.equal(reel.VOICE_AT, 0.9)
   // 0.9 s, the line's 2.34 s, then 0.75 s: 3.99 s; the title beat's 16 frames come first
-  assert.deepEqual(scenes.map((t) => [t.start, t.frames, t.settled]), [[0, 25, 8], [25, 40, 40], [65, 56, 97], [121, 25, 132]])
+  assert.deepEqual(scenes.map((t) => [t.start, t.frames, t.settled]), [[0, 25, 8], [25, 40, 40], [65, 56, 97], [121, 34, 148]])
 })
 
-test('layout: compare plays A then B, so it lasts both clips; a clip starts once the camera has parked', () => {
-  const storyboard = { title: 'C', chapters: [{ id: 'c', title: 'C', scenes: [{ kind: 'title', tab: 'T', heading: 'H' }, { kind: 'compare', heading: 'A then B', a: { label: 'A', clip: 'a.mp4' }, b: { label: 'B', clip: 'b.mp4' } }] }] }
-  const scenes = reel.planScenes(storyboard, '/')
-  scenes[1].clips[0].sec = 1
-  scenes[1].clips[1].sec = 2
+test('a screen leads in: its heading on the set, the push into the screen as the heading becomes its label; a before, the wipe, then the cursor and its ring; a clip once the push is done', () => {
+  assert.deepEqual([reel.LEAD_HOLD, reel.PUSH_IN, reel.BEFORE_HOLD, reel.WIPE, reel.CURSOR_AFTER, reel.CURSOR_MOVE, reel.RING_IN, reel.CLIP_AFTER], [0.3, 0.9, 1, 0.8, 0.2, 0.6, 0.5, 0.2])
+  const story = { title: 'Screens', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'clip', heading: 'Its motion', clip: 'c.mp4' },
+    { kind: 'stills', heading: 'The summary', a: { label: 'Before', image: 'a.png' }, b: { label: 'After', image: 'b.png' } },
+    { kind: 'compare', heading: 'A then B', a: { label: 'A', clip: 'a.mp4' }, b: { label: 'B', clip: 'b.mp4' } },
+    { kind: 'clip', heading: '', clip: 'c.mp4' },
+    { kind: 'stills', heading: 'A new state', a: { label: 'Before: none, a new state' }, b: { label: 'After', image: 'b.png' } },
+  ] }] }
+  const scenes = reel.planScenes(story, '/')
+  scenes[0].clips[0].sec = 2
+  Object.assign(scenes[2].clips[0], { sec: 1 })
+  Object.assign(scenes[2].clips[1], { sec: 2 })
+  scenes[3].clips[0].sec = 1
   reel.layout(scenes, 10)
-  // from 1.3 s, A's 1 s then B's 2 s, the last frame held 0.6 s: 4.9 s
-  assert.equal(reel.CLIP_AT, 1.3)
-  assert.equal(scenes[1].frames, 49)
+  // in seconds from the beat's reveal, 0.7 s into its move: [words, push, heading in as its label, wipe, cursor, done]
+  assert.deepEqual(scenes.map((t) => { const r = reel.revealsOf(t); return [r.words, r.push, r.headingIn, r.wipe, r.cursor, r.done] }), [
+    // two words, the last in at 0.26 + 0.62 = 0.88 s; it holds 0.3 s, then the push takes 0.9 s: the label is in at 2.08 s
+    [[0.15, 0.26], 1.18, 2.08, null, null, 2.08],
+    // the before shows 1 s, the wipe takes 0.8 s, the cursor sets off 0.2 s later (4.08 s), travels 0.6 s, and its ring takes 0.5 s
+    [[0.15, 0.26], 1.18, 2.08, 3.08, 4.08, 5.18],
+    // a compare's wipe comes when A ends: its clips set it, and its length
+    [[0.15, 0.26, 0.37], 1.29, 2.19, null, null, 2.19],
+    // an empty heading: nothing to reveal, so the camera pushes into the screen at once
+    [[], 0, 0.9, null, null, 0.9],
+    // no before: the after shows alone, with no wipe and no cursor
+    [[0.15, 0.26, 0.37], 1.29, 2.19, null, null, 2.19],
+  ])
+  // the clips start 0.2 s after the push, in seconds of the beat: 0.7 + 2.08 + 0.2, 0.7 + 2.19 + 0.2 and 0.7 + 0.9 + 0.2
+  assert.deepEqual([scenes[0], scenes[2], scenes[3]].map((t) => reel.clipAt(t)), [2.98, 3.09, 1.8])
+  // [frames, settled from the scene's start], at 10 fps; the chapter's title beat (16 frames) opens the first
+  assert.deepEqual(scenes.map((t) => [t.frames, t.settled - t.start]), [
+    [16 + 56, 16 + 28], // its clip from 2.98 s, 2 s, its last frame held 0.6 s: 5.58 s; settled once the label is in, 0.7 + 2.08 s
+    [66, 28], // its reveals: 0.7 + 5.18 + 0.75 = 6.63 s
+    [75, 29], // A from 3.09 s (1 s), the wipe (0.8 s), then B (2 s), its last frame held 0.6 s: 7.49 s
+    [34, 16], // its clip from 1.8 s, 1 s, then 0.6 s: 3.4 s; settled at 0.7 + 0.9 s
+    [36, 29], // 0.7 + 2.19 + 0.75 = 3.64 s
+  ])
+})
+
+test('a clip right after a stills scene of its chapter plays in its after\'s place: no move, no lead-in, from 0.5 s', () => {
+  const stills = (heading, after) => ({ kind: 'stills', heading, a: { label: 'Before', image: 'a.png' }, b: after ? { label: 'After', image: 'b.png' } : { label: 'No after' } })
+  const clip = (heading) => ({ kind: 'clip', heading, clip: 'c.mp4' })
+  const story = { title: 'In place', fps: 10, chapters: [
+    { id: 'a', title: 'A', scenes: [stills('The summary', true), clip('In motion'), stills('No after', false), clip('Moves'), stills('Last one', true)] },
+    { id: 'b', title: 'B', scenes: [clip('Next')] },
+  ] }
+  const scenes = reel.planScenes(story, '/')
+  for (const t of scenes) for (const k of t.clips) k.sec = 1
+  reel.layout(scenes, 10)
+  // in place: after a stills scene whose after has a picture, in the same chapter. Not after an after with no picture, and
+  // never across a chapter's cut
+  assert.deepEqual(scenes.map((t) => t.moves), [true, false, true, true, true, true])
+  assert.deepEqual(scenes.map((t) => reel.inPlace(t)), [false, true, false, false, false, false])
+  // nothing leads in: no words, no push, its label at once
+  const r = reel.revealsOf(scenes[1])
+  assert.deepEqual([r.words, r.push, r.headingIn, r.wipe, r.cursor, r.done], [[], null, 0, null, null, 0])
+  // its clip from 0.5 s into its beat; the others once the camera has pushed into theirs: 0.7 + 0.15 + 0.62 + 0.3 + 0.9 + 0.2 s
+  assert.equal(reel.IN_PLACE_AT, 0.5)
+  assert.deepEqual([1, 3, 5].map((i) => reel.clipAt(scenes[i])), [0.5, 2.87, 2.87])
+  // [frames, settled from the scene's start], at 10 fps
+  assert.deepEqual(scenes.map((t) => [t.frames, t.settled - t.start]), [
+    [16 + 66, 16 + 28],
+    [25, 0], // in place: its clip from 0.5 s, 1 s, then 0.6 s, under the shortest scene, 2.5 s; settled at once
+    [53, 28], // an after with no picture: the wipe to its empty frame, and no cursor: 0.7 + 3.88 + 0.75 = 5.33 s
+    [45, 27], // a clip with its own beat: from 2.87 s, 1 s, then 0.6 s: 4.47 s
+    [66, 28],
+    [16 + 45, 16 + 27], // the next chapter's first beat opens on its title beat, then a move
+  ])
 })
 
 test('the frame plan captures only the frames inside an animation, and a hold repeats one frame', () => {

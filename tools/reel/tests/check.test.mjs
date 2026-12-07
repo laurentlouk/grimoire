@@ -2,7 +2,8 @@
 // versions read from fake binaries, FFmpeg's SSIM summary line parsed, and the check's course. The
 // first check stores the reference. An unchanged check renders nothing. A changed version renders the
 // reference and gives a verdict, passed or failed. A new engine stores it again. The reference renders
-// as a stage, with title beats and every kind of move. The real renders are in check-render.test.mjs.
+// as a stage, with title beats and every kind of move. Its before and after are of one size and differ
+// in one box, so its ring is drawn. The real renders are in check-render.test.mjs.
 //   Run:  node tools/reel/tests/check.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -140,6 +141,39 @@ test('the first check stores the reference; an unchanged one renders nothing; a 
   assert.equal(again.state, 'stored')
   assert.equal(again.why, 'grimoire\'s engine changed, and the tools did not')
   assert.equal(reel.readPinned(env).engine, 'engine-2')
+})
+
+test('the reference\'s before and after are of one size and differ in one box, so the page draws its ring (spec D11)', { skip }, async () => {
+  const { base } = checking()
+  const reference = path.join(ROOT, 'tools', 'reel', 'reference.json')
+  const story = JSON.parse(readFileSync(reference, 'utf8'))
+  const stills = story.chapters.flatMap((c) => c.scenes).filter((x) => x.kind === 'stills')
+  assert.deepEqual(stills.map((x) => [x.a.image, x.b.image]), [['stills/a.png', 'stills/b.png']])
+  // the pictures are made beside the reference's copy, then rendered: read them as the render starts
+  const seen = []
+  const stand = standIn()
+  const render = async (reelFile, out) => {
+    const dir = path.dirname(reelFile)
+    for (const name of ['a', 'b']) {
+      const file = path.join(dir, 'stills', `${name}.png`)
+      const bytes = readFileSync(file)
+      const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '4', '-'], { maxBuffer: 1 << 22 })
+      seen.push({ size: [bytes.readUInt32BE(16), bytes.readUInt32BE(20)], px: r.stdout })
+    }
+    return stand.render(reelFile, out)
+  }
+  assert.equal((await reel.checkTools({ ...base, reference, render, versions: V1 })).state, 'stored')
+  const [a, b] = seen
+  assert.deepEqual([a.size, b.size], [[180, 320], [180, 320]])
+  // the box around the pixels that differ, as the page's ring finds it: the one box drawn on the after
+  let [x0, y0, x1, y1] = [180, 320, -1, -1]
+  for (let y = 0; y < 320; y++)
+    for (let x = 0; x < 180; x++) {
+      const i = (y * 180 + x) * 3
+      if (Math.abs(a.px[i] - b.px[i]) + Math.abs(a.px[i + 1] - b.px[i + 1]) + Math.abs(a.px[i + 2] - b.px[i + 2]) <= reel.RING_THRESHOLD) continue
+      ;[x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)]
+    }
+  assert.deepEqual([x0, y0, x1 - x0 + 1, y1 - y0 + 1], [36, 150, 72, 40])
 })
 
 test('a changed version whose frames differ fails: the tool and the scene named, nothing recorded, the new frames kept', { skip }, async () => {

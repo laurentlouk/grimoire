@@ -7,10 +7,12 @@
 //     straight pan, level. After the title beat the camera pushes in; onto a screen it pushes; onto
 //     words it pushes and pulls in turn.
 //   - The beat the camera leaves loses focus, and the beat it reaches gains it, over the move.
+//   - A clip in its still's place (spec D5) has no move: its beat lies on the still's, and cuts in
+//     over it as the still's is cut away.
 // Also the set behind the field (spec D7: look.ts derives a look's set, and setCss draws it) and the
 // camera's CSS. Each move is its own short animation on its own nested wrapper, so the frame plan sees
 // the moves only and holds a parked camera's frames.
-import { MOVE, PAGE_HEIGHT, PAGE_WIDTH, isDiagram, isScreen, revealAt, round3 } from './timing.ts'
+import { MOVE, PAGE_HEIGHT, PAGE_WIDTH, inPlace, isDiagram, isScreen, revealAt, round3 } from './timing.ts'
 import type { Scene, Timed } from './types.ts'
 
 /** Pixels between two beats on the field. */
@@ -33,9 +35,10 @@ export type MoveKind = 'pan' | 'push' | 'pull'
 /**
  * A beat on the field: a scene's (`scene`, its number in the reel), or the chapter's title (null).
  * Its place in pixels of the field; its times in seconds of the chapter: its start, its end, when its
- * body shows, when the camera arrives (its move's start) and when it leaves (the next move's).
+ * body shows, when the camera arrives (its move's start) and when it leaves (the next move's). A clip
+ * in its still's place cuts in at `cutIn`, and the still's beat is cut away then (`cutOut`).
  */
-export type StageBeat = { scene: number | null; kind: Scene['kind'] | 'chapter'; x: number; y: number; start: number; end: number; reveal: number; arrive: number | null; leave: number | null }
+export type StageBeat = { scene: number | null; kind: Scene['kind'] | 'chapter'; x: number; y: number; start: number; end: number; reveal: number; arrive: number | null; leave: number | null; cutIn: number | null; cutOut: number | null }
 /** A move of the camera, from one beat to the next (their indexes), at a second of the chapter. */
 export type CameraMove = { kind: MoveKind; at: number; sec: number; from: number; to: number }
 export type Staging = { beats: StageBeat[]; moves: CameraMove[] }
@@ -46,15 +49,21 @@ export function stage(scenes: readonly Timed[], fps: number): Staging {
   if (!first) return { beats: [], moves: [] }
   const sec = (frame: number): number => round3((frame - first.start) / fps)
   const beats: StageBeat[] = []
-  if (first.lead > 0) beats.push({ scene: null, kind: 'chapter', x: 0, y: 0, start: 0, end: sec(first.start + first.lead), reveal: 0, arrive: null, leave: null })
+  if (first.lead > 0) beats.push({ scene: null, kind: 'chapter', x: 0, y: 0, start: 0, end: sec(first.start + first.lead), reveal: 0, arrive: null, leave: null, cutIn: null, cutOut: null })
   for (const t of scenes) {
     const start = sec(t.start + t.lead)
-    beats.push({ scene: t.n, kind: t.scene.kind, x: 0, y: 0, start, end: sec(t.start + t.frames), reveal: round3(start + revealAt(t.scene.kind, t.moves)), arrive: null, leave: null })
+    beats.push({ scene: t.n, kind: t.scene.kind, x: 0, y: 0, start, end: sec(t.start + t.frames), reveal: round3(start + revealAt(t.scene.kind, t.moves)), arrive: null, leave: null, cutIn: null, cutOut: null })
   }
+  const here = new Set(scenes.filter(inPlace).map((t) => t.n))
   const moves: CameraMove[] = []
   beats.forEach((b, i) => {
     const prev = beats[i - 1]
     if (!prev) return
+    if (b.scene !== null && here.has(b.scene)) {
+      // in its still's place: the camera stays, and the clip's beat cuts in over the still's
+      ;[b.x, b.y, b.cutIn, prev.cutOut] = [prev.x, prev.y, b.start, b.start]
+      return
+    }
     const kind: MoveKind = isDiagram(b.kind) ? 'pan' : prev.kind === 'chapter' || isScreen(b.kind) ? 'push' : moves.at(-1)?.kind === 'push' ? 'pull' : 'push'
     b.x = prev.x + PAGE_WIDTH + BEAT_GAP
     b.y = kind === 'pan' ? prev.y : prev.y === 0 ? BEAT_RISE : 0
@@ -105,11 +114,17 @@ export function cameraRig(staging: Staging): { css: string; open: string; close:
   return { css, open, close }
 }
 
-/** A beat's focus: it comes into focus over the move that reaches it, and loses it over the move that leaves it. */
+/**
+ * A beat's focus: it comes into focus over the move that reaches it, and loses it over the move that
+ * leaves it. A clip in its still's place cuts in, and the still's beat is cut away (`later` and `cut`,
+ * the page's keyframes).
+ */
 export function focusOf(b: StageBeat): string {
   const parts = [
+    ...(b.cutIn === null ? [] : [`later .001s linear ${b.cutIn.toFixed(3)}s both`]),
     ...(b.arrive === null ? [] : [`focus ${MOVE.toFixed(3)}s ease-out ${b.arrive.toFixed(3)}s backwards`]),
     ...(b.leave === null ? [] : [`defocus ${MOVE.toFixed(3)}s ease-in ${b.leave.toFixed(3)}s forwards`]),
+    ...(b.cutOut === null ? [] : [`cut .001s linear ${b.cutOut.toFixed(3)}s forwards`]),
   ]
   return parts.length ? `;animation:${parts.join(',')}` : ''
 }
