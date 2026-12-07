@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.78.1 — The minors of 0.77.2's review: each lock's pid written in the open that creates it, no mutex removed for another, and Sigma's stop where zombies stay
+
+- **The ship lock wrote its mutex's pid through a second open.** `lkin` created the pid file with noclobber, then wrote the pid with a plain `>`. Between the two, the mutex could be removed and made again by another shell (only with a `mkdir` that says it made a directory another made, as uutils' can). The pid then landed in the new holder's file. It is now written through the descriptor the exclusive create opened. No test can stop a shell between two builtins, so this one is checked by reading.
+- **The ship lock removed a mutex that was not its own.** A shell whose `mkdir` said it made the mutex, but whose create failed and which then found no pid file, ran `rmdir`. That mutex could be another's, made a moment before, its pid not created yet. It is now left to the age rule (5 s with no pid). In SL-7, with a lying `mkdir` and a create that fails, the old `lkin` removed the other shell's mutex in bash, zsh and dash; the new one leaves it.
+- **The journal writer took a lock whose pid it could not write for one it did not hold.** Since 0.77.2 its holder is the writer that creates the pid file with noclobber. When the write after that failed (a full disk), the writer waited on its own lock, broke it after the stale age and wrote without it at twice that age: after 5.7 s with a 3-s stale age, in every shell. It now holds the lock, as it did before 0.77.2. With no pid in it, the lock is broken after the stale age, like any lock held by no pid. The pid is written in the same open as the ship lock's.
+- **Sigma's `stop()` signalled a process group that could be another's.** Once the shell had exited and its group was empty, it still sent SIGTERM to the group's id, which the system may give again. It now sends nothing then.
+- **A start that failed as "exited before it answered" left the server running.** A shell that put its server in the background and exited early left that server running. The start now stops the group before it fails.
+- **`stop()` waited 10 s on a group of zombies.** A member that exited but was never collected keeps its group's id taken. In a container whose first process is node, nothing collects an orphan. `stop()` now reads the process table every 250 ms (from `/proc` on Linux, from `ps` elsewhere) and is done once no member still runs. In a `node:22` container, each of Sigma's stops took 10.4 s before and 0.3 to 0.9 s after.
+- **Docs**: `workflows/README.md` says that each lock's pid is written through the open that created it, that a mutex with no pid is removed only by the age rule, and that a writer whose pid write fails still holds the lock.
+- **Tests**:
+  - `run-durability-shiplock.test.mjs` SL-7 calls `lkin` alone in every shell: a free mutex, a pid write that fails (an `echo` that fails for the shell's pid), another's live mutex, and another's fresh mutex with no pid yet behind a `mkdir` that says it made it. The last case is skipped as root.
+  - `run-durability-followups.test.mjs` U-6g runs the writer with its pid write failing: it holds the lock at once, under the 3-s stale age, and leaves it with an empty pid.
+  - `tools/sigma/tests/web-server.test.mjs`: a stop once the group is empty sends no signal; a shell that exits before it answers leaves nothing running; the process table is read on this platform, and zombies are not counted. The tests' own `alive()` no longer counts a zombie, so the abort test also passes in a container where none is collected.
+
 ## 0.78.0 — Styled reels 1, the stage: a chapter is one page the camera moves across, in grimoire's calm light look
 
 A reel was a slideshow: one page per scene, each faded in and out. Now each chapter is a stage, and the camera parks between its moves. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 1 of 5.
