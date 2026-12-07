@@ -223,8 +223,12 @@ export function installedPlugins(root, { config = configDir() } = {}) {
 // The servers of the project's own plugins (<root>/.claude/lsp), then those of the official marketplace as
 // this machine has it cached. Each: { id, plugin, conf, pluginRoot, own }.
 // The project's folder is the repository's to write, so nothing it names is started from there. A plugin
-// of its own installed here is read from its installed copy, as Claude Code reads it. One that is not keeps
-// only the extensions it would serve, and is marked notInstalled: its line says so, and nothing starts.
+// of its own installed here is read from its installed copy, as Claude Code reads it. Two cases keep only
+// the extensions the folder declares, and start nothing; each gets a line that says why:
+// - notInstalled: the plugin is not installed here;
+// - emptyCopy: it is installed, but its copy holds no server. Its servers then sit only in its marketplace
+//   entry, which is the repository's to write, or the copy is gone. A project marketplace named like the
+//   official one is not read this way: the official entries below are read from this machine's cache.
 export function knownServers(root, { dir = PLUGIN_DIR, config = configDir(), officialMarket = path.join(config, 'plugins', 'marketplaces', OFFICIAL) } = {}) {
   const out = []
   const base = path.resolve(root, dir)
@@ -233,14 +237,13 @@ export function knownServers(root, { dir = PLUGIN_DIR, config = configDir(), off
   for (const p of listed(market)) {
     const plugin = `${p?.name}@${market.name}`
     const copy = installed.get(plugin)
-    if (copy) {
-      for (const [id, conf] of startable(serversOf(copy))) out.push({ id, plugin, conf, pluginRoot: copy, own: true })
-      continue
-    }
     const pdir = typeof p?.source === 'string' ? path.resolve(base, p.source) : base
-    for (const [id, conf] of startable(serversOf(pdir, p?.lspServers))) {
-      out.push({ id, plugin, conf: { extensionToLanguage: conf.extensionToLanguage }, pluginRoot: null, own: true, notInstalled: true })
-    }
+    const declared = () => startable(serversOf(pdir, p?.lspServers))
+      .map(([id, conf]) => ({ id, plugin, conf: { extensionToLanguage: conf.extensionToLanguage }, pluginRoot: null, own: true }))
+    if (!copy) { out.push(...declared().map((s) => ({ ...s, notInstalled: true }))); continue }
+    const servers = startable(serversOf(copy))
+    for (const [id, conf] of servers) out.push({ id, plugin, conf, pluginRoot: copy, own: true })
+    if (!servers.length && market.name !== OFFICIAL) out.push(...declared().map((s) => ({ ...s, emptyCopy: copy })))
   }
   const official = readJson(path.join(officialMarket, '.claude-plugin', 'marketplace.json'))
   for (const p of listed(official)) {
@@ -251,14 +254,16 @@ export function knownServers(root, { dir = PLUGIN_DIR, config = configDir(), off
 }
 
 // One server per file extension, as Claude Code assigns them: the project's own first, then the official
-// plugin of each extension the index holds that none of those covers.
+// plugin of each extension the index holds that none of those covers. A plugin of the project's own that is
+// not installed keeps its line but claims no extension: Claude Code does not know it, so the official
+// server it would use for those extensions is checked too.
 export function serversFor(known, exts) {
   const taken = new Set(), chosen = []
   for (const s of [...known.filter((k) => k.own), ...known.filter((k) => !k.own)]) {
     const mine = Object.keys(s.conf.extensionToLanguage).map((e) => e.toLowerCase()).filter((e) => !taken.has(e))
     if (!s.own && !mine.some((e) => exts.has(e))) continue
     if (!mine.length) continue
-    for (const e of mine) taken.add(e)
+    if (!s.notInstalled) for (const e of mine) taken.add(e)
     chosen.push({ ...s, exts: mine })
   }
   return chosen
@@ -363,7 +368,9 @@ export const LOADER_ENV = new RegExp(`^(?:${[
   'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'PERL5DB', 'RUBYOPT', 'RUBYLIB', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT\\w*',
   'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'CLASSPATH',
   'DOTNET_STARTUP_HOOKS', 'DOTNET_ADDITIONAL_DEPS', 'CORECLR_\\w+', 'COR_PROFILER\\w*', // a .NET startup hook or profiler
-  'RUSTC', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CARGO_BUILD_\\w+', 'CARGO_TARGET_\\w+', // the compiler cargo runs
+  // the compiler, linker or runner cargo starts, and the flags that name one; CARGO_TARGET_DIR is plain
+  'RUSTC', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'RUSTDOC', 'RUSTFLAGS', 'RUSTDOCFLAGS', 'CARGO_ENCODED_RUST(?:DOC)?FLAGS',
+  'CARGO_BUILD_(?:RUSTC\\w*|RUSTDOC\\w*|RUSTFLAGS)', 'CARGO_TARGET_\\w+_(?:LINKER|RUNNER|RUST(?:DOC)?FLAGS)',
   'GOFLAGS', // -toolexec
   'GIT_\\w+', // an ssh command, a diff driver, config that runs a hook
 ].join('|')})$`, 'i')
@@ -375,6 +382,11 @@ export async function checkServer(server, sites, { root, wait = 300, each = 30, 
   const sub = (s) => (typeof s === 'string' ? s.replaceAll('${CLAUDE_PLUGIN_ROOT}', pluginRoot ?? '').replaceAll('${CLAUDE_PROJECT_DIR}', root) : s)
   const result = { id: server.id, plugin: server.plugin, exts: server.exts, command: conf.command, status: null, error: null, sites: [] }
   if (server.notInstalled) return { ...result, status: 'not-installed', error: `the project's plugin ${server.plugin} is not installed here, and nothing in its folder is started until it is (\`graph.mjs lsp plugin\` prints the install commands)` }
+  if (server.emptyCopy) {
+    return { ...result, status: 'unchecked', error: existsSync(server.emptyCopy)
+      ? `the installed copy of ${server.plugin} holds no language server the check can read: its servers sit in its marketplace entry, which is the repository's to write, so none is started`
+      : `the installed copy of ${server.plugin} is gone (${server.emptyCopy}): reinstall it, then check again` }
+  }
   const envConf = conf.env && typeof conf.env === 'object' ? conf.env : {}
   const loaders = Object.keys(envConf).filter((k) => LOADER_ENV.test(k))
   if (loaders.length) return { ...result, status: 'refused', error: `its env sets ${loaders.join(', ')}, which can change the program that runs or make it run code beyond its command: not started` }
