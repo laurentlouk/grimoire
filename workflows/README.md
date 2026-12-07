@@ -1384,8 +1384,11 @@ scripts guard themselves as follows.
 - A ship holder whose pid is gone, or that is 15 minutes old, is taken over.
 
 **The mutex.** Every change of hands (take, takeover, release, and the gate heartbeat's rewrite)
-happens under one second `mkdir` mutex, `<lock>.brk`, as the journal's lock does.
+happens under one second lock, the mutex `<lock>.brk`, taken as the journal's lock is.
 
+- Its holder is the shell that made the directory and created its pid file in it, with
+  noclobber (the shell's own exclusive create). `mkdir` alone does not decide: uutils' mkdir
+  (Ubuntu's coreutils since 25.10) can say it made a directory another made a moment before.
 - The mutex holds its holder's pid. The pid is written and read back before anything is done,
   and read again right before the lock is removed or rewritten. A holder whose mutex was broken
   meanwhile backs off and touches nothing.
@@ -2068,8 +2071,11 @@ The writer:
   The ledger script does the same and prints `LEDGER bad` instead of a path.
 - **Runs under a lock** in the run directory (a `.lock` directory holding the writer's pid), so
   two writers do not interleave.
-  - The lock changes hands (taken, released, broken) only under a second `mkdir` mutex,
-    `.lock.brk`, so the pid read under it is the holder's. Two waiters that both saw a dead
+  - Its holder is the writer that made the directory and created the pid file in it, with
+    noclobber (the shell's own exclusive create). `mkdir` alone does not decide: uutils' mkdir
+    (Ubuntu's coreutils since 25.10) can say it made a directory another made a moment before.
+  - The lock changes hands (taken, released, broken) only under a second lock taken the same
+    way, the mutex `.lock.brk`, so the pid read under it is the holder's. Two waiters that both saw a dead
     holder once both broke the lock, one of them the other's fresh one.
   - The mutex holds its holder's pid too, and is broken at once when that pid is gone (read
     again right before). Only a mutex with no pid (its writer killed between creating it and

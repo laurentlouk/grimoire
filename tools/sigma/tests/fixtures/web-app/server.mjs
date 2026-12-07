@@ -89,4 +89,6 @@ const server = createServer((request, response) => {
 })
 
 server.listen(Number(process.env.PORT), '127.0.0.1', () => process.stdout.write(`ready on ${process.env.PORT}\n`))
-for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)))
+// FIXTURE_CLOSE_MS plays a server slow to close, as `next dev` is: it still listens that long after the signal.
+const closeAfter = Number(process.env.FIXTURE_CLOSE_MS ?? '0')
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => setTimeout(() => server.close(() => process.exit(0)), closeAfter))

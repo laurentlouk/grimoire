@@ -69,14 +69,40 @@ export async function startDevServer({ appRoot, server, log, signal }: { appRoot
       resolve()
     })
   })
-  const stop = async (): Promise<void> => {
-    if (exit !== null) return
-    signalGroup(child, 'SIGTERM')
-    const done = await Promise.race([exited.then(() => true), waitMs(STOP_GRACE_MS).then(() => false)])
-    if (!done) {
-      signalGroup(child, 'SIGKILL')
-      await exited
+  // Whether the server's process group still has a member: the shell, or what it started.
+  const groupLives = (): boolean => {
+    if (child.pid === undefined) return false
+    try {
+      process.kill(-child.pid, 0)
+      return true
+    } catch {
+      return false
     }
+  }
+  // Waits until the group has no member left, `ms` at most; says whether it emptied.
+  const groupGone = async (ms: number): Promise<boolean> => {
+    const until = Date.now() + ms
+    while (groupLives()) {
+      if (Date.now() >= until) return false
+      await waitMs(25)
+    }
+    return true
+  }
+  // Done once the whole group is gone, not when the shell exits: a shell that cannot exec the
+  // command (`npm run dev`) dies at the SIGTERM at once while the server it started still listens,
+  // and a shell that already exited can have left it running. Every caller shares the one stop.
+  let stopping: Promise<void> | null = null
+  const stop = (): Promise<void> => {
+    stopping ??= (async () => {
+      if (child.pid === undefined) return
+      signalGroup(child, 'SIGTERM')
+      if (!(await groupGone(STOP_GRACE_MS))) {
+        signalGroup(child, 'SIGKILL')
+        await groupGone(STOP_GRACE_MS)
+      }
+      if (exit === null) await Promise.race([exited, waitMs(STOP_GRACE_MS)])
+    })()
+    return stopping
   }
 
   // Stopped at once, not at the next poll: a Ctrl-C must not leave the server running.

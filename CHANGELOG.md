@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.77.2 — Tests that failed at random: two lock races on the CI runners, and Sigma's dev server stop
+
+Three tests failed CI at random across the recent runs (#175 to #198, and main). Each had a real cause, fixed where it was. None got a retry, a skip or a longer timeout.
+
+- **The journal writer's lock let two writers in at once on the CI runners.**
+  - The cause: the runners' Ubuntu ships uutils' coreutils (since 25.10). Its `mkdir` can say it made a directory that another process made a moment before. Eight shells racing `mkdir` on one name had more than one winner in 249 of 400 rounds.
+  - The writer took its lock and its mutex with `mkdir` alone. So two waiters could both hold the mutex, both break a dead lock and both make a new one. The hardening test's H-6a failed 3 times in the last 100 CI runs, and the follow-ups test's U-6a once.
+  - The fix: the holder is the writer that made the directory and created its pid file in it with noclobber (the shell's own exclusive create), never overwritten.
+  - Measured on Ubuntu 26.04 in Docker. Before: two writers overlapped within 112 trials, and the hardening file failed on its sixth run. After: no overlap in 400 trials of 2 writers or 12 trials of 16, and the hardening and follow-ups files passed every run (12 and 4).
+- **The ship lock's mutex had the same flaw.** `lkin` took `<lock>.brk` with `mkdir` alone. Six shells racing it on Ubuntu 26.04 had two inside the mutex in 40 of 40 rounds, and two inside the ship lock in 2. Its holder is now the shell that also created the mutex's pid file with noclobber. A shell whose `mkdir` said yes but finds another's pid file there waits like any other waiter. After the fix, 0 rounds of 40 had two inside either. On macOS the same stress counts 0 before and after.
+- **The tests' own detectors no longer use `mkdir`.** The final test's F-3 marked its occupant with a directory, so a runner could hide two holders. The follow-ups test's U-6f chose its first remover the same way. Both now create a file with noclobber.
+- **Sigma's dev server: `stop()` resolved before the server was gone.** It resolved when the `/bin/sh -c` wrapper exited. A shell that cannot exec the command (`npm run dev`, and dash for some commands on the Linux runners) dies at the SIGTERM at once, while the server it started is still closing. So the caller found the port still listening: `tools/sigma/tests/web-server.test.mjs` failed 9 times in the last 100 CI runs. A shell that had already exited returned at once and left its server running.
+  - `stop()` now signals the whole process group even once the shell has exited. It waits until the group has no member left, sends SIGKILL after the grace period, and is shared by every caller.
+- **Docs**: `workflows/README.md` says how the journal's lock and the ship lock's mutex choose their holder.
+- **Tests**: two new web-server tests reproduce both of Sigma's cases every time: a server behind a shell that cannot exec it, slow to close (the fixture's `FIXTURE_CLOSE_MS`), and one the shell left behind. That shell exits on a signal the test gives once the server answered, never on a timer a slow start could beat.
+
 ## 0.77.0 — Credentials in the run records: masked where the loop stores or publishes text, never where it runs, and counted
 
 An agent that quotes a failing command can paste a live credential into its summary, its concerns or a finding. The loop stored that text as it was: in the journal, in `landed.jsonl` and `run.json`, in the ledger it pushes, in the PR bodies it writes. Design: `docs/specs/2026-12-06-secrets-in-run-records-design.md`.
