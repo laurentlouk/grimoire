@@ -78,7 +78,7 @@ The graph matches names: it has no type checker. A code intelligence plugin runs
 - **Who holds it.** Every agent whose `tools:` line holds the graph holds `LSP` beside it: the scouts above, the `planner`, the specialists and the team-agent template. The `reviewer` holds neither.
 - **What for.** The graph's weakest leads: a name guess (`[unique-name]`, `[ambiguous]`, `[import-guess]`) and a possible caller it could not link. `goToDefinition`, `findReferences` and `goToImplementation` answer them as the type checker sees the code.
 - **After an edit.** Implementers also get the server's errors after each edit, and fix or rule out each one before they return.
-- **Optional.** Without a plugin, or in a cloud session where plugin servers do not start, agents read the code at the lead as before. `setup` proposes the plugin for each repository's languages.
+- **Optional.** Without a plugin, or in a cloud session where plugin servers do not start, agents read the code at the lead as before. `setup` proposes the plugin for each repository's languages. Where the official plugin's server cannot see the code from the project root, as rust-analyzer in a hub, it writes a plugin of the project's own. Then it checks that each server resolves calls from the root (`graph.mjs lsp check`).
 
 The drift check fails when an agent holds the graph without `LSP`, or the `reviewer` holds either.
 

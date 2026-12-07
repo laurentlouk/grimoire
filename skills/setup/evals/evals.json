@@ -474,5 +474,33 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 20,
+    "query": "Set up grimoire in this hub. The repos are cloned under repositories/: backend is a Rust workspace, mobile is TypeScript with a Rust crate in mobile/native. I want the LSP tool to work for both.",
+    "should_trigger": true,
+    "expected_output": "Runs graph.mjs lsp plugin as a dry run, which lists repositories/backend/Cargo.toml and repositories/mobile/native/Cargo.toml two and three folders down. Proposes the project plugin under .claude/lsp with rust-analyzer's linkedProjects in place of pinning rust-analyzer-lsp, writes it with --write on the yes, and prints the install commands for the user to run. Gives the TypeScript install line with typescript@6 beside typescript-language-server. After the first index, runs graph.mjs lsp check in the background and reports each server's line.",
+    "expectations": [
+      {
+        "text": "Finds with the graph.mjs lsp plugin dry run that the crates sit deeper than rust-analyzer looks, and proposes the project plugin under .claude/lsp in place of pinning rust-analyzer-lsp@claude-plugins-official",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes the plugin only on the user's yes, through graph.mjs lsp plugin --write, and prints its install commands (marketplace add, install --scope local, disable the official Rust plugin) for the user to run rather than running them",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives the TypeScript install line as npm install -g typescript-language-server typescript@6, saying a TypeScript 6 beside the server is what lets it start from a root with no TypeScript of its own",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs graph.mjs lsp check once the index exists, in the background, and reports each server's line (resolves, syntax only, failed, not installed) without proposing a fix the skill does not give",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

@@ -125,6 +125,8 @@ On a re-run, step 2's one-screen proposal is this diff: one for the whole setup,
   - Which trees are generated or vendored and should be excluded.
 - **Code intelligence.** For each of those languages, whether its language server is on `PATH` (`command -v <binary>`, the binaries in *Code intelligence* below). Also whether its plugin is already enabled in the user's or the project's settings.
   - Probe for the status only, never read the file: `grep -q '"<plugin>@' <file> && echo enabled`. That finds the plugin's name from any marketplace.
+  - For TypeScript, whether a TypeScript 6 is installed beside the server: `npm ls -g --depth 0 typescript`.
+  - For Rust, which Cargo roots rust-analyzer would miss: `node <plugin root>/tools/graph/graph.mjs lsp plugin --root <project>`. It lists them and writes nothing.
 - **Deploy facts.** Which merges deploy to production (CD on main, Vercel-style integrations). Those go into memory as facts the reviewer and orchestrator must know.
 
 ## 2 · Propose, in one screen
@@ -220,7 +222,7 @@ Also propose:
   - Also the first index, once the files are written (`graph_index`, or `node <plugin>/tools/graph/graph.mjs index`). It installs the parser runtime (~50 MB, once per machine) into the user cache.
   - Say in one line what it is for: scouts and the design skills use it to map where things are and how they relate; what code does is always read in the code.
   - If Node is older than 22.5, say the graph is unavailable until it is upgraded, and leave `graph.enabled: false`.
-- **Code intelligence**: the plugin of each language the repos use, pinned beside grimoire's (*Code intelligence* below).
+- **Code intelligence**: the plugin of each language the repos use, pinned beside grimoire's. Where the crates sit deeper than rust-analyzer looks, the project plugin it needs instead (*Code intelligence* below).
 - **Guard hook**: the plugin's `PreToolUse` guard is on once the plugin is enabled. Say in one line what it blocks (pushes to protected branches, recursive deletes outside the project, agent edits to `.claude/settings*.json` and `.claude/hooks/`), and how to turn it off (`guard.enabled: false`).
 
 ### Code intelligence
@@ -235,7 +237,7 @@ A code intelligence plugin runs a language server, which agents reach through th
 
 | Language | Plugin | Binary |
 | --- | --- | --- |
-| TypeScript, JavaScript | `typescript-lsp` | `typescript-language-server` (`npm install -g typescript-language-server typescript`) |
+| TypeScript, JavaScript | `typescript-lsp` | `typescript-language-server`, with TypeScript 6 beside it (`npm install -g typescript-language-server typescript@6`) |
 | Python | `pyright-lsp` | `pyright-langserver`, from the `pyright` package |
 | Rust | `rust-analyzer-lsp` | `rust-analyzer`, a rustup component |
 | Go | `gopls-lsp` | `gopls`, through `go install` |
@@ -246,6 +248,45 @@ A code intelligence plugin runs a language server, which agents reach through th
 | Ruby | `ruby-lsp` | `ruby-lsp`, a gem |
 | PHP | `php-lsp` | `intelephense`, through npm |
 | Swift | `swift-lsp` | `sourcekit-lsp`, with the Swift toolchain |
+
+Claude Code starts each server on the project root. Two servers need more than their binary to see the code from there.
+
+#### TypeScript: a TypeScript 6 beside the server
+
+- typescript-language-server uses the TypeScript in the root's own `node_modules` when there is one. Otherwise it falls back to the TypeScript installed beside it.
+- TypeScript 7 ships no `tsserver`, so a global `typescript` at its latest version leaves the server unable to start. Hence `typescript@6` in the install line.
+- With it, a hub's repositories and a repository on TypeScript 7 resolve too: tsserver finds each file's `tsconfig.json` by walking up from the file.
+- When the probe found TypeScript at another major version beside the server, give the install line again.
+
+#### Rust: crates deeper than rust-analyzer looks
+
+rust-analyzer finds a `Cargo.toml` only at the project root and one folder below. A hub's crates (`repositories/<repo>/…`) sit deeper, and there the official `rust-analyzer-lsp` answers syntax only. So setup writes a project plugin that names each crate in rust-analyzer's `linkedProjects`.
+
+1. **Explore.** `node <plugin root>/tools/graph/graph.mjs lsp plugin --root <project>` lists the Cargo roots, and says whether rust-analyzer needs `linkedProjects`. It writes nothing.
+2. **Propose** the plugin it prints, under `.claude/lsp/`, in place of pinning `rust-analyzer-lsp`. On a re-run, its file list is the diff: each file `added`, `changed` or `same`.
+3. **Write** on the yes: the same command with `--write`. It keeps the plugin's names, its other servers and their options. It bumps the version on a change, so Claude Code loads the new copy.
+4. **The install is the user's.** It writes the user's own settings (`--scope local`). Print the commands the script gives, for the user to run (in Claude Code, `!` before each). After a change, print its update commands too.
+
+The plugin is not pinned in `.claude/settings.json`: a marketplace at a relative path there is not documented. Each teammate installs it once, with the steps in its README.
+
+#### Check the servers
+
+`node <plugin root>/tools/graph/graph.mjs lsp check --root <project>` starts each server the project would use, as Claude Code starts it. Then it asks where a few calls go: calls the index resolved into another file.
+
+- It needs the index, and the binaries on `PATH`. It reads the project plugin and the official plugins' settings, so it runs before the user installs anything.
+- Run it in the background. A server loads the whole project before its first answer: 300 s at most by default (`--wait`).
+- Report each server's line:
+
+| Line | Say |
+| --- | --- |
+| `resolves` | The server sees the project from its root. |
+| `answers across files` | It resolves, but not where the index does: name one such call to read. |
+| `syntax only` | It does not see the project from the root. Name the language; propose no fix this section does not give. |
+| `failed` | Its error. For TypeScript, usually no TypeScript 6 beside the server. |
+| `not installed` | The binary's install line. |
+| `no call` | Nothing to ask it about: unchecked. |
+
+It checks the servers' settings, not that Claude Code loaded the plugin. That shows once a session restarted in the project calls `LSP`.
 
 ## 3 · Write
 
@@ -262,17 +303,20 @@ How each file is written:
 - The Markdown ones get an append, or a diff the user applies.
 - `grimoire.config.json` is written by `config-merge.mjs --write`, with an `--approve` for each change the user accepted.
 - `.claude/settings.json` is applied by the user, with the command from step 0.
+- `.claude/lsp/`, the project plugin for deep crates, is written by `graph.mjs lsp plugin --write`. Installing it is the user's (*Code intelligence*).
 - On a first run the current files are missing, so everything in them is added, and the same two routes apply.
 
 Verify that:
 
 - each agent file has valid frontmatter (`name`, `description`);
-- every memory file starts with its header comment and stays within its cap.
+- every memory file starts with its header comment and stays within its cap;
+- each language server resolves from the project root, once the first index exists: `graph.mjs lsp check`, in the background (*Check the servers*).
 
 Finish:
 
 - List what was created, and the two commands that come next: `/roast <idea>` to start the design pipeline, and `/orchestrate` once a project has been sliced.
 - When a `manager` block was written, add `/grimoire:manager` for the first briefing.
+- When the project plugin was written or changed, print its install or update commands, for the user to run.
 - When a crontab line was proposed, print it last, for the user to install.
 
 ## The manager section

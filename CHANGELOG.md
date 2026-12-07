@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.83.0 — Each language server sees the code from the project root: setup writes the plugin rust-analyzer needs for deep crates, fixes the TypeScript install line, and checks every server
+
+Claude Code starts a plugin's language server on the project root. In a hub (`repositories/<repo>/…`), the official Rust plugin started there answered syntax only, and the TypeScript install line installed a server that could not start.
+
+- **TypeScript: `typescript@6` beside the server.** typescript-language-server uses the root's own TypeScript when there is one, otherwise the TypeScript installed beside it. TypeScript 7 ships no `tsserver`, so `npm install -g typescript-language-server typescript` now leaves the server unable to start. Setup's install line is `npm install -g typescript-language-server typescript@6`, and its explore step probes for it. With it, the official plugin resolves a hub's repositories from the root: tsserver finds each file's `tsconfig.json` by walking up.
+- **Rust: the project plugin for deep crates** (`graph.mjs lsp plugin`, `tools/graph/lib/lsp.mjs`). rust-analyzer finds a `Cargo.toml` only at the root and one folder below. The command lists the Cargo roots of the project's repositories (each workspace, and each crate outside any). When one sits deeper, it writes under `.claude/lsp/` a marketplace and a plugin with rust-analyzer's `linkedProjects`.
+  - A dry run without `--write`. On a re-run it keeps the plugin's names, its other servers and their options, takes the same crates in another order as no change, and bumps the version on a change.
+  - It prints the install commands (`marketplace add`, `install --scope local`, the official Rust plugin disabled for the project), and the update commands after a change: the user's to run, as they write the user's own settings.
+- **The check** (`graph.mjs lsp check`). It starts each server the project would use as Claude Code starts it: the root as `rootUri` and working directory, the plugin's startup options, its `settings` answering `workspace/configuration`. The project's own plugin comes first, then the official plugin of each other extension the index holds.
+  - It asks where a few calls go: calls the index resolved into another file without a name guess. Each server gets a line: `resolves`, `answers across files`, `syntax only`, `failed`, `not installed` or no call to ask about. Exit 1 on `syntax only` or `failed`.
+  - An answer in the call's own file is asked again: typescript-language-server's first answers come from a syntax server and point at the import line.
+- **Setup** explores with the dry run, proposes the plugin in place of pinning `rust-analyzer-lsp`, writes it on the yes, prints the commands, and runs the check in the background once the first index exists.
+- **Checked on a hub of three repositories** (two Rust crates two and three folders down, TypeScript in two repositories): rust-analyzer through the written plugin, 4 of 4 calls where the index puts them; TypeScript, 3 of 4. The fourth is a parameter that shadows an imported function, which the index linked to the import: the server was right. The official TypeScript plugin with no TypeScript 6 beside it: `failed`, with the server's own error.
+- **Docs**: setup's *Code intelligence* (TypeScript, Rust, *Check the servers*), the graph README (*The language servers beside it*), `AGENTS.md`.
+- **Tests**: `tools/graph/tests/lsp.test.mjs` (the Cargo roots, the plugin and its re-runs, the call sites from a hand-written index, which server serves which extension, a stand-in server checked for its root, working directory, startup options, env, settings, a server still loading, an answer in the call's own file, a crash and a missing binary, then the whole check), and setup's eval 20.
+
 ## 0.82.0 — A language server settles what the code graph guesses: agents holding the graph hold the `LSP` tool, and setup proposes the code intelligence plugins
 
 - **The graph matches names; a language server type-checks.** In grimoire's own index, 971 of 14,577 call links (6.7%) are name guesses (`unique-name`, `ambiguous`, `import-guess`), and about 7,700 call sites naming a repository function are left unlinked. A Claude Code code intelligence plugin answers each of those through its `LSP` tool, as the type checker sees the code.
