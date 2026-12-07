@@ -12,8 +12,8 @@
 // data: URLs, up to 16 MB each.
 import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
-import { STAGE_CSS, cameraRig, focusOf, stage } from './stage.ts'
-import type { StageBeat } from './stage.ts'
+import { GLASS, GRIMOIRE_SET, STAGE_CSS, cameraRig, focusOf, setCss, stage } from './stage.ts'
+import type { StageBeat, StageSet } from './stage.ts'
 import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, LIFT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, SCREEN_IN, STRIKE, VOICE_AT, WORD_RISE, isDiagram, isScreen, promptChars, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
 import type { Reveals } from './timing.ts'
 import type { Mark, Persona, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
@@ -42,6 +42,7 @@ export type Look = {
   sans: string // the body's face
   serif: string // the headings' face
   faces?: string // a look's own faces, as @font-face rules (look.ts reads them from the repository); grimoire's has none
+  set?: StageSet // the set its tokens light (look.ts derives it when a render reads a look file); grimoire's when absent
 }
 
 /** The system font stack: no face is fetched or bundled. */
@@ -130,7 +131,7 @@ em,.acc{font-style:normal;color:var(--red)}
 .bare .stage{bottom:110px}
 .label{font-size:24px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--slate);margin-bottom:18px}
 h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
-.glass{background:color-mix(in srgb,var(--panel) 66%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
+.glass{background:color-mix(in srgb,var(--panel) ${GLASS}%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
 .in{animation:rise .62s ${EASE} both;animation-delay:calc(var(--i,0) * 110ms + 80ms)}
 .slide{animation:slide .48s ${EASE} both;animation-delay:calc(var(--i,0) * 150ms + 350ms)}
 .item{animation:slide ${ITEM_IN}s ${EASE} var(--d) both}
@@ -496,7 +497,7 @@ export function chapterHtml(reel: Reel, scenes: readonly Timed[], look: Look = G
   const c = scenes[0]?.chapter ?? 0
   const kinds = [...new Set(scenes.map((t) => t.scene.kind))]
   const own = scenes.map((t) => (t.scene.kind === 'html' && t.scene.css ? scopedCss(t.scene.css, t.n) : ''))
-  const css = lookCss(look) + BASE + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
+  const css = lookCss(look) + BASE + setCss(look.set ?? GRIMOIRE_SET) + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
   const beats = staging.beats.map((b) => {
     const t = scenes.find((x) => x.n === b.scene)
     return t ? sceneBeat(t, b, area) : titleBeat(reel, c, b)

@@ -24,6 +24,9 @@ import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, 
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { GRIMOIRE_LOOK } from './scenes.ts'
 import type { Look } from './scenes.ts'
+import { DARK_LIGHT, FIELD_PANEL, GLASS, LIGHT_PLACES } from './stage.ts'
+import type { LightToken, SetLight, StageSet } from './stage.ts'
+import { PAGE_HEIGHT, PAGE_WIDTH } from './timing.ts'
 
 /** The contrast text must keep on what it is drawn on: WCAG's floor for body text. */
 export const CONTRAST_FLOOR = 4.5
@@ -459,6 +462,75 @@ export function lookOfCatalog(raw: unknown, { catalog, root, name }: { catalog: 
     orderedFrom[k] = from[k]
   }
   return { schema: 1, name, catalog, root, look: ordered, from: orderedFrom, faces, contrast, fallbacks }
+}
+
+// ── the set (spec D7, the company's half) ──
+
+/** Pixels between two points of the frame where the ink's contrast on the set is read. */
+const SET_STEP = 24
+
+/** A light the set casts, with its colour. */
+export type LitLight = SetLight & { color: string }
+/**
+ * A look's set: light or dark, its field, its lights (top left, top right, foot; null: unlit), the
+ * ink's lowest contrast on the set and on its glass, where it comes from, and every fallback.
+ */
+export type LookSet = { tone: StageSet['tone']; field: string; lights: (LitLight | null)[]; contrast: { 'ink/set': number; 'ink/glass': number }; from: string; fallbacks: LookFallback[] }
+
+/** What the set's `from` calls each light's token. */
+const LIGHT_SAID: Record<LightToken, string> = { red: 'its accent', slate: 'its slate', green: 'its green', violet: 'its violet', amber: 'its amber' }
+/** "a", "a and b", "a, b and c". */
+const listed = (items: readonly string[]): string => (items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`)
+
+/**
+ * The ink's lowest contrast on the set, and on the glass over it, read every SET_STEP px of the frame.
+ * The set is laid as Chrome draws it: the field's gradient, then each light, the foot's first (the CSS
+ * lists the top left's first, so it lies on top), each fading out across its ellipse.
+ */
+function inkOnSet(look: Look, lights: readonly (LitLight | null)[]): { set: number; glass: number } {
+  const top = mixColors(look.bg, look.panel, FIELD_PANEL / 100)
+  let set = Infinity
+  let glass = Infinity
+  for (let y = 0; y <= PAGE_HEIGHT; y += SET_STEP) {
+    for (let x = 0; x <= PAGE_WIDTH; x += SET_STEP) {
+      let at = mixColors(top, look.bg, y / PAGE_HEIGHT)
+      for (const i of [2, 1, 0]) {
+        const l = lights[i]
+        const p = LIGHT_PLACES[i]
+        if (!l || !p) continue
+        const d = Math.hypot((x - (p.x / 100) * PAGE_WIDTH) / p.rx, (y - (p.y / 100) * PAGE_HEIGHT) / p.ry)
+        const a = (l.strength / 100) * Math.max(0, 1 - d / (p.fade / 100))
+        if (a > 0) at = mixColors(at, l.color, a)
+      }
+      set = Math.min(set, contrastOf(look.ink, at))
+      glass = Math.min(glass, contrastOf(look.ink, mixColors(at, look.panel, GLASS / 100)))
+    }
+  }
+  return { set, glass }
+}
+
+/**
+ * A look's set (D7): the field from its background, the light from its accent and two tones, the glass
+ * from its panel. No token is added: the set is read from the look's own, and from the fallbacks its
+ * look file names.
+ */
+export function setOf(look: Look, fallbacks: readonly LookFallback[] = []): LookSet {
+  const fell = new Set(fallbacks.map((f) => f.what))
+  const fellBack = (k: ColorKey): string => (fell.has(`look.${k}`) ? ` (look.${k} fell back)` : '')
+  const tone: StageSet['tone'] = isDarkColor(look.bg) ? 'dark' : 'light'
+  const picks: LightToken[] = ['red', 'slate', 'green']
+  const scale = tone === 'dark' ? DARK_LIGHT : 1
+  const lights = picks.map((token, i): LitLight => ({ token, color: look[token], strength: Number(((LIGHT_PLACES[i]?.strength ?? 0) * scale).toFixed(3)) }))
+  const ink = inkOnSet(look, lights)
+  const lit = lights.flatMap((l) => (l ? [LIGHT_SAID[l.token]] : []))
+  return {
+    tone,
+    field: look.bg,
+    lights,
+    contrast: { 'ink/set': roundRatio(ink.set), 'ink/glass': roundRatio(ink.glass) },
+    from: `the ${look.name} look: the field from its background${fellBack('bg')}, the light from ${listed(lit)}, the glass from its panel${fellBack('panel')}`,
+    fallbacks: [],
+  }
 }
 
 /** The app a catalog belongs to: `<capture>/site/data/catalog.json` names its capture folder, which is the app's. */

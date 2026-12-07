@@ -7,8 +7,9 @@
 //     straight pan, level. After the title beat the camera pushes in; onto a screen it pushes; onto
 //     words it pushes and pulls in turn.
 //   - The beat the camera leaves loses focus, and the beat it reaches gains it, over the move.
-// Also the set behind the field and the camera's CSS. Each move is its own short animation on its
-// own nested wrapper, so the frame plan sees the moves only and holds a parked camera's frames.
+// Also the set behind the field (spec D7: look.ts derives a look's set, and setCss draws it) and the
+// camera's CSS. Each move is its own short animation on its own nested wrapper, so the frame plan sees
+// the moves only and holds a parked camera's frames.
 import { MOVE, PAGE_HEIGHT, PAGE_WIDTH, isDiagram, isScreen, revealAt, round3 } from './timing.ts'
 import type { Scene, Timed } from './types.ts'
 
@@ -113,18 +114,68 @@ export function focusOf(b: StageBeat): string {
   return parts.length ? `;animation:${parts.join(',')}` : ''
 }
 
+// ── the set (spec D7) ──
+
+/** A token whose colour can light the set: the accent, or a tone. */
+export type LightToken = 'red' | 'slate' | 'green' | 'violet' | 'amber'
+/** A light cast on the set: the token whose colour it casts, and its strength, in % of that colour. */
+export type SetLight = { token: LightToken; strength: number }
+/** The set behind a chapter: a light or a dark field, and its lights at the top left, the top right and the foot (null: unlit). */
+export type StageSet = { tone: 'light' | 'dark'; lights: readonly (SetLight | null)[] }
+
 /**
- * The stage's CSS: the set, fixed behind everything, drawn from the look's tokens (a field of the
- * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus:
- * a beat's, and a pull's inside a beat (`focus` for what it reaches, `dim` for what it leaves).
+ * Where the set's three lights fall: each an ellipse of `rx` × `ry` px centred at (`x`%, `y`%) of
+ * the frame, its light gone at `fade`% of the ellipse. `strength` is its light on a light field.
+ */
+export const LIGHT_PLACES = [
+  { called: 'the top left', rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
+  { called: 'the top right', rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
+  { called: 'the foot', rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
+] as const
+/** A light's strength on a dark field, against a light one: against a dark field a light shows more. */
+export const DARK_LIGHT = 0.75
+/** The panel's share of the field at its top: the field fades from it down to the background. */
+export const FIELD_PANEL = 40
+/** The panel's share of the glass, laid over the set and blurred behind it. */
+export const GLASS = 66
+
+/** Grimoire's own set: its light field lit by its accent, its slate and its green. What a look with no set of its own draws. */
+export const GRIMOIRE_SET: StageSet = {
+  tone: 'light',
+  lights: [
+    { token: 'red', strength: LIGHT_PLACES[0].strength },
+    { token: 'slate', strength: LIGHT_PLACES[1].strength },
+    { token: 'green', strength: LIGHT_PLACES[2].strength },
+  ],
+}
+
+/**
+ * What a dark set changes past the base rules: the glass's rim is the ink, since a rim of the panel is
+ * lost on a dark field; the glass's and the screens' shadows are black, at three times the alpha of
+ * the base's navy, which is lighter than a dark field and would glow on it.
+ */
+const DARK_GLASS = '\n.glass{border-color:color-mix(in srgb,var(--ink) 12%,transparent);box-shadow:0 30px 80px rgba(0,0,0,.36),0 8px 24px rgba(0,0,0,.18)}\n.scr{box-shadow:0 46px 110px rgba(0,0,0,.6),0 10px 28px rgba(0,0,0,.24)}'
+
+/**
+ * The set's CSS, fixed behind everything: a field of the background, fading down from a touch of the
+ * panel, each lit place a soft radial light of its token's colour. A dark set then changes the glass's
+ * rim and the shadows. It comes after the base rules, and sets no corner, so each glass keeps its own.
  * Nothing is fetched: gradients only.
  */
+export function setCss(set: StageSet): string {
+  const lights = set.lights.flatMap((l, i) => {
+    const p = LIGHT_PLACES[i]
+    return l && p ? [`radial-gradient(${p.rx}px ${p.ry}px at ${p.x}% ${p.y}%,color-mix(in srgb,var(--${l.token}) ${l.strength}%,transparent),transparent ${p.fade}%),\n`] : []
+  })
+  const field = `\n.set{position:absolute;inset:0;background:\n${lights.join('')}linear-gradient(180deg,color-mix(in srgb,var(--panel) ${FIELD_PANEL}%,var(--bg)),var(--bg))}`
+  return set.tone === 'dark' ? field + DARK_GLASS : field
+}
+
+/**
+ * The stage's CSS past the set: the camera's wrappers, the beats, and focus: a beat's, and a pull's
+ * inside a beat (`focus` for what it reaches, `dim` for what it leaves).
+ */
 export const STAGE_CSS = `
-.set{position:absolute;inset:0;background:
-radial-gradient(1150px 800px at 12% 4%,color-mix(in srgb,var(--red) 16%,transparent),transparent 66%),
-radial-gradient(1100px 900px at 94% 16%,color-mix(in srgb,var(--slate) 20%,transparent),transparent 64%),
-radial-gradient(1100px 760px at 60% 112%,color-mix(in srgb,var(--green) 18%,transparent),transparent 64%),
-linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
 .cam{position:absolute;left:0;top:0;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px;transform-origin:0 0}
 .field{position:absolute;left:0;top:0}
 .beat{position:absolute;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px}
