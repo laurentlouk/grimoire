@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.84.7 — crystallize the dark factory and styled reels: `tdd` tests what a cut-short process leaves, `to-issues` declares the wiring, `roast` checks readers and pairings
+
+- **`tdd`, new section "A process, a lock, or a file written in steps"** lists the failing tests to write first:
+  - a deadline on every wait;
+  - SIGINT and SIGTERM mid-run leave no child or process group;
+  - an interrupt or a throw releases the lock and leaves no `.part` file;
+  - a symbolic link is planted at an output path;
+  - a limit is enforced, not only observed;
+  - a missing or `NaN` measurement fails.
+
+  Five slice reviews (#176, #181–#184) each failed on one of these, as a major. Eval `tdd-9`.
+- **`to-issues`: a slice's declared files include its wiring.** They name the module that exports what the slice's tests import, the file that registers the new code, and the file that routes around an import-direction rule, with that rule named. #202, #204 and #207 each touched files outside their issue's list. Eval `to-issues-6`.
+- **`roast`, the reach sweep.** A reader of data the design adds is `unaffected` only when it should not show the new part. A producer whose output the design pairs with another's is read for the pairing. #177 marked the logs page `unaffected` while adding halt causes, and #207 assumed one screen where video in has two. Eval `roast-9`.
+- **`docs/phasing-out.md`, new.** Its first entry is a complexity test that times one input against a fixed budget: 7 are left in the graph's tests, and a drift-check rule is proposed.
+- **The videos spec's *A very long run*** now says what the code does: four rows a scene, and a group of up to eight across two.
+- **The report:** `docs/crystallize/2026-12-07-grimoire-factory-reels.md`. It also lists the review minors still open.
+
 ## 0.84.6 — `lsp check` hides no official server behind a project plugin that is not installed, drops no installed plugin silently, and lets `CARGO_TARGET_DIR` through
 
 - **A plugin not installed hid an official check.** A project plugin not installed here claimed its extensions, so the official server for them was not checked, though that is the server Claude Code uses until the install. It now keeps its `not installed` line and claims none: the official server is checked beside it (`serversFor`, `tools/graph/lib/lsp.mjs`).

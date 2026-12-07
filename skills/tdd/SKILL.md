@@ -114,6 +114,19 @@ Assert it reaches no output:
 
 Keep names and structure, never a literal's value. An error gives a position, never the text: a JSON parser's own message quotes the input around the error.
 
+## A process, a lock, or a file written in steps
+
+Code that starts another program, waits on a service, holds a lock or writes a file in steps can leave things behind when it is cut short. Write these failing tests as you build it; don't leave them to the review.
+
+| The code | The failing test to write first |
+| --- | --- |
+| Waits on another process or a service | A child that never answers. The call returns near its deadline, with an error that names what timed out. |
+| Starts children | SIGINT, then SIGTERM, mid-run. No child or process group outlives it. |
+| Holds a lock, or writes `<name>.part` then renames it | Interrupt it, and make a step throw. The lock is released, and no partial file is left. |
+| Writes to a path it builds | A symbolic link planted at that path first. It refuses, and nothing lands where the link points. |
+| Enforces a limit: a blocked network, a size cap | The limited thing is attempted, and it never happens. Observing it is not enforcing it. |
+| Decides on a measurement: a frame, a score | The measurement is missing, or `NaN`. It fails, and never passes. |
+
 ## Invariants and state machines: one property test
 
 Examples check the cases you thought of. When the code holds an invariant or a state machine, add one property test beside the examples.

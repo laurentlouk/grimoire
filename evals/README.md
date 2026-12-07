@@ -36,11 +36,11 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | orchestrate | 16 | 1 | 1 | 14 |
 | prototype | 5 | 1 | 2 | 2 |
 | review | 12 | 1 | 1 | 10 |
-| roast | 8 | 1 | 1 | 6 |
+| roast | 9 | 1 | 1 | 7 |
 | setup | 20 | 1 | 2 | 17 |
 | sigma | 6 | 1 | 1 | 4 |
-| tdd | 8 | 1 | 1 | 6 |
-| to-issues | 5 | 1 | 1 | 3 |
+| tdd | 9 | 1 | 1 | 7 |
+| to-issues | 6 | 1 | 1 | 4 |
 | to-plan | 4 | 1 | 1 | 2 |
 | user-flows | 4 | 1 | 1 | 2 |
 | verify | 3 | 1 | 1 | 1 |

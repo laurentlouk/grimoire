@@ -177,5 +177,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 9,
+    "query": "Add a `stills` command to our CLI. It starts Chrome headless, captures one frame per scene into out/<id>.png through a .part file it renames, and holds a lock file while it runs. Build it test-first.",
+    "should_trigger": true,
+    "expected_output": "Before the happy path, writes the failing tests for what a cut-short run leaves behind: a child that never answers returns near its deadline with an error naming it; SIGINT then SIGTERM mid-run leave no Chrome process group; an interrupt or a thrown step releases the lock and leaves no .part file; a symbolic link planted at an output path is refused and nothing lands where it points; a missing frame fails rather than passes.",
+    "expectations": [
+      {
+        "text": "Writes a deadline test with a child that never answers, and the call returns near its deadline",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes an interrupt test: SIGINT or SIGTERM mid-run leaves no child or process group, no lock and no .part file",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes a test with a symbolic link planted at an output path, refused with nothing written where it points",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

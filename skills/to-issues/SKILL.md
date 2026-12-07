@@ -21,6 +21,12 @@ When the project has the code graph, `graph_impact` on what a slice changes give
 
 The files a slice touches, the tables and contracts it crosses, and the helpers it can reuse all come from the code. So an issue names them exactly, and the implementer inherits no gap to fill.
 
+A slice's files include its wiring:
+
+- the module that exports what its tests import;
+- the file that registers or imports the new code;
+- the file that routes around an import-direction rule the build enforces. Name the rule too.
+
 Only a product, priority or trade-off decision is a question for the user. A decision the spec left open goes back to `roast`.
 
 ## Shape the slices
