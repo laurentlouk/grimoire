@@ -282,12 +282,16 @@ test('facts in --sigma: each variant shows the screens its worktree reaches, and
   assert.equal(stillsA.length, 1)
   assert.deepEqual([stillsA[0].a.image, stillsA[0].b.image], ['screens/a116d80a41fe6372.png', 'screens/6934936a5bdb64a8.png'])
   assert.match(stillsA[0].a.label, /Cart · Empty/)
+  // two different screens, not one before and after: nothing to compare or ring
+  assert.equal(stillsA[0].ring, false)
   assert.ok(scenesOf(skeleton, 'a').some((s) => s.kind === 'clip' && s.clip === 'screens/66c572b45e87e16b.mp4'))
 
   // side by side: the state both reach, A against B, still and motion; the others, a row each
   const side = scenesOf(skeleton, 'side')
   const pair = side.find((s) => s.kind === 'stills')
   assert.deepEqual([pair.a.label.split(':')[0], pair.b.label.split(':')[0], pair.a.image, pair.b.image], ['A', 'B', 'screens/6934936a5bdb64a8.png', 'screens/6934936a5bdb64a8.png'])
+  // one state in A and in B: the page compares them and rings what differs
+  assert.equal(pair.ring, undefined)
   const motion = side.find((s) => s.kind === 'compare')
   assert.deepEqual([motion.a.clip, motion.b.clip], ['screens/66c572b45e87e16b.mp4', 'screens/66c572b45e87e16b.mp4'])
   const only = facts.items.filter((i) => i.group === 'side' && i.kind.startsWith('only-'))

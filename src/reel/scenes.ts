@@ -177,6 +177,7 @@ export const NO_RING = {
   same: 'the two pictures are the same',
   whole: 'more than half the picture differs: the whole screen changed',
   clip: 'a clip: there are no two pictures to compare',
+  two: 'two screens, not one before and after: nothing to compare',
 } as const
 /** A screen's ring, as the report gives it: the box around what changed, in the picture's own pixels, or why there is none. */
 export type Ring = { x: number; y: number; w: number; h: number } | { why: string }
@@ -408,10 +409,11 @@ function screenOf(heading: string, r: Reveals, why: string, shot: string, tags: 
   return `<div class="shot" data-ring="${esc(why)}" style="--p:${push}">${shot}</div>${lead}${tags}`
 }
 
-/** Why a stills scene has no ring, as far as its files tell (the page tells the rest); null: the page compares them. */
-function ringWhy(a: Shot, z: Shot): string | null {
+/** Why a stills scene has no ring, as far as its scene and files tell (the page tells the rest); null: the page compares them. */
+function ringWhy(s: StillsScene, a: Shot, z: Shot): string | null {
   if ('why' in a) return a.why ? NO_RING.large : NO_RING.noBefore
   if ('why' in z) return z.why ? NO_RING.large : NO_RING.noAfter
+  if (s.ring === false) return NO_RING.two
   if (a.pan || z.pan) return NO_RING.pans
   if (a.size && z.size && (a.size.width !== z.size.width || a.size.height !== z.size.height)) return NO_RING.size
   return null
@@ -428,13 +430,14 @@ function stillsShots(t: Timed, area: Box): { a: Shot; z: Shot; aBox: Box; zBox: 
 /**
  * A stills scene (spec D5). Its before fills the frame once the push is done; a wipe then reveals the
  * after in its place, and the cursor goes to what changed and rings it. With no before, the after
- * shows alone, labelled New. A side with no picture is an empty frame the size of the other.
+ * shows alone, labelled New. A side with no picture is an empty frame the size of the other. Two
+ * different screens (`ring: false`) wipe the same way, and nothing is compared or ringed.
  */
 function stillsBody(s: StillsScene, t: Timed, b: StageBeat, area: Box, r: Reveals): string {
   const { a, z, aBox, zBox } = stillsShots(t, area)
   const end = round3(b.end - b.reveal)
   const ti = `--ti:${at(round3((r.push ?? 0) + LABEL_IN))}`
-  const why = ringWhy(a, z)
+  const why = ringWhy(s, a, z)
   if (r.wipe === null) return screenOf(s.heading, r, why ?? NO_RING.noBefore, frameOf(z, zBox, null, panOf(r.headingIn, end)), tagOf('New', s.heading, true, '', ti))
   const box = unionOf(aBox, zBox)
   const pics = why === null
