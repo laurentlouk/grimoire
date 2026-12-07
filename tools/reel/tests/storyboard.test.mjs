@@ -1,6 +1,7 @@
 // grimoire · tests for reel's storyboard check (src/reel/types.ts): a reel.json that breaks the schema
 // is refused with the field's path, the five personas are the defaults, and a storyboard's own
-// personas replace them by id.
+// personas replace them by id. A title scene's prompt is a non-empty string, and data: `reel
+// narrated` refuses a narrator's change to it.
 //   Run:  node tools/reel/tests/storyboard.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -87,6 +88,49 @@ test('a clip or a picture outside the storyboard\'s folder is refused, as writte
   assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: clips\/linked\.mp4 lies outside the storyboard's folder/)
   assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: \.\.\/shot\.png lies outside the storyboard's folder/)
   assert.equal(existsSync(path.join(dir, 'out')), false)
+})
+
+test('a title scene\'s prompt is data: a non-empty string, typed live; a storyboard without one still holds', () => {
+  const raw = fixture()
+  raw.chapters[0].scenes[0].prompt = 'Let a shop owner export the orders of a month'
+  assert.deepEqual(reel.checkReel(raw).problems, [])
+  assert.deepEqual(reel.checkReel(fixture()).problems, [], 'a storyboard written before the prompt')
+  for (const [value, problem] of [
+    ['', 'chapters[0].scenes[0].prompt: must be a non-empty string'],
+    ['   ', 'chapters[0].scenes[0].prompt: must be a non-empty string'],
+    [42, 'chapters[0].scenes[0].prompt: must be a non-empty string'],
+  ]) {
+    raw.chapters[0].scenes[0].prompt = value
+    assert.deepEqual(reel.checkReel(raw).problems, [problem], JSON.stringify(value))
+  }
+  // a title scene's field only
+  const points = fixture()
+  points.chapters[0].scenes[1].prompt = 'Typed'
+  assert.deepEqual(reel.checkReel(points).problems, ['chapters[0].scenes[1].prompt: is not a field here'])
+})
+
+test('reel narrated refuses a changed prompt: the narrator writes words, and a prompt is data', async () => {
+  const dir = temp('prompt')
+  // video in's opening, as `reel facts in` writes it: the words empty, the prompt the prototype's intent
+  const skeleton = { title: 'Video in · Export', chapters: [{ id: 'summary', title: 'In 45 seconds', scenes: [
+    { kind: 'title', id: 'summary-title', persona: 'po', say: '', tab: 'Video in', heading: '', sub: '', prompt: 'Let a shop owner export the orders of a month' },
+  ] }] }
+  writeFileSync(path.join(dir, 'skeleton.json'), JSON.stringify(skeleton))
+  const narrated = async (change) => {
+    const story = structuredClone(skeleton)
+    Object.assign(story.chapters[0].scenes[0], { say: 'You asked for one thing.', heading: 'Export a *month*', sub: 'Before a line is built' })
+    change(story)
+    writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(story))
+    return runCli(['narrated', path.join(dir, 'skeleton.json'), path.join(dir, 'reel.json')], process.env)
+  }
+  const words = await narrated(() => {})
+  assert.equal(words.code, 0, words.stderr)
+  const changed = await narrated((r) => (r.chapters[0].scenes[0].prompt = 'Let a shop owner export every order'))
+  assert.equal(changed.code, 1)
+  assert.match(changed.stderr, /reel\.json is refused: 1 change outside the words, or a storyboard that does not hold:\n {2}chapters\[0\]\.scenes\[0\]\.prompt: changed from "Let a shop owner export the orders of a month" to "Let a shop owner export every order"\n$/)
+  const dropped = await narrated((r) => delete r.chapters[0].scenes[0].prompt)
+  assert.equal(dropped.code, 1)
+  assert.match(dropped.stderr, /\n {2}chapters\[0\]\.scenes\[0\]\.prompt: was removed \(it was "Let a shop owner export the orders of a month"\)\n$/)
 })
 
 test('the five personas are the defaults, and a storyboard\'s own persona replaces one by its id', () => {

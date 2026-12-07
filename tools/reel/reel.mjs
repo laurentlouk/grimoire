@@ -2415,7 +2415,7 @@ const sceneBase = { id: text, persona: text, say: text, hold: numberIn(0, 600) }
 
 /** Each scene kind's fields: required, then optional (the base's `id`, `persona`, `say` and `hold` are optional everywhere). */
 const KINDS = {
-  title: [{ tab: text, heading: text }, { sub: text }],
+  title: [{ tab: text, heading: text }, { sub: text, prompt: text }],
   points: [{ heading: text, points: listOf(text, 1) }, { label: text, pill: shape({ text, tone: oneOf(TONES) }) }],
   decision: [{ label: text, question: text, choice: text, why: listOf(text, 1) }, { rejected: listOf(shape({ name: text, why: text })), oneWay: flag, yours: flag }],
   bars: [{ heading: text, rows: listOf(shape({ label: text, value: numberIn(0, 1e12) }, { tone: oneOf(TONES) }), 1) }, { label: text }],
@@ -6623,4 +6623,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 5c740d17676e3df21b50b897ab763f920e076fe2cdf47fc0d00625e604bcb0c9 · body 4b0d6b9724f083a1a554726a3582da1460a6994a0511a82c2649e341f5d5ac9e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 3657b9bd8ea824cccaddf3d656e4f8387c99ef09080263277cbd3c4db9b20c0a · body 59f2026c8aea7b35ef4d0e2c24ae0f71b1a0f8ccfd7e87f7ec3077a3f61cdbde · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
