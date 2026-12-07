@@ -9,11 +9,13 @@
 // Plain Node, no dependencies.
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const GRAPH_TOOLS = 'mcp__plugin_grimoire_graph__*'
 export const LSP_TOOL = 'LSP'
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
+const SELF = fileURLToPath(import.meta.url) // decoded: a checkout path with spaces still works
+const ROOT = path.resolve(path.dirname(SELF), '..')
 
 /** The frontmatter and body of a Markdown definition, or null without frontmatter. */
 function split(markdown) {
@@ -79,7 +81,7 @@ export function agentToolsProblems(root = ROOT) {
   return lspProblems(defs)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
   const problems = agentToolsProblems()
   for (const p of problems) console.log(`✗ ${p}`)
   console.log(problems.length ? `\n${problems.length} problem(s)` : 'every agent holding the graph holds LSP')

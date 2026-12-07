@@ -124,7 +124,7 @@ On a re-run, step 2's one-screen proposal is this diff: one for the whole setup,
   - Whether Node is ≥ 22.5 (`node --version`; the graph uses `node:sqlite`).
   - Which trees are generated or vendored and should be excluded.
 - **Code intelligence.** For each of those languages, whether its language server is on `PATH` (`command -v <binary>`, the binaries in *Code intelligence* below). Also whether its plugin is already enabled in the user's or the project's settings.
-  - Probe for the status only, never read the file: `grep -q '"<plugin>@claude-plugins-official"' <file> && echo enabled`.
+  - Probe for the status only, never read the file: `grep -q '"<plugin>@' <file> && echo enabled`. That finds the plugin's name from any marketplace.
 - **Deploy facts.** Which merges deploy to production (CD on main, Vercel-style integrations). Those go into memory as facts the reviewer and orchestrator must know.
 
 ## 2 · Propose, in one screen
@@ -229,7 +229,8 @@ A code intelligence plugin runs a language server, which agents reach through th
 
 - **Pin it for the team** in `.claude/settings.json`: `enabledPlugins["<plugin>@claude-plugins-official"] = true`, one per language the repos use. The official marketplace needs no `extraKnownMarketplaces` entry.
 - **The binary is per machine.** The plugin only names it. Where `command -v` found none, give its install line; the plugin's README has the steps.
-- **Keep what is there.** A plugin already enabled for that language stays, from any marketplace: each file extension gets one server.
+- **Keep what is there.** A plugin of that name already enabled stays as it is, from any marketplace, and is not pinned again.
+- **Say each file extension gets one server.** A language server plugin under another name cannot be seen without reading the settings. So a user who already runs one for that language declines the pin.
 - **Say it is optional.** Without it, or in a cloud session where plugin servers do not start, agents read the code at each lead as before.
 
 | Language | Plugin | Binary |
