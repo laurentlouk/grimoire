@@ -71,6 +71,17 @@ Who uses it:
 
 Reference: `tools/graph/README.md`.
 
+### A language server settles what the graph guesses
+
+The graph matches names: it has no type checker. A code intelligence plugin runs a language server per language in Claude Code, and agents reach it through the `LSP` tool.
+
+- **Who holds it.** Every agent whose `tools:` line holds the graph holds `LSP` beside it: the scouts above, the `planner`, the specialists and the team-agent template. The `reviewer` holds neither.
+- **What for.** The graph's weakest leads: a name guess (`[unique-name]`, `[ambiguous]`, `[import-guess]`) and a possible caller it could not link. `goToDefinition`, `findReferences` and `goToImplementation` answer them as the type checker sees the code.
+- **After an edit.** Implementers also get the server's errors after each edit, and fix or rule out each one before they return.
+- **Optional.** Without a plugin, or in a cloud session where plugin servers do not start, agents read the code at the lead as before. `setup` proposes the plugin for each repository's languages.
+
+The drift check fails when an agent holds the graph without `LSP`, or the `reviewer` holds either.
+
 ### Decision rule per step
 
 | Step | Who does it |

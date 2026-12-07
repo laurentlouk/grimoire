@@ -37,7 +37,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | prototype | 5 | 1 | 2 | 2 |
 | review | 11 | 1 | 1 | 9 |
 | roast | 8 | 1 | 1 | 6 |
-| setup | 18 | 1 | 2 | 15 |
+| setup | 19 | 1 | 2 | 16 |
 | sigma | 6 | 1 | 1 | 4 |
 | tdd | 8 | 1 | 1 | 6 |
 | to-issues | 5 | 1 | 1 | 3 |

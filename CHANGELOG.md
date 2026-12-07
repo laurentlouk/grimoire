@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.82.0 — A language server settles what the code graph guesses: agents holding the graph hold the `LSP` tool, and setup proposes the code intelligence plugins
+
+- **The graph matches names; a language server type-checks.** In grimoire's own index, 971 of 14,577 call links (6.7%) are name guesses (`unique-name`, `ambiguous`, `import-guess`), and about 7,700 call sites naming a repository function are left unlinked. A Claude Code code intelligence plugin answers each of those through its `LSP` tool, as the type checker sees the code.
+- **Every agent holding the graph holds `LSP` beside it**: the codebase, contract, security and perf scouts, the planner, both specialists and the team-agent template. Each says when to use it: `goToDefinition` on a name guess, `findReferences` for the possible callers the graph could not link, `goToImplementation` for implementors. Implementers fix or rule out the errors the server reports after each edit. The `reviewer` holds neither.
+- **It is optional.** Without a plugin, or in a cloud session where plugin servers do not start, agents read the code at the lead as before. The index itself never asks a server.
+- **`setup` proposes the plugins.** It probes `PATH` for each language's server, pins the official plugin per language in `.claude/settings.json`, gives the install line of a missing binary, and on a re-run proposes `LSP` for a team agent that holds the graph without it.
+- **Drift check, group 15**: an agent or template whose `tools:` line holds the graph without `LSP`, one holding `LSP` whose body never names it, or a reviewer holding either, fails the build (`scripts/agent-tools.mjs`).
+- **Docs**: `AGENTS.md` (*A language server settles what the graph guesses*) and the graph README's name guesses.
+- **Tests**: `scripts/agent-tools.test.mjs` (the tools line in both forms, the rule's three failures and what it leaves alone, the repository passing), the team-agent template's allowlist in `scripts/economy/tools.test.mjs`, and setup's eval 19.
+
 ## 0.81.0 — Styled reels 5, a company's set: the field, the light and the glass from its own look, light or dark
 
 A company's look changed the set's tokens, never the set: a dark design system got the light set's strengths and a navy shadow that glowed. Now the set is derived from the look's tokens. Design: `docs/specs/2026-12-06-styled-reels-design.md`, D7, slice 5 of 5.

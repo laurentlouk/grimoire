@@ -157,6 +157,7 @@ And these rules hold:
 - `graph_status` reports their share per repository.
 - `graph_overview`'s *most used* and the system map count no link of theirs.
 - The page draws them apart: `unique-name` dashed; `ambiguous` and `import-guess` dotted, hidden until asked.
+- An agent holding the `LSP` tool (a Claude Code code intelligence plugin's language server) confirms them there, and the possible callers the graph could not link too. The index itself never asks a server ([`AGENTS.md`](../../AGENTS.md), *A language server settles what the graph guesses*).
 
 Every other confidence is called *resolved by syntax* here, though `import`, `same-file` and `same-package` still match a name within the scope the syntax gives.
 

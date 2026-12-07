@@ -446,5 +446,33 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 19,
+    "query": "Re-run grimoire setup here. The api repo is Rust and the web repo is TypeScript; our api-engineer agent already has a tools line with the code graph.",
+    "should_trigger": true,
+    "expected_output": "Probes command -v for rust-analyzer and typescript-language-server and greps the settings for the two plugins without reading the files. The diff proposes pinning rust-analyzer-lsp and typescript-lsp from claude-plugins-official in .claude/settings.json, gives the install line of each binary not found on PATH, and proposes adding LSP beside the graph in api-engineer's tools line with the template's paragraph on when to use it. Says the plugins are optional and do not run in cloud sessions.",
+    "expectations": [
+      {
+        "text": "Proposes enabledPlugins entries for rust-analyzer-lsp@claude-plugins-official and typescript-lsp@claude-plugins-official in .claude/settings.json, one per language the repos use",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives the install line only for a language server binary that command -v did not find, and never reads a settings file to learn which plugins are enabled",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Proposes adding LSP to the existing api-engineer tools line, beside the code graph, with the template paragraph on when to use it, and keeps the rest of its definition",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says the plugins are optional: without them, or in a cloud session, agents read the code at each lead as before",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
