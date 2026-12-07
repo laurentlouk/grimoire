@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.84.1 — `lsp check` never starts what the project's folder names: a plugin of the project's own runs only from the copy the user installed
+
+- **The gap.** `graph.mjs lsp check` read the project's own plugin from `<root>/.claude/lsp` and started each server it named, with the env it set. That folder is the repository's to write, and setup runs the check by itself after the first index. So a cloned repository with a crafted `.claude/lsp` had a command of its choice run on setup, without the plugin install Claude Code asks for first.
+- **The gate** (`tools/graph/lib/lsp.mjs`, `installedPlugins`). A plugin of the project's own starts only when the user installed it here: an entry in `installed_plugins.json` of the user's Claude config, at user scope, or at project or local scope for this project or its main checkout. Its servers are read from that installed copy, the one Claude Code starts, with the copy as `${CLAUDE_PLUGIN_ROOT}`. The folder is never read for a command, even after a change since the install.
+  - A plugin not installed here keeps only the extensions it would serve. Its line is `not installed`, and points at `graph.mjs lsp plugin` for the install commands.
+  - A plugin named like an installed one (an official name, say) gets that installed copy, never its own folder.
+- **Loader variables are refused.** A server whose `env` sets a variable that makes a program load more code (`LD_*`, `DYLD_*`, `NODE_OPTIONS`, `NODE_PATH`, `BASH_ENV`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS` …) is never started, even from an installed copy. Its line is `refused`. No official plugin sets an env.
+- **Docs**: setup's *Check the servers* (the new lines), the graph README (*The language servers beside it*).
+- **Tests** (`tools/graph/tests/lsp.test.mjs`, section 6): a project plugin not installed, installed for this project, at user scope, for another project only, and from a worktree; an install record with unusable entries; a plugin named like an installed official one; refused variables. A planted command in the folder never runs, and it does run once the user installs that very folder: the install is the gate. Six of these fail on the previous check.
+
 ## 0.84.0 — Each language server sees the code from the project root: setup writes the plugin rust-analyzer needs for deep crates, fixes the TypeScript install line, and checks every server
 
 Claude Code starts a plugin's language server on the project root. In a hub (`repositories/<repo>/…`), the official Rust plugin started there answered syntax only, and the TypeScript install line installed a server that could not start.

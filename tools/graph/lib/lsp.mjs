@@ -9,7 +9,8 @@
 //               project root as its rootUri and its working directory, the plugin's initializationOptions,
 //               workspace/configuration answered from its settings. Then it asks where a few calls go: calls
 //               the index resolved across files without a name guess. A server that answers none of them
-//               across files sees syntax only.
+//               across files sees syntax only. The project's own plugin is the repository's to write, so
+//               its servers start only from the copy the user installed, as Claude Code starts them.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
@@ -161,6 +162,7 @@ To check that each server resolves from the project root: \`node <grimoire>/tool
 // ── lsp check ──────────────────────────────────────────────────────────────────────────────────────
 
 const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+const listed = (market) => (Array.isArray(market?.plugins) ? market.plugins : [])
 
 // A plugin's servers: its .lsp.json, or lspServers in its plugin.json or its marketplace entry.
 function serversOf(pluginDir, inline) {
@@ -169,23 +171,53 @@ function serversOf(pluginDir, inline) {
   if (typeof v === 'string') return readJson(path.resolve(pluginDir, v)) || {}
   return v && typeof v === 'object' ? v : {}
 }
+const startable = (servers) => Object.entries(servers).filter(([, conf]) => conf && typeof conf.command === 'string' && conf.extensionToLanguage && typeof conf.extensionToLanguage === 'object')
+
+// The plugins installed for this project, by id, each with its installed copy: the folder Claude Code
+// starts its servers from (<config>/plugins/installed_plugins.json, the user's own file). An entry at user
+// scope serves every project. One at project or local scope serves its own folder: the project root, or its
+// main checkout when the root is a worktree. The entry of this project's own is preferred to the user's.
+export function installedPlugins(root, { config = configDir() } = {}) {
+  const record = readJson(path.join(config, 'plugins', 'installed_plugins.json'))
+  const plugins = record?.plugins && typeof record.plugins === 'object' ? record.plugins : {}
+  const here = new Set([root, mainCheckout(root) || root].map(real))
+  const out = new Map()
+  for (const [id, entries] of Object.entries(plugins)) {
+    const fits = (Array.isArray(entries) ? entries : []).filter((e) => typeof e?.installPath === 'string'
+      && (e.projectPath == null || (typeof e.projectPath === 'string' && here.has(real(e.projectPath)))))
+    const e = fits.find((x) => x.projectPath != null) || fits[0]
+    if (e) out.set(id, e.installPath)
+  }
+  return out
+}
 
 // The servers of the project's own plugins (<root>/.claude/lsp), then those of the official marketplace as
-// this machine has it cached. Each: { id, plugin, conf, pluginRoot }.
-export function knownServers(root, { dir = PLUGIN_DIR, officialMarket = path.join(configDir(), 'plugins', 'marketplaces', OFFICIAL) } = {}) {
+// this machine has it cached. Each: { id, plugin, conf, pluginRoot, own }.
+// The project's folder is the repository's to write, so nothing it names is started from there. A plugin
+// of its own installed here is read from its installed copy, as Claude Code reads it. One that is not keeps
+// only the extensions it would serve, and is marked notInstalled: its line says so, and nothing starts.
+export function knownServers(root, { dir = PLUGIN_DIR, config = configDir(), officialMarket = path.join(config, 'plugins', 'marketplaces', OFFICIAL) } = {}) {
   const out = []
-  const add = (base, market, own) => {
-    for (const p of market?.plugins || []) {
-      const pdir = typeof p?.source === 'string' ? path.resolve(base, p.source) : null
-      const servers = serversOf(pdir || base, p?.lspServers)
-      for (const [id, conf] of Object.entries(servers)) {
-        if (conf && typeof conf.command === 'string' && conf.extensionToLanguage) out.push({ id, plugin: `${p.name}@${market.name}`, conf, pluginRoot: pdir, own })
-      }
+  const base = path.resolve(root, dir)
+  const market = readJson(path.join(base, '.claude-plugin', 'marketplace.json'))
+  const installed = installedPlugins(root, { config })
+  for (const p of listed(market)) {
+    const plugin = `${p?.name}@${market.name}`
+    const copy = installed.get(plugin)
+    if (copy) {
+      for (const [id, conf] of startable(serversOf(copy))) out.push({ id, plugin, conf, pluginRoot: copy, own: true })
+      continue
+    }
+    const pdir = typeof p?.source === 'string' ? path.resolve(base, p.source) : base
+    for (const [id, conf] of startable(serversOf(pdir, p?.lspServers))) {
+      out.push({ id, plugin, conf: { extensionToLanguage: conf.extensionToLanguage }, pluginRoot: null, own: true, notInstalled: true })
     }
   }
-  const base = path.resolve(root, dir)
-  add(base, readJson(path.join(base, '.claude-plugin', 'marketplace.json')), true)
-  add(officialMarket, readJson(path.join(officialMarket, '.claude-plugin', 'marketplace.json')), false)
+  const official = readJson(path.join(officialMarket, '.claude-plugin', 'marketplace.json'))
+  for (const p of listed(official)) {
+    const pdir = typeof p?.source === 'string' ? path.resolve(officialMarket, p.source) : null
+    for (const [id, conf] of startable(serversOf(pdir || officialMarket, p?.lspServers))) out.push({ id, plugin: `${p.name}@${official.name}`, conf, pluginRoot: pdir, own: false })
+  }
   return out
 }
 
@@ -289,17 +321,26 @@ export function lspClient(child, { settings } = {}) {
 const RETRY = new Set([-32801, -32802]) // ContentModified, ServerCancelled: asked again, the server is still loading
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// Variables that make a program load or run code beyond the command it names: a preload library, a
+// runtime's startup options or module path, a shell's startup file. No official plugin sets one. A server
+// whose config does is refused, never started, even from an installed copy.
+export const LOADER_ENV = /^(?:LD_\w+|DYLD_\w+|NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|ZDOTDIR|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS)$/i
+
 // Start one server as Claude Code starts a plugin's server, ask each site's definition, and stop it.
 // `wait` bounds the first site (the server loads the project then), `each` every later one, in seconds.
 export async function checkServer(server, sites, { root, wait = 300, each = 30, poll = 2 } = {}) {
   const { conf, pluginRoot } = server
   const sub = (s) => (typeof s === 'string' ? s.replaceAll('${CLAUDE_PLUGIN_ROOT}', pluginRoot ?? '').replaceAll('${CLAUDE_PROJECT_DIR}', root) : s)
   const result = { id: server.id, plugin: server.plugin, exts: server.exts, command: conf.command, status: null, error: null, sites: [] }
+  if (server.notInstalled) return { ...result, status: 'not-installed', error: `the project's plugin ${server.plugin} is not installed here, and nothing in its folder is started until it is (\`graph.mjs lsp plugin\` prints the install commands)` }
+  const envConf = conf.env && typeof conf.env === 'object' ? conf.env : {}
+  const loaders = Object.keys(envConf).filter((k) => LOADER_ENV.test(k))
+  if (loaders.length) return { ...result, status: 'refused', error: `its env sets ${loaders.join(', ')}, which can make a program run code beyond its command: not started` }
   const command = sub(conf.command)
   if (!onPath(command)) return { ...result, status: 'not-installed', error: `${command} is not on PATH` }
   if (!sites.length) return { ...result, status: 'no-calls' }
   const folder = conf.workspaceFolder ? path.resolve(root, sub(conf.workspaceFolder)) : root
-  const env = { ...process.env, ...Object.fromEntries(Object.entries(conf.env || {}).map(([k, v]) => [k, sub(v)])) }
+  const env = { ...process.env, ...Object.fromEntries(Object.entries(envConf).map(([k, v]) => [k, sub(v)])) }
   const child = spawn(command, (conf.args || []).map(sub), { cwd: folder, env, stdio: ['pipe', 'pipe', 'pipe'] })
   try { os.setPriority(child.pid, 10) } catch {} // a shared machine: the server's indexing yields
   let stderr = ''
@@ -357,9 +398,9 @@ export async function checkServer(server, sites, { root, wait = 300, each = 30, 
 
 // The whole check: the servers the project would use for the languages the index holds, each asked
 // about its own calls. Servers run one after another, never together.
-export async function checkProject(project, db, { dir = PLUGIN_DIR, perRepo = 2, wait, each, poll, only = null, officialMarket } = {}) {
+export async function checkProject(project, db, { dir = PLUGIN_DIR, perRepo = 2, wait, each, poll, only = null, officialMarket, config } = {}) {
   const exts = new Set(db.prepare('SELECT path FROM files').all().map((r) => extOf(r.path)).filter(Boolean))
-  const servers = serversFor(knownServers(project.root, { dir, ...(officialMarket ? { officialMarket } : {}) }), exts)
+  const servers = serversFor(knownServers(project.root, { dir, ...(config ? { config } : {}), ...(officialMarket ? { officialMarket } : {}) }), exts)
     .filter((s) => !only || s.id === only || s.plugin.startsWith(`${only}@`) || s.plugin === only)
   const results = []
   for (const s of servers) results.push(await checkServer(s, pickSites(db, project, new Set(s.exts), perRepo), { root: project.root, wait, each, poll }))

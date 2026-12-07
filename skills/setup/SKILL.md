@@ -273,7 +273,9 @@ The plugin is not pinned in `.claude/settings.json`: a marketplace at a relative
 
 `node <plugin root>/tools/graph/graph.mjs lsp check --root <project>` starts each server the project would use, as Claude Code starts it. Then it asks where a few calls go: calls the index resolved into another file.
 
-- It needs the index, and the binaries on `PATH`. It reads the project plugin and the official plugins' settings, so it runs before the user installs anything.
+- It needs the index, and the binaries on `PATH`. It reads the official plugins' settings, so it runs before the user installs anything.
+- The project plugin is the repository's to write, so the check never starts what its folder names. It starts the plugin's servers from the copy the user installed, as Claude Code does. Before the install, the plugin's line is `not installed`.
+- A server whose `env` sets a variable that makes a program load more code (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`, `PYTHONPATH` …) is never started: its line is `refused`.
 - Run it in the background. A server loads the whole project before its first answer: 300 s at most by default (`--wait`).
 - Report each server's line:
 
@@ -283,7 +285,8 @@ The plugin is not pinned in `.claude/settings.json`: a marketplace at a relative
 | `answers across files` | It resolves, but not where the index does: name one such call to read. |
 | `syntax only` | It does not see the project from the root. Name the language; propose no fix this section does not give. |
 | `failed` | Its error. For TypeScript, usually no TypeScript 6 beside the server. |
-| `not installed` | The binary's install line. |
+| `not installed` | The binary's install line. For the project plugin: its install commands (step 4), then the check again. |
+| `refused` | The variable it names. Propose no change to the plugin: the user decides. |
 | `no call` | Nothing to ask it about: unchecked. |
 
 It checks the servers' settings, not that Claude Code loaded the plugin. That shows once a session restarted in the project calls `LSP`.

@@ -169,7 +169,9 @@ Claude Code starts a plugin's language server on the project root. Started there
 - **`lsp check`** starts each server the project would use, as Claude Code starts it: the root as `rootUri` and working directory, the plugin's startup options, its `settings` as the answer to `workspace/configuration`. The project's own plugin serves its extensions first, then the official plugin of each other extension the index holds.
   - It asks each server where a few calls go: calls the index resolved into another file (`import`, `qualified`, `typed`, `same-package`), at most `--calls` (2) per repository, one per file.
   - An answer in the call's own file is asked again: typescript-language-server's first answers come from a syntax server, and point at the import line.
-  - Each server's line: `resolves` (some calls land where the index puts them), `answers across files` (never where the index does: read one), `syntax only`, `failed`, `not installed`, or no call to ask about. It exits 1 on `syntax only` and `failed`.
+  - It never starts what the project's folder names: `.claude/lsp` is the repository's to write. A plugin of the project's own starts only from the copy the user installed (`installed_plugins.json` in the user's Claude config: at user scope, or for this project or its main checkout), as Claude Code starts it. One not installed here gets the line `not installed`, and nothing of it starts.
+  - A server whose `env` sets a variable that makes a program load more code is `refused`, never started: a preload (`LD_*`, `DYLD_*`), a runtime's options or module path (`NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS` …), a shell's startup file (`BASH_ENV`). No official plugin sets one.
+  - Each server's line: `resolves` (some calls land where the index puts them), `answers across files` (never where the index does: read one), `syntax only`, `failed`, `not installed`, `refused`, or no call to ask about. It exits 1 on `syntax only` and `failed`.
   - Servers run one at a time, at a lower priority. The first call of each waits up to `--wait` (300 s) while the server loads the project.
 
 **What stays unresolved.**
