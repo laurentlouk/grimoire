@@ -19,8 +19,13 @@ export const TITLE_BEAT = 1.6
 export const VOICE_AT = 0.9
 /** Seconds into a beat with a move when its words or its screen start to show: before the camera parks, so they come into focus with it. */
 export const REVEAL_AT = 0.7
-/** Seconds from a beat's reveal until its heading is in: the heading's rise. */
-export const HEADING_IN = 0.8
+/** Seconds from a beat's reveal to its heading's first word (spec D3), and from a chapter's title beat's start to its title's. */
+export const HEADING_AT = 0.15
+/** Seconds between two words of a heading, at most: a long heading's words all start within WORDS_SPAN. */
+export const WORD_STEP = 0.11
+export const WORDS_SPAN = 0.6
+/** Seconds a word takes to rise out of its blur. */
+export const WORD_RISE = 0.62
 /** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
 export const DIAGRAM_IN = 0.5
 /** Seconds a screen's fade lasts, from its reveal. */
@@ -81,6 +86,39 @@ export function sceneSeconds({ voiceSec, clipSecs, hold }: { voiceSec: number; c
   return Math.max(MIN_SCENE, hold ?? 0, voice, clip)
 }
 
+/** When each word of a line starts to rise, from `at`: WORD_STEP apart, or closer so the last starts within WORDS_SPAN. */
+export function wordTimes(line: string, at: number): number[] {
+  const n = line.split(/\s+/).filter(Boolean).length
+  const step = n > 1 ? Math.min(WORD_STEP, WORDS_SPAN / (n - 1)) : 0
+  return Array.from({ length: n }, (_, i) => round3(at + i * step))
+}
+
+/** A beat's reveals, in seconds from its reveal: its heading's words (a decision's question), and when the heading is in. */
+export type Reveals = { words: number[]; headingIn: number }
+
+/** The heading a beat reveals word by word (spec D3): a decision's is its question. Diagrams (D4) and screens (D5) have none. */
+function headingOf(scene: Scene): string | null {
+  switch (scene.kind) {
+    case 'title':
+    case 'points':
+    case 'status':
+    case 'ask':
+      return scene.heading
+    case 'decision':
+      return scene.question
+    default:
+      return null
+  }
+}
+
+/** The reveals of a beat whose words move; null for a diagram or a screen, which show as one. */
+export function revealsOf(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): Reveals | null {
+  const heading = headingOf(t.scene)
+  if (heading === null) return null
+  const words = wordTimes(heading, HEADING_AT)
+  return { words, headingIn: round3((words.at(-1) ?? HEADING_AT) + WORD_RISE) }
+}
+
 /** Seconds into a beat when its body starts to show: its words and its screen before the camera parks, a diagram once it has. A chapter's first beat shows at once. */
 export function revealAt(kind: Scene['kind'], moves: boolean): number {
   if (!moves) return 0
@@ -88,9 +126,10 @@ export function revealAt(kind: Scene['kind'], moves: boolean): number {
 }
 
 /** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade, a screen's, done). */
-export function settledAt(kind: Scene['kind'], moves: boolean): number {
-  const takes = isDiagram(kind) ? DIAGRAM_IN : isScreen(kind) ? SCREEN_IN : HEADING_IN
-  return Math.max(moves ? MOVE : 0, revealAt(kind, moves) + takes)
+export function settledAt(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): number {
+  const { kind } = t.scene
+  const takes = revealsOf(t)?.headingIn ?? (isDiagram(kind) ? DIAGRAM_IN : SCREEN_IN)
+  return Math.max(t.moves ? MOVE : 0, revealAt(kind, t.moves) + takes)
 }
 
 /**
@@ -107,7 +146,7 @@ export function layout(scenes: Timed[], fps: number): number {
     const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
     t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold }) * fps)
     t.start = start
-    t.settled = start + t.lead + Math.round(settledAt(t.scene.kind, t.moves) * fps)
+    t.settled = start + t.lead + Math.round(settledAt(t) * fps)
     start += t.frames
   })
   return start

@@ -130,6 +130,38 @@ test('a chapter that does not open on a title scene opens on its title beat: the
   )
 })
 
+/** A beat's heading: its h1 or h2 (a decision's question), as written in the page. */
+const headingOf = (beat) => /<(h1|h2|p class="q[^"]*"[^>]*)>(.*?)<\/(h1|h2|p)>/.exec(beat)?.[2] ?? null
+
+test('a heading reveals word by word, each word rising out of a blur from the beat\'s reveal; the marked word takes the accent', () => {
+  const story = { title: 'Words', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'title', tab: 'Video in', heading: 'Save the cart *for later*', sub: 'Before a line is built' },
+    { kind: 'points', label: 'Points', heading: 'What we *streamed*', points: ['Rows'] },
+    { kind: 'status', heading: 'Built, *checked*', rows: [{ mark: 'done', text: 'Done' }] },
+    { kind: 'ask', heading: 'Your *call*', items: ['A'] },
+    { kind: 'decision', label: 'D1', question: 'Where does a cart *live*?', choice: 'On the account', why: ['It follows the shopper'] },
+    { kind: 'bars', heading: 'A *chart* stays still', rows: [{ label: 'x', value: 1 }] },
+  ] }] }
+  const [{ html }] = chapterPages(story)
+  const w = (at, word, acc = false) => `<span class="${acc ? 'w acc' : 'w'}" style="--w:${at}s">${word}</span>`
+  // the title shows at once: its words from 0.15 s, 0.11 s apart
+  assert.equal(headingOf(beatOf(html, 0)), [w('0.150', 'Save'), w('0.260', 'the'), w('0.370', 'cart'), w('0.480', 'for', true), w('0.590', 'later', true)].join(' '))
+  // each other beat's words from its own reveal (its body's data-t0), so the same times
+  assert.equal(headingOf(beatOf(html, 1)), [w('0.150', 'What'), w('0.260', 'we'), w('0.370', 'streamed', true)].join(' '))
+  assert.equal(headingOf(beatOf(html, 2)), [w('0.150', 'Built,'), w('0.260', 'checked', true)].join(' '))
+  assert.equal(headingOf(beatOf(html, 3)), [w('0.150', 'Your'), w('0.260', 'call', true)].join(' '))
+  // a decision opens on its question
+  assert.equal(headingOf(beatOf(html, 4)), [w('0.150', 'Where'), w('0.260', 'does'), w('0.370', 'a'), w('0.480', 'cart'), w('0.590', 'live?', true)].join(' '))
+  // a diagram is flat and still (spec D4): its heading is plain, its accent a highlight
+  assert.equal(headingOf(beatOf(html, 5)), 'A <em>chart</em> stays still')
+  // the title's tab rises first, and its sub fades in once the heading is in: its last word at 0.59 s, risen 0.62 s later
+  assert.ok(beatOf(html, 0).includes('<main class="stage" data-t0="0.000"><span class="tab in" style="--i:0">Video in</span><h1>'), beatOf(html, 0))
+  assert.ok(beatOf(html, 0).endsWith('</h1><p class="sub fade" style="--d:1.210s">Before a line is built</p></main></section>'), beatOf(html, 0))
+  // the word's rise: out of a blur, in 0.62 s from its own delay
+  assert.ok(html.includes('.w{display:inline-block;animation:word 0.62s cubic-bezier(.2,.8,.2,1) var(--w) both}'))
+  assert.ok(html.includes('@keyframes word{from{opacity:0;transform:translateY(30px);filter:blur(10px)}}'))
+})
+
 /** A move's keyframes: each step's [percent, x, y, scale]. */
 function stepsOf(html, i) {
   const body = new RegExp(`@keyframes cam${i}\\{((?:[\\d.]+%\\{[^}]*\\})+)\\}`).exec(html)?.[1] ?? ''

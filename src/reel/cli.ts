@@ -78,7 +78,7 @@ import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, l
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, chapterHtml, lookCss } from './scenes.ts'
 import { stage } from './stage.ts'
-import { CLIP_AT, FPS, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, sceneSeconds, sentences, silentParts } from './timing.ts'
+import { CLIP_AT, FPS, HEADING_AT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, WORD_RISE, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
@@ -96,6 +96,7 @@ export {
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
+  HEADING_AT,
   KOKORO_ENV,
   KOKORO_SCRIPT,
   LOOK_USAGE,
@@ -103,6 +104,7 @@ export {
   SCENE_KINDS,
   TITLE_BEAT,
   VOICE_AT,
+  WORD_RISE,
   batchTimeoutMs,
   chapterHtml,
   chapterSpans,
@@ -125,6 +127,7 @@ export {
   personasOf,
   readCached,
   readRunCost,
+  revealsOf,
   rowLine,
   runBatch,
   sceneSeconds,
@@ -136,6 +139,7 @@ export {
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
+  wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 

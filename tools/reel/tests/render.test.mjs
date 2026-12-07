@@ -36,8 +36,12 @@ const EXPECTED = [
   27, // ask: one sentence
   25, // html
 ]
-/** When each scene settles, in seconds: the camera parked and its heading in (0.8 s after its words show, 0.7 s into its move), a diagram's fade done 0.5 s after it parks, a screen's when it parks. */
-const SETTLED = [0.8, 5.4, 9.7, 12.8, 15.3, 18, 22.9, 25.8, 30.3, 32.9, 35.3, 38.1]
+/**
+ * When each scene settles, in seconds: the camera parked and its heading in. Its words show 0.7 s into
+ * its move (at once for the opening title), the first 0.15 s later, the next 0.11 s apart, each risen
+ * 0.62 s after it starts. A diagram's fade is done 0.5 s after it parks, a screen's when it parks.
+ */
+const SETTLED = [1, 5.5, 9.8, 12.8, 15.3, 18, 22.9, 25.8, 30.3, 32.9, 35.4, 38.1]
 /** The share of frames a render of this fixture captures, at most (0.659 measured): its beats are short and their reveals dense; a parked camera's frames are held. */
 const CAPTURED_SHARE = 0.7
 

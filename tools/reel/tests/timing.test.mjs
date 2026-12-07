@@ -49,6 +49,39 @@ test('layout: a move opens every beat but its chapter\'s first, and a chapter th
   assert.equal(reel.TITLE_BEAT, 1.6)
 })
 
+test('a heading reveals word by word, 0.11 s apart and all within 0.6 s; its beat settles once its last word has risen', () => {
+  assert.deepEqual(reel.wordTimes('Some points', 0.15), [0.15, 0.26])
+  // ten words share 0.6 s: 0.0667 s apart
+  assert.deepEqual(reel.wordTimes('Save the cart *for later*, before a line is built', 0.15), [0.15, 0.217, 0.283, 0.35, 0.417, 0.483, 0.55, 0.617, 0.683, 0.75])
+  assert.deepEqual(reel.wordTimes('  One  ', 0.4), [0.4])
+  assert.equal(reel.HEADING_AT, 0.15)
+  assert.equal(reel.WORD_RISE, 0.62)
+  const story = { title: 'W', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'title', tab: 'T', heading: 'Save the cart *for later*' },
+    { kind: 'points', heading: 'Three short words', points: ['One'] },
+    { kind: 'status', heading: 'Save the cart *for later*, before a line is built', rows: [{ mark: 'done', text: 'Done' }] },
+    { kind: 'ask', heading: 'Yours', items: ['A'] },
+    { kind: 'decision', label: 'D1', question: 'Where does a saved cart live?', choice: 'On the account', why: ['It follows the shopper'] },
+  ] }] }
+  const scenes = reel.planScenes(story, '/')
+  reel.layout(scenes, 10)
+  // each scene's words from its reveal, and its heading in when the last word has risen (0.62 s):
+  assert.deepEqual(scenes.map((t) => reel.revealsOf(t).words), [
+    [0.15, 0.26, 0.37, 0.48, 0.59],
+    [0.15, 0.26, 0.37],
+    [0.15, 0.217, 0.283, 0.35, 0.417, 0.483, 0.55, 0.617, 0.683, 0.75],
+    [0.15],
+    [0.15, 0.26, 0.37, 0.48, 0.59, 0.7], // a decision opens on its question
+  ])
+  // settled, in frames from the scene's start at 10 fps: the title shows at once, so 0.59 + 0.62 = 1.21 s; the
+  // others show 0.7 s into their move: 0.7 + 0.37 + 0.62 = 1.69 s, 0.7 + 1.37 = 2.07 s, 0.7 + 0.77 = 1.47 s
+  assert.deepEqual(scenes.map((t) => t.settled - t.start).slice(0, 4), [12, 17, 21, 15])
+  // diagrams and screens have no heading to reveal
+  const flat = reel.planScenes(STAGED, '/')
+  reel.layout(flat, 10)
+  assert.deepEqual(flat.map((t) => reel.revealsOf(t)?.words ?? null), [[0.15], [0.15], null, null])
+})
+
 test('layout with a voice: the line starts 0.9 s into its beat, so the beat lasts its line and a breath; settled does not wait for it', () => {
   const scenes = reel.planScenes(STAGED, '/')
   scenes[1].voiceSec = 2.34

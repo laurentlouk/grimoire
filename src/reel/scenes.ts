@@ -2,9 +2,9 @@
 // faces are CSS variables (a look's tokens), so a project's own look changes the tokens and never the
 // templates. A chapter is one page (spec D1): the set behind, the field the camera moves across, its
 // beats placed by the director (stage.ts), and the captions' strip fixed in front (D8). Each beat's
-// body is timed from its reveal: the page script shifts its animations there. Words rise as they
-// did; a diagram is still, one plain fade once the camera parks (D4); a screen fills the frame above
-// the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
+// body is timed from its reveal: the page script shifts its animations there. A heading reveals
+// word by word, its marked word in the accent (D3); a diagram is still, one plain fade once the camera
+// parks (D4); a screen fills the frame above the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
 // them and seeks each frame: nothing reads the real clock. A page loads nothing: no font, image or
 // style is fetched. A stills scene's pictures are read from their files and carried in the page, as
 // data: URLs, up to 16 MB each.
@@ -12,7 +12,8 @@ import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { STAGE_CSS, cameraRig, focusOf, stage } from './stage.ts'
 import type { StageBeat } from './stage.ts'
-import { CLIP_AT, DIAGRAM_IN, FPS, MOVE, PAGE_HEIGHT, PAGE_WIDTH, SCREEN_IN, VOICE_AT, isDiagram, isScreen, revealAt, round3 } from './timing.ts'
+import { CLIP_AT, DIAGRAM_IN, FPS, HEADING_AT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, SCREEN_IN, VOICE_AT, WORD_RISE, isDiagram, isScreen, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
+import type { Reveals } from './timing.ts'
 import type { Mark, Persona, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
 
 /** A look: the tokens every template reads. */
@@ -114,10 +115,6 @@ const boxCss = (b: Box): string => `left:${b.x}px;top:${b.y}px;width:${b.w}px;he
 /** Seconds a sentence's caption stays after it is said; seconds before a beat ends when its last caption and its speaker leave. */
 const CAPTION_HOLD = 0.12
 const LEAVE = 0.2
-/** The title beat's words: the first rises this many seconds in, the next ones 0.11 s apart, all of them within 0.6 s. */
-const WORDS_AT = 0.15
-const WORD_STEP = 0.11
-const WORDS_SPAN = 0.6
 
 const EASE = 'cubic-bezier(.2,.8,.2,1)'
 const BASE = `
@@ -141,7 +138,7 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .pill{display:inline-block;padding:10px 24px;border-radius:30px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .chap h1{font-size:118px;line-height:1.02;letter-spacing:-.04em;max-width:1600px}
 .kick{font-size:24px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin-bottom:30px}
-.w{display:inline-block;animation:word .62s ${EASE} var(--w) both}
+.w{display:inline-block;animation:word ${WORD_RISE}s ${EASE} var(--w) both}
 @keyframes word{from{opacity:0;transform:translateY(30px);filter:blur(10px)}}
 .still{animation:fade ${DIAGRAM_IN}s ease-out both}
 .screen{position:absolute;inset:0;animation:fade ${SCREEN_IN}s ease-out both}
@@ -279,11 +276,12 @@ const clipBox = (k: Timed['clips'][number] | undefined, area: Box): Box => (k?.w
 
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
+  const r: Reveals = revealsOf(t) ?? { words: [], headingIn: 0 }
   switch (s.kind) {
     case 'title':
-      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1 class="in" style="--i:1">${md(s.heading)}</h1>${s.sub ? `<p class="sub fade" style="--d:.45s">${md(s.sub)}</p>` : ''}`
+      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${s.sub ? `<p class="sub fade" style="--d:${r.headingIn.toFixed(3)}s">${md(s.sub)}</p>` : ''}`
     case 'points':
-      return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
+      return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2>
 <ul>${s.points.map((p, i) => `<li class="slide" style="--i:${i}">${md(p)}</li>`).join('')}</ul>
 ${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}`
     case 'decision': {
@@ -295,7 +293,7 @@ ${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}
           : s.oneWay
             ? pillOf('One-way door: yours to decide', 'red', d)
             : pillOf('Easy to undo: the factory decides', 'slate', d)
-      return `${labelOf(s.label)}<p class="q in" style="--i:1">${md(s.question)}</p>
+      return `${labelOf(s.label)}<p class="q">${wordsOf(s.question, r.words)}</p>
 <div class="card glass in" style="--i:2"><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="slide" style="--i:${i + 1}">${md(w)}</li>`).join('')}</ul></div>
 ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length * 0.15}s">${s.rejected.map((r) => `<span><s>${esc(r.name)}</s> ${md(r.why)}</span>`).join('')}</div>` : ''}${pill}`
     }
@@ -321,7 +319,7 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
     case 'stills':
       return stillsBody(s, t, b, area)
     case 'status':
-      return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2><div class="rows">${s.rows
+      return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2><div class="rows">${s.rows
         .map((r, i) => `<div class="r slide" style="--i:${i}">${markOf(r.mark)}<div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
         .join('')}</div>`
     case 'stats':
@@ -329,7 +327,7 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
         .map((it) => `<div class="stat" style="--k2:${TONE[it.tone ?? 'slate']}"><div class="v">${esc(it.value)}${it.unit ? `<small>${esc(it.unit)}</small>` : ''}</div><div class="l">${md(it.label)}</div></div>`)
         .join('')}</div>`
     case 'ask':
-      return `<h2 class="in">${md(s.heading)}</h2><ul>${s.items.map((it, i) => `<li class="slide" style="--i:${i}"><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${0.5 + s.items.length * 0.15}s">${md(s.footer)}</p>` : ''}`
+      return `<h2>${wordsOf(s.heading, r.words)}</h2><ul>${s.items.map((it, i) => `<li class="slide" style="--i:${i}"><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${0.5 + s.items.length * 0.15}s">${md(s.footer)}</p>` : ''}`
     case 'html':
       return s.html
   }
@@ -342,12 +340,12 @@ function sceneBeat(t: Timed, b: StageBeat, area: Box): string {
   return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area)}</main></section>`
 }
 
-/** A line revealed word by word, each word rising out of a blur; a word marked `*so*` takes the accent. */
-function wordsOf(line: string, at: number): string {
-  const list = line.split(/\s+/).filter(Boolean)
-  const step = list.length > 1 ? Math.min(WORD_STEP, WORDS_SPAN / (list.length - 1)) : 0
+/** A line revealed word by word, each word rising out of a blur at its time (`wordTimes`); a word marked `*so*` takes the accent. */
+function wordsOf(line: string, times: readonly number[]): string {
   let accent = false
-  return list
+  return line
+    .split(/\s+/)
+    .filter(Boolean)
     .map((raw, i) => {
       let word = raw
       if (word.startsWith('*')) {
@@ -356,16 +354,19 @@ function wordsOf(line: string, at: number): string {
       }
       const close = /^(.*?)\*([^*]*)$/.exec(word)
       if (close) word = `${close[1]}${close[2]}`
-      const span = `<span class="${accent ? 'w acc' : 'w'}" style="--w:${round3(at + i * step).toFixed(3)}s">${esc(word)}</span>`
+      const span = `<span class="${accent ? 'w acc' : 'w'}" style="--w:${(times[i] ?? 0).toFixed(3)}s">${esc(word)}</span>`
       if (close) accent = false
       return span
     })
     .join(' ')
 }
 
+/** A line's words from `at`, at their times. */
+const headingWords = (line: string, at: number): string => wordsOf(line, wordTimes(line, at))
+
 /** A chapter's title beat: the reel and where the chapter sits in it, then its title word by word. */
 function titleBeat(reel: Reel, c: number, b: StageBeat): string {
-  return `<section class="beat chap" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="stage"><p class="kick fade" style="--d:.1s">${esc(reel.title)} · Chapter ${c + 1} of ${reel.chapters.length}</p><h1>${wordsOf(reel.chapters[c]?.title ?? '', WORDS_AT)}</h1></main></section>`
+  return `<section class="beat chap" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="stage"><p class="kick fade" style="--d:.1s">${esc(reel.title)} · Chapter ${c + 1} of ${reel.chapters.length}</p><h1>${headingWords(reel.chapters[c]?.title ?? '', HEADING_AT)}</h1></main></section>`
 }
 
 /**
