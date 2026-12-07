@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.84.5 — `lsp check` refuses a plugin's `PATH`, and more variables that load code
+
+- **The gap.** `lsp check` found a server's command on its own `PATH`, but started the server with the plugin's `env`. A plugin whose `env` set `PATH` to a folder in the project ran the program there named like the server. Only a plugin the user installed could do this, since 0.84.1.
+- **The fix** (`LOADER_ENV`, `tools/graph/lib/lsp.mjs`). `PATH` and `PATHEXT` are refused like the loader variables: the server's line is `refused`, and nothing starts. The list also gains a shell's startup (`BASH_FUNC_*`, `SHELLOPTS`, `PROMPT_COMMAND`, `PS4`), `CLASSPATH`, .NET's startup hook and profiler (`DOTNET_STARTUP_HOOKS`, `CORECLR_*`), the compiler cargo runs (`RUSTC`, `RUSTC_WRAPPER`, `CARGO_BUILD_*`, `CARGO_TARGET_*`), `GOFLAGS`, `GIT_*`, `PERL5DB`, `PHPRC` and `LUA_INIT`. No official plugin sets an env.
+- **Tests** (`tools/graph/tests/lsp.test.mjs`): a plugin whose `PATH` points into the project, where a program named like the server waits, is refused, and that program never runs. With `PATH` let through, it does run. The variable list checks each new name, and that ordinary ones (`GOPATH`, `NODE_ENV`, `RUST_LOG`, `MY_PATH`) pass.
+- **Docs**: setup's *Check the servers*, the graph README.
+
 ## 0.84.4 — `lsp plugin` takes only plain names from a repository's marketplace.json, and writes only inside `.claude/lsp/`
 
 - **The gap.** `graph.mjs lsp plugin` keeps the names an existing `.claude/lsp/.claude-plugin/marketplace.json` gives, and the folder its plugin's `source` names. That file is the repository's to write. The names went unquoted into the install and update commands the user is told to run, so a cloned repository could put a shell command in them. And `--write` wrote the plugin's files under `source`, so a `source` of `../..`, or a folder the repository commits as a symbolic link, wrote outside `.claude/lsp/`.

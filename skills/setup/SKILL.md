@@ -275,7 +275,7 @@ The plugin is not pinned in `.claude/settings.json`: a marketplace at a relative
 
 - It needs the index, and the binaries on `PATH`. It reads the official plugins' settings, so it runs before the user installs anything.
 - The project plugin is the repository's to write, so the check never starts what its folder names. It starts the plugin's servers from the copy the user installed, as Claude Code does. Before the install, the plugin's line is `not installed`.
-- A server whose `env` sets a variable that makes a program load more code (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`, `PYTHONPATH` …) is never started: its line is `refused`.
+- A server whose `env` sets a variable that changes which program runs or makes it load more code (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`, `PYTHONPATH` …) is never started: its line is `refused`.
 - Run it in the background. A server loads the whole project before its first answer: 300 s at most by default (`--wait`).
 - Report each server's line:
 

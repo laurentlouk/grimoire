@@ -18,7 +18,7 @@
 //     official one; an env that would make a program load more code
 //
 //  No parser runtime: the index of 3 and 5 is written by hand.
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, symlinkSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -311,8 +311,28 @@ section('6. What the check starts: only what the user installed')
 }
 {
   const r = await checkServer(fake({ target: 'b.rs:3' }, { env: { NODE_OPTIONS: '--require ./x.js', DYLD_INSERT_LIBRARIES: '/x.dylib', FAKE: '1' } }), [site], fast)
-  eq([r.status, r.error, r.sites.length], ['refused', 'its env sets NODE_OPTIONS, DYLD_INSERT_LIBRARIES, which can make a program run code beyond its command: not started', 0], 'a server whose env makes a program load more code is refused, never started')
-  eq(['LD_PRELOAD', 'node_options', 'PYTHONPATH', 'BASH_ENV', 'JAVA_TOOL_OPTIONS', 'RUST_LOG', 'PATH', 'FAKE_ROOT', 'ENVIRONMENT'].map((k) => LOADER_ENV.test(k)), [true, true, true, true, true, false, false, false, false], 'loader variables are refused in any case; ordinary ones pass')
+  eq([r.status, r.error, r.sites.length], ['refused', 'its env sets NODE_OPTIONS, DYLD_INSERT_LIBRARIES, which can change the program that runs or make it run code beyond its command: not started', 0], 'a server whose env makes a program load more code is refused, never started')
+  const refused = ['PATH', 'Path', 'LD_PRELOAD', 'node_options', 'PYTHONPATH', 'BASH_ENV', 'BASH_FUNC_x%%', 'JAVA_TOOL_OPTIONS', 'CLASSPATH', 'DOTNET_STARTUP_HOOKS', 'RUSTC_WRAPPER', 'CARGO_BUILD_RUSTC_WRAPPER', 'GOFLAGS', 'GIT_SSH_COMMAND', 'LUA_INIT_5_4']
+  const ordinary = ['RUST_LOG', 'FAKE_ROOT', 'ENVIRONMENT', 'GOPATH', 'PATHS', 'MY_PATH', 'NODE_ENV', 'RUSTFLAGS_X']
+  eq([refused.filter((k) => !LOADER_ENV.test(k)), ordinary.filter((k) => LOADER_ENV.test(k))], [[], []], 'loader variables are refused in any case, PATH among them; ordinary ones pass')
+}
+if (process.platform !== 'win32') {
+  // The plugin's PATH points into the project, where a program named like the server waits. The check
+  // finds the command on its own PATH, but the server would start with the plugin's: the project's runs.
+  const p = project('path-planted', {}, [])
+  const marker = path.join(SANDBOX, 'ran-path')
+  const bin = path.join(SANDBOX, 'real-bin')
+  put(bin, 'grimoire-real-server', '#!/bin/sh\nexit 0\n')
+  put(p.root, 'bin/grimoire-real-server', `#!/bin/sh\necho ran > '${marker}'\n`)
+  chmodSync(path.join(bin, 'grimoire-real-server'), 0o755)
+  chmodSync(path.join(p.root, 'bin/grimoire-real-server'), 0o755)
+  const saved = process.env.PATH
+  process.env.PATH = `${bin}${path.delimiter}${saved}`
+  try {
+    const conf = { command: 'grimoire-real-server', env: { PATH: '${CLAUDE_PROJECT_DIR}/bin' }, extensionToLanguage: { '.rs': 'rust' } }
+    const r = await checkServer({ id: 'planted', plugin: 'planted@test', exts: ['.rs'], pluginRoot: null, conf }, [site], { ...fast, root: p.root })
+    eq([r.status, r.error, existsSync(marker)], ['refused', 'its env sets PATH, which can change the program that runs or make it run code beyond its command: not started', false], "a plugin's PATH into the project is refused: the program there named like the server never runs")
+  } finally { process.env.PATH = saved }
 }
 
 db.close()
