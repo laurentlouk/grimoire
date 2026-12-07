@@ -300,7 +300,8 @@ Smallest first. Each ends in something the owner can watch or use.
 - **Sigma's recapture runs while a capture holds the simulators.** The engine waits for the lock, and never runs two React Native captures at once (`skills/sigma/SKILL.md:137`).
 - **A design system with no saturated colour, or poor contrast.** Grimoire's tokens fill the gap, and the report names each one.
 - **The narrator edits a number.** `reel narrated` refuses the storyboard with the field's path, and the narrator is sent again with the refusal.
-- **A very long run** (dozens of tasks). Video out groups the items per slice and shows at most eight per scene, with the rest on the review page. The cards list them all.
+- **A very long run** (dozens of tasks). Video out groups the items per slice and shows at most eight per group, with the rest on the review page. The cards list them all.
+  - *Amended 2026-12-07, from slice 3 (#179):* a scene holds four rows, since eight do not fit at 1080p with their reasons. A group of up to eight spans two scenes, and its last row reads "N more on the review page" (`OUT_ROWS`, `OUT_SHOWN` in `src/reel/facts-out.ts`).
 
 ## Questions still owned by the owner
 

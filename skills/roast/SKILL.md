@@ -107,6 +107,11 @@ Record each hit in the delta's `reach` (see below) as one of:
 | `unaffected` | You read it and it keeps working as it is. Say why. |
 | `out-of-scope` | Give the reason. |
 
+Two kinds of hit need more than "it still runs":
+
+- **A reader of data the design adds or changes:** a page, a report, a command that prints the records. It is `unaffected` only when it should not show the new part. Otherwise it is `change`.
+- **A producer whose output the design pairs with another's**, such as a before and an after, or a request and its record. Read what each one emits, and check that the pair holds. A pairing no producer emits is a gap.
+
 A hit that fits none of these is a gap. Settle it from the code, or ask it as the next question. Then sweep again whatever the answer changed.
 
 The roast ends when a sweep finds nothing new.
