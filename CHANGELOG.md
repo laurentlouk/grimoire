@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.84.2 — Examples name no project grimoire runs in: invented names in the graph's shadowing example and a Sigma spec line
+
+- **What changed.** The graph's shadowing example (0.83.2) came from a project's own code. It is now `renderAll(items, format)` calling `format(item)`, in a file that imports `format`: in this CHANGELOG, `tools/graph/README.md` and the comment in `tools/graph/lib/resolve.mjs`. The Sigma design spec's line on gRPC streams named the reference app's native library and its build variables; it now describes them in general terms.
+- **No behaviour change.** Text and a code comment only.
+
 ## 0.84.1 — `lsp check` never starts what the project's folder names: a plugin of the project's own runs only from the copy the user installed
 
 - **The gap.** `graph.mjs lsp check` read the project's own plugin from `<root>/.claude/lsp` and started each server it named, with the env it set. That folder is the repository's to write, and setup runs the check by itself after the first index. So a cloned repository with a crafted `.claude/lsp` had a command of its choice run on setup, without the plugin install Claude Code asks for first.
@@ -28,7 +33,7 @@ Claude Code starts a plugin's language server on the project root. In a hub (`re
 
 ## 0.83.2 — The code graph: a parameter or a local named like an import shadows it, so its calls are never linked to the import
 
-- **The bug.** A function's parameter can carry the name of a function the file imports: `heavyFiles(firstLoad, codeOf)`, calling `codeOf(file)`, in a file that imports `codeOf`. The call is the parameter's. The index linked it to the imported function, at the confidence `import`, which counts as resolved by syntax, not as a name guess. A language server asked for its definition answers the parameter (found by `graph.mjs lsp check` on a hub).
+- **The bug.** A function's parameter can carry the name of a function the file imports: `renderAll(items, format)`, calling `format(item)`, in a file that imports `format`. The call is the parameter's. The index linked it to the imported function, at the confidence `import`, which counts as resolved by syntax, not as a name guess. A language server asked for its definition answers the parameter (found by `graph.mjs lsp check` on a hub).
 - **The rule** (`lib/resolve.mjs`). A bare call through a parameter or a local named like one of the file's module-level imports is never linked to that import, nor counted as a dependency's call. It stays unlinked, a possible caller to read. A local's scope is its function's, never the file's, so such a binding is always an inner one.
 - **An import inside the function is the local's own.** `const { disconnect } = await import('../session')`, or a `require` in a function, binds the local it names: its call still links to that file's definition. The extractor marks an import found in a callable's scope (`lib/extract.mjs`, the import's `local` flag). The index schema is 31: an older index is rebuilt.
 - **Tests** (`tools/graph/tests/graph.test.mjs`): in TypeScript, a parameter and a destructured local shadowing an import, beside a call through the import itself, which still links. The shadowed calls stay possible callers, and none counts as a dependency's. In Python, a parameter shadowing an imported task. The four fail on the previous resolver; the dynamic import's link still holds.
