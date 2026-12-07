@@ -2,7 +2,9 @@
 // clip and never less than its hold; a move opens every beat but its chapter's first, a chapter that
 // does not open on a title scene opens on a title beat, and each scene says when it settles; only
 // the frames inside an animation are captured, and a hold repeats one frame; a silent line's
-// captions keep a reading pace; chapters are written for FFmpeg.
+// captions keep a reading pace; chapters are written for FFmpeg. A beat's reveals: its heading's
+// words, its items on its line's sentences, a decision's pull and strikes, a prompt's typing capped
+// at 2.5 s; a beat settles once its heading is in, and lasts until its last reveal is done.
 //   Run:  node tools/reel/tests/timing.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -160,6 +162,45 @@ test('a decision opens on its question, pulls focus to its choice, takes its rea
   assert.deepEqual([two.pull, two.headingIn, two.items, two.struck, two.last, two.done], [0.88, 1.58, [1.58, 1.73, 1.88], [], null, 2.36])
   // its beat: 0.7 + 2.36 + 0.75 = 3.81 s
   assert.deepEqual([scenes[1].frames, scenes[1].settled - scenes[1].start], [38, 23])
+})
+
+test('a prompt is typed at a steady pace, 0.045 s a character from 0.45 s; a long one quickens so its last character lands before the 2.5 s cap', () => {
+  assert.deepEqual([reel.TYPE_AT, reel.TYPE_STEP, reel.TYPE_CAP], [0.45, 0.045, 2.5])
+  assert.deepEqual(reel.typedTimes('Save it'), [0.45, 0.495, 0.54, 0.585, 0.63, 0.675, 0.72])
+  // its whitespace runs are one space: 'Let a shop' is ten characters
+  assert.equal(reel.typedTimes('  Let  a\n shop ').length, 10)
+  // 100 characters: 0.025 s apart, the last at 0.45 + 99 × 0.025 = 2.925 s, before the cap at 0.45 + 2.5 s
+  const hundred = reel.typedTimes('x'.repeat(100))
+  assert.deepEqual([hundred[1], hundred.at(-1)], [0.475, 2.925])
+  for (const n of [55, 56, 100, 300, 1000]) {
+    const times = reel.typedTimes('y'.repeat(n))
+    assert.equal(times.length, n)
+    assert.ok(times.at(-1) < reel.TYPE_AT + reel.TYPE_CAP, `${n} characters: the last at ${times.at(-1)} s`)
+    assert.ok(times.every((x, i) => i === 0 || x > times[i - 1]), `${n} characters: one at a time`)
+  }
+  // each character takes its step, so n characters take n steps: 55 at the steady pace take 2.475 s, the last at 0.45 + 54 ×
+  // 0.045 = 2.88 s; 56 would take 2.52 s, past the cap, so they quicken to 2.5 / 56 s each: the last at 0.45 + 55 × 0.04464 s
+  assert.equal(reel.typedTimes('y'.repeat(55)).at(-1), 2.88)
+  assert.equal(reel.typedTimes('y'.repeat(56)).at(-1), 2.905)
+})
+
+test('a title scene with a prompt types it, lifts the line into the title, then reveals the title: it settles once the title is in, and lasts until its sub is', () => {
+  assert.deepEqual([reel.LIFT_AFTER, reel.LIFT, reel.TITLE_IN_LIFT], [0.5, 0.8, 0.35])
+  const story = { title: 'Video in', fps: 10, chapters: [{ id: 'summary', title: 'In 45 seconds', scenes: [
+    { kind: 'title', tab: 'Video in', heading: 'Export a *month*', sub: 'Before a line is built', prompt: 'Let a shop owner export the orders' },
+    { kind: 'title', tab: 'Video in', heading: 'Export a *month*', sub: 'Before a line is built' },
+  ] }] }
+  const scenes = reel.planScenes(story, '/')
+  reel.layout(scenes, 10)
+  const [typed, plain] = scenes.map((t) => reel.revealsOf(t))
+  // 34 characters at the steady pace: the last at 0.45 + 33 × 0.045 = 1.935 s. The line lifts 0.5 s later, over 0.8 s, and
+  // the title's words rise from 0.35 s into the lift; its last word is in at 3.005 + 0.62 s, and its sub fades in then (0.5 s)
+  assert.deepEqual([typed.typed.length, typed.typed[0], typed.typed.at(-1), typed.lift], [34, 0.45, 1.935, 2.435])
+  assert.deepEqual([typed.words, typed.headingIn, typed.last, typed.done], [[2.785, 2.895, 3.005], 3.625, 3.625, 4.125])
+  // the opening shows at once: settled at 3.625 s, and its beat lasts its reveals and a breath, 4.125 + 0.75 s
+  assert.deepEqual([scenes[0].start, scenes[0].settled, scenes[0].frames], [0, 36, 49])
+  // a title scene with no prompt (a storyboard from before it) reveals its title at once, with nothing typed
+  assert.deepEqual([plain.typed, plain.lift, plain.words, plain.headingIn], [[], null, [0.15, 0.26, 0.37], 0.99])
 })
 
 test('layout with a voice: the line starts 0.9 s into its beat, so the beat lasts its line and a breath; settled does not wait for it', () => {

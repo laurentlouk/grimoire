@@ -4,7 +4,8 @@
 // beat. A chapter's page holds the set, one camera wrapper per move, each beat with its body timed
 // from its reveal, the title beat revealed word by word, and the captions' strip outside the camera.
 // It loads nothing, every animation ends, a diagram is still, and a screen fills the frame with no
-// window around it. A stills scene carries its pictures, cuts from a to b and pans a full-length
+// window around it. The words move: a heading word by word with its accent, items on the line's
+// sentences, a decision's focus pull and struck options, and a title's prompt typed, then lifted. A stills scene carries its pictures, cuts from a to b and pans a full-length
 // page; a picture over 16 MB is never carried. Another look changes the tokens only.
 //   Run:  node tools/reel/tests/scenes.test.mjs
 import { test } from 'node:test'
@@ -222,6 +223,42 @@ test('a decision opens on its question, pulls focus to its choice, takes its rea
   // easy to undo, or your call: the same place, last
   const easy = chapterPages({ ...story, chapters: [{ ...story.chapters[0], scenes: [{ ...story.chapters[0].scenes[0], oneWay: false }] }] })[0].html
   assert.ok(beatOf(easy, 0).includes('<span class="pill pop" style="background:var(--slate);color:var(--on-slate);--d:4.912s">Easy to undo: the factory decides</span>'))
+})
+
+test('a title scene with a prompt types it live into a prompt line, which lifts into the title; nothing in it moves once its sub is in', () => {
+  const prompt = 'Let a shop owner export the orders'
+  const story = { title: 'Video in', fps: 10, chapters: [{ id: 'summary', title: 'In 45 seconds', scenes: [
+    { kind: 'title', persona: 'po', tab: 'Video in', heading: 'Export a *month*', sub: 'Before a line is built', prompt, say: 'You asked for one thing.' },
+  ] }] }
+  const [{ own, html }] = chapterPages(story)
+  // each character shown at its second: hidden (no width) until then, so the caret follows the text. 34 characters, 0.045 s apart from 0.45 s
+  const keys = [...prompt].map((c, i) => `<span class="k" style="--k:${(Math.round((0.45 + i * 0.045) * 1000) / 1000).toFixed(3)}s">${c}</span>`).join('')
+  assert.ok(keys.startsWith('<span class="k" style="--k:0.450s">L</span><span class="k" style="--k:0.495s">e</span>'))
+  assert.ok(keys.endsWith('<span class="k" style="--k:1.935s">s</span>'))
+  const w = (at, word, acc = false) => `<span class="${acc ? 'w acc' : 'w'}" style="--w:${at}s">${word}</span>`
+  // the send key pressed 0.1 s after the last character (2.035 s); the line lifts at 2.435 s; the tab and the title's words rise from 2.785 s; the sub at 3.625 s
+  const send = '<b class="send" style="--d:2.035s"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg></b>'
+  assert.equal(
+    beatOf(html, 0),
+    '<section class="beat k-title" data-beat="0" style="left:0px;top:0px"><main class="stage" data-t0="0.000">' +
+      `<div class="hero"><span class="tab up" style="--d:2.785s">Video in</span><h1>${[w('2.785', 'Export'), w('2.895', 'a'), w('3.005', 'month', true)].join(' ')}</h1><p class="sub fade" style="--d:3.625s">Before a line is built</p></div>` +
+      `<div class="ask"><div class="prompt glass" style="--l:2.435s"><p class="typed">${keys}<i class="caret"></i></p>${send}</div></div></main></section>`,
+  )
+  // nothing in the beat starts after its sub has begun to fade in, and nothing loops: once it is in, a parked camera draws no frame
+  const times = [...beatOf(html, 0).matchAll(/--[a-z]:(\d+\.\d+)s/g)].map((m) => Number(m[1]))
+  assert.equal(Math.max(...times), 3.625)
+  assert.equal(reel.revealsOf(own[0]).done, 4.125)
+  assert.doesNotMatch(html, /\binfinite\b/)
+  // the line: it rises in, then lifts away, up and out of focus, as the title rises in its place; a character takes its width in one step
+  assert.match(html, /\.prompt\{[^}]*animation:rise 0\.5s cubic-bezier\(\.2,\.8,\.2,1\) 0s both,lift 0\.8s cubic-bezier\(\.6,0,\.2,1\) var\(--l\) forwards\}/)
+  assert.match(html, /\.k\{animation:key \.01s steps\(1\) var\(--k\) both\}/)
+  assert.ok(html.includes('@keyframes key{from{font-size:0}}@keyframes lift{to{opacity:0;transform:translateY(-150px) scale(.92);filter:blur(8px)}}@keyframes press{50%{transform:scale(.86)}}'))
+  // a prompt's characters are escaped, and its whitespace runs typed as one space
+  const odd = chapterPages({ ...story, chapters: [{ ...story.chapters[0], scenes: [{ ...story.chapters[0].scenes[0], prompt: 'A <b> &\n  "x"' }] }] })[0].html
+  assert.ok(
+    odd.includes('<p class="typed"><span class="k" style="--k:0.450s">A</span><span class="k" style="--k:0.495s"> </span><span class="k" style="--k:0.540s">&lt;</span><span class="k" style="--k:0.585s">b</span><span class="k" style="--k:0.630s">&gt;</span><span class="k" style="--k:0.675s"> </span><span class="k" style="--k:0.720s">&amp;</span><span class="k" style="--k:0.765s"> </span><span class="k" style="--k:0.810s">&quot;</span><span class="k" style="--k:0.855s">x</span><span class="k" style="--k:0.900s">&quot;</span><i class="caret"></i></p>'),
+    odd,
+  )
 })
 
 /** A move's keyframes: each step's [percent, x, y, scale]. */

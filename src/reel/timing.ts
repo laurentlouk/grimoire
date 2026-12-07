@@ -42,6 +42,18 @@ export const STRIKE = 0.4
 /** Seconds a plain fade (a sub, a footer) and a pill's pop last. */
 export const FADE = 0.5
 export const POP = 0.36
+/**
+ * A title scene's prompt (spec D6), typed live: its first character TYPE_AT after the reveal, then one
+ * every TYPE_STEP, a steady pace. Each character takes its step, so n of them take n steps: a prompt
+ * whose steps would pass TYPE_CAP is typed faster, so its last character lands before the cap.
+ */
+export const TYPE_AT = 0.45
+export const TYPE_STEP = 0.045
+export const TYPE_CAP = 2.5
+/** Seconds after a prompt's last character when its line lifts into the title, how long the lift lasts, and how far into it the title's first word rises. */
+export const LIFT_AFTER = 0.5
+export const LIFT = 0.8
+export const TITLE_IN_LIFT = 0.35
 /** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
 export const DIAGRAM_IN = 0.5
 /** Seconds a screen's fade lasts, from its reveal. */
@@ -103,6 +115,16 @@ export function sceneSeconds({ voiceSec, clipSecs, hold, shown = 0 }: { voiceSec
   return Math.max(MIN_SCENE, hold ?? 0, voice, clip, shown > 0 ? round3(shown + TAIL) : 0)
 }
 
+/** A prompt's characters, as typed: its whitespace runs as one space. */
+export const promptChars = (prompt: string): string[] => [...prompt.split(/\s+/).filter(Boolean).join(' ')]
+
+/** When each character of a prompt is typed, from its beat's reveal: TYPE_STEP apart, or TYPE_CAP shared by them all if that is sooner. */
+export function typedTimes(prompt: string): number[] {
+  const n = promptChars(prompt).length
+  const step = Math.min(TYPE_STEP, TYPE_CAP / Math.max(1, n))
+  return Array.from({ length: n }, (_, i) => round3(TYPE_AT + i * step))
+}
+
 /** When each word of a line starts to rise, from `at`: WORD_STEP apart, or closer so the last starts within WORDS_SPAN. */
 export function wordTimes(line: string, at: number): number[] {
   const n = line.split(/\s+/).filter(Boolean).length
@@ -111,13 +133,13 @@ export function wordTimes(line: string, at: number): number[] {
 }
 
 /**
- * A beat's reveals, in seconds from its reveal: its heading's words (a decision's question); a
- * decision's focus pull from its question to its choice (null: none); when the heading is in (a
- * decision's choice, once the pull is done); each item; each of a decision's rejected options struck;
- * what comes last (a title's sub, a pill, an ask's footer; null: nothing); and when its last reveal
- * is done.
+ * A beat's reveals, in seconds from its reveal: a title's prompt, each character typed, and when its
+ * line lifts (none: empty, null); its heading's words (a decision's question); a decision's focus pull
+ * from its question to its choice (null: none); when the heading is in (a decision's choice, once the
+ * pull is done); each item; each of a decision's rejected options struck; what comes last (a title's
+ * sub, a pill, an ask's footer; null: nothing); and when its last reveal is done.
  */
-export type Reveals = { words: number[]; pull: number | null; headingIn: number; items: number[]; struck: number[]; last: number | null; done: number }
+export type Reveals = { typed: number[]; lift: number | null; words: number[]; pull: number | null; headingIn: number; items: number[]; struck: number[]; last: number | null; done: number }
 
 /**
  * When each of `count` items shows: item i at the start of sentence i of the line (`said`, from the
@@ -158,7 +180,11 @@ export function revealsOf(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): Reveals 
   const s = t.scene
   const heading = headingOf(s)
   if (heading === null) return null
-  const words = wordTimes(heading, HEADING_AT)
+  // a title's prompt: typed, then its line lifts, and the title's words rise into the lift
+  const typed = s.kind === 'title' && s.prompt !== undefined ? typedTimes(s.prompt) : []
+  const lastKey = typed.at(-1)
+  const lift = lastKey === undefined ? null : round3(lastKey + LIFT_AFTER)
+  const words = wordTimes(heading, lift === null ? HEADING_AT : round3(lift + TITLE_IN_LIFT))
   const wordsIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
   // a decision: once its question is in, focus pulls to its choice, which is its heading from then on
   const pull = s.kind === 'decision' ? wordsIn : null
@@ -175,7 +201,7 @@ export function revealsOf(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): Reveals 
   const done = round3(
     Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, struck.length && pull !== null ? Math.max(pull + FADE, (struck.at(-1) ?? 0) + STRIKE) : 0, last === null ? 0 : last + takes),
   )
-  return { words, pull, headingIn, items, struck, last, done }
+  return { typed, lift, words, pull, headingIn, items, struck, last, done }
 }
 
 /** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */

@@ -2,9 +2,11 @@
 // faces are CSS variables (a look's tokens), so a project's own look changes the tokens and never the
 // templates. A chapter is one page (spec D1): the set behind, the field the camera moves across, its
 // beats placed by the director (stage.ts), and the captions' strip fixed in front (D8). Each beat's
-// body is timed from its reveal: the page script shifts its animations there. A heading reveals
-// word by word, its marked word in the accent (D3); a diagram is still, one plain fade once the camera
-// parks (D4); a screen fills the frame above the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
+// body is timed from its reveal: the page script shifts its animations there. The words move on the
+// voice (D3): a heading word by word, its marked word in the accent, then the items on the line's
+// sentences; a decision pulls focus from its question to its choice and strikes what it rejected; a
+// title's prompt is typed live, then lifts into the title (D6). A diagram is still, one plain fade
+// once the camera parks (D4); a screen fills the frame above the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
 // them and seeks each frame: nothing reads the real clock. A page loads nothing: no font, image or
 // style is fetched. A stills scene's pictures are read from their files and carried in the page, as
 // data: URLs, up to 16 MB each.
@@ -12,7 +14,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { STAGE_CSS, cameraRig, focusOf, stage } from './stage.ts'
 import type { StageBeat } from './stage.ts'
-import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, SCREEN_IN, STRIKE, VOICE_AT, WORD_RISE, isDiagram, isScreen, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
+import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, LIFT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, SCREEN_IN, STRIKE, VOICE_AT, WORD_RISE, isDiagram, isScreen, promptChars, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
 import type { Reveals } from './timing.ts'
 import type { Mark, Persona, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
 
@@ -140,6 +142,8 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 @keyframes fade{from{opacity:0}}
 .dim{animation:dim ${PULL}s ease-out var(--p) forwards}.pull{animation:focus ${PULL}s ease-out var(--p) both}
 @keyframes strike{from{transform:scaleX(0)}}@keyframes grey{to{color:var(--mute)}}
+.up{animation:rise ${WORD_RISE}s ${EASE} var(--d) both}
+@keyframes key{from{font-size:0}}@keyframes lift{to{opacity:0;transform:translateY(-150px) scale(.92);filter:blur(8px)}}@keyframes press{50%{transform:scale(.86)}}
 .pill{display:inline-block;padding:10px 24px;border-radius:30px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .chap h1{font-size:118px;line-height:1.02;letter-spacing:-.04em;max-width:1600px}
 .kick{font-size:24px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin-bottom:30px}
@@ -182,7 +186,13 @@ const PAN_MIN = 1
 /** Each kind's own CSS, kept to its beats by a scope. A screen's is the base's: a screen is a frame and its tag. */
 const KIND: Record<Scene['kind'], string> = {
   title: `.tab{display:inline-block;background:var(--red);color:var(--on-red);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 20px;border-radius:30px;margin-bottom:40px;align-self:flex-start}
-h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}`,
+h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center}.hero .tab{align-self:center}
+.ask{position:absolute;inset:0;display:grid;place-items:center}
+.prompt{display:flex;align-items:center;gap:28px;width:1100px;min-height:104px;padding:18px 20px 18px 46px;border-radius:52px;animation:rise ${FADE}s ${EASE} 0s both,lift ${LIFT}s cubic-bezier(.6,0,.2,1) var(--l) forwards}
+.typed{flex:1;font-size:38px;line-height:1.3}.k{animation:key .01s steps(1) var(--k) both}
+.caret{display:inline-block;width:3px;height:1.1em;margin-left:3px;vertical-align:-.2em;background:var(--red)}
+.send{flex:none;width:64px;height:64px;border-radius:50%;display:grid;place-items:center;background:var(--red);color:var(--on-red);animation:press .3s ease-in-out var(--d) both}`,
   points: `ul{list-style:none;padding:0;display:grid;gap:22px;max-width:1450px}li{position:relative;padding-left:46px;font-size:38px}
 li::before{content:"";position:absolute;left:0;top:.42em;width:16px;height:16px;border-radius:50%;background:var(--slate)}.pill{margin-top:40px;align-self:flex-start}`,
   decision: `.q{font:650 56px/1.08 var(--serif);letter-spacing:-.03em;max-width:1500px;margin-bottom:30px;text-wrap:balance}.card{padding:44px 52px;max-width:1640px}
@@ -280,13 +290,23 @@ function stillsBody(s: StillsScene, t: Timed, b: StageBeat, area: Box): string {
 /** A clip's frame: fitted to its picture once probed, else to a 16:9 one. */
 const clipBox = (k: Timed['clips'][number] | undefined, area: Box): Box => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH, PAGE_HEIGHT, area))
 
+/** Seconds after a prompt's last character when its send key is pressed, and the key: an arrow drawn in its on-colour. */
+const SEND_AFTER = 0.1
+const SEND_KEY = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>'
+
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
-  const r: Reveals = revealsOf(t) ?? { words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
+  const r: Reveals = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
   const item = (i: number): string => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
-    case 'title':
-      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${s.sub ? `<p class="sub fade" style="--d:${at(r.last ?? 0)}">${md(s.sub)}</p>` : ''}`
+    case 'title': {
+      const sub = s.sub ? `<p class="sub fade" style="--d:${at(r.last ?? 0)}">${md(s.sub)}</p>` : ''
+      if (r.lift === null) return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${sub}`
+      // the prompt typed live, a character at a time, then its line lifts and the title rises in its place
+      const keys = promptChars(s.prompt ?? '').map((c, i) => `<span class="k" style="--k:${at(r.typed[i] ?? 0)}">${esc(c)}</span>`).join('')
+      const send = `<b class="send" style="--d:${at(round3((r.typed.at(-1) ?? 0) + SEND_AFTER))}">${SEND_KEY}</b>`
+      return `<div class="hero"><span class="tab up" style="--d:${at(r.words[0] ?? 0)}">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${sub}</div><div class="ask"><div class="prompt glass" style="--l:${at(r.lift)}"><p class="typed">${keys}<i class="caret"></i></p>${send}</div></div>`
+    }
     case 'points':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2>
 <ul>${s.points.map((p, i) => `<li class="item" ${item(i)}>${md(p)}</li>`).join('')}</ul>
