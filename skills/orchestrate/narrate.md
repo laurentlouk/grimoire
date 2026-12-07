@@ -52,7 +52,7 @@ Each scene's `persona` says who speaks it. Write in that person's voice, to the 
 - Short sentences, one idea each. Plain words the owner uses, not the harness's terms.
 - The team speaks as "we". The owner is "you".
 - A line is read by a voice. Write a number as it is said: `392k` is "392 thousand", `2.5 h` is "two and a half hours".
-- `*word*` shows as emphasis on screen. Use it at most once per heading, and never in a `say`.
+- `*word*` shows in the accent colour on screen, as the heading rises word by word. Put it on what was done, or on why: "We *cached* the totals", not "We cached the *totals*". Use it at most once per heading, and never in a `say`.
 
 ## Before you return
 

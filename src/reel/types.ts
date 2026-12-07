@@ -20,7 +20,8 @@ type Base = {
   hold?: number // seconds: a minimum length for the scene
 }
 
-export type TitleScene = Base & { kind: 'title'; tab: string; heading: string; sub?: string }
+/** A title scene. `prompt`: data, not words (video in's intent): typed live into a prompt line, which then lifts into the title. */
+export type TitleScene = Base & { kind: 'title'; tab: string; heading: string; sub?: string; prompt?: string }
 export type PointsScene = Base & { kind: 'points'; label?: string; heading: string; points: string[]; pill?: { text: string; tone: Tone } }
 export type DecisionScene = Base & {
   kind: 'decision'
@@ -166,7 +167,7 @@ const sceneBase = { id: text, persona: text, say: text, hold: numberIn(0, 600) }
 
 /** Each scene kind's fields: required, then optional (the base's `id`, `persona`, `say` and `hold` are optional everywhere). */
 const KINDS: Record<Scene['kind'], [Record<string, Field>, Record<string, Field>]> = {
-  title: [{ tab: text, heading: text }, { sub: text }],
+  title: [{ tab: text, heading: text }, { sub: text, prompt: text }],
   points: [{ heading: text, points: listOf(text, 1) }, { label: text, pill: shape({ text, tone: oneOf(TONES) }) }],
   decision: [{ label: text, question: text, choice: text, why: listOf(text, 1) }, { rejected: listOf(shape({ name: text, why: text })), oneWay: flag, yours: flag }],
   bars: [{ heading: text, rows: listOf(shape({ label: text, value: numberIn(0, 1e12) }, { tone: oneOf(TONES) }), 1) }, { label: text }],

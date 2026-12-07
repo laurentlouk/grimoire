@@ -25,7 +25,7 @@ Words only. The skeleton is the whole storyboard: its chapters, scenes, rows, ma
    | `label` | a tag above the heading, shown in capitals | one to three words |
 
 3. You may delete a `sub` or a `label` that would only repeat the heading. Never delete a `heading`. A decision scene's `label` stays: it is required.
-4. Change nothing else. Rows, marks, items, values, units, tones, ids, personas, kinds, a decision's question, choice and reasons, chapter titles and the order are data. `reel narrated` refuses any change to them, with its path.
+4. Change nothing else. Rows, marks, items, values, units, tones, ids, personas, kinds, a decision's question, choice and reasons, the opening's `prompt` (the intent, typed on screen), chapter titles and the order are data. `reel narrated` refuses any change to them, with its path.
 
 ## What the video is for
 
@@ -62,7 +62,7 @@ Each scene's `persona` says who speaks it. Write in that person's voice, to the 
 - Short sentences, one idea each. Plain words the owner uses, not the harness's terms.
 - The team speaks as "we". The owner is "you".
 - A line is read by a voice. Write a number as it is said: `495k` is "495 thousand", `1.6 h` is "about an hour and a half".
-- `*word*` shows as emphasis on screen. Use it at most once per heading, and never in a `say`.
+- `*word*` shows in the accent colour on screen, as the heading rises word by word. Put it on what was done, or on why: "A's export *streams* the rows", not "A's *export* streams the rows". Use it at most once per heading, and never in a `say`.
 
 ## Before you return
 

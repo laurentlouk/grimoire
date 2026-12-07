@@ -50,12 +50,43 @@ button:disabled { cursor: default; }
 .side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; display: grid; gap: 18px; padding-right: 4px; }
 .player video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; }
 .no-video { display: grid; place-items: center; aspect-ratio: 16 / 9; border: 1px dashed var(--rule); border-radius: 10px; color: var(--mute); }
-.strip { display: flex; gap: 2px; margin-top: 8px; }
-.seg { flex: 1 1 0; min-width: 18px; padding: 4px 0; border: 0; border-radius: 4px; background: var(--panel); color: var(--mute); font-size: 11px; }
-.seg:hover { background: var(--rule); color: var(--ink); }
-.seg.current { background: var(--slate); color: var(--deep); font-weight: 600; }
 .now { min-height: 1.4em; margin: 8px 0 0; color: var(--mute); font-size: 13px; }
 .stop { display: inline-flex; gap: 8px; align-items: center; margin-top: 6px; color: var(--mute); font-size: 13px; cursor: pointer; }
+
+/* the timeline: a mark per chapter (the page sets its place and width), the one playing lit, the
+   playhead, and over it the moment under the pointer, its picture cut from the thumbnail sheet */
+.timeline { position: relative; margin-top: 8px; }
+.track { position: relative; height: 28px; border-radius: 4px; background: var(--deep); cursor: pointer; }
+.mark { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; gap: 6px; min-width: 3px; padding: 0 8px; overflow: hidden; border: 0; border-left: 2px solid var(--bg); background: var(--panel); color: var(--mute); font-size: 11px; white-space: nowrap; text-align: left; }
+.mark:first-child { border-left: 0; border-radius: 4px 0 0 4px; }
+.mark:hover { background: var(--rule); color: var(--ink); }
+.mark.current { background: var(--slate); color: var(--deep); font-weight: 600; }
+.mark .n { font-family: var(--mono); }
+.mark .label { overflow: hidden; text-overflow: ellipsis; }
+.playhead { position: absolute; top: -3px; bottom: -3px; left: 0; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink); pointer-events: none; }
+.preview { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 2; display: grid; gap: 3px; padding: 6px; border: 1px solid var(--rule); border-radius: 8px; background: var(--deep); box-shadow: 0 6px 18px rgb(0 0 0 / 0.45); transform: translateX(-50%); pointer-events: none; }
+.preview[hidden] { display: none; }
+.preview .thumb { display: block; border-radius: 4px; background-color: #000; background-repeat: no-repeat; }
+.preview .at { color: var(--slate); font: 12px/1.2 var(--mono); }
+.preview .title { max-width: 240px; overflow: hidden; color: var(--ink); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
+.keys { margin: 6px 0 0; color: var(--mute); font-size: 12px; }
+.keys kbd { padding: 0 5px; border: 1px solid var(--rule); border-radius: 4px; background: var(--deep); color: var(--ink); font: 11px/1.5 var(--mono); }
+.linked { margin: 8px 0 0; padding: 6px 10px; border: 1px solid var(--amber); border-radius: 8px; color: var(--amber); font-size: 13px; }
+.linked[hidden] { display: none; }
+
+/* the transcript, beside the video: the sentence said lit, a click goes to it */
+.transcript { padding: 16px; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+.transcript h2 { margin: 0 0 6px; font: 600 16px/1.3 var(--serif); }
+.lines { position: relative; max-height: 240px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.lines .from { margin: 10px 0 2px 6px; color: var(--mute); font-size: 12px; font-weight: 600; }
+.lines .from:first-child { margin-top: 0; }
+.line { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; background: none; text-align: left; transition: background-color 0.2s; }
+.line:hover { background: var(--deep); }
+.line.said { background: var(--rule); box-shadow: inset 3px 0 0 var(--slate); }
+.line .time { grid-row: 1 / span 2; color: var(--slate); font: 12px/1.6 var(--mono); }
+.line .who { grid-column: 2; color: var(--mute); font-size: 12px; }
+.line .text { grid-column: 2; color: var(--mute); }
+.line.said .text { color: var(--ink); }
 
 /* the note box */
 .notes { padding: 16px; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
@@ -87,6 +118,8 @@ button:disabled { cursor: default; }
 .chapter-seek:hover:not(:disabled) { color: var(--slate); }
 .chapter-seek .n { color: var(--mute); font: 500 13px/1 var(--mono); }
 .chapter .span { color: var(--mute); font: 12px/1 var(--mono); }
+.link-to { color: var(--mute); font: 12px/1 var(--mono); text-decoration: none; }
+.link-to:hover { color: var(--slate); text-decoration: underline; }
 .chapter .none { margin: 0; color: var(--mute); font-size: 13px; }
 
 .card { position: relative; padding: 10px 14px 10px 16px; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); cursor: pointer; }

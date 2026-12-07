@@ -24,6 +24,9 @@ import { closeSync, openSync, readFileSync, readSync, realpathSync, renameSync, 
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { GRIMOIRE_LOOK } from './scenes.ts'
 import type { Look } from './scenes.ts'
+import { DARK_LIGHT, FIELD_PANEL, GLASS, LIGHT_PLACES } from './stage.ts'
+import type { LightToken, SetLight, StageSet } from './stage.ts'
+import { PAGE_HEIGHT, PAGE_WIDTH } from './timing.ts'
 
 /** The contrast text must keep on what it is drawn on: WCAG's floor for body text. */
 export const CONTRAST_FLOOR = 4.5
@@ -461,6 +464,112 @@ export function lookOfCatalog(raw: unknown, { catalog, root, name }: { catalog: 
   return { schema: 1, name, catalog, root, look: ordered, from: orderedFrom, faces, contrast, fallbacks }
 }
 
+// ── the set (spec D7, the company's half) ──
+
+/** Pixels between two points of the frame where the ink's contrast on the set is read. */
+const SET_STEP = 24
+
+/** A light the set casts, with its colour. */
+export type LitLight = SetLight & { color: string }
+/**
+ * A look's set: light or dark, its field, its lights (top left, top right, foot; null: unlit), the
+ * ink's lowest contrast on the set and on its glass, where it comes from, and every fallback.
+ */
+export type LookSet = { tone: StageSet['tone']; field: string; lights: (LitLight | null)[]; contrast: { 'ink/set': number; 'ink/glass': number }; from: string; fallbacks: LookFallback[] }
+
+/**
+ * The tones that light the set beside the accent, in the order they are taken: the first two the look
+ * gives itself. The slate and the green come first, as in grimoire's set. The amber comes last: it
+ * marks what waits on the owner, and a set lit by it reads as a warning.
+ */
+export const LIGHT_TONES: readonly ToneKey[] = ['slate', 'green', 'violet', 'amber']
+/** How the set's lights dim, a share of their strength, while the ink reads under the floor where the set is most lit. */
+const LIGHT_DIMS = [1, 0.75, 0.5, 0.25, 0]
+/** What the set's `from` calls each light's token. */
+const LIGHT_SAID: Record<LightToken, string> = { red: 'its accent', slate: 'its slate', green: 'its green', violet: 'its violet', amber: 'its amber' }
+/** "a", "a and b", "a, b and c". */
+const listed = (items: readonly string[]): string => (items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`)
+
+/**
+ * The ink's lowest contrast on the set, and on the glass over it, read every SET_STEP px of the frame.
+ * The set is laid as Chrome draws it: the field's gradient, then each light, the foot's first (the CSS
+ * lists the top left's first, so it lies on top), each fading out across its ellipse.
+ */
+function inkOnSet(look: Look, lights: readonly (LitLight | null)[]): { set: number; glass: number } {
+  const top = mixColors(look.bg, look.panel, FIELD_PANEL / 100)
+  let set = Infinity
+  let glass = Infinity
+  for (let y = 0; y <= PAGE_HEIGHT; y += SET_STEP) {
+    for (let x = 0; x <= PAGE_WIDTH; x += SET_STEP) {
+      let at = mixColors(top, look.bg, y / PAGE_HEIGHT)
+      for (const i of [2, 1, 0]) {
+        const l = lights[i]
+        const p = LIGHT_PLACES[i]
+        if (!l || !p) continue
+        const d = Math.hypot((x - (p.x / 100) * PAGE_WIDTH) / p.rx, (y - (p.y / 100) * PAGE_HEIGHT) / p.ry)
+        const a = (l.strength / 100) * Math.max(0, 1 - d / (p.fade / 100))
+        if (a > 0) at = mixColors(at, l.color, a)
+      }
+      set = Math.min(set, contrastOf(look.ink, at))
+      glass = Math.min(glass, contrastOf(look.ink, mixColors(at, look.panel, GLASS / 100)))
+    }
+  }
+  return { set, glass }
+}
+
+/**
+ * A look's set (D7): the field from its background, the light from its accent and two tones, the glass
+ * from its panel. No token is added: the set is read from the look's own, and from the fallbacks its
+ * look file names.
+ */
+export function setOf(look: Look, fallbacks: readonly LookFallback[] = []): LookSet {
+  const fell = new Set(fallbacks.map((f) => f.what))
+  const fellBack = (k: ColorKey): string => (fell.has(`look.${k}`) ? ` (look.${k} fell back)` : '')
+  const tone: StageSet['tone'] = isDarkColor(look.bg) ? 'dark' : 'light'
+  // only the look's own colours light it: a token its look file names as a fallback is grimoire's,
+  // and a grey's hue means nothing. A place with none stays unlit, and the field shows there.
+  const own = (k: LightToken): boolean => !fell.has(`look.${k}`) && lchOf(look[k]).c >= TONE_CHROMA
+  const tones = LIGHT_TONES.filter(own)
+  const picks: (LightToken | null)[] = [own('red') ? 'red' : null, tones[0] ?? null, tones[1] ?? null]
+  const fallen: LookFallback[] = []
+  if (picks[0] === null)
+    fallen.push({ what: 'set.lights[0]', used: 'unlit', why: fell.has('look.red') ? 'the accent is grimoire\'s, not the look\'s own (look.red fell back)' : `the accent, ${look.red}, is a grey (chroma ${Math.round(lchOf(look.red).c)}, under ${TONE_CHROMA})` })
+  const fewTones = tones[0] === undefined ? 'none is the look\'s own colour: each fell back or is a grey' : `only its ${tones[0]} is the look's own colour: the others fell back or are grey`
+  for (const i of [1, 2]) if (picks[i] === null) fallen.push({ what: `set.lights[${i}]`, used: 'unlit', why: `of its slate, green, violet and amber, ${fewTones}` })
+  const scale = tone === 'dark' ? DARK_LIGHT : 1
+  const cast = (dim: number): (LitLight | null)[] =>
+    picks.map((token, i) => (token === null || dim === 0 ? null : { token, color: look[token], strength: Number(((LIGHT_PLACES[i]?.strength ?? 0) * scale * dim).toFixed(3)) }))
+
+  // The ink must read at the floor on the set, and on its glass, where the set is most lit: the lights
+  // dim until it does. When even an unlit set cannot carry it, what still fails is named.
+  const full = inkOnSet(look, cast(1))
+  let lights = cast(1)
+  let ink = full
+  let dim = 1
+  for (const d of picks.some((t) => t !== null) ? LIGHT_DIMS : [1]) {
+    dim = d
+    lights = cast(d)
+    ink = d === 1 ? full : inkOnSet(look, lights)
+    if (ink.set >= CONTRAST_FLOOR && ink.glass >= CONTRAST_FLOOR) break
+  }
+  if (dim < 1) {
+    const where = full.set <= full.glass ? 'on the set' : 'on its glass'
+    fallen.push({ what: 'set.lights', used: dim === 0 ? 'unlit' : `at ${dim * 100}% of their strength`, why: `at full strength the ink reads at ${roundRatio(Math.min(full.set, full.glass))}:1 ${where} where it is most lit, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  for (const [pair, ratio, on] of [['ink/set', ink.set, 'the set'], ['ink/glass', ink.glass, 'the glass']] as const) {
+    if (ratio < CONTRAST_FLOOR) fallen.push({ what: `contrast.${pair}`, used: `${look.ink} on ${on}, unlit`, why: `it reads at ${roundRatio(ratio)}:1, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  const lit = lights.flatMap((l) => (l ? [LIGHT_SAID[l.token]] : []))
+  return {
+    tone,
+    field: look.bg,
+    lights,
+    contrast: { 'ink/set': roundRatio(ink.set), 'ink/glass': roundRatio(ink.glass) },
+    from: `the ${look.name} look: the field from its background${fellBack('bg')}, ${lit.length > 0 ? `the light from ${listed(lit)}` : 'no light'}, the glass from its panel${fellBack('panel')}`,
+    fallbacks: fallen,
+  }
+}
+
 /** The app a catalog belongs to: `<capture>/site/data/catalog.json` names its capture folder, which is the app's. */
 export function catalogName(catalog: string): string {
   const dir = dirname(resolve(catalog))
@@ -517,15 +626,17 @@ export function lookMain(argv: readonly string[], log: (line: string) => void): 
 
 const FONT_MIME: Record<FaceFormat, string> = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff', woff2: 'font/woff2' }
 export type FaceStatus = 'loaded' | 'error' | 'unused' | 'unread'
-/** A look a render wears: the tokens (with its faces as @font-face rules), its fallbacks, and how each face fared. */
-export type WornLook = { file: string; look: Look; faces: (LookFace & { status: FaceStatus })[]; contrast: Record<string, number>; fallbacks: LookFallback[] }
+/** A look a render wears: the tokens (with its faces as @font-face rules, and its set), its fallbacks (the set's last), how each face fared, and its set. */
+export type WornLook = { file: string; look: Look; faces: (LookFace & { status: FaceStatus })[]; contrast: Record<string, number>; fallbacks: LookFallback[]; set: LookSet }
 
 /**
  * Reads a look file for a render. Each face's file is checked again as `reel look` checked it (inside
  * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
  * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
  * a page still loads nothing from the network. A face that fails a check or cannot be read is never
- * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
+ * embedded, and is named as a fallback. The set comes from the tokens and the fallbacks the file
+ * names (setOf), and its own fallbacks follow the file's. Throws, naming the field, on a file that is
+ * not a look.
  */
 export function readLook(file: string): WornLook {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -548,6 +659,7 @@ export function readLook(file: string): WornLook {
     if (!e || typeof e['what'] !== 'string' || typeof e['used'] !== 'string' || typeof e['why'] !== 'string') throw new Error(`fallbacks[${i}]: must be { what, used, why }`)
     return { what: e['what'], used: e['used'], why: e['why'] }
   })
+  const set = setOf(look, fallbacks)
   const contrast: Record<string, number> = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
   const root = raw['root']
@@ -578,7 +690,8 @@ export function readLook(file: string): WornLook {
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)
   })
-  return { file: resolve(file), look: { ...look, faces: rules.join('') }, faces, contrast, fallbacks }
+  fallbacks.push(...set.fallbacks)
+  return { file: resolve(file), look: { ...look, faces: rules.join(''), set }, faces, contrast, fallbacks, set }
 }
 
 /** Run in a scene's page once it has settled: each face of the page, with how it loaded. */
@@ -598,8 +711,12 @@ export function noteFaces(worn: WornLook, seen: [string, string, string][]): voi
 export const faceFallbacks = (worn: WornLook): LookFallback[] =>
   worn.faces.filter((f) => f.status === 'error').map((f) => ({ what: `look.${f.role}`, used: 'the system font stack', why: `Chrome could not load ${f.file}` }))
 
-/** What a render's report says of its look, beside its name: the file, each face and how it fared, and the contrasts. */
-export function lookReport(worn: WornLook | null): { lookFile: string | null; faces: { role: string; family: string; file: string; weight: string; status: FaceStatus }[]; contrast: Record<string, number> | null } {
-  if (!worn) return { lookFile: null, faces: [], contrast: null }
-  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast }
+/** What a render's report says of a set: light or dark, its field, its lights, the ink's contrasts and its source. Its fallbacks join the report's own. */
+export type SetReport = Omit<LookSet, 'fallbacks'>
+const setReport = (s: LookSet): SetReport => ({ tone: s.tone, field: s.field, lights: s.lights, contrast: s.contrast, from: s.from })
+
+/** What a render's report says of its look, beside its name: the file, each face and how it fared, the contrasts, and the set (grimoire's, with no look file). */
+export function lookReport(worn: WornLook | null): { lookFile: string | null; faces: { role: string; family: string; file: string; weight: string; status: FaceStatus }[]; contrast: Record<string, number> | null; set: SetReport } {
+  if (!worn) return { lookFile: null, faces: [], contrast: null, set: setReport(setOf(GRIMOIRE_LOOK)) }
+  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast, set: setReport(worn.set) }
 }

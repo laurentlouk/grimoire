@@ -477,13 +477,42 @@ const TITLE_BEAT = 1.6
 const VOICE_AT = 0.9
 /** Seconds into a beat with a move when its words or its screen start to show: before the camera parks, so they come into focus with it. */
 const REVEAL_AT = 0.7
-/** Seconds from a beat's reveal until its heading is in: the heading's rise. */
-const HEADING_IN = 0.8
+/** Seconds from a beat's reveal to its heading's first word (spec D3), and from a chapter's title beat's start to its title's. */
+const HEADING_AT = 0.15
+/** Seconds between two words of a heading, at most: a long heading's words all start within WORDS_SPAN. */
+const WORD_STEP = 0.11
+const WORDS_SPAN = 0.6
+/** Seconds a word takes to rise out of its blur. */
+const WORD_RISE = 0.62
+/** Seconds an item (a point, a row, an ask's item, a decision's reason) takes to slide in. */
+const ITEM_IN = 0.48
+/** Seconds between two items with no sentence of their own: the stagger they always had. */
+const ITEM_STEP = 0.15
+/** Seconds after the last item when what follows it shows: a pill, an ask's footer, each of a decision's struck options in turn. */
+const AFTER_ITEMS = 0.6
+/** Seconds a decision's focus pull lasts, from its question to its choice, and a rejected option's strike. */
+const PULL = 0.7
+const STRIKE = 0.4
+/** Seconds a plain fade (a sub, a footer) and a pill's pop last. */
+const FADE = 0.5
+const POP = 0.36
+/**
+ * A title scene's prompt (spec D6), typed live: its first character TYPE_AT after the reveal, then one
+ * every TYPE_STEP, a steady pace. Each character takes its step, so n of them take n steps: a prompt
+ * whose steps would pass TYPE_CAP is typed faster, so its last character lands before the cap.
+ */
+const TYPE_AT = 0.45
+const TYPE_STEP = 0.045
+const TYPE_CAP = 2.5
+/** Seconds after a prompt's last character when its line lifts into the title, how long the lift lasts, and how far into it the title's first word rises. */
+const LIFT_AFTER = 0.5
+const LIFT = 0.8
+const TITLE_IN_LIFT = 0.35
 /** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
 const DIAGRAM_IN = 0.5
 /** Seconds a screen's fade lasts, from its reveal. */
 const SCREEN_IN = 0.4
-/** Seconds of breath after a line. */
+/** Seconds of breath after a line, or after a beat's last reveal. */
 const TAIL = 0.75
 /** The shortest scene, in seconds: its move included. */
 const MIN_SCENE = 2.5
@@ -530,13 +559,100 @@ const round3 = (x) => Math.round(x * 1000) / 1000
 
 /**
  * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath
- * after) or its longest clip (from CLIP_AT, its last frame held a moment), and never less than its
- * hold or the shortest scene.
+ * after), its longest clip (from CLIP_AT, its last frame held a moment) or its reveals (`shown`: the
+ * second its last one is done, with a breath after), and never less than its hold or the shortest
+ * scene.
  */
-function sceneSeconds({ voiceSec, clipSecs, hold }) {
+function sceneSeconds({ voiceSec, clipSecs, hold, shown = 0 }) {
   const voice = voiceSec > 0 ? VOICE_AT + voiceSec + TAIL : 0
   const clip = clipSecs.length > 0 ? CLIP_AT + Math.max(...clipSecs) + CLIP_TAIL : 0
-  return Math.max(MIN_SCENE, hold ?? 0, voice, clip)
+  return Math.max(MIN_SCENE, hold ?? 0, voice, clip, shown > 0 ? round3(shown + TAIL) : 0)
+}
+
+/** A prompt's characters, as typed: its whitespace runs as one space. */
+const promptChars = (prompt) => [...prompt.split(/\s+/).filter(Boolean).join(' ')]
+
+/** When each character of a prompt is typed, from its beat's reveal: TYPE_STEP apart, or TYPE_CAP shared by them all if that is sooner. */
+function typedTimes(prompt) {
+  const n = promptChars(prompt).length
+  const step = Math.min(TYPE_STEP, TYPE_CAP / Math.max(1, n))
+  return Array.from({ length: n }, (_, i) => round3(TYPE_AT + i * step))
+}
+
+/** When each word of a line starts to rise, from `at`: WORD_STEP apart, or closer so the last starts within WORDS_SPAN. */
+function wordTimes(line, at) {
+  const n = line.split(/\s+/).filter(Boolean).length
+  const step = n > 1 ? Math.min(WORD_STEP, WORDS_SPAN / (n - 1)) : 0
+  return Array.from({ length: n }, (_, i) => round3(at + i * step))
+}
+
+/**
+ * When each of `count` items shows: item i at the start of sentence i of the line (`said`, from the
+ * reveal), but never before the heading is in (`from`) nor sooner than ITEM_STEP after the item before.
+ * An item past the line's sentences comes ITEM_STEP after the one before.
+ */
+function itemTimes(parts, count, from, said) {
+  const out = []
+  let before = from - ITEM_STEP
+  for (let i = 0; i < count; i++) {
+    const part = parts[i]
+    before = round3(Math.max(before + ITEM_STEP, part ? said + part.start : 0))
+    out.push(before)
+  }
+  return out
+}
+
+/** The heading a beat reveals word by word (spec D3): a decision's is its question. Diagrams (D4) and screens (D5) have none. */
+function headingOf(scene) {
+  switch (scene.kind) {
+    case 'title':
+    case 'points':
+    case 'status':
+    case 'ask':
+      return scene.heading
+    case 'decision':
+      return scene.question
+    default:
+      return null
+  }
+}
+
+/**
+ * The reveals of a beat whose words move (spec D3); null for a diagram or a screen, which show as one.
+ * Its heading word by word, then its items on the line's sentences, then what comes last.
+ */
+function revealsOf(t) {
+  const s = t.scene
+  const heading = headingOf(s)
+  if (heading === null) return null
+  // a title's prompt: typed, then its line lifts, and the title's words rise into the lift
+  const typed = s.kind === 'title' && s.prompt !== undefined ? typedTimes(s.prompt) : []
+  const lastKey = typed.at(-1)
+  const lift = lastKey === undefined ? null : round3(lastKey + LIFT_AFTER)
+  const words = wordTimes(heading, lift === null ? HEADING_AT : round3(lift + TITLE_IN_LIFT))
+  const wordsIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
+  // a decision: once its question is in, focus pulls to its choice, which is its heading from then on
+  const pull = s.kind === 'decision' ? wordsIn : null
+  const headingIn = pull === null ? wordsIn : round3(pull + PULL)
+  const said = round3(VOICE_AT - revealAt(s.kind, t.moves))
+  const list = s.kind === 'points' ? s.points : s.kind === 'status' ? s.rows : s.kind === 'ask' ? s.items : s.kind === 'decision' ? s.why : []
+  const items = itemTimes(t.parts, list.length, headingIn, said)
+  const lastItem = items.at(-1) ?? headingIn
+  const struck = s.kind === 'decision' ? (s.rejected ?? []).map((_, j) => round3(lastItem + (j + 1) * AFTER_ITEMS)) : []
+  const after = round3(lastItem + (struck.length + 1) * AFTER_ITEMS)
+  // what comes last, and how long it takes
+  const pill = (s.kind === 'points' && s.pill !== undefined) || (s.kind === 'decision' && (s.yours === true || s.oneWay !== undefined))
+  const [last, takes] = s.kind === 'title' && s.sub ? [headingIn, FADE] : pill ? [after, POP] : s.kind === 'ask' && s.footer ? [after, FADE] : [null, 0]
+  const done = round3(
+    Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, struck.length && pull !== null ? Math.max(pull + FADE, (struck.at(-1) ?? 0) + STRIKE) : 0, last === null ? 0 : last + takes),
+  )
+  return { typed, lift, words, pull, headingIn, items, struck, last, done }
+}
+
+/** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */
+function shownAt(t) {
+  const r = revealsOf(t)
+  return r === null ? 0 : round3(revealAt(t.scene.kind, t.moves) + r.done)
 }
 
 /** Seconds into a beat when its body starts to show: its words and its screen before the camera parks, a diagram once it has. A chapter's first beat shows at once. */
@@ -546,9 +662,10 @@ function revealAt(kind, moves) {
 }
 
 /** Seconds into a beat when it has settled: the camera parked, and its heading in (a diagram's fade, a screen's, done). */
-function settledAt(kind, moves) {
-  const takes = isDiagram(kind) ? DIAGRAM_IN : isScreen(kind) ? SCREEN_IN : HEADING_IN
-  return Math.max(moves ? MOVE : 0, revealAt(kind, moves) + takes)
+function settledAt(t) {
+  const { kind } = t.scene
+  const takes = revealsOf(t)?.headingIn ?? (isDiagram(kind) ? DIAGRAM_IN : SCREEN_IN)
+  return Math.max(t.moves ? MOVE : 0, revealAt(kind, t.moves) + takes)
 }
 
 /**
@@ -563,9 +680,9 @@ function layout(scenes, fps) {
     t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
     t.moves = !opens || t.lead > 0
     const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
-    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold }) * fps)
+    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold, shown: shownAt(t) }) * fps)
     t.start = start
-    t.settled = start + t.lead + Math.round(settledAt(t.scene.kind, t.moves) * fps)
+    t.settled = start + t.lead + Math.round(settledAt(t) * fps)
     start += t.frames
   })
   return start
@@ -1196,8 +1313,9 @@ async function checkBeforeRender({ env, log, render, wait, storyboard, title, ou
 //     straight pan, level. After the title beat the camera pushes in; onto a screen it pushes; onto
 //     words it pushes and pulls in turn.
 //   - The beat the camera leaves loses focus, and the beat it reaches gains it, over the move.
-// Also the set behind the field and the camera's CSS. Each move is its own short animation on its
-// own nested wrapper, so the frame plan sees the moves only and holds a parked camera's frames.
+// Also the set behind the field (spec D7: look.ts derives a look's set, and setCss draws it) and the
+// camera's CSS. Each move is its own short animation on its own nested wrapper, so the frame plan sees
+// the moves only and holds a parked camera's frames.
 
 /** Pixels between two beats on the field. */
 const BEAT_GAP = 380
@@ -1209,6 +1327,9 @@ const PUSH_SCALE = 0.86
 const PULL_SCALE = 1.12
 /** Pixels of blur on a beat out of focus: the one left, and the one reached until the camera arrives. */
 const FOCUS_BLUR = 14
+/** A focus pull inside a beat (a decision's, from its question to its choice): what it leaves dims, softer than a beat the camera leaves. */
+const DIM_BLUR = 1.5
+const DIM_OPACITY = 0.38
 /** Keyframes per move: the camera's path is sampled, each step linear. */
 const MOVE_STEPS = 24
 
@@ -1286,22 +1407,68 @@ function focusOf(b) {
   return parts.length ? `;animation:${parts.join(',')}` : ''
 }
 
+// ── the set (spec D7) ──
+
 /**
- * The stage's CSS: the set, fixed behind everything, drawn from the look's tokens (a field of the
- * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus.
+ * Where the set's three lights fall, at the top left, the top right and the foot: each an ellipse of
+ * `rx` × `ry` px centred at (`x`%, `y`%) of the frame, its light gone at `fade`% of the ellipse.
+ * `strength` is its light on a light field.
+ */
+const LIGHT_PLACES = [
+  { rx: 1150, ry: 800, x: 12, y: 4, fade: 66, strength: 16 },
+  { rx: 1100, ry: 900, x: 94, y: 16, fade: 64, strength: 20 },
+  { rx: 1100, ry: 760, x: 60, y: 112, fade: 64, strength: 18 },
+]
+/** A light's strength on a dark field, against a light one: against a dark field a light shows more. */
+const DARK_LIGHT = 0.75
+/** The panel's share of the field at its top: the field fades from it down to the background. */
+const FIELD_PANEL = 40
+/** The panel's share of the glass, laid over the set and blurred behind it. */
+const GLASS = 66
+
+/** Grimoire's own set: its light field lit by its accent, its slate and its green. What a look with no set of its own draws. */
+const GRIMOIRE_SET = {
+  tone: 'light',
+  lights: [
+    { token: 'red', strength: LIGHT_PLACES[0].strength },
+    { token: 'slate', strength: LIGHT_PLACES[1].strength },
+    { token: 'green', strength: LIGHT_PLACES[2].strength },
+  ],
+}
+
+/**
+ * What a dark set changes past the base rules: the glass's rim is the ink, since a rim of the panel is
+ * lost on a dark field; the glass's and the screens' shadows are black, at three times the alpha of
+ * the base's navy, which is lighter than a dark field and would glow on it.
+ */
+const DARK_GLASS = '\n.glass{border-color:color-mix(in srgb,var(--ink) 12%,transparent);box-shadow:0 30px 80px rgba(0,0,0,.36),0 8px 24px rgba(0,0,0,.18)}\n.scr{box-shadow:0 46px 110px rgba(0,0,0,.6),0 10px 28px rgba(0,0,0,.24)}'
+
+/**
+ * The set's CSS, fixed behind everything: a field of the background, fading down from a touch of the
+ * panel, each lit place a soft radial light of its token's colour. A dark set then changes the glass's
+ * rim and the shadows. It comes after the base rules, and sets no corner, so each glass keeps its own.
  * Nothing is fetched: gradients only.
  */
+function setCss(set) {
+  const lights = set.lights.flatMap((l, i) => {
+    const p = LIGHT_PLACES[i]
+    return l && p ? [`radial-gradient(${p.rx}px ${p.ry}px at ${p.x}% ${p.y}%,color-mix(in srgb,var(--${l.token}) ${l.strength}%,transparent),transparent ${p.fade}%),\n`] : []
+  })
+  const field = `\n.set{position:absolute;inset:0;background:\n${lights.join('')}linear-gradient(180deg,color-mix(in srgb,var(--panel) ${FIELD_PANEL}%,var(--bg)),var(--bg))}`
+  return set.tone === 'dark' ? field + DARK_GLASS : field
+}
+
+/**
+ * The stage's CSS past the set: the camera's wrappers, the beats, and focus: a beat's, and a pull's
+ * inside a beat (`focus` for what it reaches, `dim` for what it leaves).
+ */
 const STAGE_CSS = `
-.set{position:absolute;inset:0;background:
-radial-gradient(1150px 800px at 12% 4%,color-mix(in srgb,var(--red) 16%,transparent),transparent 66%),
-radial-gradient(1100px 900px at 94% 16%,color-mix(in srgb,var(--slate) 20%,transparent),transparent 64%),
-radial-gradient(1100px 760px at 60% 112%,color-mix(in srgb,var(--green) 18%,transparent),transparent 64%),
-linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
 .cam{position:absolute;left:0;top:0;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px;transform-origin:0 0}
 .field{position:absolute;left:0;top:0}
 .beat{position:absolute;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px}
 @keyframes focus{from{filter:blur(${FOCUS_BLUR}px);opacity:.35}to{filter:blur(0px);opacity:1}}
 @keyframes defocus{from{filter:blur(0px);opacity:1}to{filter:blur(${FOCUS_BLUR}px);opacity:.12}}
+@keyframes dim{to{filter:blur(${DIM_BLUR}px);opacity:${DIM_OPACITY}}}
 `
 
 // ── src/reel/scenes.ts
@@ -1309,9 +1476,11 @@ linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
 // faces are CSS variables (a look's tokens), so a project's own look changes the tokens and never the
 // templates. A chapter is one page (spec D1): the set behind, the field the camera moves across, its
 // beats placed by the director (stage.ts), and the captions' strip fixed in front (D8). Each beat's
-// body is timed from its reveal: the page script shifts its animations there. Words rise as they
-// did; a diagram is still, one plain fade once the camera parks (D4); a screen fills the frame above
-// the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
+// body is timed from its reveal: the page script shifts its animations there. The words move on the
+// voice (D3): a heading word by word, its marked word in the accent, then the items on the line's
+// sentences; a decision pulls focus from its question to its choice and strikes what it rejected; a
+// title's prompt is typed live, then lifts into the title (D6). A diagram is still, one plain fade
+// once the camera parks (D4); a screen fills the frame above the strip, with no window around it (D5). Every animation is a CSS animation, so the engine pauses
 // them and seeks each frame: nothing reads the real clock. A page loads nothing: no font, image or
 // style is fetched. A stills scene's pictures are read from their files and carried in the page, as
 // data: URLs, up to 16 MB each.
@@ -1356,8 +1525,10 @@ const md = (s) => esc(s).replace(/\*([^*]+)\*/g, '<em>$1</em>')
 const TONE = { red: 'var(--red)', slate: 'var(--slate)', amber: 'var(--amber)', green: 'var(--green)', violet: 'var(--violet)', mute: 'var(--mute)' }
 /** What is drawn on each tone. */
 const ON_TONE = { red: 'var(--on-red)', slate: 'var(--on-slate)', amber: 'var(--on-amber)', green: 'var(--on-green)', violet: 'var(--on-violet)', mute: 'var(--on-mute)' }
-/** A pill: its text on its tone. */
-const pillOf = (text, tone, delay) => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${delay}s">${esc(text)}</span>`
+/** A second from a beat's reveal, as a CSS time. */
+const at = (sec) => `${sec.toFixed(3)}s`
+/** A pill: its text on its tone, popping in at its second. */
+const pillOf = (text, tone, delay) => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${at(delay)}">${esc(text)}</span>`
 
 /** The look's tokens as CSS variables, after its own faces. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
 function lookCss(look) {
@@ -1389,10 +1560,6 @@ const boxCss = (b) => `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px
 /** Seconds a sentence's caption stays after it is said; seconds before a beat ends when its last caption and its speaker leave. */
 const CAPTION_HOLD = 0.12
 const LEAVE = 0.2
-/** The title beat's words: the first rises this many seconds in, the next ones 0.11 s apart, all of them within 0.6 s. */
-const WORDS_AT = 0.15
-const WORD_STEP = 0.11
-const WORDS_SPAN = 0.6
 
 const EASE = 'cubic-bezier(.2,.8,.2,1)'
 const BASE = `
@@ -1404,19 +1571,24 @@ em,.acc{font-style:normal;color:var(--red)}
 .bare .stage{bottom:110px}
 .label{font-size:24px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--slate);margin-bottom:18px}
 h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
-.glass{background:color-mix(in srgb,var(--panel) 66%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
+.glass{background:color-mix(in srgb,var(--panel) ${GLASS}%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
 .in{animation:rise .62s ${EASE} both;animation-delay:calc(var(--i,0) * 110ms + 80ms)}
 .slide{animation:slide .48s ${EASE} both;animation-delay:calc(var(--i,0) * 150ms + 350ms)}
-.pop{animation:pop .36s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,1s)}
-.fade{animation:fade .5s ease-out both;animation-delay:var(--d,.3s)}
+.item{animation:slide ${ITEM_IN}s ${EASE} var(--d) both}
+.pop{animation:pop ${POP}s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,1s)}
+.fade{animation:fade ${FADE}s ease-out both;animation-delay:var(--d,.3s)}
 @keyframes rise{from{opacity:0;transform:translateY(30px)}}
 @keyframes slide{from{opacity:0;transform:translateX(-32px)}}
 @keyframes pop{from{opacity:0;transform:scale(.82)}}
 @keyframes fade{from{opacity:0}}
+.dim{animation:dim ${PULL}s ease-out var(--p) forwards}.pull{animation:focus ${PULL}s ease-out var(--p) both}
+@keyframes strike{from{transform:scaleX(0)}}@keyframes grey{to{color:var(--mute)}}
+.up{animation:rise ${WORD_RISE}s ${EASE} var(--d) both}
+@keyframes key{from{font-size:0}}@keyframes lift{to{opacity:0;transform:translateY(-150px) scale(.92);filter:blur(8px)}}@keyframes press{50%{transform:scale(.86)}}
 .pill{display:inline-block;padding:10px 24px;border-radius:30px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .chap h1{font-size:118px;line-height:1.02;letter-spacing:-.04em;max-width:1600px}
 .kick{font-size:24px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin-bottom:30px}
-.w{display:inline-block;animation:word .62s ${EASE} var(--w) both}
+.w{display:inline-block;animation:word ${WORD_RISE}s ${EASE} var(--w) both}
 @keyframes word{from{opacity:0;transform:translateY(30px);filter:blur(10px)}}
 .still{animation:fade ${DIAGRAM_IN}s ease-out both}
 .screen{position:absolute;inset:0;animation:fade ${SCREEN_IN}s ease-out both}
@@ -1455,13 +1627,20 @@ const PAN_MIN = 1
 /** Each kind's own CSS, kept to its beats by a scope. A screen's is the base's: a screen is a frame and its tag. */
 const KIND = {
   title: `.tab{display:inline-block;background:var(--red);color:var(--on-red);font-size:24px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:8px 20px;border-radius:30px;margin-bottom:40px;align-self:flex-start}
-h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}`,
+h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}
+.hero{display:flex;flex-direction:column;align-items:center;text-align:center}.hero .tab{align-self:center}
+.ask{position:absolute;inset:0;display:grid;place-items:center}
+.prompt{display:flex;align-items:center;gap:28px;width:1100px;min-height:104px;padding:18px 20px 18px 46px;border-radius:52px;animation:rise ${FADE}s ${EASE} 0s both,lift ${LIFT}s cubic-bezier(.6,0,.2,1) var(--l) forwards}
+.typed{flex:1;font-size:38px;line-height:1.3}.k{animation:key .01s steps(1) var(--k) both}
+.caret{display:inline-block;width:3px;height:1.1em;margin-left:3px;vertical-align:-.2em;background:var(--red)}
+.send{flex:none;width:64px;height:64px;border-radius:50%;display:grid;place-items:center;background:var(--red);color:var(--on-red);animation:press .3s ease-in-out var(--d) both}`,
   points: `ul{list-style:none;padding:0;display:grid;gap:22px;max-width:1450px}li{position:relative;padding-left:46px;font-size:38px}
 li::before{content:"";position:absolute;left:0;top:.42em;width:16px;height:16px;border-radius:50%;background:var(--slate)}.pill{margin-top:40px;align-self:flex-start}`,
-  decision: `.q{font-size:30px;color:var(--mute);margin-bottom:12px}.card{padding:44px 52px;max-width:1640px}
+  decision: `.q{font:650 56px/1.08 var(--serif);letter-spacing:-.03em;max-width:1500px;margin-bottom:30px;text-wrap:balance}.card{padding:44px 52px;max-width:1640px}
 .card h2{font-size:60px;margin-bottom:26px}.why{list-style:none;padding:0;display:grid;gap:14px}.why li{position:relative;padding-left:40px;font-size:33px}
 .why li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;border-radius:50%;background:var(--slate)}
-.rej{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:30px;font-size:26px;color:var(--mute)}.rej s{color:var(--ink);text-decoration-color:var(--red);text-decoration-thickness:3px}
+.rej{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:30px;font-size:26px;color:var(--mute)}
+.rej s{position:relative;text-decoration:none;color:var(--ink);animation:grey ${STRIKE}s ease-out var(--s) forwards}.rej s i{position:absolute;left:-4px;right:-4px;top:54%;height:3px;border-radius:2px;background:var(--red);transform-origin:0 50%;animation:strike ${STRIKE}s cubic-bezier(.6,0,.2,1) var(--s) both}
 .pill{margin-top:30px;align-self:flex-start}`,
   bars: `.rows{display:grid;grid-template-columns:auto 1fr;gap:26px 40px;align-items:center;max-width:1500px}.rl{font-size:36px}
 .bar{display:flex;align-items:center;gap:24px}.bar i{display:block;height:44px;border-radius:8px}.bar b{font:650 52px var(--serif);letter-spacing:-.02em}`,
@@ -1549,27 +1728,41 @@ function stillsBody(s, t, b, area) {
 /** A clip's frame: fitted to its picture once probed, else to a 16:9 one. */
 const clipBox = (k, area) => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH, PAGE_HEIGHT, area))
 
+/** Seconds after a prompt's last character when its send key is pressed, and the key: an arrow drawn in its on-colour. */
+const SEND_AFTER = 0.1
+const SEND_KEY = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>'
+
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s, t, b, area) {
+  const r = revealsOf(t) ?? { typed: [], lift: null, words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
+  const item = (i) => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
-    case 'title':
-      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1 class="in" style="--i:1">${md(s.heading)}</h1>${s.sub ? `<p class="sub fade" style="--d:.45s">${md(s.sub)}</p>` : ''}`
+    case 'title': {
+      const sub = s.sub ? `<p class="sub fade" style="--d:${at(r.last ?? 0)}">${md(s.sub)}</p>` : ''
+      if (r.lift === null) return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${sub}`
+      // the prompt typed live, a character at a time, then its line lifts and the title rises in its place
+      const keys = promptChars(s.prompt ?? '').map((c, i) => `<span class="k" style="--k:${at(r.typed[i] ?? 0)}">${esc(c)}</span>`).join('')
+      const send = `<b class="send" style="--d:${at(round3((r.typed.at(-1) ?? 0) + SEND_AFTER))}">${SEND_KEY}</b>`
+      return `<div class="hero"><span class="tab up" style="--d:${at(r.words[0] ?? 0)}">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${sub}</div><div class="ask"><div class="prompt glass" style="--l:${at(r.lift)}"><p class="typed">${keys}<i class="caret"></i></p>${send}</div></div>`
+    }
     case 'points':
-      return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2>
-<ul>${s.points.map((p, i) => `<li class="slide" style="--i:${i}">${md(p)}</li>`).join('')}</ul>
-${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}`
+      return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2>
+<ul>${s.points.map((p, i) => `<li class="item" ${item(i)}>${md(p)}</li>`).join('')}</ul>
+${s.pill ? pillOf(s.pill.text, s.pill.tone, r.last ?? 0) : ''}`
     case 'decision': {
-      const d = 0.6 + s.why.length * 0.15
+      // its question, then a focus pull to its choice; its reasons on the voice, its rejected options struck one by one, its pill last
+      const pull = `style="--p:${at(r.pull ?? 0)}"`
+      const last = r.last ?? 0
       const pill = s.yours
-        ? pillOf('Your call', 'amber', d)
+        ? pillOf('Your call', 'amber', last)
         : s.oneWay === undefined
           ? ''
           : s.oneWay
-            ? pillOf('One-way door: yours to decide', 'red', d)
-            : pillOf('Easy to undo: the factory decides', 'slate', d)
-      return `${labelOf(s.label)}<p class="q in" style="--i:1">${md(s.question)}</p>
-<div class="card glass in" style="--i:2"><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="slide" style="--i:${i + 1}">${md(w)}</li>`).join('')}</ul></div>
-${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length * 0.15}s">${s.rejected.map((r) => `<span><s>${esc(r.name)}</s> ${md(r.why)}</span>`).join('')}</div>` : ''}${pill}`
+            ? pillOf('One-way door: yours to decide', 'red', last)
+            : pillOf('Easy to undo: the factory decides', 'slate', last)
+      return `${labelOf(s.label)}<p class="q dim" ${pull}>${wordsOf(s.question, r.words)}</p>
+<div class="card glass pull" ${pull}><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="item" ${item(i)}>${md(w)}</li>`).join('')}</ul></div>
+${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s.rejected.map((x, j) => `<span><s style="--s:${at(r.struck[j] ?? 0)}">${esc(x.name)}<i></i></s> ${md(x.why)}</span>`).join('')}</div>` : ''}${pill}`
     }
     case 'bars': {
       const max = Math.max(...s.rows.map((r) => r.value), 1)
@@ -1593,15 +1786,15 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
     case 'stills':
       return stillsBody(s, t, b, area)
     case 'status':
-      return `${labelOf(s.label)}<h2 class="in" style="--i:1">${md(s.heading)}</h2><div class="rows">${s.rows
-        .map((r, i) => `<div class="r slide" style="--i:${i}">${markOf(r.mark)}<div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
+      return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2><div class="rows">${s.rows
+        .map((row, i) => `<div class="r item" ${item(i)}>${markOf(row.mark)}<div><b>${md(row.text)}</b>${row.why ? `<span>${md(row.why)}</span>` : ''}</div></div>`)
         .join('')}</div>`
     case 'stats':
       return `${labelOf(s.label, false)}${s.heading ? `<h2>${md(s.heading)}</h2>` : ''}<div class="grid" style="--k:${s.items.length}">${s.items
         .map((it) => `<div class="stat" style="--k2:${TONE[it.tone ?? 'slate']}"><div class="v">${esc(it.value)}${it.unit ? `<small>${esc(it.unit)}</small>` : ''}</div><div class="l">${md(it.label)}</div></div>`)
         .join('')}</div>`
     case 'ask':
-      return `<h2 class="in">${md(s.heading)}</h2><ul>${s.items.map((it, i) => `<li class="slide" style="--i:${i}"><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${0.5 + s.items.length * 0.15}s">${md(s.footer)}</p>` : ''}`
+      return `<h2>${wordsOf(s.heading, r.words)}</h2><ul>${s.items.map((it, i) => `<li class="item" ${item(i)}><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${at(r.last ?? 0)}">${md(s.footer)}</p>` : ''}`
     case 'html':
       return s.html
   }
@@ -1614,12 +1807,12 @@ function sceneBeat(t, b, area) {
   return `<section class="beat k-${kind}" data-beat="${t.n}" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="${main}" data-t0="${b.reveal.toFixed(3)}">${sceneBody(t.scene, t, b, area)}</main></section>`
 }
 
-/** A line revealed word by word, each word rising out of a blur; a word marked `*so*` takes the accent. */
-function wordsOf(line, at) {
-  const list = line.split(/\s+/).filter(Boolean)
-  const step = list.length > 1 ? Math.min(WORD_STEP, WORDS_SPAN / (list.length - 1)) : 0
+/** A line revealed word by word, each word rising out of a blur at its time (`wordTimes`); a word marked `*so*` takes the accent. */
+function wordsOf(line, times) {
   let accent = false
-  return list
+  return line
+    .split(/\s+/)
+    .filter(Boolean)
     .map((raw, i) => {
       let word = raw
       if (word.startsWith('*')) {
@@ -1628,16 +1821,19 @@ function wordsOf(line, at) {
       }
       const close = /^(.*?)\*([^*]*)$/.exec(word)
       if (close) word = `${close[1]}${close[2]}`
-      const span = `<span class="${accent ? 'w acc' : 'w'}" style="--w:${round3(at + i * step).toFixed(3)}s">${esc(word)}</span>`
+      const span = `<span class="${accent ? 'w acc' : 'w'}" style="--w:${(times[i] ?? 0).toFixed(3)}s">${esc(word)}</span>`
       if (close) accent = false
       return span
     })
     .join(' ')
 }
 
+/** A line's words from `at`, at their times. */
+const headingWords = (line, at) => wordsOf(line, wordTimes(line, at))
+
 /** A chapter's title beat: the reel and where the chapter sits in it, then its title word by word. */
 function titleBeat(reel, c, b) {
-  return `<section class="beat chap" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="stage"><p class="kick fade" style="--d:.1s">${esc(reel.title)} · Chapter ${c + 1} of ${reel.chapters.length}</p><h1>${wordsOf(reel.chapters[c]?.title ?? '', WORDS_AT)}</h1></main></section>`
+  return `<section class="beat chap" style="left:${b.x}px;top:${b.y}px${focusOf(b)}"><main class="stage"><p class="kick fade" style="--d:.1s">${esc(reel.title)} · Chapter ${c + 1} of ${reel.chapters.length}</p><h1>${headingWords(reel.chapters[c]?.title ?? '', HEADING_AT)}</h1></main></section>`
 }
 
 /**
@@ -1738,7 +1934,7 @@ function chapterHtml(reel, scenes, look = GRIMOIRE_LOOK) {
   const c = scenes[0]?.chapter ?? 0
   const kinds = [...new Set(scenes.map((t) => t.scene.kind))]
   const own = scenes.map((t) => (t.scene.kind === 'html' && t.scene.css ? scopedCss(t.scene.css, t.n) : ''))
-  const css = lookCss(look) + BASE + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
+  const css = lookCss(look) + BASE + setCss(look.set ?? GRIMOIRE_SET) + STAGE_CSS + kinds.map((k) => (KIND[k] ? `@scope (.k-${k}){${KIND[k]}}` : '')).join('') + own.join('') + rig.css
   const beats = staging.beats.map((b) => {
     const t = scenes.find((x) => x.n === b.scene)
     return t ? sceneBeat(t, b, area) : titleBeat(reel, c, b)
@@ -2189,6 +2385,104 @@ function lookOfCatalog(raw, { catalog, root, name }) {
   return { schema: 1, name, catalog, root, look: ordered, from: orderedFrom, faces, contrast, fallbacks }
 }
 
+// ── the set (spec D7, the company's half) ──
+
+/** Pixels between two points of the frame where the ink's contrast on the set is read. */
+const SET_STEP = 24
+
+/**
+ * The tones that light the set beside the accent, in the order they are taken: the first two the look
+ * gives itself. The slate and the green come first, as in grimoire's set. The amber comes last: it
+ * marks what waits on the owner, and a set lit by it reads as a warning.
+ */
+const LIGHT_TONES = ['slate', 'green', 'violet', 'amber']
+/** How the set's lights dim, a share of their strength, while the ink reads under the floor where the set is most lit. */
+const LIGHT_DIMS = [1, 0.75, 0.5, 0.25, 0]
+/** What the set's `from` calls each light's token. */
+const LIGHT_SAID = { red: 'its accent', slate: 'its slate', green: 'its green', violet: 'its violet', amber: 'its amber' }
+/** "a", "a and b", "a, b and c". */
+const listed = (items) => (items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`)
+
+/**
+ * The ink's lowest contrast on the set, and on the glass over it, read every SET_STEP px of the frame.
+ * The set is laid as Chrome draws it: the field's gradient, then each light, the foot's first (the CSS
+ * lists the top left's first, so it lies on top), each fading out across its ellipse.
+ */
+function inkOnSet(look, lights) {
+  const top = mixColors(look.bg, look.panel, FIELD_PANEL / 100)
+  let set = Infinity
+  let glass = Infinity
+  for (let y = 0; y <= PAGE_HEIGHT; y += SET_STEP) {
+    for (let x = 0; x <= PAGE_WIDTH; x += SET_STEP) {
+      let at = mixColors(top, look.bg, y / PAGE_HEIGHT)
+      for (const i of [2, 1, 0]) {
+        const l = lights[i]
+        const p = LIGHT_PLACES[i]
+        if (!l || !p) continue
+        const d = Math.hypot((x - (p.x / 100) * PAGE_WIDTH) / p.rx, (y - (p.y / 100) * PAGE_HEIGHT) / p.ry)
+        const a = (l.strength / 100) * Math.max(0, 1 - d / (p.fade / 100))
+        if (a > 0) at = mixColors(at, l.color, a)
+      }
+      set = Math.min(set, contrastOf(look.ink, at))
+      glass = Math.min(glass, contrastOf(look.ink, mixColors(at, look.panel, GLASS / 100)))
+    }
+  }
+  return { set, glass }
+}
+
+/**
+ * A look's set (D7): the field from its background, the light from its accent and two tones, the glass
+ * from its panel. No token is added: the set is read from the look's own, and from the fallbacks its
+ * look file names.
+ */
+function setOf(look, fallbacks = []) {
+  const fell = new Set(fallbacks.map((f) => f.what))
+  const fellBack = (k) => (fell.has(`look.${k}`) ? ` (look.${k} fell back)` : '')
+  const tone = isDarkColor(look.bg) ? 'dark' : 'light'
+  // only the look's own colours light it: a token its look file names as a fallback is grimoire's,
+  // and a grey's hue means nothing. A place with none stays unlit, and the field shows there.
+  const own = (k) => !fell.has(`look.${k}`) && lchOf(look[k]).c >= TONE_CHROMA
+  const tones = LIGHT_TONES.filter(own)
+  const picks = [own('red') ? 'red' : null, tones[0] ?? null, tones[1] ?? null]
+  const fallen = []
+  if (picks[0] === null)
+    fallen.push({ what: 'set.lights[0]', used: 'unlit', why: fell.has('look.red') ? 'the accent is grimoire\'s, not the look\'s own (look.red fell back)' : `the accent, ${look.red}, is a grey (chroma ${Math.round(lchOf(look.red).c)}, under ${TONE_CHROMA})` })
+  const fewTones = tones[0] === undefined ? 'none is the look\'s own colour: each fell back or is a grey' : `only its ${tones[0]} is the look's own colour: the others fell back or are grey`
+  for (const i of [1, 2]) if (picks[i] === null) fallen.push({ what: `set.lights[${i}]`, used: 'unlit', why: `of its slate, green, violet and amber, ${fewTones}` })
+  const scale = tone === 'dark' ? DARK_LIGHT : 1
+  const cast = (dim) =>
+    picks.map((token, i) => (token === null || dim === 0 ? null : { token, color: look[token], strength: Number(((LIGHT_PLACES[i]?.strength ?? 0) * scale * dim).toFixed(3)) }))
+
+  // The ink must read at the floor on the set, and on its glass, where the set is most lit: the lights
+  // dim until it does. When even an unlit set cannot carry it, what still fails is named.
+  const full = inkOnSet(look, cast(1))
+  let lights = cast(1)
+  let ink = full
+  let dim = 1
+  for (const d of picks.some((t) => t !== null) ? LIGHT_DIMS : [1]) {
+    dim = d
+    lights = cast(d)
+    ink = d === 1 ? full : inkOnSet(look, lights)
+    if (ink.set >= CONTRAST_FLOOR && ink.glass >= CONTRAST_FLOOR) break
+  }
+  if (dim < 1) {
+    const where = full.set <= full.glass ? 'on the set' : 'on its glass'
+    fallen.push({ what: 'set.lights', used: dim === 0 ? 'unlit' : `at ${dim * 100}% of their strength`, why: `at full strength the ink reads at ${roundRatio(Math.min(full.set, full.glass))}:1 ${where} where it is most lit, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  for (const [pair, ratio, on] of [['ink/set', ink.set, 'the set'], ['ink/glass', ink.glass, 'the glass']]) {
+    if (ratio < CONTRAST_FLOOR) fallen.push({ what: `contrast.${pair}`, used: `${look.ink} on ${on}, unlit`, why: `it reads at ${roundRatio(ratio)}:1, under the ${CONTRAST_FLOOR}:1 floor` })
+  }
+  const lit = lights.flatMap((l) => (l ? [LIGHT_SAID[l.token]] : []))
+  return {
+    tone,
+    field: look.bg,
+    lights,
+    contrast: { 'ink/set': roundRatio(ink.set), 'ink/glass': roundRatio(ink.glass) },
+    from: `the ${look.name} look: the field from its background${fellBack('bg')}, ${lit.length > 0 ? `the light from ${listed(lit)}` : 'no light'}, the glass from its panel${fellBack('panel')}`,
+    fallbacks: fallen,
+  }
+}
+
 /** The app a catalog belongs to: `<capture>/site/data/catalog.json` names its capture folder, which is the app's. */
 function catalogName(catalog) {
   const dir = dirname(resolve(catalog))
@@ -2249,7 +2543,9 @@ const FONT_MIME = { truetype: 'font/ttf', opentype: 'font/otf', woff: 'font/woff
  * the repository, 8 MB at most, a font's first bytes), from the look's root and the face's file: the
  * path written beside them is not trusted. Then it is read and embedded in the page as a data: URL, so
  * a page still loads nothing from the network. A face that fails a check or cannot be read is never
- * embedded, and is named as a fallback. Throws, naming the field, on a file that is not a look.
+ * embedded, and is named as a fallback. The set comes from the tokens and the fallbacks the file
+ * names (setOf), and its own fallbacks follow the file's. Throws, naming the field, on a file that is
+ * not a look.
  */
 function readLook(file) {
   const raw = lookRecord(JSON.parse(readFileSync(file, 'utf8')))
@@ -2272,6 +2568,7 @@ function readLook(file) {
     if (!e || typeof e['what'] !== 'string' || typeof e['used'] !== 'string' || typeof e['why'] !== 'string') throw new Error(`fallbacks[${i}]: must be { what, used, why }`)
     return { what: e['what'], used: e['used'], why: e['why'] }
   })
+  const set = setOf(look, fallbacks)
   const contrast = {}
   for (const [k, v] of Object.entries(lookRecord(raw['contrast']) ?? {})) if (typeof v === 'number') contrast[k] = v
   const root = raw['root']
@@ -2302,7 +2599,8 @@ function readLook(file) {
     faces.push({ ...face, status: 'unused' })
     rules.push(`@font-face{font-family:"reel-${role}";src:url(data:${FONT_MIME[face.format]};base64,${bytes.toString('base64')}) format("${face.format}");font-weight:${weight};font-style:normal;font-display:block}`)
   })
-  return { file: resolve(file), look: { ...look, faces: rules.join('') }, faces, contrast, fallbacks }
+  fallbacks.push(...set.fallbacks)
+  return { file: resolve(file), look: { ...look, faces: rules.join(''), set }, faces, contrast, fallbacks, set }
 }
 
 /** Run in a scene's page once it has settled: each face of the page, with how it loaded. */
@@ -2322,10 +2620,12 @@ function noteFaces(worn, seen) {
 const faceFallbacks = (worn) =>
   worn.faces.filter((f) => f.status === 'error').map((f) => ({ what: `look.${f.role}`, used: 'the system font stack', why: `Chrome could not load ${f.file}` }))
 
-/** What a render's report says of its look, beside its name: the file, each face and how it fared, and the contrasts. */
+const setReport = (s) => ({ tone: s.tone, field: s.field, lights: s.lights, contrast: s.contrast, from: s.from })
+
+/** What a render's report says of its look, beside its name: the file, each face and how it fared, the contrasts, and the set (grimoire's, with no look file). */
 function lookReport(worn) {
-  if (!worn) return { lookFile: null, faces: [], contrast: null }
-  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast }
+  if (!worn) return { lookFile: null, faces: [], contrast: null, set: setReport(setOf(GRIMOIRE_LOOK)) }
+  return { lookFile: worn.file, faces: worn.faces.map((f) => ({ role: f.role, family: f.family, file: f.file, weight: f.weight, status: f.status })), contrast: worn.contrast, set: setReport(worn.set) }
 }
 
 // ── src/reel/types.ts
@@ -2415,7 +2715,7 @@ const sceneBase = { id: text, persona: text, say: text, hold: numberIn(0, 600) }
 
 /** Each scene kind's fields: required, then optional (the base's `id`, `persona`, `say` and `hold` are optional everywhere). */
 const KINDS = {
-  title: [{ tab: text, heading: text }, { sub: text }],
+  title: [{ tab: text, heading: text }, { sub: text, prompt: text }],
   points: [{ heading: text, points: listOf(text, 1) }, { label: text, pill: shape({ text, tone: oneOf(TONES) }) }],
   decision: [{ label: text, question: text, choice: text, why: listOf(text, 1) }, { rejected: listOf(shape({ name: text, why: text })), oneWay: flag, yours: flag }],
   bars: [{ heading: text, rows: listOf(shape({ label: text, value: numberIn(0, 1e12) }, { tone: oneOf(TONES) }), 1) }, { label: text }],
@@ -4871,7 +5171,8 @@ function inStoryboard(facts) {
     switch (chapter) {
       case 'summary':
         return [
-          { kind: 'title', id: 'summary-title', ...persona('summary'), ...words, tab: 'Video in', heading: '', sub: '' },
+          // the opening types the intent live (spec D6): a prototype that records none has no prompt
+          { kind: 'title', id: 'summary-title', ...persona('summary'), ...words, tab: 'Video in', heading: '', sub: '', ...(facts.intent ? { prompt: facts.intent } : {}) },
           { kind: 'stats', id: 'summary-decisions', ...persona('summary'), ...words, label: '', heading: '', items: [stat(String(d.total), 'decisions', 'slate'), stat(String(d.sourced), 'settled by a source', 'green'), stat(String(d.recommendations), d.recommendations === 1 ? 'recommendation' : 'recommendations', d.recommendations ? 'amber' : 'mute'), stat(String(d.oneWay), d.oneWay === 1 ? 'one-way door' : 'one-way doors', d.oneWay ? 'red' : 'mute')] },
           { kind: 'stats', id: 'summary-built', ...persona('summary'), ...words, label: '', heading: '', items: [builtStat('a'), builtStat('b')] },
         ]
@@ -5425,11 +5726,17 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
 //   GET  /reel/<id>                   a reel's page (the same page; it reads the API below)
 //   GET  /site/<file>                 the page's own files, as committed in tools/reel/site/
 //   GET  /api/reels                   { dir, reels: [{ id, title, video, seconds, chapters, cards, notes, choices, updated }] }
-//   GET  /api/reels/<id>              { id, title, video, seconds, chapters: [{ id, title, start, end, cards }], notes, missing }
+//   GET  /api/reels/<id>              { id, title, video, seconds, chapters: [{ id, title, start, end, cards }],
+//                                       transcript, thumbs, notes, missing }
 //                                     each card as cards.json holds it, with `at` (its moment, in seconds:
 //                                     when its scene settles in the render report, else its scene's start,
-//                                     else its chapter's) and `keepable` (an item added without a plan line)
-//   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image or JSON
+//                                     else its chapter's) and `keepable` (an item added without a plan line);
+//                                     `transcript`: [{ text, start, end, chapter, persona }], each sentence
+//                                     the report times (a scene's `parts`), else its scene's `say` at its
+//                                     start, to its end; `thumbs`: the thumbnail sheet's address and layout
+//                                     { url, every, width, height, columns, rows, count }, or null
+//   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image (its
+//                                     thumbnail sheet too) or JSON
 //   POST /api/reels/<id>/notes        { text, chapter?, card?, moment? } → 201 { note, notes }
 //   POST /api/reels/<id>/choices      { card, choice: "keep" | "remove" | null } → 200 { notes }
 //
@@ -5495,6 +5802,8 @@ class ServeStop extends Error {
 const serveIsObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const serveStr = (v) => (typeof v === 'string' && v.trim() ? v : null)
 const serveNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+/** A whole number above 0, else null. */
+const serveCount = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null)
 const serveInside = (real, base) => real === base || real.startsWith(base + sep)
 
 /** A file of a reel's folder (`dir`, a real path), or false when it is not there or its real path leaves the folder. */
@@ -5547,6 +5856,61 @@ function serveChaptersOf(raw) {
 /** An item added without a plan line, which the owner keeps or removes (the video's "keep or remove" call). */
 const serveKeepable = (card) => card.group === 'added' && !card.missing
 
+const SERVE_NO_PICTURES = 'the timeline shows its chapters without pictures'
+
+/**
+ * The transcript, from the render report's scenes: each sentence its `parts` time, in seconds of the
+ * video. A scene without them (a report from before the sentences were timed) has its `say` at its
+ * `start`, to its end. `chapterOf` gives a chapter's id from its title. In the order they are said.
+ */
+function serveTranscriptOf(scenes, chapterOf) {
+  const lines = []
+  for (const s of scenes) {
+    const chapter = chapterOf(s.chapter)
+    const persona = serveStr(s.persona)
+    const parts = (Array.isArray(s.parts) ? s.parts : []).filter(serveIsObject).flatMap((p) => {
+      const text = serveStr(p.text)
+      const start = serveNum(p.start)
+      return text !== null && start !== null ? [{ text: text.trim(), start, end: serveNum(p.end), chapter, persona }] : []
+    })
+    const say = serveStr(s.say)
+    const start = serveNum(s.start)
+    const sec = serveNum(s.sec)
+    if (parts.length > 0) lines.push(...parts)
+    else if (say !== null && start !== null) lines.push({ text: say.trim(), start, end: sec === null ? null : Number((start + sec).toFixed(3)), chapter, persona })
+  }
+  return lines.sort((a, b) => a.start - b.start)
+}
+
+/**
+ * The thumbnail sheet the render report names, as the page reads it; else null, the reason in `missing`.
+ * It is a plain .jpg file name and a layout of whole numbers whose grid holds its count. Its file is in
+ * the reel's folder, its real path too.
+ */
+function serveThumbsOf(dir, id, report, missing) {
+  const raw = report.thumbs
+  if (!serveIsObject(raw)) {
+    missing.push(`no thumbnail sheet: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  const file = serveStr(raw.file)
+  const every = serveNum(raw.every)
+  const [width, height, columns, rows, count] = [raw.width, raw.height, raw.columns, raw.rows, raw.count].map(serveCount)
+  if (file === null || !/^[^/\\.][^/\\]*\.jpg$/i.test(file) || every === null || every <= 0 || !width || !height || !columns || !rows || !count || count > columns * rows) {
+    missing.push(`the render report's thumbnail sheet is not one: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  if (!existsSync(join(dir, file)) || !statSync(join(dir, file)).isFile()) {
+    missing.push(`no ${file} in the reel's folder: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  if (!serveOwnFile(dir, file)) {
+    missing.push(`${file} leaves the reel's folder: ${SERVE_NO_PICTURES}`)
+    return null
+  }
+  return { url: `/reels/${encodeURIComponent(id)}/${encodeURIComponent(file)}`, every, width, height, columns, rows, count }
+}
+
 /**
  * notes.json as it stands, or a fresh one. Throws ServeStop 409 when it does not parse, or when its
  * `notes` is no list or its `choices` no object. Every entry of `notes`, and any other key it holds
@@ -5594,6 +5958,9 @@ function serveReelView(dir, id) {
     missing.push((error).message)
     notes = serveNotesOf(null, id)
   }
+  const thumbs = serveIsObject(report) ? serveThumbsOf(dir, id, report, missing) : null
+  const transcript = serveTranscriptOf(scenes, (title) => list.find((c) => c.title === title)?.id ?? null)
+  if (transcript.length > 0 && !scenes.some((s) => Array.isArray(s.parts))) missing.push("the render report has no sentence times: the transcript shows each scene's line at its start")
   return {
     id,
     title: serveTitleOf(dir, report, cards, id),
@@ -5611,6 +5978,8 @@ function serveReelView(dir, id) {
         }),
       }
     }),
+    transcript,
+    thumbs,
     notes,
     missing,
   }
@@ -6034,14 +6403,17 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        joined with a cut, the voices laid and the chapters written, each from its title beat. The
 //        MP4 is written under a temporary name and renamed at the end; <out.mp4>.report.json names
 //        the silent lines, every fallback and the tools' versions, and when each scene settles and
-//        each sentence is said.
+//        each sentence is said. <out.mp4>.thumbs.jpg, from the finished MP4, holds a picture of
+//        every 2 s for the review page's timeline, its layout in the report. A render that cannot
+//        write it delivers the MP4 all the same, and names the fallback.
 //        A line with no voice renders silent, with its caption. The network is blocked in the browser,
 //        for every target (pages, iframes, workers): a scene that tries it fails the render, naming the
 //        URL. Exit 0 when written, 1 when the render failed, 2 on a bad call or a refused storyboard.
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4> --look <look.json>
-//      → the same, in a look `reel look` wrote: its tokens, and its faces embedded in each page. The
-//        report adds the look's fallbacks, each face and whether Chrome loaded it, and the contrasts.
+//      → the same, in a look `reel look` wrote: its tokens, its faces embedded in each page, and the
+//        set its tokens give (look.ts, setOf), light or dark. The report adds the look's fallbacks and
+//        the set's, each face and whether Chrome loaded it, the contrasts, and the set and its source.
 //
 //  node tools/reel/reel.mjs walk <walk.json> <out.mp4>
 //      → a page scrolled to given places at given times, every frame captured, as a clip.
@@ -6091,17 +6463,30 @@ import { execFileSync } from 'node:child_process'
 
 export {
   Browser,
+  AFTER_ITEMS,
   CLIP_AT,
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
+  HEADING_AT,
+  ITEM_IN,
+  ITEM_STEP,
   KOKORO_ENV,
   KOKORO_SCRIPT,
+  LIFT,
+  LIFT_AFTER,
   LOOK_USAGE,
   MOVE,
+  PULL,
   SCENE_KINDS,
+  STRIKE,
   TITLE_BEAT,
+  TITLE_IN_LIFT,
+  TYPE_AT,
+  TYPE_CAP,
+  TYPE_STEP,
   VOICE_AT,
+  WORD_RISE,
   batchTimeoutMs,
   chapterHtml,
   chapterSpans,
@@ -6120,21 +6505,26 @@ export {
   lineKey,
   lookCss,
   lookOfCatalog,
+  lookReport,
   readLook,
   personasOf,
   readCached,
   readRunCost,
+  revealsOf,
   rowLine,
   runBatch,
   sceneSeconds,
   sentences,
+  setOf,
   sigmaBrowsersDir,
   silentParts,
   stage,
   stopAll,
+  typedTimes,
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
+  wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
@@ -6147,6 +6537,18 @@ const stdoutLine = (line) => console.log(line)
 
 /** Where a render writes its report: beside the MP4, as `<out>.report.json`. */
 export const reportPath = (out) => `${out}.report.json`
+
+/** Where a render writes its thumbnail sheet: beside the MP4, as `<out>.thumbs.jpg`. */
+export const sheetPath = (out) => `${out}.thumbs.jpg`
+
+/**
+ * The thumbnail sheet: a picture of every SHEET_EVERY seconds, SHEET_WIDTH px wide, SHEET_COLUMNS to
+ * a row, at JPEG quality SHEET_QUALITY (FFmpeg's -q:v, 2 the best, 31 the worst).
+ */
+const SHEET_EVERY = 2
+const SHEET_WIDTH = 240
+const SHEET_COLUMNS = 10
+const SHEET_QUALITY = 5
 
 /** The lock files REEL_WAIT_LOCKS names: a colon-separated list. */
 export const lockPaths = (env) =>
@@ -6239,6 +6641,27 @@ function probeClip(file) {
 
 /** One line of FFmpeg's concat list: the path quoted, its own quotes escaped. */
 const concatLine = (file) => `file '${file.replace(/'/g, "'\\''")}'`
+
+/** How many frames a video holds, as its container counts them; `fallback` when it does not say. */
+function videoFrames(file, fallback) {
+  const said = Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim())
+  return Number.isSafeInteger(said) && said > 0 ? said : fallback
+}
+
+/**
+ * Writes the thumbnail sheet of `video` (`frames` frames at `fps`, `width` × `height`) to `file`, with
+ * one FFmpeg call: every (SHEET_EVERY × fps)th frame from the first, scaled to SHEET_WIDTH px wide,
+ * laid row by row in a grid of SHEET_COLUMNS. Resolves to its layout, named `name`.
+ */
+async function writeSheet(video, file, name, { frames, fps, width, height }) {
+  const step = SHEET_EVERY * fps
+  const count = Math.max(1, Math.ceil(videoFrames(video, frames) / step))
+  const rows = Math.ceil(count / SHEET_COLUMNS)
+  const tall = Math.max(1, Math.round((SHEET_WIDTH * height) / width))
+  // -update 1: the name is a file's, never a pattern, whatever it holds
+  await ffmpeg(['-threads', THREADS, '-i', video, '-an', '-vf', `select=not(mod(n\\,${step})),scale=${SHEET_WIDTH}:${tall},tile=${SHEET_COLUMNS}x${rows}`, '-frames:v', '1', '-update', '1', '-q:v', String(SHEET_QUALITY), '-threads', THREADS, file])
+  return { file: name, every: SHEET_EVERY, width: SHEET_WIDTH, height: tall, columns: SHEET_COLUMNS, rows, count }
+}
 
 /** FFmpeg's version, from its first line: ffmpeg version 4.4.8 …. */
 function ffmpegVersion() {
@@ -6346,6 +6769,8 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   mkdirSync(dirname(out), { recursive: true })
   const temp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.mp4`)
   holdPath(temp)
+  const sheetTemp = join(dirname(out), `.${basename(out, '.mp4')}.${process.pid}.part.thumbs.jpg`)
+  holdPath(sheetTemp)
   const fallbacks = [...(worn?.fallbacks ?? [])]
   try {
     for (const t of scenes) for (const k of t.clips) Object.assign(k, probeClip(k.file))
@@ -6447,7 +6872,21 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     writeFileSync(join(work, 'meta.txt'), ffmetadata(reel.title, spans))
     await ffmpeg(['-i', join(work, 'video.mp4'), '-i', join(work, 'audio.wav'), '-i', join(work, 'meta.txt'), '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', '-threads', THREADS, temp])
     const encodeMs = sinceMs(te)
+
+    // The thumbnail sheet, from the finished MP4 before it takes its name. One that cannot be written
+    // leaves the MP4 as it is, says why, and leaves no sheet of an earlier render beside it.
+    const ts = performance.now()
+    let thumbs = null
+    try {
+      thumbs = await writeSheet(temp, sheetTemp, basename(sheetPath(out)), { frames: total, fps, width, height })
+    } catch (error) {
+      if (stopping()) throw error
+      fallbacks.push({ what: 'thumbnails', used: "no thumbnail sheet: the review page's timeline shows its chapters without pictures", why: (error).message.split('\n')[0] ?? '' })
+    }
+    const thumbsMs = sinceMs(ts)
     renameSync(temp, out)
+    if (thumbs) renameSync(sheetTemp, sheetPath(out))
+    else rmSync(sheetPath(out), { force: true })
 
     const kokoro = findKokoro(env)
     const silent = scenes.filter((t) => t.silent !== undefined).map((t) => ({ scene: t.path, n: t.n, persona: t.persona?.name ?? null, line: t.scene.say ?? '', why: t.silent ?? '' }))
@@ -6466,6 +6905,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
       look: look.name,
       ...lookReport(worn),
       chapters: spans.map((c) => ({ title: c.title, start: c.start / 1000, end: c.end / 1000 })),
+      thumbs,
       scenes: scenes.map((t) => ({
         n: t.n,
         scene: t.path,
@@ -6483,7 +6923,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
       fallbacks,
       tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kokoro: 'why' in kokoro ? null : kokoro.version },
       voices: { made: voices.made, cached: voices.cached },
-      ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, total: sinceMs(t0) },
+      ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, thumbs: thumbsMs, total: sinceMs(t0) },
       bytes: statSync(out).size,
     }
     const reportFile = reportPath(out)
@@ -6493,7 +6933,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     for (const f of fallbacks) log(`reel: fallback: ${f.what}: ${f.used} (${f.why})`)
     const m = Math.floor(report.seconds / 60)
     const sec = (report.seconds - m * 60).toFixed(1).padStart(4, '0')
-    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${spans.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}`)
+    print(`reel: wrote ${out} (${m}:${sec}, ${scenes.length} scenes, ${spans.length} chapters, ${silent.length} silent line${silent.length === 1 ? '' : 's'}); report: ${reportFile}${thumbs ? `; thumbnails: ${sheetPath(out)}` : ''}`)
     return 0
   } catch (error) {
     // stopped by a signal: the stop says so, and removes what is held
@@ -6502,6 +6942,8 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
   } finally {
     rmSync(temp, { force: true })
     dropPath(temp)
+    rmSync(sheetTemp, { force: true })
+    dropPath(sheetTemp)
     if (env.REEL_KEEP_WORK === '1') log(`reel: the work folder is kept: ${work}`)
     else rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     dropPath(work)
@@ -6623,4 +7065,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 5c740d17676e3df21b50b897ab763f920e076fe2cdf47fc0d00625e604bcb0c9 · body 4b0d6b9724f083a1a554726a3582da1460a6994a0511a82c2649e341f5d5ac9e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 e9415a971832e4da696751a49c5218324fbe9c64b22ef1b552323374465cc4b8 · body 3de179ffd168057ab0d85e53967cd169483375c99b56f433b1b40c3800348837 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

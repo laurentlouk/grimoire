@@ -1,7 +1,8 @@
 // grimoire · a render in an app's own look, with Chrome and FFmpeg: `reel look` maps the dark fixture
 // catalog, whose body face is a real font copied from this machine at run time (none is committed) and
-// whose headings' face is broken, then `reel render --look` wears it. The frames show the app's
-// background on the set, Chrome loads the body's face, and the report names the face Chrome refused. It drives a
+// whose headings' face is broken, then `reel render --look` wears it. The frames show the app's dark
+// set (spec D7): its background, lit by its accent and its slate at three quarters of their strength.
+// Chrome loads the body's face, and the report names the set and the face Chrome refused. It drives a
 // browser and an encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/look-render.test.mjs
 import { test } from 'node:test'
@@ -9,7 +10,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { CHROME, FIXTURES, HAS_FFMPEG, needs, renderEnv, runCli, temp } from './support.mjs'
+import { CHROME, FIXTURES, HAS_FFMPEG, needs, reel, renderEnv, runCli, temp } from './support.mjs'
 
 /** A TrueType font this machine already has, to stand for an app's own face. */
 const SYSTEM_TTF = [
@@ -29,7 +30,7 @@ function pixel(file, n, x, y) {
   return [...r.stdout.subarray(0, 3)]
 }
 
-test('a render in an app\'s look: its background on the frames, its body face loaded, and the face Chrome refused named', { skip, timeout: 300000 }, async () => {
+test('a render in a dark app\'s look: its dark set on the frames, its body face loaded, and the set and the face Chrome refused named', { skip, timeout: 300000 }, async () => {
   const dir = temp('look-render')
   const root = path.join(dir, 'repo')
   mkdirSync(path.join(root, 'fonts'), { recursive: true })
@@ -81,8 +82,22 @@ test('a render in an app\'s look: its background on the frames, its body face lo
   ])
   assert.match(r.stderr, /reel: fallback: look\.serif: the system font stack \(Chrome could not load fonts\/Head-Bold\.ttf\)/)
   assert.equal(report.contrast['ink/bg'], 15.27)
-  // the set is drawn from the look's tokens: its field's foot, left of the captions' strip, is the app's background, #0b1120,
-  // give or take the video's colour rounding (the light the accent and two tones cast is higher up)
-  const [red, green, blue] = pixel(out, 10, 4, 356)
-  for (const [got, want] of [[red, 0x0b], [green, 0x11], [blue, 0x20]]) assert.ok(Math.abs(got - want) <= 6, `the background's pixel is ${[red, green, blue]}, not #0b1120`)
+  // the report names the set and its source: the app's dark field, lit by its own accent, slate and green
+  assert.deepEqual(report.set, {
+    tone: 'dark',
+    field: '#0b1120',
+    lights: [{ token: 'red', color: '#6366f1', strength: 12 }, { token: 'slate', color: '#38bdf8', strength: 15 }, { token: 'green', color: '#22c55e', strength: 13.5 }],
+    contrast: { 'ink/set': 11.31, 'ink/glass': 12.81 },
+    from: 'the nightjar look: the field from its background, the light from its accent, its slate and its green, the glass from its panel',
+  })
+  // the frames show it, give or take the video's colour rounding. Its field's foot, left of the captions' strip, is
+  // the app's background; at the top left the accent's light lies on it at 12%, at the top right the slate's at 15%.
+  // The camera is parked on the title, whose words lie between them.
+  for (const [x, y, want, what] of [[4, 356, '#0b1120', 'the background'], [77, 14, '#19203f', 'the accent\'s light'], [601, 57, '#142e45', 'the slate\'s light']]) {
+    const got = pixel(out, 10, x, y)
+    const hex = `#${got.map((c) => c.toString(16).padStart(2, '0')).join('')}`
+    for (const [i, c] of got.entries()) assert.ok(Math.abs(c - Number.parseInt(want.slice(1 + 2 * i, 3 + 2 * i), 16)) <= 6, `${what}: the pixel at ${x},${y} is ${hex}, not ${want}`)
+    // the field reads dark: white reads on it better than black
+    assert.ok(reel.contrastOf(hex, '#ffffff') > reel.contrastOf(hex, '#000000'), `${what}: ${hex} reads light`)
+  }
 })

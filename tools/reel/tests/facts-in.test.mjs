@@ -1,6 +1,7 @@
 // grimoire · reel's tests: video in's facts (`reel facts in --prototype <dir> [--sigma <hub>]`), from a
 // prototype folder (fixtures/prototypes): prototype.json, decisions.json and the variant specs.
 //   • D8's nine chapters, in order, each item under one of them, every item a card;
+//   • the opening's title scene carries the intent as its prompt, and no prompt when none is recorded;
 //   • sourced decisions apart from recommendations, B's runner-ups, at most three one-way doors;
 //   • the bill: the median per task of this machine's run journals (the workspace's own and every
 //     loop launch Claude Code recorded), times each variant's slices, with the spec's risks and non-goals;
@@ -92,6 +93,9 @@ test('facts in: the nine chapters of a prototype with A and B, its decisions apa
   assert.deepEqual(facts.chapters.map((c) => [c.id, c.title]), CHAPTERS)
   assert.deepEqual(skeleton.chapters.map((c) => [c.id, c.title]), CHAPTERS)
   assert.match(skeleton.title, /^Video in · /)
+  // the opening types the intent live: the summary chapter's title scene carries it as its prompt, whole
+  assert.deepEqual(scenesOf(skeleton, 'summary')[0], { kind: 'title', id: 'summary-title', persona: 'po', say: '', tab: 'Video in', heading: '', sub: '', prompt: 'Let a shop owner export the orders of a month as a CSV file' })
+  assert.deepEqual(skeleton.chapters.flatMap((c) => c.scenes).filter((s) => 'prompt' in s).map((s) => s.id), ['summary-title'])
   assert.deepEqual(facts.decisions, { total: 6, sourced: 3, recommendations: 3, oneWay: 2, kinds: { doc: 1, code: 1, note: 1, recommendation: 3 } })
 
   // what A and B share: the sourced decisions only, each with its source
@@ -195,6 +199,19 @@ test('facts in: no B, a variant that failed, no journal and no one-way door, eac
   assert.deepEqual(ask.items.map((x) => x.split(':')[0]), ['Pick A', 'Neither'])
   assert.deepEqual(reel.checkReel(withWords(skeleton)).problems, [])
   assert.match(r.stdout, /reel: missing: the bill: /)
+})
+
+test('facts in: a prototype that records no intent has no prompt to type, and its storyboard still holds', async () => {
+  const { root, dir, env } = workspace(SOLO, { journals: false })
+  const file = path.join(dir, 'prototype.json')
+  const { intent, ...rest } = readJson(file)
+  assert.equal(intent, 'Show the order count on the dashboard')
+  writeFileSync(file, JSON.stringify(rest))
+  const r = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(r.code, 0, r.stderr)
+  const skeleton = readJson(path.join(outOf(root, '2026-12-06-solo'), 'skeleton.json'))
+  assert.deepEqual(scenesOf(skeleton, 'summary')[0], { kind: 'title', id: 'summary-title', persona: 'po', say: '', tab: 'Video in', heading: '', sub: '' })
+  assert.deepEqual(reel.checkReel(withWords(skeleton)).problems, [])
 })
 
 test('facts in: a bad call exits 2 and says why', async () => {

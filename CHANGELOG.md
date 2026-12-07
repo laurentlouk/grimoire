@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.79.0 — A language server settles what the code graph guesses: agents holding the graph hold the `LSP` tool, and setup proposes the code intelligence plugins
+## 0.82.0 — A language server settles what the code graph guesses: agents holding the graph hold the `LSP` tool, and setup proposes the code intelligence plugins
 
 - **The graph matches names; a language server type-checks.** In grimoire's own index, 971 of 14,577 call links (6.7%) are name guesses (`unique-name`, `ambiguous`, `import-guess`), and about 7,700 call sites naming a repository function are left unlinked. A Claude Code code intelligence plugin answers each of those through its `LSP` tool, as the type checker sees the code.
 - **Every agent holding the graph holds `LSP` beside it**: the codebase, contract, security and perf scouts, the planner, both specialists and the team-agent template. Each says when to use it: `goToDefinition` on a name guess, `findReferences` for the possible callers the graph could not link, `goToImplementation` for implementors. Implementers fix or rule out the errors the server reports after each edit. The `reviewer` holds neither.
@@ -9,6 +9,86 @@
 - **Drift check, group 15**: an agent or template whose `tools:` line holds the graph without `LSP`, one holding `LSP` whose body never names it, or a reviewer holding either, fails the build (`scripts/agent-tools.mjs`).
 - **Docs**: `AGENTS.md` (*A language server settles what the graph guesses*) and the graph README's name guesses.
 - **Tests**: `scripts/agent-tools.test.mjs` (the tools line in both forms, the rule's three failures and what it leaves alone, the repository passing), the team-agent template's allowlist in `scripts/economy/tools.test.mjs`, and setup's eval 19.
+
+## 0.81.0 — Styled reels 5, a company's set: the field, the light and the glass from its own look, light or dark
+
+A company's look changed the set's tokens, never the set: a dark design system got the light set's strengths and a navy shadow that glowed. Now the set is derived from the look's tokens. Design: `docs/specs/2026-12-06-styled-reels-design.md`, D7, slice 5 of 5.
+
+- **The set from a look's tokens** (`setOf` in `src/reel/look.ts`, drawn by `setCss` in `src/reel/stage.ts`):
+  - the field from `bg`, faded down from 40% of `panel` at its top, as grimoire's;
+  - the light from the accent at the top left, and from two tones at the top right and the foot. The two tones are the first two of the look's own slate, green, violet and amber. The slate and the green come first, as in grimoire's set. The amber comes last: it marks what waits on the owner, and a set lit by it reads as a warning;
+  - the glass from `panel`, at 66% with its 24 px blur, on both sets.
+- **Light or dark, judged by the field.** A field is dark when white reads on it better than black: the rule the look already uses for `deep`. A dark set changes three things:
+  - its lights shine at three quarters of their strength (`DARK_LIGHT`, 0.75). Measured as a colour difference (CIE ΔE), the dark fixture's lights at full strength move its field by 16 to 23, where grimoire's move its own by 12 to 14. At 0.75 they move it by 13 to 18;
+  - the glass's rim is the ink at 12%: a rim of the panel is lost on a dark field;
+  - the glass's and the screens' shadows are black, at three times the base's alpha. The base's navy is lighter than a dark field, and would glow on it.
+  - A beat out of focus still fades to 12% into the set itself, so neither set needs a fade colour.
+- **A grey or low-chroma system casts no light.** Only the look's own colours light the set. A token the look file names as a fallback is grimoire's, and a colour under chroma 20 (`TONE_CHROMA`) is a grey: neither casts any. A place with no colour stays unlit, and the field shows there. So a grey system keeps a calm field of its own background, with no muddy grey light and no grimoire colour across it. Each unlit place is named as a fallback (`set.lights[i]`).
+- **The ink holds the 4.5:1 floor** on the set and on its glass, where the set is most lit. `setOf` reads the set every 24 px, layer by layer as Chrome draws it. When the ink would fall under the floor, the lights dim a quarter at a time (`set.lights`). What an unlit set still cannot carry is named (`contrast.ink/set`, `contrast.ink/glass`).
+- **No new token.** The look file D14 writes is read as it is: its tokens, and the fallbacks it names. `reel look` writes the same file. A bare look file, with no fallbacks, still renders, every token its own.
+- **Grimoire's own set** is drawn as 0.78.0 drew it, byte for byte. Derived from grimoire's tokens, the rule gives that same set.
+- **The render report** gains `set`: light or dark, its field, each light's token, colour and strength, the ink's lowest contrasts (`ink/set`, `ink/glass`), and its source. A render with no look file names grimoire's. The set's fallbacks join the report's `fallbacks`, after the look file's.
+- **The fixture catalogs' sets:**
+
+  | Catalog | Set | Field | Lights | Glass | Ink on the set, on the glass |
+  | --- | --- | --- | --- | --- | --- |
+  | `light` | light | `#ffffff` | accent `#2563eb` 16%, slate `#0891b2` 20%, green `#16a34a` 18% | `#f3f4f6` at 66% | 13.68, 15.27 |
+  | `dark` | dark | `#0b1120` | accent `#6366f1` 12%, slate `#38bdf8` 15%, green `#22c55e` 13.5% | `#151e32` at 66%, an ink rim | 11.31, 12.81 |
+  | `grey` | light | `#fafafa` | none: its accent and tones are grimoire's | `#f0f0f0` at 66% | 16.1, 15.55 |
+
+- **Tests**: `tools/reel/tests/look.test.mjs` covers grimoire's set and its page, the light, dark, grey and low-ink fixtures' sets, a one-tone look, the lights dimming for a grey ink, and a look file's set in the page and the report. `look-render.test.mjs` renders the dark look: the report's set, and the frame's pixels reading dark, with the accent's and the slate's light at three quarters.
+
+## 0.80.0 — Styled reels 4, explore on the review page: a timeline with pictures, the transcript, the keys and a link per chapter
+
+The review page played a reel by chapter, but exploring it was slow: a strip of numbered buttons, no transcript, no keys, no link to a moment. Now a reel is quick to scan. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 4 of 5 (D10).
+
+- **The thumbnail sheet** (`src/reel/cli.ts`, `render`): one FFmpeg call on the finished MP4, before it takes its name, writes `<out>.thumbs.jpg`.
+  - It holds one picture every 2 s: every (2 × fps)th frame from the first, as the container counts them. Each is 240 px wide (135 px high at 16:9), 10 to a row, at JPEG quality 5 (`-q:v`). FFmpeg decodes and encodes with 4 threads.
+  - The report's `thumbs` gives its layout: `{ file, every, width, height, columns, rows, count }`. `ms.thumbs` gives its time.
+  - A render that cannot write it still delivers the MP4. Its report says `thumbs: null`, and a `thumbnails` fallback says why. No sheet of an earlier render is left beside it.
+  - Measured: a 15-minute reel's sheet is 2400 × 6075 px. The every-kind fixture's pictures weigh 1.8 KB each, so its 450 come to about 0.8 MB. FFmpeg's busiest test pattern makes 1.29 MB. A minute of 1080p at 30 fps decodes in 0.83 s, so the sheet of 15 minutes takes about 12 s.
+- **`reel serve`**: a reel's JSON (`GET /api/reels/<id>`) carries two more keys.
+  - `transcript`: each sentence the report times (a scene's `parts`), with its chapter's id and its speaker. A scene without `parts` has its `say` at its `start`, to its end.
+  - `thumbs`: the sheet's address and layout, or null. The sheet is one of the reel's images, served as before: no new route.
+  - A sheet that is missing, malformed or outside the reel's folder is never served, and `missing` says why. It also says when a report has no sentence times.
+- **The review page** (`tools/reel/site/review.js`, `review.css`):
+  - **A timeline** replaces the strip of numbered buttons. Each chapter has a mark at its share of the video, the one playing lit, under a playhead. Over it shows the moment under the pointer: its picture, cut from the sheet with `background-position`, its time and its chapter. A click goes to that moment and keeps playing or paused. A mark chosen from the keyboard goes to its chapter's start.
+  - **The transcript** sits beside the video, above the note box, each chapter's sentences under its title. The sentence being said is lit, and the list follows it. A click seeks to it.
+  - **Keys:** Space plays or pauses, ← and → move 5 s, `[` and `]` go to the chapter before or after, and `N` goes to the note box. No key acts while a text field has focus, or with ⌘, Ctrl or Alt held. A key held down repeats the arrows only. The page names the keys under the video.
+  - **A link per chapter**, beside its title: `/reel/<id>#<chapter id>` opens the page paused at the chapter's start. An unknown chapter opens at the start, and the page says so.
+  - **Cards seek to their scene's `settled` moment**, as `reel serve` gives it. `cardMoment` is gone.
+  - **A reel rendered before this slice** still opens: marks without pictures, and each scene's line at its start. The page says why.
+  - Every text is escaped. The page still loads nothing from the network, under the same policy.
+- **Tests**: `render.test.mjs` checks the sheet's layout, and each of its 22 pictures against the video's frame at its moment. A render whose FFmpeg refuses the grid still delivers its MP4. `serve.test.mjs` covers the JSON's transcript and sheet, an old reel, and a sheet the page cannot use. It also covers the timeline's and the transcript's markup, the pictures' positions, the sentence lit, the keys, the chapter jumps and the links.
+
+## 0.79.0 — Styled reels 2, words that move: headings word by word, items on the voice, a decision's focus pull, and the intent typed live
+
+The stage of 0.78.0 moved the camera; the words on it still rose as one block. Now they carry the motion: what was done, and why. Design: `docs/specs/2026-12-06-styled-reels-design.md`, slice 2 of 5 (D3, D6).
+
+- **One source for a beat's reveals** (`revealsOf` in `src/reel/timing.ts`). The page, the beat's `settled` moment and its length all read their times from it. Diagrams and screens have none: they show as one, as in 0.78.0.
+- **Headings reveal word by word** (`title`, `points`, `status`, `ask`, and a decision's question). The first word starts 0.15 s after the beat's reveal (`HEADING_AT`), the next ones 0.11 s apart (`WORD_STEP`), all within 0.6 s (`WORDS_SPAN`). Each rises out of a blur in 0.62 s (`WORD_RISE`). The word marked `*word*` takes the accent colour.
+- **A list's items appear on the voice** (points, status rows, the ask's items, a decision's reasons):
+  - item *i* at the start of sentence *i* of the beat's line, the sentences the captions use (Kokoro's, or the reading pace when silent);
+  - never before the heading is in, and never sooner than 0.15 s after the item before (`ITEM_STEP`);
+  - an item past the line's sentences, or in a beat with no line, comes 0.15 s after the one before, the stagger items always had;
+  - each slides in over 0.48 s (`ITEM_IN`).
+- **What follows the items** comes 0.6 s after the last one (`AFTER_ITEMS`): a pill pops (0.36 s, `POP`), an ask's footer fades in (0.5 s, `FADE`). A title's sub fades in once its last word is in.
+- **A decision** opens on its question, now set as a heading. Once its last word has risen, focus pulls to the choice over 0.7 s (`PULL`): the question dims to a 1.5 px blur at 38% (`DIM_BLUR`, `DIM_OPACITY` in `stage.ts`), and the card comes into focus. Its reasons follow the voice. Each rejected option is struck 0.6 s after the one before, from the last reason: a red line drawn across it in 0.4 s (`STRIKE`) while its name greys. Its pill pops 0.6 s after the last strike.
+- **The opening of video in types the intent live** (`prompt`, a new optional field of a `title` scene, D6):
+  - its characters typed from 0.45 s (`TYPE_AT`), one every 0.045 s (`TYPE_STEP`), its whitespace runs typed as one space;
+  - a prompt whose characters would take more than 2.5 s (`TYPE_CAP`, 56 characters or more) is typed faster, at 2.5 s over its count: its last character lands before 0.45 + 2.5 s;
+  - the send key pressed 0.1 s after the last character; the line lifts 0.5 s after it (`LIFT_AFTER`), over 0.8 s (`LIFT`), and the title's words rise 0.35 s into the lift (`TITLE_IN_LIFT`), its sub once they are in;
+  - a 34-character prompt: typed by 1.935 s, lifted from 2.435 s, the title in at 3.625 s, the sub in by 4.125 s. The opening settles when the title is in, and lasts until 0.75 s after its sub.
+  - The caret is steady: a blinking one would never end, and the frame plan would capture every frame.
+- **A beat lasts until its last reveal is done**, and 0.75 s more, past its line when its line is shorter. A pill, a footer, a strike or a sub is never cut. Beats with no line grow: the every-kind fixture's decision lasts 4.74 s after its title beat, not 3 s.
+- **`settled`** is the heading's last word in: for a decision, its choice in once the pull is done; for a prompted title, its title in once the lift is done.
+- **Every reveal is a bounded CSS animation**, timed by a CSS variable from the beat's reveal: a word's `--w`, an item's or a pill's `--d`, a key's `--k`, the lift's `--l`, the pull's `--p`, a strike's `--s`. So the frame plan captures the reveals and holds a parked camera's frames.
+- **Storyboards without `prompt` still render**: a title scene with none reveals its tab and its title word by word, with nothing typed. `prompt` is checked as a non-empty string, on a `title` scene only.
+- **`reel facts in`** writes the prototype's intent as the summary's opening `prompt`. A prototype that records no intent has no prompt, and its storyboard still holds. Video out has none: its run folder records no intent.
+- **`reel narrated`** refuses a narrator's change to `prompt`, or its removal: a prompt is data, and the narrator writes the words.
+- **The narrators' briefs** (`skills/factory/narrate.md`, `skills/orchestrate/narrate.md`): the `*word*` goes on what was done, or on why, still at most once per heading and never in a `say`. Factory's names the opening's `prompt` among the data the narrator must not change.
+- **Measured**: a render of the every-kind fixture captures 301 of its 428 frames (0.703, 0.659 before). Its reveals now run on its lines, so fewer of its frames are parked. The test's cap is 0.75.
+- **Tests**: the reveals' times in `tools/reel/tests/timing.test.mjs` (headings, items on sentences, including a line with fewer sentences than items, the decision, the typing pace and its cap, the prompted title), and the page each one draws in `scenes.test.mjs`. `storyboard.test.mjs` refuses an empty `prompt` and a changed one in `reel narrated`; `facts-in.test.mjs` checks the intent as `prompt`. `render.test.mjs` pins the fixture's new lengths, `settled`, `parts` and chapters.
 
 ## 0.78.1 — The minors of 0.77.2's review: each lock's pid written in the open that creates it, no writable mutex removed for another, and Sigma's stop where zombies stay
 

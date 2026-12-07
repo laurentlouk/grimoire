@@ -3,8 +3,9 @@
 // faces and fallbacks: a dark app, a light app, an app with no saturated colour, an app whose ink fails
 // the 4.5:1 floor, and an app with a missing face. Then `reel look` on the command line, a look file a
 // render refuses, and a look's faces embedded in a chapter's page. Grimoire's own look, the fallback
-// for each of them, is a calm light set. No real font is committed: each test writes stubs that start
-// like their format.
+// for each of them, is a calm light set. The set (spec D7) is derived from a look's tokens: grimoire's
+// as slice 1 drew it, a light app's light, a dark app's dark. No real font is committed: each test
+// writes stubs that start like their format.
 //   Run:  node tools/reel/tests/look.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -52,6 +53,26 @@ function lightAndDark() {
   return raw
 }
 const app = (sans = 'reel-sans', serif = sans) => ({ sans: `"${sans}", ${SYSTEM}`, serif: `"${serif}", ${SYSTEM}` })
+
+/** A fixture's set (spec D7): its look as a render reads it, with the fallbacks its look file names. */
+const setOfLook = (look) => reel.setOf({ ...look.look, name: look.name }, look.fallbacks)
+/** The first chapter of the every-kind fixture, laid out, and its page in a look. */
+function firstPage(look) {
+  const story = JSON.parse(readFileSync(path.join(FIXTURES, 'every-kind.json'), 'utf8'))
+  const scenes = reel.planScenes(story, FIXTURES)
+  reel.layout(scenes, 10)
+  return reel.chapterHtml(story, scenes.filter((t) => t.chapter === 0), look)
+}
+/** Grimoire's set as slice 1 drew it (0.78.0): its field, lit by its accent, its slate and its green. */
+const SLICE_1_SET = `.set{position:absolute;inset:0;background:
+radial-gradient(1150px 800px at 12% 4%,color-mix(in srgb,var(--red) 16%,transparent),transparent 66%),
+radial-gradient(1100px 900px at 94% 16%,color-mix(in srgb,var(--slate) 20%,transparent),transparent 64%),
+radial-gradient(1100px 760px at 60% 112%,color-mix(in srgb,var(--green) 18%,transparent),transparent 64%),
+linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}`
+/** What the set's glass and screens wear on a dark field: a rim of the ink, and black shadows. */
+const DARK_GLASS = '.glass{border-color:color-mix(in srgb,var(--ink) 12%,transparent);box-shadow:0 30px 80px rgba(0,0,0,.36),0 8px 24px rgba(0,0,0,.18)}\n.scr{box-shadow:0 46px 110px rgba(0,0,0,.6),0 10px 28px rgba(0,0,0,.24)}'
+const lit = (token, color, strength) => ({ token, color, strength })
+const FULLY_LIT = 'the light from its accent, its slate and its green'
 
 test('grimoire\'s own look is a calm light set: dark ink on a warm light field, its tones dark enough to read on it, white on each', () => {
   // a light field and white glass; the ink reads at 15:1 on the field
@@ -287,6 +308,156 @@ test('every text pair the look reports reads at 4.5:1 or is named in its fallbac
     }
     for (const pair of FLOORED) assert.ok(look.contrast[pair] >= 4.5 || look.fallbacks.some((f) => f.what === `contrast.${pair}`), `${look.name}: ${pair} is ${look.contrast[pair]}:1 and named nowhere`)
   }
+})
+
+test('grimoire\'s own set, from its tokens: its light field lit by its accent, its slate and its green, drawn as slice 1 drew it', () => {
+  const set = reel.setOf(G)
+  assert.deepEqual(set, {
+    tone: 'light', // white reads worse than black on #f4f1ec
+    field: '#f4f1ec',
+    lights: [lit('red', '#c8372e', 16), lit('slate', '#067596', 20), lit('green', '#007c51', 18)],
+    // the ink where the set is most lit (the top right, under the slate), and on the glass there: 66% of the panel
+    contrast: { 'ink/set': 12, 'ink/glass': 15.22 },
+    from: `the grimoire look: the field from its background, ${FULLY_LIT}, the glass from its panel`,
+    fallbacks: [],
+  })
+  const page = firstPage(G)
+  assert.ok(page.includes(`\n${SLICE_1_SET}\n.cam{`), 'the set, as slice 1 drew it, before the camera')
+  assert.doesNotMatch(page, /\.glass\{border-color|rgba\(0,0,0/, 'a light set keeps the glass\'s own rim and its shadows')
+  assert.equal(firstPage({ ...G, set }), page, 'the set derived from grimoire\'s tokens is the one its page draws')
+})
+
+test('a light app\'s set: its white field, lit by its own accent, slate and green; an app whose ink failed lights grimoire\'s field', () => {
+  assert.deepEqual(setOfLook(lookOf('light')), {
+    tone: 'light',
+    field: '#ffffff',
+    lights: [lit('red', '#2563eb', 16), lit('slate', '#0891b2', 20), lit('green', '#16a34a', 18)],
+    contrast: { 'ink/set': 13.68, 'ink/glass': 15.27 },
+    from: `the light look: the field from its background, ${FULLY_LIT}, the glass from its panel`,
+    fallbacks: [],
+  })
+  // its background, its ink and its panel fell back to grimoire's: the set says so, and still wears the app's own colours
+  assert.deepEqual(setOfLook(lookOf('low-ink')), {
+    tone: 'light',
+    field: G.bg,
+    lights: [lit('red', '#e11d48', 16), lit('slate', '#0284c7', 20), lit('green', '#16a34a', 18)],
+    contrast: { 'ink/set': 12.34, 'ink/glass': 15.34 },
+    from: `the low-ink look: the field from its background (look.bg fell back), ${FULLY_LIT}, the glass from its panel (look.panel fell back)`,
+    fallbacks: [],
+  })
+  const page = firstPage({ ...lookOf('light').look, name: 'light', set: setOfLook(lookOf('light')) })
+  assert.ok(page.includes(`\n${SLICE_1_SET}\n.cam{`), 'a light set is drawn as grimoire\'s, in the app\'s tokens')
+})
+
+test('a dark app\'s set is dark: its lights at three quarters of their strength, its glass rimmed with the ink, its shadows black', () => {
+  const set = setOfLook(lookOf('dark'))
+  assert.deepEqual(set, {
+    tone: 'dark', // white reads better than black on #0b1120
+    field: '#0b1120',
+    lights: [lit('red', '#6366f1', 12), lit('slate', '#38bdf8', 15), lit('green', '#22c55e', 13.5)],
+    // its light ink, where its light tones lift the field most, still reads far above the floor, on the set and on the glass
+    contrast: { 'ink/set': 11.31, 'ink/glass': 12.81 },
+    from: `the dark look: the field from its background, ${FULLY_LIT}, the glass from its panel`,
+    fallbacks: [],
+  })
+  const page = firstPage({ ...lookOf('dark').look, name: 'dark', set })
+  assert.ok(page.includes(`\n.set{position:absolute;inset:0;background:
+radial-gradient(1150px 800px at 12% 4%,color-mix(in srgb,var(--red) 12%,transparent),transparent 66%),
+radial-gradient(1100px 900px at 94% 16%,color-mix(in srgb,var(--slate) 15%,transparent),transparent 64%),
+radial-gradient(1100px 760px at 60% 112%,color-mix(in srgb,var(--green) 13.5%,transparent),transparent 64%),
+linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}\n${DARK_GLASS}\n.cam{`), 'the dark set, then its glass and its screens\' shadows, after the base rules they change')
+  // the glass keeps its fill, 66% of the panel, on both sets
+  assert.match(page, /\.glass\{background:color-mix\(in srgb,var\(--panel\) 66%,transparent\)/)
+  assert.ok(page.indexOf(DARK_GLASS) > page.indexOf('.glass{background:'))
+  // a dark set from a dark app with no face of its own reads the same
+  assert.equal(reel.setOf({ ...lookOf('no-face').look, name: 'no-face' }).tone, 'dark')
+})
+
+test('a grey app\'s set casts no light: its accent and tones are grimoire\'s fallbacks, and the field stays calm, each unlit place named', () => {
+  const none = 'of its slate, green, violet and amber, none is the look\'s own colour: each fell back or is a grey'
+  const set = setOfLook(lookOf('grey'))
+  assert.deepEqual(set, {
+    tone: 'light',
+    field: '#fafafa',
+    lights: [null, null, null],
+    contrast: { 'ink/set': 16.1, 'ink/glass': 15.55 },
+    from: 'the grey look: the field from its background, no light, the glass from its panel',
+    fallbacks: [
+      { what: 'set.lights[0]', used: 'unlit', why: 'the accent is grimoire\'s, not the look\'s own (look.red fell back)' },
+      { what: 'set.lights[1]', used: 'unlit', why: none },
+      { what: 'set.lights[2]', used: 'unlit', why: none },
+    ],
+  })
+  // the field alone: its background, faded down from a touch of its panel
+  const page = firstPage({ ...lookOf('grey').look, name: 'grey', set })
+  assert.ok(page.includes('\n.set{position:absolute;inset:0;background:\nlinear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}\n.cam{'))
+  // a grey accent casts no light either, and the first two tones of its own light the rest: here its amber alone
+  const fell = ['slate', 'green', 'violet'].map((k) => ({ what: `look.${k}`, used: G[k], why: 'no colour of the palette lies near its hue' }))
+  assert.deepEqual(reel.setOf({ ...G, name: 'mono', red: '#737373' }, fell), {
+    tone: 'light',
+    field: G.bg,
+    lights: [null, lit('amber', G.amber, 20), null],
+    contrast: { 'ink/set': 12.16, 'ink/glass': 15.28 },
+    from: 'the mono look: the field from its background, the light from its amber, the glass from its panel',
+    fallbacks: [
+      { what: 'set.lights[0]', used: 'unlit', why: 'the accent, #737373, is a grey (chroma 0, under 20)' },
+      { what: 'set.lights[2]', used: 'unlit', why: 'of its slate, green, violet and amber, only its amber is the look\'s own colour: the others fell back or are grey' },
+    ],
+  })
+})
+
+test('the set keeps the ink at the 4.5:1 floor: its lights dim a quarter at a time, and an ink no set can carry is named', () => {
+  // a grey ink, 5.1:1 on grimoire's field: at full strength the slate's light takes it to 4.03:1, at half it holds
+  assert.deepEqual(reel.setOf({ ...G, name: 'grey-ink', ink: '#666666' }), {
+    tone: 'light',
+    field: G.bg,
+    lights: [lit('red', G.red, 8), lit('slate', G.slate, 10), lit('green', G.green, 9)],
+    contrast: { 'ink/set': 4.64, 'ink/glass': 5.37 },
+    from: `the grey-ink look: the field from its background, ${FULLY_LIT}, the glass from its panel`,
+    fallbacks: [{ what: 'set.lights', used: 'at 50% of their strength', why: 'at full strength the ink reads at 4.03:1 on the set where it is most lit, under the 4.5:1 floor' }],
+  })
+  // an ink that fails on the field itself: every light goes, and what still fails is named, never left silent
+  assert.deepEqual(reel.setOf({ ...G, name: 'pale-ink', ink: '#999999' }), {
+    tone: 'light',
+    field: G.bg,
+    lights: [null, null, null],
+    contrast: { 'ink/set': 2.53, 'ink/glass': 2.73 },
+    from: 'the pale-ink look: the field from its background, no light, the glass from its panel',
+    fallbacks: [
+      { what: 'set.lights', used: 'unlit', why: 'at full strength the ink reads at 2:1 on the set where it is most lit, under the 4.5:1 floor' },
+      { what: 'contrast.ink/set', used: '#999999 on the set, unlit', why: 'it reads at 2.53:1, under the 4.5:1 floor' },
+      { what: 'contrast.ink/glass', used: '#999999 on the glass, unlit', why: 'it reads at 2.73:1, under the 4.5:1 floor' },
+    ],
+  })
+})
+
+test('a look file is read as it is: its set goes to the page and the report, its unlit places to the fallbacks, and a bare file still renders', () => {
+  const grey = lookOf('grey')
+  const file = path.join(grey.root, 'look.json')
+  writeFileSync(file, JSON.stringify(grey))
+  const worn = reel.readLook(file)
+  const set = setOfLook(grey)
+  assert.deepEqual(worn.set, set)
+  assert.deepEqual(worn.look.set, set, 'the look the pages wear carries it')
+  // the look file's own fallbacks, then the set's
+  assert.deepEqual(worn.fallbacks, [...grey.fallbacks, ...set.fallbacks])
+  // the report names the set and its source; its fallbacks are the report's own list
+  const { fallbacks, ...named } = set
+  assert.equal(fallbacks.length, 3)
+  assert.deepEqual(reel.lookReport(worn).set, named)
+  // a render in no look file wears grimoire's set, named the same way
+  const { fallbacks: none, ...own } = reel.setOf(G)
+  assert.deepEqual(none, [])
+  assert.deepEqual(reel.lookReport(null), { lookFile: null, faces: [], contrast: null, set: own })
+
+  // a bare look file, with its tokens and root alone (no fallbacks, no contrasts, no faces): every token is its own
+  const dark = lookOf('dark')
+  const bare = path.join(dark.root, 'bare.json')
+  writeFileSync(bare, JSON.stringify({ schema: 1, name: 'bare', root: dark.root, look: dark.look }))
+  const plain = reel.readLook(bare)
+  assert.deepEqual(plain.set, reel.setOf({ ...dark.look, name: 'bare' }))
+  assert.deepEqual(plain.fallbacks, [])
+  assert.ok(firstPage(plain.look).includes(DARK_GLASS), 'its page is drawn as a dark set')
 })
 
 test('reel look writes the look file and names its fallbacks; a call or a file it cannot read is refused', async () => {
