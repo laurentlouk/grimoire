@@ -78,7 +78,7 @@ import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, l
 import type { WornLook } from './look.ts'
 import { GRIMOIRE_LOOK, chapterHtml, lookCss } from './scenes.ts'
 import { stage } from './stage.ts'
-import { CLIP_AT, FPS, HEADING_AT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, WORD_RISE, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, wordTimes } from './timing.ts'
+import { AFTER_ITEMS, CLIP_AT, FPS, HEADING_AT, ITEM_IN, ITEM_STEP, MOVE, PAGE_HEIGHT, PAGE_WIDTH, TITLE_BEAT, VOICE_AT, WORD_RISE, chapterSpans, ffmetadata, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
 import { factsOutMain, rowLine } from './facts-out.ts'
@@ -92,11 +92,14 @@ import { KOKORO_ENV, KOKORO_SCRIPT, batchTimeoutMs, findKokoro, lineKey, readCac
 
 export {
   Browser,
+  AFTER_ITEMS,
   CLIP_AT,
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,
+  ITEM_IN,
+  ITEM_STEP,
   KOKORO_ENV,
   KOKORO_SCRIPT,
   LOOK_USAGE,

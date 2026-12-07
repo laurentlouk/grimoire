@@ -54,22 +54,23 @@ test('the director: a title beat, then the beats in reading order; a push after 
   const [chapter] = chaptersOf(story)
   const { beats, moves } = reel.stage(chapter, 10)
   // [scene, kind, x, y, start, end, reveal, arrive, leave], in pixels of the field and seconds of the chapter:
-  // each beat 380 px after the last one's 1920, 300 px up or down on a push or a pull, level on a pan
+  // each beat 380 px after the last one's 1920, 300 px up or down on a push or a pull, level on a pan. With no line,
+  // a beat of words lasts until its one item is in, and a breath: 0.7 + 0.77 + 0.48 + 0.75 = 2.7 s
   assert.deepEqual(beats.map((b) => [b.scene, b.kind, b.x, b.y, b.start, b.end, b.reveal, b.arrive, b.leave]), [
     [null, 'chapter', 0, 0, 0, 1.6, 0, null, 1.6], // the chapter's title, 1.6 s, with no move into it
-    [0, 'points', 2300, 300, 1.6, 4.1, 2.3, 1.6, 4.1], // its words show 0.7 s into the move
-    [1, 'decision', 4600, 0, 4.1, 6.6, 4.8, 4.1, 6.6],
-    [2, 'bars', 6900, 0, 6.6, 9.1, 7.7, 6.6, 9.1], // a diagram fades in once the camera has parked, 1.1 s in
-    [3, 'stills', 9200, 300, 9.1, 11.6, 9.8, 9.1, 11.6],
-    [4, 'status', 11500, 0, 11.6, 14.1, 12.3, 11.6, null],
+    [0, 'points', 2300, 300, 1.6, 4.3, 2.3, 1.6, 4.3], // its words show 0.7 s into the move
+    [1, 'decision', 4600, 0, 4.3, 7, 5, 4.3, 7],
+    [2, 'bars', 6900, 0, 7, 9.5, 8.1, 7, 9.5], // a diagram fades in once the camera has parked, 1.1 s in
+    [3, 'stills', 9200, 300, 9.5, 12, 10.2, 9.5, 12],
+    [4, 'status', 11500, 0, 12, 14.7, 12.7, 12, null],
   ])
   // [kind, at, sec, from, to]: one move into each beat but the first
   assert.deepEqual(moves.map((m) => [m.kind, m.at, m.sec, m.from, m.to]), [
     ['push', 1.6, 1.1, 0, 1], // the camera pushes from the title into the first beat
-    ['pull', 4.1, 1.1, 1, 2],
-    ['pan', 6.6, 1.1, 2, 3], // onto a diagram: straight, level
-    ['push', 9.1, 1.1, 3, 4], // onto a screen
-    ['pull', 11.6, 1.1, 4, 5],
+    ['pull', 4.3, 1.1, 1, 2],
+    ['pan', 7, 1.1, 2, 3], // onto a diagram: straight, level
+    ['push', 9.5, 1.1, 3, 4], // onto a screen
+    ['pull', 12, 1.1, 4, 5],
   ])
 })
 
@@ -82,7 +83,7 @@ test('the director: a chapter that opens on a title scene has no title beat and 
   const first = reel.stage(a, 10)
   assert.deepEqual(first.beats.map((x) => [x.scene, x.kind, x.x, x.y, x.start, x.end, x.reveal, x.arrive, x.leave]), [
     [0, 'title', 0, 0, 0, 2.5, 0, null, 2.5], // shown at once
-    [1, 'points', 2300, 300, 2.5, 5, 3.2, 2.5, null],
+    [1, 'points', 2300, 300, 2.5, 5.2, 3.2, 2.5, null],
   ])
   assert.deepEqual(first.moves.map((m) => [m.kind, m.at, m.from, m.to]), [['push', 2.5, 0, 1]])
   // its times are the chapter's: the second chapter starts at 0 again
@@ -162,6 +163,34 @@ test('a heading reveals word by word, each word rising out of a blur from the be
   assert.ok(html.includes('@keyframes word{from{opacity:0;transform:translateY(30px);filter:blur(10px)}}'))
 })
 
+test('a list\'s items appear on the line\'s sentences, item i at sentence i, once the heading is in; the rest 0.15 s apart, then the pill or the footer', () => {
+  const story = { title: 'Items', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    // three items and two sentences
+    { kind: 'points', persona: 'po', heading: 'What we *streamed*', points: ['Rows', 'Pages', 'Files'], pill: { text: 'Shipped', tone: 'green' }, say: 'We streamed the rows. Then the pages followed them, one by one.' },
+    { kind: 'status', heading: 'Built', rows: [{ mark: 'done', text: 'Done' }, { mark: 'missing', text: 'Missing', why: 'a reason' }] },
+    { kind: 'ask', persona: 'qa', heading: 'Your call', items: ['A', 'B'], footer: 'Pick one', say: 'Pick A. Or pick B, which waits.' },
+  ] }] }
+  const [{ own, html }] = chapterPages(story)
+  // the points read at a reading pace: sentence 1 from 0 s to 1.538 s, sentence 2 from 1.758 s, each said 0.9 s into the
+  // beat, 0.2 s after its reveal. The heading is in at 0.37 + 0.62 = 0.99 s, after sentence 1 starts: item 1 then;
+  // item 2 at sentence 2 (1.958 s); item 3 0.15 s later; the pill 0.6 s after it
+  assert.deepEqual(own[0].parts.map((p) => p.start), [0, 1.758])
+  assert.equal(
+    beatOf(html, 0).replace(/<h2>.*<\/h2>/, '<h2>…</h2>'),
+    '<section class="beat k-points" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards,defocus 1.100s ease-in 8.100s forwards"><main class="stage" data-t0="2.300"><h2>…</h2>\n' +
+      '<ul><li class="item" style="--d:0.990s">Rows</li><li class="item" style="--d:1.958s">Pages</li><li class="item" style="--d:2.108s">Files</li></ul>\n' +
+      '<span class="pill pop" style="background:var(--green);color:var(--on-green);--d:2.708s">Shipped</span></main></section>',
+  )
+  // no line: each row 0.15 s apart from the heading in (0.77 s)
+  assert.ok(beatOf(html, 1).includes('<div class="rows"><div class="r item" style="--d:0.770s">'), beatOf(html, 1))
+  assert.ok(beatOf(html, 1).includes('<div class="r item" style="--d:0.920s">'), beatOf(html, 1))
+  // the ask: two sentences, an item at each, the first once the heading is in (0.88 s); the footer 0.6 s after the last
+  assert.deepEqual(own[2].parts.map((p) => p.start), [0, 1.22])
+  assert.ok(beatOf(html, 2).includes('<ul><li class="item" style="--d:0.880s"><i></i>A</li><li class="item" style="--d:1.420s"><i></i>B</li></ul><p class="foot fade" style="--d:2.020s">Pick one</p>'), beatOf(html, 2))
+  // an item slides in over 0.48 s from its own delay
+  assert.ok(html.includes('.item{animation:slide 0.48s cubic-bezier(.2,.8,.2,1) var(--d) both}'))
+})
+
 /** A move's keyframes: each step's [percent, x, y, scale]. */
 function stepsOf(html, i) {
   const body = new RegExp(`@keyframes cam${i}\\{((?:[\\d.]+%\\{[^}]*\\})+)\\}`).exec(html)?.[1] ?? ''
@@ -208,12 +237,12 @@ test('a diagram is still: one plain fade once the camera parks, its bars at thei
   )
   assert.equal(
     beatOf(close.html, 9),
-    '<section class="beat k-stats" data-beat="9" style="left:4600px;top:300px;animation:focus 1.100s ease-out 4.100s backwards,defocus 1.100s ease-in 6.600s forwards"><main class="stage still" data-t0="5.200"><h2>Stats</h2><div class="grid" style="--k:2"><div class="stat" style="--k2:var(--slate)"><div class="v">42<small>k</small></div><div class="l">tokens</div></div><div class="stat" style="--k2:var(--amber)"><div class="v">3:30</div><div class="l">minutes</div></div></div></main></section>',
+    '<section class="beat k-stats" data-beat="9" style="left:4600px;top:300px;animation:focus 1.100s ease-out 4.600s backwards,defocus 1.100s ease-in 7.100s forwards"><main class="stage still" data-t0="5.700"><h2>Stats</h2><div class="grid" style="--k:2"><div class="stat" style="--k2:var(--slate)"><div class="v">42<small>k</small></div><div class="l">tokens</div></div><div class="stat" style="--k2:var(--amber)"><div class="v">3:30</div><div class="l">minutes</div></div></div></main></section>',
   )
   // nothing counts up: no animated number anywhere
   for (const { html } of [middle, close]) assert.doesNotMatch(html, /@property|counter\(|class="num/)
   // an html scene is a diagram too: its own markup, faded in once parked, its CSS kept to its beat
-  assert.equal(beatOf(close.html, 11), '<section class="beat k-html" data-beat="11" style="left:9200px;top:0px;animation:focus 1.100s ease-out 9.300s backwards"><main class="stage still" data-t0="10.400"><h2 class="in">Free <em>html</em></h2></main></section>')
+  assert.equal(beatOf(close.html, 11), '<section class="beat k-html" data-beat="11" style="left:9200px;top:0px;animation:focus 1.100s ease-out 10.700s backwards"><main class="stage still" data-t0="11.800"><h2 class="in">Free <em>html</em></h2></main></section>')
   assert.ok(close.html.includes('@scope ([data-beat="11"]){h2{color:var(--amber)}}'))
   // its keyframes are lifted out of the scope, where Chrome reads them
   const spin = { title: 'H', chapters: [{ id: 'h', title: 'H', scenes: [{ kind: 'html', html: '<h2>Spin</h2>', css: '@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(90deg)}}h2{animation:spin 1s both}' }] }] }

@@ -20,20 +20,21 @@ import { CHROME, FIXTURES, HAS_FFMPEG, REEL, makeClip, needs, probe, reel, rende
 const skip = needs(CHROME !== null, 'a Chrome (or REEL_CHROME)') || needs(HAS_FFMPEG, 'FFmpeg')
 
 // Each scene's frames at 10 fps, by the timing's rules, with the fake voices' 1 s sentences. A line
-// starts 0.9 s into its beat and is followed by 0.75 s; a chapter that does not open on a title scene
-// opens on its title beat, 1.6 s, counted in its first scene:
+// starts 0.9 s into its beat and is followed by 0.75 s; a beat of words lasts at least until its last
+// reveal is done, and 0.75 s more; a chapter that does not open on a title scene opens on its title
+// beat, 1.6 s, counted in its first scene:
 const EXPECTED = [
   39, // title: two sentences, 2.22 s, from 0.9 s, then 0.75 s: 3.87 s
-  27, // points: one sentence, 1 s: 2.65 s
+  34, // points: its words show 0.7 s in; items at 0.88 and 1.03 s, the pill at 1.63 s, popped by 1.99 s: 0.7 + 1.99 + 0.75 = 3.44 s
   46, // decision: the title beat, then no line and a hold of 3 s
   25, // bars: no line, so the shortest scene, 2.5 s
   32, // flow: its line fails, so it is silent, read at 2.6 words a second: 1.538 s, so 3.188 s
   49, // compare: A's 1 s then B's 2 s, from 1.3 s, the last frame held 0.6 s: 4.9 s
   29, // clip: 1 s, so 2.9 s
   25, // stills: no line, and two phone screens, which do not pan
-  41, // status: the title beat, then 2.5 s
+  46, // status: the title beat, then its three rows from its heading in (0.77 s), 0.15 s apart, in by 1.55 s: 3 s
   25, // stats
-  27, // ask: one sentence
+  36, // ask: items at 0.88 and 1.03 s, the footer at 1.63 s, faded in by 2.13 s: 3.58 s
   25, // html
 ]
 /**
@@ -41,7 +42,7 @@ const EXPECTED = [
  * its move (at once for the opening title), the first 0.15 s later, the next 0.11 s apart, each risen
  * 0.62 s after it starts. A diagram's fade is done 0.5 s after it parks, a screen's when it parks.
  */
-const SETTLED = [1, 5.5, 9.8, 12.8, 15.3, 18, 22.9, 25.8, 30.3, 32.9, 35.4, 38.1]
+const SETTLED = [1, 5.5, 10.5, 13.5, 16, 18.7, 23.6, 26.5, 31, 34.1, 36.6, 40.2]
 /** The share of frames a render of this fixture captures, at most (0.659 measured): its beats are short and their reveals dense; a parked camera's frames are held. */
 const CAPTURED_SHARE = 0.7
 
@@ -71,13 +72,13 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
       [{ text: 'Only one.', start: 4.8, end: 5.8 }],
       [],
       [],
-      [{ text: 'This line fails (fail).', start: 14.6, end: 16.138 }],
+      [{ text: 'This line fails (fail).', start: 15.3, end: 16.838 }],
       [],
       [],
       [],
       [],
       [],
-      [{ text: 'Your call.', start: 34.7, end: 35.7 }],
+      [{ text: 'Your call.', start: 35.9, end: 36.9 }],
       [],
     ])
 
@@ -88,12 +89,12 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.equal(p.streams.filter((s) => s.codec_type === 'audio').length, 1)
     assert.deepEqual(
       p.chapters.map((c) => [c.tags.title, Number(c.start_time), Number(c.end_time)]),
-      [['The opening', 0, 6.6], ['The middle; with = and #', 6.6, 27.2], ['The close', 27.2, 39]],
+      [['The opening', 0, 7.3], ['The middle; with = and #', 7.3, 27.9], ['The close', 27.9, 41.1]],
     )
     // one page and one segment per chapter, joined with a cut: no dip to black on either side of a chapter's start
     assert.deepEqual(readdirSync(path.join(work, 'chapters')).sort(), ['00.html', '01.html', '02.html'])
     assert.deepEqual(readdirSync(path.join(work, 'seg')).filter((f) => f.endsWith('.mp4')).sort(), ['00.mp4', '01.mp4', '02.mp4'])
-    for (const at of [6.5, 6.6, 27.1, 27.2]) assert.ok(meanLuma(out, at, [640, 360]) > 120, `the frame at ${at} s is dark: ${meanLuma(out, at, [640, 360])}`)
+    for (const at of [7.2, 7.3, 27.8, 27.9]) assert.ok(meanLuma(out, at, [640, 360]) > 120, `the frame at ${at} s is dark: ${meanLuma(out, at, [640, 360])}`)
 
     // the silent line: named in the report, with its reason, and its caption still on its page
     assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kokoro failed on this line: the fake voice fails on (fail)' }])

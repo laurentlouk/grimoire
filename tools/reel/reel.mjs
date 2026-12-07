@@ -484,11 +484,20 @@ const WORD_STEP = 0.11
 const WORDS_SPAN = 0.6
 /** Seconds a word takes to rise out of its blur. */
 const WORD_RISE = 0.62
+/** Seconds an item (a point, a row, an ask's item, a decision's reason) takes to slide in. */
+const ITEM_IN = 0.48
+/** Seconds between two items with no sentence of their own: the stagger they always had. */
+const ITEM_STEP = 0.15
+/** Seconds after the last item when what follows it shows: a pill, or an ask's footer. */
+const AFTER_ITEMS = 0.6
+/** Seconds a plain fade (a sub, a footer) and a pill's pop last. */
+const FADE = 0.5
+const POP = 0.36
 /** Seconds a diagram's one plain fade lasts, from the moment the camera parks. */
 const DIAGRAM_IN = 0.5
 /** Seconds a screen's fade lasts, from its reveal. */
 const SCREEN_IN = 0.4
-/** Seconds of breath after a line. */
+/** Seconds of breath after a line, or after a beat's last reveal. */
 const TAIL = 0.75
 /** The shortest scene, in seconds: its move included. */
 const MIN_SCENE = 2.5
@@ -535,13 +544,14 @@ const round3 = (x) => Math.round(x * 1000) / 1000
 
 /**
  * A beat's length in seconds, its move included: as long as its line (from VOICE_AT, with a breath
- * after) or its longest clip (from CLIP_AT, its last frame held a moment), and never less than its
- * hold or the shortest scene.
+ * after), its longest clip (from CLIP_AT, its last frame held a moment) or its reveals (`shown`: the
+ * second its last one is done, with a breath after), and never less than its hold or the shortest
+ * scene.
  */
-function sceneSeconds({ voiceSec, clipSecs, hold }) {
+function sceneSeconds({ voiceSec, clipSecs, hold, shown = 0 }) {
   const voice = voiceSec > 0 ? VOICE_AT + voiceSec + TAIL : 0
   const clip = clipSecs.length > 0 ? CLIP_AT + Math.max(...clipSecs) + CLIP_TAIL : 0
-  return Math.max(MIN_SCENE, hold ?? 0, voice, clip)
+  return Math.max(MIN_SCENE, hold ?? 0, voice, clip, shown > 0 ? round3(shown + TAIL) : 0)
 }
 
 /** When each word of a line starts to rise, from `at`: WORD_STEP apart, or closer so the last starts within WORDS_SPAN. */
@@ -549,6 +559,22 @@ function wordTimes(line, at) {
   const n = line.split(/\s+/).filter(Boolean).length
   const step = n > 1 ? Math.min(WORD_STEP, WORDS_SPAN / (n - 1)) : 0
   return Array.from({ length: n }, (_, i) => round3(at + i * step))
+}
+
+/**
+ * When each of `count` items shows: item i at the start of sentence i of the line (`said`, from the
+ * reveal), but never before the heading is in (`from`) nor sooner than ITEM_STEP after the item before.
+ * An item past the line's sentences comes ITEM_STEP after the one before.
+ */
+function itemTimes(parts, count, from, said) {
+  const out = []
+  let before = from - ITEM_STEP
+  for (let i = 0; i < count; i++) {
+    const part = parts[i]
+    before = round3(Math.max(before + ITEM_STEP, part ? said + part.start : 0))
+    out.push(before)
+  }
+  return out
 }
 
 /** The heading a beat reveals word by word (spec D3): a decision's is its question. Diagrams (D4) and screens (D5) have none. */
@@ -566,12 +592,31 @@ function headingOf(scene) {
   }
 }
 
-/** The reveals of a beat whose words move; null for a diagram or a screen, which show as one. */
+/**
+ * The reveals of a beat whose words move (spec D3); null for a diagram or a screen, which show as one.
+ * Its heading word by word, then its items on the line's sentences, then what comes last.
+ */
 function revealsOf(t) {
-  const heading = headingOf(t.scene)
+  const s = t.scene
+  const heading = headingOf(s)
   if (heading === null) return null
   const words = wordTimes(heading, HEADING_AT)
-  return { words, headingIn: round3((words.at(-1) ?? HEADING_AT) + WORD_RISE) }
+  const headingIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
+  const said = round3(VOICE_AT - revealAt(s.kind, t.moves))
+  const list = s.kind === 'points' ? s.points : s.kind === 'status' ? s.rows : s.kind === 'ask' ? s.items : s.kind === 'decision' ? s.why : []
+  const items = itemTimes(t.parts, list.length, headingIn, said)
+  const lastItem = items.at(-1) ?? headingIn
+  const after = round3(lastItem + AFTER_ITEMS)
+  // what comes last, and how long it takes
+  const [last, takes] = s.kind === 'title' && s.sub ? [headingIn, FADE] : s.kind === 'points' && s.pill ? [after, POP] : s.kind === 'ask' && s.footer ? [after, FADE] : [null, 0]
+  const done = round3(Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, last === null ? 0 : last + takes))
+  return { words, headingIn, items, last, done }
+}
+
+/** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */
+function shownAt(t) {
+  const r = revealsOf(t)
+  return r === null ? 0 : round3(revealAt(t.scene.kind, t.moves) + r.done)
 }
 
 /** Seconds into a beat when its body starts to show: its words and its screen before the camera parks, a diagram once it has. A chapter's first beat shows at once. */
@@ -599,7 +644,7 @@ function layout(scenes, fps) {
     t.lead = opens && t.scene.kind !== 'title' ? Math.round(TITLE_BEAT * fps) : 0
     t.moves = !opens || t.lead > 0
     const clipSecs = t.scene.kind === 'compare' ? [t.clips.reduce((sum, k) => sum + k.sec, 0)] : t.clips.map((k) => k.sec)
-    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold }) * fps)
+    t.frames = t.lead + Math.round(sceneSeconds({ voiceSec: t.voiceSec, clipSecs, hold: t.scene.hold, shown: shownAt(t) }) * fps)
     t.start = start
     t.settled = start + t.lead + Math.round(settledAt(t) * fps)
     start += t.frames
@@ -1392,8 +1437,10 @@ const md = (s) => esc(s).replace(/\*([^*]+)\*/g, '<em>$1</em>')
 const TONE = { red: 'var(--red)', slate: 'var(--slate)', amber: 'var(--amber)', green: 'var(--green)', violet: 'var(--violet)', mute: 'var(--mute)' }
 /** What is drawn on each tone. */
 const ON_TONE = { red: 'var(--on-red)', slate: 'var(--on-slate)', amber: 'var(--on-amber)', green: 'var(--on-green)', violet: 'var(--on-violet)', mute: 'var(--on-mute)' }
-/** A pill: its text on its tone. */
-const pillOf = (text, tone, delay) => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${delay}s">${esc(text)}</span>`
+/** A second from a beat's reveal, as a CSS time. */
+const at = (sec) => `${sec.toFixed(3)}s`
+/** A pill: its text on its tone, popping in at its second. */
+const pillOf = (text, tone, delay) => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${at(delay)}">${esc(text)}</span>`
 
 /** The look's tokens as CSS variables, after its own faces. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
 function lookCss(look) {
@@ -1439,8 +1486,9 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .glass{background:color-mix(in srgb,var(--panel) 66%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
 .in{animation:rise .62s ${EASE} both;animation-delay:calc(var(--i,0) * 110ms + 80ms)}
 .slide{animation:slide .48s ${EASE} both;animation-delay:calc(var(--i,0) * 150ms + 350ms)}
-.pop{animation:pop .36s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,1s)}
-.fade{animation:fade .5s ease-out both;animation-delay:var(--d,.3s)}
+.item{animation:slide ${ITEM_IN}s ${EASE} var(--d) both}
+.pop{animation:pop ${POP}s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,1s)}
+.fade{animation:fade ${FADE}s ease-out both;animation-delay:var(--d,.3s)}
 @keyframes rise{from{opacity:0;transform:translateY(30px)}}
 @keyframes slide{from{opacity:0;transform:translateX(-32px)}}
 @keyframes pop{from{opacity:0;transform:scale(.82)}}
@@ -1583,14 +1631,15 @@ const clipBox = (k, area) => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH
 
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s, t, b, area) {
-  const r = revealsOf(t) ?? { words: [], headingIn: 0 }
+  const r = revealsOf(t) ?? { words: [], headingIn: 0, items: [], last: null, done: 0 }
+  const item = (i) => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
     case 'title':
-      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${s.sub ? `<p class="sub fade" style="--d:${r.headingIn.toFixed(3)}s">${md(s.sub)}</p>` : ''}`
+      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${s.sub ? `<p class="sub fade" style="--d:${at(r.last ?? 0)}">${md(s.sub)}</p>` : ''}`
     case 'points':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2>
-<ul>${s.points.map((p, i) => `<li class="slide" style="--i:${i}">${md(p)}</li>`).join('')}</ul>
-${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}`
+<ul>${s.points.map((p, i) => `<li class="item" ${item(i)}>${md(p)}</li>`).join('')}</ul>
+${s.pill ? pillOf(s.pill.text, s.pill.tone, r.last ?? 0) : ''}`
     case 'decision': {
       const d = 0.6 + s.why.length * 0.15
       const pill = s.yours
@@ -1627,14 +1676,14 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
       return stillsBody(s, t, b, area)
     case 'status':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2><div class="rows">${s.rows
-        .map((r, i) => `<div class="r slide" style="--i:${i}">${markOf(r.mark)}<div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
+        .map((row, i) => `<div class="r item" ${item(i)}>${markOf(row.mark)}<div><b>${md(row.text)}</b>${row.why ? `<span>${md(row.why)}</span>` : ''}</div></div>`)
         .join('')}</div>`
     case 'stats':
       return `${labelOf(s.label, false)}${s.heading ? `<h2>${md(s.heading)}</h2>` : ''}<div class="grid" style="--k:${s.items.length}">${s.items
         .map((it) => `<div class="stat" style="--k2:${TONE[it.tone ?? 'slate']}"><div class="v">${esc(it.value)}${it.unit ? `<small>${esc(it.unit)}</small>` : ''}</div><div class="l">${md(it.label)}</div></div>`)
         .join('')}</div>`
     case 'ask':
-      return `<h2>${wordsOf(s.heading, r.words)}</h2><ul>${s.items.map((it, i) => `<li class="slide" style="--i:${i}"><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${0.5 + s.items.length * 0.15}s">${md(s.footer)}</p>` : ''}`
+      return `<h2>${wordsOf(s.heading, r.words)}</h2><ul>${s.items.map((it, i) => `<li class="item" ${item(i)}><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${at(r.last ?? 0)}">${md(s.footer)}</p>` : ''}`
     case 'html':
       return s.html
   }
@@ -6128,11 +6177,14 @@ import { execFileSync } from 'node:child_process'
 
 export {
   Browser,
+  AFTER_ITEMS,
   CLIP_AT,
   DEFAULT_PERSONAS,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,
+  ITEM_IN,
+  ITEM_STEP,
   KOKORO_ENV,
   KOKORO_SCRIPT,
   LOOK_USAGE,
@@ -6664,4 +6716,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e93a2c90f3aec776d27bce8d37de9e546553920420f04ac53d86adc1f7907ad4 · body aa169a64c02e24425d72b745b9b829804e70101061f4a69ca1cd3f98eff6a83a · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 8f99164d24d6547cc6fc10a812bb57580aef8cb50b4a6108a8098d9f83c520bc · body 2325fdb9a3d9fa5b61db41fa3db1f93ccde6c8a42c1c000271545666eedc1084 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

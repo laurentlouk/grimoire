@@ -35,16 +35,18 @@ const STAGED = {
 
 test('layout: a move opens every beat but its chapter\'s first, and a chapter that opens on another kind than a title gets a title beat', () => {
   const scenes = reel.planScenes(STAGED, '/')
-  assert.equal(reel.layout(scenes, 10), 116)
+  assert.equal(reel.layout(scenes, 10), 118)
   // [start, frames, lead (the title beat's frames), moves, settled], in frames at 10 fps, with no line:
   assert.deepEqual(scenes.map((t) => [t.start, t.frames, t.lead, t.moves, t.settled]), [
-    [0, 25, 0, false, 8], // the chapter's first beat: no move; the shortest scene, 2.5 s; its heading in 0.8 s after it shows
-    [25, 25, 0, true, 40], // a move of 1.1 s; its words show 0.7 s in and its heading is in 0.8 s later: 1.5 s
-    [50, 41, 16, true, 82], // the title beat (1.6 s), then a move; a diagram fades in once parked, over 0.5 s: 1.6 s after its beat
-    [91, 25, 0, true, 102], // a screen shows 0.7 s in, over 0.4 s: settled when the camera parks, 1.1 s
+    [0, 25, 0, false, 8], // the chapter's first beat: no move; the shortest scene, 2.5 s; its one word in 0.15 + 0.62 s after it shows
+    // a move of 1.1 s; its words show 0.7 s in and its heading is in 0.77 s later: 1.47 s. Its one item slides in then,
+    // over 0.48 s, and a breath of 0.75 s follows: 0.7 + 0.77 + 0.48 + 0.75 = 2.7 s
+    [25, 27, 0, true, 40],
+    [52, 41, 16, true, 84], // the title beat (1.6 s), then a move; a diagram fades in once parked, over 0.5 s: 1.6 s after its beat
+    [93, 25, 0, true, 104], // a screen shows 0.7 s in, over 0.4 s: settled when the camera parks, 1.1 s
   ])
   // each chapter starts at its title beat
-  assert.deepEqual(reel.chapterSpans(scenes, ['A', 'B'], 10), [{ title: 'A', start: 0, end: 5000 }, { title: 'B', start: 5000, end: 11600 }])
+  assert.deepEqual(reel.chapterSpans(scenes, ['A', 'B'], 10), [{ title: 'A', start: 0, end: 5200 }, { title: 'B', start: 5200, end: 11800 }])
   assert.equal(reel.MOVE, 1.1)
   assert.equal(reel.TITLE_BEAT, 1.6)
 })
@@ -80,6 +82,57 @@ test('a heading reveals word by word, 0.11 s apart and all within 0.6 s; its bea
   const flat = reel.planScenes(STAGED, '/')
   reel.layout(flat, 10)
   assert.deepEqual(flat.map((t) => reel.revealsOf(t)?.words ?? null), [[0.15], [0.15], null, null])
+})
+
+/** A line's parts as a voice says them: each sentence `sec` long, 0.22 s apart. */
+const said = (...secs) => {
+  let at = 0
+  return secs.map((sec, i) => {
+    if (i > 0) at += 0.22
+    const part = { text: `Sentence ${i + 1}.`, start: Math.round(at * 1000) / 1000, end: Math.round((at + sec) * 1000) / 1000 }
+    at += sec
+    return part
+  })
+}
+
+test('items appear at the start of the line\'s sentences, item i at sentence i, never before the heading is in; past the sentences, 0.15 s apart', () => {
+  assert.equal(reel.ITEM_STEP, 0.15)
+  assert.equal(reel.ITEM_IN, 0.48)
+  assert.equal(reel.AFTER_ITEMS, 0.6)
+  const story = { title: 'Items', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'points', heading: 'Three short words', points: ['One', 'Two', 'Three'], pill: { text: 'Pill', tone: 'green' } },
+    { kind: 'status', heading: 'Rows', rows: ['done', 'other', 'missing', 'stop'].map((mark) => ({ mark, text: mark })) },
+    { kind: 'ask', heading: 'Your call', items: ['A', 'B', 'Neither'], footer: 'Pick one' },
+    { kind: 'points', heading: 'Quiet', points: ['One', 'Two', 'Three'] },
+  ] }] }
+  const scenes = reel.planScenes(story, '/')
+  scenes[0].parts = said(1, 1) // two sentences, three items
+  scenes[1].parts = said(2, 1.4, 1.6, 1) // a sentence per row
+  scenes[2].parts = said(0.3, 0.4, 2) // short sentences: the heading is not in yet
+  for (const t of scenes) t.voiceSec = t.parts.at(-1)?.end ?? 0
+  reel.layout(scenes, 10)
+  // a list's beat always opens with a move: its words show 0.7 s in, and its line starts 0.9 s in, 0.2 s after
+  // the reveal. Each scene's [heading in, items, what comes last, done], in seconds from its reveal:
+  assert.deepEqual(scenes.map((t) => { const r = reel.revealsOf(t); return [r.headingIn, r.items, r.last, r.done] }), [
+    // the heading is in at 0.99 s, after sentence 1 (0.2 s): item 1 waits for it. Item 2 at sentence 2 (0.2 + 1.22 s);
+    // item 3 has no sentence: 0.15 s after item 2. The pill 0.6 s after the last item, done once it has popped (0.36 s)
+    [0.99, [0.99, 1.42, 1.57], 2.17, 2.53],
+    // a sentence per row: 0.2, 2.42, 4.04 and 5.86 s, the first once the heading is in (0.77 s); done once the last has slid in (0.48 s)
+    [0.77, [0.77, 2.42, 4.04, 5.86], null, 6.34],
+    // two sentences start before the heading is in (0.88 s): the first item then, the second 0.15 s after it; the third
+    // at its sentence (1.34 s). The footer 0.6 s after the last item, done once it has faded in (0.5 s)
+    [0.88, [0.88, 1.03, 1.34], 1.94, 2.44],
+    // no line: from the heading in, 0.15 s apart
+    [0.77, [0.77, 0.92, 1.07], null, 1.55],
+  ])
+  // a beat lasts as long as its line, or until its last reveal is done and a breath (0.75 s) after it, whichever is longer.
+  // In frames at 10 fps, the first scene's title beat (16 frames) included:
+  assert.deepEqual(scenes.map((t) => t.frames), [
+    56, // the reveals: 0.7 + 2.53 + 0.75 = 3.98 s, longer than the line: 0.9 + 2.22 + 0.75 = 3.87 s
+    83, // the line: 0.9 + 6.66 + 0.75 = 8.31 s
+    48, // the line: 0.9 + 3.14 + 0.75 = 4.79 s
+    30, // no line: the reveals, 0.7 + 1.55 + 0.75 = 3 s, past the shortest scene's 2.5 s
+  ])
 })
 
 test('layout with a voice: the line starts 0.9 s into its beat, so the beat lasts its line and a breath; settled does not wait for it', () => {

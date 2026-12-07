@@ -12,7 +12,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { STAGE_CSS, cameraRig, focusOf, stage } from './stage.ts'
 import type { StageBeat } from './stage.ts'
-import { CLIP_AT, DIAGRAM_IN, FPS, HEADING_AT, MOVE, PAGE_HEIGHT, PAGE_WIDTH, SCREEN_IN, VOICE_AT, WORD_RISE, isDiagram, isScreen, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
+import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, SCREEN_IN, VOICE_AT, WORD_RISE, isDiagram, isScreen, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
 import type { Reveals } from './timing.ts'
 import type { Mark, Persona, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
 
@@ -80,8 +80,10 @@ const md = (s: string): string => esc(s).replace(/\*([^*]+)\*/g, '<em>$1</em>')
 const TONE: Record<Tone, string> = { red: 'var(--red)', slate: 'var(--slate)', amber: 'var(--amber)', green: 'var(--green)', violet: 'var(--violet)', mute: 'var(--mute)' }
 /** What is drawn on each tone. */
 const ON_TONE: Record<Tone, string> = { red: 'var(--on-red)', slate: 'var(--on-slate)', amber: 'var(--on-amber)', green: 'var(--on-green)', violet: 'var(--on-violet)', mute: 'var(--on-mute)' }
-/** A pill: its text on its tone. */
-const pillOf = (text: string, tone: Tone, delay: number): string => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${delay}s">${esc(text)}</span>`
+/** A second from a beat's reveal, as a CSS time. */
+const at = (sec: number): string => `${sec.toFixed(3)}s`
+/** A pill: its text on its tone, popping in at its second. */
+const pillOf = (text: string, tone: Tone, delay: number): string => `<span class="pill pop" style="background:${TONE[tone]};color:${ON_TONE[tone]};--d:${at(delay)}">${esc(text)}</span>`
 
 /** The look's tokens as CSS variables, after its own faces. A value is a CSS value, so a `;`, `{` or `}` in one is dropped. */
 export function lookCss(look: Look): string {
@@ -129,8 +131,9 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 .glass{background:color-mix(in srgb,var(--panel) 66%,transparent);backdrop-filter:blur(24px) saturate(1.2);border:1px solid color-mix(in srgb,var(--panel) 90%,transparent);box-shadow:0 30px 80px rgba(30,45,80,.12),0 8px 24px rgba(30,45,80,.06);border-radius:28px}
 .in{animation:rise .62s ${EASE} both;animation-delay:calc(var(--i,0) * 110ms + 80ms)}
 .slide{animation:slide .48s ${EASE} both;animation-delay:calc(var(--i,0) * 150ms + 350ms)}
-.pop{animation:pop .36s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,1s)}
-.fade{animation:fade .5s ease-out both;animation-delay:var(--d,.3s)}
+.item{animation:slide ${ITEM_IN}s ${EASE} var(--d) both}
+.pop{animation:pop ${POP}s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,1s)}
+.fade{animation:fade ${FADE}s ease-out both;animation-delay:var(--d,.3s)}
 @keyframes rise{from{opacity:0;transform:translateY(30px)}}
 @keyframes slide{from{opacity:0;transform:translateX(-32px)}}
 @keyframes pop{from{opacity:0;transform:scale(.82)}}
@@ -276,14 +279,15 @@ const clipBox = (k: Timed['clips'][number] | undefined, area: Box): Box => (k?.w
 
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
-  const r: Reveals = revealsOf(t) ?? { words: [], headingIn: 0 }
+  const r: Reveals = revealsOf(t) ?? { words: [], headingIn: 0, items: [], last: null, done: 0 }
+  const item = (i: number): string => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
     case 'title':
-      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${s.sub ? `<p class="sub fade" style="--d:${r.headingIn.toFixed(3)}s">${md(s.sub)}</p>` : ''}`
+      return `<span class="tab in" style="--i:0">${esc(s.tab)}</span><h1>${wordsOf(s.heading, r.words)}</h1>${s.sub ? `<p class="sub fade" style="--d:${at(r.last ?? 0)}">${md(s.sub)}</p>` : ''}`
     case 'points':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2>
-<ul>${s.points.map((p, i) => `<li class="slide" style="--i:${i}">${md(p)}</li>`).join('')}</ul>
-${s.pill ? pillOf(s.pill.text, s.pill.tone, 0.45 + s.points.length * 0.15) : ''}`
+<ul>${s.points.map((p, i) => `<li class="item" ${item(i)}>${md(p)}</li>`).join('')}</ul>
+${s.pill ? pillOf(s.pill.text, s.pill.tone, r.last ?? 0) : ''}`
     case 'decision': {
       const d = 0.6 + s.why.length * 0.15
       const pill = s.yours
@@ -320,14 +324,14 @@ ${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length *
       return stillsBody(s, t, b, area)
     case 'status':
       return `${labelOf(s.label)}<h2>${wordsOf(s.heading, r.words)}</h2><div class="rows">${s.rows
-        .map((r, i) => `<div class="r slide" style="--i:${i}">${markOf(r.mark)}<div><b>${md(r.text)}</b>${r.why ? `<span>${md(r.why)}</span>` : ''}</div></div>`)
+        .map((row, i) => `<div class="r item" ${item(i)}>${markOf(row.mark)}<div><b>${md(row.text)}</b>${row.why ? `<span>${md(row.why)}</span>` : ''}</div></div>`)
         .join('')}</div>`
     case 'stats':
       return `${labelOf(s.label, false)}${s.heading ? `<h2>${md(s.heading)}</h2>` : ''}<div class="grid" style="--k:${s.items.length}">${s.items
         .map((it) => `<div class="stat" style="--k2:${TONE[it.tone ?? 'slate']}"><div class="v">${esc(it.value)}${it.unit ? `<small>${esc(it.unit)}</small>` : ''}</div><div class="l">${md(it.label)}</div></div>`)
         .join('')}</div>`
     case 'ask':
-      return `<h2>${wordsOf(s.heading, r.words)}</h2><ul>${s.items.map((it, i) => `<li class="slide" style="--i:${i}"><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${0.5 + s.items.length * 0.15}s">${md(s.footer)}</p>` : ''}`
+      return `<h2>${wordsOf(s.heading, r.words)}</h2><ul>${s.items.map((it, i) => `<li class="item" ${item(i)}><i></i>${md(it)}</li>`).join('')}</ul>${s.footer ? `<p class="foot fade" style="--d:${at(r.last ?? 0)}">${md(s.footer)}</p>` : ''}`
     case 'html':
       return s.html
   }
