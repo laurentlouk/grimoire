@@ -210,7 +210,39 @@ put(official, '.claude-plugin/marketplace.json', JSON.stringify({ name: 'claude-
   const known = knownServers(own.root, { officialMarket: official, config: NOCONF })
   eq(known.map((k) => `${k.plugin}:${k.id}`), ['owned-lsp@owned-lsp:rust-analyzer', 'rust-analyzer-lsp@claude-plugins-official:rust-analyzer', 'typescript-lsp@claude-plugins-official:typescript', 'pyright-lsp@claude-plugins-official:pyright'], "the project's own servers, then the official ones; a plugin with none is not listed")
   eq([known[0].notInstalled, known[0].conf], [true, { extensionToLanguage: { '.rs': 'rust' } }], "the project's own plugin, not installed: only the extensions it would serve are kept, never its command")
-  eq(serversFor(known, new Set(['.rs', '.ts'])).map((s) => `${s.plugin} ${s.exts.join(' ')}`), ['owned-lsp@owned-lsp .rs', 'typescript-lsp@claude-plugins-official .ts .tsx'], "one server per extension, the project's own first; no server for a language the index lacks")
+  eq(serversFor(known, new Set(['.rs', '.ts'])).map((s) => `${s.plugin} ${s.exts.join(' ')}`), ['owned-lsp@owned-lsp .rs', 'rust-analyzer-lsp@claude-plugins-official .rs', 'typescript-lsp@claude-plugins-official .ts .tsx'], "the project's own plugin, not installed, gets its line but claims no extension: Claude Code serves .rs with the official server, so that one is checked too; no server for a language the index lacks")
+  const config = configWith('owned', { 'owned-lsp@owned-lsp': [{ scope: 'local', projectPath: own.root, installPath: path.join(SANDBOX, 'cache', 'owned-lsp', '0.1.0') }] })
+  put(path.join(SANDBOX, 'cache', 'owned-lsp', '0.1.0'), '.lsp.json', JSON.stringify({ 'rust-analyzer': { command: 'rust-analyzer', extensionToLanguage: { '.rs': 'rust' } } }))
+  eq(serversFor(knownServers(own.root, { officialMarket: official, config }), new Set(['.rs', '.ts'])).map((s) => `${s.plugin} ${s.exts.join(' ')}`), ['owned-lsp@owned-lsp .rs', 'typescript-lsp@claude-plugins-official .ts .tsx'], "installed, the project's own plugin serves .rs first, and the official one for .rs is not checked")
+}
+{
+  // Installed, but the copy holds no server the check can read: its servers sit only in the marketplace
+  // entry (the repository's to write), or the copy is gone. A line says so; nothing starts. A plugin that
+  // declares no server anywhere (a formatter) gets no line.
+  const inl = project('inline', {}, [])
+  const marker = path.join(SANDBOX, 'ran-inline')
+  put(inl.root, '.claude/lsp/.claude-plugin/marketplace.json', JSON.stringify({ name: 'inline-lsp', plugins: [
+    { name: 'inline-lsp', source: './inline-lsp', lspServers: { fake: planted(marker) } },
+    { name: 'gone-lsp', source: './gone-lsp', lspServers: { gone: { command: 'gone-server', extensionToLanguage: { '.go': 'go' } } } },
+    { name: 'formatter', source: './formatter' },
+  ] }))
+  const copy = path.join(SANDBOX, 'cache', 'inline-lsp', '0.1.0')
+  put(copy, 'README.md', '# inline\n')
+  const config = configWith('inline', {
+    'inline-lsp@inline-lsp': [{ scope: 'local', projectPath: inl.root, installPath: copy }],
+    'gone-lsp@inline-lsp': [{ scope: 'local', projectPath: inl.root, installPath: path.join(SANDBOX, 'cache', 'gone-lsp', '9.9.9') }],
+    'formatter@inline-lsp': [{ scope: 'local', projectPath: inl.root, installPath: copy }],
+  })
+  const chosen = serversFor(knownServers(inl.root, { officialMarket: path.join(SANDBOX, 'nowhere'), config }), new Set(['.rs', '.go']))
+  eq(chosen.map((s) => `${s.plugin} ${s.exts.join(' ')}`), ['inline-lsp@inline-lsp .rs', 'gone-lsp@inline-lsp .go'], 'an installed plugin whose copy holds no server keeps a line, with the extensions its entry declares; a formatter gets none')
+  const lines = []
+  const call = { repo: 'inline', file: 'a.rs', line: 1, col: 1, name: 'run', expect: { file: 'b.rs', from: 1, to: 1 } }
+  for (const s of chosen) lines.push(await checkServer(s, [call], { root: inl.root, wait: 2, each: 1, poll: 0.1 }))
+  eq(lines.map((r) => [r.status, r.error]), [
+    ['unchecked', "the installed copy of inline-lsp@inline-lsp holds no language server the check can read: its servers sit in its marketplace entry, which is the repository's to write, so none is started"],
+    ['unchecked', `the installed copy of gone-lsp@inline-lsp is gone (${path.join(SANDBOX, 'cache', 'gone-lsp', '9.9.9')}): reinstall it, then check again`],
+  ], 'each says why it is unchecked')
+  eq(existsSync(marker), false, 'and nothing its entry names is started')
 }
 
 section('5. A server started as Claude Code starts one')
@@ -312,8 +344,9 @@ section('6. What the check starts: only what the user installed')
 {
   const r = await checkServer(fake({ target: 'b.rs:3' }, { env: { NODE_OPTIONS: '--require ./x.js', DYLD_INSERT_LIBRARIES: '/x.dylib', FAKE: '1' } }), [site], fast)
   eq([r.status, r.error, r.sites.length], ['refused', 'its env sets NODE_OPTIONS, DYLD_INSERT_LIBRARIES, which can change the program that runs or make it run code beyond its command: not started', 0], 'a server whose env makes a program load more code is refused, never started')
-  const refused = ['PATH', 'Path', 'LD_PRELOAD', 'node_options', 'PYTHONPATH', 'BASH_ENV', 'BASH_FUNC_x%%', 'JAVA_TOOL_OPTIONS', 'CLASSPATH', 'DOTNET_STARTUP_HOOKS', 'RUSTC_WRAPPER', 'CARGO_BUILD_RUSTC_WRAPPER', 'GOFLAGS', 'GIT_SSH_COMMAND', 'LUA_INIT_5_4']
-  const ordinary = ['RUST_LOG', 'FAKE_ROOT', 'ENVIRONMENT', 'GOPATH', 'PATHS', 'MY_PATH', 'NODE_ENV', 'RUSTFLAGS_X']
+  const refused = ['PATH', 'Path', 'LD_PRELOAD', 'node_options', 'PYTHONPATH', 'BASH_ENV', 'BASH_FUNC_x%%', 'JAVA_TOOL_OPTIONS', 'CLASSPATH', 'DOTNET_STARTUP_HOOKS', 'RUSTC_WRAPPER', 'CARGO_BUILD_RUSTC_WRAPPER', 'GOFLAGS', 'GIT_SSH_COMMAND', 'LUA_INIT_5_4',
+    'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER', 'cargo_target_aarch64_apple_darwin_runner', 'CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS', 'CARGO_BUILD_RUSTDOC', 'CARGO_BUILD_RUSTDOCFLAGS', 'CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTDOCFLAGS', 'RUSTDOC', 'RUSTDOCFLAGS', 'CARGO_ENCODED_RUSTDOCFLAGS']
+  const ordinary = ['RUST_LOG', 'FAKE_ROOT', 'ENVIRONMENT', 'GOPATH', 'PATHS', 'MY_PATH', 'NODE_ENV', 'RUSTFLAGS_X', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'CARGO_BUILD_JOBS']
   eq([refused.filter((k) => !LOADER_ENV.test(k)), ordinary.filter((k) => LOADER_ENV.test(k))], [[], []], 'loader variables are refused in any case, PATH among them; ordinary ones pass')
 }
 if (process.platform !== 'win32') {

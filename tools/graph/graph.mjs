@@ -365,6 +365,7 @@ if (cmd === 'lsp') {
         'syntax-only': () => `syntax only: no call resolved into another file (the first one waited ${wait} s)`,
         failed: (r) => `failed: ${r.error}`,
         'not-installed': (r) => `not installed: ${r.error}`,
+        unchecked: (r) => `unchecked: ${r.error}`,
         refused: (r) => `refused: ${r.error}`,
         'no-calls': () => 'no call the index resolved across files to ask it about',
       }

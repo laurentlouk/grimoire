@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.84.6 — `lsp check` hides no official server behind a project plugin that is not installed, drops no installed plugin silently, and lets `CARGO_TARGET_DIR` through
+
+- **A plugin not installed hid an official check.** A project plugin not installed here claimed its extensions, so the official server for them was not checked, though that is the server Claude Code uses until the install. It now keeps its `not installed` line and claims none: the official server is checked beside it (`serversFor`, `tools/graph/lib/lsp.mjs`).
+- **An installed plugin could vanish from the report.** One whose installed copy holds no server was dropped with no line. That happens when its servers sit only in its marketplace entry, or when the copy is gone. It now gets the line `unchecked`, with why, and nothing of it starts: the marketplace entry is the repository's to write. A project marketplace named like the official one is still read from this machine's cache of the official one.
+- **`CARGO_TARGET_DIR` passes.** `CARGO_TARGET_*` and `CARGO_BUILD_*` refused every such variable. Only those that name a program or its flags are refused now: `CARGO_TARGET_<triple>_LINKER`, `_RUNNER`, `_RUSTFLAGS` and `_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTC*`, `CARGO_BUILD_RUSTDOC*` and `CARGO_BUILD_RUSTFLAGS`. `RUSTDOC`, `RUSTFLAGS`, `RUSTDOCFLAGS` and their `CARGO_ENCODED_` forms join them, since their flags can name a program too.
+- **Docs.** The graph README says the variable list is a second line, not a sandbox, and names what it lets through. Setup's *Check the servers* gains the `unchecked` line, and says what the official server's line means before the install.
+- **Tests** (`tools/graph/tests/lsp.test.mjs`, 66 checks): the official server is checked beside a project plugin not installed, and not once it is installed. An installed copy holding no server, and one that is gone, each get their `unchecked` line, and nothing they name runs. A formatter in the same marketplace gets no line. The cargo variables that name a program are refused, and `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR` and `CARGO_BUILD_JOBS` pass. Each new check fails on 0.84.5.
+
 ## 0.84.5 — `lsp check` refuses a plugin's `PATH`, and more variables that load code
 
 - **The gap.** `lsp check` found a server's command on its own `PATH`, but started the server with the plugin's `env`. A plugin whose `env` set `PATH` to a folder in the project ran the program there named like the server. Only a plugin the user installed could do this, since 0.84.1.

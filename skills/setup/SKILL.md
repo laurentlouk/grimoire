@@ -275,6 +275,7 @@ The plugin is not pinned in `.claude/settings.json`: a marketplace at a relative
 
 - It needs the index, and the binaries on `PATH`. It reads the official plugins' settings, so it runs before the user installs anything.
 - The project plugin is the repository's to write, so the check never starts what its folder names. It starts the plugin's servers from the copy the user installed, as Claude Code does. Before the install, the plugin's line is `not installed`.
+- Before that install, the official server for the same extensions is checked too. Its line is what a session gets until the plugin is installed: a `syntax only` there is fixed by the install, not by another change.
 - A server whose `env` sets a variable that changes which program runs or makes it load more code (`PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`, `PYTHONPATH` …) is never started: its line is `refused`.
 - Run it in the background. A server loads the whole project before its first answer: 300 s at most by default (`--wait`).
 - Report each server's line:
@@ -286,6 +287,7 @@ The plugin is not pinned in `.claude/settings.json`: a marketplace at a relative
 | `syntax only` | It does not see the project from the root. Name the language; propose no fix this section does not give. |
 | `failed` | Its error. For TypeScript, usually no TypeScript 6 beside the server. |
 | `not installed` | The binary's install line. For the project plugin: its install commands (step 4), then the check again. |
+| `unchecked` | Its reason. A copy that is gone: the plugin's install commands (step 4) again. Servers only in its marketplace entry: the check does not start them; propose no change. |
 | `refused` | The variable it names. Propose no change to the plugin: the user decides. |
 | `no call` | Nothing to ask it about: unchecked. |
 
