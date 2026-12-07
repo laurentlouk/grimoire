@@ -12,7 +12,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { STAGE_CSS, cameraRig, focusOf, stage } from './stage.ts'
 import type { StageBeat } from './stage.ts'
-import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, SCREEN_IN, VOICE_AT, WORD_RISE, isDiagram, isScreen, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
+import { CLIP_AT, DIAGRAM_IN, FADE, FPS, HEADING_AT, ITEM_IN, MOVE, PAGE_HEIGHT, PAGE_WIDTH, POP, PULL, SCREEN_IN, STRIKE, VOICE_AT, WORD_RISE, isDiagram, isScreen, revealAt, revealsOf, round3, wordTimes } from './timing.ts'
 import type { Reveals } from './timing.ts'
 import type { Mark, Persona, Reel, Scene, Still, StillsScene, Timed, Tone } from './types.ts'
 
@@ -138,6 +138,8 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 @keyframes slide{from{opacity:0;transform:translateX(-32px)}}
 @keyframes pop{from{opacity:0;transform:scale(.82)}}
 @keyframes fade{from{opacity:0}}
+.dim{animation:dim ${PULL}s ease-out var(--p) forwards}.pull{animation:focus ${PULL}s ease-out var(--p) both}
+@keyframes strike{from{transform:scaleX(0)}}@keyframes grey{to{color:var(--mute)}}
 .pill{display:inline-block;padding:10px 24px;border-radius:30px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .chap h1{font-size:118px;line-height:1.02;letter-spacing:-.04em;max-width:1600px}
 .kick{font-size:24px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin-bottom:30px}
@@ -183,10 +185,11 @@ const KIND: Record<Scene['kind'], string> = {
 h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}`,
   points: `ul{list-style:none;padding:0;display:grid;gap:22px;max-width:1450px}li{position:relative;padding-left:46px;font-size:38px}
 li::before{content:"";position:absolute;left:0;top:.42em;width:16px;height:16px;border-radius:50%;background:var(--slate)}.pill{margin-top:40px;align-self:flex-start}`,
-  decision: `.q{font-size:30px;color:var(--mute);margin-bottom:12px}.card{padding:44px 52px;max-width:1640px}
+  decision: `.q{font:650 56px/1.08 var(--serif);letter-spacing:-.03em;max-width:1500px;margin-bottom:30px;text-wrap:balance}.card{padding:44px 52px;max-width:1640px}
 .card h2{font-size:60px;margin-bottom:26px}.why{list-style:none;padding:0;display:grid;gap:14px}.why li{position:relative;padding-left:40px;font-size:33px}
 .why li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;border-radius:50%;background:var(--slate)}
-.rej{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:30px;font-size:26px;color:var(--mute)}.rej s{color:var(--ink);text-decoration-color:var(--red);text-decoration-thickness:3px}
+.rej{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:30px;font-size:26px;color:var(--mute)}
+.rej s{position:relative;text-decoration:none;color:var(--ink);animation:grey ${STRIKE}s ease-out var(--s) forwards}.rej s i{position:absolute;left:-4px;right:-4px;top:54%;height:3px;border-radius:2px;background:var(--red);transform-origin:0 50%;animation:strike ${STRIKE}s cubic-bezier(.6,0,.2,1) var(--s) both}
 .pill{margin-top:30px;align-self:flex-start}`,
   bars: `.rows{display:grid;grid-template-columns:auto 1fr;gap:26px 40px;align-items:center;max-width:1500px}.rl{font-size:36px}
 .bar{display:flex;align-items:center;gap:24px}.bar i{display:block;height:44px;border-radius:8px}.bar b{font:650 52px var(--serif);letter-spacing:-.02em}`,
@@ -279,7 +282,7 @@ const clipBox = (k: Timed['clips'][number] | undefined, area: Box): Box => (k?.w
 
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
-  const r: Reveals = revealsOf(t) ?? { words: [], headingIn: 0, items: [], last: null, done: 0 }
+  const r: Reveals = revealsOf(t) ?? { words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
   const item = (i: number): string => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
     case 'title':
@@ -289,17 +292,19 @@ function sceneBody(s: Scene, t: Timed, b: StageBeat, area: Box): string {
 <ul>${s.points.map((p, i) => `<li class="item" ${item(i)}>${md(p)}</li>`).join('')}</ul>
 ${s.pill ? pillOf(s.pill.text, s.pill.tone, r.last ?? 0) : ''}`
     case 'decision': {
-      const d = 0.6 + s.why.length * 0.15
+      // its question, then a focus pull to its choice; its reasons on the voice, its rejected options struck one by one, its pill last
+      const pull = `style="--p:${at(r.pull ?? 0)}"`
+      const last = r.last ?? 0
       const pill = s.yours
-        ? pillOf('Your call', 'amber', d)
+        ? pillOf('Your call', 'amber', last)
         : s.oneWay === undefined
           ? ''
           : s.oneWay
-            ? pillOf('One-way door: yours to decide', 'red', d)
-            : pillOf('Easy to undo: the factory decides', 'slate', d)
-      return `${labelOf(s.label)}<p class="q">${wordsOf(s.question, r.words)}</p>
-<div class="card glass in" style="--i:2"><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="slide" style="--i:${i + 1}">${md(w)}</li>`).join('')}</ul></div>
-${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length * 0.15}s">${s.rejected.map((r) => `<span><s>${esc(r.name)}</s> ${md(r.why)}</span>`).join('')}</div>` : ''}${pill}`
+            ? pillOf('One-way door: yours to decide', 'red', last)
+            : pillOf('Easy to undo: the factory decides', 'slate', last)
+      return `${labelOf(s.label)}<p class="q dim" ${pull}>${wordsOf(s.question, r.words)}</p>
+<div class="card glass pull" ${pull}><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="item" ${item(i)}>${md(w)}</li>`).join('')}</ul></div>
+${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s.rejected.map((x, j) => `<span><s style="--s:${at(r.struck[j] ?? 0)}">${esc(x.name)}<i></i></s> ${md(x.why)}</span>`).join('')}</div>` : ''}${pill}`
     }
     case 'bars': {
       const max = Math.max(...s.rows.map((r) => r.value), 1)

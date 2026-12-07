@@ -55,22 +55,23 @@ test('the director: a title beat, then the beats in reading order; a push after 
   const { beats, moves } = reel.stage(chapter, 10)
   // [scene, kind, x, y, start, end, reveal, arrive, leave], in pixels of the field and seconds of the chapter:
   // each beat 380 px after the last one's 1920, 300 px up or down on a push or a pull, level on a pan. With no line,
-  // a beat of words lasts until its one item is in, and a breath: 0.7 + 0.77 + 0.48 + 0.75 = 2.7 s
+  // a beat of words lasts until its one item is in, and a breath: 0.7 + 0.77 + 0.48 + 0.75 = 2.7 s; a decision's
+  // reason waits for the focus pull to its choice too, 0.7 s more: 3.4 s
   assert.deepEqual(beats.map((b) => [b.scene, b.kind, b.x, b.y, b.start, b.end, b.reveal, b.arrive, b.leave]), [
     [null, 'chapter', 0, 0, 0, 1.6, 0, null, 1.6], // the chapter's title, 1.6 s, with no move into it
     [0, 'points', 2300, 300, 1.6, 4.3, 2.3, 1.6, 4.3], // its words show 0.7 s into the move
-    [1, 'decision', 4600, 0, 4.3, 7, 5, 4.3, 7],
-    [2, 'bars', 6900, 0, 7, 9.5, 8.1, 7, 9.5], // a diagram fades in once the camera has parked, 1.1 s in
-    [3, 'stills', 9200, 300, 9.5, 12, 10.2, 9.5, 12],
-    [4, 'status', 11500, 0, 12, 14.7, 12.7, 12, null],
+    [1, 'decision', 4600, 0, 4.3, 7.7, 5, 4.3, 7.7],
+    [2, 'bars', 6900, 0, 7.7, 10.2, 8.8, 7.7, 10.2], // a diagram fades in once the camera has parked, 1.1 s in
+    [3, 'stills', 9200, 300, 10.2, 12.7, 10.9, 10.2, 12.7],
+    [4, 'status', 11500, 0, 12.7, 15.4, 13.4, 12.7, null],
   ])
   // [kind, at, sec, from, to]: one move into each beat but the first
   assert.deepEqual(moves.map((m) => [m.kind, m.at, m.sec, m.from, m.to]), [
     ['push', 1.6, 1.1, 0, 1], // the camera pushes from the title into the first beat
     ['pull', 4.3, 1.1, 1, 2],
-    ['pan', 7, 1.1, 2, 3], // onto a diagram: straight, level
-    ['push', 9.5, 1.1, 3, 4], // onto a screen
-    ['pull', 12, 1.1, 4, 5],
+    ['pan', 7.7, 1.1, 2, 3], // onto a diagram: straight, level
+    ['push', 10.2, 1.1, 3, 4], // onto a screen
+    ['pull', 12.7, 1.1, 4, 5],
   ])
 })
 
@@ -191,6 +192,38 @@ test('a list\'s items appear on the line\'s sentences, item i at sentence i, onc
   assert.ok(html.includes('.item{animation:slide 0.48s cubic-bezier(.2,.8,.2,1) var(--d) both}'))
 })
 
+test('a decision opens on its question, pulls focus to its choice, takes its reasons on the voice, strikes its rejected options one by one, and pops its pill last', () => {
+  const story = { title: 'Decisions', fps: 10, chapters: [{ id: 'doors', title: 'One-way doors', scenes: [
+    { kind: 'decision', persona: 'arch', label: 'Decision 1', question: 'Where does a saved cart *live*?', choice: 'On the shopper’s *account*', why: ['It follows them to any device', 'Support can see what was saved'],
+      rejected: [{ name: 'On the device only', why: 'lost with the phone' }, { name: 'In a browser cookie', why: 'cleared by the browser' }], oneWay: true,
+      say: 'We keep the cart on the account. It follows the shopper.' },
+  ] }] }
+  const [{ own, html }] = chapterPages(story)
+  // read at a reading pace: sentence 2 at 2.912 s, so 0.2 + 2.912 s from the beat's reveal
+  assert.deepEqual(own[0].parts.map((p) => p.start), [0, 2.912])
+  const w = (at, word, acc = false) => `<span class="${acc ? 'w acc' : 'w'}" style="--w:${at}s">${word}</span>`
+  // the question's words, the last risen at 0.7 + 0.62 = 1.32 s: there the question dims and the choice's card comes into
+  // focus, over 0.7 s. Reason 1 once the choice is in (2.02 s), reason 2 at its sentence (3.112 s); the rejected options show
+  // with the pull, each struck 0.6 s after the one before; the one-way pill last, 0.6 s after the last struck
+  assert.equal(
+    beatOf(html, 0),
+    '<section class="beat k-decision" data-beat="0" style="left:2300px;top:300px;animation:focus 1.100s ease-out 1.600s backwards"><main class="stage" data-t0="2.300"><div class="label in">Decision 1</div>' +
+      `<p class="q dim" style="--p:1.320s">${[w('0.150', 'Where'), w('0.260', 'does'), w('0.370', 'a'), w('0.480', 'saved'), w('0.590', 'cart'), w('0.700', 'live?', true)].join(' ')}</p>\n` +
+      '<div class="card glass pull" style="--p:1.320s"><h2>On the shopper’s <em>account</em></h2><ul class="why"><li class="item" style="--d:2.020s">It follows them to any device</li><li class="item" style="--d:3.112s">Support can see what was saved</li></ul></div>\n' +
+      '<div class="rej fade" style="--d:1.320s"><span><s style="--s:3.712s">On the device only<i></i></s> lost with the phone</span><span><s style="--s:4.312s">In a browser cookie<i></i></s> cleared by the browser</span></div>' +
+      '<span class="pill pop" style="background:var(--red);color:var(--on-red);--d:4.912s">One-way door: yours to decide</span></main></section>',
+  )
+  // the pull: what it leaves dims softly, what it reaches comes into focus as a beat does when the camera arrives
+  assert.ok(html.includes('@keyframes dim{to{filter:blur(1.5px);opacity:0.38}}'))
+  assert.ok(html.includes('.dim{animation:dim 0.7s ease-out var(--p) forwards}.pull{animation:focus 0.7s ease-out var(--p) both}'))
+  // a struck option: a line drawn across its name, left to right, as the name greys
+  assert.match(html, /\.rej s\{[^}]*animation:grey 0\.4s ease-out var\(--s\) forwards\}\.rej s i\{[^}]*animation:strike 0\.4s cubic-bezier\(\.6,0,\.2,1\) var\(--s\) both\}/)
+  assert.ok(html.includes('@keyframes strike{from{transform:scaleX(0)}}@keyframes grey{to{color:var(--mute)}}'))
+  // easy to undo, or your call: the same place, last
+  const easy = chapterPages({ ...story, chapters: [{ ...story.chapters[0], scenes: [{ ...story.chapters[0].scenes[0], oneWay: false }] }] })[0].html
+  assert.ok(beatOf(easy, 0).includes('<span class="pill pop" style="background:var(--slate);color:var(--on-slate);--d:4.912s">Easy to undo: the factory decides</span>'))
+})
+
 /** A move's keyframes: each step's [percent, x, y, scale]. */
 function stepsOf(html, i) {
   const body = new RegExp(`@keyframes cam${i}\\{((?:[\\d.]+%\\{[^}]*\\})+)\\}`).exec(html)?.[1] ?? ''
@@ -211,7 +244,7 @@ test('the camera is one wrapper per move, nested, with the field inside the last
   // the second: its title beat, then six beats, so six moves, nested in order
   assert.ok(
     middle.html.includes(
-      '<div class="cam" style="animation:cam0 1.100s linear 1.600s both"><div class="cam" style="animation:cam1 1.100s linear 4.600s both"><div class="cam" style="animation:cam2 1.100s linear 7.100s both"><div class="cam" style="animation:cam3 1.100s linear 10.300s both"><div class="cam" style="animation:cam4 1.100s linear 12.800s both"><div class="cam" style="animation:cam5 1.100s linear 15.300s both"><div class="field">\n',
+      '<div class="cam" style="animation:cam0 1.100s linear 1.600s both"><div class="cam" style="animation:cam1 1.100s linear 6.300s both"><div class="cam" style="animation:cam2 1.100s linear 8.800s both"><div class="cam" style="animation:cam3 1.100s linear 12.000s both"><div class="cam" style="animation:cam4 1.100s linear 14.500s both"><div class="cam" style="animation:cam5 1.100s linear 17.000s both"><div class="field">\n',
     ),
   )
   assert.equal([...middle.html.matchAll(/<div class="cam"/g)].length, 6)
@@ -226,14 +259,15 @@ test('the camera is one wrapper per move, nested, with the field inside the last
 
 test('a diagram is still: one plain fade once the camera parks, its bars at their length and its numbers at their value', () => {
   const [, middle, close] = chapterPages(storyboard)
-  // bars, at 10 fps: the camera pans onto it at 4.6 s and parks at 5.7 s, when its body fades in
+  // bars, at 10 fps: the camera pans onto it at 6.3 s, after the decision (the title beat, then 4.7 s: its reveals, then a breath),
+  // and parks at 7.4 s, when its body fades in
   assert.equal(
     beatOf(middle.html, 3),
-    '<section class="beat k-bars" data-beat="3" style="left:4600px;top:300px;animation:focus 1.100s ease-out 4.600s backwards,defocus 1.100s ease-in 7.100s forwards"><main class="stage still" data-t0="5.700"><h2>Bars</h2><div class="rows"><div class="rl">Ours</div><div class="bar"><i style="width:574px;background:var(--green)"></i><b>12</b></div><div class="rl">Theirs</div><div class="bar"><i style="width:980px;background:var(--slate)"></i><b>20.5</b></div></div></main></section>',
+    '<section class="beat k-bars" data-beat="3" style="left:4600px;top:300px;animation:focus 1.100s ease-out 6.300s backwards,defocus 1.100s ease-in 8.800s forwards"><main class="stage still" data-t0="7.400"><h2>Bars</h2><div class="rows"><div class="rl">Ours</div><div class="bar"><i style="width:574px;background:var(--green)"></i><b>12</b></div><div class="rl">Theirs</div><div class="bar"><i style="width:980px;background:var(--slate)"></i><b>20.5</b></div></div></main></section>',
   )
   assert.equal(
     beatOf(middle.html, 4),
-    '<section class="beat k-flow" data-beat="4" style="left:6900px;top:300px;animation:focus 1.100s ease-out 7.100s backwards,defocus 1.100s ease-in 10.300s forwards"><main class="stage still" data-t0="8.200"><h2>A flow</h2><div class="steps" style="--k:2"><div class="step"><small>1</small><b>Step one</b><span>a note</span></div><div class="step you"><small>2</small><b>You</b></div></div></main></section>',
+    '<section class="beat k-flow" data-beat="4" style="left:6900px;top:300px;animation:focus 1.100s ease-out 8.800s backwards,defocus 1.100s ease-in 12.000s forwards"><main class="stage still" data-t0="9.900"><h2>A flow</h2><div class="steps" style="--k:2"><div class="step"><small>1</small><b>Step one</b><span>a note</span></div><div class="step you"><small>2</small><b>You</b></div></div></main></section>',
   )
   assert.equal(
     beatOf(close.html, 9),
@@ -254,11 +288,11 @@ test('a screen fills the frame above the captions\' strip, with no window around
   // compare, its clips not probed (0 s, 16:9): A, then B in its place 1.3 s into the beat, as large as the frame above the strip allows
   assert.equal(
     beatOf(middle.html, 5),
-    '<section class="beat k-compare" data-beat="5" style="left:9200px;top:0px;animation:focus 1.100s ease-out 10.300s backwards,defocus 1.100s ease-in 12.800s forwards"><main class="screen" data-t0="11.000"><div class="side cut" style="--c:0.600s"><div class="tag glass"><b>Before</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="a"></div></div><div class="side later" style="--c:0.600s"><div class="tag glass"><b class="acc">After</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="b"></div></div></main></section>',
+    '<section class="beat k-compare" data-beat="5" style="left:9200px;top:0px;animation:focus 1.100s ease-out 12.000s backwards,defocus 1.100s ease-in 14.500s forwards"><main class="screen" data-t0="12.700"><div class="side cut" style="--c:0.600s"><div class="tag glass"><b>Before</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="a"></div></div><div class="side later" style="--c:0.600s"><div class="tag glass"><b class="acc">After</b>Before and after</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="b"></div></div></main></section>',
   )
   assert.equal(
     beatOf(middle.html, 6),
-    '<section class="beat k-clip" data-beat="6" style="left:11500px;top:300px;animation:focus 1.100s ease-out 12.800s backwards,defocus 1.100s ease-in 15.300s forwards"><main class="screen" data-t0="13.500"><div class="tag glass">A clip</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="clip"></div></main></section>',
+    '<section class="beat k-clip" data-beat="6" style="left:11500px;top:300px;animation:focus 1.100s ease-out 14.500s backwards,defocus 1.100s ease-in 17.000s forwards"><main class="screen" data-t0="15.200"><div class="tag glass">A clip</div><div class="scr" style="left:253px;top:108px;width:1415px;height:796px" data-slot="clip"></div></main></section>',
   )
   // probed: B comes in as A ends, each fitted to its own picture; a phone's portrait screen takes the full height, centred
   const scenes = reel.planScenes(storyboard, FIXTURES)
@@ -330,7 +364,7 @@ test('the captions\' strip is fixed outside the camera: the speaker of each run 
   // the second: only the flow has a speaker and a line, the beats around it none
   assert.equal(
     strip(middle.html),
-    '<div class="strip glass"><div class="spk"><div class="who" style="animation:capin .2s ease-out 7.100s both,capout .2s ease-in 10.100s forwards"><i style="background:#7ab8d6"></i><div><b>Marco</b><span>Architect</span></div></div></div><div class="capt"><span style="--a:8.000s;--b:10.100s">This line fails (fail).</span></div></div>',
+    '<div class="strip glass"><div class="spk"><div class="who" style="animation:capin .2s ease-out 8.800s both,capout .2s ease-in 11.800s forwards"><i style="background:#7ab8d6"></i><div><b>Marco</b><span>Architect</span></div></div></div><div class="capt"><span style="--a:9.700s;--b:11.800s">This line fails (fail).</span></div></div>',
   )
   // the strip lies outside the camera: after the field and its wrappers
   assert.ok(open.html.indexOf('<div class="strip') > open.html.lastIndexOf('</section>'))

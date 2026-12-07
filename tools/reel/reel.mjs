@@ -488,8 +488,11 @@ const WORD_RISE = 0.62
 const ITEM_IN = 0.48
 /** Seconds between two items with no sentence of their own: the stagger they always had. */
 const ITEM_STEP = 0.15
-/** Seconds after the last item when what follows it shows: a pill, or an ask's footer. */
+/** Seconds after the last item when what follows it shows: a pill, an ask's footer, each of a decision's struck options in turn. */
 const AFTER_ITEMS = 0.6
+/** Seconds a decision's focus pull lasts, from its question to its choice, and a rejected option's strike. */
+const PULL = 0.7
+const STRIKE = 0.4
 /** Seconds a plain fade (a sub, a footer) and a pill's pop last. */
 const FADE = 0.5
 const POP = 0.36
@@ -601,16 +604,23 @@ function revealsOf(t) {
   const heading = headingOf(s)
   if (heading === null) return null
   const words = wordTimes(heading, HEADING_AT)
-  const headingIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
+  const wordsIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
+  // a decision: once its question is in, focus pulls to its choice, which is its heading from then on
+  const pull = s.kind === 'decision' ? wordsIn : null
+  const headingIn = pull === null ? wordsIn : round3(pull + PULL)
   const said = round3(VOICE_AT - revealAt(s.kind, t.moves))
   const list = s.kind === 'points' ? s.points : s.kind === 'status' ? s.rows : s.kind === 'ask' ? s.items : s.kind === 'decision' ? s.why : []
   const items = itemTimes(t.parts, list.length, headingIn, said)
   const lastItem = items.at(-1) ?? headingIn
-  const after = round3(lastItem + AFTER_ITEMS)
+  const struck = s.kind === 'decision' ? (s.rejected ?? []).map((_, j) => round3(lastItem + (j + 1) * AFTER_ITEMS)) : []
+  const after = round3(lastItem + (struck.length + 1) * AFTER_ITEMS)
   // what comes last, and how long it takes
-  const [last, takes] = s.kind === 'title' && s.sub ? [headingIn, FADE] : s.kind === 'points' && s.pill ? [after, POP] : s.kind === 'ask' && s.footer ? [after, FADE] : [null, 0]
-  const done = round3(Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, last === null ? 0 : last + takes))
-  return { words, headingIn, items, last, done }
+  const pill = (s.kind === 'points' && s.pill !== undefined) || (s.kind === 'decision' && (s.yours === true || s.oneWay !== undefined))
+  const [last, takes] = s.kind === 'title' && s.sub ? [headingIn, FADE] : pill ? [after, POP] : s.kind === 'ask' && s.footer ? [after, FADE] : [null, 0]
+  const done = round3(
+    Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, struck.length && pull !== null ? Math.max(pull + FADE, (struck.at(-1) ?? 0) + STRIKE) : 0, last === null ? 0 : last + takes),
+  )
+  return { words, pull, headingIn, items, struck, last, done }
 }
 
 /** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */
@@ -1290,6 +1300,9 @@ const PUSH_SCALE = 0.86
 const PULL_SCALE = 1.12
 /** Pixels of blur on a beat out of focus: the one left, and the one reached until the camera arrives. */
 const FOCUS_BLUR = 14
+/** A focus pull inside a beat (a decision's, from its question to its choice): what it leaves dims, softer than a beat the camera leaves. */
+const DIM_BLUR = 1.5
+const DIM_OPACITY = 0.38
 /** Keyframes per move: the camera's path is sampled, each step linear. */
 const MOVE_STEPS = 24
 
@@ -1369,7 +1382,8 @@ function focusOf(b) {
 
 /**
  * The stage's CSS: the set, fixed behind everything, drawn from the look's tokens (a field of the
- * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus.
+ * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus:
+ * a beat's, and a pull's inside a beat (`focus` for what it reaches, `dim` for what it leaves).
  * Nothing is fetched: gradients only.
  */
 const STAGE_CSS = `
@@ -1383,6 +1397,7 @@ linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
 .beat{position:absolute;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px}
 @keyframes focus{from{filter:blur(${FOCUS_BLUR}px);opacity:.35}to{filter:blur(0px);opacity:1}}
 @keyframes defocus{from{filter:blur(0px);opacity:1}to{filter:blur(${FOCUS_BLUR}px);opacity:.12}}
+@keyframes dim{to{filter:blur(${DIM_BLUR}px);opacity:${DIM_OPACITY}}}
 `
 
 // ── src/reel/scenes.ts
@@ -1493,6 +1508,8 @@ h2{font-size:68px;line-height:1.08;max-width:1500px;margin-bottom:34px}
 @keyframes slide{from{opacity:0;transform:translateX(-32px)}}
 @keyframes pop{from{opacity:0;transform:scale(.82)}}
 @keyframes fade{from{opacity:0}}
+.dim{animation:dim ${PULL}s ease-out var(--p) forwards}.pull{animation:focus ${PULL}s ease-out var(--p) both}
+@keyframes strike{from{transform:scaleX(0)}}@keyframes grey{to{color:var(--mute)}}
 .pill{display:inline-block;padding:10px 24px;border-radius:30px;font-size:24px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 .chap h1{font-size:118px;line-height:1.02;letter-spacing:-.04em;max-width:1600px}
 .kick{font-size:24px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--mute);margin-bottom:30px}
@@ -1538,10 +1555,11 @@ const KIND = {
 h1{font-size:104px;line-height:1.02;letter-spacing:-.04em;max-width:1560px}.sub{font-size:38px;color:var(--mute);margin-top:34px;max-width:1300px}`,
   points: `ul{list-style:none;padding:0;display:grid;gap:22px;max-width:1450px}li{position:relative;padding-left:46px;font-size:38px}
 li::before{content:"";position:absolute;left:0;top:.42em;width:16px;height:16px;border-radius:50%;background:var(--slate)}.pill{margin-top:40px;align-self:flex-start}`,
-  decision: `.q{font-size:30px;color:var(--mute);margin-bottom:12px}.card{padding:44px 52px;max-width:1640px}
+  decision: `.q{font:650 56px/1.08 var(--serif);letter-spacing:-.03em;max-width:1500px;margin-bottom:30px;text-wrap:balance}.card{padding:44px 52px;max-width:1640px}
 .card h2{font-size:60px;margin-bottom:26px}.why{list-style:none;padding:0;display:grid;gap:14px}.why li{position:relative;padding-left:40px;font-size:33px}
 .why li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;border-radius:50%;background:var(--slate)}
-.rej{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:30px;font-size:26px;color:var(--mute)}.rej s{color:var(--ink);text-decoration-color:var(--red);text-decoration-thickness:3px}
+.rej{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:30px;font-size:26px;color:var(--mute)}
+.rej s{position:relative;text-decoration:none;color:var(--ink);animation:grey ${STRIKE}s ease-out var(--s) forwards}.rej s i{position:absolute;left:-4px;right:-4px;top:54%;height:3px;border-radius:2px;background:var(--red);transform-origin:0 50%;animation:strike ${STRIKE}s cubic-bezier(.6,0,.2,1) var(--s) both}
 .pill{margin-top:30px;align-self:flex-start}`,
   bars: `.rows{display:grid;grid-template-columns:auto 1fr;gap:26px 40px;align-items:center;max-width:1500px}.rl{font-size:36px}
 .bar{display:flex;align-items:center;gap:24px}.bar i{display:block;height:44px;border-radius:8px}.bar b{font:650 52px var(--serif);letter-spacing:-.02em}`,
@@ -1631,7 +1649,7 @@ const clipBox = (k, area) => (k?.w && k.h ? fit(k.w, k.h, area) : fit(PAGE_WIDTH
 
 /** A beat's body, timed from its reveal: words rise, a diagram stays still, a screen is a frame. */
 function sceneBody(s, t, b, area) {
-  const r = revealsOf(t) ?? { words: [], headingIn: 0, items: [], last: null, done: 0 }
+  const r = revealsOf(t) ?? { words: [], pull: null, headingIn: 0, items: [], struck: [], last: null, done: 0 }
   const item = (i) => `style="--d:${at(r.items[i] ?? 0)}"`
   switch (s.kind) {
     case 'title':
@@ -1641,17 +1659,19 @@ function sceneBody(s, t, b, area) {
 <ul>${s.points.map((p, i) => `<li class="item" ${item(i)}>${md(p)}</li>`).join('')}</ul>
 ${s.pill ? pillOf(s.pill.text, s.pill.tone, r.last ?? 0) : ''}`
     case 'decision': {
-      const d = 0.6 + s.why.length * 0.15
+      // its question, then a focus pull to its choice; its reasons on the voice, its rejected options struck one by one, its pill last
+      const pull = `style="--p:${at(r.pull ?? 0)}"`
+      const last = r.last ?? 0
       const pill = s.yours
-        ? pillOf('Your call', 'amber', d)
+        ? pillOf('Your call', 'amber', last)
         : s.oneWay === undefined
           ? ''
           : s.oneWay
-            ? pillOf('One-way door: yours to decide', 'red', d)
-            : pillOf('Easy to undo: the factory decides', 'slate', d)
-      return `${labelOf(s.label)}<p class="q">${wordsOf(s.question, r.words)}</p>
-<div class="card glass in" style="--i:2"><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="slide" style="--i:${i + 1}">${md(w)}</li>`).join('')}</ul></div>
-${s.rejected?.length ? `<div class="rej fade" style="--d:${0.55 + s.why.length * 0.15}s">${s.rejected.map((r) => `<span><s>${esc(r.name)}</s> ${md(r.why)}</span>`).join('')}</div>` : ''}${pill}`
+            ? pillOf('One-way door: yours to decide', 'red', last)
+            : pillOf('Easy to undo: the factory decides', 'slate', last)
+      return `${labelOf(s.label)}<p class="q dim" ${pull}>${wordsOf(s.question, r.words)}</p>
+<div class="card glass pull" ${pull}><h2>${md(s.choice)}</h2><ul class="why">${s.why.map((w, i) => `<li class="item" ${item(i)}>${md(w)}</li>`).join('')}</ul></div>
+${s.rejected?.length ? `<div class="rej fade" style="--d:${at(r.pull ?? 0)}">${s.rejected.map((x, j) => `<span><s style="--s:${at(r.struck[j] ?? 0)}">${esc(x.name)}<i></i></s> ${md(x.why)}</span>`).join('')}</div>` : ''}${pill}`
     }
     case 'bars': {
       const max = Math.max(...s.rows.map((r) => r.value), 1)
@@ -6189,7 +6209,9 @@ export {
   KOKORO_SCRIPT,
   LOOK_USAGE,
   MOVE,
+  PULL,
   SCENE_KINDS,
+  STRIKE,
   TITLE_BEAT,
   VOICE_AT,
   WORD_RISE,
@@ -6716,4 +6738,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 8f99164d24d6547cc6fc10a812bb57580aef8cb50b4a6108a8098d9f83c520bc · body 2325fdb9a3d9fa5b61db41fa3db1f93ccde6c8a42c1c000271545666eedc1084 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 cb7fd8e47481e4d3514716bf44f704e32ce9fc194e0dc8919e4811f39476aba7 · body b9fa60cb6e124839a35e8d2771b4254d1956dd54c47cd8f05ffac1f89e9dc776 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

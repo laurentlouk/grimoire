@@ -22,6 +22,9 @@ export const PUSH_SCALE = 0.86
 export const PULL_SCALE = 1.12
 /** Pixels of blur on a beat out of focus: the one left, and the one reached until the camera arrives. */
 export const FOCUS_BLUR = 14
+/** A focus pull inside a beat (a decision's, from its question to its choice): what it leaves dims, softer than a beat the camera leaves. */
+export const DIM_BLUR = 1.5
+export const DIM_OPACITY = 0.38
 /** Keyframes per move: the camera's path is sampled, each step linear. */
 const MOVE_STEPS = 24
 
@@ -112,7 +115,8 @@ export function focusOf(b: StageBeat): string {
 
 /**
  * The stage's CSS: the set, fixed behind everything, drawn from the look's tokens (a field of the
- * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus.
+ * background, lit softly by the accent and two tones), the camera's wrappers, the beats, and focus:
+ * a beat's, and a pull's inside a beat (`focus` for what it reaches, `dim` for what it leaves).
  * Nothing is fetched: gradients only.
  */
 export const STAGE_CSS = `
@@ -126,4 +130,5 @@ linear-gradient(180deg,color-mix(in srgb,var(--panel) 40%,var(--bg)),var(--bg))}
 .beat{position:absolute;width:${PAGE_WIDTH}px;height:${PAGE_HEIGHT}px}
 @keyframes focus{from{filter:blur(${FOCUS_BLUR}px);opacity:.35}to{filter:blur(0px);opacity:1}}
 @keyframes defocus{from{filter:blur(0px);opacity:1}to{filter:blur(${FOCUS_BLUR}px);opacity:.12}}
+@keyframes dim{to{filter:blur(${DIM_BLUR}px);opacity:${DIM_OPACITY}}}
 `

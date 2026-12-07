@@ -135,6 +135,33 @@ test('items appear at the start of the line\'s sentences, item i at sentence i, 
   ])
 })
 
+test('a decision opens on its question, pulls focus to its choice, takes its reasons on the voice, strikes its rejected options one by one, and pops its pill last', () => {
+  assert.equal(reel.PULL, 0.7)
+  assert.equal(reel.STRIKE, 0.4)
+  const story = { title: 'Decisions', fps: 10, chapters: [{ id: 'a', title: 'A', scenes: [
+    { kind: 'decision', label: 'D1', question: 'Where does a saved cart live?', choice: 'On the account', why: ['It follows them', 'Support sees it'], rejected: [{ name: 'The device', why: 'lost' }, { name: 'A cookie', why: 'cleared' }], oneWay: true },
+    { kind: 'decision', label: 'D2', question: 'Which one?', choice: 'This one', why: ['A', 'B', 'C'] },
+  ] }] }
+  const scenes = reel.planScenes(story, '/')
+  scenes[0].parts = said(2.5, 1.5, 1, 1)
+  scenes[0].voiceSec = 6.66
+  reel.layout(scenes, 10)
+  const [one, two] = scenes.map((t) => reel.revealsOf(t))
+  // the question's six words from 0.15 s, the last (0.7 s) risen at 1.32 s: focus pulls to the choice then, over 0.7 s
+  assert.deepEqual([one.words, one.pull, one.headingIn], [[0.15, 0.26, 0.37, 0.48, 0.59, 0.7], 1.32, 2.02])
+  // the reasons on the voice: sentence 1 starts at 0.2 s, before the choice is in, so reason 1 waits for it; reason 2 at
+  // sentence 2 (0.2 + 2.72 s). Each rejected option struck 0.6 s after the one before, from the last reason; the pill last
+  assert.deepEqual([one.items, one.struck, one.last], [[2.02, 2.92], [3.52, 4.12], 4.72])
+  // done when the pill has popped (0.36 s); its line (0.9 + 6.66 + 0.75 = 8.31 s) is longer than its reveals (0.7 + 5.08 + 0.75)
+  assert.equal(one.done, 5.08)
+  // settled once the camera has parked and the choice is in: 0.7 + 2.02 s, plus the chapter's title beat (16 frames)
+  assert.deepEqual([scenes[0].frames, scenes[0].settled], [16 + 83, 16 + 27])
+  // no line, nothing rejected, no pill: the reasons 0.15 s apart from the choice in
+  assert.deepEqual([two.pull, two.headingIn, two.items, two.struck, two.last, two.done], [0.88, 1.58, [1.58, 1.73, 1.88], [], null, 2.36])
+  // its beat: 0.7 + 2.36 + 0.75 = 3.81 s
+  assert.deepEqual([scenes[1].frames, scenes[1].settled - scenes[1].start], [38, 23])
+})
+
 test('layout with a voice: the line starts 0.9 s into its beat, so the beat lasts its line and a breath; settled does not wait for it', () => {
   const scenes = reel.planScenes(STAGED, '/')
   scenes[1].voiceSec = 2.34

@@ -34,8 +34,11 @@ export const WORD_RISE = 0.62
 export const ITEM_IN = 0.48
 /** Seconds between two items with no sentence of their own: the stagger they always had. */
 export const ITEM_STEP = 0.15
-/** Seconds after the last item when what follows it shows: a pill, or an ask's footer. */
+/** Seconds after the last item when what follows it shows: a pill, an ask's footer, each of a decision's struck options in turn. */
 export const AFTER_ITEMS = 0.6
+/** Seconds a decision's focus pull lasts, from its question to its choice, and a rejected option's strike. */
+export const PULL = 0.7
+export const STRIKE = 0.4
 /** Seconds a plain fade (a sub, a footer) and a pill's pop last. */
 export const FADE = 0.5
 export const POP = 0.36
@@ -108,11 +111,13 @@ export function wordTimes(line: string, at: number): number[] {
 }
 
 /**
- * A beat's reveals, in seconds from its reveal: its heading's words (a decision's question), when the
- * heading is in, each item, what comes last (a title's sub, a pill, an ask's footer; null: nothing),
- * and when its last reveal is done.
+ * A beat's reveals, in seconds from its reveal: its heading's words (a decision's question); a
+ * decision's focus pull from its question to its choice (null: none); when the heading is in (a
+ * decision's choice, once the pull is done); each item; each of a decision's rejected options struck;
+ * what comes last (a title's sub, a pill, an ask's footer; null: nothing); and when its last reveal
+ * is done.
  */
-export type Reveals = { words: number[]; headingIn: number; items: number[]; last: number | null; done: number }
+export type Reveals = { words: number[]; pull: number | null; headingIn: number; items: number[]; struck: number[]; last: number | null; done: number }
 
 /**
  * When each of `count` items shows: item i at the start of sentence i of the line (`said`, from the
@@ -154,16 +159,23 @@ export function revealsOf(t: Pick<Timed, 'scene' | 'parts' | 'moves'>): Reveals 
   const heading = headingOf(s)
   if (heading === null) return null
   const words = wordTimes(heading, HEADING_AT)
-  const headingIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
+  const wordsIn = round3((words.at(-1) ?? HEADING_AT) + WORD_RISE)
+  // a decision: once its question is in, focus pulls to its choice, which is its heading from then on
+  const pull = s.kind === 'decision' ? wordsIn : null
+  const headingIn = pull === null ? wordsIn : round3(pull + PULL)
   const said = round3(VOICE_AT - revealAt(s.kind, t.moves))
   const list = s.kind === 'points' ? s.points : s.kind === 'status' ? s.rows : s.kind === 'ask' ? s.items : s.kind === 'decision' ? s.why : []
   const items = itemTimes(t.parts, list.length, headingIn, said)
   const lastItem = items.at(-1) ?? headingIn
-  const after = round3(lastItem + AFTER_ITEMS)
+  const struck = s.kind === 'decision' ? (s.rejected ?? []).map((_, j) => round3(lastItem + (j + 1) * AFTER_ITEMS)) : []
+  const after = round3(lastItem + (struck.length + 1) * AFTER_ITEMS)
   // what comes last, and how long it takes
-  const [last, takes] = s.kind === 'title' && s.sub ? [headingIn, FADE] : s.kind === 'points' && s.pill ? [after, POP] : s.kind === 'ask' && s.footer ? [after, FADE] : [null, 0]
-  const done = round3(Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, last === null ? 0 : last + takes))
-  return { words, headingIn, items, last, done }
+  const pill = (s.kind === 'points' && s.pill !== undefined) || (s.kind === 'decision' && (s.yours === true || s.oneWay !== undefined))
+  const [last, takes] = s.kind === 'title' && s.sub ? [headingIn, FADE] : pill ? [after, POP] : s.kind === 'ask' && s.footer ? [after, FADE] : [null, 0]
+  const done = round3(
+    Math.max(headingIn, items.length ? lastItem + ITEM_IN : 0, struck.length && pull !== null ? Math.max(pull + FADE, (struck.at(-1) ?? 0) + STRIKE) : 0, last === null ? 0 : last + takes),
+  )
+  return { words, pull, headingIn, items, struck, last, done }
 }
 
 /** Seconds into a beat when its last reveal is done (0: a diagram or a screen, whose length its line or its clips set). */
