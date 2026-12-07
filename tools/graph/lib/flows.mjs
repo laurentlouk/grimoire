@@ -35,7 +35,8 @@
 //   the code    every `screen` is a screen the graph found; with screens in the map, every screen of
 //               the apps it draws is in a state of some map of the folder, every navigation the code
 //               shows between two drawn screens has a step (from each screen reaching it: its file, a
-//               component or hook it uses; from one of the screens under a layout holding it), a step
+//               component or hook it uses; from one of the screens under a layout holding it, or
+//               reaching it through a gate it renders or a hook it calls), a step
 //               the code guards states its condition (`when`), and a navigation no screen reaches (a
 //               deep link's rewrite) has a way in (a step from a state outside the screens, or a start);
 //               a step the code does not show is counted, never an error (a link the graph cannot read);
@@ -206,7 +207,7 @@ export function checkRules(doc) {
 
 // ── against the code ─────────────────────────────────────────────────────────────────────────
 // idx: { screens: [{ id, repo, file, fileId, line, root, test, paths: [string] }], nav: [{ fileId, line,
-// route, from: [screen id], via, guard }] } (loadFlowIndex); maps: every map of the folder, so a screen
+// route, from: [screen id], via, layout?, guard }] } (loadFlowIndex); maps: every map of the folder, so a screen
 // another map draws is covered. → { screenOf: Map(state id → [screen]), unknown: [state], uncovered:
 // [screen], undrawn: [{ from, to, a, b, at }], unconditioned: [{ from, to, a, b, at, when }], entries:
 // [{ to, b, at }], seen, between }
@@ -230,8 +231,9 @@ export function bindScreens(doc, idx, maps = []) {
   const stepsOf = new Map()
   for (const s of doc.steps || []) (stepsOf.get(`${s.from}>${s.to}`) || stepsOf.set(`${s.from}>${s.to}`, []).get(`${s.from}>${s.to}`)).push(s)
   // each pair of drawn screens a navigation joins; a layout's navigation (a guard over every screen
-  // under it) is one site, drawn by one step from any of its screens, as the draft draws it
-  const pairs = new Map(), sites = [], known = new Set()
+  // under it) is one site, drawn by one step from any of its screens, as the draft draws it. The sites
+  // of one layout into one screen are one entry, as a pair's are: one warning, its first site's
+  const pairs = new Map(), sites = new Map(), known = new Set()
   for (const n of idx.nav || []) {
     const to = byId.get(n.route)
     if (!to || !statesOn.has(to.id)) continue
@@ -240,7 +242,12 @@ export function bindScreens(doc, idx, maps = []) {
     const at = `${n.repo || from[0].repo}:${n.file || from[0].file}:${n.line}`
     const when = n.guard && n.guard.when && n.guard.when.length ? n.guard.when : null
     for (const f of from) known.add(`${f.id}>${to.id}`)
-    if (n.via === 'layout') { sites.push({ from: from.slice().sort((x, y) => x.paths[0].length - y.paths[0].length), b: to, at, when }); continue }
+    if (n.via === 'layout') {
+      const key = `${from.map((f) => f.id).sort().join(',')}>${to.id}`
+      if (!sites.has(key)) sites.set(key, { from: from.slice().sort((x, y) => x.paths[0].length - y.paths[0].length), b: to, at, guarded: [] })
+      if (when) sites.get(key).guarded.push({ at, when })
+      continue
+    }
     for (const f of from) {
       const key = `${f.id}>${to.id}`
       if (!pairs.has(key)) pairs.set(key, { a: f, b: to, at, guarded: [] })
@@ -255,11 +262,11 @@ export function bindScreens(doc, idx, maps = []) {
     // the code moves the user only under a condition, and every step drawn for it says none
     if (guarded.length && drawn.every((s) => !s.when)) unconditioned.push({ from: drawn[0].from, to: drawn[0].to, a: a.paths[0], b: b.paths[0], at: guarded[0].at, when: guarded[0].when })
   }
-  for (const { from, b, at, when } of sites) {
+  for (const { from, b, at, guarded } of sites.values()) {
     const drawn = from.flatMap((a) => stepsBetween(a, b))
     const a = from[0]
     if (!drawn.length) { undrawn.push({ from: statesOn.get(a.id)[0], to: statesOn.get(b.id)[0], a: a.paths[0], b: b.paths[0], at, layout: from.length }); continue }
-    if (when && drawn.every((s) => !s.when)) unconditioned.push({ from: drawn[0].from, to: drawn[0].to, a: a.paths[0], b: b.paths[0], at, when, layout: from.length })
+    if (guarded.length && drawn.every((s) => !s.when)) unconditioned.push({ from: drawn[0].from, to: drawn[0].to, a: a.paths[0], b: b.paths[0], at: guarded[0].at, when: guarded[0].when, layout: from.length })
   }
   // a navigation no screen reaches: a link, a notification or the system brings the user in, or a caller
   // the graph cannot see. Drawn by a step into its state from a state outside the screens (no `screen`),
@@ -537,7 +544,9 @@ export function draftFlows(idx, { title = 'User flows', repo = null } = {}) {
       step.sources = [`${n.repo || f.repo}:${n.file || f.file}:${n.line}`]
       const notes = []
       if (g.on) notes.push(`code: on ${g.on}`)
-      if (guards > 1) notes.push(`in a layout: it applies to the ${guards} screens under it, drawn once`)
+      const where = n.layout ? ` (${n.layout}, through a component or a function it uses)` : ''
+      if (guards > 1) notes.push(`in a layout${where}: it applies to the ${guards} screens under it, drawn once`)
+      else if (n.layout) notes.push(`in a layout${where}`)
       else if (n.via === 'caller') notes.push('reached through a component or a function this screen uses')
       if (notes.length) step.note = notes.join('; ')
       steps.push(step)
@@ -599,7 +608,9 @@ export function touchedFlows(doc, changed, { screenOf = new Map(), features = ne
 //   layout   every screen under the layout holding it (`_layout.tsx`, Next's `layout.tsx`): a guard
 //   caller   the screens that reach it through the code: the component, hook or helper holding it,
 //            up to MAX_HOPS callers or importers away (`<Navbar />` on five pages: the five), never
-//            through a test or a story, and at most MAX_FROM of them (`capped` says it stopped there)
+//            through a test or a story, and at most MAX_FROM of them. A layout on the way (a gate it
+//            renders, a hook it calls) makes it that layout's site as well: a site `layout` with every
+//            screen under it, `layout` naming the layout's file, one per layout reached
 // and what guards it (`guard`: navguard.mjs), when the index read one.
 export const MAX_HOPS = 8, MAX_FROM = 40
 const STORY = /\.stories\.[cm]?[jt]sx?$|(^|\/)\.storybook\//
@@ -623,35 +634,41 @@ export function loadFlowIndex(db) {
     // the screens under a layout: its folder and below, in its repository
     const under = (repo, file) => { const dir = path.posix.dirname(file); return live.filter((s) => s.repo === repo && (dir === '.' || s.file.startsWith(`${dir}/`))).map((s) => s.id) }
     const memo = new Map()
+    // → { direct: [screen id] (the screens whose own files reach it), layouts: [{ file, screens }] (each
+    // layout on the way: a gate it renders, a hook it calls, guarding every screen under it) }
     const reach = (start) => {
       if (memo.has(start)) return memo.get(start)
-      const found = new Set(), seen = new Set([start])
+      const direct = new Set(), layouts = new Map(), seen = new Set([start])
       let frontier = [start]
-      for (let hop = 0; hop <= MAX_HOPS && frontier.length && found.size < MAX_FROM; hop++) {
+      for (let hop = 0; hop <= MAX_HOPS && frontier.length && direct.size + layouts.size < MAX_FROM; hop++) {
         const next = []
         for (const id of frontier) {
           const n = nodeQ.get(id)
           if (!n || (hop && (n.is_test || STORY.test(n.path)))) continue
-          if (hop && onFile.has(n.file_id)) { for (const s of onFile.get(n.file_id)) found.add(s); continue }
-          if (hop && LAYOUT.test(n.path)) { for (const s of under(n.repo, n.path)) found.add(s); continue }
+          if (hop && onFile.has(n.file_id)) { for (const s of onFile.get(n.file_id)) direct.add(s); continue }
+          if (hop && LAYOUT.test(n.path)) { const k = `${n.repo}:${n.path}`; if (!layouts.has(k)) layouts.set(k, { file: n.path, screens: under(n.repo, n.path) }); continue }
           const up = n.kind === 'file' ? importersQ.all(n.file_id) : callersQ.all(id)
           for (const { src } of up) if (!seen.has(src)) { seen.add(src); next.push(src) }
         }
         frontier = next
       }
-      const out = [...found].slice(0, MAX_FROM)
+      const out = { direct: [...direct].slice(0, MAX_FROM), layouts: [...layouts.values()] }
       memo.set(start, out)
       return out
     }
     // a test's navigation (`expect(router.push).toHaveBeenCalledWith('/x')`) is no way a user goes
-    const nav = rows.filter((n) => !n.is_test).map((n) => {
-      let from = [], via = 'file'
-      if (onFile.has(n.file_id)) from = onFile.get(n.file_id)
-      else if (LAYOUT.test(n.path)) { from = under(n.repo, n.path); via = 'layout' }
-      else if (n.src_id) { from = reach(n.src_id); via = 'caller' }
+    const nav = rows.filter((n) => !n.is_test).flatMap((n) => {
       let guard = null
       try { guard = n.guard ? JSON.parse(n.guard) : null } catch {}
-      return { fileId: n.file_id, line: n.line, route: n.route_id, from, via, guard, file: n.path, repo: n.repo }
+      const site = { fileId: n.file_id, line: n.line, route: n.route_id, guard, file: n.path, repo: n.repo }
+      if (onFile.has(n.file_id)) return [{ ...site, from: onFile.get(n.file_id), via: 'file' }]
+      if (LAYOUT.test(n.path)) return [{ ...site, from: under(n.repo, n.path), via: 'layout' }]
+      if (!n.src_id) return [{ ...site, from: [], via: 'file' }]
+      // a caller chain that ends in a layout is that layout's site: one for every screen under it
+      const r = reach(n.src_id)
+      const out = r.layouts.map((l) => ({ ...site, from: l.screens, via: 'layout', layout: l.file }))
+      if (r.direct.length || !out.length) out.unshift({ ...site, from: r.direct, via: 'caller' })
+      return out
     })
     return { screens, nav }
   } catch { return { screens: [], nav: [] } }

@@ -208,6 +208,40 @@ console.log('\n1b · declarations, file by file')
   eq([tab(7).length, tab(8).length, tb.routes.length], [0, 0, 0], 'a tab its options hide (`href: null`, an item styled `display: none`) is no way the user goes; a layout\'s tab is no screen')
   eq([gl(7, 0)?.when, gl(7, 1)?.when, gl(7, 2)?.when], [['user', 'list.length > 0'], ['user', '!(list.length > 0)'], ['user', 'user.isPro']], 'guard: a ternary\'s branches, and `cond && <Link/>`')
   ok(!JSON.stringify(g.refs).includes('canary-guard'), 'guard: no literal of a condition reaches the index')
+
+  // a path the code compares with where the user is reads the route, never goes to it: no call site
+  const refsOf = (f) => f.refs.map((r) => `${r.line} ${r.kind} ${r.method || '-'} ${r.toks.length}`)
+  const cmp = await read('typescript', 'hooks/use-where.ts', [
+    "import { usePathname, router } from 'expo-router'",
+    'export function useWhere(id: string, q: string) {',
+    '  const pathname = usePathname()',
+    "  if (pathname === '/details' && q === id) return 'details'",
+    '  if (pathname === `/chat/${id}`) return \'chat\'',
+    "  if ('/settings' !== pathname || pathname == ('/menu')) return null",
+    "  if (pathname.startsWith('/search') || pathname.endsWith('/edit') || pathname.includes('/admin/')) return 'tool'",
+    '  switch (pathname) {',
+    "    case '/profile': return 'profile'",
+    '  }',
+    "  router.push('/details')",
+    '}',
+  ].join('\n'))
+  eq(refsOf(cmp), ['11 screen - 1'], 'a path compared with where the user is (`===`, `!==`, `==`, a template, a switch case, startsWith, endsWith, includes) is no call site; the push beside them is')
+  const cmpPy = await read('python', 'app/mw.py', "def guard(request):\n    if request.path == '/login' or request.path.startswith('/static/'):\n        return None\n    return redirect('/login')\n")
+  eq(refsOf(cmpPy), ['4 http GET 1'], 'python: a path compared (`==`, startswith) is no call site; the redirect is')
+  const cmpGo = await read('go', 'mw.go', 'package main\nimport (\n\t"net/http"\n\t"strings"\n)\nfunc guard(r *http.Request) bool {\n\treturn r.URL.Path == "/login" || strings.HasPrefix(r.URL.Path, "/static/")\n}\n')
+  eq(refsOf(cmpGo), [], 'go: a path compared (`==`, strings.HasPrefix) is no call site')
+  // a URL with a scheme and a host is another site's, never a screen of this app: an HTTP call at most
+  const ext = await read('tsx', 'components/StoreBadge.tsx', [
+    "import { Linking } from 'react-native'",
+    "import { Link, router } from 'expo-router'",
+    "const STORE_URL = 'https://store.example.com/search?term=shop'",
+    'export function StoreBadge() {',
+    "  const help = () => router.push('https://help.example.com/search')",
+    '  return <><Button title="Get the app" onPress={() => Linking.openURL(STORE_URL)} /><Link href="https://example.com/search">Site</Link><Button title="Help" onPress={help} /></>',
+    '}',
+    "export const load = () => fetch('https://api.example.com/search')",
+  ].join('\n'))
+  eq(refsOf(ext), ['3 http - 1', '8 http - 1'], 'a URL with a scheme and a host: never a screen (a link, a push or a constant), an HTTP call where it may be one')
 }
 
 // ── 2 · the fixtures ──

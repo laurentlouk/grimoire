@@ -14,7 +14,10 @@
 // literal segments are hashed (sha1, 12 hex digits): the index never holds a literal that is not a
 // route's own path, so matching compares hashes, and an answer shows the route's template, never
 // the call's text. A query string, a fragment, a scheme and a host are dropped before anything is
-// read; a part the code fills in is one unknown segment, a leading one an unknown prefix.
+// read; a part the code fills in is one unknown segment, a leading one an unknown prefix. A URL with a
+// scheme and a host is another site's: an HTTP call at most, never a screen of this app. A path the
+// code compares with a value (`pathname === '/x'`, a switch's case, `p.startsWith('/x')`) reads where
+// the user is and goes nowhere: no ref.
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { familyOf } from './langs.mjs'
@@ -134,6 +137,27 @@ const NEXT_FILES = /^(page|layout|loading|error|not-found|template|default|globa
 const SCREEN_PLATFORM = /\.(web|ios|android|native)$/
 const SCANNED = new Set([...STRINGS_LIST(), 'call_expression', 'call', 'method_invocation', 'jsx_self_closing_element', 'jsx_opening_element', 'binary_expression', 'binary_operator'])
 const SKIP = new Set(['literal_type', 'import_statement', 'import_declaration', 'import_from_statement', 'import_spec_list', 'import_spec', 'comment', 'line_comment', 'block_comment'])
+
+// A URL with a scheme and a host (`https://store.example.com/search`): another site's address
+const ABSOLUTE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//
+// A path the code compares with a value (where the user is, the path a request came in on) reads the
+// route and never goes to it: an operand of `===`, `!==`, `==` or `!=`, a switch's case, or the argument
+// of a string's test (`pathname.startsWith('/admin')`, `strings.HasPrefix(p, "/static/")`). No call site.
+const EQ_OPS = ['===', '!==', '==', '!=']
+const CASE_LABELS = new Set(['switch_case', 'expression_case', 'case_pattern', 'when'])
+const STRING_TESTS = new Set(['startsWith', 'endsWith', 'includes', 'indexOf', 'lastIndexOf', 'startswith', 'endswith', 'HasPrefix', 'HasSuffix', 'Contains'])
+function compared(n) {
+  let x = n
+  for (let k = 0; k < 4 && x.parent; k++) {
+    const p = x.parent
+    if (p.type === 'parenthesized_expression' || p.type === 'expression_list') { x = p; continue }
+    if (p.type === 'binary_expression' || p.type === 'comparison_operator') return EQ_OPS.some((op) => hasToken(p, op))
+    if (CASE_LABELS.has(p.type)) return true // a case's statements are wrapped: a string directly under it is its label
+    if (p.type === 'arguments' || p.type === 'argument_list') { const c = callee(p.parent); return !!c && !!c.recv && STRING_TESTS.has(c.name) }
+    return false
+  }
+  return false
+}
 
 // The callee of a call: { name, recv: receiver node | null }
 const calleeMemo = new WeakMap()
@@ -899,8 +923,12 @@ export function extractRoutes(tree, lang, relPath, { symbols = [], imports = [] 
     // value of a `pathname`, the href object a router takes, or a path naming a group, which no URL does
     const screenish = family === 'js' && (text.split(/[/?#]/).some((g) => GROUP.test(g)) || (n.parent?.type === 'pair' && field(n.parent, 'key')?.text === 'pathname'))
     if (routeTree || !text.includes('/') || (!root && !urlPattern(text, { inCall: true, nav: screenish }))) return // climb only for what may be a URL
+    if (compared(n)) return
     let ctx = pairedMethod.has(n.id) ? { kind: 'http', method: pairedMethod.get(n.id), inCall: true } : ctxOf(n)
     if (screenish && ctx.kind === 'any' && !ctx.method) ctx = { kind: 'screen', inCall: false, nav: true }
+    // a URL with a scheme and a host is another site's (a store's page, a help center): never a screen of
+    // this app, wherever it sits (a link, a push, a constant); an HTTP call at most
+    if (ABSOLUTE.test(text)) { if (ctx.kind === 'screen') return; if (ctx.kind === 'any') ctx = { ...ctx, kind: 'http', nav: false } }
     const u = root ? (ctx.kind === 'screen' ? { toks: [], lead: false } : null) : urlPattern(text, { inCall: !!ctx.inCall, nav: !!ctx.nav })
     if (!u) return
     const k = `${line(n)}|${u.toks.join('/')}`

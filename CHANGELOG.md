@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.84.10 — the code graph stops reading a path comparison or another site's address as a navigation, and a layout reached through the code is one site
+
+On a mobile app of 55 screens, `graph.mjs flows draft` drew 374 steps, most of them false, and `flows check` warned once per screen for navigations no one takes. The draft now draws 137 steps on the same app. Three causes:
+
+- **A path compared with where the user is was a navigation.** `if (pathname === '/details')`, `` pathname === `/chat/${id}` ``, a switch's `case '/profile':` and `pathname.startsWith('/search')` each became a call site. That drew a step to the screen from every screen using the hook that compares. A path that is an operand of `===`, `!==`, `==` or `!=`, a switch's case label, or the argument of a string's test (`startsWith`, `endsWith`, `includes`, `indexOf`, Python's `startswith`, Go's `strings.HasPrefix` and the like) now names no call site. It reads the route and goes nowhere (`compared`, `tools/graph/lib/routes.mjs`). The rule holds in every language the walk reads, for an HTTP route as for a screen.
+- **Another site's address was a screen of the app.** A constant holding `https://store.example.com/search?term=…` became a navigation to the app's own `/search`. A URL with a scheme and a host is now never a screen: not in a link, not in a push, not in a constant. Where it may be a request, it stays an HTTP call site (`ABSOLUTE`, `routes.mjs`).
+- **A layout reached through the code was spread over its screens.** A gate the layout renders, or a hook it calls (an access check that redirects, a notification tap's handler), was reached by walking callers up to the layout. Each screen under the layout then got a step of its own, and the check gave one warning per screen. That chain now makes the navigation the layout's site, as a navigation written in the layout's own file is. The draft draws one step from the shallowest screen under the layout, and its note names the layout's file. The check warns once (`loadFlowIndex`, `tools/graph/lib/flows.mjs`). A layout's sites into one screen are now grouped as a screen's own pairs already were: one warning, with the first site's line (`bindScreens`).
+
+Not changed:
+- `router.back()` draws no step, by design. It names no route: where it lands is the history's. A step drawn back to the screen the user came from only lowers the check's "N of M steps between two screens seen in the code", which is never a warning.
+- A helper that switches on its argument (a notification type → a route) is still reached in all its branches. The graph does not know which values a caller passes.
+
+**Tests:** `tools/graph/tests/routes.test.mjs` checks the comparisons in TypeScript, Python and Go, and another site's address in a constant, a link, a push and a fetch. `tools/graph/tests/flows.test.mjs`, section 9, uses an Expo app where a profile compares paths, a menu renders a store badge, an admin layout renders a gate, and a tabs layout's hook calls a shared helper. It checks the whole draft (its steps, conditions, sources and notes) and the check's warnings: one per layout site, and one for two guarded sites into one screen. Each fails on 0.84.9.
+
 ## 0.84.9 — The README and the map catch up: the dark factory gets its own section and path, and the language server its place beside the graph
 
 - **The dark factory, featured.** The README gains *The dark factory: decide on two videos*: the six steps from an intent to the review page, and how the videos are made (from the files by scripts, rendered on the machine, in the product's look, with pinned tools). It is also in the README's opening list and in *Use*, with `/grimoire:prototype`. The map gains a third path, *Let the factory build it*, and its lede names the factory.
