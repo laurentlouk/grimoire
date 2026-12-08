@@ -32,9 +32,12 @@ const json = (file, value) => {
 
 export const STORY_IDS = ['atoms-pill--time', 'molecules-toggletabs--first-active']
 
+/** The title and name of each story a test's app may have. */
+const TITLES = { 'atoms-pill--time': ['Atoms/Pill', 'Time'], 'molecules-toggletabs--first-active': ['Molecules/ToggleTabs', 'First Active'], 'atoms-badge--default': ['Atoms/Badge', 'Default'] }
+
 /** One captured iOS story, its image named `hash`. */
 const captured = (id, hash) => {
-  const [title, name] = id === 'atoms-pill--time' ? ['Atoms/Pill', 'Time'] : ['Molecules/ToggleTabs', 'First Active']
+  const [title, name] = TITLES[id]
   const entry = story(id, title, name, 'ios', { status: 'captured', hash })
   entry.image = { hash, width: 4, height: 4 }
   return entry
@@ -53,6 +56,21 @@ export function writeCapture(dir, app, { suffix = 'main', versionKey = 'v1' } = 
   }
 }
 
+/** The app's capture config, whole as a project writes it (the gate reads the states it declares from it). */
+const CAPTURE_CONFIG = {
+  devices: { ios: 'iPhone 18 Pro', android: 'example_api36' },
+  app: { bundleId: 'com.example.app', scheme: 'example' },
+  metro: { env: {} },
+  controlUrl: 'http://localhost:7007',
+  settle: { intervalMs: 150, timeoutMs: 10000, identical: 3 },
+  treeTimeoutMs: 10000,
+  restartEvery: 100,
+  quarantineFile: null,
+  outDir: 'sigma/captures/mobile',
+  channel: { assetHosts: [], screenTitles: ['Screens/'], edgeToEdgeTitles: [] },
+  assets: null,
+}
+
 /** A hub over the app repo, with its sigma block; `publish` its target. */
 export function hubOver(app, { publish = { target: 'local' }, entry = {} } = {}) {
   const hub = mkdtempSync(path.join(tmpdir(), 'sigma-gate-hub-'))
@@ -61,29 +79,29 @@ export function hubOver(app, { publish = { target: 'local' }, entry = {} } = {})
     sigma: { apps: [{ name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [], ...entry }], out: 'sigma/captures', publish },
   })
   json(path.join(hub, 'sigma', 'mobile', 'build.json'), fixtureConfig())
-  json(path.join(hub, 'sigma', 'mobile', 'capture.json'), { outDir: 'sigma/captures/mobile' })
+  json(path.join(hub, 'sigma', 'mobile', 'capture.json'), CAPTURE_CONFIG)
   return { hub, dir: path.join(hub, 'sigma', 'captures', 'mobile'), out: path.join(hub, 'sigma', 'captures') }
 }
 
 /**
- * A capture as `sigma capture` runs it on the app's current code: with `--only`, the matching
- * stories redrawn (image `<id>@<suffix>`) and the manifest of the new version holding only them;
- * without, every story redrawn.
+ * A capture as `sigma capture` runs it on the app's current code, whose stories are `stories`: with
+ * `--only`, the matching stories redrawn (image `<id>@<suffix>`) and the manifest of the new version
+ * holding only them; without, every story redrawn.
  */
-export const fakeCapture = (dir, app, calls, suffix = 'pr') => async (args) => {
+export const fakeCapture = (dir, app, calls, suffix = 'pr', stories = STORY_IDS) => async (args) => {
   calls.push(args)
   const at = args.indexOf('--only')
   const only = at >= 0 ? new RegExp(args[at + 1]) : null
-  const ids = STORY_IDS.filter((id) => only === null || only.test(id))
-  const stories = ids.map((id) => captured(id, `${id}@${suffix}`))
-  for (const entry of stories) {
+  const ids = stories.filter((id) => only === null || only.test(id))
+  const shot = ids.map((id) => captured(id, `${id}@${suffix}`))
+  for (const entry of shot) {
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
     json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: `v-${suffix}` })
     json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
   }
-  const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
-  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  const counts = { captured: shot.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: shot })
   return 0
 }
 

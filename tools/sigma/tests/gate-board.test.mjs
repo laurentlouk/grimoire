@@ -82,6 +82,32 @@ test('a PR board opens its Changed view against the baseline, naming it and its 
   assert.equal(plain.querySelector('.others-note'), null)
 })
 
+test('a PR that adds and removes states: a new one shows only its after, badged new; a removed one shows its before, badged removed, with no link (it is off the board)', { skip: NEEDS_DEPS }, () => {
+  const record = {
+    ...BASELINE_RECORD,
+    files: ['.storybook/stories/molecules/toggle-tabs.stories.tsx', 'components/atoms/badge/badge.tsx'],
+    states: [
+      { id: 'atoms-badge--default', platform: 'ios', title: 'Atoms/Badge', name: 'Default', via: ['components/atoms/badge/badge.tsx'], before: null, after: { hash: 'n1', width: 4, height: 4 }, status: 'captured', changed: true },
+      { id: 'molecules-toggletabs--first-active', platform: 'ios', title: 'Molecules/ToggleTabs', name: 'First Active', via: ['.storybook/stories/molecules/toggle-tabs.stories.tsx'], before: { hash: 't1', width: 4, height: 4 }, after: null, status: 'gone', changed: true },
+    ],
+  }
+  const doc = openSite(catalog(), FIXTURE_MANIFEST, '#/changed', SITE_SETTINGS, record)
+  const cards = [...doc.querySelectorAll('.changed-state')]
+  assert.deepEqual(
+    cards.map((card) => [
+      card.querySelector('h3').textContent,
+      card.querySelector('h3 a')?.getAttribute('href') ?? null,
+      card.querySelector('.changed-badge').textContent,
+      [...card.querySelectorAll('img')].map((img) => img.getAttribute('src')),
+      [...card.querySelectorAll('figcaption, .changed-shots p')].map((node) => node.textContent),
+    ]),
+    [
+      ['Atoms/Badge / Default · iOS', '#/story/ios/atoms-badge--default', 'new', ['../images/n1.png'], ['Not captured before.', 'After']],
+      ['Molecules/ToggleTabs / First Active · iOS', null, 'removed', ['../images/t1.png'], ['Before', 'Removed by this change: no longer on the board.']],
+    ],
+  )
+})
+
 test('the site carries the other open PRs when the capture holds others.json, and opens on the Changed view when it was gated', { skip: NEEDS_DEPS }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-others-site-'))
   // No story to draw: only the page and its data are looked at here.

@@ -8,29 +8,32 @@
 //     through the repo's own `info/exclude`.
 //  2. One gate per machine: the lock (lock.ts), waited for up to `lockWait` seconds; past it,
 //     BLOCKED, naming the holder.
-//  3. Per app, against main's baseline (baseline.ts) when there is one and the PR only modifies
-//     files: the capture folder is reset to the baseline and only what the PR reaches is captured
-//     again (recapture.ts), so the Changed view is the PR against main. A PR that adds or removes
-//     files (a new story, a new page), or modifies one no state reaches through an import that may
-//     still change what renders (package.json, a config, a stylesheet another imports: reach.ts),
-//     is captured whole, and compared with the baseline state by state, with a note saying why.
-//     Without a baseline it is captured whole, and the board has no Changed view.
+//  3. Per app, against main's baseline (baseline.ts) when there is one: the capture folder is reset
+//     to the baseline and only what the PR reaches is captured again (against.ts, recapture.ts), so
+//     the Changed view is the PR against main. Files added, deleted and renamed go through the same
+//     reach as modified ones: a new story is captured as new, a state whose story or route is gone
+//     is dropped, and a file that reaches no rendered state (a test, a doc) is ignored. Only when
+//     reach cannot decide (a changed file no state reaches that may still change what renders:
+//     package.json, a Babel config, an image) is the PR captured whole, compared with the baseline
+//     state by state, with a note saying why. Without a baseline it is captured whole, and the
+//     board has no Changed view.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
 //  6. Only when every repo's committed tree is the one the run started on, and still clean, is each
 //     stamp written (stamp.ts): the tree hash, the apps, the preview, when.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild, type HubBuildOthers } from '../build.ts'
 import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
-import { recaptureRecordFile, runRecapture, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
-import { recaptureSelection, renderingUnreached, someFiles, type ReachCatalog } from '../reach.ts'
+import { captureSelection, recaptureRecordFile, selectionRecord, writeRecaptureRecord, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
+import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
+import { selectAgainstBaseline } from './against.ts'
 import { copyCaptureMedia, readBaseline, recaptureBaselineOf, restoreBaseline } from './baseline.ts'
-import { lockHolderText, takeGateLock } from './lock.ts'
+import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
 import { publishBoard, type Exec } from './publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } from './repo.ts'
@@ -67,13 +70,10 @@ export type GateOptions = {
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
 
-const readJsonFile = <T>(file: string): T => JSON.parse(readFileSync(file, 'utf8')) as T
-
-/** The Changed record of a PR captured whole: every state that differs from the baseline's, new or gone included. */
-function wholeRecord(input: { baseline: { manifest: Manifest; catalog: ReachCatalog; at: RecaptureRecord['baseline'] }; current: Manifest; app: HubApp; files: string[]; at: string }): RecaptureRecord {
-  const { baseline, current, app, files } = input
-  const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: baseline.catalog, manifest: baseline.manifest, changed: files })
-  const via = new Map(selection.states.map((state) => [state.id, state.via]))
+/** The Changed record of a PR captured whole: every state that differs from the baseline's, new or gone included, each with the changed files that reach it. */
+function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecord['baseline'] }; current: Manifest; selection: RecaptureSelection; files: string[]; at: string }): RecaptureRecord {
+  const { baseline, current, selection, files } = input
+  const via = new Map([...selection.states, ...selection.gone].map((state) => [state.id, state.via]))
   const keys = new Map<string, { id: string; platform: (typeof PLATFORMS)[number] }>()
   for (const story of [...baseline.manifest.stories, ...current.stories]) keys.set(`${story.platform}/${story.id}`, { id: story.id, platform: story.platform })
   const states = [...keys.values()]
@@ -126,7 +126,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
     ...(options.isAlive === undefined ? {} : { isAlive: options.isAlive }),
     ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
   })
-  if (!lock.taken) return end('blocked', `BLOCKED: another sigma gate holds ${options.lockDir} (${lockHolderText(lock.holder)}). Wait for it, or pass a longer --lock-wait.`)
+  if (!lock.taken) return end('blocked', lockBlockedMessage(options.lockDir, lock.holder))
   try {
     const others: HubBuildOthers = { gh, now }
     // 3–4. Each app captured and built.
@@ -169,40 +169,30 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
   const { capture, now, log } = options
   const captureConfig = app.captureConfig ?? ''
   const baseline = readBaseline(out, app.name)
-  const changes = baseline === null ? null : changesSince(app.root, baseline.info.commit)
   const at = now().toISOString()
-  const onlyModified = baseline !== null && changes !== null && changes.every((change) => change.status === 'M')
-  // Files only a whole capture can account for: modified, reaching no state, yet maybe rendered.
-  const unaccounted =
-    onlyModified && baseline !== null && changes !== null
-      ? renderingUnreached(
-          recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: readJsonFile<ReachCatalog>(path.join(baseline.dir, 'catalog.json')), manifest: baseline.manifest, changed: changes.map((change) => change.file) }).unreached,
-        )
-      : []
-  if (baseline !== null && changes !== null && onlyModified && unaccounted.length === 0) {
+  const against = baseline === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest })
+  if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
     restoreBaseline(baseline.dir, app.captureDir)
-    const result = await runRecapture({ hub: hubDir, app: app.name, since: baseline.info.commit, files: null, dryRun: false, capture, now, log, baseline: recaptureBaselineOf(baseline.info), recordEmpty: true, others })
-    const done = result.apps[0]
-    if (done?.exit !== undefined && done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
-    if (done?.skipped !== undefined) return `${app.name}: ${done.skipped}: no stamp`
+    const done = await captureSelection({ hub: hubDir, app, selection: against.selection, capture, log })
+    if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
+    // Recorded even when the PR reaches nothing, so the PR's board says so.
+    writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
+    await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   } else {
     report.apps.push({ name: app.name, mode: 'whole' })
     if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
-    else if (changes === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
-    else if (unaccounted.length > 0) report.notes.push(`${app.name}: the PR changes ${someFiles(unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
+    else if (against?.files === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
+    else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
     const exit = await capture(['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig])
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
-    if (baseline !== null && changes !== null) {
+    if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
       copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
       const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
-      const catalog = readJsonFile<ReachCatalog>(path.join(baseline.dir, 'catalog.json'))
-      const record = wholeRecord({ baseline: { manifest: baseline.manifest, catalog, at: recaptureBaselineOf(baseline.info) }, current, app, files: changes.map((change) => change.file).sort(byCodePoint), at })
-      mkdirSync(path.dirname(recaptureRecordFile(app.captureDir)), { recursive: true })
-      writeFileSync(recaptureRecordFile(app.captureDir), `${JSON.stringify(record, null, 2)}\n`)
+      writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, selection: against.selection, files: against.files, at }))
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }

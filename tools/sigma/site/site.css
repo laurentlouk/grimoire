@@ -955,7 +955,8 @@ body:has(.ds-viewport) {
   border-radius: 10px;
   border: 1px solid var(--line);
 }
-.changed-badge.changed {
+.changed-badge.changed,
+.changed-badge.new {
   color: var(--hover);
   border-color: var(--hover);
 }

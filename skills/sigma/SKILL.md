@@ -1,6 +1,6 @@
 ---
 name: sigma
-description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, and gates a UI PR (main's baseline, a stamp, other open PRs). Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
+description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, and gates a UI PR (main's baseline, a stamp, other open PRs). Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
 ---
 
 # Sigma: the design board, built from the code
@@ -140,18 +140,22 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
 ## The gate: a UI PR's board against main
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main]
+node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main] [--refresh [--lock-wait <seconds>]]
 node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>]
 ```
 
-1. **Record main's baseline.** On main, capture and build each app, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
+1. **Record main's baseline once.** On main, capture and build each app, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
+   - **After each merge, refresh it** with `baseline --refresh`, on main with a clean tree. It captures again only what main changed since the baseline, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
+   - A baseline already at main's HEAD is left as it is. A merge that reaches no state captures nothing.
+   - It captures the app whole only when reach cannot decide, and says why, as the gate does.
+   - After a change to the hub's capture config or quarantine file, capture main whole and record the baseline again: no reach sees those.
 2. **Commit everything on the PR's branch.** The gate refuses a dirty tree: the stamp certifies the committed tree.
 3. **Run the gate once, on the final tree.**
    - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
    - Past the wait it prints `BLOCKED`, naming the holder. Report that; never break a live holder's lock.
-   - With a baseline and a PR that only modifies files, only the states the PR reaches are captured again. The others stand as main's.
-   - A PR that adds or removes files is captured whole, and compared with the baseline state by state.
-   - So is one that modifies a file no state reaches through an import but that may still change what renders (`package.json`, a config, a stylesheet another imports). Docs, tests and repository meta never count. The gate notes why.
+   - With a baseline, only the states the PR reaches are captured again. The others stand as main's.
+   - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and shown removed with its before. A test or a doc reaches nothing and costs nothing.
+   - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
    - Without a baseline the PR is captured whole, and its board has no Changed view.
    - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date.
    - The board is published where setup said: local, Vercel (the owner's `vercel` CLI) or S3 (the owner's `aws` CLI).

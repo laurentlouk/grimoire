@@ -3,7 +3,7 @@
 //   Run:  node tools/sigma/tests/reach.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describeGrowth, growth } from './growth.mjs'
@@ -129,7 +129,102 @@ test('a change to a component file recaptures every state whose imports reach it
       { id: 'molecules-card--basic', platforms: ['ios'], via: ['components/atoms/button/icon.ios.tsx'] },
       { id: 'screens-settings--default', platforms: ['ios'], via: ['components/atoms/button/icon.ios.tsx'] },
     ],
+    gone: [],
     unreached: ['README.md', 'utils/unused.ts'],
+    unmapped: ['tools-probe--boxes'],
+  })
+})
+
+test('a removed file stays in the import graph with its text from before the change (`before`): what imported it still reaches it, and so do the files removed with it', () => {
+  const root = nativeApp()
+  // The change removes the Button's iOS icon and the glyph only that icon imported. button.tsx is
+  // unchanged: its `./icon` now loads icon.tsx on iOS too, so what it renders changed.
+  rmSync(path.join(root, 'components/atoms/button/icon.ios.tsx'))
+  const before = new Map([
+    ['components/atoms/button/icon.ios.tsx', "import { glyph } from './glyph'\nexport const Icon = () => glyph\n"],
+    ['components/atoms/button/glyph.ts', 'export const glyph = 1\n'],
+  ])
+  const graph = sigma.buildImportGraph(root, { importAlias: '@/', skipAtRoot: [], before })
+  assert.deepEqual(graph.imports.get('components/atoms/button/button.tsx'), ['components/atoms/button/icon.ios.tsx', 'components/atoms/button/icon.tsx', 'utils/cn.ts'])
+  assert.deepEqual(graph.imports.get('components/atoms/button/icon.ios.tsx'), ['components/atoms/button/glyph.ts'])
+  assert.deepEqual(graph.imports.get('components/atoms/button/glyph.ts'), [])
+  const via = ['components/atoms/button/glyph.ts', 'components/atoms/button/icon.ios.tsx']
+  assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: via, before }), {
+    states: [
+      { id: 'atoms-button--primary', platforms: ['ios', 'android'], via },
+      { id: 'molecules-card--basic', platforms: ['ios'], via },
+      { id: 'screens-settings--default', platforms: ['ios'], via },
+    ],
+    gone: [],
+    unreached: [],
+    unmapped: ['tools-probe--boxes'],
+  })
+  // Without its text from before, a removed file reaches nothing.
+  assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: via }).unreached, via)
+})
+
+test('a file the change edits still imports what it imported before (`before`): a file it no longer imports, renamed away, is reached through it', () => {
+  const root = nativeApp()
+  // The change renames utils/cn.ts to utils/class-names.ts and points the Button, its only
+  // importer, at the new name: at HEAD nothing imports utils/cn.ts any more.
+  rmSync(path.join(root, 'utils/cn.ts'))
+  write(root, {
+    'utils/class-names.ts': "import clsx from 'clsx'\nexport const cn = clsx\n",
+    'components/atoms/button/button.tsx': "import { cn } from '@/utils/class-names'\nimport { Icon } from './icon'\nexport const Button = () => null\n",
+  })
+  const before = new Map([
+    ['utils/cn.ts', "import clsx from 'clsx'\nexport const cn = clsx\n"],
+    ['components/atoms/button/button.tsx', "import { cn } from '@/utils/cn'\nimport { Icon } from './icon'\nexport const Button = () => null\n"],
+  ])
+  const graph = sigma.buildImportGraph(root, { importAlias: '@/', skipAtRoot: [], before })
+  assert.deepEqual(graph.imports.get('components/atoms/button/button.tsx'), ['components/atoms/button/icon.ios.tsx', 'components/atoms/button/icon.tsx', 'utils/class-names.ts', 'utils/cn.ts'])
+  const changed = ['components/atoms/button/button.tsx', 'utils/class-names.ts', 'utils/cn.ts']
+  assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed, before }), {
+    states: [
+      { id: 'atoms-button--primary', platforms: ['ios', 'android'], via: changed },
+      { id: 'molecules-card--basic', platforms: ['ios'], via: changed },
+      { id: 'screens-settings--default', platforms: ['ios'], via: changed },
+    ],
+    gone: [],
+    unreached: [],
+    unmapped: ['tools-probe--boxes'],
+  })
+  // Read at HEAD alone, the old name reaches nothing.
+  assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed, before: new Map([['utils/cn.ts', before.get('utils/cn.ts')]]) }).unreached, ['utils/cn.ts'])
+})
+
+test('given the states the changed code declares: a reached state it no longer declares is gone, and a reached one that neither the capture nor the catalog knew is new, on the platforms given', () => {
+  const root = nativeApp()
+  // The change deletes the Card's stories, renders a new Badge in the Button with a story of its
+  // own, and adds a profile route made of the Card.
+  rmSync(path.join(root, '.storybook/stories/card.stories.tsx'))
+  write(root, {
+    'components/atoms/button/badge.tsx': 'export const Badge = () => null\n',
+    'components/atoms/button/button.tsx': "import { cn } from '@/utils/cn'\nimport { Icon } from './icon'\nimport { Badge } from './badge'\nexport const Button = () => null\n",
+    '.storybook/stories/badge.stories.tsx': "import { Badge } from '@/components/atoms/button/badge'\nexport default {}\n",
+    'app/profile.tsx': "import { Card } from '@/components/molecules/card'\nexport default function Profile() {}\n",
+  })
+  const before = new Map([['.storybook/stories/card.stories.tsx', "import { Card } from '@/components/molecules/card'\nexport default {}\n"]])
+  // The catalog also knows a Button story the capture never took: reached and still declared, it is neither captured nor new.
+  const catalog = { ...nativeCatalog, components: [{ id: 'components/atoms/button/button.tsx#Button', variants: [...nativeCatalog.components[0].variants, { storyId: 'atoms-button--disabled', storyFile: '.storybook/stories/button.stories.tsx' }] }, nativeCatalog.components[1]] }
+  const declared = [
+    { id: 'atoms-badge--default', file: '.storybook/stories/badge.stories.tsx', kind: 'story' },
+    { id: 'atoms-button--disabled', file: '.storybook/stories/button.stories.tsx', kind: 'story' },
+    { id: 'atoms-button--primary', file: '.storybook/stories/button.stories.tsx', kind: 'story' },
+    { id: 'route-profile--signed-in', file: 'app/profile.tsx', kind: 'route' },
+    { id: 'screens-settings--default', file: '.storybook/stories/settings.stories.tsx', kind: 'story' },
+  ]
+  const changed = ['.storybook/stories/badge.stories.tsx', '.storybook/stories/card.stories.tsx', 'app/profile.tsx', 'components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx']
+  const selection = sigma.recaptureSelection({ root, layout, catalog, manifest: nativeManifest, changed, before, current: { declared, platforms: ['ios', 'android'] } })
+  assert.deepEqual(selection, {
+    states: [
+      { id: 'atoms-badge--default', platforms: ['ios', 'android'], via: ['.storybook/stories/badge.stories.tsx', 'components/atoms/button/badge.tsx'], added: true },
+      { id: 'atoms-button--primary', platforms: ['ios', 'android'], via: ['components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx'] },
+      { id: 'route-profile--signed-in', platforms: ['ios', 'android'], via: ['app/profile.tsx', 'components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx'], added: true },
+      { id: 'screens-settings--default', platforms: ['ios'], via: ['components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx'] },
+    ],
+    gone: [{ id: 'molecules-card--basic', platforms: ['ios'], via: ['.storybook/stories/card.stories.tsx', 'components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx'] }],
+    unreached: [],
     unmapped: ['tools-probe--boxes'],
   })
 })
@@ -192,7 +287,7 @@ test("a web page's state is reached through its page file and every layout above
   assert.deepEqual(select(['src/styles/tailwind.css']), ['en-about--390x844', 'en-support--390x844', 'fr-support--390x844'])
 })
 
-test('a changed file no state reaches may still change what renders, unless it is clearly not UI: docs, tests, repository meta', () => {
+test('a changed file no state reaches may still change what renders, unless it is clearly not UI: docs, tests and their tools, repository meta', () => {
   const notUi = [
     'README.md',
     'docs/guide.markdown',
@@ -220,7 +315,21 @@ test('a changed file no state reaches may still change what renders, unless it i
     '.prettierignore',
     '.eslintrc.js',
     'eslint.config.mjs',
+    'eslint.blocking.config.mjs',
     '.eslintignore',
+    'jest.config.js',
+    'jest.setup.ts',
+    'jest.env.js',
+    'vitest.config.ts',
+    'vitest.setup.ts',
+    'playwright.config.ts',
+    '.maestro/login.yaml',
+    'test-utils/render.tsx',
+    '.claude/settings.json',
+    '.cursor/rules/style.mdc',
+    'osv-scanner.toml',
+    '.gitleaks.toml',
+    '.gitleaksignore',
   ]
   const mayRender = [
     'package.json',
@@ -228,6 +337,9 @@ test('a changed file no state reaches may still change what renders, unless it i
     'app.json',
     'babel.config.js',
     'metro.config.js',
+    'tsconfig.json',
+    'global.css',
+    'patches/react-native+0.80.0.patch',
     'theme/base.css',
     'locales/fr.json',
     'utils/unused.ts',

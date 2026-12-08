@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
@@ -19,8 +19,11 @@ const PILL = 'components/atoms/pill/pill.tsx'
 const otherPr = { number: 12, title: 'Pill padding', url: 'https://github.example/acme/app/pull/12', headRefName: 'pill-padding', isCrossRepository: false, files: [{ path: PILL }] }
 const ownPr = { number: 14, title: 'This one', url: 'https://github.example/acme/app/pull/14', headRefName: 'pill-colour', isCrossRepository: false, files: [{ path: PILL }] }
 
-/** main captured, built and baselined; then a branch that changes the Pill, committed. */
-async function prOnBaseline({ onMain = null } = {}) {
+/** The PR's change by default: a new colour for the Pill. */
+const pillColour = (root) => appendFileSync(path.join(root, PILL), '\n// a new colour\n')
+
+/** main captured, built and baselined; then a branch that makes `change` (the Pill's colour by default), committed. */
+async function prOnBaseline({ onMain = null, change = pillColour } = {}) {
   const app = appRepo()
   if (onMain !== null) {
     onMain(app)
@@ -33,10 +36,16 @@ async function prOnBaseline({ onMain = null } = {}) {
   sigma.runBaseline({ hub, app: null, ref: 'main', now: () => MAIN_AT })
   const mainCommit = git(app, 'rev-parse', 'HEAD')
   git(app, 'checkout', '-qb', 'pill-colour')
-  appendFileSync(path.join(app, PILL), '\n// a new colour\n')
-  git(app, 'commit', '-qam', 'pill colour')
+  change(app)
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'the change')
   return { app, hub, dir, out, mainCommit }
 }
+
+const ONLY_PILL_AND_TABS = '^(?:atoms-pill--time|molecules-toggletabs--first-active)$'
+const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
+/** A recorded state as the tests compare it: id, before, after, status, changed, and the files that reached it. */
+const recorded = (state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, state.status, state.changed, state.via]
 
 const gateOptions = (overrides) => ({
   app: null,
@@ -120,7 +129,7 @@ test('another gate holding the lock past the wait: BLOCKED, naming it, and nothi
   writeFileSync(path.join(options.lockDir, 'owner'), JSON.stringify({ pid: process.ppid, hub: '/elsewhere', since: '2026-12-04T09:00:00.000Z' }))
   const calls = []
   const report = await sigma.runGate({ hub, ...options, capture: fakeCapture(dir, app, calls) })
-  assert.deepEqual([report.status, report.message], ['blocked', `BLOCKED: another sigma gate holds ${options.lockDir} (pid ${process.ppid}, gating /elsewhere since 2026-12-04T09:00:00.000Z). Wait for it, or pass a longer --lock-wait.`])
+  assert.deepEqual([report.status, report.message], ['blocked', `BLOCKED: another sigma gate or baseline refresh holds ${options.lockDir} (pid ${process.ppid}, gating /elsewhere since 2026-12-04T09:00:00.000Z). Wait for it, or pass a longer --lock-wait.`])
   assert.deepEqual(calls, [])
 })
 
@@ -169,25 +178,161 @@ test('without a baseline the PR is captured whole, its board has no Changed view
   assert.equal(sigma.parseStamp(readFileSync(path.join(app, '.sigma-green'), 'utf8')).tree, git(app, 'rev-parse', 'HEAD^{tree}'))
 })
 
-test('a PR that adds or removes files is captured whole, and its Changed view still compares every state with the baseline', { skip: NEEDS_DEPS }, async () => {
-  const { app, hub, dir, mainCommit } = await prOnBaseline()
-  writeFileSync(path.join(app, 'components', 'atoms', 'pill', 'badge.tsx'), 'export const Badge = () => null\n')
-  git(app, 'add', '.')
-  git(app, 'commit', '-qm', 'badge')
+test('a test file the PR adds reaches no rendered state: only what the PR reaches is captured again, the test named among its files', { skip: NEEDS_DEPS }, async () => {
+  const TEST = 'components/atoms/pill/pill.test.tsx'
+  const { app, hub, dir, mainCommit } = await prOnBaseline({
+    change: (root) => {
+      pillColour(root)
+      writeFileSync(path.join(root, TEST), "import { Pill } from './pill'\ntest('pill', () => expect(Pill).toBeDefined())\n")
+    },
+  })
   const calls = []
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
   assert.equal(report.status, 'stamped', report.message)
-  assert.deepEqual(calls.map((args) => args.includes('--only')), [false])
+  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], []])
+  assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
-  assert.deepEqual(record.baseline, { ref: 'main', commit: mainCommit, at: '2026-12-03T09:30:00.000Z' })
-  assert.deepEqual(record.files, ['components/atoms/pill/badge.tsx', PILL])
-  assert.deepEqual(
-    record.states.map((state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, state.status, state.changed]),
-    [
-      ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true],
-      ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true],
-    ],
-  )
+  assert.deepEqual([record.since, record.files], [mainCommit, [TEST, PILL]])
+  assert.deepEqual(record.states.map(recorded), [
+    ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
+  ])
+})
+
+test('a component the PR adds, with its story: the states that reach it are captured again and the new story captured as new, with no before', { skip: NEEDS_DEPS }, async () => {
+  const BADGE = 'components/atoms/badge/badge.tsx'
+  const BADGE_INDEX = 'components/atoms/badge/index.ts'
+  const BADGE_STORIES = '.storybook/stories/atoms/badge.stories.tsx'
+  const { app, hub, dir } = await prOnBaseline({
+    change: (root) => {
+      mkdirSync(path.join(root, 'components', 'atoms', 'badge'), { recursive: true })
+      writeFileSync(path.join(root, BADGE), 'export const Badge = ({ label }: { label: string }) => <div>{label}</div>\n')
+      writeFileSync(path.join(root, BADGE_INDEX), "export * from './badge'\n")
+      writeFileSync(path.join(root, BADGE_STORIES), "import { Badge } from '../../../components/atoms/badge'\n\nconst meta = { title: 'Atoms/Badge', component: Badge } as const\nexport default meta\n\nexport const Default = { args: { label: 'new' } }\n")
+      writeFileSync(path.join(root, PILL), readFileSync(path.join(root, PILL), 'utf8').replace('import { Text } from "../text";', 'import { Text } from "../text";\nimport { Badge } from "../badge";'))
+    },
+  })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls, 'pr', ['atoms-badge--default', 'atoms-pill--time', 'molecules-toggletabs--first-active']) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], []])
+  assert.deepEqual(calls, [captureArgs(hub, app, '^(?:atoms-badge--default|atoms-pill--time|molecules-toggletabs--first-active)$')])
+  const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
+  assert.deepEqual(record.files, [BADGE_STORIES, BADGE, BADGE_INDEX, PILL])
+  assert.deepEqual(record.states.map(recorded), [
+    ['atoms-badge--default', null, 'atoms-badge--default@pr', 'captured', true, [BADGE_STORIES, BADGE, BADGE_INDEX]],
+    ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [BADGE, BADGE_INDEX, PILL]],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [BADGE, BADGE_INDEX, PILL]],
+  ])
+  // The board holds the new story beside the others.
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [
+    ['atoms-badge--default', 'atoms-badge--default@pr'],
+    ['atoms-pill--time', 'atoms-pill--time@pr'],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@pr'],
+  ])
+})
+
+test('a new story the capture does not take (it found no such story) leaves the board as main\'s, with nothing new on it', { skip: NEEDS_DEPS }, async () => {
+  const BADGE = 'components/atoms/badge/badge.tsx'
+  const BADGE_STORIES = '.storybook/stories/atoms/badge.stories.tsx'
+  const { app, hub, dir } = await prOnBaseline({
+    change: (root) => {
+      mkdirSync(path.join(root, 'components', 'atoms', 'badge'), { recursive: true })
+      writeFileSync(path.join(root, BADGE), 'export const Badge = ({ label }: { label: string }) => <div>{label}</div>\n')
+      writeFileSync(path.join(root, BADGE_STORIES), "import { Badge } from '../../../components/atoms/badge/badge'\n\nconst meta = { title: 'Atoms/Badge', component: Badge } as const\nexport default meta\n\nexport const Default = { args: { label: 'new' } }\n")
+    },
+  })
+  const calls = []
+  // The capture knows only main's two stories: asked for the Badge's, it takes nothing.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(calls, [captureArgs(hub, app, '^(?:atoms-badge--default)$')])
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states, [])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [
+    ['atoms-pill--time', 'atoms-pill--time@main'],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main'],
+  ])
+})
+
+test('changesSince names each change against a commit with git\'s status, a rename with the name it had; textAt reads a file as it was at a commit', () => {
+  const app = appRepo()
+  const main = git(app, 'rev-parse', 'HEAD')
+  const before = readFileSync(path.join(app, PILL), 'utf8')
+  git(app, 'mv', PILL, 'components/atoms/pill/pill-view.tsx')
+  writeFileSync(path.join(app, 'components/atoms/pill/index.ts'), 'export * from "./pill-view";\n')
+  writeFileSync(path.join(app, 'README.md'), '# app\n')
+  rmSync(path.join(app, '.storybook/stories/molecules/toggle-tabs-story.stories.tsx'))
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'the change')
+  assert.deepEqual(sigma.changesSince(app, main), [
+    { status: 'D', file: '.storybook/stories/molecules/toggle-tabs-story.stories.tsx' },
+    { status: 'A', file: 'README.md' },
+    { status: 'M', file: 'components/atoms/pill/index.ts' },
+    { status: 'R', file: 'components/atoms/pill/pill-view.tsx', from: PILL },
+  ])
+  assert.deepEqual([sigma.textAt(app, main, PILL), sigma.textAt(app, main, 'README.md')], [before, null])
+  assert.equal(sigma.changesSince(app, '0000000000000000000000000000000000000000'), null)
+})
+
+test('a story the PR deletes: its state is dropped from the board and shown gone against the baseline, and nothing is captured', { skip: NEEDS_DEPS }, async () => {
+  const TABS_STORIES = '.storybook/stories/molecules/toggle-tabs-story.stories.tsx'
+  const { app, hub, dir, out } = await prOnBaseline({ change: (root) => rmSync(path.join(root, TABS_STORIES)) })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual([report.apps, report.notes, calls], [[{ name: 'mobile', mode: 'recapture' }], [], []])
+  const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
+  assert.deepEqual(record.files, [TABS_STORIES])
+  assert.deepEqual(record.states.map(recorded), [['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', null, 'gone', true, [TABS_STORIES]]])
+  // The board keeps main's Pill and no longer holds the tabs.
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [['atoms-pill--time', 'atoms-pill--time@main']])
+  assert.deepEqual(readdirSync(path.join(dir, 'results', 'ios')), ['atoms-pill--time.json'])
+  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => [entry.name, entry.changed, entry.pr]), [['mobile', true, true]])
+  assert.equal(sigma.parseStamp(readFileSync(path.join(app, '.sigma-green'), 'utf8')).tree, git(app, 'rev-parse', 'HEAD^{tree}'))
+})
+
+test('a file the PR renames is reached under both names: only what reaches it is captured again', { skip: NEEDS_DEPS }, async () => {
+  const PILL_VIEW = 'components/atoms/pill/pill-view.tsx'
+  const PILL_INDEX = 'components/atoms/pill/index.ts'
+  const { app, hub, dir } = await prOnBaseline({
+    change: (root) => {
+      git(root, 'mv', PILL, PILL_VIEW)
+      writeFileSync(path.join(root, PILL_INDEX), 'export * from "./pill-view";\n')
+    },
+  })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], []])
+  assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
+  const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
+  assert.deepEqual(record.files, [PILL_INDEX, PILL_VIEW, PILL])
+  assert.deepEqual(record.states.map(recorded), [
+    ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL_INDEX, PILL_VIEW, PILL]],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL_INDEX, PILL_VIEW, PILL]],
+  ])
+})
+
+test('a file the PR adds that no state reaches and that may still change what renders (a Babel config) is captured whole, saying why', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, mainCommit } = await prOnBaseline({
+    change: (root) => {
+      pillColour(root)
+      writeFileSync(path.join(root, 'babel.config.js'), "module.exports = { presets: ['babel-preset-expo'] }\n")
+    },
+  })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.apps, [{ name: 'mobile', mode: 'whole' }])
+  assert.deepEqual(report.notes, ['mobile: the PR changes babel.config.js, which no captured state is known to reach and which may still change what renders: captured whole'])
+  assert.deepEqual(calls, [captureArgs(hub, app)])
+  // Its Changed view still compares every state with main's baseline.
+  const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
+  assert.deepEqual([record.baseline.commit, record.files], [mainCommit, ['babel.config.js', PILL]])
+  assert.deepEqual(record.states.map(recorded), [
+    ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
+  ])
   // Before is main's image, there for the board to show.
   assert.ok(existsSync(path.join(dir, 'images', 'atoms-pill--time@main.png')))
 })

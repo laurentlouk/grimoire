@@ -28,16 +28,16 @@ import { buildManifest } from '../../capture/manifest.ts'
 import { createFsStore } from '../../capture/store.ts'
 import type { CaptureStory, Collected, QuarantineEntry, RunFn } from '../../capture/types.ts'
 import type { SigmaWebCaptureConfig, WebViewport } from '../../config.ts'
-import { type DataInput, replayedSources } from '../../data/data-config.ts'
+import type { DataInput } from '../../data/data-config.ts'
 import { holdsScenario } from '../../data/answers.ts'
 import { describeMisses, type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
 import { installChromium, installedChromium, loadPlaywright, type PlaywrightContext, type PlaywrightPage } from '../../deps.ts'
 import { readPngSize } from '../../png.ts'
-import { componentNamesOf, discoverPages } from '../../setup/discover.ts'
+import { componentNamesOf } from '../../setup/discover.ts'
 import type { CollectedTree } from '../../types.ts'
 import { type RawCollection, webCollectorScript } from './collector.ts'
 import { startDevServer } from './server.ts'
-import { planWebStates, type WebState } from './states.ts'
+import { type WebState, webPlanOf } from './states.ts'
 import { webTreeNode } from './tree.ts'
 
 export const WEB_CAPTURE_USAGE = 'usage: sigma capture --hub <dir> --app <app root> --config <web capture config> [--resume] [--again] [--only <regex>] [--out <dir>] [--yes]\n'
@@ -139,10 +139,7 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
   mkdirSync(outDir, { recursive: true })
   const store = createFsStore(outDir)
   const git = await readGitInfo(runIn, null)
-  const { pages, dataSources } = discoverPages(appRoot)
-  const replayed = replayedSources(dataSources, options.data ?? null, warn)
-  const replay = { sources: replayed.map((source) => source.id), scenarios: config.data?.scenarios ?? [] }
-  const plan = planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude, replay })
+  const { plan, replayed } = webPlanOf(appRoot, config, options.data ?? null, warn)
   const only = args.only === null ? null : new RegExp(args.only)
   const wanted = (id: string): boolean => only === null || only.test(id)
   const states = plan.states.filter((state) => wanted(state.id))
@@ -175,7 +172,7 @@ export const runWebCapture = async (options: { args: WebCaptureArgs; config: Sig
     // The seams point at the fixture server before the dev server reads them: the app never asks a backend.
     fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
     if (fixture !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${fixture.urlOf(source.id)} (${source.store})`)
-    for (const scenario of replay.scenarios) {
+    for (const scenario of config.data?.scenarios ?? []) {
       if (replayed.length > 0 && !replayed.some((source) => holdsScenario(source.store, scenario.name))) log(`  scenario ${scenario.name} has no answers of its own: each source's default set answers it`)
     }
     const fixtureOrigin = fixture

@@ -161,6 +161,19 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
 **D12. The gate and PR diff of the reference project's canvas (its S4), generalised.** It adds an announcement of other open PRs. *(owner)*
 - **The gate** follows the existing stamp gates: dirty-tree refusal, a machine lock with wait, capture, publish, a stamp equal to the committed tree hash, and a PreToolUse hook on `gh pr create`.
 - **Main is the baseline,** and a PR board opens on "Changed in this PR", before and after.
+- **The gate captures only what the PR changes** against the baseline's commit (`git diff --find-renames`). *(owner, 2026-12-09)*
+  - Added, deleted and renamed files go through the same reach as modified ones. A renamed file counts under both its names.
+  - Each changed file that existed at the baseline's commit brings its text from then into the import graph. A deleted one stays in the graph, and an edited one still imports what it imported. So every state that rendered a file before the change, or renders it after, is reached.
+  - The states the code at HEAD declares are read without a device: its stories, and its route or page plan. A reached state the code no longer declares is gone: dropped from the board, shown removed with its before. A declared state that neither main's board nor its catalog knew is new: captured, and shown with no before.
+  - A changed file that reaches no state is ignored when it cannot render: a test, a doc, repository meta.
+  - Any other unreached file means reach cannot decide: `package.json`, a Babel config, an image no import names. Then, and only then, the PR is captured whole, and the gate notes which file and why.
+  - This replaces "a PR that adds or removes files is captured whole", which made every PR with a new file pay a whole capture.
+- **Main's baseline is refreshed, not captured again:** `sigma baseline --refresh`, run on main after a merge. *(owner, 2026-12-09)*
+  - It applies the gate's selection to what main changed since the baseline, under the gate's lock, then records main's HEAD as the baseline.
+  - A merge that reaches no state captures nothing. The board's states are stamped with HEAD's code version, as a capture of it would stamp them.
+  - When reach cannot decide, it captures the app whole, with the gate's note.
+  - Rejected: **accepting the last gated PR's board when its tree hash equals main's.** The trees are equal only when the PR held all of main when it merged. When main moves after the gate, or two PRs merge in a row, they differ, and every such merge would need a whole capture. The capture folder also holds whichever PR gated last, not necessarily the one merged. The refresh works after any number of merges, in any merge style, and reuses the gate's code.
+  - Neither the gate nor the refresh sees a change outside the app's code, such as the hub's capture config or quarantine file. After one, capture main whole and record the baseline again.
 - **Other open PRs:** at each publish, Sigma lists the repo's open PRs (`gh`) and maps their changed files to the screens and components they reach.
   - Each one carries a badge "also changed in #NNN", linked to the PR.
   - The board shows when this was computed.

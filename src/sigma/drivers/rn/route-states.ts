@@ -17,9 +17,12 @@
 //  reaches through shared code says little on an app (a query cache, a helper that names the
 //  stream's types), and the capture's network guard names any request that leaves for elsewhere.
 
-import { fillRoute } from '../web/states.ts'
-import type { DiscoveredPage } from '../../setup/discover.ts'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import type { SigmaRoutesConfig } from '../../config.ts'
+import { discoverPages, type DiscoveredPage } from '../../setup/discover.ts'
 import type { DataSource } from '../../setup/types.ts'
+import { fillRoute } from '../web/states.ts'
 
 /** A route scenario as the capture config names it: the routes it opens, their segments' values, and what the project module prepares. */
 export type RouteScenario = { name: string; pages: { route: string; params: Record<string, string[]> }[]; prepare: Record<string, unknown> | null }
@@ -123,4 +126,22 @@ export function planRouteStates(input: RoutePlanInput): { states: RouteState[]; 
     }
   }
   return { states, skipped }
+}
+
+/**
+ * The route plan of the app at `appRoot`, from its code and the capture config's routes block, and
+ * the data sources it reaches: what `sigma capture` captures of its routes, and what the gate reads
+ * to tell a new route's states from a gone one's.
+ */
+export function routePlanOf(appRoot: string, routes: Pick<SigmaRoutesConfig, 'scenarios' | 'exclude'>): { plan: { states: RouteState[]; skipped: SkippedRoute[] }; dataSources: DataSource[] } {
+  const { pages, dataSources, routesDir } = discoverPages(appRoot)
+  const plan = planRouteStates({
+    pages,
+    routesDir,
+    dataSources,
+    scenarios: routes.scenarios,
+    exclude: routes.exclude ?? [],
+    screenOf: (file) => defaultExportName(readFileSync(path.join(appRoot, file), 'utf8')),
+  })
+  return { plan, dataSources }
 }

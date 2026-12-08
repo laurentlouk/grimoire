@@ -4,7 +4,9 @@
  * Reads window.SIGMA_CHANGED (the app's `recaptures/latest.json`, written by
  * `sigma recapture`, or by `sigma gate` against main's baseline): when,
  * against which git ref or baseline, the changed files, and every state their
- * imports reach, with its image before and after. A gated PR's view is
+ * imports reach, with its image before and after: a state new with the change
+ * has only an after, one the change removed only a before, and no link, being
+ * off the board. A gated PR's view is
  * "Changed in this PR" and names the baseline and its date; the other open
  * PRs (window.SIGMA_OTHERS) are listed with when they were read, and badge the
  * states they reach too. Plain script, runs from file://. Called by site.js
@@ -64,9 +66,13 @@
     var list = el("div", { class: "changed-list" });
     states.forEach(function (state) {
       var label = state.title + " / " + state.name;
-      var badge = state.status !== "captured" ? state.status : state.changed ? "changed" : "unchanged";
+      var gone = state.status === "gone";
+      var badge = gone ? "removed" : state.status !== "captured" ? state.status : !state.before ? "new" : state.changed ? "changed" : "unchanged";
       var shots = el("div", { class: "changed-shots" });
-      if (state.status === "captured") {
+      if (gone) {
+        if (state.before) shots.appendChild(figure(el, "Before", state.before, label));
+        shots.appendChild(el("p", { class: "muted", text: "Removed by this change: no longer on the board." }));
+      } else if (state.status === "captured") {
         if (state.before) shots.appendChild(figure(el, "Before", state.before, label));
         else shots.appendChild(el("p", { class: "muted", text: "Not captured before." }));
         if (state.after) shots.appendChild(figure(el, "After", state.after, label));
@@ -79,7 +85,11 @@
             "header",
             {},
             [
-              el("h3", {}, [el("a", { href: "#/story/" + state.platform + "/" + encodeURIComponent(state.id), text: label + " · " + ctx.platformNames[state.platform] })]),
+              el("h3", {}, [
+                gone
+                  ? document.createTextNode(label + " · " + ctx.platformNames[state.platform])
+                  : el("a", { href: "#/story/" + state.platform + "/" + encodeURIComponent(state.id), text: label + " · " + ctx.platformNames[state.platform] }),
+              ]),
               el("span", { class: "changed-badge " + badge, text: badge }),
             ].concat(window.CANVAS_KIT.alsoChanged(ctx, "state", state.platform + "/" + state.id)),
           ),

@@ -16,9 +16,9 @@
 //  What a page reaches is what it and its layouts import, transitively; what it renders is what they
 //  import directly (discover.ts `discoverPages`).
 
-import type { WebViewport } from '../../config.ts'
-import { dataSourceId, isDataSource, redirectSeamOf } from '../../data/data-config.ts'
-import type { DiscoveredPage } from '../../setup/discover.ts'
+import type { SigmaWebCaptureConfig, WebViewport } from '../../config.ts'
+import { type DataInput, dataSourceId, isDataSource, redirectSeamOf, replayedSources, type ReplayedSource } from '../../data/data-config.ts'
+import { discoverPages, type DiscoveredPage } from '../../setup/discover.ts'
 import type { DataSource } from '../../setup/types.ts'
 
 /** A data scenario as the capture config names it: the pages it is captured on, each with the values of its dynamic segments. */
@@ -168,4 +168,16 @@ export function planWebStates(input: PlanInput): WebStatePlan {
     }
   }
   return { states, skipped }
+}
+
+/**
+ * The plan of a capture of the web app at `appRoot`, from its code and capture config, and the data
+ * sources it replays: what `sigma capture` captures, and what the gate reads to tell a new page's
+ * states from a gone one's.
+ */
+export function webPlanOf(appRoot: string, config: Pick<SigmaWebCaptureConfig, 'locales' | 'viewports' | 'exclude' | 'data'>, data: DataInput | null, warn: (line: string) => void): { plan: WebStatePlan; replayed: ReplayedSource[] } {
+  const { pages, dataSources } = discoverPages(appRoot)
+  const replayed = replayedSources(dataSources, data, warn)
+  const replay = { sources: replayed.map((source) => source.id), scenarios: config.data?.scenarios ?? [] }
+  return { plan: planWebStates({ pages, dataSources, locales: config.locales, viewports: config.viewports, exclude: config.exclude, replay }), replayed }
 }

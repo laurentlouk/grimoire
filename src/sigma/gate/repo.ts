@@ -59,16 +59,29 @@ export function mergeBase(dir: string, ref: string): string | null {
   }
 }
 
-/** How each file of the app at `dir` changed since `since` (A, M, D, R…, from `--name-status`), relative to the app; null when git cannot compare. */
-export function changesSince(dir: string, since: string): { status: string; file: string }[] | null {
+/** How one file changed: its status letter (A, M, D, R, C, T), its path, and for a rename or a copy the path it came from. */
+export type FileChange = { status: string; file: string; from?: string }
+
+/** How each file of the app at `dir` changed since `since` (from `--name-status`, renames found), relative to the app; null when git cannot compare. */
+export function changesSince(dir: string, since: string): FileChange[] | null {
   try {
-    return gitIn(dir, ['diff', '--name-status', '--relative', since, '--', '.'])
+    return gitIn(dir, ['diff', '--name-status', '--find-renames', '--relative', since, '--', '.'])
       .split('\n')
       .filter((line) => line !== '')
-      .map((line) => {
+      .map((line): FileChange => {
         const [status = '', ...files] = line.split('\t')
-        return { status: status.charAt(0), file: files[files.length - 1] ?? '' }
+        const file = files[files.length - 1] ?? ''
+        return files.length > 1 ? { status: status.charAt(0), file, from: files[0] ?? '' } : { status: status.charAt(0), file }
       })
+  } catch {
+    return null
+  }
+}
+
+/** The text a file had at `commit`, from the app at `dir` (`path` relative to it); null when it had none there. */
+export function textAt(dir: string, commit: string, file: string): string | null {
+  try {
+    return gitIn(dir, ['show', `${commit}:./${file}`])
   } catch {
     return null
   }

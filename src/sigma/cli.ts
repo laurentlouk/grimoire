@@ -148,9 +148,12 @@ import { runRecordCommand } from './data/record-command.ts'
 import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
 import { runGate, type GateReport } from './gate/gate.ts'
 import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
-import { changesSince, excludeLocally, mergeBase, repoState } from './gate/repo.ts'
+import { changesSince, excludeLocally, mergeBase, repoState, textAt } from './gate/repo.ts'
+import { selectAgainstBaseline } from './gate/against.ts'
+import { declaredStates } from './declared.ts'
 import type { GhRunner } from './gate/others.ts'
-import { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
+import { baselineDirOf, copyCaptureMedia, readBaseline, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
+import { runBaselineRefresh, type RefreshReport } from './gate/refresh.ts'
 import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
@@ -354,8 +357,8 @@ export {
 }
 
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
-export { changesSince, excludeLocally, mergeBase, publishBoard, repoState, runGate, urlSlug }
-export { baselineDirOf, copyCaptureMedia, readBaseline, restoreBaseline, runBaseline }
+export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
+export { baselineDirOf, copyCaptureMedia, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
@@ -807,27 +810,68 @@ async function gateMain(args: string[]): Promise<number> {
   return 0
 }
 
-const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>]\n'
+const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>] [--refresh [--lock-wait <seconds>]]\n'
 
-/** `sigma baseline`: main's board recorded as each app's baseline. */
-function baselineMain(args: string[]): number {
+/** What `sigma baseline --refresh` says of one app. */
+const refreshLine = (app: RefreshReport['apps'][number], ref: string): string => {
+  if ('skipped' in app) return `${app.name}: skipped: ${app.skipped}`
+  if ('current' in app) return `${app.name}: baseline already at ${ref}'s ${app.commit.slice(0, 7)}: nothing to refresh`
+  const what =
+    app.mode === 'whole'
+      ? 'captured whole'
+      : app.captured.length === 0 && app.gone.length === 0
+        ? 'nothing to capture again'
+        : [app.captured.length > 0 ? `${app.captured.length} ${app.captured.length === 1 ? 'state' : 'states'} captured again` : '', app.gone.length > 0 ? `${app.gone.length} removed` : ''].filter((part) => part !== '').join(', ')
+  return `${app.name}: baseline refreshed from ${app.from.slice(0, 7)} to ${app.to.slice(0, 7)} in ${app.refreshed}: ${what}`
+}
+
+/** `sigma baseline`: main's board recorded as each app's baseline; with `--refresh`, each baseline brought up to main's HEAD. */
+async function baselineMain(args: string[]): Promise<number> {
   const given = new Map<string, string>()
+  let refresh = false
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
+    if (flag === '--refresh') {
+      refresh = true
+      at -= 1
+      continue
+    }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--ref'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--ref', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(BASELINE_USAGE)
       return 2
     }
     given.set(flag, value)
   }
   const hub = given.get('--hub')
-  if (hub === undefined) {
+  const lockWait = Number(given.get('--lock-wait') ?? '0')
+  if (hub === undefined || (given.has('--lock-wait') && !refresh) || !Number.isFinite(lockWait) || lockWait < 0) {
     process.stderr.write(BASELINE_USAGE)
     return 2
   }
+  const ref = given.get('--ref') ?? 'main'
   try {
-    const report = runBaseline({ hub, app: given.get('--app') ?? null, ref: given.get('--ref') ?? 'main', now: () => new Date() })
+    if (refresh) {
+      const report = await runBaselineRefresh({
+        hub,
+        app: given.get('--app') ?? null,
+        ref,
+        lockWait,
+        lockDir: gateLockDir(process.env),
+        pid: process.pid,
+        capture: captureCommand,
+        now: () => new Date(),
+        log: (line) => process.stderr.write(`sigma baseline: ${line}\n`),
+      })
+      for (const note of report.notes) process.stderr.write(`sigma baseline: note: ${note}\n`)
+      for (const app of report.apps) process.stdout.write(`${refreshLine(app, ref)}\n`)
+      if (report.status !== 'done') {
+        process.stderr.write(`sigma baseline: ${report.message}\n`)
+        return 1
+      }
+      return report.apps.some((app) => 'skipped' in app) ? 1 : 0
+    }
+    const report = runBaseline({ hub, app: given.get('--app') ?? null, ref, now: () => new Date() })
     for (const app of report.apps) process.stdout.write('recorded' in app ? `${app.name}: baseline recorded in ${app.recorded}\n` : `${app.name}: skipped: ${app.skipped}\n`)
     return report.apps.some((app) => 'skipped' in app) ? 1 : 0
   } catch (error) {
@@ -852,7 +896,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
   )
   return 2
 }
