@@ -9,7 +9,8 @@
 // With --base, only the files changed since the merge base with <ref>, uncommitted and untracked ones
 // included. --root is any folder inside the repository (default: the current one).
 // Skipped: languages it has no comment syntax for, generated files (an "@generated" or "DO NOT EDIT"
-// header) and vendored or built folders (node_modules/, vendor/, dist/, build/, target/, …).
+// header), vendored or built folders (node_modules/, vendor/, dist/, build/, target/, …), and symlinks:
+// it reads only regular files, so it never leaves the repository.
 //
 // It counts by line, not by parsing. A comment that starts after code on its line is a trailing comment,
 // not a comment line. The numbers rank files; they prove nothing about one comment.
@@ -24,7 +25,7 @@
 // Per directory: the same totals, its changes (file changes in the last 180 days) and its rank,
 // (changes + 1) × (comment lines + 5 × signals), so a project sweep starts where cleaning pays most.
 // Exit 0 ok, 2 a usage error. Plain Node, no dependencies.
-import { readFileSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, existsSync, lstatSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, extname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -196,7 +197,8 @@ export function scan({ root, paths = [], base = null }) {
   for (const path of listFiles(top, paths, base)) {
     const lang = langOf(path)
     const abs = resolve(top, path)
-    if (!lang || isSkippedPath(path) || !existsSync(abs) || statSync(abs).size > MAX_BYTES) { skipped++; continue }
+    const stat = existsSync(abs) ? lstatSync(abs) : null
+    if (!lang || isSkippedPath(path) || !stat?.isFile() || stat.size > MAX_BYTES) { skipped++; continue }
     const text = readFileSync(abs, 'utf8')
     if (isGenerated(text)) { skipped++; continue }
     const counts = scanText(text, lang, { escapes: TYPESCRIPT_FAMILY.has(extname(path).slice(1).toLowerCase()) })

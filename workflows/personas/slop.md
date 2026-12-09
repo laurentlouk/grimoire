@@ -17,14 +17,17 @@ Read the branch's diff only. What the branch did not add is not this lens's find
 
 - an import against the declared direction, such as an inner layer importing a database client or a transport type;
 - a domain rule written in an outer layer when the layer that owns such rules exists;
-- a new layer, folder, pattern or dependency nothing declares, or a new use of a retired pattern;
+- a new use of a pattern `docs/phasing-out.md` retires;
+- a new folder, layer or pattern that a written rule forbids or places elsewhere;
 - a file placed where its siblings are not.
+
+A feature branch adds modules and folders: a new one is never a finding by itself. It is one only when a written rule says otherwise, and the finding quotes that rule.
 
 **Severity:**
 
 | Finding | Severity |
 | --- | --- |
-| A swallowed error, a cast or suppression hiding a real type or lint error on a live path, an import against the declared direction, a new undeclared layer or folder, a new use of a retired pattern | major |
+| A swallowed error, a cast or suppression hiding a real type or lint error on a live path, an import against the declared direction, a new use of a retired pattern, a new folder, layer or pattern a written rule forbids | major |
 | A restating or narrating comment, commented-out code, a needless guard, nesting, dead code, a misplaced file | minor |
 
 A comment that states an outside rule (a vendor, a platform, a protocol), a public interface's contract or a `SAFETY:` note is never a finding.

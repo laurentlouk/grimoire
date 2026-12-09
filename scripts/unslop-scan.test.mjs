@@ -1,7 +1,7 @@
 // grimoire · tests for scripts/unslop-scan.mjs: the line counts per language, the five signals, what is
 // skipped, the module ranking, and the command line on a real git repository.
 //   Run:  node scripts/unslop-scan.test.mjs
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -88,6 +88,16 @@ const start = git('rev-parse', 'HEAD')
 
 const all = JSON.parse(cli(ROOT, '--json').out)
 eq([all.files.map((x) => x.path), all.skipped, all.totals.files, all.totals.signals], [['src/a.ts', 'src/clean.ts'], 3, 2, 5], 'whole repository: source files scanned; vendored, generated and prose files skipped')
+
+const OUTSIDE = mkdtempSync(join(tmpdir(), 'unslop-scan-outside-'))
+writeFileSync(join(OUTSIDE, 'secret.ts'), '// outside\nexport const s = 1\n')
+symlinkSync(OUTSIDE, join(ROOT, 'src/linked-dir.ts'))
+symlinkSync(join(OUTSIDE, 'secret.ts'), join(ROOT, 'src/linked-file.ts'))
+const linked = cli(ROOT, '--json')
+eq([linked.code, JSON.parse(linked.out).files.map((x) => x.path), JSON.parse(linked.out).skipped], [0, ['src/a.ts', 'src/clean.ts'], 5], 'a symlink, to a folder or to a file outside the repository, is skipped, never read')
+rmSync(join(ROOT, 'src/linked-dir.ts'))
+rmSync(join(ROOT, 'src/linked-file.ts'))
+rmSync(OUTSIDE, { recursive: true, force: true })
 eq([all.dirs[0].dir, all.dirs[0].changes], ['src', 2], 'modules carry their recent changes from git history')
 
 write('src/clean.ts', 'export const one = 1\n// export const two = 2;\n')
