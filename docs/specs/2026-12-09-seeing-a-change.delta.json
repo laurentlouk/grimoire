@@ -1,0 +1,283 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-09-seeing-a-change-design.md",
+  "data": [],
+  "architecture": [
+    {
+      "id": "A1",
+      "op": "add",
+      "target": "component:sigma",
+      "after": {
+        "label": "Design board (Sigma)",
+        "type": "cli",
+        "paths": [
+          "tools/sigma",
+          "src/sigma"
+        ]
+      },
+      "why": "Docs drift: Sigma ships and the reel calls it, but the saved diagram has no component for it. D12 to D15 change it.",
+      "origin": "planned"
+    },
+    {
+      "id": "A2",
+      "op": "add",
+      "target": "component:design",
+      "after": {
+        "label": "Designs in git",
+        "type": "cli",
+        "paths": [
+          "scripts/design.mjs",
+          "src/design"
+        ]
+      },
+      "why": "D2, D3, D5: pack and unpack a Claude Design canvas kept in git, and render its artboards offline.",
+      "origin": "planned"
+    },
+    {
+      "id": "A3",
+      "op": "add",
+      "target": "connection:skills->sigma",
+      "after": {
+        "label": "states · recapture --preview",
+        "via": "Bash"
+      },
+      "why": "D12, D13: the factory, roast and prototype capture previews.",
+      "origin": "planned"
+    },
+    {
+      "id": "A4",
+      "op": "add",
+      "target": "connection:reel->sigma",
+      "after": {
+        "label": "recapture --preview (video out)",
+        "via": "Bash"
+      },
+      "why": "D13: video out recaptures what the run touched.",
+      "origin": "planned"
+    },
+    {
+      "id": "A5",
+      "op": "add",
+      "target": "connection:skills->design",
+      "after": {
+        "label": "check · pack · unpack · render",
+        "via": "Bash"
+      },
+      "why": "D2, D3: roast and prototype write designs, and the session publishes them.",
+      "origin": "planned"
+    },
+    {
+      "id": "A6",
+      "op": "add",
+      "target": "connection:reel->design",
+      "after": {
+        "label": "renders artboards to stills",
+        "via": "fs"
+      },
+      "why": "D5, D8: the videos show the designed screens.",
+      "origin": "planned"
+    },
+    {
+      "id": "A7",
+      "op": "add",
+      "target": "connection:page->design",
+      "after": {
+        "label": "designed screens on the plan page",
+        "via": "fs"
+      },
+      "why": "D7, D9: the plan page and the recap open on the designed screens.",
+      "origin": "planned"
+    }
+  ],
+  "reach": [
+    {
+      "id": "R1",
+      "target": "file:src/sigma/reach.ts",
+      "disposition": "change",
+      "why": "D12 (S1): catalog-first preview reach, the cap, and file reach as the fallback.",
+      "origin": "planned"
+    },
+    {
+      "id": "R2",
+      "target": "file:src/sigma/recapture.ts",
+      "disposition": "change",
+      "why": "D12, D15 (S1): --preview and --platform, and timing in the recapture record.",
+      "origin": "planned"
+    },
+    {
+      "id": "R3",
+      "target": "file:src/sigma/cli.ts",
+      "disposition": "change",
+      "why": "D12 (S1): the new flags on states and recapture.",
+      "origin": "planned"
+    },
+    {
+      "id": "R4",
+      "target": "file:src/sigma/capture/manifest.ts",
+      "disposition": "change",
+      "why": "D15 (S1): the run total, Metro start and device preparation.",
+      "origin": "planned"
+    },
+    {
+      "id": "R5",
+      "target": "file:skills/sigma/SKILL.md",
+      "disposition": "change",
+      "why": "D12, D15 (S1): document the preview and the timing.",
+      "origin": "planned"
+    },
+    {
+      "id": "R6",
+      "target": "file:skills/factory/SKILL.md",
+      "disposition": "change",
+      "why": "D13 (S2): step 2 recaptures previews over the baseline instead of capturing whole.",
+      "origin": "planned"
+    },
+    {
+      "id": "R7",
+      "target": "file:skills/orchestrate/SKILL.md",
+      "disposition": "change",
+      "why": "D13 (S2): video out recaptures with --preview.",
+      "origin": "planned"
+    },
+    {
+      "id": "R8",
+      "target": "file:src/reel/sigma-screens.ts",
+      "disposition": "change",
+      "why": "D13 (S2): the preview recapture for video out.",
+      "origin": "planned"
+    },
+    {
+      "id": "R9",
+      "target": "file:tools/graph/lib/review-svg.mjs",
+      "disposition": "change",
+      "why": "D6 (S3): focused tables with FK lines and neighbours, a flow focus, an architecture drawing, and today and change forms.",
+      "origin": "planned"
+    },
+    {
+      "id": "R10",
+      "target": "file:tools/graph/lib/review-view.mjs",
+      "disposition": "change",
+      "why": "D7 (S3): the review opens on the drawings, and the batch list folds under them.",
+      "origin": "planned"
+    },
+    {
+      "id": "R11",
+      "target": "file:tools/graph/lib/render.mjs",
+      "disposition": "change",
+      "why": "D7 (S3): the before and after views open on the picture.",
+      "origin": "planned"
+    },
+    {
+      "id": "R12",
+      "target": "file:scripts/change-review.mjs",
+      "disposition": "change",
+      "why": "D6, D7, D9 (S3, S6): the focused drawings, and designed beside built in the reports.",
+      "origin": "planned"
+    },
+    {
+      "id": "R13",
+      "target": "file:src/reel/facts-in.ts",
+      "disposition": "change",
+      "why": "D8, D11 (S4, S7): drawings and designed screens as scenes and cards.",
+      "origin": "planned"
+    },
+    {
+      "id": "R14",
+      "target": "file:src/reel/facts-out.ts",
+      "disposition": "change",
+      "why": "D8, D9 (S4, S6): drawings planned against built, and designed beside built.",
+      "origin": "planned"
+    },
+    {
+      "id": "R15",
+      "target": "file:src/reel/narrated.ts",
+      "disposition": "change",
+      "why": "D10 (S4): the word limits of the brief, checked in code.",
+      "origin": "planned"
+    },
+    {
+      "id": "R16",
+      "target": "file:tools/reel/site/review.js",
+      "disposition": "change",
+      "why": "D10 (S4): cards show their pictures.",
+      "origin": "planned"
+    },
+    {
+      "id": "R17",
+      "target": "file:src/reel/serve.ts",
+      "disposition": "change",
+      "why": "D10 (S4): serves the pictures of the cards.",
+      "origin": "planned"
+    },
+    {
+      "id": "R18",
+      "target": "file:skills/roast/SKILL.md",
+      "disposition": "change",
+      "why": "D2, D3 (S5): write a design beside the spec for a UI change, and publish it on request.",
+      "origin": "planned"
+    },
+    {
+      "id": "R19",
+      "target": "file:skills/prototype/SKILL.md",
+      "disposition": "change",
+      "why": "D2, D11 (S5, S7): a design per variant, and its measured delta.",
+      "origin": "planned"
+    },
+    {
+      "id": "R20",
+      "target": "file:scripts/prototype.mjs",
+      "disposition": "change",
+      "why": "D11 (S7): the prototype folder check knows the designs and the measured deltas.",
+      "origin": "planned"
+    },
+    {
+      "id": "R21",
+      "target": "file:skills/implement/SKILL.md",
+      "disposition": "change",
+      "why": "D2, D9 (S6): build to the design.",
+      "origin": "planned"
+    },
+    {
+      "id": "R22",
+      "target": "file:skills/review/SKILL.md",
+      "disposition": "change",
+      "why": "D9 (S6): the reviewer checks designed beside built.",
+      "origin": "planned"
+    },
+    {
+      "id": "R23",
+      "target": "file:tools/graph/lib/commands.mjs",
+      "disposition": "change",
+      "why": "D11 (S7): a JSON form of the changes of a branch against a base.",
+      "origin": "planned"
+    },
+    {
+      "id": "R24",
+      "target": "file:src/sigma/drivers/rn/metro.ts",
+      "disposition": "change",
+      "why": "D14 (S8): clear the cache only when its inputs changed.",
+      "origin": "planned"
+    },
+    {
+      "id": "R25",
+      "target": "file:src/sigma/gate/gate.ts",
+      "disposition": "unaffected",
+      "why": "Q1 is open: the gate keeps file reach until the owner answers.",
+      "origin": "planned"
+    },
+    {
+      "id": "R26",
+      "target": "file:src/reel/scenes.ts",
+      "disposition": "unaffected",
+      "why": "The html scene kind already draws inline SVG (types.ts:53, scenes.ts:541).",
+      "origin": "planned"
+    },
+    {
+      "id": "R27",
+      "target": "file:src/reel/timing.ts",
+      "disposition": "unaffected",
+      "why": "Diagram kinds keep their still fade, and two beats need no new timing (styled reels D4).",
+      "origin": "planned"
+    }
+  ]
+}
