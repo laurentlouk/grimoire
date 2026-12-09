@@ -44,8 +44,8 @@ test('the changed files are those that differ from the ref, committed or not, an
   assert.throws(() => sigma.changedFiles(app, 'nope'), /^Error: git cannot compare with nope: /)
 })
 
-/** A hub over the fixture app, captured once on iOS (both Pill stories and the tabs), its board built. */
-function writeHub() {
+/** A hub over the fixture app, captured once on iOS (both Pill stories and the tabs), its board built. `preview`: the sigma block's preview settings. */
+function writeHub(preview) {
   const hub = mkdtempSync(path.join(tmpdir(), 'sigma-recapture-'))
   const json = (file, value) => {
     mkdirSync(path.dirname(path.join(hub, file)), { recursive: true })
@@ -53,7 +53,7 @@ function writeHub() {
   }
   json('grimoire.config.json', {
     repos: [{ name: 'mobile', path: FIXTURE_APP }],
-    sigma: { apps: [{ name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] }], out: 'sigma/captures', publish: { target: 'local' } },
+    sigma: { apps: [{ name: 'mobile', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', capture: 'sigma/mobile/capture.json', exclude: [] }], out: 'sigma/captures', publish: { target: 'local' }, ...(preview === undefined ? {} : { preview }) },
   })
   json('sigma/mobile/build.json', fixtureConfig())
   json('sigma/mobile/capture.json', { outDir: 'sigma/captures/mobile' })
@@ -153,6 +153,8 @@ test('a recapture captures only the states reached, keeps the others, records ea
         changed: true,
       },
     ],
+    // Where the run's time went (spec D15): the fake capture records no Metro or device time.
+    timing: { runSeconds: 0, metroSeconds: null, prepareSeconds: null },
   })
   assert.deepEqual(report.apps.map((app) => [app.name, app.captured, app.record]), [['mobile', true, path.join(dir, 'recaptures', 'latest.json')]])
   // The states the change does not reach keep their capture: carried into the new code version.
@@ -286,9 +288,142 @@ test('sigma states prints the selection as JSON; sigma recapture without --hub p
       ],
     },
   })
-  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'
+  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]\n'
   assert.deepEqual([run(['recapture']).status, run(['recapture']).stderr], [2, usage])
-  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]\n'])
+  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'])
+})
+
+// ── the preview (spec D12, D15) ──
+
+const PILL = 'components/atoms/pill/pill.tsx'
+
+test("a preview recapture takes the changed component's own stories, then the screens that render it, up to the hub's cap, on one platform; the rest is listed, and kept off the new board", { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub({ max: 2 })
+  await sigma.runHubBuild({ hub })
+  const calls = []
+  const redraw = fakeCapture(dir, calls)
+  // The capture records where its time went.
+  const capture = async (args) => {
+    const exit = await redraw(args)
+    const file = path.join(dir, 'manifest.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), timing: { runSeconds: 80, metroSeconds: 30, prepareSeconds: 5 } }))
+    return exit
+  }
+  const clock = [AT, new Date('2026-12-04T10:01:30.000Z')]
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: [PILL], dryRun: false, preview: { named: [] }, capture, now: () => clock.shift() ?? new Date('2026-12-04T10:01:30.000Z') })
+  // Its own stories (the second never captured: captured as new), on iOS alone.
+  assert.deepEqual(calls, [['capture', '--hub', hub, '--app', FIXTURE_APP, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), '--only', '^(?:atoms-pill--time|atoms-pill--xp)$', '--platform', 'ios']])
+  assert.deepEqual(report.apps[0].preview, { platform: 'ios', max: 2, catalog: 'rebuilt' })
+  const record = JSON.parse(readFileSync(path.join(dir, 'recaptures', 'latest.json'), 'utf8'))
+  assert.deepEqual(
+    { states: record.states.map((state) => [state.id, state.after?.hash]), preview: record.preview, left: record.left, stale: record.stale, timing: record.timing },
+    {
+      states: [['atoms-pill--time', 'pill1-after']],
+      preview: { platform: 'ios', max: 2 },
+      // The home screen renders the Pill: past the cap, it waits for the gate.
+      left: [{ id: 'screens-home--default', platforms: ['ios'], via: [PILL], why: 'screen' }],
+      // The tabs are made of the Pill: reached, not captured again.
+      stale: [{ id: 'molecules-toggletabs--first-active', platforms: ['ios'], via: [PILL] }],
+      timing: { runSeconds: 90, metroSeconds: 30, prepareSeconds: 5 },
+    },
+  )
+  // The new board holds what was captured again; the tabs keep their old capture, under the old code version, off it.
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.stories.map((entry) => [entry.id, entry.image.hash]), [['atoms-pill--time', 'pill1-after']])
+  assert.deepEqual(manifest.timing, { runSeconds: 80, metroSeconds: 30, prepareSeconds: 5 })
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'results', 'ios', 'molecules-toggletabs--first-active.json'), 'utf8')).versionKey, 'v1')
+})
+
+test('a preview rebuilds the catalog from the code first: a saved catalog older than the code does not hide a component', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  await sigma.runHubBuild({ hub })
+  // The saved catalog predates the Pill.
+  const saved = path.join(dir, 'site', 'data', 'catalog.json')
+  const catalog = JSON.parse(readFileSync(saved, 'utf8'))
+  writeFileSync(saved, JSON.stringify({ ...catalog, components: catalog.components.filter((component) => component.file !== PILL) }))
+  const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: [PILL], dryRun: true, preview: { named: [] }, capture: async () => 0, now: () => AT })
+  assert.deepEqual(report.apps[0].selection.states.map((state) => [state.id, state.why]), [
+    ['atoms-pill--time', 'own story'],
+    ['atoms-pill--xp', 'own story'],
+    ['screens-home--default', 'screen'],
+  ])
+})
+
+test('a catalog that cannot be rebuilt from the code leaves the preview on file reach, and it says why', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub()
+  await sigma.runHubBuild({ hub })
+  const lines = []
+  const report = await sigma.runRecapture({
+    hub,
+    app: null,
+    since: 'HEAD',
+    files: [PILL],
+    dryRun: true,
+    preview: { named: [] },
+    catalogOf: async () => {
+      throw new Error('a type error in the app')
+    },
+    capture: async () => 0,
+    now: () => AT,
+    log: (line) => lines.push(line),
+  })
+  assert.deepEqual(report.apps[0].preview, { platform: 'ios', max: 12, catalog: 'saved: a type error in the app' })
+  assert.deepEqual(report.apps[0].selection.states.map((state) => [state.id, state.why]), [
+    ['atoms-pill--time', 'file reach'],
+    ['atoms-pill--xp', 'file reach'],
+    ['molecules-toggletabs--first-active', 'file reach'],
+    ['screens-home--default', 'file reach'],
+  ])
+  assert.deepEqual(lines, ['mobile: the catalog could not be rebuilt from the code (a type error in the app): the preview uses file reach'])
+})
+
+test('sigma states --preview prints the preview as JSON, on the platform asked for; --platform without --preview narrows the selection; bad flags print the usage', { skip: NEEDS_DEPS }, async () => {
+  const { hub } = writeHub({ max: 3, platform: 'android' })
+  await sigma.runHubBuild({ hub })
+  const states = run(['states', '--hub', hub, '--files', PILL, '--preview', '--states', 'screens-home--default,screens-nowhere--default'])
+  assert.equal(states.status, 0, states.stderr)
+  assert.deepEqual(JSON.parse(states.stdout), {
+    mobile: {
+      changed: [PILL],
+      // The hub's preview settings: three states, on Android.
+      preview: { platform: 'android', max: 3, catalog: 'rebuilt' },
+      states: [
+        { id: 'atoms-pill--time', platforms: ['android'], via: [PILL], why: 'own story', added: true },
+        { id: 'atoms-pill--xp', platforms: ['android'], via: [PILL], why: 'own story', added: true },
+        { id: 'screens-home--default', platforms: ['android'], via: [PILL], why: 'screen', added: true },
+      ],
+      left: [{ id: 'screens-nowhere--default', platforms: ['android'], via: [], why: 'not in the catalog' }],
+      stale: [
+        { id: 'atoms-pill--time', platforms: ['ios'], via: [PILL] },
+        { id: 'molecules-toggletabs--first-active', platforms: ['ios'], via: [PILL] },
+      ],
+      gone: [],
+      unreached: [],
+      unmapped: [],
+      uncaptured: [],
+    },
+  })
+  const ios = JSON.parse(run(['states', '--hub', hub, '--files', PILL, '--preview', '--platform', 'ios']).stdout).mobile
+  assert.deepEqual([ios.preview, ios.states.map((state) => state.platforms[0])], [{ platform: 'ios', max: 3, catalog: 'rebuilt' }, ['ios', 'ios', 'ios']])
+  // Without --preview, --platform narrows the file reach to one platform.
+  const narrowed = JSON.parse(run(['states', '--hub', hub, '--files', PILL, '--platform', 'android']).stdout).mobile
+  assert.deepEqual([narrowed.states, narrowed.stale.map((state) => [state.id, state.platforms])], [[], [['atoms-pill--time', ['ios']], ['molecules-toggletabs--first-active', ['ios']]]])
+  const usage = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'
+  for (const args of [['--platform', 'windows'], ['--states', 'x']]) assert.deepEqual([run(['states', '--hub', hub, ...args]).status, run(['states', '--hub', hub, ...args]).stderr], [2, usage], args.join(' '))
+})
+
+test("the hub's preview settings are checked: a cap is a positive whole number, the platform a native one", () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-preview-config-'))
+  const write = (preview) =>
+    writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify({ sigma: { apps: [{ name: 'mobile', repo: '.', kind: 'react-native', build: 'b.json' }], publish: { target: 'local' }, ...(preview === undefined ? {} : { preview }) } }))
+  write(undefined)
+  assert.deepEqual(sigma.readHub(hub).preview, { max: 12, platform: 'ios' })
+  write({ max: 4, platform: 'android' })
+  assert.deepEqual(sigma.readHub(hub).preview, { max: 4, platform: 'android' })
+  for (const bad of [{ max: 0 }, { max: 2.5 }, { platform: 'web' }, 'yes']) {
+    write(bad)
+    assert.throws(() => sigma.readHub(hub), /the sigma block of .* is not valid: preview must be \{ "max": a whole number from 1, "platform": "ios" or "android" \}, each optional/, JSON.stringify(bad))
+  }
 })
 
 test('the Changed view shows each recaptured state before and after, side by side, and links to it', { skip: NEEDS_DEPS }, () => {

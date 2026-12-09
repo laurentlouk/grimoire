@@ -100,6 +100,20 @@ export async function runBuild({
   return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
 }
 
+/**
+ * The catalog of the app as its code is now, built without a device and written nowhere: what a
+ * preview places changed files with (spec D12), when the board's saved one may be older than the code.
+ */
+export async function catalogFromCode(app: HubApp, config: SigmaBuildConfig): Promise<Catalog> {
+  await loadTypeScript()
+  const dir = app.captureDir
+  const manifest = readCaptureManifest(dir)
+  if (manifest.platforms.web !== undefined) {
+    return buildWebCatalog({ root: app.root, layout: config, toolchain: await loadWebToolchain(app.root, config.tokens.themeCss ?? []), manifest, treeOf: readTreeOf(dir), imageOf: (hash) => readFileSync(path.join(dir, 'images', `${hash}.png`)) })
+  }
+  return buildCatalog({ root: app.root, layout: config, toolchain: loadToolchain(app.root), manifest, treeOf: readTreeOf(dir) })
+}
+
 /** A recapture record a gate wrote against main's baseline (recapture.ts `baseline`). */
 const isGatedRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && typeof (value as Record<string, unknown>)['baseline'] === 'object' && (value as Record<string, unknown>)['baseline'] !== null
 

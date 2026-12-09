@@ -117,13 +117,13 @@ When the user pastes a reference, use the `sigma` MCP tools (`mcp__plugin_grimoi
 5. **Recapture** (below), and point the user at the Changed view.
 
 - **`sigma_find`** finds a component by name, or an element by its text, testID or owner, each with its reference. Use it when a reference no longer resolves: the screen changed since it was copied.
-- **`sigma_status`** lists each app, its capture and board, and its last recapture.
+- **`sigma_status`** lists each app, its capture and board, and its last recapture, with where each run's time went.
 
 ## Recapture what a change reaches
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs states --hub <hub> [--app <name>] [--since <git ref>]     # what a change reaches, as JSON
-node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--dry-run]
+node <plugin root>/tools/sigma/sigma.mjs states --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]]     # as JSON
+node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]
 ```
 
 - **The changed files** differ from `--since` (default `HEAD`: the uncommitted ones), new files included. `--files a,b` names them instead.
@@ -136,6 +136,32 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
 - **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state's images side by side.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
+- **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until a whole capture or the gate takes it.
+
+### A preview: what shows the change first, in minutes
+
+A recapture takes every state a change reaches, on both platforms: for a shared button, hundreds. A preview takes what shows the change best, in this order, up to a cap:
+
+1. the changed components' own stories;
+2. the first state of each screen that renders one of them (the catalog's own reach, by symbol, through barrels);
+3. the states named with `--states` (a design's);
+4. file reach (above), for a changed file the catalog does not place: a hook, a util, a stories file, a token file.
+
+- **The catalog is rebuilt from the code first,** without a device, so a new component is placed. If it cannot be rebuilt (a type error), the preview uses file reach, and says why.
+- **One platform:** `--platform`, else the hub's `sigma.preview.platform` (`ios` by default). A web app's is the web.
+- **The cap:** the hub's `sigma.preview.max` (12 by default). The JSON lists the rest under `left`, each with why: the gate checks it before merge.
+- **What it reached and did not capture** (past the cap, the other platform) is `stale`: off the new board, as with `--platform`. For a shared component that is most of the working board, until the gate or a whole capture. Main's baseline is untouched.
+- **For** a design's pictures, the factory, the videos, and designed beside built. Never for the gate.
+
+```json
+"sigma": { "preview": { "max": 12, "platform": "ios" } }
+```
+
+### Where a run's time goes
+
+- **The manifest's `timing`:** the run in all, Metro's start, and the devices' preparation, in seconds. Each state's own time is its `durationMs`.
+- **The recapture record's `timing`:** the capture as the recapture waited on it, with Metro's and the devices' share.
+- **`sigma_status`** shows both. Read them before deciding to speed Sigma up.
 
 ## The gate: a UI PR's board against main
 

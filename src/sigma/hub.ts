@@ -12,6 +12,12 @@ import path from 'node:path'
 import { readHubConfig } from './setup/discover.ts'
 import type { AppKind, PublishTarget } from './setup/types.ts'
 
+/** A preview's settings (spec D12): at most `max` states, on `platform`. */
+export type PreviewSettings = { max: number; platform: 'ios' | 'android' }
+
+/** A preview's settings when the block names none. */
+export const PREVIEW_DEFAULTS: PreviewSettings = { max: 12, platform: 'ios' }
+
 export type HubApp = {
   name: string
   kind: AppKind
@@ -25,7 +31,7 @@ export type HubApp = {
   exclude: string[]
 }
 
-export type Hub = { hub: string; out: string; apps: HubApp[]; publish: PublishTarget; title: string }
+export type Hub = { hub: string; out: string; apps: HubApp[]; publish: PublishTarget; title: string; preview: PreviewSettings }
 
 const objectOf = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
 
@@ -48,6 +54,18 @@ function publishTargetOf(value: unknown, invalid: (why: string) => never): Publi
     return { target: 's3', bucket: publish['bucket'], region: publish['region'] }
   }
   return invalid('publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }')
+}
+
+/** The block's preview settings, each with its default when it names none. */
+function previewOf(value: unknown, invalid: (why: string) => never): PreviewSettings {
+  if (value === undefined) return PREVIEW_DEFAULTS
+  const preview = objectOf(value)
+  const max = preview?.['max'] ?? PREVIEW_DEFAULTS.max
+  const platform = preview?.['platform'] ?? PREVIEW_DEFAULTS.platform
+  if (preview === null || typeof max !== 'number' || !Number.isInteger(max) || max < 1 || (platform !== 'ios' && platform !== 'android')) {
+    return invalid('preview must be { "max": a whole number from 1, "platform": "ios" or "android" }, each optional')
+  }
+  return { max, platform }
 }
 
 /** The hub's `sigma` block, every path absolute. */
@@ -85,7 +103,7 @@ export function readHub(hubDir: string): Hub {
   })
   if (apps.length === 0) return invalid('it lists no app')
   const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title }
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
 }
 
 /** The hub's app named `name`. */

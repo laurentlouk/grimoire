@@ -25,7 +25,7 @@ import { createFsStore } from '../../capture/store.ts'
 import { transcodeClip } from '../../capture/transcode.ts'
 import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
 import type { SigmaCaptureConfig } from '../../config.ts'
-import type { NativePlatform } from '../../types.ts'
+import type { NativePlatform, RunTiming } from '../../types.ts'
 import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
@@ -203,12 +203,18 @@ export const resolveTarget = async (platform: NativePlatform, metroPort: number,
   }
 }
 
+/** Milliseconds as seconds, to a tenth. */
+const tenths = (ms: number): number => Math.round(ms / 100) / 10
+
 /**
  * Captures every story of the app on the pinned devices. Returns the process exit code: 1 when
  * stories in a row show the same image (the app was probably stuck), else 0.
  */
-export const runCapture = async (options: { args: CaptureArgs; config: SigmaCaptureConfig; runtimeDir: string; cacheDir: string; log: (line: string) => void; warn: (line: string) => void }): Promise<number> => {
+export const runCapture = async (options: { args: CaptureArgs; config: SigmaCaptureConfig; runtimeDir: string; cacheDir: string; log: (line: string) => void; warn: (line: string) => void; onTiming?: (timing: RunTiming) => void }): Promise<number> => {
   const { args, config, log, warn } = options
+  // Where the run's time goes (spec D15): the whole run, Metro's start, the devices' preparation.
+  const runStarted = Date.now()
+  let prepareMs = 0
   const appRoot = path.resolve(args.app)
   const runIn: RunFn = (cmd, cmdArgs) =>
     new Promise((resolve, reject) => {
@@ -228,7 +234,9 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
   log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
+  const metroStarted = Date.now()
   const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
+  const metroMs = Date.now() - metroStarted
   // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
   // route capture may follow in the same process, with its own.
   // A signal puts back the device the run prepared (animations, the demo status bar) before it exits.
@@ -256,7 +264,9 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
           if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
         }),
       )
+      const prepareStarted = Date.now()
       await preparing
+      prepareMs += Date.now() - prepareStarted
       try {
         const channel = createWsTreeSource({
           url: config.controlUrl.replace(/^http/, 'ws'),
@@ -314,8 +324,10 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
     // The reference devices are pinned in config, whichever ran this time.
     devices: { ios: config.devices.ios, android: config.devices.android },
     results: [...store.list('ios'), ...store.list('android')],
+    timing: { runSeconds: tenths(Date.now() - runStarted), metroSeconds: tenths(metroMs), prepareSeconds: tenths(prepareMs) },
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  if (manifest.timing !== undefined) options.onTiming?.(manifest.timing)
   const stuck = repeatedImageRuns(manifest.stories)
   for (const group of stuck) {
     warn(
@@ -325,6 +337,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   for (const [platform, summary] of Object.entries(manifest.platforms)) {
     log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s (+${summary.clipSeconds} s recording clips) on ${summary.device}`)
   }
+  if (manifest.timing !== undefined) log(`run: ${manifest.timing.runSeconds} s in all, Metro ${manifest.timing.metroSeconds} s to start, devices ${manifest.timing.prepareSeconds} s to prepare`)
   for (const line of clipReport(manifest.stories)) log(line)
   return stuck.length > 0 ? 1 : 0
 }

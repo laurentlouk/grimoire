@@ -27,6 +27,13 @@ const result = (over) => ({
 })
 
 describe('buildManifest', () => {
+  it("records where the run's time went when it is given, and nothing when it is not (spec D15)", () => {
+    const git = { commit: 'c0ffee', treeHash: 'tree-abc', dirty: false, versionKey: 'tree-abc' }
+    const timing = { runSeconds: 412.3, metroSeconds: 61.2, prepareSeconds: 8.4 }
+    assert.deepEqual(buildManifest({ git, devices: { ios: 'iPhone 18 Pro' }, results: [result({})], timing }).timing, timing)
+    assert.equal('timing' in buildManifest({ git, devices: { ios: 'iPhone 18 Pro' }, results: [result({})] }), false)
+  })
+
   it('counts the captured stories that draw nothing and said they would, among the captured', () => {
     const manifest = buildManifest({
       git: {

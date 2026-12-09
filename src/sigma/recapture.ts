@@ -14,6 +14,11 @@
 //  4. Each state's image before and after, recorded in `<capture>/recaptures/latest.json`; the
 //     app's board is rebuilt with a Changed view, and the board of all apps after it.
 //
+//  With a preview (spec D12), step 2 takes what shows the change first, up to the hub's cap, on one
+//  platform (reach.ts `previewSelection`), from a catalog rebuilt from the code. What it reached and
+//  does not capture again is stale: it keeps its old capture, under the old code version, off the
+//  new board, until a whole capture or the gate takes it. The record says where the run's time went (D15).
+//
 //  The gate (gate/against.ts) selects against main's baseline instead, and hands its selection to
 //  `captureSelection` and `selectionRecord`: there a selection may hold new states (captured as new)
 //  and gone ones (dropped from the board, never captured).
@@ -21,10 +26,22 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { runHubBuild, type HubBuildOthers } from './build.ts'
-import { readBuildConfig } from './config.ts'
+import { catalogFromCode, runHubBuild, type HubBuildOthers } from './build.ts'
+import { readBuildConfig, type SigmaBuildConfig } from './config.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
-import { onlyPattern, recaptureSelection, renderingUnreached, someFiles, type ReachCatalog, type RecaptureSelection, type SelectedState } from './reach.ts'
+import {
+  narrowToPlatform,
+  onlyPattern,
+  previewSelection,
+  recaptureSelection,
+  renderingUnreached,
+  someFiles,
+  type LeftState,
+  type PreviewCatalog,
+  type ReachCatalog,
+  type RecaptureSelection,
+  type SelectedState,
+} from './reach.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
@@ -48,11 +65,26 @@ export type RecapturedState = {
 /** The main board a gated PR is compared with (gate/baseline.ts): its ref, commit and when it was recorded. */
 export type RecaptureBaseline = { ref: string; commit: string; at: string }
 
+/** Where a recapture's time went: the whole capture as the recapture waited on it, and Metro's start and the devices' preparation as the capture recorded them (null when it did not). */
+export type RecaptureTiming = { runSeconds: number; metroSeconds: number | null; prepareSeconds: number | null }
+
 /**
  * `<capture>/recaptures/latest.json`. `since` is the git ref the files were compared with; null when
- * they were given. `baseline` is there when `sigma gate` compared the PR with main's baseline.
+ * they were given. `baseline` is there when `sigma gate` compared the PR with main's baseline. A
+ * preview adds its settings, what it left, and what it left stale; a recapture, where its time went.
  */
-export type RecaptureRecord = { version: 1; at: string; since: string | null; baseline?: RecaptureBaseline; files: string[]; states: RecapturedState[] }
+export type RecaptureRecord = {
+  version: 1
+  at: string
+  since: string | null
+  baseline?: RecaptureBaseline
+  files: string[]
+  states: RecapturedState[]
+  preview?: { platform: Platform; max: number }
+  left?: LeftState[]
+  stale?: SelectedState[]
+  timing?: RecaptureTiming
+}
 
 export type RecaptureAppReport = {
   name: string
@@ -67,6 +99,8 @@ export type RecaptureAppReport = {
   exit?: number
   /** The record written, when it ran. */
   record?: string
+  /** A preview's platform, cap, and the catalog it placed the files with: `rebuilt` from the code, or `saved: <why it could not be>`. */
+  preview?: { platform: Platform; max: number; catalog: string }
 }
 
 export type RecaptureReport = { apps: RecaptureAppReport[]; board: string | null }
@@ -135,7 +169,9 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
   forget(captureDir, selection.gone)
   const selected = keysOf(selection.states)
   const dropped = keysOf(selection.gone)
-  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key)))
+  // Reached and not captured again: it keeps its old code version, so the new board leaves it out.
+  const stale = keysOf(selection.stale ?? [])
+  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key) && !stale.has(key)))
   const results = PLATFORMS.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
   if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
@@ -144,7 +180,10 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
     [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
   )
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
-  return writeManifest(captureDir, buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)) }))
+  return writeManifest(
+    captureDir,
+    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
+  )
 }
 
 /** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
@@ -157,7 +196,7 @@ function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedS
   const versionKey = results.find((result) => current.has(`${result.platform}/${result.id}`))?.versionKey
   // None left: every state the board held is gone.
   if (versionKey === undefined) return writeManifest(captureDir, { ...before, platforms: {}, stories: [] })
-  return writeManifest(captureDir, buildManifest({ git: { commit: before.commit, treeHash: before.treeHash, dirty: before.dirty, versionKey }, devices: journalDevices(before), results }))
+  return writeManifest(captureDir, buildManifest({ git: { commit: before.commit, treeHash: before.treeHash, dirty: before.dirty, versionKey }, devices: journalDevices(before), results, ...(before.timing === undefined ? {} : { timing: before.timing }) }))
 }
 
 /**
@@ -174,7 +213,7 @@ export function restampCapture(captureDir: string, git: GitInfo): Manifest {
     .filter((result) => onBoard.has(`${result.platform}/${result.id}`))
     .map((result) => ({ ...result, versionKey: git.versionKey }))
   for (const result of results) store.write(result)
-  return writeManifest(captureDir, buildManifest({ git, devices: journalDevices(before), results }))
+  return writeManifest(captureDir, buildManifest({ git, devices: journalDevices(before), results, ...(before.timing === undefined ? {} : { timing: before.timing }) }))
 }
 
 /**
@@ -275,9 +314,24 @@ export function writeRecaptureRecord(captureDir: string, record: RecaptureRecord
   return file
 }
 
+/** The platform a preview of `app` is captured on: a web app's own, else the one asked for, else the hub's. */
+const previewPlatformOf = (app: HubApp, asked: Platform | null, hubPlatform: Platform): Platform => (app.kind === 'web-next' || app.kind === 'web-vite' ? 'web' : (asked ?? hubPlatform))
+
+/** The catalog a preview places the changed files with: rebuilt from the code, else the board's saved one and why. */
+async function previewCatalogOf(app: HubApp, layout: SigmaBuildConfig, saved: PreviewCatalog, build: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>): Promise<{ catalog: PreviewCatalog; current: boolean; note: string }> {
+  try {
+    return { catalog: await build(app, layout), current: true, note: 'rebuilt' }
+  } catch (error) {
+    return { catalog: saved, current: false, note: `saved: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
 /**
  * Recaptures what the change reaches in each app (or the one `app` names). `capture` runs
  * `sigma capture` with the arguments it is given and returns its exit code; a dry run only selects.
+ * `preview`: the preview's selection instead (spec D12), with the states a design names. `platform`:
+ * the preview's platform, or, without a preview, the one platform the selection is narrowed to.
+ * `catalogOf`: how a preview rebuilds an app's catalog from its code (a test's stand-in).
  */
 export async function runRecapture(options: {
   hub: string
@@ -291,6 +345,9 @@ export async function runRecapture(options: {
   log?: (line: string) => void
   /** The other open PRs, listed when the boards are rebuilt. */
   others?: HubBuildOthers
+  preview?: { named: string[] } | null
+  platform?: Platform | null
+  catalogOf?: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>
 }): Promise<RecaptureReport> {
   const { since, dryRun, capture, now } = options
   const log = options.log ?? (() => {})
@@ -305,12 +362,26 @@ export async function runRecapture(options: {
       reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub.hub}` })
       continue
     }
-    const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')) as ReachCatalog, manifest: readManifestOf(app), changed })
+    const layout = readBuildConfig(app.buildConfig)
+    const saved = JSON.parse(readFileSync(catalogFile, 'utf8')) as PreviewCatalog
+    const manifest = readManifestOf(app)
+    let selection: RecaptureSelection
+    let previewed: RecaptureAppReport['preview']
+    if (options.preview !== undefined && options.preview !== null) {
+      const platform = previewPlatformOf(app, options.platform ?? null, hub.preview.platform)
+      const placed = await previewCatalogOf(app, layout, saved, options.catalogOf ?? catalogFromCode)
+      if (!placed.current) log(`${app.name}: the catalog could not be rebuilt from the code (${placed.note.slice('saved: '.length)}): the preview uses file reach`)
+      selection = previewSelection({ root: app.root, layout, catalog: placed.catalog, manifest, changed, platform, max: hub.preview.max, named: options.preview.named, catalogCurrent: placed.current })
+      previewed = { platform, max: hub.preview.max, catalog: placed.note }
+    } else {
+      const reached = recaptureSelection({ root: app.root, layout, catalog: saved as ReachCatalog, manifest, changed })
+      selection = options.platform === undefined || options.platform === null ? reached : narrowToPlatform(reached, options.platform)
+    }
     const mayRender = renderingUnreached(selection.unreached)
     if (mayRender.length > 0) {
       log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.`)
     }
-    const report = { name: app.name, changed, selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
+    const report = { name: app.name, changed, ...(previewed === undefined ? {} : { preview: previewed }), selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (dryRun || selection.states.length === 0) {
       reports.push({ ...report, captured: false })
       continue
@@ -319,13 +390,22 @@ export async function runRecapture(options: {
       reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
+    const started = now()
     const done = await captureSelection({ hub: hub.hub, app, selection, capture, log })
+    const ended = now()
     if (done.exit !== 0) {
       // A failed run may have stopped anywhere: no before and after is recorded from it.
       reports.push({ ...report, captured: false, exit: done.exit })
       continue
     }
-    const file = writeRecaptureRecord(app.captureDir, selectionRecord({ selection, before: done.before, after: done.after, at: now().toISOString(), since: options.files === null ? since : null, files: changed }))
+    const timing: RecaptureTiming = { runSeconds: Math.round((ended.getTime() - started.getTime()) / 100) / 10, metroSeconds: done.after.timing?.metroSeconds ?? null, prepareSeconds: done.after.timing?.prepareSeconds ?? null }
+    const record: RecaptureRecord = {
+      ...selectionRecord({ selection, before: done.before, after: done.after, at: ended.toISOString(), since: options.files === null ? since : null, files: changed }),
+      ...(previewed === undefined ? {} : { preview: { platform: previewed.platform, max: previewed.max }, left: (selection as { left?: LeftState[] }).left ?? [] }),
+      ...((selection.stale ?? []).length === 0 ? {} : { stale: selection.stale }),
+      timing,
+    }
+    const file = writeRecaptureRecord(app.captureDir, record)
     rebuilt.push(app.name)
     reports.push({ ...report, captured: true, exit: done.exit, record: file })
   }

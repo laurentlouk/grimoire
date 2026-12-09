@@ -6441,6 +6441,93 @@ function recaptureSelection(input
   return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
 }
 
+// ── a selection on one platform ──
+
+/**
+ * The selection on one platform alone: each state keeps that platform, a state without it is
+ * dropped, and what was reached on the other platforms is stale (kept off the new board).
+ */
+function narrowToPlatform(selection, platform) {
+  const states = selection.states.filter((state) => state.platforms.includes(platform)).map((state) => ({ ...state, platforms: [platform] }))
+  const stale = [
+    ...(selection.stale ?? []),
+    ...selection.states.flatMap((state) => {
+      const others = state.platforms.filter((other) => other !== platform)
+      return others.length === 0 ? [] : [{ id: state.id, platforms: others, via: state.via }]
+    }),
+  ].sort((a, b) => byCodePoint(a.id, b.id))
+  return { ...selection, states, ...(stale.length === 0 ? {} : { stale }) }
+}
+
+// ── the preview: what a change shows first, capped, on one platform (spec D12) ──
+//
+// A recapture takes every state a change reaches, on every platform: for a shared component, much
+// of the app. A preview takes what shows the change best, in this order, up to a cap:
+//   1. the changed components' own stories (the catalog's `components[].variants`);
+//   2. for each screen that renders one of them (the catalog's `screens[].components`, through
+//      composition and barrels, by symbol), its first state;
+//   3. the states a design names;
+//   4. file reach (above), by id, for each changed file the catalog does not place: a hook, a util,
+//      a stories file, a token file; and for a component it places but shows nowhere.
+// The rest is left, listed with why: the gate captures it before merge. One platform only.
+
+/**
+ * The preview of a change on `platform`: at most `max` states, in the order above. `named`: the
+ * states a design names. `catalogCurrent`: false when the catalog could not be rebuilt from the
+ * code, so it may not place the changed files: every one then goes through file reach.
+ */
+function previewSelection(input
+) {
+  const { catalog, manifest, platform } = input
+  const changed = [...new Set(input.changed)].sort(byCodePoint)
+  const candidates = []
+  const take = (id, via, why) => {
+    const found = candidates.find((candidate) => candidate.id === id)
+    if (found === undefined) candidates.push({ id, via: [...via], why })
+    else found.via = [...new Set([...found.via, ...via])].sort(byCodePoint)
+  }
+  const placed = input.catalogCurrent ? catalog.components.filter((component) => changed.includes(component.file)) : []
+  const placedFiles = new Set(placed.map((component) => component.file))
+  // 1. Their own stories.
+  for (const component of placed) for (const variant of component.variants) take(variant.storyId, [component.file], 'own story')
+  // 2. The first state of each screen that renders one.
+  for (const screen of catalog.screens.screens) {
+    const via = [...new Set(placed.filter((component) => screen.components.includes(component.id)).map((component) => component.file))].sort(byCodePoint)
+    const first = screen.variants[0]
+    if (via.length > 0 && first !== undefined) take(first.storyId, via, 'screen')
+  }
+  // 3. What a design names.
+  const known = new Set([...catalog.components.flatMap((component) => component.variants.map((variant) => variant.storyId)), ...catalog.screens.screens.flatMap((screen) => screen.variants.map((variant) => variant.storyId)), ...catalog.unmatchedStories.map((story) => story.storyId)])
+  const unknown = input.named.filter((id) => !known.has(id))
+  for (const id of input.named) if (known.has(id)) take(id, [], 'named')
+  // 4. File reach for what the catalog does not place, or places and shows nowhere. File reach of
+  // every changed file is read once: it also says what the preview reached and leaves stale.
+  const shown = new Set(candidates.flatMap((candidate) => candidate.via))
+  const byFile = changed.filter((file) => !placedFiles.has(file) || !shown.has(file))
+  const reached = recaptureSelection({ root: input.root, layout: input.layout, catalog, manifest, changed, ...(input.before === undefined ? {} : { before: input.before }) })
+  const reachedStates = [...reached.states.map(({ id, via }) => ({ id, via })), ...reached.uncaptured].sort((a, b) => byCodePoint(a.id, b.id))
+  for (const state of reachedStates) {
+    const via = state.via.filter((file) => byFile.includes(file))
+    if (via.length > 0) take(state.id, via, 'file reach')
+  }
+  const onPlatform = (id) => manifest.stories.some((story) => story.id === id && story.platform === platform)
+  const taken = candidates.slice(0, input.max)
+  const states = taken.map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why, ...(onPlatform(candidate.id) ? {} : { added: true }) }))
+  const left = [...candidates.slice(input.max).map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why })), ...unknown.map((id) => ({ id, platforms: [platform], via: [], why: 'not in the catalog' }))]
+  // Reached and not captured again, on each platform it was captured on: kept off the new board.
+  const staleVia = new Map()
+  for (const state of [...reachedStates, ...candidates.slice(input.max)]) staleVia.set(state.id, new Set([...(staleVia.get(state.id) ?? []), ...state.via]))
+  const stale = [...staleVia]
+    .flatMap(([id, via]) => {
+      const isTaken = taken.some((candidate) => candidate.id === id)
+      const platforms = PLATFORMS.filter((other) => manifest.stories.some((story) => story.id === id && story.platform === other) && !(isTaken && other === platform))
+      return platforms.length === 0 ? [] : [{ id, platforms, via: [...via].sort(byCodePoint) }]
+    })
+    .sort((a, b) => byCodePoint(a.id, b.id))
+  const reaching = new Set(candidates.flatMap((candidate) => candidate.via))
+  return { states, left, stale, gone: [], unreached: changed.filter((file) => !reaching.has(file)), unmapped: [], uncaptured: [] }
+}
+
 // ── what reaches no state yet may change what renders ──
 //
 // The import graph sees only what a source file imports by a literal path. A changed file it ties to
@@ -6692,6 +6779,9 @@ function excludeLocally(top, file) {
 //  tools and recapture all start here.
 
 
+/** A preview's settings when the block names none. */
+const PREVIEW_DEFAULTS = { max: 12, platform: 'ios' }
+
 const objectOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : null)
 
 /** A capture config's `outDir`, read without checking the rest (the capture checks it). */
@@ -6713,6 +6803,18 @@ function publishTargetOf(value, invalid) {
     return { target: 's3', bucket: publish['bucket'], region: publish['region'] }
   }
   return invalid('publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }')
+}
+
+/** The block's preview settings, each with its default when it names none. */
+function previewOf(value, invalid) {
+  if (value === undefined) return PREVIEW_DEFAULTS
+  const preview = objectOf(value)
+  const max = preview?.['max'] ?? PREVIEW_DEFAULTS.max
+  const platform = preview?.['platform'] ?? PREVIEW_DEFAULTS.platform
+  if (preview === null || typeof max !== 'number' || !Number.isInteger(max) || max < 1 || (platform !== 'ios' && platform !== 'android')) {
+    return invalid('preview must be { "max": a whole number from 1, "platform": "ios" or "android" }, each optional')
+  }
+  return { max, platform }
 }
 
 /** The hub's `sigma` block, every path absolute. */
@@ -6750,7 +6852,7 @@ function readHub(hubDir) {
   })
   if (apps.length === 0) return invalid('it lists no app')
   const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title }
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
 }
 
 /** The hub's app named `name`. */
@@ -6829,6 +6931,20 @@ async function runBuild({
   writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
   const crops = writeCrops(dir, catalog)
   return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
+}
+
+/**
+ * The catalog of the app as its code is now, built without a device and written nowhere: what a
+ * preview places changed files with (spec D12), when the board's saved one may be older than the code.
+ */
+async function catalogFromCode(app, config) {
+  await loadTypeScript()
+  const dir = app.captureDir
+  const manifest = readCaptureManifest(dir)
+  if (manifest.platforms.web !== undefined) {
+    return buildWebCatalog({ root: app.root, layout: config, toolchain: await loadWebToolchain(app.root, config.tokens.themeCss ?? []), manifest, treeOf: readTreeOf(dir), imageOf: (hash) => readFileSync(path.join(dir, 'images', `${hash}.png`)) })
+  }
+  return buildCatalog({ root: app.root, layout: config, toolchain: loadToolchain(app.root), manifest, treeOf: readTreeOf(dir) })
 }
 
 /** A recapture record a gate wrote against main's baseline (recapture.ts `baseline`). */
@@ -7607,7 +7723,7 @@ const captureAll = async (deps) => {
 /** Milliseconds as seconds, to a tenth. */
 const tenthsOf = (ms) => Math.round(ms / 100) / 10
 
-/** The manifest of a capture folder: results of the current code version only. */
+/** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
 const buildManifest = (input) => {
   const current = input.results.filter((result) => result.versionKey === input.git.versionKey)
   const platforms = {}
@@ -7633,7 +7749,7 @@ const buildManifest = (input) => {
     for (const { versionKey: _versionKey, ...rest } of mine) stories.push(rest)
   }
 
-  return { version: 1, commit: input.git.commit, treeHash: input.git.treeHash, dirty: input.git.dirty, platforms, stories }
+  return { version: 1, commit: input.git.commit, treeHash: input.git.treeHash, dirty: input.git.dirty, platforms, stories, ...(input.timing === undefined ? {} : { timing: input.timing }) }
 }
 
 /**
@@ -8710,12 +8826,18 @@ const resolveTarget = async (platform, metroPort, config, runIn) => {
   }
 }
 
+/** Milliseconds as seconds, to a tenth. */
+const tenths = (ms) => Math.round(ms / 100) / 10
+
 /**
  * Captures every story of the app on the pinned devices. Returns the process exit code: 1 when
  * stories in a row show the same image (the app was probably stuck), else 0.
  */
 const runCapture = async (options) => {
   const { args, config, log, warn } = options
+  // Where the run's time goes (spec D15): the whole run, Metro's start, the devices' preparation.
+  const runStarted = Date.now()
+  let prepareMs = 0
   const appRoot = path.resolve(args.app)
   const runIn = (cmd, cmdArgs) =>
     new Promise((resolve, reject) => {
@@ -8735,7 +8857,9 @@ const runCapture = async (options) => {
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
   log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
+  const metroStarted = Date.now()
   const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
+  const metroMs = Date.now() - metroStarted
   // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
   // route capture may follow in the same process, with its own.
   // A signal puts back the device the run prepared (animations, the demo status bar) before it exits.
@@ -8763,7 +8887,9 @@ const runCapture = async (options) => {
           if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
         }),
       )
+      const prepareStarted = Date.now()
       await preparing
+      prepareMs += Date.now() - prepareStarted
       try {
         const channel = createWsTreeSource({
           url: config.controlUrl.replace(/^http/, 'ws'),
@@ -8821,8 +8947,10 @@ const runCapture = async (options) => {
     // The reference devices are pinned in config, whichever ran this time.
     devices: { ios: config.devices.ios, android: config.devices.android },
     results: [...store.list('ios'), ...store.list('android')],
+    timing: { runSeconds: tenths(Date.now() - runStarted), metroSeconds: tenths(metroMs), prepareSeconds: tenths(prepareMs) },
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  if (manifest.timing !== undefined) options.onTiming?.(manifest.timing)
   const stuck = repeatedImageRuns(manifest.stories)
   for (const group of stuck) {
     warn(
@@ -8832,6 +8960,7 @@ const runCapture = async (options) => {
   for (const [platform, summary] of Object.entries(manifest.platforms)) {
     log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s (+${summary.clipSeconds} s recording clips) on ${summary.device}`)
   }
+  if (manifest.timing !== undefined) log(`run: ${manifest.timing.runSeconds} s in all, Metro ${manifest.timing.metroSeconds} s to start, devices ${manifest.timing.prepareSeconds} s to prepare`)
   for (const line of clipReport(manifest.stories)) log(line)
   return stuck.length > 0 ? 1 : 0
 }
@@ -9316,6 +9445,10 @@ const SCREEN_MS = 20_000
 const runRouteCapture = async (options
 ) => {
   const { args, config, log, warn } = options
+  // Where the run's time goes (spec D15), added to the story run's.
+  const runStarted = Date.now()
+  let metroMs = 0
+  let prepareMs = 0
   const routes = config.routes
   if (routes === undefined) throw new Error("the capture config has no routes block: sigma setup drafts one (the app's own routes, captured without Storybook)")
   const appRoot = path.resolve(args.app)
@@ -9378,7 +9511,9 @@ const runRouteCapture = async (options
     })
     const metroPort = await freePort()
     log(`Starting Metro on ${metroPort} on the app's own root (cache cleared, takes a minute)…`)
+    const metroStarted = Date.now()
     metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, { ...routes.metro.env, ...seams }))
+    metroMs = Date.now() - metroStarted
 
     const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
     const stories = [...states.map(toStory), ...journalled.map(toStory)]
@@ -9394,7 +9529,9 @@ const runRouteCapture = async (options
           if (terminate) await runIn(terminate[0], terminate.slice(1)).catch(() => undefined)
         }),
       )
+      const prepareStarted = Date.now()
       await preparing
+      prepareMs += Date.now() - prepareStarted
       try {
         // The emulator reaches the channel and the fixture server at 127.0.0.1, as the simulator does.
         for (const [cmd, ...cmdArgs] of reverseCommands(target.launchTarget, [open.port, ...(replaying === null ? [] : [Number(new URL(replaying.origin).port)])])) await runIn(cmd, cmdArgs)
@@ -9449,6 +9586,11 @@ const runRouteCapture = async (options
     git,
     devices: { ios: config.devices.ios, android: config.devices.android },
     results: [...store.list('ios'), ...store.list('android')],
+    timing: {
+      runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
+      metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
+      prepareSeconds: Math.round(((options.earlier?.prepareSeconds ?? 0) * 1000 + prepareMs) / 100) / 10,
+    },
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)
@@ -11259,6 +11401,11 @@ function formatSetupReport(report) {
 //  4. Each state's image before and after, recorded in `<capture>/recaptures/latest.json`; the
 //     app's board is rebuilt with a Changed view, and the board of all apps after it.
 //
+//  With a preview (spec D12), step 2 takes what shows the change first, up to the hub's cap, on one
+//  platform (reach.ts `previewSelection`), from a catalog rebuilt from the code. What it reached and
+//  does not capture again is stale: it keeps its old capture, under the old code version, off the
+//  new board, until a whole capture or the gate takes it. The record says where the run's time went (D15).
+//
 //  The gate (gate/against.ts) selects against main's baseline instead, and hands its selection to
 //  `captureSelection` and `selectionRecord`: there a selection may hold new states (captured as new)
 //  and gone ones (dropped from the board, never captured).
@@ -11328,7 +11475,9 @@ function carryOver(captureDir, before, captured, selection) {
   forget(captureDir, selection.gone)
   const selected = keysOf(selection.states)
   const dropped = keysOf(selection.gone)
-  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key)))
+  // Reached and not captured again: it keeps its old code version, so the new board leaves it out.
+  const stale = keysOf(selection.stale ?? [])
+  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key) && !stale.has(key)))
   const results = PLATFORMS.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
   if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
@@ -11337,7 +11486,10 @@ function carryOver(captureDir, before, captured, selection) {
     [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
   )
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
-  return writeManifest(captureDir, buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)) }))
+  return writeManifest(
+    captureDir,
+    buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)), ...(captured.timing === undefined ? {} : { timing: captured.timing }) }),
+  )
 }
 
 /** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
@@ -11350,7 +11502,7 @@ function dropGone(captureDir, before, gone) {
   const versionKey = results.find((result) => current.has(`${result.platform}/${result.id}`))?.versionKey
   // None left: every state the board held is gone.
   if (versionKey === undefined) return writeManifest(captureDir, { ...before, platforms: {}, stories: [] })
-  return writeManifest(captureDir, buildManifest({ git: { commit: before.commit, treeHash: before.treeHash, dirty: before.dirty, versionKey }, devices: journalDevices(before), results }))
+  return writeManifest(captureDir, buildManifest({ git: { commit: before.commit, treeHash: before.treeHash, dirty: before.dirty, versionKey }, devices: journalDevices(before), results, ...(before.timing === undefined ? {} : { timing: before.timing }) }))
 }
 
 /**
@@ -11367,7 +11519,7 @@ function restampCapture(captureDir, git) {
     .filter((result) => onBoard.has(`${result.platform}/${result.id}`))
     .map((result) => ({ ...result, versionKey: git.versionKey }))
   for (const result of results) store.write(result)
-  return writeManifest(captureDir, buildManifest({ git, devices: journalDevices(before), results }))
+  return writeManifest(captureDir, buildManifest({ git, devices: journalDevices(before), results, ...(before.timing === undefined ? {} : { timing: before.timing }) }))
 }
 
 /**
@@ -11465,9 +11617,24 @@ function writeRecaptureRecord(captureDir, record) {
   return file
 }
 
+/** The platform a preview of `app` is captured on: a web app's own, else the one asked for, else the hub's. */
+const previewPlatformOf = (app, asked, hubPlatform) => (app.kind === 'web-next' || app.kind === 'web-vite' ? 'web' : (asked ?? hubPlatform))
+
+/** The catalog a preview places the changed files with: rebuilt from the code, else the board's saved one and why. */
+async function previewCatalogOf(app, layout, saved, build) {
+  try {
+    return { catalog: await build(app, layout), current: true, note: 'rebuilt' }
+  } catch (error) {
+    return { catalog: saved, current: false, note: `saved: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
 /**
  * Recaptures what the change reaches in each app (or the one `app` names). `capture` runs
  * `sigma capture` with the arguments it is given and returns its exit code; a dry run only selects.
+ * `preview`: the preview's selection instead (spec D12), with the states a design names. `platform`:
+ * the preview's platform, or, without a preview, the one platform the selection is narrowed to.
+ * `catalogOf`: how a preview rebuilds an app's catalog from its code (a test's stand-in).
  */
 async function runRecapture(options
 ) {
@@ -11484,12 +11651,26 @@ async function runRecapture(options
       reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub.hub}` })
       continue
     }
-    const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')), manifest: readManifestOf(app), changed })
+    const layout = readBuildConfig(app.buildConfig)
+    const saved = JSON.parse(readFileSync(catalogFile, 'utf8'))
+    const manifest = readManifestOf(app)
+    let selection
+    let previewed
+    if (options.preview !== undefined && options.preview !== null) {
+      const platform = previewPlatformOf(app, options.platform ?? null, hub.preview.platform)
+      const placed = await previewCatalogOf(app, layout, saved, options.catalogOf ?? catalogFromCode)
+      if (!placed.current) log(`${app.name}: the catalog could not be rebuilt from the code (${placed.note.slice('saved: '.length)}): the preview uses file reach`)
+      selection = previewSelection({ root: app.root, layout, catalog: placed.catalog, manifest, changed, platform, max: hub.preview.max, named: options.preview.named, catalogCurrent: placed.current })
+      previewed = { platform, max: hub.preview.max, catalog: placed.note }
+    } else {
+      const reached = recaptureSelection({ root: app.root, layout, catalog: saved, manifest, changed })
+      selection = options.platform === undefined || options.platform === null ? reached : narrowToPlatform(reached, options.platform)
+    }
     const mayRender = renderingUnreached(selection.unreached)
     if (mayRender.length > 0) {
       log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.`)
     }
-    const report = { name: app.name, changed, selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
+    const report = { name: app.name, changed, ...(previewed === undefined ? {} : { preview: previewed }), selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (dryRun || selection.states.length === 0) {
       reports.push({ ...report, captured: false })
       continue
@@ -11498,13 +11679,22 @@ async function runRecapture(options
       reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
+    const started = now()
     const done = await captureSelection({ hub: hub.hub, app, selection, capture, log })
+    const ended = now()
     if (done.exit !== 0) {
       // A failed run may have stopped anywhere: no before and after is recorded from it.
       reports.push({ ...report, captured: false, exit: done.exit })
       continue
     }
-    const file = writeRecaptureRecord(app.captureDir, selectionRecord({ selection, before: done.before, after: done.after, at: now().toISOString(), since: options.files === null ? since : null, files: changed }))
+    const timing = { runSeconds: Math.round((ended.getTime() - started.getTime()) / 100) / 10, metroSeconds: done.after.timing?.metroSeconds ?? null, prepareSeconds: done.after.timing?.prepareSeconds ?? null }
+    const record = {
+      ...selectionRecord({ selection, before: done.before, after: done.after, at: ended.toISOString(), since: options.files === null ? since : null, files: changed }),
+      ...(previewed === undefined ? {} : { preview: { platform: previewed.platform, max: previewed.max }, left: (selection).left ?? [] }),
+      ...((selection.stale ?? []).length === 0 ? {} : { stale: selection.stale }),
+      timing,
+    }
+    const file = writeRecaptureRecord(app.captureDir, record)
     rebuilt.push(app.name)
     reports.push({ ...report, captured: true, exit: done.exit, record: file })
   }
@@ -12706,6 +12896,7 @@ export {
   metroOverrideHonoured,
   metroOverrideSource,
   missingHookMessage,
+  narrowToPlatform,
   openProject,
   onlyPattern,
   ownerResolver,
@@ -12727,6 +12918,7 @@ export {
   parseWebCaptureConfig,
   planRouteStates,
   planWebStates,
+  previewSelection,
   processRows,
   processTable,
   prepareAndroid,
@@ -12955,10 +13147,11 @@ async function captureMain(args) {
       warn: (line) => process.stderr.write(`${line}\n`),
     }
     // Stories first (Storybook's Metro), then the app's own routes (its normal root): one capture folder.
-    const stories = parsed.source === 'routes' ? 0 : await runCapture(common)
+    let earlier = null
+    const stories = parsed.source === 'routes' ? 0 : await runCapture({ ...common, onTiming: (timing) => (earlier = timing) })
     if (parsed.source === 'stories' || (parsed.source === 'all' && config.routes === undefined)) return stories
     const found = appDataForCapture(resolve(parsed.hub), parsed.config)
-    const routes = await runRouteCapture({ ...common, data: found === null ? null : { hub: resolve(parsed.hub), entries: found.data } })
+    const routes = await runRouteCapture({ ...common, earlier, data: found === null ? null : { hub: resolve(parsed.hub), entries: found.data } })
     return Math.max(stories, routes)
   } catch (error) {
     process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -13132,15 +13325,16 @@ async function installBrowserMain(args) {
   }
 }
 
-const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'
-const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]\n'
+const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]\n'
+const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'
 
-/** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. */
+/** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. `--preview`: what shows the change first, capped, on one platform (spec D12). */
 async function recaptureMain(args, statesOnly) {
   const usage = statesOnly ? STATES_USAGE : RECAPTURE_USAGE
-  const takesValue = new Set(['--hub', '--app', '--since', '--files'])
+  const takesValue = new Set(['--hub', '--app', '--since', '--files', '--platform', '--states'])
   const given = new Map()
   let dryRun = statesOnly
+  let preview = false
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? ''
     const value = args[at + 1]
@@ -13148,24 +13342,28 @@ async function recaptureMain(args, statesOnly) {
       given.set(arg, value)
       at++
     } else if (arg === '--dry-run' && !statesOnly) dryRun = true
+    else if (arg === '--preview') preview = true
     else {
       process.stderr.write(usage)
       return 2
     }
   }
   const hub = given.get('--hub')
-  if (hub === undefined) {
+  const platform = given.get('--platform')
+  if (hub === undefined || (platform !== undefined && !PLATFORMS.includes(platform)) || (given.has('--states') && !preview)) {
     process.stderr.write(usage)
     return 2
   }
+  const list = (value) => (value === undefined ? null : value.split(',').map((entry) => entry.trim()).filter((entry) => entry !== ''))
   try {
-    const files = given.get('--files')
     const report = await runRecapture({
       hub,
       app: given.get('--app') ?? null,
       since: given.get('--since') ?? 'HEAD',
-      files: files === undefined ? null : files.split(',').map((file) => file.trim()).filter((file) => file !== ''),
+      files: list(given.get('--files')),
       dryRun,
+      preview: preview ? { named: list(given.get('--states')) ?? [] } : null,
+      platform: (platform) ?? null,
       // The capture runs as its own command, its output shown as it goes.
       capture: captureCommand,
       now: () => new Date(),
@@ -13173,7 +13371,12 @@ async function recaptureMain(args, statesOnly) {
       log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
     })
     if (statesOnly) {
-      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) }]))
+      const out = Object.fromEntries(
+        report.apps.map((app) => [
+          app.name,
+          app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...(app.preview === undefined ? {} : { preview: app.preview }), ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) },
+        ]),
+      )
       process.stdout.write(`${JSON.stringify(out, null, 2)}\n`)
       return 0
     }
@@ -13182,6 +13385,8 @@ async function recaptureMain(args, statesOnly) {
       const outcome = app.captured ? `, captured again, recorded in ${app.record ?? ''}` : app.exit !== undefined ? `, the capture failed (exit ${app.exit}): nothing recorded` : ''
       process.stdout.write(`${app.name}: ${reached}${outcome}\n`)
       for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
+      const left = (app.selection)?.left ?? []
+      if (left.length > 0) process.stdout.write(`  reached, not shown (checked at the gate): ${left.map((state) => state.id).join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)
     return report.apps.some((app) => app.exit !== undefined && app.exit !== 0) ? 1 : 0
@@ -13370,4 +13575,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 ae27cb68b3615cae269f0d237a87cb388a08ac345b804756da6e16c56f4f4e5f · body ff2145d7837f6b1203902584b8facc0ba747e3c9bb8a5f23435b61bdc5074782 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/resume.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/gate/refresh.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 514073c06f8db03503a53fc68104a803893d99796f21b6f6b8d872f27caa53b7 · body a6273d84a63fd16c3a2967079eecbeef2832a3699367116accdf83608a3e3885 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/resume.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/gate/refresh.ts src/sigma/cli.ts · do not edit: npm run build

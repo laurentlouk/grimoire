@@ -57,7 +57,7 @@ function writeHub() {
   const pill = story('atoms-pill--time', 'Atoms/Pill', 'Time', 'ios', { status: 'captured', hash: PILL_HASH })
   pill.image = { hash: PILL_HASH, width: 8, height: 8 }
   const counts = { captured: 1, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
-  json('sigma/captures/mobile/manifest.json', { version: 1, commit: 'c0ffee', treeHash: 'tree1', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: [pill] })
+  json('sigma/captures/mobile/manifest.json', { version: 1, commit: 'c0ffee', treeHash: 'tree1', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: [pill], timing: { runSeconds: 95.5, metroSeconds: 61.2, prepareSeconds: 8.4 } })
   const leaf = (over) => ({ type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: null, children: [], ...over })
   json(`sigma/captures/mobile/${pill.tree}`, {
     storyId: pill.id,
@@ -197,7 +197,14 @@ describe('the sigma MCP server', { skip: NEEDS_DEPS }, () => {
           name: 'mobile',
           kind: 'react-native',
           root: FIXTURE_APP,
-          capture: { dir: path.join(out, 'mobile'), commit: 'c0ffee', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', captured: 1, failed: 0, quarantined: 0 } } },
+          // Where the last run spent its time: in all, Metro's start, the devices' preparation, and the states themselves.
+          capture: {
+            dir: path.join(out, 'mobile'),
+            commit: 'c0ffee',
+            dirty: false,
+            platforms: { ios: { device: 'iPhone 18 Pro', captured: 1, failed: 0, quarantined: 0, seconds: 1 } },
+            timing: { runSeconds: 95.5, metroSeconds: 61.2, prepareSeconds: 8.4 },
+          },
           site: path.join(out, 'mobile', 'site', 'index.html'),
           recapture: null,
         },

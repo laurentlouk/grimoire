@@ -18,6 +18,7 @@ import path from 'node:path'
 import { readGitInfo } from '../../capture/git.ts'
 import { captureAll } from '../../capture/loop.ts'
 import { buildManifest } from '../../capture/manifest.ts'
+import type { RunTiming } from '../../types.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { createFsStore } from '../../capture/store.ts'
 import type { CaptureStory, QuarantineEntry, RunFn } from '../../capture/types.ts'
@@ -52,8 +53,14 @@ export const runRouteCapture = async (options: {
   cacheDir: string
   log: (line: string) => void
   warn: (line: string) => void
+  /** The story run's timing, when it ran first in this capture: the manifest holds both runs'. */
+  earlier?: RunTiming | null
 }): Promise<number> => {
   const { args, config, log, warn } = options
+  // Where the run's time goes (spec D15), added to the story run's.
+  const runStarted = Date.now()
+  let metroMs = 0
+  let prepareMs = 0
   const routes = config.routes
   if (routes === undefined) throw new Error("the capture config has no routes block: sigma setup drafts one (the app's own routes, captured without Storybook)")
   const appRoot = path.resolve(args.app)
@@ -116,7 +123,9 @@ export const runRouteCapture = async (options: {
     })
     const metroPort = await freePort()
     log(`Starting Metro on ${metroPort} on the app's own root (cache cleared, takes a minute)…`)
+    const metroStarted = Date.now()
     metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, { ...routes.metro.env, ...seams }))
+    metroMs = Date.now() - metroStarted
 
     const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
     const stories = [...states.map(toStory), ...journalled.map(toStory)]
@@ -132,7 +141,9 @@ export const runRouteCapture = async (options: {
           if (terminate) await runIn(terminate[0] as string, terminate.slice(1)).catch(() => undefined)
         }),
       )
+      const prepareStarted = Date.now()
       await preparing
+      prepareMs += Date.now() - prepareStarted
       try {
         // The emulator reaches the channel and the fixture server at 127.0.0.1, as the simulator does.
         for (const [cmd, ...cmdArgs] of reverseCommands(target.launchTarget, [open.port, ...(replaying === null ? [] : [Number(new URL(replaying.origin).port)])])) await runIn(cmd as string, cmdArgs)
@@ -187,6 +198,11 @@ export const runRouteCapture = async (options: {
     git,
     devices: { ios: config.devices.ios, android: config.devices.android },
     results: [...store.list('ios'), ...store.list('android')],
+    timing: {
+      runSeconds: Math.round(((options.earlier?.runSeconds ?? 0) * 1000 + Date.now() - runStarted) / 100) / 10,
+      metroSeconds: Math.round(((options.earlier?.metroSeconds ?? 0) * 1000 + metroMs) / 100) / 10,
+      prepareSeconds: Math.round(((options.earlier?.prepareSeconds ?? 0) * 1000 + prepareMs) / 100) / 10,
+    },
   })
   writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   for (const [platform, summary] of Object.entries(manifest.platforms)) log(`${platform}: ${JSON.stringify(summary.counts)} in ${summary.seconds} s on ${summary.device}`)

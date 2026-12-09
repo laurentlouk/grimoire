@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.87.0 — Sigma's preview: a change to a button shows in a dozen states on one device, not every state it reaches on both; and each run says where its time went
+
+A recapture took every state a change reached, on both platforms: for a shared component, hundreds of states and up to hours on the devices. A preview takes what shows the change first, capped, on one platform (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D12 and D15; issue #231, slice 1 of #230).
+
+- **`sigma states --preview` and `sigma recapture --preview`** (`previewSelection`, `src/sigma/reach.ts`). The selection, in order:
+  1. the changed components' own stories;
+  2. the first state of each screen that renders one of them, from the catalog's own reach (by symbol, through composition and barrels);
+  3. the states named with `--states <id,…>` (a design's, from slice 6);
+  4. file reach, by id, for a changed file the catalog does not place (a hook, a util, a stories file, a token file), or places and shows nowhere.
+- **The cap and the platform** come from the hub's `sigma.preview` (`{ "max": 12, "platform": "ios" }` by default, `readHub`, `src/sigma/hub.ts`). `--platform` overrides the platform; a web app's is the web. What is past the cap is listed under `left`, each with why: the gate checks it before merge.
+- **The catalog is rebuilt from the code first** (`catalogFromCode`, `src/sigma/build.ts`), without a device, so a component newer than the board is placed. If it cannot be rebuilt, the preview uses file reach and says why (`preview.catalog` in the JSON).
+- **What a preview or a one-platform recapture reached and did not capture again is `stale`.** It keeps its old capture under the old code version, so the new board leaves it out until a whole capture or the gate takes it. Before, a state of the other platform would have been carried into the new code version as if it were out of reach (`carryOver`, `src/sigma/recapture.ts`). So a preview shrinks the app's working board: measured on a real app, a preview of a text atom leaves about 1,470 state captures off it, and a button's about 360. Main's baseline is untouched, and the gate or a whole capture brings them back.
+- **`--platform ios|android|web` without `--preview`** narrows a recapture to one platform (`narrowToPlatform`).
+- **Where a run's time goes (D15).** The manifest gains `timing`: the run in all, Metro's start and the devices' preparation, in seconds (`src/sigma/drivers/rn/run.ts`, `route-run.ts`, the route capture's added to the stories'). The recapture record gains `timing` (the capture as the recapture waited on it), and a preview's `preview`, `left` and `stale`. `sigma_status` shows the timing and each platform's seconds.
+- **Without `--preview` or `--platform`,** `states` and `recapture` select as before. The gate is unchanged (Q1 is open).
+- **Docs:** `skills/sigma/SKILL.md` gains the preview and the timing, and its evals a preview request. The architecture diagram draws Sigma (docs drift: it shipped without a component).
+
+**Tests:** in `tools/sigma/tests/`, `reach.test.mjs` checks the order and the cap with what is left, a barrel's importer the preview leaves out and file reach takes, a util through file reach, a token file capped, named states (one unknown), a component shown nowhere, a catalog that could not be rebuilt, and a selection narrowed to one platform. `recapture.test.mjs` checks a preview recapture end to end (the capture's arguments, the record's `left`, `stale` and `timing`, the stale state off the new board), a saved catalog older than the code, a rebuild that fails, the CLI's JSON and usage, and the hub's preview settings. `mcp.test.mjs` and `capture-manifest.test.mjs` check the timing. Each fails on 0.86.2.
 ## 0.86.2 — unslop's scan no longer counts the rest of a file as one comment after a regex or a multi-line string holding "/*"
 
 0.86.1 taught the scan that a `/*` left open after code opens a block comment. Its review found two inputs where that opener is no comment, and nothing closes it, so the rest of the file counted as comment lines.
