@@ -1,0 +1,16 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-10T09:00:00Z" },
+  "title": "Watering reminders",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 470, "y": 0, "w": 390, "h": 844, "title": "Reminders, changed" },
+    "Today.dc.html": { "x": 0, "y": 0, "w": 390, "h": 844, "title": "Reminders, today" }
+  },
+  "order": ["Today.dc.html", "Main.dc.html"],
+  "notes": {
+    "why": { "x": 0, "y": -300, "text": "Snooze moves next to the plant's name", "w": 320 }
+  },
+  "designSystems": []
+}

@@ -9,6 +9,7 @@
     { "entry": "sigma/hooks/require-sigma-gate.ts", "out": "tools/sigma/hooks/require-sigma-gate.mjs", "runtime": "node", "executable": true },
     { "entry": "reel/cli.ts", "out": "tools/reel/reel.mjs", "runtime": "node", "executable": true },
     { "entry": "graph/review-svg.ts", "out": "tools/graph/lib/review-drawing.mjs", "runtime": "node" },
-    { "entry": "graph/review-view.ts", "out": "tools/graph/lib/review-view.mjs", "runtime": "node" }
+    { "entry": "graph/review-view.ts", "out": "tools/graph/lib/review-view.mjs", "runtime": "node" },
+    { "entry": "design/cli.ts", "out": "scripts/design.mjs", "runtime": "node", "executable": true }
   ]
 }

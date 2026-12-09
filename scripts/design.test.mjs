@@ -1,0 +1,277 @@
+// grimoire · tests for scripts/design.mjs (built from src/design/): a Claude Design canvas kept in git.
+// check, pack, record and unpack, run as the command line, on copies of scripts/fixtures/design/reminders
+// (invented content). No network, no browser.
+//   Run:  node scripts/design.test.mjs
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+let PASS = 0, FAIL = 0
+const eq = (a, b, m) => { const s = JSON.stringify(a) === JSON.stringify(b); if (s) PASS++; else FAIL++; console.log(`   ${s ? '✓' : '✗ FAIL:'} ${m}${s ? '' : `\n      got:  ${JSON.stringify(a)}\n      want: ${JSON.stringify(b)}`}`) }
+const CLI = fileURLToPath(new URL('./design.mjs', import.meta.url))
+const FIXTURE = fileURLToPath(new URL('./fixtures/design/reminders', import.meta.url))
+const cli = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' }); return { code: r.status, out: r.stdout, err: r.stderr } }
+const json = (r) => { try { return JSON.parse(r.out) } catch { return { unparsed: r.out, err: r.err } } }
+
+const TMP = mkdtempSync(join(tmpdir(), 'grimoire-design-'))
+let n = 0
+/** A fresh copy of the fixture, then `edit(dir)` to break or change it. */
+function folder(edit = () => {}) {
+  const dir = join(TMP, `d${n++}`, 'reminders.design')
+  mkdirSync(join(dir, '..'), { recursive: true })
+  cpSync(FIXTURE, dir, { recursive: true })
+  edit(dir)
+  return dir
+}
+const read = (dir, f) => readFileSync(join(dir, f), 'utf8')
+const write = (dir, f, text) => { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), text) }
+const editJson = (dir, f, change) => { const v = JSON.parse(read(dir, f)); change(v); write(dir, f, `${JSON.stringify(v, null, 2)}\n`) }
+const replace = (dir, f, from, to) => { const t = read(dir, f); if (!t.includes(from)) throw new Error(`${f} has no ${from}`); write(dir, f, t.replace(from, to)) }
+/** Every file under dir, its path and bytes, sorted: what "byte for byte" compares. */
+function snapshot(dir) {
+  const out = {}
+  const walk = (d) => { for (const e of readdirSync(d).sort()) { const p = join(d, e); if (statSync(p).isDirectory()) walk(p); else out[relative(dir, p)] = readFileSync(p).toString('base64') } }
+  walk(dir)
+  return out
+}
+const lineOf = (text, needle) => text.slice(0, text.indexOf(needle)).split('\n').length
+
+// ── check ──
+console.log('check')
+{
+  const dir = folder()
+  const r = cli('check', dir, '--json')
+  eq([r.code, json(r)], [0, { folder: dir, faults: [], warnings: [] }], 'the fixture passes: index, artboards, sidecar, assets, no secret')
+  const plain = cli('check', dir)
+  eq([plain.code, plain.out], [0, `design check ${dir}: ok\n`], 'the plain form says ok')
+}
+{
+  const cases = [
+    ['no canvas.json', (d) => rmSync(join(d, 'canvas.json')), ['canvas.json: missing']],
+    ['canvas.json not JSON', (d) => write(d, 'canvas.json', '{ "v": 3,'), ['canvas.json: not JSON']],
+    ['no v', (d) => editJson(d, 'canvas.json', (c) => { delete c.v }), ['canvas.json: v must be a whole number from 1']],
+    ['a frame too small', (d) => editJson(d, 'canvas.json', (c) => { c.boards['Main.dc.html'].w = 20 }), ['canvas.json: boards["Main.dc.html"]: w and h must be numbers from 40 to 8000']],
+    ['order and boards disagree', (d) => editJson(d, 'canvas.json', (c) => { c.order = ['Main.dc.html', 'Gone.dc.html'] }), ['canvas.json: order and boards must list the same artboards: only in boards: Today.dc.html; only in order: Gone.dc.html']],
+    ['a page not listed', (d) => editJson(d, 'canvas.json', (c) => { c.boards['Main.dc.html'].page = 'later' }), ['canvas.json: boards["Main.dc.html"]: page "later" is not in pages']],
+    ['a path with a space', (d) => editJson(d, 'canvas.json', (c) => { c.boards['My Board.dc.html'] = { x: 0, y: 900, w: 390, h: 844 }; c.order.push('My Board.dc.html') }), [
+      'canvas.json: boards["My Board.dc.html"]: not an artboard path: it ends .dc.html, and each folder and the name start with a letter, a digit or _, then only those, "." and "-"',
+    ]],
+    ['a listed artboard missing', (d) => rmSync(join(d, 'Main.dc.html')), ['Main.dc.html: listed in canvas.json and missing']],
+    ['an artboard not listed', (d) => write(d, 'flows/Extra.dc.html', '<x-dc></x-dc>\n'), ['flows/Extra.dc.html: not listed in canvas.json (every .dc.html shows on the canvas)']],
+    ['no design.json', (d) => rmSync(join(d, 'design.json')), ['design.json: missing']],
+    ['schema 2', (d) => editJson(d, 'design.json', (s) => { s.schema = 2 }), ['design.json: schema must be 1']],
+    ['a role unknown', (d) => editJson(d, 'design.json', (s) => { s.boards['Main.dc.html'].role = 'idea' }), ['design.json: boards["Main.dc.html"]: role must be today, new or changed']],
+    ['a today with no state', (d) => editJson(d, 'design.json', (s) => { s.boards['Today.dc.html'].state = null }), ['design.json: boards["Today.dc.html"]: a today artboard names the state it shows']],
+    ['a state malformed', (d) => editJson(d, 'design.json', (s) => { s.boards['Main.dc.html'].state = 'garden/ios/x' }), ['design.json: boards["Main.dc.html"]: state must be sigma://<app>/<platform>/<state> or null']],
+    ['a route with no slash', (d) => editJson(d, 'design.json', (s) => { s.boards['Main.dc.html'].route = 'reminders' }), ['design.json: boards["Main.dc.html"]: route must be a path that starts with / or null']],
+    ['a board not on the canvas', (d) => editJson(d, 'design.json', (s) => { s.boards['Later.dc.html'] = { role: 'new', state: null, route: '/later' } }), ['design.json: boards["Later.dc.html"]: not an artboard of canvas.json']],
+    ['an asset key outside assets/', (d) => editJson(d, 'design.json', (s) => { s.assets['leaf.svg'] = 'b-leaf' }), ['design.json: assets["leaf.svg"]: not a file under assets/']],
+    ['a mapped asset missing', (d) => editJson(d, 'design.json', (s) => { s.assets['assets/gone.png'] = 'b-gone' }), ['design.json: assets["assets/gone.png"]: missing']],
+    ['a blob id with a slash', (d) => editJson(d, 'design.json', (s) => { s.assets['assets/leaf.svg'] = 'a/b' }), ['design.json: assets["assets/leaf.svg"]: the blob id must be letters, digits, ".", "_" or "-"']],
+    ['a canvas record with no synced', (d) => editJson(d, 'design.json', (s) => { s.canvas = { slug: 's', version: 'v1' } }), ['design.json: canvas must be null or { slug, version, synced: { <file>: <sha256> } }']],
+  ]
+  for (const [what, edit, faults] of cases) {
+    const r = cli('check', folder(edit), '--json')
+    eq([r.code, json(r).faults], [1, faults], `refused, ${what}`)
+  }
+}
+{
+  // references to assets: missing, not written the canonical way, outside the folder, a blob address in git
+  const dir = folder((d) => {
+    replace(d, 'Main.dc.html', '<h1 ', '<img src="assets/missing.png" alt="">\n<img src="./assets/leaf.svg" alt="">\n<img src="../other/assets/x.png" alt="">\n<img src="/_blob/abc123" alt="">\n<h1 ')
+  })
+  const text = read(dir, 'Main.dc.html')
+  const at = lineOf(text, 'assets/missing.png')
+  const r = cli('check', dir, '--json')
+  eq([r.code, json(r).faults], [1, [
+    `Main.dc.html:${at}: assets/missing.png is missing`,
+    `Main.dc.html:${at + 1}: ./assets/leaf.svg: write it assets/leaf.svg, so it maps to its blob and back`,
+    `Main.dc.html:${at + 2}: ../other/assets/x.png is outside the design folder`,
+    `Main.dc.html:${at + 3}: /_blob/abc123 in git: pull with unpack, which writes it back as a file`,
+  ]], 'each bad reference is named with its line')
+}
+{
+  // an artboard in a folder writes its assets ../assets/…; a design system's files are not artboards
+  const dir = folder((d) => {
+    write(d, 'flows/Snooze.dc.html', '<x-dc>\n<img src="../assets/leaf.svg" alt="">\n</x-dc>\n')
+    write(d, 'ds/garden/Card.dc.html', '<x-dc></x-dc>\n')
+    editJson(d, 'canvas.json', (c) => { c.boards['flows/Snooze.dc.html'] = { x: 940, y: 0, w: 390, h: 844 }; c.order.push('flows/Snooze.dc.html') })
+  })
+  const r = cli('check', dir, '--json')
+  eq([r.code, json(r).faults], [0, []], 'an artboard in a folder, and ds/, pass')
+}
+{
+  // a credential in the copy: the run records' shapes, built at run time so no token sits in this file
+  const fake = ['gh', 'p_'].join('') + 'Zx9'.repeat(12)
+  const dir = folder((d) => replace(d, 'Main.dc.html', '>Snooze<', `>Snooze ${fake}<`))
+  const r = cli('check', dir, '--json')
+  const at = lineOf(read(dir, 'Main.dc.html'), fake)
+  eq([r.code, json(r).faults], [1, [`Main.dc.html:${at}: a credential of a known shape: take it out of the copy`]], 'a secret in the copy is refused, by file and line')
+  eq(r.out.includes(fake), false, 'the fault never prints the value')
+  const pwd = folder((d) => replace(d, 'Main.dc.html', '>Snooze<', '>password: rotate-4-me-now<'))
+  eq(json(cli('check', pwd, '--json')).faults.length, 1, 'a name and a value that looks like a credential is refused')
+  const prose = folder((d) => replace(d, 'Main.dc.html', '>Snooze<', '>Your token: tap to copy<'))
+  eq(json(cli('check', prose, '--json')).faults, [], 'prose that names a token is not a credential')
+}
+{
+  // --hub: every state is known to the app's catalog; an unknown one is a warning, never a fault
+  const hub = join(TMP, 'hub')
+  mkdirSync(join(hub, 'sigma', 'captures', 'garden', 'site', 'data'), { recursive: true })
+  writeFileSync(join(hub, 'grimoire.config.json'), JSON.stringify({ repos: [{ name: 'garden', path: '.' }], sigma: { apps: [{ name: 'garden', repo: 'garden', kind: 'expo', build: 'sigma/garden.build.json' }] } }))
+  writeFileSync(join(hub, 'sigma', 'captures', 'garden', 'site', 'data', 'catalog.json'), JSON.stringify({
+    version: 1, components: [{ id: 'button', variants: [{ storyId: 'button--primary', captures: { ios: {}, android: {} } }] }],
+    screens: { screens: [{ id: 'app/reminders.tsx', variants: [{ storyId: 'screens-reminders--default', captures: { ios: {} } }] }] },
+  }))
+  const dir = folder()
+  eq([cli('check', dir, '--hub', hub, '--json').code, json(cli('check', dir, '--hub', hub, '--json'))], [0, { folder: dir, faults: [], warnings: [] }], 'a state the catalog holds passes')
+  const off = folder((d) => editJson(d, 'design.json', (s) => { s.boards['Main.dc.html'].state = 'sigma://garden/android/screens-reminders--default'; s.boards['Today.dc.html'].state = 'sigma://garden/ios/screens-gone--default' }))
+  const r = cli('check', off, '--hub', hub, '--json')
+  eq([r.code, json(r)], [0, { folder: off, faults: [], warnings: [
+    'design.json: boards["Main.dc.html"]: sigma://garden/android/screens-reminders--default is not captured on android',
+    'design.json: boards["Today.dc.html"]: sigma://garden/ios/screens-gone--default is not in the catalog of garden',
+  ] }], 'a state on a platform not captured, and a state gone, are warnings')
+  const other = folder((d) => editJson(d, 'design.json', (s) => { s.boards['Main.dc.html'].state = 'sigma://orchard/ios/x' }))
+  eq(json(cli('check', other, '--hub', hub, '--json')).warnings, [`design.json: boards["Main.dc.html"]: sigma://orchard/ios/x: the hub's sigma block has no app orchard`], 'an app the hub does not list is a warning')
+}
+
+// ── pack and record ──
+console.log('pack and record')
+{
+  const dir = folder()
+  const out = join(TMP, 'out-a')
+  const r = cli('pack', dir, out)
+  eq([r.code, json(r)], [0, {
+    folder: dir, out,
+    files: ['project/Main.dc.html', 'project/Today.dc.html', 'project/canvas.json'],
+    upload: [{ file: 'assets/leaf.svg', path: join(dir, 'assets/leaf.svg') }, { file: 'assets/today-reminders.png', path: join(dir, 'assets/today-reminders.png') }],
+    ready: false,
+  }], 'with no blob yet: the copy, and every asset to upload')
+  eq(read(out, 'project/Main.dc.html'), read(dir, 'Main.dc.html'), 'an asset with no blob keeps its path in the copy')
+  eq(existsSync(join(out, 'project', 'design.json')) || existsSync(join(out, 'project', 'assets')), false, 'design.json and assets/ never go to the canvas as files')
+
+  writeFileSync(join(TMP, 'blobs-a.json'), JSON.stringify({ 'assets/leaf.svg': '/_blob/b-leaf', 'assets/today-reminders.png': 'b-today' }))
+  const before = read(dir, 'design.json')
+  const r2 = cli('pack', dir, out, '--blobs', join(TMP, 'blobs-a.json'))
+  eq([r2.code, json(r2).upload, json(r2).ready], [0, [], true], 'with every blob: nothing to upload, ready')
+  eq(JSON.parse(read(dir, 'design.json')).assets, { 'assets/leaf.svg': 'b-leaf', 'assets/today-reminders.png': 'b-today' }, 'the blob ids are recorded in design.json')
+  eq(read(dir, 'design.json'), before.replace('"assets": {}', '"assets": {\n    "assets/leaf.svg": "b-leaf",\n    "assets/today-reminders.png": "b-today"\n  }'), 'design.json changes by its assets only')
+  eq(read(out, 'project/Main.dc.html'), read(dir, 'Main.dc.html').replace('url(assets/leaf.svg)', 'url(/_blob/b-leaf)'), 'a css url() points at its blob')
+  eq(read(out, 'project/Today.dc.html'), read(dir, 'Today.dc.html').replace('src="assets/today-reminders.png"', 'src="/_blob/b-today"'), 'an img src points at its blob')
+  eq(read(out, 'project/canvas.json'), read(dir, 'canvas.json'), 'canvas.json goes as it is')
+
+  const bad = folder((d) => replace(d, 'Main.dc.html', '>Snooze<', `>${['sk', 'live'].join('_')}_${'Q7'.repeat(12)}<`))
+  const refused = cli('pack', bad, join(TMP, 'out-bad'))
+  eq([refused.code, existsSync(join(TMP, 'out-bad'))], [1, false], 'pack refuses a folder check refuses, and writes nothing')
+  eq(cli('pack', dir, join(dir, 'out')).code, 2, 'an out folder inside the design folder is a usage error')
+
+  const rec = cli('record', dir, '--slug', 'c0ffee', '--version', 'v1')
+  const synced = JSON.parse(read(dir, 'design.json')).canvas
+  eq([rec.code, Object.keys(synced), synced.slug, synced.version, Object.keys(synced.synced)], [0, ['slug', 'version', 'synced'], 'c0ffee', 'v1', ['Main.dc.html', 'Today.dc.html', 'canvas.json']], 'record writes the canvas, its version and each file\'s hash')
+  eq(/^[0-9a-f]{64}$/.test(synced.synced['Main.dc.html']), true, 'a hash is a sha256')
+}
+
+// ── unpack ──
+console.log('unpack')
+/** A folder published once: packed with its blobs, recorded at v1. Returns the folder and the copy. */
+function published() {
+  const dir = folder()
+  const out = join(TMP, `out-${n++}`)
+  writeFileSync(join(TMP, 'blobs.json'), JSON.stringify({ 'assets/leaf.svg': 'b-leaf', 'assets/today-reminders.png': 'b-today' }))
+  if (cli('pack', dir, out, '--blobs', join(TMP, 'blobs.json')).code !== 0) throw new Error('pack failed')
+  if (cli('record', dir, '--slug', 'c0ffee', '--version', 'v1').code !== 0) throw new Error('record failed')
+  return { dir, out }
+}
+{
+  const { dir, out } = published()
+  const before = snapshot(dir)
+  const r = cli('unpack', out, dir, '--version', 'v1')
+  eq([r.code, json(r)], [0, { folder: dir, version: 'v1', changed: [], added: [], removed: [], pruned: false, downloads: [] }], 'nothing changed on the canvas: nothing written')
+  eq(snapshot(dir), before, 'pack then unpack round-trips the folder byte for byte')
+  const fromFiles = cli('unpack', join(out, 'project'), dir, '--version', 'v1')
+  eq([fromFiles.code, snapshot(dir)], [0, before], 'the canvas files may be given with or without their project/ folder')
+}
+{
+  // the owner moves the button by hand and drops a new picture on the canvas
+  const { dir, out } = published()
+  const canvasMain = read(out, 'project/Main.dc.html')
+    .replace('<button style="min-height: 44px;', '<button style="order: -1; min-height: 44px;')
+    .replace('<h1 ', '<img src="/_blob/n-photo7" alt="A fern" style="width: 100%">\n<h1 ')
+  write(out, 'project/Main.dc.html', canvasMain)
+  const r = cli('unpack', out, dir, '--version', 'v2')
+  eq([r.code, json(r)], [0, { folder: dir, version: 'v2', changed: ['Main.dc.html'], added: [], removed: [], pruned: false, downloads: [{ blob: 'n-photo7', url: '/_blob/n-photo7', file: 'assets/n-photo7' }] }], 'a hand edit is a changed file, a new blob a download')
+  const main = read(dir, 'Main.dc.html')
+  eq([main.includes('<button style="order: -1; min-height: 44px;'), main.includes('src="assets/n-photo7"'), main.includes('url(assets/leaf.svg)')], [true, true, true], 'the edit is in git, the new blob as its file, the known blob as its path')
+  const sidecar = JSON.parse(read(dir, 'design.json'))
+  eq([sidecar.canvas.version, sidecar.assets['assets/n-photo7']], ['v2', 'n-photo7'], 'design.json records the version and the new blob')
+  eq(json(cli('check', dir, '--json')).faults, ['design.json: assets["assets/n-photo7"]: missing', 'Main.dc.html:' + lineOf(main, 'assets/n-photo7') + ': assets/n-photo7 is missing'], 'until the download lands, check names it')
+  write(dir, 'assets/n-photo7', 'bytes')
+  eq(cli('check', dir).code, 0, 'once downloaded, the folder passes')
+}
+{
+  // --blobs names a new blob's file; a canvas artboard added and one removed
+  const { dir, out } = published()
+  write(out, 'project/Main.dc.html', read(out, 'project/Main.dc.html').replace('<h1 ', '<img src="/_blob/n-photo7" alt="">\n<h1 '))
+  write(out, 'project/Later.dc.html', '<x-dc></x-dc>\n')
+  rmSync(join(out, 'project', 'Today.dc.html'))
+  editJson(out, 'project/canvas.json', (c) => { delete c.boards['Today.dc.html']; c.boards['Later.dc.html'] = { x: 0, y: 0, w: 390, h: 844 }; c.order = ['Later.dc.html', 'Main.dc.html'] })
+  writeFileSync(join(TMP, 'names.json'), JSON.stringify({ '/_blob/n-photo7': 'assets/fern.jpg' }))
+  const r = cli('unpack', out, dir, '--blobs', join(TMP, 'names.json'))
+  eq([r.code, json(r)], [0, { folder: dir, version: 'v1', changed: ['Main.dc.html', 'canvas.json'], added: ['Later.dc.html'], removed: ['Today.dc.html'], pruned: false, downloads: [{ blob: 'n-photo7', url: '/_blob/n-photo7', file: 'assets/fern.jpg' }] }], 'named blob, added and removed artboards')
+  eq([read(dir, 'Main.dc.html').includes('src="assets/fern.jpg"'), existsSync(join(dir, 'Today.dc.html'))], [true, true], 'the name is used; a removed artboard stays until --prune')
+  eq(json(cli('unpack', out, dir, '--prune')).pruned, true, '--prune deletes it')
+  eq(existsSync(join(dir, 'Today.dc.html')), false, 'gone from git')
+}
+{
+  // the version guard: git and the canvas both changed since v1
+  const { dir, out } = published()
+  replace(dir, 'Main.dc.html', '>Reminders<', '>Watering<')
+  write(out, 'project/Main.dc.html', read(out, 'project/Main.dc.html').replace('>Snooze<', '>Later<'))
+  const before = snapshot(dir)
+  const r = cli('unpack', out, dir, '--version', 'v2')
+  eq([r.code, json(r)], [3, { refused: 'git and the canvas both changed since v1', git: ['Main.dc.html'], canvas: ['Main.dc.html'] }], 'a double change is refused')
+  eq(r.err, 'design unpack: git and the canvas both changed since v1. Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.\n', 'and says how to go on')
+  eq(snapshot(dir), before, 'nothing written')
+  const theirs = cli('unpack', out, dir, '--version', 'v2', '--theirs')
+  eq([theirs.code, json(theirs).changed, read(dir, 'Main.dc.html').includes('>Later<'), read(dir, 'Main.dc.html').includes('>Watering<')], [0, ['Main.dc.html'], true, false], '--theirs takes the canvas\'s')
+}
+{
+  // git alone changed: the canvas did not, so git's edit stays
+  const { dir, out } = published()
+  replace(dir, 'Main.dc.html', '>Reminders<', '>Watering<')
+  const r = cli('unpack', out, dir, '--version', 'v1')
+  eq([r.code, json(r).changed, read(dir, 'Main.dc.html').includes('>Watering<')], [0, [], true], 'a change in git alone is kept, never overwritten by the older canvas')
+}
+{
+  // pack's guard: the canvas moved past the recorded version, and git changed too
+  const { dir } = published()
+  replace(dir, 'Main.dc.html', '>Reminders<', '>Watering<')
+  const r = cli('pack', dir, join(TMP, 'out-live'), '--live', 'v2')
+  eq([r.code, json(r)], [3, { refused: 'the canvas is at v2, design.json records v1, and git changed too', git: ['Main.dc.html'] }], 'pack refuses: pull first')
+  eq(cli('pack', dir, join(TMP, 'out-live'), '--live', 'v1').code, 0, 'at the recorded version, it packs')
+}
+{
+  // unpack refuses what it cannot place
+  const fresh = folder()
+  const out = join(TMP, 'out-fresh')
+  cli('pack', fresh, out)
+  eq([cli('unpack', out, fresh).code, cli('unpack', out, fresh).err], [1, 'design unpack: design.json records no canvas: publish it, then run record\n'], 'no canvas recorded: refused')
+  const { dir, out: o2 } = published()
+  rmSync(join(o2, 'project', 'canvas.json'))
+  eq(cli('unpack', o2, dir).err, `design unpack: ${o2} holds no canvas.json\n`, 'a folder with no canvas.json is not a canvas')
+  const { dir: d3, out: o3 } = published()
+  write(o3, 'project/Main.dc.html', read(o3, 'project/Main.dc.html').replace('<h1 ', '<img src="/_blob/../../x" alt="">\n<h1 '))
+  eq([cli('unpack', o3, d3).code, cli('unpack', o3, d3).err], [1, 'design unpack: Main.dc.html: /_blob/../../x is not a blob id this can name a file after: name it with --blobs\n'], 'a blob id that would escape assets/ is refused')
+  void dir
+}
+
+// ── usage ──
+console.log('usage')
+eq(cli().code, 2, 'no command: usage')
+eq(cli('render', 'x').code, 2, 'an unknown command: usage')
+eq(cli('record', folder()).code, 2, 'record needs --slug and --version')
+
+rmSync(TMP, { recursive: true, force: true })
+console.log(`\n${PASS} passed, ${FAIL} failed`)
+process.exit(FAIL ? 1 : 0)

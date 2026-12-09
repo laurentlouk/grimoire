@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-10-watering-reminders-design.md",
+  "canvas": null,
+  "assets": {},
+  "boards": {
+    "Today.dc.html": {
+      "role": "today",
+      "state": "sigma://garden/ios/screens-reminders--default",
+      "route": "/reminders"
+    },
+    "Main.dc.html": {
+      "role": "changed",
+      "state": "sigma://garden/ios/screens-reminders--default",
+      "route": "/reminders"
+    }
+  }
+}
