@@ -150,7 +150,7 @@ A recapture takes every state a change reaches, on both platforms: for a shared 
 - **The catalog is rebuilt from the code first,** without a device, so a new component is placed. If it cannot be rebuilt (a type error), the preview uses file reach, and says why.
 - **One platform:** `--platform`, else the hub's `sigma.preview.platform` (`ios` by default). A web app's is the web.
 - **The cap:** the hub's `sigma.preview.max` (12 by default). The JSON lists the rest under `left`, each with why: the gate checks it before merge.
-- **What it reached and did not capture** (past the cap, the other platform) is `stale`: off the new board, as with `--platform`.
+- **What it reached and did not capture** (past the cap, the other platform) is `stale`: off the new board, as with `--platform`. For a shared component that is most of the working board, until the gate or a whole capture. Main's baseline is untouched.
 - **For** a design's pictures, the factory, the videos, and designed beside built. Never for the gate.
 
 ```json
