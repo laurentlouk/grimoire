@@ -42,10 +42,13 @@ Optional keys per target:
 - `"executable"`: `true` for mode 755.
 - `"maxBytes"`: a cap of its own.
 
-Today two files are built here. Everything else is still JavaScript, and moves here one file at a time.
+Today seven files are built here (`targets.json` is the list). Everything else is still JavaScript, and moves here one file at a time.
 
 - The reconcile stage: `src/workflows/stages/reconcile/` → `workflows/dist/reconcile.js`.
 - The config every checkout sees: `src/scripts/project-config.ts` → `scripts/project-config.mjs`.
+- The unslop skill's scan: `src/scripts/unslop-scan.ts` → `scripts/unslop-scan.mjs`.
+- Sigma's command line, its MCP server and its gate hook: `src/sigma/` → `tools/sigma/`.
+- Reel's command line: `src/reel/` → `tools/reel/reel.mjs`.
 
 ## How a file is built
 

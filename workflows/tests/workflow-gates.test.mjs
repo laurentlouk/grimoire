@@ -354,7 +354,7 @@ const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x
   ok(site.terminal.includes('Human Interface Reviewer') && site.terminal.includes('Accessibility Lead'), 'the web tag draws the interface + accessibility lenses')
   ok(!site.terminal.includes('App Store Reviewer'), 'but NOT the store reviewer (mobile only)')
   ok(!site.quality.includes('Eventing & Data-Integrity Engineer'), 'and not the data-integrity lens (backend/infra only)')
-  ok(JSON.stringify(docs.terminal) === JSON.stringify(['Reliability & Release SRE', 'Privacy Engineer']), 'an untagged repo gets exactly the two "*" terminal lenses')
+  ok(JSON.stringify(docs.terminal) === JSON.stringify(['Reliability & Release SRE', 'Privacy Engineer', 'Slop & Structure Reviewer']), 'an untagged repo gets exactly the three "*" terminal lenses')
   ok(JSON.stringify(docs.quality) === JSON.stringify(['Adversarial QA & Integrity']), 'and exactly the one "*" quality lens')
   ok(JSON.stringify(docs.spec) === JSON.stringify(['Spec Hawk']), 'spec review is universal')
 }
