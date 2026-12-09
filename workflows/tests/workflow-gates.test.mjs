@@ -354,7 +354,7 @@ const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x
   ok(site.terminal.includes('Human Interface Reviewer') && site.terminal.includes('Accessibility Lead'), 'the web tag draws the interface + accessibility lenses')
   ok(!site.terminal.includes('App Store Reviewer'), 'but NOT the store reviewer (mobile only)')
   ok(!site.quality.includes('Eventing & Data-Integrity Engineer'), 'and not the data-integrity lens (backend/infra only)')
-  ok(JSON.stringify(docs.terminal) === JSON.stringify(['Reliability & Release SRE', 'Privacy Engineer']), 'an untagged repo gets exactly the two "*" terminal lenses')
+  ok(JSON.stringify(docs.terminal) === JSON.stringify(['Reliability & Release SRE', 'Privacy Engineer', 'Slop & Structure Reviewer']), 'an untagged repo gets exactly the three "*" terminal lenses')
   ok(JSON.stringify(docs.quality) === JSON.stringify(['Adversarial QA & Integrity']), 'and exactly the one "*" quality lens')
   ok(JSON.stringify(docs.spec) === JSON.stringify(['Spec Hawk']), 'spec review is universal')
 }
@@ -926,7 +926,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
   ok(withBrief.filter((c) => mech(c.label)).every((c) => /## Brief\n(Your FIRST action: Read `workflows\/briefs\/|Your FIRST action is the fast path below[^\n]* Read `workflows\/briefs\/[a-z]+\.md` \(the binding rest of this brief)/.test(c.prompt)), 'every mechanical step names its brief: first, or for PULL missing behind its fast path')
   const src = readFileSync(`${DIR}/orchestrate-loop.js`, 'utf8')
   const personaIds = [...src.matchAll(/\{ id: '([a-z-]+)', name: '/g)].map((m) => m[1])
-  ok(personaIds.length === 11 && personaIds.every((id) => existsSync(`${DIR}/personas/${id}.md`)), 'every REVIEW_PANEL persona has its lens file')
+  ok(personaIds.length === 12 && personaIds.every((id) => existsSync(`${DIR}/personas/${id}.md`)), 'every REVIEW_PANEL persona has its lens file')
   const panelBlock = src.split('const REVIEW_PANEL')[1].split('// ═══')[0]
   ok(!/focus:/.test(panelBlock) && !/lens/i.test(panelBlock), 'the panel table carries structure only — no lens prose in the JS')
   ok(/^export const meta = \{\n {2}name: 'orchestrate-loop',/m.test(readFileSync(`${DIR}/orchestrate-loop.js`, 'utf8')), "the meta literal still names the workflow 'orchestrate-loop'")
@@ -995,7 +995,7 @@ const laneTask = (id, files) => appTask({ id, ticket: id, files })
   ok(calls.find((c) => c.label.startsWith('hydrate:')).opts.model === 'sonnet', 'hydration runs on sonnet')
   const { readdirSync } = await import('node:fs')
   const personas = readdirSync(`${DIR}/personas`).filter((f) => f.endsWith('.md') && f !== 'README.md')
-  ok(personas.length === 11 && personas.every((f) => /## Scope/.test(readFileSync(`${DIR}/personas/${f}`, 'utf8'))), 'every persona declares the Scope the sweep reads')
+  ok(personas.length === 12 && personas.every((f) => /## Scope/.test(readFileSync(`${DIR}/personas/${f}`, 'utf8'))), 'every persona declares the Scope the sweep reads')
 }
 
 console.log(`\n${'═'.repeat(60)}\n${PASS} passed · ${FAIL} failed`)

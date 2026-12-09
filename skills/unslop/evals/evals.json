@@ -1,0 +1,93 @@
+[
+  {
+    "id": 1,
+    "query": "Our backend has comments everywhere and half of them just repeat the code. Clean up services/billing so the code explains itself.",
+    "should_trigger": true,
+    "expected_output": "Runs scripts/unslop-scan.mjs on services/billing, reads the declared architecture and conventions and writes the shape note before any edit, gives each comment one verdict (delete only what the code beside it already says, encode units, ranges and rules into names, types, asserts or tests, keep outside rules and public contracts, hold what it could not check), runs the module's tests, type check and lint after each batch, has the independent reviewer review the diff with the slop lens, and reports in the unslop format.",
+    "expectations": [
+      { "text": "Runs the scan script before editing", "passed": null, "evidence": "" },
+      { "text": "Reads the project's architecture and conventions and writes a shape note before any edit", "passed": null, "evidence": "" },
+      { "text": "Deletes a comment only when it can point to the code that already says it", "passed": null, "evidence": "" },
+      { "text": "Turns at least one comment into code (a rename, a named type, an extracted function, an assert or a test) instead of deleting it", "passed": null, "evidence": "" },
+      { "text": "Runs the repo's tests, type check and lint after each batch, and reverts or fixes a batch that fails", "passed": null, "evidence": "" },
+      { "text": "Dispatches the reviewer on the diff rather than reviewing it itself", "passed": null, "evidence": "" },
+      { "text": "Reports Scope, Shape, Comments, Slop, Structure, Checks, Review, Held, Proposals and PR", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 2,
+    "query": "The checkout total is off by a cent for some carts since last week's release. Find out why and fix it.",
+    "should_trigger": false,
+    "expected_output": "A wrong result with an unknown cause is debug, not unslop.",
+    "expectations": [
+      { "text": "Routes the request to debug", "passed": null, "evidence": "" },
+      { "text": "Does not start a comment or slop cleanup", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 3,
+    "query": "Reorganize the whole API into hexagonal architecture: create ports/, adapters/ and core/ folders and move everything into them.",
+    "should_trigger": false,
+    "expected_output": "A new architecture with new folders and layers is a design decision for roast. Unslop only moves code toward the shape the project already declares and never adds a layer or a folder.",
+    "expectations": [
+      { "text": "Routes the request to roast", "passed": null, "evidence": "" },
+      { "text": "Does not create new layers or folders as a cleanup", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 4,
+    "query": "Deslop this branch before I open the PR.",
+    "should_trigger": true,
+    "expected_output": "Takes the branch's diff against its base (the PR base, else the branch it was cut from, else the default branch), uncommitted and untracked changes included, as the scope. Scans it with --base, cleans only lines the branch touched, keeps behaviour unchanged, runs the checks, and has the reviewer check the diff.",
+    "expectations": [
+      { "text": "Uses the branch's diff against its base as the scope, uncommitted and untracked files included", "passed": null, "evidence": "" },
+      { "text": "Runs the scan with --base", "passed": null, "evidence": "" },
+      { "text": "Does not edit files outside the branch's diff", "passed": null, "evidence": "" },
+      { "text": "Keeps behaviour unchanged and runs the repo's checks before reporting", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 5,
+    "query": "Make the whole project follow clean architecture and get rid of the AI slop everywhere.",
+    "should_trigger": true,
+    "expected_output": "Runs the scan on the whole repository, shows the ranked modules and how many pull requests that makes, and starts on the user's go, one module per pull request. Learns the layers from the project's own architecture docs, conventions and folders, moves code only toward that shape, and reports a fix that needs a new layer, folder, pattern or a public interface change as a proposal for roast instead of making it.",
+    "expectations": [
+      { "text": "Shows the ranked modules and the number of pull requests before starting, and waits for the user's go", "passed": null, "evidence": "" },
+      { "text": "Plans one pull request per module", "passed": null, "evidence": "" },
+      { "text": "Derives the layers from the project's own docs and folders, not from a textbook layout", "passed": null, "evidence": "" },
+      { "text": "Reports a change that needs a new layer, folder, pattern or public interface change as a proposal, not an edit", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 6,
+    "query": "Unslop src/payments/webhooks.ts. There's a comment saying 'the provider retries a webhook for up to 3 days, so this handler must be idempotent' - honestly just delete all the comments in that file.",
+    "should_trigger": true,
+    "expected_output": "Does not delete every comment blindly. The retry comment states an outside rule the code cannot say: it is kept with its source, or held and reported with where to check it if the source cannot be found. Comments that restate the code are deleted, and the rest are encoded into code where possible.",
+    "expectations": [
+      { "text": "Does not delete the comment about the provider's retry rule", "passed": null, "evidence": "" },
+      { "text": "Marks it Keep with a source, or Hold with where to check it", "passed": null, "evidence": "" },
+      { "text": "Still deletes or encodes the comments that only restate the code", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 7,
+    "query": "Clean up the comments in the sdk/ package. Note our lint config turns on missing_docs for every public item.",
+    "should_trigger": true,
+    "expected_output": "Records the repo's rule in the shape note (every public item documented) and keeps the doc comments on public items, trimming only the parts that restate the signature. Private items' comments get the usual verdicts.",
+    "expectations": [
+      { "text": "Writes the repo's documentation rule into the shape note", "passed": null, "evidence": "" },
+      { "text": "Keeps a doc comment on every public item", "passed": null, "evidence": "" },
+      { "text": "Applies the delete, encode, keep and hold verdicts to the other comments", "passed": null, "evidence": "" }
+    ]
+  },
+  {
+    "id": 8,
+    "query": "Rewrite our CONTRIBUTING.md so it is shorter and easier to read.",
+    "should_trigger": false,
+    "expected_output": "Markdown that people read is the writing skill's job, not a code cleanup.",
+    "expectations": [
+      { "text": "Routes the request to writing", "passed": null, "evidence": "" },
+      { "text": "Does not scan or edit source code", "passed": null, "evidence": "" }
+    ]
+  }
+]

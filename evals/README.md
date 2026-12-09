@@ -42,6 +42,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | tdd | 9 | 1 | 1 | 7 |
 | to-issues | 6 | 1 | 1 | 4 |
 | to-plan | 4 | 1 | 1 | 2 |
+| unslop | 8 | 1 | 3 | 4 |
 | user-flows | 4 | 1 | 1 | 2 |
 | verify | 3 | 1 | 1 | 1 |
 | writing | 3 | 1 | 1 | 1 |

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.86.0 — unslop: code that says what its comments said, slop taken out, and code moved back toward the architecture the project declares
+
+A codebase written with AI help collects comments that restate the code, casts that silence the type checker, guards for states nothing reaches, and code that drifts from the layers the project chose. Deleting every comment loses the ones that carry a rule the code cannot state. Reorganizing to a textbook layout throws away the project's own design.
+
+- **The skill** (`skills/unslop/SKILL.md`). Scope: the branch's diff by default, a path, or the whole project in rank order, one pull request per module.
+  1. **Scan**, by script (below).
+  2. **Read the declared shape**: architecture diagrams and docs, conventions, decision records, `docs/phasing-out.md`, the folders as they are. It writes a five-line shape note (layers, import direction, where files live, what is retired, the repo's own comment rule). The repo's rules win over the skill.
+  3. **Comments**: each one gets a verdict. Delete only what the code beside it already says. Encode a unit, a range, a step or a rule into a name, a type, a function, an assert or a test. Keep an outside rule with its source, a public interface's contract, a `SAFETY:` note. Hold an outside rule it could not check, and report it.
+  4. **Slop**: casts that only silence the type checker, needless guards, swallowed errors, suppressions hiding a bug, dead code confirmed by the graph and the language server, speculative generality, duplicated logic. What is normal in the code around it is not slop.
+  5. **Structure**: imports against the declared direction, domain rules in outer layers, misplaced files, layers that only forward. It moves code toward the shape note only. A fix that needs a new layer, folder, pattern, dependency or public interface change is a proposal for `roast`, never an edit.
+  6. Each batch (one pass, one module) is made by the repo's team agent, checked by the module's tests, type check and lint, and committed on its own. A failing batch is fixed or reverted. The full gate runs once before the pull request.
+  7. The `reviewer` checks the diff: behaviour unchanged, through the new `slop` lens. The skill then offers lint rules of a linter the repo already runs, so the slop does not come back.
+- **The scan**, in TypeScript (`src/scripts/unslop-scan.ts`, built to `scripts/unslop-scan.mjs` by `npm run build`; no runtime dependency). It reads regular files only, never a symlink. Per file and per module it counts comment lines and doc comments, plus five signals: commented-out code, numbered narration, TODO markers, lint and type suppressions, and TypeScript casts that silence the checker. It skips generated, vendored and built files. Modules rank by `(changes in 180 days + 1) × (comment lines + 5 × signals)`. It counts by line and ranks; it never judges a comment. `--base <ref>` scans a branch's changes, `--json` gives the files and the ranked modules.
+- **The `slop` lens** (`workflows/personas/slop.md`), a terminal lens on every repository in the loop's sweep, and in a session's balanced review. It reads only what the branch added. A swallowed error, a cast or suppression hiding a real error, an import against the declared direction, a new use of a retired pattern, or a new folder, layer or pattern a written rule forbids is major. A new folder is never a finding by itself: feature branches add them. A restating comment, a needless guard or dead code is minor.
+- **The team-agent template** gains one rule: the code says what it does, and a comment says only what the code cannot.
+- **Tests** (`scripts/unslop-scan.test.mjs`): counts for TypeScript, Rust and Python (doc blocks, docstrings, one-line blocks, a shebang), each signal, what is skipped, the module rank, and the command line on a real repository (whole, `--base` with uncommitted and untracked files, a path from a subfolder, usage errors).
+
 ## 0.85.0 — the Sigma gate captures only what a PR changes, files added, deleted and renamed included; `sigma baseline --refresh` keeps main's baseline current without a whole capture; a stopped capture is resumed, not started over
 
 A PR that added a file, even a test, used to be captured whole, and main's baseline could only be recorded from a whole capture of main. Both now capture only what changed. And a gate whose capture stopped on a loaded machine started the next run from the first story again: it now resumes (spec D12, three decisions dated 2026-12-09).
