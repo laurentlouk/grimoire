@@ -14,7 +14,7 @@ Review the diff against its issue with an independent reviewer, never the implem
   - one fix round for blockers and majors carrying every finding; minors to the PR description;
   - then no re-review: re-run the tests and check each finding is addressed in the fix's own diff (the guard's job);
   - anything still open, or a test weakened, escalates to `strict` on the same branch.
-- **`balanced`**: the two gates below, with the lenses that fit the repository. A session has no terminal sweep, so its quality gate also runs the terminal lenses that fit the repo's tags: reliability, privacy, and on a UI repo human interface, accessibility, store review.
+- **`balanced`**: the two gates below, with the lenses that fit the repository. A session has no terminal sweep, so its quality gate also runs the terminal lenses that fit the repo's tags: reliability, privacy, slop, and on a UI repo human interface, accessibility, store review.
 - **`strict`**: the same, plus:
   - the lenses `policies.promote` names for the files the change touches: privacy for auth, session and secret paths; data-integrity for migrations and schemas; contract for API and event schemas;
   - data-integrity and contract when it depends on another repository's issue.

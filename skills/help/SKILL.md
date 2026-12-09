@@ -46,6 +46,7 @@ Point the user to the one skill that fits their next step. Read where the projec
 | Draw the architecture | `/grimoire:architecture` |
 | Map the stored data | `/grimoire:data-model` |
 | Map what users see and do | `/grimoire:user-flows` |
+| Clean code that reads badly: comments that restate it, AI slop, drift from the architecture | `/grimoire:unslop` |
 | Write or rewrite a skill, brief or README | `/grimoire:writing` |
 | Understand why the loop replanned | read the `adaptive-replanning` skill: the loop applies it, nobody runs it |
 

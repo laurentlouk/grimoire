@@ -211,6 +211,9 @@ const REVIEW_PANEL = [
   // runs the app the way a user would, from the repo's feature map, and leaves its evidence in the PR:
   // opt-in, a repo tagged `runnable` (setup tags one it knows how to run)
   { id: 'runtime', name: 'Runtime Verifier', stage: 'terminal', appliesTo: ['runnable'] },
+  // slop the branch added and structure it broke against the architecture the project declares: the
+  // unslop skill's passes, read once per repo on the integrated branch
+  { id: 'slop', name: 'Slop & Structure Reviewer', stage: 'terminal', appliesTo: '*' },
   // no repo draws it by tag: STRICT promotes it into a contract-shaped task's quality stage
   // (policies.promote.contract, or a dependency on another repo's task), both sides read
   { id: 'contract', name: 'Cross-Repo Contract Checker', stage: 'quality', appliesTo: [] },

@@ -1285,6 +1285,9 @@ function formatDiscovery(discovery) {
 //  tools and recapture all start here.
 
 
+/** A preview's settings when the block names none. */
+const PREVIEW_DEFAULTS = { max: 12, platform: 'ios' }
+
 const objectOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : null)
 
 /** A capture config's `outDir`, read without checking the rest (the capture checks it). */
@@ -1306,6 +1309,18 @@ function publishTargetOf(value, invalid) {
     return { target: 's3', bucket: publish['bucket'], region: publish['region'] }
   }
   return invalid('publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }')
+}
+
+/** The block's preview settings, each with its default when it names none. */
+function previewOf(value, invalid) {
+  if (value === undefined) return PREVIEW_DEFAULTS
+  const preview = objectOf(value)
+  const max = preview?.['max'] ?? PREVIEW_DEFAULTS.max
+  const platform = preview?.['platform'] ?? PREVIEW_DEFAULTS.platform
+  if (preview === null || typeof max !== 'number' || !Number.isInteger(max) || max < 1 || (platform !== 'ios' && platform !== 'android')) {
+    return invalid('preview must be { "max": a whole number from 1, "platform": "ios" or "android" }, each optional')
+  }
+  return { max, platform }
 }
 
 /** The hub's `sigma` block, every path absolute. */
@@ -1343,7 +1358,7 @@ function readHub(hubDir) {
   })
   if (apps.length === 0) return invalid('it lists no app')
   const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title }
+  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
 }
 
 /** The hub's app named `name`. */
@@ -1774,6 +1789,93 @@ function recaptureSelection(input
   return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
 }
 
+// ── a selection on one platform ──
+
+/**
+ * The selection on one platform alone: each state keeps that platform, a state without it is
+ * dropped, and what was reached on the other platforms is stale (kept off the new board).
+ */
+function narrowToPlatform(selection, platform) {
+  const states = selection.states.filter((state) => state.platforms.includes(platform)).map((state) => ({ ...state, platforms: [platform] }))
+  const stale = [
+    ...(selection.stale ?? []),
+    ...selection.states.flatMap((state) => {
+      const others = state.platforms.filter((other) => other !== platform)
+      return others.length === 0 ? [] : [{ id: state.id, platforms: others, via: state.via }]
+    }),
+  ].sort((a, b) => byCodePoint(a.id, b.id))
+  return { ...selection, states, ...(stale.length === 0 ? {} : { stale }) }
+}
+
+// ── the preview: what a change shows first, capped, on one platform (spec D12) ──
+//
+// A recapture takes every state a change reaches, on every platform: for a shared component, much
+// of the app. A preview takes what shows the change best, in this order, up to a cap:
+//   1. the changed components' own stories (the catalog's `components[].variants`);
+//   2. for each screen that renders one of them (the catalog's `screens[].components`, through
+//      composition and barrels, by symbol), its first state;
+//   3. the states a design names;
+//   4. file reach (above), by id, for each changed file the catalog does not place: a hook, a util,
+//      a stories file, a token file; and for a component it places but shows nowhere.
+// The rest is left, listed with why: the gate captures it before merge. One platform only.
+
+/**
+ * The preview of a change on `platform`: at most `max` states, in the order above. `named`: the
+ * states a design names. `catalogCurrent`: false when the catalog could not be rebuilt from the
+ * code, so it may not place the changed files: every one then goes through file reach.
+ */
+function previewSelection(input
+) {
+  const { catalog, manifest, platform } = input
+  const changed = [...new Set(input.changed)].sort(byCodePoint)
+  const candidates = []
+  const take = (id, via, why) => {
+    const found = candidates.find((candidate) => candidate.id === id)
+    if (found === undefined) candidates.push({ id, via: [...via], why })
+    else found.via = [...new Set([...found.via, ...via])].sort(byCodePoint)
+  }
+  const placed = input.catalogCurrent ? catalog.components.filter((component) => changed.includes(component.file)) : []
+  const placedFiles = new Set(placed.map((component) => component.file))
+  // 1. Their own stories.
+  for (const component of placed) for (const variant of component.variants) take(variant.storyId, [component.file], 'own story')
+  // 2. The first state of each screen that renders one.
+  for (const screen of catalog.screens.screens) {
+    const via = [...new Set(placed.filter((component) => screen.components.includes(component.id)).map((component) => component.file))].sort(byCodePoint)
+    const first = screen.variants[0]
+    if (via.length > 0 && first !== undefined) take(first.storyId, via, 'screen')
+  }
+  // 3. What a design names.
+  const known = new Set([...catalog.components.flatMap((component) => component.variants.map((variant) => variant.storyId)), ...catalog.screens.screens.flatMap((screen) => screen.variants.map((variant) => variant.storyId)), ...catalog.unmatchedStories.map((story) => story.storyId)])
+  const unknown = input.named.filter((id) => !known.has(id))
+  for (const id of input.named) if (known.has(id)) take(id, [], 'named')
+  // 4. File reach for what the catalog does not place, or places and shows nowhere. File reach of
+  // every changed file is read once: it also says what the preview reached and leaves stale.
+  const shown = new Set(candidates.flatMap((candidate) => candidate.via))
+  const byFile = changed.filter((file) => !placedFiles.has(file) || !shown.has(file))
+  const reached = recaptureSelection({ root: input.root, layout: input.layout, catalog, manifest, changed, ...(input.before === undefined ? {} : { before: input.before }) })
+  const reachedStates = [...reached.states.map(({ id, via }) => ({ id, via })), ...reached.uncaptured].sort((a, b) => byCodePoint(a.id, b.id))
+  for (const state of reachedStates) {
+    const via = state.via.filter((file) => byFile.includes(file))
+    if (via.length > 0) take(state.id, via, 'file reach')
+  }
+  const onPlatform = (id) => manifest.stories.some((story) => story.id === id && story.platform === platform)
+  const taken = candidates.slice(0, input.max)
+  const states = taken.map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why, ...(onPlatform(candidate.id) ? {} : { added: true }) }))
+  const left = [...candidates.slice(input.max).map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why })), ...unknown.map((id) => ({ id, platforms: [platform], via: [], why: 'not in the catalog' }))]
+  // Reached and not captured again, on each platform it was captured on: kept off the new board.
+  const staleVia = new Map()
+  for (const state of [...reachedStates, ...candidates.slice(input.max)]) staleVia.set(state.id, new Set([...(staleVia.get(state.id) ?? []), ...state.via]))
+  const stale = [...staleVia]
+    .flatMap(([id, via]) => {
+      const isTaken = taken.some((candidate) => candidate.id === id)
+      const platforms = PLATFORMS.filter((other) => manifest.stories.some((story) => story.id === id && story.platform === other) && !(isTaken && other === platform))
+      return platforms.length === 0 ? [] : [{ id, platforms, via: [...via].sort(byCodePoint) }]
+    })
+    .sort((a, b) => byCodePoint(a.id, b.id))
+  const reaching = new Set(candidates.flatMap((candidate) => candidate.via))
+  return { states, left, stale, gone: [], unreached: changed.filter((file) => !reaching.has(file)), unmapped: [], uncaptured: [] }
+}
+
 // ── what reaches no state yet may change what renders ──
 //
 // The import graph sees only what a source file imports by a literal path. A changed file it ties to
@@ -2080,7 +2182,8 @@ const TOOLS = [
   },
   {
     name: 'sigma_status',
-    description: "What the hub's Sigma has: each app of the sigma block, its capture (commit, counts per platform), its board, its last recapture, and the board of all apps.",
+    description:
+      "What the hub's Sigma has: each app of the sigma block, its capture (commit, counts and seconds per platform, where the last run's time went: in all, Metro's start, the devices' preparation), its board, its last recapture (with its timing), and the board of all apps.",
     params: {},
   },
 ]
@@ -2275,9 +2378,10 @@ function statusTool(hub) {
               platforms: Object.fromEntries(
                 PLATFORMS.flatMap((platform) => {
                   const summary = manifest.platforms[platform]
-                  return summary === undefined ? [] : [[platform, { device: summary.device, captured: summary.counts.captured, failed: summary.counts.failed, quarantined: summary.counts.quarantined }]]
+                  return summary === undefined ? [] : [[platform, { device: summary.device, captured: summary.counts.captured, failed: summary.counts.failed, quarantined: summary.counts.quarantined, seconds: summary.seconds }]]
                 }),
               ),
+              timing: manifest.timing ?? null,
             },
       site: existsSync(site) ? site : null,
       recapture: existsSync(recapture) ? readJsonAt(recapture) : null,
@@ -2384,4 +2488,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 c06030b272a88e0ab9c5144475ab909fd95482411acde0376159e0d28f94a502 · body 7035146dd476289443a2420d69417e7835ea0656fe815df258533dd730d99a64 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 f6c377ee01f732ec3f520314c53d3030bb4544d757f986016048cbef99e290c3 · body 05d981cfbb7bd92d11c7468caaf41a216b00e86adbc48380f234a862dadb444e · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

@@ -56,6 +56,7 @@ Every hit is a lead you open and read. What the code does, what your change must
 - **Test-first**, one behaviour at a time, through the public seam, asserting full values rather than shapes.
 - **Finish the whole change**, including the edge cases it introduces, and delete what it obsoletes.
 - **Fix causes, not symptoms.** Never a suppression, a skipped test or a comment arguing a workaround is fine: name an out-of-scope cause in `DONE_WITH_CONCERNS` instead. Never a new use of a pattern the project's `docs/phasing-out.md` retires.
+- **The code says what it does; a comment says only what it cannot.** Name, type and test instead of explaining. A comment stays for an outside rule with its source, a public interface's contract, or a reason no test can show. Never a comment that restates the code, numbers its steps or keeps dead code.
 - **Commit incrementally.**
 - **End with a status**: `DONE`, `DONE_WITH_CONCERNS`, `NEEDS_CONTEXT` or `BLOCKED` (in a gated repo, `DONE_PENDING_GATE` instead of `DONE`). Report `baseSha`, `startSha`, `commits`, `headSha`.
 

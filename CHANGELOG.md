@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.87.0 — the plan page opens on the change drawn: the flow around it, the touched tables with their foreign key neighbours, and the architecture when it changes
+## 0.88.0 — the plan page opens on the change drawn: the flow around it, the touched tables with their foreign key neighbours, and the architecture when it changes
 
 The page that opens before a plan runs opened on a text list, batch by batch, and its drawings showed the whole model with the change lost in it. It now opens on pictures of the change, in one order: screens, flow, data, architecture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D1, D6, D7; slice 3 of 8).
 
@@ -14,7 +14,60 @@ The page that opens before a plan runs opened on a text list, batch by batch, an
 - **`before.html` opens on the drawings** (`tools/graph/lib/review-view.mjs`, the tab now named "The change, drawn"). Screens come first, an empty place until the designs come (slice 6). Then the flow, the data, and the architecture when it changes. The user flows rules follow, and the batch-by-batch list folds under them. **`after.html`** opens on the drift, then planned against built drawn, with the batches folded. Each drawing sits in a shadow root, so its styles and the page's never meet.
 - **The drawing code is TypeScript** (`src/graph/review-svg.ts`, `src/graph/review-view.ts`), built by `scripts/build-ts.mjs` into `tools/graph/lib/review-drawing.mjs` and `tools/graph/lib/review-view.mjs`. A built Node module imports only Node's built-ins, so the drawings take their layout as an argument. `tools/graph/lib/review-svg.mjs` binds the graph page's own layouts (`layoutErd`, `layoutFlows`, `layoutArch`) and target parser, so its callers are unchanged.
 
-**Tests:** `tools/graph/tests/review-svg.test.mjs` (new) checks the pure drawings: the neighbours in gray and the foreign key lines between drawn tables only, each mark's colour and shape on tables and states, the flow's focus on a changed state and on a changed step, the architecture overlay and its focus, the size cap dropping neighbours first and naming them, the `today` form with no mark and nothing added, and escaping. `scripts/change-review.test.mjs` runs `before` on a repository with four tables, a diagram and a map: the three SVGs, the neighbours and lines, the focus, and the page's first view being the drawings in D1's order. `tools/graph/tests/pages.test.mjs` gains the architecture drawing and the page's order, before and after. Each fails on 0.85.0.
+**Tests:** `tools/graph/tests/review-svg.test.mjs` (new) checks the pure drawings: the neighbours in gray and the foreign key lines between drawn tables only, each mark's colour and shape on tables and states, the flow's focus on a changed state and on a changed step, the architecture overlay and its focus, the size cap dropping neighbours first and naming them, the `today` form with no mark and nothing added, and escaping. `scripts/change-review.test.mjs` runs `before` on a repository with four tables, a diagram and a map: the three SVGs, the neighbours and lines, the focus, and the page's first view being the drawings in D1's order. `tools/graph/tests/pages.test.mjs` gains the architecture drawing and the page's order, before and after. Each fails on 0.87.0.
+## 0.87.0 — Sigma's preview: a change to a button shows in a dozen states on one device, not every state it reaches on both; and each run says where its time went
+
+A recapture took every state a change reached, on both platforms: for a shared component, hundreds of states and up to hours on the devices. A preview takes what shows the change first, capped, on one platform (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D12 and D15; issue #231, slice 1 of #230).
+
+- **`sigma states --preview` and `sigma recapture --preview`** (`previewSelection`, `src/sigma/reach.ts`). The selection, in order:
+  1. the changed components' own stories;
+  2. the first state of each screen that renders one of them, from the catalog's own reach (by symbol, through composition and barrels);
+  3. the states named with `--states <id,…>` (a design's, from slice 6);
+  4. file reach, by id, for a changed file the catalog does not place (a hook, a util, a stories file, a token file), or places and shows nowhere.
+- **The cap and the platform** come from the hub's `sigma.preview` (`{ "max": 12, "platform": "ios" }` by default, `readHub`, `src/sigma/hub.ts`). `--platform` overrides the platform; a web app's is the web. What is past the cap is listed under `left`, each with why: the gate checks it before merge.
+- **The catalog is rebuilt from the code first** (`catalogFromCode`, `src/sigma/build.ts`), without a device, so a component newer than the board is placed. If it cannot be rebuilt, the preview uses file reach and says why (`preview.catalog` in the JSON).
+- **What a preview or a one-platform recapture reached and did not capture again is `stale`.** It keeps its old capture under the old code version, so the new board leaves it out until a whole capture or the gate takes it. Before, a state of the other platform would have been carried into the new code version as if it were out of reach (`carryOver`, `src/sigma/recapture.ts`). So a preview shrinks the app's working board: measured on a real app, a preview of a text atom leaves about 1,470 state captures off it, and a button's about 360. Main's baseline is untouched, and the gate or a whole capture brings them back.
+- **`--platform ios|android|web` without `--preview`** narrows a recapture to one platform (`narrowToPlatform`).
+- **Where a run's time goes (D15).** The manifest gains `timing`: the run in all, Metro's start and the devices' preparation, in seconds (`src/sigma/drivers/rn/run.ts`, `route-run.ts`, the route capture's added to the stories'). The recapture record gains `timing` (the capture as the recapture waited on it), and a preview's `preview`, `left` and `stale`. `sigma_status` shows the timing and each platform's seconds.
+- **Without `--preview` or `--platform`,** `states` and `recapture` select as before. The gate is unchanged (Q1 is open).
+- **Docs:** `skills/sigma/SKILL.md` gains the preview and the timing, and its evals a preview request. The architecture diagram draws Sigma (docs drift: it shipped without a component).
+
+**Tests:** in `tools/sigma/tests/`, `reach.test.mjs` checks the order and the cap with what is left, a barrel's importer the preview leaves out and file reach takes, a util through file reach, a token file capped, named states (one unknown), a component shown nowhere, a catalog that could not be rebuilt, and a selection narrowed to one platform. `recapture.test.mjs` checks a preview recapture end to end (the capture's arguments, the record's `left`, `stale` and `timing`, the stale state off the new board), a saved catalog older than the code, a rebuild that fails, the CLI's JSON and usage, and the hub's preview settings. `mcp.test.mjs` and `capture-manifest.test.mjs` check the timing. Each fails on 0.86.2.
+## 0.86.2 — unslop's scan no longer counts the rest of a file as one comment after a regex or a multi-line string holding "/*"
+
+0.86.1 taught the scan that a `/*` left open after code opens a block comment. Its review found two inputs where that opener is no comment, and nothing closes it, so the rest of the file counted as comment lines.
+
+- **After a `/` on its line, a `/*` opens no block.** That covers a regex such as `s.replace(/\/*$/, '')`, and a division. A real block comment after a division is missed: missing one costs less than counting a whole file wrong.
+- **An opener whose block reaches the end of the file unclosed is undone.** A `/*` inside a multi-line template or raw string, its opening quote on an earlier line, looks like code to one line. The file is counted again with that opener ignored, at most 20 times per file. A block that closes still counts.
+- **Tests**: two new cases (a regex, and two unclosed openers after a real block): 25 in all.
+
+## 0.86.1 — unslop's scan refuses a dashed value, reads every path, and sees more block comments; the skill never guesses a base or a re-review rule
+
+The five follow-ups the 0.86.0 review left open.
+
+- **A dashed value never reaches git.** `--base -h` ran `git merge-base -h HEAD`. A value for `--base`, `--root` or `--top` that starts with `-` is now refused, exit 2 with the usage. The merge base is also asked with `--end-of-options`.
+- **Every path is read.** git quoted a path with accents (`src/café/é.ts`), so the scan found no such file and counted it skipped. It now reads paths NUL-separated (`ls-files -z`, `diff --name-only -z`, `log --name-only -z`). The files come out sorted in both modes.
+- **More block comments.** A `/*` after code that the line leaves open now makes the next lines comment lines. One inside a string, after a line comment, or closed on its line does not. Ruby's `=begin` … `=end` at the start of a line is a block comment (`.rb`, `.rake`).
+- **The skill's base.** The base is the open pull request's base branch, else the default branch. Git does not record the branch a branch was cut from, so the skill no longer asks an agent to find it.
+- **The skill's re-review.** After the fix round it follows the `review` skill's profile: `fast` re-runs the checks and reads the fix's own diff; `balanced` and `strict` re-review the failing lens, within three rounds.
+- **Tests**: four new cases (Ruby blocks, a block opened mid-line, dashed values, paths with accents and spaces, tracked and untracked, whole and since `--base`): 23 in all.
+
+## 0.86.0 — unslop: code that says what its comments said, slop taken out, and code moved back toward the architecture the project declares
+
+A codebase written with AI help collects comments that restate the code, casts that silence the type checker, guards for states nothing reaches, and code that drifts from the layers the project chose. Deleting every comment loses the ones that carry a rule the code cannot state. Reorganizing to a textbook layout throws away the project's own design.
+
+- **The skill** (`skills/unslop/SKILL.md`). Scope: the branch's diff by default, a path, or the whole project in rank order, one pull request per module.
+  1. **Scan**, by script (below).
+  2. **Read the declared shape**: architecture diagrams and docs, conventions, decision records, `docs/phasing-out.md`, the folders as they are. It writes a five-line shape note (layers, import direction, where files live, what is retired, the repo's own comment rule). The repo's rules win over the skill.
+  3. **Comments**: each one gets a verdict. Delete only what the code beside it already says. Encode a unit, a range, a step or a rule into a name, a type, a function, an assert or a test. Keep an outside rule with its source, a public interface's contract, a `SAFETY:` note. Hold an outside rule it could not check, and report it.
+  4. **Slop**: casts that only silence the type checker, needless guards, swallowed errors, suppressions hiding a bug, dead code confirmed by the graph and the language server, speculative generality, duplicated logic. What is normal in the code around it is not slop.
+  5. **Structure**: imports against the declared direction, domain rules in outer layers, misplaced files, layers that only forward. It moves code toward the shape note only. A fix that needs a new layer, folder, pattern, dependency or public interface change is a proposal for `roast`, never an edit.
+  6. Each batch (one pass, one module) is made by the repo's team agent, checked by the module's tests, type check and lint, and committed on its own. A failing batch is fixed or reverted. The full gate runs once before the pull request.
+  7. The `reviewer` checks the diff: behaviour unchanged, through the new `slop` lens. The skill then offers lint rules of a linter the repo already runs, so the slop does not come back.
+- **The scan**, in TypeScript (`src/scripts/unslop-scan.ts`, built to `scripts/unslop-scan.mjs` by `npm run build`; no runtime dependency). It reads regular files only, never a symlink. Per file and per module it counts comment lines and doc comments, plus five signals: commented-out code, numbered narration, TODO markers, lint and type suppressions, and TypeScript casts that silence the checker. It skips generated, vendored and built files. Modules rank by `(changes in 180 days + 1) × (comment lines + 5 × signals)`. It counts by line and ranks; it never judges a comment. `--base <ref>` scans a branch's changes, `--json` gives the files and the ranked modules.
+- **The `slop` lens** (`workflows/personas/slop.md`), a terminal lens on every repository in the loop's sweep, and in a session's balanced review. It reads only what the branch added. A swallowed error, a cast or suppression hiding a real error, an import against the declared direction, a new use of a retired pattern, or a new folder, layer or pattern a written rule forbids is major. A new folder is never a finding by itself: feature branches add them. A restating comment, a needless guard or dead code is minor.
+- **The team-agent template** gains one rule: the code says what it does, and a comment says only what the code cannot.
+- **Tests** (`scripts/unslop-scan.test.mjs`): counts for TypeScript, Rust and Python (doc blocks, docstrings, one-line blocks, a shebang), each signal, what is skipped, the module rank, and the command line on a real repository (whole, `--base` with uncommitted and untracked files, a path from a subfolder, usage errors).
 
 ## 0.85.0 — the Sigma gate captures only what a PR changes, files added, deleted and renamed included; `sigma baseline --refresh` keeps main's baseline current without a whole capture; a stopped capture is resumed, not started over
 

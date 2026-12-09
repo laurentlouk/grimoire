@@ -42,6 +42,8 @@ test('the sigma block resolves each app: its root through the repos list, its co
     ],
     publish: { target: 'local' },
     title: path.basename(hub),
+    // No preview settings in the block: the defaults (spec D12).
+    preview: { max: 12, platform: 'ios' },
   })
 })
 

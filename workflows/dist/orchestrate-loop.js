@@ -143,6 +143,7 @@ const REVIEW_PANEL = [
   { id: 'security', name: 'Security Engineer', stage: 'terminal', appliesTo: ['cli', 'backend', 'infra'] },
   { id: 'app-store', name: 'App Store Reviewer', stage: 'terminal', appliesTo: ['mobile'] },
   { id: 'runtime', name: 'Runtime Verifier', stage: 'terminal', appliesTo: ['runnable'] },
+  { id: 'slop', name: 'Slop & Structure Reviewer', stage: 'terminal', appliesTo: '*' },
   { id: 'contract', name: 'Cross-Repo Contract Checker', stage: 'quality', appliesTo: [] },
 ]
 
@@ -7260,4 +7261,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 f94bd0e4adbb963d07f52b4dcbc6a38fd1d4e5674439a764a2a43338e99a1e91 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 d1361e75fa353486a139a7d79355ea3a4e1c0327db3ffdcc36db7566128a7a0b · do not edit: scripts/build-engine.mjs

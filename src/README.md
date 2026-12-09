@@ -42,10 +42,13 @@ Optional keys per target:
 - `"executable"`: `true` for mode 755.
 - `"maxBytes"`: a cap of its own.
 
-`targets.json` is the full list. Everything else is still JavaScript, and moves here one file at a time. Among them:
+Today nine files are built here (`targets.json` is the list). Everything else is still JavaScript, and moves here one file at a time.
 
 - The reconcile stage: `src/workflows/stages/reconcile/` → `workflows/dist/reconcile.js`.
 - The config every checkout sees: `src/scripts/project-config.ts` → `scripts/project-config.mjs`.
+- The unslop skill's scan: `src/scripts/unslop-scan.ts` → `scripts/unslop-scan.mjs`.
+- Sigma's command line, its MCP server and its gate hook: `src/sigma/` → `tools/sigma/`.
+- Reel's command line: `src/reel/` → `tools/reel/reel.mjs`.
 - A change review's drawings: `src/graph/review-svg.ts` → `tools/graph/lib/review-drawing.mjs`. It imports nothing, so each drawing takes its layout as an argument; `tools/graph/lib/review-svg.mjs` binds the graph page's layouts.
 - The review tab of the before and after pages: `src/graph/review-view.ts` → `tools/graph/lib/review-view.mjs`. The page injects the function's source, so everything it runs stays inside it.
 

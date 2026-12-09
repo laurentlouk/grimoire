@@ -22,6 +22,7 @@ That is what makes the panel portable. Wherever it lives, a repo draws these len
 
 | A repo tagged | Draws |
 | --- | --- |
+| any tag | the reliability, privacy and slop lenses: slop is what the branch added that the code around it does not do, and structure it broke against the architecture the project declares |
 | `mobile` | the human-interface, accessibility and store-review lenses |
 | `runnable` | the runtime verifier: it runs the features the branch touched from `docs/features.json`, and its evidence goes into the PR |
 | `cli`, `backend` or `infra` | the security lens: input from outside the trust boundary reaching a sink |

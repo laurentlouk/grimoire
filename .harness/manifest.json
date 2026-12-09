@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "grimoire",
-  "version": "0.87.0",
+  "version": "0.88.0",
   "host": "claude-code",
   "files": {
     ".harness/mcp-policy.json": "d57309b867091f465875d339e7ae2aabd3d675e756cef394cb8887cc450a291c",

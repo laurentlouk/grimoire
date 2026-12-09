@@ -149,6 +149,12 @@ export type PlatformSummary = {
   }
 }
 
+/**
+ * Where a capture run's time went (spec D15), in seconds: the whole run, Metro's start, and the
+ * devices' preparation. Each state's own time is its `durationMs`.
+ */
+export type RunTiming = { runSeconds: number; metroSeconds: number; prepareSeconds: number }
+
 export type Manifest = {
   version: 1
   commit: string
@@ -156,6 +162,8 @@ export type Manifest = {
   dirty: boolean
   platforms: Partial<Record<Platform, PlatformSummary>>
   stories: ManifestStory[]
+  /** Where the last run that wrote it spent its time; absent before it was recorded, or from a capture that does not record it. */
+  timing?: RunTiming
 }
 
 /** Every platform, in the order every list of the board shows them. */
