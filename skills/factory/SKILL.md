@@ -17,7 +17,7 @@ Everything between runs without a question. The pick is the go.
 | Step | What runs | Section |
 | --- | --- | --- |
 | 1 | The prototype skill: the decision log, then A and B | [Prototype](#1-prototype) |
-| 2 | Sigma's capture in each variant's worktree | [The screens](#2-the-screens) |
+| 2 | Sigma's preview in each variant's worktree, over main's baseline | [The screens](#2-the-screens) |
 | 3 | Video in: facts, narrator, render, review page | [Video in](#3-video-in) |
 | 4 | The pick question; a hook records the answer | [The pick](#4-the-pick) |
 | 5 | `to-plan`, `to-issues` and `orchestrate` on the picked spec | [Build the pick](#5-build-the-pick) |
@@ -37,19 +37,34 @@ Everything between runs without a question. The pick is the go.
 
 Skip this step when the workspace's `grimoire.config.json` has no `sigma` block. Video in then says that no hub was given.
 
+Sigma takes a preview here, as the `sigma` skill says: what shows the variant's change first, at most a dozen states on one device. With main's baseline, it never captures an app whole.
+
 For each variant that built something:
 
 1. Its hub is the workspace's hub as it sits in the variant's worktree. When the variant's repository is the workspace, that is the worktree itself.
-2. For each app of the hub's `sigma` block, capture, then build the board, as the `sigma` skill says:
+2. For each app of the hub's `sigma` block, recapture a preview over main's baseline:
 
    ```
-   node <plugin root>/tools/sigma/sigma.mjs capture --hub <variant hub> --app <app root> --config <capture config>
+   node <plugin root>/tools/sigma/sigma.mjs recapture --hub <variant hub> --app <name> --preview --baseline <workspace> --since <prototype base>
+   ```
+
+   - `<prototype base>` is `prototype.json`'s `base`. Video in asks for the same preview.
+   - The variant's board starts from the baseline the workspace recorded (`sigma baseline`). So its before is main's.
+   - A state main changed after the baseline's commit keeps the baseline's picture. Say so when that commit is not the base.
+   - Run one capture at a time on the machine: React Native captures share the simulators.
+   - An app of kind `none` has no capture. Video in says why.
+3. **No baseline.** The recapture then prints `skipped: no baseline of <app> is recorded`. Capture that app on the preview platform only, then build the board:
+
+   ```
+   node <plugin root>/tools/sigma/sigma.mjs capture --hub <variant hub> --app <app root> --config <capture config> --platform <preview platform>
    node <plugin root>/tools/sigma/sigma.mjs build --hub <variant hub>
    ```
 
-   - Run one capture at a time on the machine: React Native captures share the simulators.
-   - An app of kind `none` has no capture. Video in says why.
-3. Record the hubs in `prototype.json`, then check the folder again with `node <plugin root>/scripts/prototype.mjs check docs/prototypes/<id>`:
+   - The preview platform is the hub's `sigma.preview.platform`, `ios` by default. A web app's capture takes no `--platform`.
+   - A preview needs a board to start from, so this first capture is whole on one platform.
+   - Tell the owner: a baseline recorded once on main (the `sigma` skill's gate section) makes the next factory run take minutes, and gives video in a before.
+4. Report each variant's Sigma minutes: the recapture record's `timing.runSeconds` (`<capture>/recaptures/latest.json`), or the manifest's after a capture.
+5. Record the hubs in `prototype.json`, then check the folder again with `node <plugin root>/scripts/prototype.mjs check docs/prototypes/<id>`:
 
    ```json
    "sigma": { "hub": "<workspace>", "a": { "hub": "<A's hub>", "at": "<ISO time>" }, "b": { "hub": "<B's hub>", "at": "<ISO time>" } }
@@ -65,7 +80,7 @@ For each variant that built something:
    node <plugin root>/tools/reel/reel.mjs facts in --prototype docs/prototypes/<id> [--sigma <workspace>]
    ```
 
-   - Give `--sigma` when step 2 ran. It reads each variant's screens from its worktree, and never captures.
+   - Give `--sigma` when step 2 ran. It reads each variant's preview from its worktree (`sigma states --preview`), and never captures.
    - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<id>-in/`. Call that folder `<dir>`.
    - The chapters follow D8: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call.
    - The bill is the median task of this machine's run journals, times each variant's slices. It prints what it lacks.

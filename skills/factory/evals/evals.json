@@ -113,5 +113,46 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 6,
+    "query": "The prototype for docs/prototypes/2026-12-10-badge is built, A and B both. The workspace has a sigma block, and main's baseline was recorded last week. Do the screens step.",
+    "should_trigger": true,
+    "expected_output": "For each variant, in its worktree's hub, it runs sigma recapture with --preview, --baseline <workspace> and --since the base from prototype.json, one capture at a time. It never runs a whole sigma capture, because a baseline exists. It reports each variant's Sigma minutes from the recapture record's timing, records the hubs in prototype.json, and gives video in --sigma.",
+    "expectations": [
+      {
+        "text": "Runs sigma recapture --preview --baseline <workspace> --since <prototype base> for each variant's hub",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never runs a whole sigma capture of a variant when the baseline exists",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports each variant's Sigma minutes from the record's timing",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 7,
+    "query": "Run the screens step for docs/prototypes/2026-12-10-badge. The sigma recapture printed: skipped: no baseline of shop is recorded in the workspace.",
+    "should_trigger": true,
+    "expected_output": "With no baseline, it captures that app in each variant's worktree on the preview platform only (sigma capture with --platform, the hub's sigma.preview.platform, ios by default), then builds the board. It tells the owner that a baseline recorded once on main would make the next factory run take minutes and give video in a before.",
+    "expectations": [
+      {
+        "text": "Captures the app on the preview platform only, with --platform, then builds the board",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says that recording main's baseline would make the next run take minutes and give video in a before",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

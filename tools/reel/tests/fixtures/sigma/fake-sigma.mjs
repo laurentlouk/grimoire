@@ -8,7 +8,8 @@
 //     stale (the fixture's record is left as it is: an earlier recapture's); sleep (it starts a
 //     child, writes both pids to FAKE_SIGMA_PIDS, and captures forever, until it is killed).
 //     FAKE_SIGMA_HUGE names a picture made over 16 MB once copied (a sparse file);
-//     FAKE_SIGMA_UNREADABLE names one made unreadable.
+//     FAKE_SIGMA_UNREADABLE names one made unreadable; FAKE_SIGMA_RECORD (JSON) is merged into the
+//     record, as a preview's `preview`, `left` and `stale`.
 // Each call is appended to FAKE_SIGMA_LOG: its command, arguments, folder, and the owner of Sigma's
 // gate lock (SIGMA_GATE_LOCK_DIR) at that moment.
 import { spawn } from 'node:child_process'
@@ -59,7 +60,8 @@ if (cmd === 'recapture') {
   const picture = (hash) => path.join(capture, 'images', `${hash}.png`)
   if (process.env.FAKE_SIGMA_HUGE) truncateSync(picture(process.env.FAKE_SIGMA_HUGE), 16 * 1024 * 1024 + 1)
   if (process.env.FAKE_SIGMA_UNREADABLE) chmodSync(picture(process.env.FAKE_SIGMA_UNREADABLE), 0o000)
-  if (mode !== 'stale') writeFileSync(record, `${JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), at: new Date().toISOString(), since: opt('--since') }, null, 2)}\n`)
+  const extra = process.env.FAKE_SIGMA_RECORD ? JSON.parse(process.env.FAKE_SIGMA_RECORD) : {}
+  if (mode !== 'stale') writeFileSync(record, `${JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), ...extra, at: new Date().toISOString(), since: opt('--since') }, null, 2)}\n`)
   process.stdout.write(`${app}: 3 changed files reach 4 states, captured again, recorded in ${record}\n`)
   process.exit(0)
 }

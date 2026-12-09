@@ -702,13 +702,13 @@ async function installBrowserMain(args: string[]): Promise<number> {
   }
 }
 
-const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]\n'
-const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'
+const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
+const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]\n'
 
 /** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. `--preview`: what shows the change first, capped, on one platform (spec D12). */
 async function recaptureMain(args: string[], statesOnly: boolean): Promise<number> {
   const usage = statesOnly ? STATES_USAGE : RECAPTURE_USAGE
-  const takesValue = new Set(['--hub', '--app', '--since', '--files', '--platform', '--states'])
+  const takesValue = new Set(['--hub', '--app', '--since', '--files', '--platform', '--states', '--baseline'])
   const given = new Map<string, string>()
   let dryRun = statesOnly
   let preview = false
@@ -741,6 +741,7 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       dryRun,
       preview: preview ? { named: list(given.get('--states')) ?? [] } : null,
       platform: (platform as Platform | undefined) ?? null,
+      baseline: given.get('--baseline') ?? null,
       // The capture runs as its own command, its output shown as it goes.
       capture: captureCommand,
       now: () => new Date(),

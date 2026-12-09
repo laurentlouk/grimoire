@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.112.0 — The factory and video out take Sigma's preview: a one-component change costs minutes on the devices, not an hour
+
+The factory captured each prototype whole, A then B, on both platforms, and video out recaptured every state the run reached. Both now take the preview 0.87.0 added (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D13; issue #232, slice 2 of #230).
+
+- **The factory's step 2** (`skills/factory/SKILL.md`) recaptures each variant in its worktree with `sigma recapture --preview --baseline <workspace> --since <prototype base>`. With main's baseline recorded, it never captures an app whole. It reports each variant's Sigma minutes from the record's `timing`.
+  - **With no baseline,** the recapture says so. The factory then captures the app on the preview platform only, and tells the owner that a baseline recorded once makes the next run take minutes and gives video in a before. A preview needs a board to start from, so it cannot be taken before a first capture (the spec's `capture --only <preview ids>` needs one).
+- **`sigma recapture --baseline <hub>` and `sigma states --baseline <hub>`** (`runRecapture`, `src/sigma/recapture.ts`). Each app's board starts from main's baseline as that hub recorded it (`restoreBaseline`). A prototype's worktree has an empty capture folder; this way its before is main's, and the record names the baseline. `states` and `--dry-run` read the baseline where it is and write nothing. With no baseline there, the app is skipped, with why.
+- **Video out** (`src/reel/sigma-screens.ts`) passes `--preview` to `sigma states` and `sigma recapture`. Its scenes follow the preview's order: what shows the change first is the first scene. What the preview reached and did not capture (the record's `left` and `stale`) is one row, `preview-left`: the gate captures it before merge.
+- **Video in** (`src/reel/facts-in.ts`) asks each worktree for the preview too. A whole reach would name every state the preview left off the board, each without a picture.
+- **Docs:** `skills/orchestrate/SKILL.md` says video out's recapture is a preview; `skills/sigma/SKILL.md` documents `--baseline`. The architecture diagram draws the skills' and the reel's calls to Sigma.
+
+**Tests:** `tools/reel/tests/sigma-screens.test.mjs` checks that the fake `sigma` receives `--preview` on both calls, that the scenes follow the preview's order, and the row of what was left (named up to six, the rest counted). `facts-in.test.mjs` checks video in's `--preview`. `tools/sigma/tests/recapture.test.mjs` checks a recapture from another hub's baseline (the capture's arguments, before from the baseline, the record's `baseline`, the board built, the baseline untouched), its dry run that writes nothing, a hub with no baseline, and the usage. Each fails on 0.87.0. The factory's and orchestrate's evals gain the preview with and without a baseline, and video out's preview.
+
 ## 0.111.0 — Metro's cache is cleared only when what it depends on changed, so a capture after a code change no longer waits on a cold Metro
 
 Every capture started Metro with `--clear`, which cost a cold start of about a minute on each run, a preview included (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D14; issue #238, slice 8 of #230).

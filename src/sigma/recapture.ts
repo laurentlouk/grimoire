@@ -26,6 +26,11 @@
 //  does not capture again is stale: it keeps its old capture, under the old code version, off the
 //  new board, until a whole capture or the gate takes it. The record says where the run's time went (D15).
 //
+//  With `--baseline <hub>` (spec D13), each app's board starts from main's baseline as that hub
+//  recorded it (gate/baseline.ts): a prototype's worktree, whose own capture folder is empty, is
+//  recaptured over main's board, and before is main's. A dry run selects from the baseline itself
+//  and writes nothing.
+//
 //  The gate (gate/against.ts) selects against main's baseline instead, and hands its selection to
 //  `captureSelection` and `selectionRecord`: there a selection may hold new states (captured as new)
 //  and gone ones (dropped from the board, never captured).
@@ -56,6 +61,7 @@ import type { Catalog } from './catalog/types.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
+import { readBaseline, recaptureBaselineOf, restoreBaseline } from './gate/baseline.ts'
 import { keptImage, useFeaturePictures } from './capture/pictures.ts'
 import { readTreeOf } from './generator/site.ts'
 import { BOTH_NATIVE, PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platform, type StoryStatus } from './types.ts'
@@ -428,6 +434,7 @@ async function previewCatalogOf(app: HubApp, layout: SigmaBuildConfig, saved: Pr
  * the preview's platform, or, without a preview, the one platform the selection is narrowed to.
  * `catalogOf`: how a preview rebuilds an app's catalog from its code (a test's stand-in). `fetch`:
  * how the asset CDN's images a tree hash covers are read (Node's own by default).
+ * `baseline`: the hub whose recorded baseline each app's board starts from.
  */
 export async function runRecapture(options: {
   hub: string
@@ -445,29 +452,39 @@ export async function runRecapture(options: {
   platform?: Platform | null
   catalogOf?: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>
   fetch?: CdnFetch
+  baseline?: string | null
 }): Promise<RecaptureReport> {
   const { since, dryRun, capture, now } = options
   const log = options.log ?? (() => {})
   const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const hub = readHub(options.hub)
+  const baselineHub = options.baseline === undefined || options.baseline === null ? null : readHub(options.baseline)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const reports: RecaptureAppReport[] = []
   const rebuilt: string[] = []
   for (const app of apps) {
     const changed = options.files === null ? changedFiles(app.root, since) : [...new Set(options.files)].sort(byCodePoint)
-    const catalogFile = path.join(app.captureDir, 'site', 'data', 'catalog.json')
-    if (!existsSync(path.join(app.captureDir, 'manifest.json')) || !existsSync(catalogFile)) {
+    const baseline = baselineHub === null ? null : readBaseline(baselineHub.out, app.name)
+    if (baselineHub !== null && baseline === null) {
+      reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `no baseline of ${app.name} is recorded in ${baselineHub.hub}: record main's with sigma baseline --hub ${baselineHub.hub}` })
+      continue
+    }
+    // The board starts from the baseline: put back in the capture folder, or, in a dry run, read where it is.
+    if (baseline !== null && !dryRun) restoreBaseline(baseline.dir, app.captureDir)
+    const board: HubApp = baseline !== null && dryRun ? { ...app, captureDir: baseline.dir } : app
+    const catalogFile = board === app ? path.join(app.captureDir, 'site', 'data', 'catalog.json') : path.join(board.captureDir, 'catalog.json')
+    if (!existsSync(path.join(board.captureDir, 'manifest.json')) || !existsSync(catalogFile)) {
       reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub.hub}` })
       continue
     }
     const layout = readBuildConfig(app.buildConfig)
     const saved = JSON.parse(readFileSync(catalogFile, 'utf8')) as PreviewCatalog
-    const manifest = readManifestOf(app)
+    const manifest = readManifestOf(board)
     let selection: RecaptureSelection
     let previewed: RecaptureAppReport['preview']
     if (options.preview !== undefined && options.preview !== null) {
       const platform = previewPlatformOf(app, options.platform ?? null, hub.preview.platform)
-      const placed = await previewCatalogOf(app, layout, saved, options.catalogOf ?? catalogFromCode)
+      const placed = await previewCatalogOf(board, layout, saved, options.catalogOf ?? catalogFromCode)
       if (!placed.current) log(`${app.name}: the catalog could not be rebuilt from the code (${placed.note.slice('saved: '.length)}): the preview uses file reach`)
       selection = previewSelection({ root: app.root, layout, catalog: placed.catalog, manifest, changed, platform, max: hub.preview.max, named: options.preview.named, catalogCurrent: placed.current })
       previewed = { platform, max: hub.preview.max, catalog: placed.note }
@@ -481,6 +498,8 @@ export async function runRecapture(options: {
     }
     const report = { name: app.name, changed, ...(previewed === undefined ? {} : { preview: previewed }), selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (dryRun || selection.states.length === 0) {
+      // A board put back from the baseline is built, even with nothing to capture again.
+      if (baseline !== null && !dryRun) rebuilt.push(app.name)
       reports.push({ ...report, captured: false })
       continue
     }
@@ -509,7 +528,7 @@ export async function runRecapture(options: {
     const afterLooks = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest: done.after, keys, recorded: () => null, canvas: () => null, fonts, fetch: fetchOf })
     const timing: RecaptureTiming = { runSeconds: Math.round((ended.getTime() - started.getTime()) / 100) / 10, metroSeconds: done.after.timing?.metroSeconds ?? null, prepareSeconds: done.after.timing?.prepareSeconds ?? null }
     const record: RecaptureRecord = {
-      ...selectionRecord({ selection, before: done.before, after: done.after, looks: { before: beforeLooks, after: afterLooks }, at: ended.toISOString(), since: options.files === null ? since : null, files: changed }),
+      ...selectionRecord({ selection, before: done.before, after: done.after, looks: { before: beforeLooks, after: afterLooks }, at: ended.toISOString(), since: options.files === null ? since : null, files: changed, ...(baseline === null ? {} : { baseline: recaptureBaselineOf(baseline.info) }) }),
       ...(previewed === undefined ? {} : { preview: { platform: previewed.platform, max: previewed.max }, left: (selection as { left?: LeftState[] }).left ?? [] }),
       ...((selection.stale ?? []).length === 0 ? {} : { stale: selection.stale }),
       timing,

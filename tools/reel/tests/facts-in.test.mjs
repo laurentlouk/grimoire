@@ -271,11 +271,11 @@ test('facts in --sigma: each variant shows the screens its worktree reaches, and
   const facts = readJson(path.join(out, 'facts.json'))
   const skeleton = readJson(path.join(out, 'skeleton.json'))
 
-  // Sigma is asked which states each worktree reaches since the base; nothing is captured
+  // Sigma is asked for each worktree's preview since the base (what the factory's step 2 captured); nothing is captured
   const logged = readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
   const wtOf = (v) => path.join(shop, '.worktrees', `proto-${id}-${v}`)
   assert.deepEqual(logged.map((c) => c.cmd), ['states', 'states'])
-  assert.deepEqual(logged.map((c) => c.args), ['a', 'b'].map((v) => ['--hub', wtOf(v), '--app', 'shop', '--since', 'main']))
+  assert.deepEqual(logged.map((c) => c.args), ['a', 'b'].map((v) => ['--hub', wtOf(v), '--app', 'shop', '--since', 'main', '--preview']))
 
   // A's chapter: its two screens side by side, then the summary's motion clip
   const stillsA = scenesOf(skeleton, 'a').filter((s) => s.kind === 'stills')
