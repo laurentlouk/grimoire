@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { appRepo, fakeCapture, git, hubOver, readJson, writeCapture } from './gate-support.mjs'
+import { appRepo, fakeCapture, git, hubOver, readJson, stoppingCapture, versionKeyOf, writeCapture } from './gate-support.mjs'
 
 const AT = new Date('2026-12-03T09:30:00.000Z')
 const REFRESH_AT = new Date('2026-12-05T08:00:00.000Z')
@@ -146,6 +146,48 @@ test('--refresh after a merge that reaches no state (a doc, a test) captures not
   assert.deepEqual(versionKeysOf(base), [
     ['atoms-pill--time.json', versionKey],
     ['molecules-toggletabs--first-active.json', versionKey],
+  ])
+})
+
+test('--refresh whose capture does not find a state main changed leaves it off the baseline, saying so: never main\'s old image stamped as its new code', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, base, from, to } = await mergedOnMain((root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n'))
+  const calls = []
+  // The capture's story index holds no tabs: `--only` matches nothing, and it exits 0.
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: fakeCapture(dir, app, calls, 'main2', ['atoms-pill--time']) }) })
+  assert.deepEqual(report, {
+    status: 'done',
+    message: '',
+    apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: [], gone: [] }],
+    notes: ['mobile: the capture did not find molecules-toggletabs--first-active, which main changed since the baseline: left off it until a capture finds it'],
+  })
+  assert.deepEqual(calls, [captureArgs(hub, app, '^(?:molecules-toggletabs--first-active)$')])
+  const manifest = readJson(path.join(base, 'manifest.json'))
+  assert.deepEqual([manifest.commit, manifest.treeHash, manifest.dirty], [to, git(app, 'rev-parse', 'HEAD^{tree}'), false])
+  assert.deepEqual(imagesOf(base), [['atoms-pill--time', 'atoms-pill--time@main']])
+  const versionKey = createHash('sha256').update(`${git(app, 'ls-tree', '-r', 'HEAD')}\n`).digest('hex').slice(0, 16)
+  assert.deepEqual(versionKeysOf(base), [['atoms-pill--time.json', versionKey]])
+})
+
+test('--refresh resumes a capture that stops once before it fails, and the next refresh resumes one that stopped twice', { skip: NEEDS_DEPS }, async () => {
+  const PILL = 'components/atoms/pill/pill.tsx'
+  const { app, hub, dir, base, from, to } = await mergedOnMain((root) => appendFileSync(path.join(root, PILL), '\n// pill, rounder\n'))
+  const args = captureArgs(hub, app, '^(?:atoms-pill--time|molecules-toggletabs--first-active)$')
+  const first = []
+  const failed = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: stoppingCapture(dir, app, first, { stops: [1, 0], suffix: 'main2' }) }) })
+  assert.deepEqual([failed.status, failed.message], ['failed', `mobile: the capture failed (exit 1): its baseline stays at ${from.slice(0, 7)}`])
+  assert.deepEqual(first, [args, 'took atoms-pill--time', [...args, '--resume']])
+  assert.equal(readJson(path.join(base, 'baseline.json')).commit, from)
+  const second = []
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: stoppingCapture(dir, app, second, { suffix: 'main2' }) }) })
+  assert.deepEqual(report, { status: 'done', message: '', apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['atoms-pill--time', 'molecules-toggletabs--first-active'], gone: [] }], notes: [] })
+  assert.deepEqual(second, [[...args, '--resume'], 'took molecules-toggletabs--first-active'])
+  assert.deepEqual(imagesOf(base), [
+    ['atoms-pill--time', 'atoms-pill--time@main2'],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
+  ])
+  assert.deepEqual(versionKeysOf(base), [
+    ['atoms-pill--time.json', versionKeyOf(app)],
+    ['molecules-toggletabs--first-active.json', versionKeyOf(app)],
   ])
 })
 

@@ -7,32 +7,32 @@
 //  1. Each app must have a baseline, and its repo must be on the ref (main) with a clean tree; an
 //     app whose baseline is already at the ref's commit is current, and nothing runs for it.
 //  2. The machine's gate lock (lock.ts): the refresh captures on the gate's devices and browser.
-//  3. Per app, the capture folder is reset to the baseline and what the ref's code changed since it
-//     is selected as the gate selects a PR's change (against.ts): files added, deleted and renamed
-//     included, new states captured as new, gone ones dropped. When nothing is reached, nothing is
+//  3. Per app, what the ref's code changed since the baseline is selected as the gate selects a
+//     PR's change (against.ts), and the capture folder reset to the baseline to capture it: files
+//     added, deleted and renamed included, new states captured as new, gone ones dropped. When
+//     nothing is reached, nothing is
 //     captured: the board's states are stamped with the code version a capture of the ref's HEAD
 //     would record (capture/git.ts), so the board is the HEAD's. When reach cannot decide (a changed
-//     package.json, a Babel config), the app is captured whole, with a note saying why.
+//     package.json, a Babel config), the app is captured whole, with a note saying why. A state
+//     the change reaches that the capture does not find is left off the board, with a note. A
+//     capture of this code that stopped is resumed, and one that stops is resumed once (resume.ts).
 //  4. The board is built (without a Changed view or other PRs: it is main's) and recorded as the
 //     baseline (baseline.ts), which refuses it unless it is the ref's HEAD, clean.
 //  What the refresh never sees: a change outside the app's code, such as the hub's capture config or
-//  quarantine file. After one, capture the app whole on main and record the baseline again.
+//  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
+//  it out too). After one, capture the app whole on main and record the baseline again.
 
-import { execFile } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild } from '../build.ts'
-import { readGitInfo, type GitInfo } from '../capture/git.ts'
-import type { RunFn } from '../capture/types.ts'
-import { readAnyCaptureConfig } from '../config.ts'
-import { quarantineExclusion } from '../drivers/rn/run.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
-import { captureSelection, recaptureRecordFile, restampCapture } from '../recapture.ts'
+import { captureResumingOnce, captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
 import { selectAgainstBaseline } from './against.ts'
-import { readBaseline, recordBaseline, restoreBaseline } from './baseline.ts'
+import { readBaseline, recordBaseline } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { repoState } from './repo.ts'
+import { codeVersionOf, markCapture, resetForSelection, resumes } from './resume.ts'
 
 /** An app whose baseline was refreshed from `from` to `to`: captured again where the change reaches (those states, and the gone ones dropped), or whole. */
 export type RefreshedApp = { name: string; refreshed: string; from: string; to: string } & ({ mode: 'recapture'; captured: string[]; gone: string[] } | { mode: 'whole' })
@@ -64,17 +64,6 @@ export type RefreshOptions = {
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
 
-/** The code version a capture of the app's HEAD records, the quarantine file left out as the capture leaves it (drivers/rn/run.ts). */
-async function codeVersionOf(app: HubApp, hubDir: string): Promise<GitInfo> {
-  const capture = readAnyCaptureConfig(app.captureConfig ?? '', hubDir)
-  const excluded = capture.platform === 'web' ? null : quarantineExclusion(app.root, capture.config.quarantineFile)
-  const run: RunFn = (cmd, args) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, args, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: app.root }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
-  return readGitInfo(run, excluded)
-}
-
 /** Why an app cannot be refreshed, else its baseline and the ref's HEAD commit. */
 function checkApp(app: HubApp, out: string, hubDir: string, ref: string): { skipped: string } | { baseline: Baseline; head: string } {
   if (app.captureConfig === null) return { skipped: 'it has no capture config in the sigma block: nothing captures it' }
@@ -91,31 +80,48 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
   const { ref, capture, log, now } = options
   const from = baseline.info.commit
   const against = await selectAgainstBaseline(app, hub.hub, { dir: baseline.dir, commit: from, manifest: baseline.manifest })
+  // A capture of this code that stopped here is resumed, not started over (resume.ts).
+  const version = await codeVersionOf(app, hub.hub)
+  const resume = resumes(app, version.versionKey)
+  const at = now().toISOString()
   // main's board, not a PR's: no Changed view, no other PRs.
-  restoreBaseline(baseline.dir, app.captureDir)
   rmSync(recaptureRecordFile(app.captureDir), { force: true })
   rmSync(path.join(app.captureDir, 'others.json'), { force: true })
   let entry: RefreshedApp
   if (against.mode === 'recapture') {
     log(`${app.name}: from the baseline at ${from.slice(0, 7)} to ${ref}'s ${to.slice(0, 7)}: capturing again what ${ref} changed`)
-    const done = await captureSelection({ hub: hub.hub, app, selection: against.selection, capture, log })
+    const kept = resetForSelection(app, baseline.dir, against.selection, version.versionKey, resume)
+    if (resume) log(`${app.name}: resuming the capture of this code that stopped: ${kept} of its states already taken`)
+    markCapture(app, version.versionKey, at)
+    const done = await captureSelection({ hub: hub.hub, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): its baseline stays at ${from.slice(0, 7)}`
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
-    if (done.after.commit !== to) restampCapture(app.captureDir, await codeVersionOf(app, hub.hub))
-    entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'recapture', captured: against.selection.states.map((state) => state.id), gone: against.selection.gone.map((state) => state.id) }
+    if (done.after.commit !== to) restampCapture(app.captureDir, version)
+    const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
+    if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
+    entry = {
+      name: app.name,
+      refreshed: baseline.dir,
+      from,
+      to,
+      mode: 'recapture',
+      captured: against.selection.states.map((state) => state.id).filter((id) => !missed.has(id)),
+      gone: against.selection.gone.map((state) => state.id),
+    }
   } else {
     notes.push(
       against.files === null
         ? `${app.name}: git cannot compare with the baseline's commit ${from.slice(0, 7)}: captured whole`
         : `${app.name}: ${ref} changed ${someFiles(against.unaccounted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
     )
-    log(`${app.name}: capturing it whole`)
-    const exit = await capture(['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''])
+    log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
+    markCapture(app, version.versionKey, at)
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })
-  const recorded = recordBaseline(app, hub.out, ref, now().toISOString(), hub.hub)
+  const recorded = recordBaseline(app, hub.out, ref, at, hub.hub)
   return 'skipped' in recorded ? `${app.name}: the refreshed board was not recorded: ${recorded.skipped}` : entry
 }
 

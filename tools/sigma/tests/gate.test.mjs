@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { appRepo, fakeCapture, fakeGh, git, hubOver, readJson, writeCapture } from './gate-support.mjs'
+import { appRepo, fakeCapture, fakeGh, git, hubOver, readJson, stoppingCapture, writeCapture } from './gate-support.mjs'
 
 const MAIN_AT = new Date('2026-12-03T09:30:00.000Z')
 const AT = new Date('2026-12-04T10:00:00.000Z')
@@ -254,6 +254,84 @@ test('a new story the capture does not take (it found no such story) leaves the 
   ])
 })
 
+test('a state the PR reaches that the capture does not take is shown missing and left off the board: never main\'s image as the PR\'s', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const calls = []
+  // The capture's story index holds no tabs: it takes the Pill alone.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls, 'pr', ['atoms-pill--time']) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states.map(recorded), [
+    ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', null, 'missing', true, [PILL]],
+  ])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [['atoms-pill--time', 'atoms-pill--time@pr']])
+  assert.deepEqual(readdirSync(path.join(dir, 'results', 'ios')), ['atoms-pill--time.json'])
+})
+
+const PILL_AT_PR = ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]]
+const TABS_AT_PR = ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]]
+const BOTH_AT_PR = [
+  ['atoms-pill--time', 'atoms-pill--time@pr'],
+  ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@pr'],
+]
+
+test('a capture that stops is resumed once in the same run, keeping what it took: the gate stamps once it ends', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, calls, { stops: [1] }) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  const args = captureArgs(hub, app, ONLY_PILL_AND_TABS)
+  assert.deepEqual(calls, [args, 'took atoms-pill--time', [...args, '--resume'], 'took molecules-toggletabs--first-active'])
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states.map(recorded), [PILL_AT_PR, TABS_AT_PR])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+})
+
+test('a gate whose capture stops twice fails; the next run of the same code resumes it against the baseline: what it took is kept, not captured again', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const args = captureArgs(hub, app, ONLY_PILL_AND_TABS)
+  const first = []
+  const failed = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, first, { stops: [1, 0] }) }) })
+  assert.deepEqual([failed.status, failed.message], ['failed', 'mobile: the capture failed (exit 1): no stamp'])
+  assert.deepEqual(first, [args, 'took atoms-pill--time', [...args, '--resume']])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
+  const second = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, second) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(second, [[...args, '--resume'], 'took molecules-toggletabs--first-active'])
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states.map(recorded), [PILL_AT_PR, TABS_AT_PR])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+})
+
+test('a stopped capture is started over, not resumed, once the capture config changed: the journal does not say which config took a state', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const args = captureArgs(hub, app, ONLY_PILL_AND_TABS)
+  await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, [], { stops: [1, 0] }) }) })
+  const configFile = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  writeFileSync(configFile, JSON.stringify({ ...readJson(configFile), devices: { ios: 'iPhone 19 Pro', android: 'example_api36' } }))
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(calls, [args, 'took atoms-pill--time', 'took molecules-toggletabs--first-active'])
+})
+
+test('without a baseline, a gate whose capture stopped is resumed by the next run of the same code, captured whole', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = hubOver(app)
+  git(app, 'checkout', '-qb', 'first')
+  appendFileSync(path.join(app, PILL), '\n// first\n')
+  git(app, 'commit', '-qam', 'first')
+  const args = captureArgs(hub, app)
+  const first = []
+  const failed = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, first, { stops: [1, 0] }) }) })
+  assert.deepEqual([failed.status, first], ['failed', [args, 'took atoms-pill--time', [...args, '--resume']]])
+  const second = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, second) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(second, [[...args, '--resume'], 'took molecules-toggletabs--first-active'])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+})
+
 test('changesSince names each change against a commit with git\'s status, a rename with the name it had; textAt reads a file as it was at a commit', () => {
   const app = appRepo()
   const main = git(app, 'rev-parse', 'HEAD')
@@ -272,6 +350,29 @@ test('changesSince names each change against a commit with git\'s status, a rena
   ])
   assert.deepEqual([sigma.textAt(app, main, PILL), sigma.textAt(app, main, 'README.md')], [before, null])
   assert.equal(sigma.changesSince(app, '0000000000000000000000000000000000000000'), null)
+})
+
+test('changesSince and textAt read a path git would quote (a non-ASCII letter, a quote, a tab, a space) as the path itself', () => {
+  const app = appRepo()
+  const ACCENT = 'components/atoms/café.tsx'
+  const QUOTE = 'components/atoms/we"ird.tsx'
+  const TAB = 'components/atoms/tab\tname.tsx'
+  const SPACE = 'components/atoms/sp ace.tsx'
+  for (const file of [ACCENT, QUOTE, TAB]) writeFileSync(path.join(app, file), `export const before = ${JSON.stringify(file)}\n`)
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'odd names')
+  const main = git(app, 'rev-parse', 'HEAD')
+  writeFileSync(path.join(app, ACCENT), 'export const after = 1\n')
+  git(app, 'mv', QUOTE, SPACE)
+  rmSync(path.join(app, TAB))
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'the change')
+  assert.deepEqual(sigma.changesSince(app, main), [
+    { status: 'M', file: ACCENT },
+    { status: 'R', file: SPACE, from: QUOTE },
+    { status: 'D', file: TAB },
+  ])
+  assert.deepEqual([ACCENT, QUOTE, TAB].map((file) => sigma.textAt(app, main, file)), [ACCENT, QUOTE, TAB].map((file) => `export const before = ${JSON.stringify(file)}\n`))
 })
 
 test('a story the PR deletes: its state is dropped from the board and shown gone against the baseline, and nothing is captured', { skip: NEEDS_DEPS }, async () => {

@@ -174,6 +174,12 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - When reach cannot decide, it captures the app whole, with the gate's note.
   - Rejected: **accepting the last gated PR's board when its tree hash equals main's.** The trees are equal only when the PR held all of main when it merged. When main moves after the gate, or two PRs merge in a row, they differ, and every such merge would need a whole capture. The capture folder also holds whichever PR gated last, not necessarily the one merged. The refresh works after any number of merges, in any merge style, and reuses the gate's code.
   - Neither the gate nor the refresh sees a change outside the app's code, such as the hub's capture config or quarantine file. After one, capture main whole and record the baseline again.
+  - A state the change reaches that the capture does not find (its story index lacks it) is left off the board and the baseline, with a note, never kept with main's old image as the new code's.
+- **A capture that stops is resumed, not started over.** *(owner, 2026-12-09)*
+  - The gate and the refresh mark the capture they start in an app's folder with its code version and the capture config's hash. The next run of the same code with the same config passes `--resume`, which skips the states the journal holds as captured from that code. Against the baseline, the folder is reset to it all the same, then the selection's states the stopped capture took are put back.
+  - A capture that stops is resumed once in the same run before the gate or the refresh fails.
+  - Another capture config starts over: the journal does not say which config took a state.
+  - At the end of every capture run, each story that failed as a slow or loaded device fails it (a render or a tree that came too late, a screen still blank) is captured once more, on its own, the app relaunched before it. A failure that comes from the story (a network call, a redirect, a throw already retried) is not.
 - **Other open PRs:** at each publish, Sigma lists the repo's open PRs (`gh`) and maps their changed files to the screens and components they reach.
   - Each one carries a badge "also changed in #NNN", linked to the PR.
   - The board shows when this was computed.

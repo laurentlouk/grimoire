@@ -73,17 +73,17 @@ export type RecaptureReport = { apps: RecaptureAppReport[]; board: string | null
 
 const git = (cwd: string, args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 
-/** The files of the app at `root` that differ from `since` (committed or not), and the new ones git does not ignore; relative to `root`, sorted. */
+/** The files of the app at `root` that differ from `since` (committed or not), and the new ones git does not ignore; relative to `root`, sorted. Read NUL-separated, so a path git would quote is the path itself. */
 export function changedFiles(root: string, since: string): string[] {
   let diff: string
   try {
-    diff = git(root, ['diff', '--name-only', '--relative', since, '--', '.'])
+    diff = git(root, ['diff', '--name-only', '-z', '--relative', since, '--', '.'])
   } catch (error) {
     const stderr = (error as { stderr?: string }).stderr ?? ''
     throw new Error(`git cannot compare with ${since}: ${stderr.trim().split('\n')[0] ?? ''}`)
   }
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '--', '.'])
-  return [...new Set([...diff.split('\n'), ...untracked.split('\n')].filter((line) => line !== ''))].sort(byCodePoint)
+  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])
+  return [...new Set([...diff.split('\0'), ...untracked.split('\0')].filter((file) => file !== ''))].sort(byCodePoint)
 }
 
 const readManifestOf = (app: HubApp): Manifest => JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
@@ -100,13 +100,20 @@ const journalDevices = (...manifests: Manifest[]): Partial<Record<Platform, stri
     }),
   )
 
-/** Takes the gone states out of a capture folder's journal: their results and trees (their images may be another state's, and stay). */
-function forget(captureDir: string, gone: readonly SelectedState[]): void {
-  for (const key of keysOf(gone)) {
+/** Takes states (`<platform>/<id>` keys) out of a capture folder's journal: their results and trees (their images may be another state's, and stay). */
+function forgetKeys(captureDir: string, keys: Iterable<string>): void {
+  for (const key of keys) {
     rmSync(path.join(captureDir, 'results', `${key}.json`), { force: true })
     rmSync(path.join(captureDir, 'trees', `${key}.json`), { force: true })
   }
 }
+
+/** Takes the gone states out of a capture folder's journal. */
+const forget = (captureDir: string, gone: readonly SelectedState[]): void => forgetKeys(captureDir, keysOf(gone))
+
+/** The selected states a capture did not take on one of their platforms (it found no trace of them): none of the board `after`. */
+export const untaken = (selection: RecaptureSelection, after: Manifest): SelectedState[] =>
+  selection.states.filter((state) => state.platforms.some((platform) => !after.stories.some((story) => story.id === state.id && story.platform === platform)))
 
 /** Writes a capture folder's manifest. */
 const writeManifest = (captureDir: string, manifest: Manifest): Manifest => {
@@ -118,9 +125,10 @@ const writeManifest = (captureDir: string, manifest: Manifest): Manifest => {
  * The capture writes the manifest of the new code version, which holds only the states it captured
  * again. The others are, by the selection, out of the change's reach: their results stand for the
  * new version too. They are stamped with it in the journal, and the manifest is written again from
- * the journal, every state in it. The gone states are taken out of the journal first. A capture
- * that took none of the states asked for (a new story it found no trace of) names no new version:
- * the board stays the one from before, the gone states dropped.
+ * the journal, every state in it. The gone states are taken out of the journal first, and so is a
+ * selected state the capture did not take (it found no trace of it): its old image is no state of
+ * the new code, so it is left off the board rather than passed off as one. A capture that took none
+ * of the states asked for names no new version: the board stays the one from before, without them.
  */
 function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection): Manifest {
   const store = createFsStore(captureDir)
@@ -130,12 +138,16 @@ function carryOver(captureDir: string, before: Manifest, captured: Manifest, sel
   const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key)))
   const results = PLATFORMS.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
-  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, selection.gone))
+  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
+  forgetKeys(
+    captureDir,
+    [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
+  )
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
   return writeManifest(captureDir, buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)) }))
 }
 
-/** Drops the gone states from a capture folder that captures nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
+/** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
 function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedState[]): Manifest {
   if (gone.length === 0) return before
   forget(captureDir, gone)
@@ -165,6 +177,18 @@ export function restampCapture(captureDir: string, git: GitInfo): Manifest {
   return writeManifest(captureDir, buildManifest({ git, devices: journalDevices(before), results }))
 }
 
+/**
+ * Runs `sigma capture` with `args` (with `--resume` when `resume`). One that stops (exit not 0: the
+ * app stopped answering, say) is resumed once, keeping what it took, before it counts as failed.
+ */
+export async function captureResumingOnce(input: { capture: (args: string[]) => Promise<number>; args: readonly string[]; resume: boolean; log: (line: string) => void; name: string }): Promise<number> {
+  const { capture, args, log, name } = input
+  const exit = await capture(input.resume ? [...args, '--resume'] : [...args])
+  if (exit === 0) return 0
+  log(`${name}: the capture stopped (exit ${exit}): resuming it once, keeping what it took`)
+  return capture([...args, '--resume'])
+}
+
 /** What capturing a selection did: whether a capture ran, its exit code (0 when none ran), and the app's manifest before and after. */
 export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest }
 
@@ -172,10 +196,11 @@ export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; a
  * Captures the selected states of an app again, the new ones included (`sigma capture --only`, on
  * the one native platform when they are all on it), drops the gone ones from its capture folder,
  * and carries the others over into the new code version. With no state to capture, nothing runs,
- * and the gone ones are dropped all the same. A failed capture (exit not 0) is left where it
- * stopped: `after` is then the manifest from before.
+ * and the gone ones are dropped all the same. `resume`: the capture resumes one of this code that
+ * stopped (gate/resume.ts). A capture that stops is resumed once (captureResumingOnce); one that
+ * stops again is left where it stopped: `after` is then the manifest from before.
  */
-export async function captureSelection(input: { hub: string; app: HubApp; selection: RecaptureSelection; capture: (args: string[]) => Promise<number>; log: (line: string) => void }): Promise<SelectionCapture> {
+export async function captureSelection(input: { hub: string; app: HubApp; selection: RecaptureSelection; capture: (args: string[]) => Promise<number>; log: (line: string) => void; resume?: boolean }): Promise<SelectionCapture> {
   const { hub, app, selection, capture, log } = input
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
@@ -189,7 +214,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   if (native.length === 1) args.push('--platform', native[0] ?? '')
   const added = selection.states.filter((state) => state.added === true).length
   log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
-  const exit = await capture(args)
+  const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before }
   return { ran: true, exit, before, after: carryOver(app.captureDir, before, readManifestOf(app), selection) }

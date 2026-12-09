@@ -16,7 +16,8 @@
 //     reach cannot decide (a changed file no state reaches that may still change what renders:
 //     package.json, a Babel config, an image) is the PR captured whole, compared with the baseline
 //     state by state, with a note saying why. Without a baseline it is captured whole, and the
-//     board has no Changed view.
+//     board has no Changed view. A capture of this code that stopped here is resumed, and one that
+//     stops is resumed once before the gate fails (resume.ts).
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -28,15 +29,16 @@ import path from 'node:path'
 import { runHubBuild, type HubBuildOthers } from '../build.ts'
 import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
-import { captureSelection, recaptureRecordFile, selectionRecord, writeRecaptureRecord, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
+import { captureResumingOnce, captureSelection, recaptureRecordFile, selectionRecord, writeRecaptureRecord, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
 import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { selectAgainstBaseline } from './against.ts'
-import { copyCaptureMedia, readBaseline, recaptureBaselineOf, restoreBaseline } from './baseline.ts'
+import { copyCaptureMedia, readBaseline, recaptureBaselineOf } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
 import { publishBoard, type Exec } from './publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } from './repo.ts'
+import { codeVersionOf, markCapture, resetForSelection, resumes } from './resume.ts'
 import { STAMP_FILE, formatStamp } from './stamp.ts'
 
 export type GateReport = {
@@ -171,11 +173,16 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
   const baseline = readBaseline(out, app.name)
   const at = now().toISOString()
   const against = baseline === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest })
+  // A capture of this code that stopped here is resumed, not started over (resume.ts).
+  const { versionKey } = await codeVersionOf(app, hubDir)
+  const resume = resumes(app, versionKey)
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
-    restoreBaseline(baseline.dir, app.captureDir)
-    const done = await captureSelection({ hub: hubDir, app, selection: against.selection, capture, log })
+    const kept = resetForSelection(app, baseline.dir, against.selection, versionKey, resume)
+    if (resume) log(`${app.name}: resuming the capture of this code that stopped: ${kept} of its states already taken`)
+    markCapture(app, versionKey, at)
+    const done = await captureSelection({ hub: hubDir, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
@@ -185,9 +192,10 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
     else if (against?.files === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
-    log(`${app.name}: capturing it whole`)
+    log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
-    const exit = await capture(['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig])
+    markCapture(app, versionKey, at)
+    const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
       copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)

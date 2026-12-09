@@ -20,7 +20,8 @@ export type RepoState = {
   dirty: string[]
 }
 
-const gitIn = (cwd: string, args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+// A file's text, `git show` prints whole: a source file can be past execFileSync's 1 MiB default.
+const gitIn = (cwd: string, args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 })
 
 /** The repo the folder `dir` is in; throws, naming it, when it is in none. */
 export function repoState(dir: string): RepoState {
@@ -62,20 +63,31 @@ export function mergeBase(dir: string, ref: string): string | null {
 /** How one file changed: its status letter (A, M, D, R, C, T), its path, and for a rename or a copy the path it came from. */
 export type FileChange = { status: string; file: string; from?: string }
 
-/** How each file of the app at `dir` changed since `since` (from `--name-status`, renames found), relative to the app; null when git cannot compare. */
+/**
+ * How each file of the app at `dir` changed since `since` (from `--name-status`, renames found),
+ * relative to the app; null when git cannot compare. Read NUL-separated (`-z`): otherwise git quotes
+ * a path with a non-ASCII letter, a quote or a tab, and the quoted text names no file.
+ */
 export function changesSince(dir: string, since: string): FileChange[] | null {
+  let fields: string[]
   try {
-    return gitIn(dir, ['diff', '--name-status', '--find-renames', '--relative', since, '--', '.'])
-      .split('\n')
-      .filter((line) => line !== '')
-      .map((line): FileChange => {
-        const [status = '', ...files] = line.split('\t')
-        const file = files[files.length - 1] ?? ''
-        return files.length > 1 ? { status: status.charAt(0), file, from: files[0] ?? '' } : { status: status.charAt(0), file }
-      })
+    fields = gitIn(dir, ['diff', '--name-status', '-z', '--find-renames', '--relative', since, '--', '.']).split('\0')
   } catch {
     return null
   }
+  // Each change is its status, then its path; a rename or a copy, its status, the path it came from, then its path.
+  const changes: FileChange[] = []
+  for (let at = 0; at < fields.length && fields[at] !== ''; ) {
+    const status = (fields[at] ?? '').charAt(0)
+    if (status === 'R' || status === 'C') {
+      changes.push({ status, file: fields[at + 2] ?? '', from: fields[at + 1] ?? '' })
+      at += 3
+    } else {
+      changes.push({ status, file: fields[at + 1] ?? '' })
+      at += 2
+    }
+  }
+  return changes
 }
 
 /** The text a file had at `commit`, from the app at `dir` (`path` relative to it); null when it had none there. */

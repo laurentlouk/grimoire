@@ -157,6 +157,8 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and shown removed with its before. A test or a doc reaches nothing and costs nothing.
    - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
    - Without a baseline the PR is captured whole, and its board has no Changed view.
+   - A capture that stops (the app stopped answering on a loaded machine) is resumed once before the gate fails. A gate run again on the same code resumes it rather than starting over, unless the capture config changed. A story that timed out is captured once more at the end of the run, on its own.
+   - A state the PR reaches that the capture does not find is shown missing, not with main's image.
    - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date.
    - The board is published where setup said: local, Vercel (the owner's `vercel` CLI) or S3 (the owner's `aws` CLI).
    - The stamp is written only when every repo's committed tree is still the one the run started on, and clean.

@@ -183,6 +183,9 @@ const run = async (setup = {}) => {
         selected += 1
         const refused = setup.refused?.[id]
         if (refused) throw refused
+        if (setup.slowUntilRelaunch?.includes(id) && !relaunched) {
+          throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
+        }
         if (setup.slowSelect?.()) {
           throw new Error(
             `select-story-sync '${id}' failed (408): Story "${id}" did not render in time`,
@@ -392,6 +395,12 @@ describe('captureAll', () => {
       'select:organisms-feed--never-renders',
       'select:organisms-feed--never-renders',
       'select:organisms-feed--slow',
+      // At the end, each timed-out story once more, on its own: the app relaunched before it.
+      'recover',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
+      'recover',
+      'select:organisms-feed--slow',
     ])
     assert.deepEqual([...(store).images.keys()].sort(), [imageHash(shot(1)), imageHash(shot(2))].sort())
   })
@@ -441,6 +450,9 @@ describe('captureAll', () => {
       'select:organisms-feed--never-renders',
       'select:organisms-feed--slow',
       'tree:organisms-feed--slow',
+      'recover',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
     ])
     assert.deepEqual(results.map((r) => [r.id, r.status]), [
       ['atoms-pill--time', 'captured'],
@@ -460,7 +472,8 @@ describe('captureAll', () => {
 
     const { calls } = await run({ store, resume: true })
 
-    assert.equal(calls.filter((c) => c.startsWith('select:')).length, 6)
+    // Each of the five stories, the one that never renders asked twice, and once more at the end.
+    assert.equal(calls.filter((c) => c.startsWith('select:')).length, 8)
   })
 
   it('reports a story whose image differs between two runs of the same code as unstable', async () => {
@@ -555,13 +568,51 @@ describe('captureAll', () => {
       'tree:organisms-feed--slow',
       'select:templates-auth--primary',
       'tree:templates-auth--primary',
+      'recover',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
     ])
+  })
+
+  it('captures a story that timed out once more at the end of the run, on its own after a relaunch, and keeps what it then renders', async () => {
+    const { results, calls, store } = await run({ slowUntilRelaunch: ['molecules-button--primary'] })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), [
+      ['atoms-pill--time', 'captured', null],
+      ['molecules-button--primary', 'captured', null],
+      ['organisms-feed--never-renders', 'failed', 'timeout'],
+      ['organisms-feed--slow', 'captured', null],
+      ['templates-auth--primary', 'captured', null],
+    ])
+    assert.equal(store.read('ios', 'molecules-button--primary').status, 'captured')
+    // The story after one that rendered on its retry needs no relaunch.
+    assert.deepEqual(calls.slice(calls.lastIndexOf('tree:templates-auth--primary') + 1), [
+      'recover',
+      'select:molecules-button--primary',
+      'tree:molecules-button--primary',
+      'select:organisms-feed--never-renders',
+      'select:organisms-feed--never-renders',
+    ])
+  })
+
+  it('captures no story again at the end that failed for what the story does (a page that went elsewhere)', async () => {
+    const { results, calls } = await run({
+      stories: [STORIES[0], STORIES[1]],
+      refused: { 'atoms-pill--time': new StateFailedError('redirected', 'the page went to /en instead of /en/welcome') },
+    })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), [
+      ['atoms-pill--time', 'failed', 'redirected'],
+      ['molecules-button--primary', 'captured', null],
+    ])
+    assert.deepEqual(calls, ['select:atoms-pill--time', 'select:molecules-button--primary', 'tree:molecules-button--primary'])
   })
 
   it('relaunches the app every few stories to keep a long run healthy', async () => {
     const { calls } = await run({ restartEvery: 2 })
 
-    assert.equal(calls.filter((c) => c === 'recover').length, 2)
+    // Two to keep the run healthy, one before the end-of-run retry of the story that never renders.
+    assert.equal(calls.filter((c) => c === 'recover').length, 3)
     assert.equal(calls.indexOf('recover'), calls.indexOf('select:organisms-feed--never-renders') - 1)
   })
 

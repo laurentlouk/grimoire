@@ -1,8 +1,9 @@
 // grimoire · what the gate's tests share: the fixture app copied into a git repo of its own (its
 // toolchain linked from tools/sigma/node_modules), a hub over it with a capture of two iOS stories,
-// a fake capture that redraws what `--only` matches, and a fake gh.
+// a fake capture that redraws what `--only` matches, one that stops part way and resumes, and a fake gh.
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -103,6 +104,58 @@ export const fakeCapture = (dir, app, calls, suffix = 'pr', stories = STORY_IDS)
   const counts = { captured: shot.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: shot })
   return 0
+}
+
+/** The code version a capture of the app's HEAD records (capture/git.ts): its committed tree listed, hashed. */
+export const versionKeyOf = (app) => createHash('sha256').update(`${git(app, 'ls-tree', '-r', 'HEAD')}\n`).digest('hex').slice(0, 16)
+
+/**
+ * A capture as `sigma capture` runs it on the app's current code, the code version as it records it,
+ * that stops part way, as one does when the app stops answering. Its `n`th run takes at most
+ * `stops[n]` states (all, past the list), journalling each, and exits 1 if any was left; with
+ * `--resume` it skips the states the journal holds as captured from this code. Each state it takes
+ * is logged in `calls` as `took <id>`; its manifest holds every state of this code.
+ */
+export const stoppingCapture = (dir, app, calls, { stops = [], suffix = 'pr', stories = STORY_IDS } = {}) => {
+  let runs = 0
+  return async (args) => {
+    calls.push(args)
+    const versionKey = versionKeyOf(app)
+    const limit = stops[runs] ?? Infinity
+    runs += 1
+    const at = args.indexOf('--only')
+    const only = at >= 0 ? new RegExp(args[at + 1]) : null
+    const resume = args.includes('--resume')
+    let taken = 0
+    let left = false
+    for (const id of stories.filter((candidate) => only === null || only.test(candidate))) {
+      const file = path.join(dir, 'results', 'ios', `${id}.json`)
+      const journalled = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+      if (resume && journalled?.versionKey === versionKey && journalled.status === 'captured') continue
+      if (taken >= limit) {
+        left = true
+        continue
+      }
+      const entry = captured(id, `${id}@${suffix}`)
+      mkdirSync(path.join(dir, 'images'), { recursive: true })
+      writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
+      json(file, { ...entry, versionKey })
+      json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+      calls.push(`took ${id}`)
+      taken += 1
+    }
+    // As the capture leaves it when the app stops answering: the journal written, no manifest.
+    if (left) return 1
+    const shot = STORY_IDS.flatMap((id) => {
+      const file = path.join(dir, 'results', 'ios', `${id}.json`)
+      if (!existsSync(file)) return []
+      const { versionKey: key, ...entry } = JSON.parse(readFileSync(file, 'utf8'))
+      return key === versionKey ? [entry] : []
+    })
+    const counts = { captured: shot.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+    json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: shot })
+    return 0
+  }
 }
 
 /** A gh that answers `answer` (a list of PRs, as `gh pr list --json` prints them) and records its calls. */

@@ -34,6 +34,13 @@ test('the changed files are those that differ from the ref, committed or not, an
   writeFileSync(path.join(repo, 'outside.ts'), '1')
   assert.deepEqual(sigma.changedFiles(app, 'HEAD~1'), ['a.ts', 'b.ts', 'new.ts'])
   assert.deepEqual(sigma.changedFiles(app, 'HEAD'), ['b.ts', 'new.ts'])
+  // A path git would quote is read as the path itself, changed or new.
+  write('café.ts', '1')
+  git(app, 'add', 'café.ts')
+  git(repo, 'commit', '-qm', 'three')
+  write('café.ts', '2')
+  write('tab\tname.ts', '1')
+  assert.deepEqual(sigma.changedFiles(app, 'HEAD'), ['b.ts', 'café.ts', 'new.ts', 'tab\tname.ts'])
   assert.throws(() => sigma.changedFiles(app, 'nope'), /^Error: git cannot compare with nope: /)
 })
 
