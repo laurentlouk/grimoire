@@ -1,6 +1,8 @@
 # Seeing a change: Claude's designs in git, drawings of the delta, and Sigma that captures only what a change touches: design
 
-**Status:** draft, roasted 2026-12-09 with the owner. Five messages from the owner (M1 to M5). One question is still open (Q1, the gate's reach). Until it is answered, the gate keeps today's reach.
+**Status:** approved 2026-12-09. Roasted with the owner: five messages (M1 to M5), and one question still open (Q1, the gate's reach). Until it is answered, the gate keeps today's reach.
+
+**Plan:** `docs/plans/2026-12-09-seeing-a-change-plan.md`.
 
 **Builds on:**
 - `docs/specs/2026-12-04-sigma-design.md` (D2, D4, D12);
