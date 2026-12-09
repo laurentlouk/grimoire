@@ -1153,11 +1153,17 @@ Besides `graph.html`, the renderer (`lib/render.mjs`, `VIEWS`) writes three page
 | page | written by | tabs | what it draws |
 | --- | --- | --- | --- |
 | **Discovery** | `graph.mjs render --view discovery` → `<graph dir>/discovery.html` | Schemas and data models · Architecture · User flows | what exists today: no delta, no base, no overlay |
-| **Before it runs** | `scripts/change-review.mjs before` → `.grimoire/changes/<id>/before.html` | The plan, batch by batch · Data · Architecture · User flows | each batch's tasks and changes (now → planned), the reach the design recorded, the delta drawn over each model from the start, the user flows rules as the plan would leave them (`lib/flows-change.mjs` overlayFlows) |
-| **Built and drifted** | `scripts/change-review.mjs recap` → `.grimoire/changes/<id>/recap.html` | Built, and what drifted · Data · Architecture · User flows | the drift grouped by kind, each with what it means and what to do; each planned change's state and each reach entry's; the delta's states and the branch's unplanned changes drawn over each model |
+| **Before it runs** | `scripts/change-review.mjs before` → `.grimoire/changes/<id>/before.html` | The change, drawn · Data · Architecture · User flows | first the change as pictures: screens (a place for the designed screens), flow, data, and the architecture when it changes; the user flows rules as the plan would leave them; then, folded, each batch's tasks and changes (now → planned) and the reach the design recorded. The tabs draw the delta over each model (`lib/flows-change.mjs` overlayFlows) |
+| **Built and drifted** | `scripts/change-review.mjs recap` → `.grimoire/changes/<id>/recap.html` | Built, and what drifted · Data · Architecture · User flows | the drift first, grouped by kind, each with what it means and what to do; then planned against built, drawn; then, folded, each planned change's state and each reach entry's. The tabs draw the delta's states and the branch's unplanned changes over each model |
 
-- The review tab is `lib/review-view.mjs`.
-- Beside each review, `lib/review-svg.mjs` writes its diagrams as standalone SVG documents (own styles, light and dark, no script, under 128 KB): the user flows map with the plan or the result over it, and the tables the review touches with each planned change marked. grimoire-live's pane draws them.
+- The review tab is `lib/review-view.mjs`. It shows each drawing in a shadow root, so the drawing's styles and the page's never meet.
+- Beside each review, `lib/review-svg.mjs` writes its drawings as standalone SVG documents (own styles, light and dark, no script, under 128 KB). grimoire-live's pane draws them, and the page opens on them:
+  - `<kind>.flows-<map>.svg`: each changed state and step, one step either side, the rest of the map as a "+N states" mark;
+  - `<kind>.tables.svg`: the touched tables laid out as the Data tab lays them out, their foreign key neighbours in gray, the foreign key lines between them;
+  - `<kind>.arch.svg`: written only when the delta changes the architecture; the changed components and lines, one hop around them.
+- One colour and one shape per mark: green and a solid border for new, amber and a dot for changed, red and a strike-through for removed, gray for what is there and unchanged.
+- Each drawing also has a `today` form, with no change mark and nothing the change adds.
+- Over 128 KB a drawing drops its neighbours first, then names what it left out.
 - The pages read nothing back. An acknowledgement goes through grimoire-live's pane, `change-review.mjs ack`, or the page `graph.mjs serve` serves.
 
 ## User flows

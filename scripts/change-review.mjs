@@ -25,9 +25,10 @@
 // ack      writes who acknowledged it and when: into the delta for its changes (the same
 //          acknowledgement the graph page writes: who, when, the change's hash), and the report's own
 //          ack.json for the report as a whole
-// Each report also gets its own page, before.html or recap.html (render.mjs VIEWS: the plan or the drift,
-// then the Data, Architecture and User flows tabs with the delta drawn over them), and its diagrams as
-// standalone SVG files (review-svg.mjs: <kind>.flows-<map>.svg, <kind>.tables.svg) that grimoire-live's
+// Each report also gets its own page, before.html or recap.html (render.mjs VIEWS), opening on the change
+// drawn (screens, flow, data, architecture; the recap: the drift first), then the Data, Architecture
+// and User flows tabs with the delta drawn over them; and its drawings as standalone SVG files
+// (review-svg.mjs: <kind>.flows-<map>.svg, <kind>.tables.svg, <kind>.arch.svg) that grimoire-live's
 // pane draws where no page runs.
 // Reports live in <root>/.grimoire/changes/<id>/{before,recap}.{json,md,html} (and ack.json); `list`
 // prints them newest first, with what is still to acknowledge (what grimoire-live reads).
@@ -223,21 +224,34 @@ async function gather(root, { delta: deltaArg, base }) {
 }
 
 // ── the review's diagrams (review-svg.mjs): standalone SVG files beside the report ─────────────
-// The user flows maps with the plan (before) or the result (recap) over them, and the tables the
-// review touches with each change marked: what grimoire-live's pane draws, where no page runs.
-// → [{ kind: 'flows' | 'tables', title, file (beside the report), alt }]
+// The change as pictures, in D1's order (spec 2026-12-09): the user flows maps with the plan (before)
+// or the result (recap) over them, focused on the change; the tables the review touches with each
+// change marked and their foreign key neighbours in gray; the architecture, when the delta changes it.
+// What grimoire-live's pane draws where no page runs, and what the page opens on.
+// → [{ kind: 'flows' | 'tables' | 'arch', title, file (beside the report), alt, svg }]
 const ROW_MARK = {
   before: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'add' : i.op === 'remove' ? 'rm' : 'chg'),
   recap: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'pend' : i.op === 'remove' ? 'rm' : 'chg'),
 }
-export function tableCards(kind, items, unplanned, { model, baseModel = null, parseTarget }) {
+// Each card also carries its foreign keys (rels), and, unless `neighbours` is false, the tables one
+// foreign key away from a touched one follow as gray neighbours: their key columns and a count of the
+// rest (the Data tab's neighbour rule, data-view.mjs neighbours).
+export function tableCards(kind, items, unplanned, { model, baseModel = null, parseTarget, neighbours = true }) {
   const cards = new Map()
-  const find = (m, t) => { const st = (m && m.stores || []).find((x) => x.id.toLowerCase() === t.storeId.toLowerCase()); return st ? st.entities.find((e) => e.name.toLowerCase() === t.entity.toLowerCase()) || null : null }
+  const lower = (s) => String(s).toLowerCase()
+  const storeOf = (m, id) => (m && m.stores || []).find((x) => lower(x.id) === lower(id)) || null
+  const find = (m, t) => { const st = storeOf(m, t.storeId); return st ? st.entities.find((e) => lower(e.name) === lower(t.entity)) || null : null }
   const typeOf = (f) => (f.type && typeof f.type === 'object' ? f.type.raw || f.type.norm || '' : f.type || '')
-  const rowsOf = (e) => { const pk = new Set(((e.keys || []).find((k) => k.role === 'primary') || { parts: [] }).parts); return (e.fields || []).map((f) => ({ name: f.name, type: typeOf(f), nullable: f.nullable, pk: pk.has(f.name) })) }
+  const pkOf = (e) => new Set(((e.keys || []).find((k) => k.role === 'primary') || { parts: [] }).parts)
+  const rowsOf = (e) => { const pk = pkOf(e); return (e.fields || []).map((f) => ({ name: f.name, type: typeOf(f), nullable: f.nullable, pk: pk.has(f.name) })) }
+  // a relation as the drawing reads it, its target named as its store declares it
+  const relsOf = (list, st) => (Array.isArray(list) ? list : []).filter((r) => r && Array.isArray(r.columns) && r.columns.length && r.to).map((r) => {
+    const to = st ? st.entities.find((e) => lower(e.name) === lower(r.to)) : null
+    return { columns: r.columns, to: to ? to.name : String(r.to), toColumns: Array.isArray(r.toColumns) ? r.toColumns : [] }
+  })
   const card = (t) => {
-    const k = `${t.storeId}\0${t.entity.toLowerCase()}`
-    if (!cards.has(k)) { const e = find(model, t) || (kind === 'recap' ? null : null); cards.set(k, { store: t.storeId, name: e ? e.name : t.entity, isNew: !e, rows: e ? rowsOf(e) : [] }) }
+    const k = `${t.storeId}\0${lower(t.entity)}`
+    if (!cards.has(k)) { const e = find(model, t); cards.set(k, { store: t.storeId, name: e ? e.name : t.entity, isNew: !e, rows: e ? rowsOf(e) : [], rels: e ? relsOf(e.relations, storeOf(model, t.storeId)) : [] }) }
     return cards.get(k)
   }
   const label = (t) => (t.kind === 'field' ? t.el.name : t.kind === 'index' ? `index ${t.el.name}` : t.kind === 'key' ? `${t.el.role} key (${t.el.parts.join(', ')})` : t.kind === 'relation' ? `(${t.el.columns.join(', ')}) → ${t.el.to}` : t.entity)
@@ -247,9 +261,17 @@ export function tableCards(kind, items, unplanned, { model, baseModel = null, pa
     const c = card(t), mark = ROW_MARK[kind](i)
     const note = `${i.id}: ${i.op} · ${(i.detail || []).filter((d) => !/^why:/.test(d)).join(' · ') || (i.after ? JSON.stringify(i.after) : '')} · why: ${i.why}`
     if (t.kind === 'entity') {
-      if (c.isNew && i.after && Array.isArray(i.after.fields)) for (const f of i.after.fields) c.rows.push({ name: f.name, type: typeOf(f), nullable: f.nullable, mark, note })
-      else c.rows.forEach((r) => { r.mark = r.mark || mark; r.note = r.note || note })
+      if (c.isNew && i.after && Array.isArray(i.after.fields)) {
+        for (const f of i.after.fields) c.rows.push({ name: f.name, type: typeOf(f), nullable: f.nullable, mark, note })
+        c.rels.push(...relsOf(i.after.relations, storeOf(model, t.storeId)))
+      } else c.rows.forEach((r) => { r.mark = r.mark || mark; r.note = r.note || note })
       continue
+    }
+    if (t.kind === 'relation' && t.el && Array.isArray(t.el.columns) && t.el.columns.length) { // the line it adds, removes or changes
+      const [rel] = relsOf([t.el], storeOf(model, t.storeId))
+      const same = c.rels.find((r) => r.columns.join() === rel.columns.join() && lower(r.to) === lower(rel.to))
+      if (same) same.mark = mark
+      else c.rels.push({ ...rel, mark })
     }
     const name = label(t)
     const row = c.rows.find((r) => r.name.toLowerCase() === name.toLowerCase())
@@ -269,17 +291,36 @@ export function tableCards(kind, items, unplanned, { model, baseModel = null, pa
     if (row) Object.assign(row, { mark, note })
     else { const was = m[1] === '-' && find(baseModel, t); const f = was && t.kind === 'field' ? (was.fields || []).find((x) => x.name.toLowerCase() === t.el.name.toLowerCase()) : null; c.rows.push({ name, type: f ? typeOf(f) : '', nullable: f ? f.nullable : undefined, mark, note }) }
   }
-  return [...cards.values()]
+  const touched = [...cards.values()]
+  if (!neighbours) return touched
+  // one hop of foreign keys, either way, in the touched tables' own store
+  const near = new Map()
+  for (const c of touched) {
+    const st = storeOf(model, c.store)
+    if (!st) continue
+    for (const e of st.entities) {
+      const k = `${c.store}\0${lower(e.name)}`
+      if (cards.has(k) || near.has(k)) continue
+      const into = (e.relations || []).filter((r) => r && lower(r.to) === lower(c.name))
+      const from = c.rels.filter((r) => lower(r.to) === lower(e.name))
+      if (!into.length && !from.length) continue
+      const keys = new Set([...pkOf(e), ...into.flatMap((r) => r.columns || []), ...from.flatMap((r) => r.toColumns)])
+      const rows = rowsOf(e).filter((r) => keys.has(r.name))
+      near.set(k, { store: c.store, name: e.name, neighbour: true, rows, more: (e.fields || []).length - rows.length, rels: relsOf(e.relations, st) })
+    }
+  }
+  return [...touched, ...near.values()]
 }
 
 async function diagramsOf(kind, g, { base, dir }) {
   const out = []
-  const { flowsSvg, tablesSvg, MARK_WORD } = await import(path.join(GRAPH, 'review-svg.mjs'))
+  const { flowsSvg, tablesSvg, archSvg, overlayArch, MARK_WORD } = await import(path.join(GRAPH, 'review-svg.mjs'))
   const counts = (marks) => { const k = {}; for (const m of marks) if (m) k[m] = (k[m] || 0) + 1; return Object.entries(k).map(([m, n]) => `${n} ${MARK_WORD[m]}`).join('; ') }
   const word = kind === 'before' ? 'the plan over it' : 'what was built against the plan'
   const resolved = base && g.project.root ? (await import(path.join(GRAPH, 'data', 'base.mjs'))).resolveBase(g.project, { explicit: base }) : null
   const baseOk = resolved && !resolved.error ? resolved : null
-  // the user flows maps
+  const save = (d) => { writeAtomic(d.file, d.svg); out.push(d) }
+  // the user flows maps, focused on the change: each changed state and step, one step either side
   try {
     const { currentFlows, flowsAt, flowsDeltaStates, overlayFlows } = await import(path.join(GRAPH, 'flows-change.mjs'))
     const current = currentFlows(g.project)
@@ -291,15 +332,13 @@ async function diagramsOf(kind, g, { base, dir }) {
         const marks = [...Object.values(o.marks.states), ...o.marks.steps]
         if (!marks.some(Boolean)) continue
         const title = `${o.doc.title}: ${word}`
-        const svg = flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title })
+        const svg = flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title, focus: true })
         if (!svg) continue
-        const file = path.join(dir, `${kind}.flows-${o.map.replace(/[^A-Za-z0-9._-]+/g, '-')}.svg`)
-        writeAtomic(file, svg)
-        out.push({ kind: 'flows', title, file, alt: `${o.doc.title}, user flows: ${counts(marks)}` })
+        save({ kind: 'flows', title, file: path.join(dir, `${kind}.flows-${o.map.replace(/[^A-Za-z0-9._-]+/g, '-')}.svg`), alt: `${o.doc.title}, user flows: ${counts(marks)}`, svg })
       }
     }
   } catch {}
-  // the tables the review touches
+  // the tables the review touches, and one hop of foreign key neighbours in gray
   try {
     if (g.items.some((i) => i.part === 'data') || (kind === 'recap' && g.read.unplanned.some((u) => u.part === 'data'))) {
       const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
@@ -311,14 +350,26 @@ async function diagramsOf(kind, g, { base, dir }) {
       let baseModel = null
       if (kind === 'recap' && baseOk) { try { baseModel = (await (await import(path.join(GRAPH, 'data', 'base.mjs'))).modelAt(g.project, baseOk)).model } catch {} }
       const cards = tableCards(kind, g.items, g.read.unplanned, { model, baseModel, parseTarget })
-      if (cards.length) {
-        const title = `${cards.length === 1 ? 'The table' : `${cards.length} tables`} this ${kind === 'before' ? 'plan changes' : 'run changed'}: ${kind === 'before' ? 'now, and what is planned' : 'as built, against the plan'}`
+      const touched = cards.filter((c) => !c.neighbour), near = cards.length - touched.length
+      if (touched.length) {
+        const title = `${touched.length === 1 ? 'The table' : `${touched.length} tables`} this ${kind === 'before' ? 'plan changes' : 'run changed'}: ${kind === 'before' ? 'now, and what is planned' : 'as built, against the plan'}`
         const svg = tablesSvg(cards, { title })
-        if (svg) {
-          const file = path.join(dir, `${kind}.tables.svg`)
-          writeAtomic(file, svg)
-          out.push({ kind: 'tables', title, file, alt: `${cards.map((c) => c.name).join(', ')}: ${counts(cards.flatMap((c) => c.rows.map((r) => r.mark)))}` })
-        }
+        if (svg) save({ kind: 'tables', title, file: path.join(dir, `${kind}.tables.svg`), alt: `${touched.map((c) => c.name).join(', ')}: ${counts(touched.flatMap((c) => c.rows.map((r) => r.mark)))}${near ? `; ${near} neighbour${near === 1 ? '' : 's'} in gray` : ''}`, svg })
+      }
+    }
+  } catch {}
+  // the architecture, drawn only when the delta changes it: its changes and one hop around them
+  try {
+    const items = g.items.filter((i) => i.part === 'architecture')
+    if (items.length) {
+      const { currentDiagrams } = await import(path.join(GRAPH, 'arch-change.mjs'))
+      const ovs = overlayArch(currentDiagrams(g.project), items)
+      for (const o of ovs) {
+        const name = o.doc.title || 'Architecture', title = `${name}: ${word}`
+        const svg = archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title })
+        if (!svg) continue
+        const stem = ovs.length === 1 || !o.file ? '' : `-${path.basename(o.file).replace(/\.architecture\.json$/, '').replace(/[^A-Za-z0-9._-]+/g, '-')}`
+        save({ kind: 'arch', title, file: path.join(dir, `${kind}.arch${stem}.svg`), alt: `${name}, architecture: ${counts([...Object.values(o.marks.components), ...o.marks.connections])}`, svg })
       }
     }
   } catch {}
@@ -348,8 +399,9 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   }
   const dir = path.join(reportsDir(g.project.root), rid)
   mkdirSync(dir, { recursive: true })
-  // its diagrams, beside it: what the pane draws (their paths kept in the report)
-  r.diagrams = (await diagramsOf(kind, g, { base, dir })).map((d) => ({ ...d, file: path.basename(d.file) }))
+  // its diagrams, beside it: what the pane draws (their paths kept in the report) and what its page opens on
+  const drawn = await diagramsOf(kind, g, { base, dir })
+  r.diagrams = drawn.map(({ svg, ...d }) => ({ ...d, file: path.basename(d.file) }))
   writeAtomic(path.join(dir, `${kind}.json`), JSON.stringify(r, null, 2) + '\n')
   writeAtomic(path.join(dir, `${kind}.md`), markdown(r))
   // the page of its own: the before page (the plan, batch by batch, drawn over the models) or the after
@@ -357,7 +409,7 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   let page = null, pageWhy = null
   try {
     const { renderGraph } = await import(path.join(GRAPH, 'render.mjs'))
-    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: r, delta: g.file ? g.file.shown : null, base: base || null })
+    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: { ...r, drawings: drawn.map((d) => ({ kind: d.kind, title: d.title, alt: d.alt, svg: d.svg })) }, delta: g.file ? g.file.shown : null, base: base || null })
     page = path.join(dir, `${kind}.html`)
     writeAtomic(page, html)
   } catch (e) { pageWhy = e.message }

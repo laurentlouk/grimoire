@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.87.0 — the plan page opens on the change drawn: the flow around it, the touched tables with their foreign key neighbours, and the architecture when it changes
+
+The page that opens before a plan runs opened on a text list, batch by batch, and its drawings showed the whole model with the change lost in it. It now opens on pictures of the change, in one order: screens, flow, data, architecture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D1, D6, D7; slice 3 of 8).
+
+- **One colour and one shape per mark** (`MARK_FORM`, `tools/graph/lib/review-svg.mjs`). Green with a solid border is new, amber with a dot is changed, red with a strike-through is removed, gray is what is there and unchanged. A mark no longer rests on colour alone.
+- **The tables** (`tablesSvg`) are laid out as the Data tab lays them out (`layoutErd`). The touched tables come first. Their foreign key neighbours, one hop either way, follow in gray, with their key columns and a count of the rest. The foreign key lines run between the drawn tables, many to one. `tableCards` (`scripts/change-review.mjs`) adds the neighbours and each table's foreign keys, a planned relation's line included.
+- **The flow** (`flowsSvg({ focus })`) keeps each changed state and step and one step either side. The rest of the map is a "+N states" mark that names them in its tooltip.
+- **The architecture** (`archSvg`, new, with `overlayArch`) draws the delta's changes over the saved diagram: a proposed component and line added, a line to remove struck through. It keeps the change and one hop around it, the rest as "+N components". It is drawn only when the delta changes the architecture. With no saved diagram, the proposed components are drawn alone.
+- **Two forms per drawing**: `change`, the default, and `today`, with no change mark and nothing the change adds. The page shows the change. The videos will use both (slice 4).
+- **Over 128 KB** a drawing drops its neighbours first, then names what it left out on its last line.
+- **`change-review.mjs before` and `recap`** write `<kind>.arch.svg` beside `<kind>.flows-<map>.svg` and `<kind>.tables.svg`, and hand the same drawings to the page.
+- **`before.html` opens on the drawings** (`tools/graph/lib/review-view.mjs`, the tab now named "The change, drawn"). Screens come first, an empty place until the designs come (slice 6). Then the flow, the data, and the architecture when it changes. The user flows rules follow, and the batch-by-batch list folds under them. **`after.html`** opens on the drift, then planned against built drawn, with the batches folded. Each drawing sits in a shadow root, so its styles and the page's never meet.
+
+**Tests:** `tools/graph/tests/review-svg.test.mjs` (new) checks the pure drawings: the neighbours in gray and the foreign key lines between drawn tables only, each mark's colour and shape on tables and states, the flow's focus on a changed state and on a changed step, the architecture overlay and its focus, the size cap dropping neighbours first and naming them, the `today` form with no mark and nothing added, and escaping. `scripts/change-review.test.mjs` runs `before` on a repository with four tables, a diagram and a map: the three SVGs, the neighbours and lines, the focus, and the page's first view being the drawings in D1's order. `tools/graph/tests/pages.test.mjs` gains the architecture drawing and the page's order, before and after. Each fails on 0.85.0.
+
 ## 0.85.0 — the Sigma gate captures only what a PR changes, files added, deleted and renamed included; `sigma baseline --refresh` keeps main's baseline current without a whole capture; a stopped capture is resumed, not started over
 
 A PR that added a file, even a test, used to be captured whole, and main's baseline could only be recorded from a whole capture of main. Both now capture only what changed. And a gate whose capture stopped on a loaded machine started the next run from the first story again: it now resumes (spec D12, three decisions dated 2026-12-09).

@@ -10,6 +10,8 @@
 //    • on a real repository: `before` lists each batch's tasks and planned changes, all pending;
 //      `recap` against the base names what drifted; `ack` writes the acknowledgement into the delta
 //      (who, when, the change's hash) and the report's ack.json; `list` shows what is left
+//    • the change drawn: `before` writes the flow, the tables (with their foreign key neighbours) and
+//      the architecture as SVGs beside the report, and its page opens on them
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -199,6 +201,71 @@ console.log('\n3 · on a real repository: before, recap, ack, list')
       ok(run('ack', '--id', 'pay-1', '--all', '--change', 'f-pay').status === 2, '--all with --change is refused: one acknowledgement says what it covers')
       const { validateDelta } = await import('../tools/graph/lib/data/delta.mjs')
       ok(validateDelta({ schema: 1, spec: 's', data: [], architecture: [], flows: [{ id: '--all', op: 'add', target: 'state:x', after: { label: 'X' }, why: 'w', origin: 'planned' }] }).some((e) => /never starts with -/.test(e)), 'a change id that reads as an option (--all) never validates')
+    } finally { rmSync(P, { recursive: true, force: true }) }
+  }
+}
+
+console.log('\n4 · on a real repository: the change drawn, and the page opening on it')
+{
+  const { findDeps } = await import('../tools/graph/lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-drawn-')))
+    const REPO = path.basename(P)
+    const SCRIPT = path.join(HERE, 'change-review.mjs')
+    const GRAPH = path.join(HERE, '..', 'tools', 'graph', 'graph.mjs')
+    const env = { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+    const git = (...a) => { const r = spawnSync('git', ['-C', P, ...a], { encoding: 'utf8', env }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim() }
+    const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: true }); writeFileSync(path.join(P, p), typeof s === 'string' ? s : JSON.stringify(s, null, 2) + '\n') }
+    try {
+      put('src/app.js', 'export function app() { return 1 }\n')
+      put('db/migrations/0001_init.sql', [
+        'CREATE TABLE buyers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT, city TEXT);',
+        'CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, buyer_id INTEGER NOT NULL REFERENCES buyers(id), total INTEGER NOT NULL);',
+        'CREATE TABLE refunds (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id), amount INTEGER NOT NULL);',
+        'CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, what TEXT);',
+      ].join('\n') + '\n')
+      put('docs/architecture/shop.architecture.json', { schema: 1, title: 'shop', components: [{ id: 'web', label: 'Web', type: 'frontend' }, { id: 'app', label: 'App', type: 'backend', paths: ['src'] }, { id: 'db', label: 'Orders database', type: 'database' }, { id: 'mail', label: 'Mail', type: 'external' }], connections: [{ from: 'web', to: 'app', label: 'HTTP' }, { from: 'app', to: 'db', label: 'SQL' }, { from: 'mail', to: 'web', label: 'links' }] })
+      const ids = ['home', 'list', 'item', 'cart', 'pay', 'done']
+      put('docs/architecture/shop.flows.json', { schema: 1, title: 'shop', states: ids.map((id, i) => ({ id, label: id[0].toUpperCase() + id.slice(1), ...(i === 0 ? { start: true } : {}), ...(i === ids.length - 1 ? { end: true } : {}) })), steps: ids.slice(1).map((id, i) => ({ from: ids[i], to: id, label: `you go to ${id}` })), rules: [] })
+      put('docs/specs/2026-12-01-note-design.md', '# A note on each order\n')
+      const DELTA = 'docs/specs/2026-12-01-note.delta.json'
+      put(DELTA, { schema: 1, spec: 'docs/specs/2026-12-01-note-design.md',
+        data: [{ id: 'd-note', op: 'add', target: `${REPO}:db/migrations/orders.note`, after: { type: 'TEXT', nullable: true }, why: 'a note on the order', slice: 1, origin: 'planned' }],
+        architecture: [
+          { id: 'a-queue', op: 'add', target: 'component:queue', after: { label: 'Notes queue', type: 'messagebus' }, why: 'notes sent later', slice: 1, origin: 'planned' },
+          { id: 'a-send', op: 'add', target: 'connection:app->queue', after: { label: 'sends notes' }, why: 'the app queues them', slice: 1, origin: 'planned' },
+        ],
+        flows: [{ id: 'f-pay', op: 'change', target: 'state:pay', after: { label: 'Pay, with a note' }, why: 'the note is written while paying', slice: 1, origin: 'planned' }] })
+      git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'base')
+      const ix = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'index', '--root', P], { encoding: 'utf8', env })
+      ok(ix.status === 0, `the project indexes (${ix.stderr.trim().slice(-160)})`)
+      const b = spawnSync(process.execPath, [SCRIPT, 'before', '--root', P, '--delta', DELTA, '--id', 'note-1'], { encoding: 'utf8', env })
+      ok(b.status === 0, `before runs (${(b.stdout + b.stderr).trim().slice(0, 300)})`)
+      const dir = path.join(P, '.grimoire/changes/note-1')
+      const report = JSON.parse(readFileSync(path.join(dir, 'before.json'), 'utf8'))
+      eq(report.diagrams.map((d) => [d.kind, d.file]), [['flows', 'before.flows-shop.svg'], ['tables', 'before.tables.svg'], ['arch', 'before.arch.svg']], 'the three drawings beside the report, in the order the page shows them')
+      const svg = (f) => readFileSync(path.join(dir, f), 'utf8')
+      const all = (text, re) => [...text.matchAll(re)].map((m) => m[1])
+      const tb = svg('before.tables.svg'), fl = svg('before.flows-shop.svg'), ar = svg('before.arch.svg')
+      eq(all(tb, /<g class="([^"]+)" data-tbl="([^"]+)"/g).map((c, i) => `${c}:${all(tb, /data-tbl="([^"]+)"/g)[i]}`), ['tbl t-chg:orders', 'tbl nb:buyers', 'tbl nb:refunds'], 'the tables: the changed one, and its two foreign key neighbours in gray; a table no key joins is left out')
+      eq(all(tb, /data-fk="([^"]+)"/g).sort(), ['orders>buyers', 'refunds>orders'], 'the foreign key lines between them')
+      ok(/<g class="row-add">/.test(tb) && />note</.test(tb) && /\+ 3 more/.test(tb) && /\+ 1 more/.test(tb), 'the planned column marked to add; a neighbour shows its keys and counts the rest')
+      eq(all(fl, /data-id="([^"]+)"/g), ['cart', 'pay', 'done'], 'the flow: the changed state and one step either side')
+      ok(/>\+3 states</.test(fl), 'the rest of the map counted')
+      eq(all(ar, /<g class="([^"]*)" data-id="([^"]+)"/g), ['nb', 'nb', 'nb', 'm-prop'], 'the architecture: the new component green, what it joins and one hop around in gray')
+      eq(all(ar, /data-id="([^"]+)"/g), ['web', 'app', 'db', 'queue'], 'the change and one hop around it')
+      ok(/>\+1 component</.test(ar) && /left out: Mail/.test(ar), 'the rest of the diagram counted and named')
+      eq(report.diagrams.map((d) => d.alt), ['shop, user flows: 1 to change', 'orders: 1 to add; 2 neighbours in gray', 'shop, architecture: 2 proposed, not built'], 'each with words for a surface that draws no SVG')
+      const { stubPage, dataOf } = await import('../tools/graph/tests/data-kit.mjs')
+      const html = readFileSync(path.join(dir, 'before.html'), 'utf8')
+      eq(dataOf(html).view.review.drawings.map((d) => [d.kind, d.svg === svg(report.diagrams.find((x) => x.kind === d.kind).file)]), [['flows', true], ['tables', true], ['arch', true]], 'the page carries the same drawings')
+      const pg = await stubPage(html, '')
+      const rv = pg.find((n) => n.attrs && n.attrs.class === 'review')
+      eq([rv.kids[0].attrs.class, rv.kids[1].attrs.class], ['rvhead', 'rvdraw'], 'the page\'s first view is the drawings, under its heading')
+      eq(pg.all((n) => n.attrs && n.attrs['data-place']).map((n) => n.attrs['data-place']), ['screens', 'flow', 'data', 'architecture'], 'screens, flow, data, architecture, in that order')
+      ok(/No designed screen yet/.test(pg.textOf(pg.find((n) => n.attrs && n.attrs['data-place'] === 'screens'))), 'the screens: an empty place for now')
+      ok(pg.find((n) => n.tagName === 'DETAILS') && /The plan, batch by batch/.test(pg.textOf(pg.find((n) => n.tagName === 'DETAILS'))), 'the batch-by-batch list folded under the drawings')
     } finally { rmSync(P, { recursive: true, force: true }) }
   }
 }
