@@ -90,6 +90,7 @@
     { "name": "See the code", "layout": "hub", "skills": ["graph", "architecture", "data-model", "user-flows"] },
     { "name": "See the runs", "skills": ["logs"] },
     { "name": "See the design", "skills": ["sigma"] },
+    { "name": "Clean the code", "skills": ["unslop"] },
     { "name": "Brief the team", "skills": ["manager"] },
     { "name": "Write it so people read it", "skills": ["writing"] }
   ],
@@ -422,6 +423,15 @@
         "A goal in your own words: it reads the project's state and names one skill."
       ],
       "callsOn": []
+    },
+    "unslop": {
+      "tagline": "code that says what its comments said",
+      "when": [
+        "Comments restate the code, or AI slop crept in: needless casts, guards, catches, dead code.",
+        "Code drifted from the project's own architecture: it moves back, never to a new layer."
+      ],
+      "callsOn": ["<repo>-engineer", "reviewer"],
+      "next": "land"
     },
     "writing": {
       "tagline": "one idea per sentence, checked",

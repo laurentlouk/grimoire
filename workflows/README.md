@@ -824,7 +824,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     drained["PROJECT DRAINED\n(nothing pending anywhere, nothing in flight —\nevery task landed &amp; integrated on its repo's ONE run branch)"]
-    drained --> sweep["TERMINAL QUALITY SWEEP — per repo, all repos in PARALLEL\nSRE · human interface · a11y · privacy · security · store review · runtime (by TAG)\nsubject: the ENTIRE integrated run branch — cross-task consistency,\nthe assembled user flow, release-readiness\nfix ⇄ guard ⇄ re-review loop as above (fixes commit to the run branch)"]
+    drained --> sweep["TERMINAL QUALITY SWEEP — per repo, all repos in PARALLEL\nSRE · privacy · slop · human interface · a11y · security · store review · runtime (by TAG)\nsubject: the ENTIRE integrated run branch — cross-task consistency,\nthe assembled user flow, release-readiness\nfix ⇄ guard ⇄ re-review loop as above (fixes commit to the run branch)"]
     sweep -- "FAIL → TERMINAL_REVIEW_FAILED\nheld · replanner · gate NOT paid" --> replan["scheduler blocks → replanner\n(slot retries at the next full drain)"]
     sweep -- "PASS" --> sync["SYNC — only in the repo that holds the design's delta\nafter the repo's pending pushes · haiku, one fixed script, no lock\nbrings the remote's delta commits into the run branch\n(a fast-forward, or a merge that changes only the delta)\nevery git step capped at 60 s · its receipt journaled"]
     sync -- "SYNC ok · SYNC none · or no delta here" --> gate
