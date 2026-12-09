@@ -197,8 +197,9 @@ export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; a
  * the one native platform when they are all on it), drops the gone ones from its capture folder,
  * and carries the others over into the new code version. With no state to capture, nothing runs,
  * and the gone ones are dropped all the same. `resume`: the capture resumes one of this code that
- * stopped (gate/resume.ts). A capture that stops is resumed once (captureResumingOnce); one that
- * stops again is left where it stopped: `after` is then the manifest from before.
+ * stopped (gate/resume.ts); otherwise the selected states are taken out of the journal first. A
+ * capture that stops is resumed once (captureResumingOnce); one that stops again is left where it
+ * stopped: `after` is then the manifest from before.
  */
 export async function captureSelection(input: { hub: string; app: HubApp; selection: RecaptureSelection; capture: (args: string[]) => Promise<number>; log: (line: string) => void; resume?: boolean }): Promise<SelectionCapture> {
   const { hub, app, selection, capture, log } = input
@@ -214,6 +215,9 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   if (native.length === 1) args.push('--platform', native[0] ?? '')
   const added = selection.states.filter((state) => state.added === true).length
   log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
+  // Starting over, what the journal holds of the selection goes first: a capture that stops is resumed
+  // with only what it took, never a state an earlier capture of the same commit took before an edit.
+  if (input.resume !== true) forgetKeys(app.captureDir, keysOf(selection.states))
   const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before }

@@ -38,7 +38,7 @@ import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
 import { publishBoard, type Exec } from './publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, type RepoState } from './repo.ts'
-import { codeVersionOf, markCapture, resetForSelection, resumes } from './resume.ts'
+import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
 import { STAMP_FILE, formatStamp } from './stamp.ts'
 
 export type GateReport = {
@@ -184,6 +184,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     markCapture(app, versionKey, at)
     const done = await captureSelection({ hub: hubDir, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
+    endCapture(app)
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
@@ -194,9 +195,11 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
+    prepareWholeCapture(app, versionKey, resume)
     markCapture(app, versionKey, at)
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
+    endCapture(app)
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
       copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
       const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest

@@ -239,11 +239,15 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
 /** Failures a slow or loaded device causes rather than the story: a render or a tree that came too late, a screen still blank. */
 const RETRIED_AT_END: ReadonlySet<FailureClass> = new Set(['timeout', 'empty'])
 
+/** Retries at the end that fail in a row before the rest are left failed: the device is not recovering, and each costs a relaunch and a timeout. */
+const MAX_FAILED_RETRIES_IN_A_ROW = 5
+
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
  * stopped run resumes where it left off. A story that failed as a slow or loaded device fails
  * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
- * before it, unless the story retried just before it was captured.
+ * before it, unless the story retried just before it was captured. Once several retries in a row
+ * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
  */
 export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
   const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
@@ -329,12 +333,15 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
   // count again from here: the app is relaunched first.
   silent = 0
   let clean = false
+  let failedInARow = 0
   for (const [index, first] of results.entries()) {
+    if (failedInARow >= MAX_FAILED_RETRIES_IN_A_ROW) break
     if (first.status !== 'failed' || first.failure === null || !RETRIED_AT_END.has(first.failure.class)) continue
     const entry = stories[index] as CaptureStory
     if (deps.recover && !clean) await deps.recover()
     const result = await captureStory(entry, deps, before.get(entry.id) ?? null)
     clean = result.status === 'captured' && !(deps.relaunchAfterClip === true && result.clip !== null)
+    failedInARow = result.status === 'failed' ? failedInARow + 1 : 0
     stopIfSilent(result, entry.id)
     deps.store.write(result)
     results[index] = result

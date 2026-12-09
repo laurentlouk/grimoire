@@ -595,6 +595,15 @@ describe('captureAll', () => {
     ])
   })
 
+  it('stops retrying at the end once five retries in a row fail: the device is not recovering, so the rest stay failed', async () => {
+    const many = Array.from({ length: 8 }, (_, at) => story(`atoms-slow--s${at}`, `Atoms/Slow${at}`, 'S'))
+    const { results, calls } = await run({ stories: many, slowSelect: () => true })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), many.map((entry) => [entry.id, 'failed', 'timeout']))
+    // Each story asked twice in the run; then five retried, each after a relaunch, and no more.
+    assert.deepEqual(calls.slice(16), many.slice(0, 5).flatMap((entry) => ['recover', `select:${entry.id}`, `select:${entry.id}`]))
+  })
+
   it('captures no story again at the end that failed for what the story does (a page that went elsewhere)', async () => {
     const { results, calls } = await run({
       stories: [STORIES[0], STORIES[1]],

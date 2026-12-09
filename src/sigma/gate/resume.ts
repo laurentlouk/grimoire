@@ -7,17 +7,21 @@
 //  took, with the code version it took it from, and `sigma capture --resume` skips the ones of the
 //  same version. So the gate and `sigma baseline --refresh`:
 //   • mark the capture they start in an app's capture folder (`capture-run.json`): the code version,
-//     the capture config's hash. The next run of the same code with the same config resumes it:
-//     captured whole, with `--resume`; against the baseline, the folder is reset to the baseline all
-//     the same, then the states of the selection the stopped capture took from this code are put
-//     back, then `--resume`. Another capture config (another device, other settle times) starts
-//     over: the journal does not say which config took a state.
+//     the capture config's hash. The mark is taken off once the capture ends, so only one that
+//     stopped is resumed: the next run of the same code with the same config resumes it. Captured
+//     whole, with `--resume`; against the baseline, the folder is reset to the baseline all the
+//     same, then the states of the selection the stopped capture took from this code are put back,
+//     then `--resume`. Another capture config (another device, other settle times) starts over: the
+//     journal does not say which config took a state.
+//   • keep a result of this code version in the journal one a capture took, never one a board
+//     carried into it (recapture.ts, carryOver): a whole capture that starts over takes this code's
+//     results out of the journal first; one against the baseline starts from the baseline's.
 //   • resume a capture that stops once more in the same run (recapture.ts, captureResumingOnce)
 //     before they fail.
 
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { readGitInfo, type GitInfo } from '../capture/git.ts'
 import type { RunFn, StoryResult } from '../capture/types.ts'
@@ -65,6 +69,40 @@ export function markCapture(app: HubApp, versionKey: string, at: string): void {
   writeFileSync(markFile(app.captureDir), `${JSON.stringify(mark, null, 2)}\n`)
 }
 
+/** Takes the mark off once the capture ended: there is nothing to resume. */
+export function endCapture(app: HubApp): void {
+  rmSync(markFile(app.captureDir), { force: true })
+}
+
+/** A journal entry's result, null when there is none or it does not read. */
+const readResult = (file: string): StoryResult | null => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as StoryResult
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Before a capture of the app whole: starting over, every result of the code `versionKey` is taken
+ * out of the journal (with its tree), so that what it holds of this code is what this capture
+ * takes, never a result a board carried into it. Resuming, the journal is left as it is.
+ */
+export function prepareWholeCapture(app: HubApp, versionKey: string, resume: boolean): void {
+  if (resume) return
+  const results = path.join(app.captureDir, 'results')
+  if (!existsSync(results)) return
+  for (const platform of readdirSync(results)) {
+    const folder = path.join(results, platform)
+    if (!statSync(folder).isDirectory()) continue
+    for (const file of readdirSync(folder)) {
+      if (!file.endsWith('.json') || readResult(path.join(folder, file))?.versionKey !== versionKey) continue
+      rmSync(path.join(folder, file), { force: true })
+      rmSync(path.join(app.captureDir, 'trees', platform, file), { force: true })
+    }
+  }
+}
+
 /**
  * Resets the app's capture folder to the baseline for a capture of `selection`. Resuming, the states
  * of the selection that the stopped capture took from the code `versionKey` are put back in the
@@ -76,10 +114,9 @@ export function resetForSelection(app: HubApp, baselineDir: string, selection: R
   if (resume) {
     for (const key of new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))) {
       const resultFile = path.join(app.captureDir, 'results', `${key}.json`)
-      if (!existsSync(resultFile)) continue
+      const result = readResult(resultFile)
+      if (result === null || result.versionKey !== versionKey || result.status !== 'captured') continue
       const text = readFileSync(resultFile, 'utf8')
-      const result = JSON.parse(text) as StoryResult
-      if (result.versionKey !== versionKey || result.status !== 'captured') continue
       const treeFile = path.join(app.captureDir, 'trees', `${key}.json`)
       kept.push({ key, result: text, tree: existsSync(treeFile) ? readFileSync(treeFile, 'utf8') : null })
     }

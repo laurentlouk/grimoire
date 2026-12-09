@@ -7481,11 +7481,15 @@ const captureStory = async (entry, deps, previous) => {
 /** Failures a slow or loaded device causes rather than the story: a render or a tree that came too late, a screen still blank. */
 const RETRIED_AT_END = new Set(['timeout', 'empty'])
 
+/** Retries at the end that fail in a row before the rest are left failed: the device is not recovering, and each costs a relaunch and a timeout. */
+const MAX_FAILED_RETRIES_IN_A_ROW = 5
+
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
  * stopped run resumes where it left off. A story that failed as a slow or loaded device fails
  * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
- * before it, unless the story retried just before it was captured.
+ * before it, unless the story retried just before it was captured. Once several retries in a row
+ * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
  */
 const captureAll = async (deps) => {
   const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
@@ -7571,12 +7575,15 @@ const captureAll = async (deps) => {
   // count again from here: the app is relaunched first.
   silent = 0
   let clean = false
+  let failedInARow = 0
   for (const [index, first] of results.entries()) {
+    if (failedInARow >= MAX_FAILED_RETRIES_IN_A_ROW) break
     if (first.status !== 'failed' || first.failure === null || !RETRIED_AT_END.has(first.failure.class)) continue
     const entry = stories[index]
     if (deps.recover && !clean) await deps.recover()
     const result = await captureStory(entry, deps, before.get(entry.id) ?? null)
     clean = result.status === 'captured' && !(deps.relaunchAfterClip === true && result.clip !== null)
+    failedInARow = result.status === 'failed' ? failedInARow + 1 : 0
     stopIfSilent(result, entry.id)
     deps.store.write(result)
     results[index] = result
@@ -11374,8 +11381,9 @@ async function captureResumingOnce(input) {
  * the one native platform when they are all on it), drops the gone ones from its capture folder,
  * and carries the others over into the new code version. With no state to capture, nothing runs,
  * and the gone ones are dropped all the same. `resume`: the capture resumes one of this code that
- * stopped (gate/resume.ts). A capture that stops is resumed once (captureResumingOnce); one that
- * stops again is left where it stopped: `after` is then the manifest from before.
+ * stopped (gate/resume.ts); otherwise the selected states are taken out of the journal first. A
+ * capture that stops is resumed once (captureResumingOnce); one that stops again is left where it
+ * stopped: `after` is then the manifest from before.
  */
 async function captureSelection(input) {
   const { hub, app, selection, capture, log } = input
@@ -11391,6 +11399,9 @@ async function captureSelection(input) {
   if (native.length === 1) args.push('--platform', native[0] ?? '')
   const added = selection.states.filter((state) => state.added === true).length
   log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
+  // Starting over, what the journal holds of the selection goes first: a capture that stops is resumed
+  // with only what it took, never a state an earlier capture of the same commit took before an edit.
+  if (input.resume !== true) forgetKeys(app.captureDir, keysOf(selection.states))
   const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
   // A failed run may have stopped anywhere: nothing is carried over from it.
   if (exit !== 0) return { ran: true, exit, before, after: before }
@@ -11983,11 +11994,15 @@ async function publishBoard({ target, out, name, exec }) {
 //  took, with the code version it took it from, and `sigma capture --resume` skips the ones of the
 //  same version. So the gate and `sigma baseline --refresh`:
 //   • mark the capture they start in an app's capture folder (`capture-run.json`): the code version,
-//     the capture config's hash. The next run of the same code with the same config resumes it:
-//     captured whole, with `--resume`; against the baseline, the folder is reset to the baseline all
-//     the same, then the states of the selection the stopped capture took from this code are put
-//     back, then `--resume`. Another capture config (another device, other settle times) starts
-//     over: the journal does not say which config took a state.
+//     the capture config's hash. The mark is taken off once the capture ends, so only one that
+//     stopped is resumed: the next run of the same code with the same config resumes it. Captured
+//     whole, with `--resume`; against the baseline, the folder is reset to the baseline all the
+//     same, then the states of the selection the stopped capture took from this code are put back,
+//     then `--resume`. Another capture config (another device, other settle times) starts over: the
+//     journal does not say which config took a state.
+//   • keep a result of this code version in the journal one a capture took, never one a board
+//     carried into it (recapture.ts, carryOver): a whole capture that starts over takes this code's
+//     results out of the journal first; one against the baseline starts from the baseline's.
 //   • resume a capture that stops once more in the same run (recapture.ts, captureResumingOnce)
 //     before they fail.
 
@@ -12027,6 +12042,40 @@ function markCapture(app, versionKey, at) {
   writeFileSync(markFile(app.captureDir), `${JSON.stringify(mark, null, 2)}\n`)
 }
 
+/** Takes the mark off once the capture ended: there is nothing to resume. */
+function endCapture(app) {
+  rmSync(markFile(app.captureDir), { force: true })
+}
+
+/** A journal entry's result, null when there is none or it does not read. */
+const readResult = (file) => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Before a capture of the app whole: starting over, every result of the code `versionKey` is taken
+ * out of the journal (with its tree), so that what it holds of this code is what this capture
+ * takes, never a result a board carried into it. Resuming, the journal is left as it is.
+ */
+function prepareWholeCapture(app, versionKey, resume) {
+  if (resume) return
+  const results = path.join(app.captureDir, 'results')
+  if (!existsSync(results)) return
+  for (const platform of readdirSync(results)) {
+    const folder = path.join(results, platform)
+    if (!statSync(folder).isDirectory()) continue
+    for (const file of readdirSync(folder)) {
+      if (!file.endsWith('.json') || readResult(path.join(folder, file))?.versionKey !== versionKey) continue
+      rmSync(path.join(folder, file), { force: true })
+      rmSync(path.join(app.captureDir, 'trees', platform, file), { force: true })
+    }
+  }
+}
+
 /**
  * Resets the app's capture folder to the baseline for a capture of `selection`. Resuming, the states
  * of the selection that the stopped capture took from the code `versionKey` are put back in the
@@ -12038,10 +12087,9 @@ function resetForSelection(app, baselineDir, selection, versionKey, resume) {
   if (resume) {
     for (const key of new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))) {
       const resultFile = path.join(app.captureDir, 'results', `${key}.json`)
-      if (!existsSync(resultFile)) continue
+      const result = readResult(resultFile)
+      if (result === null || result.versionKey !== versionKey || result.status !== 'captured') continue
       const text = readFileSync(resultFile, 'utf8')
-      const result = JSON.parse(text)
-      if (result.versionKey !== versionKey || result.status !== 'captured') continue
       const treeFile = path.join(app.captureDir, 'trees', `${key}.json`)
       kept.push({ key, result: text, tree: existsSync(treeFile) ? readFileSync(treeFile, 'utf8') : null })
     }
@@ -12277,6 +12325,7 @@ async function gateApp(app, hubDir, out, others, options, report) {
     markCapture(app, versionKey, at)
     const done = await captureSelection({ hub: hubDir, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
+    endCapture(app)
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
@@ -12287,9 +12336,11 @@ async function gateApp(app, hubDir, out, others, options, report) {
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
     rmSync(recaptureRecordFile(app.captureDir), { force: true })
+    prepareWholeCapture(app, versionKey, resume)
     markCapture(app, versionKey, at)
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
+    endCapture(app)
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
       copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
       const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
@@ -12367,6 +12418,7 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
     markCapture(app, version.versionKey, at)
     const done = await captureSelection({ hub: hub.hub, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): its baseline stays at ${from.slice(0, 7)}`
+    endCapture(app)
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
     if (done.after.commit !== to) restampCapture(app.captureDir, version)
     const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
@@ -12387,9 +12439,11 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
         : `${app.name}: ${ref} changed ${someFiles(against.unaccounted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
     )
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
+    prepareWholeCapture(app, version.versionKey, resume)
     markCapture(app, version.versionKey, at)
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
+    endCapture(app)
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })
@@ -13265,4 +13319,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e028e2167eea724019447b1ea6f4af73b72cbb7a1b0516cbeba4c641d78e1c5f · body 31681e0a3925dbe475be5c6aed050d347fa30b3e0d59ad7ed6748ac279e4ab5c · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/resume.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/gate/refresh.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d83ef5249900f37db0f37f5d355fe9139d65bca7add1d4430978a7fec842854e · body 713a9346afff8324b1ba5f298774d815c414a0dadef7405a727a3cdce158938a · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/recapture.ts src/sigma/data/record-command.ts src/sigma/gate/lock.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/baseline.ts src/sigma/gate/publish.ts src/sigma/gate/resume.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/gate/refresh.ts src/sigma/cli.ts · do not edit: npm run build

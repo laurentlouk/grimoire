@@ -332,6 +332,38 @@ test('without a baseline, a gate whose capture stopped is resumed by the next ru
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
 })
 
+/** A PR whose change reaches the tabs alone, gated once against the baseline: the Pill is carried into the PR's code version, never captured from it. */
+async function gatedOnce() {
+  const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
+  const pr = await prOnBaseline({ change: (root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n') })
+  const report = await sigma.runGate({ hub: pr.hub, ...gateOptions({ capture: stoppingCapture(pr.dir, pr.app, []) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  rmSync(path.join(pr.app, '.sigma-green'))
+  // The baseline gone (removed, or moved so that reach cannot decide): the same code is captured whole next.
+  rmSync(path.join(pr.out, 'baseline'), { recursive: true })
+  return pr
+}
+
+test('a capture that ended is not resumed: the next run of the same code takes every state again, not the ones a board carried into its code version', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await gatedOnce()
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(calls, [captureArgs(hub, app), 'took atoms-pill--time', 'took molecules-toggletabs--first-active'])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+})
+
+test('a whole capture that starts over and stops is resumed with only what it took: a state carried into its code version earlier is taken again', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await gatedOnce()
+  const calls = []
+  // It stops before taking anything, then is resumed in the run.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, calls, { stops: [0] }) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  const args = captureArgs(hub, app)
+  assert.deepEqual(calls, [args, [...args, '--resume'], 'took atoms-pill--time', 'took molecules-toggletabs--first-active'])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+})
+
 test('changesSince names each change against a commit with git\'s status, a rename with the name it had; textAt reads a file as it was at a commit', () => {
   const app = appRepo()
   const main = git(app, 'rev-parse', 'HEAD')

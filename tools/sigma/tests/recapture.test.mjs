@@ -78,8 +78,8 @@ function writeHub() {
 
 /**
  * A capture as a real one runs after the edit: every story `--only` matches redrawn with a new
- * image and journalled under the new code version, and the manifest written from the journal's
- * results of that version alone (capture/manifest.ts), so it holds only those.
+ * image and journalled under the new code version, its tree with it, and the manifest written from
+ * the journal's results of that version alone (capture/manifest.ts), so it holds only those.
  */
 const fakeCapture = (dir, calls) => async (args) => {
   calls.push(args)
@@ -89,6 +89,8 @@ const fakeCapture = (dir, calls) => async (args) => {
   for (const entry of redrawn) {
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
     writeFileSync(path.join(dir, 'results', 'ios', `${entry.id}.json`), JSON.stringify({ ...entry, versionKey: 'v2' }))
+    mkdirSync(path.join(dir, 'trees', 'ios'), { recursive: true })
+    writeFileSync(path.join(dir, entry.tree), JSON.stringify({ storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } }))
   }
   const counts = { captured: redrawn.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...manifest, commit: 'beef', treeHash: 'tree2', dirty: true, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories: redrawn }))
@@ -203,6 +205,39 @@ test('a recapture warns when a changed file no state reaches may still change wh
   assert.equal(dry.stderr, `sigma recapture: ${lines[0]}\n`)
   const states = run(['states', '--hub', hub, '--files', 'package.json'])
   assert.deepEqual(JSON.parse(states.stdout), { mobile: { changed: ['package.json'], states: [], gone: [], unreached: ['package.json'], unmapped: [], mayRender: ['package.json'] } })
+})
+
+test('a capture that stops is resumed once, and takes again every state it was asked for: one an earlier recapture of the same commit took, before the last edit, is not kept', { skip: NEEDS_DEPS }, async () => {
+  const { hub, dir } = writeHub()
+  await sigma.runHubBuild({ hub })
+  // An earlier recapture of this commit (the tree dirty) took the Pill: journalled under the code version a capture records now.
+  const pillFile = path.join(dir, 'results', 'ios', 'atoms-pill--time.json')
+  writeFileSync(pillFile, JSON.stringify({ ...JSON.parse(readFileSync(pillFile, 'utf8')), image: { hash: 'pill0', width: 4, height: 4 }, versionKey: 'v2' }))
+  writeFileSync(path.join(dir, 'images', 'pill0.png'), testPng(4, 4, () => [0, 255, 0, 255]))
+  const calls = []
+  const redraw = fakeCapture(dir, [])
+  let runs = 0
+  // It stops before taking anything; resumed, it skips what the journal holds as captured from this code, as a real capture does.
+  const capture = async (args) => {
+    calls.push(args)
+    runs += 1
+    if (runs === 1) return 1
+    const only = new RegExp(args[args.indexOf('--only') + 1])
+    const kept = ['atoms-pill--time', 'molecules-toggletabs--first-active'].filter((id) => {
+      const file = path.join(dir, 'results', 'ios', `${id}.json`)
+      return existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).versionKey === 'v2'
+    })
+    const taken = ['atoms-pill--time', 'molecules-toggletabs--first-active'].filter((id) => only.test(id) && !kept.includes(id))
+    calls.push(...taken.map((id) => `took ${id}`))
+    return redraw([...args.slice(0, args.indexOf('--only')), '--only', `^(?:${taken.join('|')})$`])
+  }
+  const lines = []
+  const report = await sigma.runRecapture({ hub, app: 'mobile', since: 'HEAD', files: ['components/atoms/pill/pill.tsx'], dryRun: false, capture, now: () => AT, log: (line) => lines.push(line) })
+  const args = ['capture', '--hub', hub, '--app', FIXTURE_APP, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), '--only', '^(?:atoms-pill--time|molecules-toggletabs--first-active)$', '--platform', 'ios']
+  assert.deepEqual(calls, [args, [...args, '--resume'], 'took atoms-pill--time', 'took molecules-toggletabs--first-active'])
+  assert.ok(lines.includes('mobile: the capture stopped (exit 1): resuming it once, keeping what it took'), lines.join('\n'))
+  assert.deepEqual(report.apps.map(({ name, captured, exit }) => ({ name, captured, exit })), [{ name: 'mobile', captured: true, exit: 0 }])
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')).stories.map((entry) => [entry.id, entry.image.hash]), [['atoms-pill--time', 'pill1-after'], ['molecules-toggletabs--first-active', 'tabs1-after']])
 })
 
 test('a capture that fails records nothing and rebuilds nothing: the report carries its exit code', { skip: NEEDS_DEPS }, async () => {

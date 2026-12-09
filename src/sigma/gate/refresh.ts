@@ -32,7 +32,7 @@ import { selectAgainstBaseline } from './against.ts'
 import { readBaseline, recordBaseline } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { repoState } from './repo.ts'
-import { codeVersionOf, markCapture, resetForSelection, resumes } from './resume.ts'
+import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resetForSelection, resumes } from './resume.ts'
 
 /** An app whose baseline was refreshed from `from` to `to`: captured again where the change reaches (those states, and the gone ones dropped), or whole. */
 export type RefreshedApp = { name: string; refreshed: string; from: string; to: string } & ({ mode: 'recapture'; captured: string[]; gone: string[] } | { mode: 'whole' })
@@ -95,6 +95,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
     markCapture(app, version.versionKey, at)
     const done = await captureSelection({ hub: hub.hub, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): its baseline stays at ${from.slice(0, 7)}`
+    endCapture(app)
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
     if (done.after.commit !== to) restampCapture(app.captureDir, version)
     const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
@@ -115,9 +116,11 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
         : `${app.name}: ${ref} changed ${someFiles(against.unaccounted)} since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
     )
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
+    prepareWholeCapture(app, version.versionKey, resume)
     markCapture(app, version.versionKey, at)
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
+    endCapture(app)
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })
