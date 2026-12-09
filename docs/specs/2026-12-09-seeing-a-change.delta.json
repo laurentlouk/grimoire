@@ -479,6 +479,54 @@
         "at": "2026-12-09T23:32:15.386Z",
         "hash": "05c52bfb2774b5f1"
       }
+    },
+    {
+      "id": "R28",
+      "target": "file:src/sigma/recapture.ts",
+      "disposition": "change",
+      "why": "S2 needs it: --baseline <hub> starts a worktree's board from main's baseline. A prototype's worktree has an empty capture folder, so D13's recapture over the baseline could not run there.",
+      "slice": 2,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R29",
+      "target": "file:src/sigma/cli.ts",
+      "disposition": "change",
+      "why": "S2: the --baseline <hub> flag on sigma states and sigma recapture.",
+      "slice": 2,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R30",
+      "target": "file:skills/sigma/SKILL.md",
+      "disposition": "change",
+      "why": "S2: documents --baseline <hub>.",
+      "slice": 2,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R31",
+      "target": "file:src/reel/facts-in.ts",
+      "disposition": "change",
+      "why": "S2: video in asks each worktree for the preview. After a preview recapture, a whole reach names every stale state, each without a picture.",
+      "slice": 2,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R32",
+      "target": "file:src/reel/facts-out.ts",
+      "disposition": "change",
+      "why": "S2: the mark of video out's new preview-left row.",
+      "slice": 2,
+      "origin": "unplanned"
+    },
+    {
+      "id": "R33",
+      "target": "def:tools/reel/reel.mjs#inVariantScreens",
+      "disposition": "change",
+      "why": "The built bundle of src/reel/facts-in.ts (R31), rebuilt by npm run build, never edited.",
+      "slice": 2,
+      "origin": "unplanned"
     }
   ]
 }
