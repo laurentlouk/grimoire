@@ -17,7 +17,15 @@ A recapture took every state a change reached, on both platforms: for a shared c
 - **Without `--preview` or `--platform`,** `states` and `recapture` select as before. The gate is unchanged (Q1 is open).
 - **Docs:** `skills/sigma/SKILL.md` gains the preview and the timing, and its evals a preview request. The architecture diagram draws Sigma (docs drift: it shipped without a component).
 
-**Tests:** in `tools/sigma/tests/`, `reach.test.mjs` checks the order and the cap with what is left, a barrel's importer the preview leaves out and file reach takes, a util through file reach, a token file capped, named states (one unknown), a component shown nowhere, a catalog that could not be rebuilt, and a selection narrowed to one platform. `recapture.test.mjs` checks a preview recapture end to end (the capture's arguments, the record's `left`, `stale` and `timing`, the stale state off the new board), a saved catalog older than the code, a rebuild that fails, the CLI's JSON and usage, and the hub's preview settings. `mcp.test.mjs` and `capture-manifest.test.mjs` check the timing. Each fails on 0.86.1.
+**Tests:** in `tools/sigma/tests/`, `reach.test.mjs` checks the order and the cap with what is left, a barrel's importer the preview leaves out and file reach takes, a util through file reach, a token file capped, named states (one unknown), a component shown nowhere, a catalog that could not be rebuilt, and a selection narrowed to one platform. `recapture.test.mjs` checks a preview recapture end to end (the capture's arguments, the record's `left`, `stale` and `timing`, the stale state off the new board), a saved catalog older than the code, a rebuild that fails, the CLI's JSON and usage, and the hub's preview settings. `mcp.test.mjs` and `capture-manifest.test.mjs` check the timing. Each fails on 0.86.2.
+## 0.86.2 — unslop's scan no longer counts the rest of a file as one comment after a regex or a multi-line string holding "/*"
+
+0.86.1 taught the scan that a `/*` left open after code opens a block comment. Its review found two inputs where that opener is no comment, and nothing closes it, so the rest of the file counted as comment lines.
+
+- **After a `/` on its line, a `/*` opens no block.** That covers a regex such as `s.replace(/\/*$/, '')`, and a division. A real block comment after a division is missed: missing one costs less than counting a whole file wrong.
+- **An opener whose block reaches the end of the file unclosed is undone.** A `/*` inside a multi-line template or raw string, its opening quote on an earlier line, looks like code to one line. The file is counted again with that opener ignored, at most 20 times per file. A block that closes still counts.
+- **Tests**: two new cases (a regex, and two unclosed openers after a real block): 25 in all.
+
 ## 0.86.1 — unslop's scan refuses a dashed value, reads every path, and sees more block comments; the skill never guesses a base or a re-review rule
 
 The five follow-ups the 0.86.0 review left open.
