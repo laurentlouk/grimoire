@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.86.2 — unslop's scan no longer counts the rest of a file as one comment after a regex or a multi-line string holding "/*"
+
+0.86.1 taught the scan that a `/*` left open after code opens a block comment. Its review found two inputs where that opener is no comment, and nothing closes it, so the rest of the file counted as comment lines.
+
+- **After a `/` on its line, a `/*` opens no block.** That covers a regex such as `s.replace(/\/*$/, '')`, and a division. A real block comment after a division is missed: missing one costs less than counting a whole file wrong.
+- **An opener whose block reaches the end of the file unclosed is undone.** A `/*` inside a multi-line template or raw string, its opening quote on an earlier line, looks like code to one line. The file is counted again with that opener ignored, at most 20 times per file. A block that closes still counts.
+- **Tests**: two new cases (a regex, and two unclosed openers after a real block): 25 in all.
+
 ## 0.86.1 — unslop's scan refuses a dashed value, reads every path, and sees more block comments; the skill never guesses a base or a re-review rule
 
 The five follow-ups the 0.86.0 review left open.
