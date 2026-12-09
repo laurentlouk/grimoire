@@ -83,6 +83,23 @@ const MID = [
 ].join('\n')
 eq(pick(scanText(MID, 'slash'), ['code', 'comment']), { code: 6, comment: 2 }, 'a /* after code opens a block; one in a string, after a line comment or closed on its line does not')
 
+// 5d. what is no block comment: a "/*" after a "/" (a regex), and one that reaches the end of the file unclosed
+const REGEX = ["const trimmed = s.replace(/\\/*$/, '')", 'const next = 1', 'const last = 2'].join('\n')
+eq(pick(scanText(REGEX, 'slash'), ['code', 'comment']), { code: 3, comment: 0 }, 'a /* after a "/" on its line (a regex) opens no block')
+const UNCLOSED = [
+  'const a = 1; /* a real block',
+  'still inside',
+  '*/',
+  'const sql = `',
+  '  select * from t /* hint',
+  '`',
+  'const more = `',
+  '  x /* again',
+  '`',
+  'export const end = 2',
+].join('\n')
+eq(pick(scanText(UNCLOSED, 'slash'), ['code', 'comment']), { code: 8, comment: 2 }, 'openers that reach the end of the file unclosed are undone, one after the other; a block that closes still counts')
+
 // 6. ranking modules
 const f = (path, comment, signals) => ({ path, code: 100, comment, doc: 0, commentedOut: signals, narration: 0, markers: 0, suppressions: 0, escapes: 0 })
 const ranked = rankDirs([f('a/x.ts', 10, 0), f('a/y.ts', 0, 2), f('b/z.ts', 30, 0)], new Map([['a/x.ts', 3]]))

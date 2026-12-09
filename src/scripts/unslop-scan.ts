@@ -15,7 +15,9 @@
 //
 // It counts by line, not by parsing. A comment that starts after code on its line is a trailing comment,
 // not a comment line, but a block comment it opens and leaves open makes the next lines comment lines.
-// The numbers rank files; they prove nothing about one comment.
+// Such an opener is ignored after a "/" on its line (a regex, a division), and when its block reaches the
+// end of the file unclosed: a real block comment closes. The numbers rank files; they prove nothing about
+// one comment.
 //
 // Per file: code lines, comment lines (doc comments included) and doc-comment lines, and five signals:
 //   commentedOut  comment lines that read as code
@@ -40,13 +42,14 @@ export interface DirScan extends Counts { dir: string; files: number; changes: n
 export interface ScanResult { root: string; base: string | null; files: FileScan[]; skipped: number; totals: Counts & { files: number; signals: number }; dirs: DirScan[] }
 interface Syntax { line: string[]; block: [string, string] | null; doc: RegExp | null; docstrings?: boolean; blockAtLineStart?: boolean }
 interface Options { paths: string[]; root: string; base: string | null; top: number; json: boolean }
-interface OpenBlock { close: string; doc: boolean; atLineStart: boolean }
+interface OpenBlock { close: string; doc: boolean; atLineStart: boolean; openedAfterCodeAt: number | null }
 
 const USAGE = 'usage: node scripts/unslop-scan.mjs [<path>…] [--root <repo>] [--base <ref>] [--top <n>] [--json]'
 export const SIGNALS: readonly Signal[] = ['commentedOut', 'narration', 'markers', 'suppressions', 'escapes']
 export const SIGNAL_WEIGHT = 5
 export const CHURN_DAYS = 180
 const MAX_BYTES = 2_000_000
+const MAX_FALSE_OPENS = 20
 const COUNT_KEYS: readonly (keyof Counts)[] = ['code', 'comment', 'doc', 'commentedOut', 'narration', 'markers', 'suppressions', 'escapes']
 
 const SLASH: Syntax = { line: ['//'], block: ['/*', '*/'], doc: /^(\/\/\/(?!\/)|\/\/!|\/\*\*(?!\/))/ }
@@ -105,24 +108,41 @@ const stripToken = (s: string, tokens: string[]): string => {
   return token ? s.slice(token.length).replace(/^[/!*-]*/, '').trim() : s
 }
 
-/** A block comment opened after code and left open, outside a string or a line comment as far as a line can tell. */
+/**
+ * A block comment opened after code and left open, as far as one line can tell: not after a line comment,
+ * not inside a string, and not after a "/" (a regex such as /\/*$/, or a division). Missing a comment costs
+ * less than counting the rest of a file as one.
+ */
 function opensBlockAfterCode(line: string, syntax: Syntax): boolean {
   if (!syntax.block || syntax.blockAtLineStart) return false
   const [open, close] = syntax.block
   const at = line.lastIndexOf(open)
   if (at <= 0 || line.includes(close, at + open.length)) return false
   const before = line.slice(0, at)
-  if (syntax.line.some((token) => before.includes(token))) return false
+  if (before.includes('/') || syntax.line.some((token) => before.includes(token))) return false
   return ['"', "'", '`'].every((quote) => before.split(quote).length % 2 === 1)
 }
 
 const emptyCounts = (): Counts => ({ code: 0, comment: 0, doc: 0, commentedOut: 0, narration: 0, markers: 0, suppressions: 0, escapes: 0 })
 
-/** Counts one file's lines. `escapes` turns on the TypeScript cast checks. */
+/**
+ * Counts one file's lines. `escapes` turns on the TypeScript cast checks. A block opened after code that
+ * reaches the end of the file unclosed was no comment (a multi-line string holding "/*"): the file is
+ * counted again with that opener ignored.
+ */
 export function scanText(text: string, lang: Lang, { escapes = false }: { escapes?: boolean } = {}): Counts {
+  const ignored = new Set<number>()
+  for (;;) {
+    const { counts, unclosedAt } = countLines(text, lang, escapes, ignored)
+    if (unclosedAt === null || ignored.size >= MAX_FALSE_OPENS) return counts
+    ignored.add(unclosedAt)
+  }
+}
+
+function countLines(text: string, lang: Lang, escapes: boolean, ignored: ReadonlySet<number>): { counts: Counts; unclosedAt: number | null } {
   const syntax = SYNTAX[lang]
   const counts = emptyCounts()
-  if (!syntax) return counts
+  if (!syntax) return { counts, unclosedAt: null }
   const [blockOpen, blockClose] = syntax.block ?? ['', '']
   let inBlock: OpenBlock | null = null
   let codeSeen = false
@@ -134,7 +154,7 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
     if (!isDoc && looksLikeCode(body)) counts.commentedOut++
     if (!isDoc && NARRATION.test(body)) counts.narration++
   }
-  text.split('\n').forEach((raw, index) => {
+  for (const [index, raw] of text.split('\n').entries()) {
     const s = raw.trim()
     if (SUPPRESSIONS.some((re) => re.test(raw))) counts.suppressions++
     if (inBlock) {
@@ -142,16 +162,16 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
       const body = (end >= 0 ? s.slice(0, end) : s).replace(/^\*+\s?/, '').trim()
       commentLine(body, inBlock.doc)
       if (end >= 0) inBlock = null
-      return
+      continue
     }
-    if (!s) return
-    if (index === 0 && s.startsWith('#!')) return
+    if (!s) continue
+    if (index === 0 && s.startsWith('#!')) continue
     const quote = syntax.docstrings ? /^[rRuUbBfF]?("""|''')/.exec(s)?.[1] : undefined
     if (quote && (!codeSeen || /:\s*(#.*)?$/.test(previousCode))) {
       const rest = s.slice(s.indexOf(quote) + 3)
       commentLine(rest.replace(quote, '').trim(), true)
-      if (!rest.includes(quote)) inBlock = { close: quote, doc: true, atLineStart: false }
-      return
+      if (!rest.includes(quote)) inBlock = { close: quote, doc: true, atLineStart: false, openedAfterCodeAt: null }
+      continue
     }
     const atLineStart = syntax.blockAtLineStart ?? false
     if (blockOpen && (atLineStart ? raw.startsWith(blockOpen) : s.startsWith(blockOpen))) {
@@ -159,12 +179,12 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
       const rest = s.slice(blockOpen.length)
       const end = atLineStart ? -1 : rest.indexOf(blockClose)
       commentLine((end >= 0 ? rest.slice(0, end) : rest).replace(/^\*+/, '').trim(), isDoc)
-      if (end < 0) inBlock = { close: blockClose, doc: isDoc, atLineStart }
-      return
+      if (end < 0) inBlock = { close: blockClose, doc: isDoc, atLineStart, openedAfterCodeAt: null }
+      continue
     }
     if (syntax.line.some((token) => s.startsWith(token))) {
       commentLine(stripToken(s, syntax.line), syntax.doc?.test(s) ?? false)
-      return
+      continue
     }
     counts.code++
     codeSeen = true
@@ -172,9 +192,9 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
     const trailing = syntax.line.map((token) => raw.indexOf(` ${token} `)).filter((i) => i >= 0)
     if (trailing.length && MARKER.test(raw.slice(Math.min(...trailing)).replace(/^\s*\S+\s*/, ''))) counts.markers++
     if (escapes && ESCAPES.some((re) => re.test(raw))) counts.escapes++
-    if (opensBlockAfterCode(raw, syntax)) inBlock = { close: blockClose, doc: false, atLineStart: false }
-  })
-  return counts
+    if (!ignored.has(index) && opensBlockAfterCode(raw, syntax)) inBlock = { close: blockClose, doc: false, atLineStart: false, openedAfterCodeAt: index }
+  }
+  return { counts, unclosedAt: inBlock?.openedAfterCodeAt ?? null }
 }
 
 const signalsOf = (c: Counts): number => SIGNALS.reduce((sum, key) => sum + c[key], 0)
