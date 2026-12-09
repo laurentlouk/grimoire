@@ -17,7 +17,12 @@
       },
       "why": "Docs drift: Sigma ships and the reel calls it, but the saved diagram has no component for it. D12 to D15 change it.",
       "origin": "planned",
-      "slice": 1
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "0a71cd941efb95b4"
+      }
     },
     {
       "id": "A2",
@@ -33,7 +38,12 @@
       },
       "why": "D2, D3, D5: pack and unpack a Claude Design canvas kept in git, and render its artboards offline.",
       "origin": "planned",
-      "slice": 5
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "493dc130f70e9a48"
+      }
     },
     {
       "id": "A3",
@@ -45,7 +55,12 @@
       },
       "why": "D12, D13: the factory, roast and prototype capture previews.",
       "origin": "planned",
-      "slice": 2
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "eb8553a696c70674"
+      }
     },
     {
       "id": "A4",
@@ -57,7 +72,12 @@
       },
       "why": "D13: video out recaptures what the run touched.",
       "origin": "planned",
-      "slice": 2
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "6a8dc236c7d9584b"
+      }
     },
     {
       "id": "A5",
@@ -69,7 +89,12 @@
       },
       "why": "D2, D3: roast and prototype write designs, and the session publishes them.",
       "origin": "planned",
-      "slice": 5
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "3f074ae850740806"
+      }
     },
     {
       "id": "A6",
@@ -81,7 +106,12 @@
       },
       "why": "D5, D8: the videos show the designed screens.",
       "origin": "planned",
-      "slice": 6
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "c5d9fb360cea8739"
+      }
     },
     {
       "id": "A7",
@@ -93,7 +123,12 @@
       },
       "why": "D7, D9: the plan page and the recap open on the designed screens.",
       "origin": "planned",
-      "slice": 6
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "81e9bb6a77585386"
+      }
     }
   ],
   "reach": [
@@ -103,7 +138,12 @@
       "disposition": "change",
       "why": "D12 (S1): catalog-first preview reach, the cap, and file reach as the fallback.",
       "origin": "planned",
-      "slice": 1
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "f02c0af81f40f356"
+      }
     },
     {
       "id": "R2",
@@ -111,7 +151,12 @@
       "disposition": "change",
       "why": "D12, D15 (S1): --preview and --platform, and timing in the recapture record.",
       "origin": "planned",
-      "slice": 1
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "91d0bd81ae23a199"
+      }
     },
     {
       "id": "R3",
@@ -119,7 +164,12 @@
       "disposition": "change",
       "why": "D12 (S1): the new flags on states and recapture.",
       "origin": "planned",
-      "slice": 1
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "d45311219176731f"
+      }
     },
     {
       "id": "R4",
@@ -127,7 +177,12 @@
       "disposition": "change",
       "why": "D15 (S1): the run total, Metro start and device preparation.",
       "origin": "planned",
-      "slice": 1
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "5c50b4f58772b060"
+      }
     },
     {
       "id": "R5",
@@ -135,7 +190,12 @@
       "disposition": "change",
       "why": "D12, D15 (S1): document the preview and the timing.",
       "origin": "planned",
-      "slice": 1
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "041430b6917bfa7f"
+      }
     },
     {
       "id": "R6",
@@ -143,7 +203,12 @@
       "disposition": "change",
       "why": "D13 (S2): step 2 recaptures previews over the baseline instead of capturing whole.",
       "origin": "planned",
-      "slice": 2
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "02bea50e87cf9760"
+      }
     },
     {
       "id": "R7",
@@ -151,7 +216,12 @@
       "disposition": "change",
       "why": "D13 (S2): video out recaptures with --preview.",
       "origin": "planned",
-      "slice": 2
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "268f7dc72302ac1b"
+      }
     },
     {
       "id": "R8",
@@ -159,7 +229,12 @@
       "disposition": "change",
       "why": "D13 (S2): the preview recapture for video out.",
       "origin": "planned",
-      "slice": 2
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "7089fedac4bcfa7b"
+      }
     },
     {
       "id": "R9",
@@ -167,7 +242,12 @@
       "disposition": "change",
       "why": "D6 (S3): focused tables with FK lines and neighbours, a flow focus, an architecture drawing, and today and change forms.",
       "origin": "planned",
-      "slice": 3
+      "slice": 3,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "753e2ed22f526929"
+      }
     },
     {
       "id": "R10",
@@ -175,7 +255,12 @@
       "disposition": "change",
       "why": "D7 (S3): the review opens on the drawings, and the batch list folds under them.",
       "origin": "planned",
-      "slice": 3
+      "slice": 3,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "e72c2bf9bc981274"
+      }
     },
     {
       "id": "R11",
@@ -183,7 +268,12 @@
       "disposition": "change",
       "why": "D7 (S3): the before and after views open on the picture.",
       "origin": "planned",
-      "slice": 3
+      "slice": 3,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "397c39c5993f7d62"
+      }
     },
     {
       "id": "R12",
@@ -191,7 +281,12 @@
       "disposition": "change",
       "why": "D6, D7, D9 (S3, S6): the focused drawings, and designed beside built in the reports.",
       "origin": "planned",
-      "slice": 3
+      "slice": 3,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "80ca8ade440d65c4"
+      }
     },
     {
       "id": "R13",
@@ -199,7 +294,12 @@
       "disposition": "change",
       "why": "D8, D11 (S4, S7): drawings and designed screens as scenes and cards.",
       "origin": "planned",
-      "slice": 4
+      "slice": 4,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "92bb61f8ef2c48c3"
+      }
     },
     {
       "id": "R14",
@@ -207,7 +307,12 @@
       "disposition": "change",
       "why": "D8, D9 (S4, S6): drawings planned against built, and designed beside built.",
       "origin": "planned",
-      "slice": 4
+      "slice": 4,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "ab8eedab95c6352c"
+      }
     },
     {
       "id": "R15",
@@ -215,7 +320,12 @@
       "disposition": "change",
       "why": "D10 (S4): the word limits of the brief, checked in code.",
       "origin": "planned",
-      "slice": 4
+      "slice": 4,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "e6d645c76390363d"
+      }
     },
     {
       "id": "R16",
@@ -223,7 +333,12 @@
       "disposition": "change",
       "why": "D10 (S4): cards show their pictures.",
       "origin": "planned",
-      "slice": 4
+      "slice": 4,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "2a3b3e9ceff86f86"
+      }
     },
     {
       "id": "R17",
@@ -231,7 +346,12 @@
       "disposition": "change",
       "why": "D10 (S4): serves the pictures of the cards.",
       "origin": "planned",
-      "slice": 4
+      "slice": 4,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "bdeefa79c4f9e54d"
+      }
     },
     {
       "id": "R18",
@@ -239,7 +359,12 @@
       "disposition": "change",
       "why": "D2, D3 (S5): write a design beside the spec for a UI change, and publish it on request.",
       "origin": "planned",
-      "slice": 5
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "f86ff415a92faa28"
+      }
     },
     {
       "id": "R19",
@@ -247,7 +372,12 @@
       "disposition": "change",
       "why": "D2, D11 (S5, S7): a design per variant, and its measured delta.",
       "origin": "planned",
-      "slice": 5
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "43d90f9fa5888683"
+      }
     },
     {
       "id": "R20",
@@ -255,7 +385,12 @@
       "disposition": "change",
       "why": "D11 (S7): the prototype folder check knows the designs and the measured deltas.",
       "origin": "planned",
-      "slice": 7
+      "slice": 7,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "012f50d98da8cb86"
+      }
     },
     {
       "id": "R21",
@@ -263,7 +398,12 @@
       "disposition": "change",
       "why": "D2, D9 (S6): build to the design.",
       "origin": "planned",
-      "slice": 6
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "35c28994a8f76e76"
+      }
     },
     {
       "id": "R22",
@@ -271,7 +411,12 @@
       "disposition": "change",
       "why": "D9 (S6): the reviewer checks designed beside built.",
       "origin": "planned",
-      "slice": 6
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "3e7ace71edd6f445"
+      }
     },
     {
       "id": "R23",
@@ -279,7 +424,12 @@
       "disposition": "change",
       "why": "D11 (S7): a JSON form of the changes of a branch against a base.",
       "origin": "planned",
-      "slice": 7
+      "slice": 7,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "be0bc5e9daaaeaf3"
+      }
     },
     {
       "id": "R24",
@@ -287,28 +437,48 @@
       "disposition": "change",
       "why": "D14 (S8): clear the cache only when its inputs changed.",
       "origin": "planned",
-      "slice": 8
+      "slice": 8,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "207cd3c10bf307ef"
+      }
     },
     {
       "id": "R25",
       "target": "file:src/sigma/gate/gate.ts",
       "disposition": "unaffected",
       "why": "Q1 is open: the gate keeps file reach until the owner answers.",
-      "origin": "planned"
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "419e15ab7196fbd1"
+      }
     },
     {
       "id": "R26",
       "target": "file:src/reel/scenes.ts",
       "disposition": "unaffected",
       "why": "The html scene kind already draws inline SVG (types.ts:53, scenes.ts:541).",
-      "origin": "planned"
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "16fec86bd1a0e4b8"
+      }
     },
     {
       "id": "R27",
       "target": "file:src/reel/timing.ts",
       "disposition": "unaffected",
       "why": "Diagram kinds keep their still fade, and two beats need no new timing (styled reels D4).",
-      "origin": "planned"
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-09T23:11:11.520Z",
+        "hash": "05c52bfb2774b5f1"
+      }
     }
   ]
 }
