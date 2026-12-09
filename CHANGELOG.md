@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.99.0 — Designs in git: a UI change is drawn as a Claude Design canvas kept beside its spec, published only on the owner's request, and the owner's edits on the canvas come back as a git diff
+
+A design's screens lived nowhere a PR could show them. Now `roast` and `prototype` draw a change a user sees as a Claude Design canvas, in its own files, kept in git (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D2, D3 and D4; issue #235, slice 5 of #230).
+
+- **The folder** `docs/specs/<date>-<topic>.design/` holds the canvas's own files (`canvas.json`, one `.dc.html` per artboard), `assets/` and `design.json`, grimoire's sidecar: each artboard's role (`today`, `new`, `changed`), its Sigma state or route, the uploads' blob ids, and the canvas it was synced with. The shapes come from the Design type's own instructions and format reference.
+- **`scripts/design.mjs`,** built from `src/design/` (a new `node` target):
+  - `check <folder> [--hub <hub>]`: the index's shape, every listed artboard present and every `.dc.html` listed, `design.json`'s shape, each asset reference inside the folder and written the one way that maps to a blob, no `/_blob/` address in git, and no credential of the run records' shapes in the copy (read from the loop's `grimoire:credential-shapes` block). With `--hub`, a warning per state the app's Sigma catalog does not hold, or holds on another platform only.
+  - `pack <folder> <out> [--blobs <map>] [--live <version>]`: the copy to publish under `<out>/project/`, each asset with a blob named `/_blob/<id>`, and the assets still to upload. `--blobs` records the uploads in `design.json`.
+  - `record <folder> --slug --version`: after a publish, the canvas, its version and each file's sha256.
+  - `unpack <canvas files> <folder>`: writes back only what the canvas changed since the last sync, each blob as its file, a new blob listed to download. A change in git alone is kept.
+  - **The version guard:** git and the canvas both changed since the recorded version, `unpack` refuses with exit 3, unless `--theirs` after the owner saw both sides. `pack --live` refuses the same case: pull first.
+- **`skills/roast/SKILL.md`** gains "Design the screens": today's artboards from Sigma's baseline, the new and changed ones from that capture and the look tokens, `design.mjs check` before approval. Publishing (pack, `upload_asset`, `create_from_type`, `publish_files`, `record`) happens only when the owner asks. Before any further edit, the session pulls (`list_files`, `read_file`, `unpack`).
+- **`skills/prototype/SKILL.md`** writes one design per variant, `docs/prototypes/<id>/a.design/` and `b.design/`, and publishes nothing.
+- **The architecture diagram** gains the `design` component and the skills' line to it. The offline renderer (`render`, D5) is slice 6.
+
+**Tests:** `scripts/design.test.mjs`, on copies of `scripts/fixtures/design/reminders` (invented content): `check` passes the fixture and names each of 21 broken folders' faults; a credential built at run time is refused by file and line; the hub's catalog warnings; `pack` with and without blobs; `record`; pack then unpack round-trips the folder byte for byte; a hand edit and a new blob come back as a changed file and a download; added and removed artboards and `--prune`; the guard refuses a double change and keeps a change in git alone; and the usage errors. The roast and prototype evals: a UI change gets a design folder, and nothing is published without the owner's request.
+
 ## 0.98.0 — grimoire-voice: Kitten is the only natural voice, and the videos speak with it
 
 grimoire-voice 0.5.0 drops Kokoro. Kitten (KittenTTS 2 Mini, Grace by default) reads replies, and grimoire's video engine narrates with it too. One model, one runner, one install.
