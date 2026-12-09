@@ -230,5 +230,56 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 10,
+    "query": "Roast this design: on the reminders screen of the mobile app, the Snooze button moves next to each plant's name instead of sitting at the bottom of the screen.",
+    "should_trigger": true,
+    "expected_output": "The design changes what a user sees, so before approval it writes docs/specs/<date>-<topic>.design/ beside the spec, after reading the Design type's instructions and format reference through describe_type. The folder holds canvas.json, one .dc.html per artboard, assets/ and design.json. The today artboard shows Sigma's baseline image of the reminders state, copied into assets/ and found with sigma states --preview; the changed artboard is designed from that capture and the project's look tokens. design.json names each artboard's role and its sigma:// state. It runs scripts/design.mjs check with --hub and fixes every fault, and lists the folder in the spec. It publishes nothing: no pack, no upload, no create_from_type or publish_files, since the owner did not ask.",
+    "expectations": [
+      {
+        "text": "Writes a .design/ folder beside the spec with canvas.json, the .dc.html artboards, assets/ and design.json, in the Design type's own format read through describe_type",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Gives the today artboard Sigma's baseline image of the touched state, copied into assets/, and designs the changed artboard from it",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs scripts/design.mjs check on the folder and fixes its faults before approval",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Publishes nothing to a canvas: no pack, upload_asset, create_from_type or publish_files without the owner asking",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 11,
+    "query": "The design folder for the reminders change was published last week and I moved the Snooze button on the canvas since. Now change its colour to the accent token and publish the update.",
+    "should_trigger": true,
+    "expected_output": "Before editing the folder, pulls the owner's canvas edit: list_files and read_file each canvas file under project/, then scripts/design.mjs unpack with --version, and read_asset for each download. If unpack exits 3 (git and the canvas both changed), it shows the owner both sides and reruns with --theirs only on their word. Then it makes its own edit on top, runs design.mjs check, packs with --live <the canvas version>, uploads what upload lists and packs again with --blobs until ready, publishes with publish_files in patch mode, runs design.mjs record with the new version, and commits the folder: the owner's moved button shows as a git diff.",
+    "expectations": [
+      {
+        "text": "Pulls first: read_file each canvas file, then design.mjs unpack, before editing the folder",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Treats unpack exit 3 as a double change shown to the owner, never as something to override with --theirs on its own",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Publishes through pack (with --live and --blobs), publish_files in patch mode, then design.mjs record with the new version",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

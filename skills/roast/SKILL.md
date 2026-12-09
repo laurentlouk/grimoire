@@ -196,6 +196,59 @@ Any of these already built (a change or a reach entry), or a warning that a targ
 
 **List the delta in the spec**: its path, beside the decisions that make each change.
 
+## Design the screens
+
+When the design changes what a user sees (a screen, a state, a step on screen), draw it before approval. The design is a Claude Design canvas, kept in git beside the spec: `docs/specs/YYYY-MM-DD-topic.design/`. It is the spec of the screen: `implement` builds to it, and `review` checks against it.
+
+| In the folder | What |
+| --- | --- |
+| `canvas.json` | The canvas's index, in the Design type's own shape. |
+| `<Name>.dc.html` | One artboard per screen, in the type's own format. |
+| `assets/` | The pictures and fonts the artboards name, as `assets/<file>`. |
+| `design.json` | grimoire's sidecar: each artboard's role, its state or route, the uploads, the canvas. |
+
+Before writing an artboard, read the type's own rules: `list_types` finds the Design type, and `describe_type` gives its instructions, then its `artifact-type/reference/format.md`. Write the files as they say, at the folder's root: the canvas's `project/` folder is left out in git.
+
+1. **Today.** For each screen the change touches, a `today` artboard shows Sigma's baseline image of that state.
+   - Find the states with `sigma states --hub <hub> --preview --files <the files the design changes, comma-separated>`.
+   - Copy each state's image from main's baseline, `<sigma out>/baseline/<app>/images/<hash>.png`, into `assets/`. The hash is the state's `imageHash` in the catalog.
+   - Name it in the artboard as `assets/<file>`.
+   - With no baseline, or no Sigma, there is no `today` artboard. A note on the canvas says why.
+2. **New and changed.** Design each `new` or `changed` artboard from today's capture and the project's look tokens: Sigma's catalog, or the design system the project names. A phone screen is 390×844.
+3. **`design.json`.** Write it in this shape:
+
+   ```json
+   { "schema": 1, "spec": "docs/specs/YYYY-MM-DD-topic-design.md", "canvas": null, "assets": {},
+     "boards": { "Main.dc.html": { "role": "changed", "state": "sigma://<app>/<platform>/<state>", "route": "/settings" } } }
+   ```
+
+   - `role` is `today`, `new` or `changed`.
+   - A `today` artboard names the state it shows. A new screen has no state yet: it names its route.
+   - `canvas` and `assets` are filled by `pack` and `record`, never by hand.
+4. **Check it.** Run `node <plugin root>/scripts/design.mjs check <folder> --hub <hub>`, and fix every fault. A warning names a state the catalog does not hold: correct the name, or say why in the spec.
+5. **List it in the spec,** beside the decisions it draws.
+
+### Publish it, only when the owner asks
+
+Publishing sends the screenshots and the copy to the owner's Claude account. Never publish unasked, and never from an unattended run.
+
+1. Run `design.mjs pack <folder> <scratch>/pack`. From the second publish on, add `--live <the canvas's version now>`. It refuses a folder that `check` refuses.
+2. Upload each file `upload` lists with `upload_asset`. Write the ids as `{ "assets/<file>": "<id>" }` to a map file. Run `pack` again with `--blobs <map>`, until `ready` is true.
+3. The first time, make the canvas: `create_from_type` with the Design type's slug and the design's title.
+4. Publish with `publish_files`, mode `patch`: one entry per path `files` lists, `as` that path, and `path` its file under `<scratch>/pack/`.
+5. Run `design.mjs record <folder> --slug <slug> --version <the version publish_files returned>`.
+6. Commit the folder with its `design.json`, and give the owner the canvas link.
+
+### Pull before any further edit
+
+The owner may edit, move or comment on the canvas. Before editing the folder again:
+
+1. Run `list_files` on the canvas. Save each of its files under `project/` with `read_file`, into `<scratch>/canvas/project/`.
+2. Run `design.mjs unpack <scratch>/canvas <folder> --version <the version list_files gave>`. It writes only what the canvas changed.
+3. Save each blob `downloads` lists with `read_asset`, at its `file`.
+4. Exit 3 means git and the canvas both changed. Show the owner both sides: the git diff, and the canvas's files. Run `unpack` again with `--theirs` only on their word, then redo your own edit on top.
+5. Run `design.mjs check`, then commit. The owner's edits show as a git diff.
+
 ## Loop, do not run once
 
 Planning or building may later surface a design question the spec didn't settle. When it does, come back here: roast the gap, update the spec, and revise the plan.
