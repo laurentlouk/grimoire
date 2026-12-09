@@ -13,15 +13,20 @@
 //     reach, it stands for it).
 //  4. Each state's image before and after, recorded in `<capture>/recaptures/latest.json`; the
 //     app's board is rebuilt with a Changed view, and the board of all apps after it.
+//
+//  The gate (gate/against.ts) selects against main's baseline instead, and hands its selection to
+//  `captureSelection` and `selectionRecord`: there a selection may hold new states (captured as new)
+//  and gone ones (dropped from the board, never captured).
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild, type HubBuildOthers } from './build.ts'
 import { readBuildConfig } from './config.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
-import { onlyPattern, recaptureSelection, renderingUnreached, someFiles, type ReachCatalog, type RecaptureSelection } from './reach.ts'
+import { onlyPattern, recaptureSelection, renderingUnreached, someFiles, type ReachCatalog, type RecaptureSelection, type SelectedState } from './reach.ts'
 import { createFsStore } from './capture/store.ts'
+import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
 import { PLATFORMS, byCodePoint, type Manifest, type Platform, type StoryStatus } from './types.ts'
 
@@ -34,8 +39,8 @@ export type RecapturedState = {
   via: string[]
   before: { hash: string; width: number; height: number } | null
   after: { hash: string; width: number; height: number } | null
-  /** Its status after the recapture; `missing` when the capture did not record it. */
-  status: StoryStatus | 'missing'
+  /** Its status after the recapture; `missing` when the capture did not record it; `gone` when the changed code no longer declares it, so the board dropped it. */
+  status: StoryStatus | 'missing' | 'gone'
   /** False only when it was captured again with the same image. */
   changed: boolean
 }
@@ -68,46 +73,207 @@ export type RecaptureReport = { apps: RecaptureAppReport[]; board: string | null
 
 const git = (cwd: string, args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 
-/** The files of the app at `root` that differ from `since` (committed or not), and the new ones git does not ignore; relative to `root`, sorted. */
+/** The files of the app at `root` that differ from `since` (committed or not), and the new ones git does not ignore; relative to `root`, sorted. Read NUL-separated, so a path git would quote is the path itself. */
 export function changedFiles(root: string, since: string): string[] {
   let diff: string
   try {
-    diff = git(root, ['diff', '--name-only', '--relative', since, '--', '.'])
+    diff = git(root, ['diff', '--name-only', '-z', '--relative', since, '--', '.'])
   } catch (error) {
     const stderr = (error as { stderr?: string }).stderr ?? ''
     throw new Error(`git cannot compare with ${since}: ${stderr.trim().split('\n')[0] ?? ''}`)
   }
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '--', '.'])
-  return [...new Set([...diff.split('\n'), ...untracked.split('\n')].filter((line) => line !== ''))].sort(byCodePoint)
+  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])
+  return [...new Set([...diff.split('\0'), ...untracked.split('\0')].filter((file) => file !== ''))].sort(byCodePoint)
 }
 
 const readManifestOf = (app: HubApp): Manifest => JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+
+/** The `<platform>/<id>` keys of states on their platforms. */
+const keysOf = (states: readonly SelectedState[]): Set<string> => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+
+/** The devices a manifest's platforms were captured on. */
+const journalDevices = (...manifests: Manifest[]): Partial<Record<Platform, string>> =>
+  Object.fromEntries(
+    PLATFORMS.flatMap((platform) => {
+      const device = manifests.map((manifest) => manifest.platforms[platform]?.device).find((name) => name !== undefined)
+      return device === undefined ? [] : [[platform, device]]
+    }),
+  )
+
+/** Takes states (`<platform>/<id>` keys) out of a capture folder's journal: their results and trees (their images may be another state's, and stay). */
+function forgetKeys(captureDir: string, keys: Iterable<string>): void {
+  for (const key of keys) {
+    rmSync(path.join(captureDir, 'results', `${key}.json`), { force: true })
+    rmSync(path.join(captureDir, 'trees', `${key}.json`), { force: true })
+  }
+}
+
+/** Takes the gone states out of a capture folder's journal. */
+const forget = (captureDir: string, gone: readonly SelectedState[]): void => forgetKeys(captureDir, keysOf(gone))
+
+/** The selected states a capture did not take on one of their platforms (it found no trace of them): none of the board `after`. */
+export const untaken = (selection: RecaptureSelection, after: Manifest): SelectedState[] =>
+  selection.states.filter((state) => state.platforms.some((platform) => !after.stories.some((story) => story.id === state.id && story.platform === platform)))
+
+/** Writes a capture folder's manifest. */
+const writeManifest = (captureDir: string, manifest: Manifest): Manifest => {
+  writeFileSync(path.join(captureDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  return manifest
+}
 
 /**
  * The capture writes the manifest of the new code version, which holds only the states it captured
  * again. The others are, by the selection, out of the change's reach: their results stand for the
  * new version too. They are stamped with it in the journal, and the manifest is written again from
- * the journal, every state in it.
+ * the journal, every state in it. The gone states are taken out of the journal first, and so is a
+ * selected state the capture did not take (it found no trace of it): its old image is no state of
+ * the new code, so it is left off the board rather than passed off as one. A capture that took none
+ * of the states asked for names no new version: the board stays the one from before, without them.
  */
 function carryOver(captureDir: string, before: Manifest, captured: Manifest, selection: RecaptureSelection): Manifest {
   const store = createFsStore(captureDir)
-  const selected = new Set(selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
-  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key)))
+  forget(captureDir, selection.gone)
+  const selected = keysOf(selection.states)
+  const dropped = keysOf(selection.gone)
+  const kept = new Set(before.stories.map((story) => `${story.platform}/${story.id}`).filter((key) => !selected.has(key) && !dropped.has(key)))
   const results = PLATFORMS.flatMap((platform) => store.list(platform))
   const versionKey = results.find((result) => selected.has(`${result.platform}/${result.id}`) && captured.stories.some((story) => story.id === result.id && story.platform === result.platform))?.versionKey
-  if (versionKey === undefined) return captured
+  if (versionKey === undefined) return writeManifest(captureDir, dropGone(captureDir, before, [...selection.gone, ...selection.states]))
+  forgetKeys(
+    captureDir,
+    [...selected].filter((key) => !results.some((result) => `${result.platform}/${result.id}` === key && result.versionKey === versionKey)),
+  )
   for (const result of results) if (kept.has(`${result.platform}/${result.id}`) && result.versionKey !== versionKey) store.write({ ...result, versionKey })
-  const devices = Object.fromEntries(PLATFORMS.flatMap((platform) => {
-    const device = captured.platforms[platform]?.device ?? before.platforms[platform]?.device
-    return device === undefined ? [] : [[platform, device]]
-  }))
-  const manifest = buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices, results: PLATFORMS.flatMap((platform) => store.list(platform)) })
-  writeFileSync(path.join(captureDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  return manifest
+  return writeManifest(captureDir, buildManifest({ git: { commit: captured.commit, treeHash: captured.treeHash, dirty: captured.dirty, versionKey }, devices: journalDevices(captured, before), results: PLATFORMS.flatMap((platform) => store.list(platform)) }))
+}
+
+/** Drops states (the gone ones, or those a capture did not take) from a capture folder that captured nothing again: the journal without them, the manifest written again from it, the code version unchanged. */
+function dropGone(captureDir: string, before: Manifest, gone: readonly SelectedState[]): Manifest {
+  if (gone.length === 0) return before
+  forget(captureDir, gone)
+  const store = createFsStore(captureDir)
+  const current = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
+  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+  const versionKey = results.find((result) => current.has(`${result.platform}/${result.id}`))?.versionKey
+  // None left: every state the board held is gone.
+  if (versionKey === undefined) return writeManifest(captureDir, { ...before, platforms: {}, stories: [] })
+  return writeManifest(captureDir, buildManifest({ git: { commit: before.commit, treeHash: before.treeHash, dirty: before.dirty, versionKey }, devices: journalDevices(before), results }))
+}
+
+/**
+ * Stamps every state of a capture folder's board with the code version `git`, the one a capture of
+ * that code would record (capture/git.ts): their results in the journal, and the manifest written
+ * again from it. For a board the code's change reaches in no state, so each one stands for the new
+ * code as it is (gate/refresh.ts).
+ */
+export function restampCapture(captureDir: string, git: GitInfo): Manifest {
+  const before = JSON.parse(readFileSync(path.join(captureDir, 'manifest.json'), 'utf8')) as Manifest
+  const store = createFsStore(captureDir)
+  const onBoard = new Set(before.stories.map((story) => `${story.platform}/${story.id}`))
+  const results = PLATFORMS.flatMap((platform) => store.list(platform))
+    .filter((result) => onBoard.has(`${result.platform}/${result.id}`))
+    .map((result) => ({ ...result, versionKey: git.versionKey }))
+  for (const result of results) store.write(result)
+  return writeManifest(captureDir, buildManifest({ git, devices: journalDevices(before), results }))
+}
+
+/**
+ * Runs `sigma capture` with `args` (with `--resume` when `resume`). One that stops (exit not 0: the
+ * app stopped answering, say) is resumed once, keeping what it took, before it counts as failed.
+ */
+export async function captureResumingOnce(input: { capture: (args: string[]) => Promise<number>; args: readonly string[]; resume: boolean; log: (line: string) => void; name: string }): Promise<number> {
+  const { capture, args, log, name } = input
+  const exit = await capture(input.resume ? [...args, '--resume'] : [...args])
+  if (exit === 0) return 0
+  log(`${name}: the capture stopped (exit ${exit}): resuming it once, keeping what it took`)
+  return capture([...args, '--resume'])
+}
+
+/** What capturing a selection did: whether a capture ran, its exit code (0 when none ran), and the app's manifest before and after. */
+export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest }
+
+/**
+ * Captures the selected states of an app again, the new ones included (`sigma capture --only`, on
+ * the one native platform when they are all on it), drops the gone ones from its capture folder,
+ * and carries the others over into the new code version. With no state to capture, nothing runs,
+ * and the gone ones are dropped all the same. `resume`: the capture resumes one of this code that
+ * stopped (gate/resume.ts); otherwise the selected states are taken out of the journal first. A
+ * capture that stops is resumed once (captureResumingOnce); one that stops again is left where it
+ * stopped: `after` is then the manifest from before.
+ */
+export async function captureSelection(input: { hub: string; app: HubApp; selection: RecaptureSelection; capture: (args: string[]) => Promise<number>; log: (line: string) => void; resume?: boolean }): Promise<SelectionCapture> {
+  const { hub, app, selection, capture, log } = input
+  const before = readManifestOf(app)
+  if (selection.states.length === 0) {
+    if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone) }
+  }
+  if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
+  const ids = selection.states.map((state) => state.id)
+  const native = [...new Set(selection.states.flatMap((state) => state.platforms))].filter((platform) => platform !== 'web')
+  const args = ['capture', '--hub', hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
+  if (native.length === 1) args.push('--platform', native[0] ?? '')
+  const added = selection.states.filter((state) => state.added === true).length
+  log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
+  // Starting over, what the journal holds of the selection goes first: a capture that stops is resumed
+  // with only what it took, never a state an earlier capture of the same commit took before an edit.
+  if (input.resume !== true) forgetKeys(app.captureDir, keysOf(selection.states))
+  const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
+  // A failed run may have stopped anywhere: nothing is carried over from it.
+  if (exit !== 0) return { ran: true, exit, before, after: before }
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, readManifestOf(app), selection) }
+}
+
+/**
+ * The Changed view's record of a selection captured: each state reached, before and after (a new
+ * one the capture did not take is left out: it is no state of the board), and each gone one, its
+ * before main's and no after; by id, then platform.
+ */
+export function selectionRecord(input: { selection: RecaptureSelection; before: Manifest; after: Manifest; at: string; since: string | null; baseline?: RecaptureBaseline; files: string[] }): RecaptureRecord {
+  const { selection, before, after } = input
+  const find = (manifest: Manifest, id: string, platform: Platform) => manifest.stories.find((entry) => entry.id === id && entry.platform === platform)
+  const reached = selection.states.flatMap((state) =>
+    state.platforms.flatMap((platform): RecapturedState[] => {
+      const was = find(before, state.id, platform)
+      const is = find(after, state.id, platform)
+      if (state.added === true && is === undefined) return []
+      const beforeImage = was?.image ?? null
+      const afterImage = is?.image ?? null
+      return [
+        {
+          id: state.id,
+          platform,
+          title: is?.title ?? was?.title ?? state.id,
+          name: is?.name ?? was?.name ?? '',
+          via: state.via,
+          before: beforeImage,
+          after: afterImage,
+          status: is?.status ?? 'missing',
+          changed: !(is?.status === 'captured' && beforeImage !== null && afterImage !== null && beforeImage.hash === afterImage.hash),
+        },
+      ]
+    }),
+  )
+  const gone = selection.gone.flatMap((state) =>
+    state.platforms.map((platform): RecapturedState => {
+      const was = find(before, state.id, platform)
+      return { id: state.id, platform, title: was?.title ?? state.id, name: was?.name ?? '', via: state.via, before: was?.image ?? null, after: null, status: 'gone', changed: true }
+    }),
+  )
+  const states = [...reached, ...gone].sort((a, b) => byCodePoint(a.id, b.id) || PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform))
+  return { version: 1, at: input.at, since: input.since, ...(input.baseline === undefined ? {} : { baseline: input.baseline }), files: input.files, states }
 }
 
 /** Where an app's recapture is recorded. */
 export const recaptureRecordFile = (captureDir: string): string => path.join(captureDir, 'recaptures', 'latest.json')
+
+/** Writes an app's recapture record. */
+export function writeRecaptureRecord(captureDir: string, record: RecaptureRecord): string {
+  const file = recaptureRecordFile(captureDir)
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
+  return file
+}
 
 /**
  * Recaptures what the change reaches in each app (or the one `app` names). `capture` runs
@@ -123,14 +289,10 @@ export async function runRecapture(options: {
   capture: (args: string[]) => Promise<number>
   now: () => Date
   log?: (line: string) => void
-  /** The gate's: the baseline the capture folder was reset to, named in the record (the Changed view says "Changed in this PR"). */
-  baseline?: RecaptureBaseline
-  /** The gate's: a change that reaches nothing is recorded too (no state), and the board rebuilt, so the PR's board says so. */
-  recordEmpty?: boolean
   /** The other open PRs, listed when the boards are rebuilt. */
   others?: HubBuildOthers
 }): Promise<RecaptureReport> {
-  const { since, dryRun, capture, now, baseline } = options
+  const { since, dryRun, capture, now } = options
   const log = options.log ?? (() => {})
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
@@ -143,22 +305,12 @@ export async function runRecapture(options: {
       reports.push({ name: app.name, changed, selection: null, captured: false, skipped: `its board is not built: run sigma build --hub ${hub.hub}` })
       continue
     }
-    const before = readManifestOf(app)
-    const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')) as ReachCatalog, manifest: before, changed })
+    const selection = recaptureSelection({ root: app.root, layout: readBuildConfig(app.buildConfig), catalog: JSON.parse(readFileSync(catalogFile, 'utf8')) as ReachCatalog, manifest: readManifestOf(app), changed })
     const mayRender = renderingUnreached(selection.unreached)
     if (mayRender.length > 0) {
       log(`${app.name}: warning: ${someFiles(mayRender)} ${mayRender.length === 1 ? 'reaches' : 'reach'} no captured state through an import but may still change what renders; the states not captured again keep their old capture. Capture the app whole to be sure: sigma capture, or sigma gate.`)
     }
     const report = { name: app.name, changed, selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
-    if (!dryRun && selection.states.length === 0 && options.recordEmpty === true) {
-      const empty: RecaptureRecord = { version: 1, at: now().toISOString(), since: options.files === null ? since : null, ...(baseline === undefined ? {} : { baseline }), files: changed, states: [] }
-      const file = recaptureRecordFile(app.captureDir)
-      mkdirSync(path.dirname(file), { recursive: true })
-      writeFileSync(file, `${JSON.stringify(empty, null, 2)}\n`)
-      rebuilt.push(app.name)
-      reports.push({ ...report, captured: false, record: file })
-      continue
-    }
     if (dryRun || selection.states.length === 0) {
       reports.push({ ...report, captured: false })
       continue
@@ -167,50 +319,15 @@ export async function runRecapture(options: {
       reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
-    const ids = selection.states.map((state) => state.id)
-    const platforms = new Set(selection.states.flatMap((state) => state.platforms))
-    const native = [...platforms].filter((platform) => platform !== 'web')
-    const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
-    if (native.length === 1) args.push('--platform', native[0] ?? '')
-    log(`${app.name}: capturing ${ids.length} states again: ${ids.join(', ')}`)
-    const exit = await capture(args)
-    if (exit !== 0) {
+    const done = await captureSelection({ hub: hub.hub, app, selection, capture, log })
+    if (done.exit !== 0) {
       // A failed run may have stopped anywhere: no before and after is recorded from it.
-      reports.push({ ...report, captured: false, exit })
+      reports.push({ ...report, captured: false, exit: done.exit })
       continue
     }
-    const after = carryOver(app.captureDir, before, readManifestOf(app), selection)
-    const record: RecaptureRecord = {
-      version: 1,
-      at: now().toISOString(),
-      since: options.files === null ? since : null,
-      ...(baseline === undefined ? {} : { baseline }),
-      files: changed,
-      states: selection.states.flatMap((state) =>
-        state.platforms.map((platform): RecapturedState => {
-          const was = before.stories.find((entry) => entry.id === state.id && entry.platform === platform)
-          const is = after.stories.find((entry) => entry.id === state.id && entry.platform === platform)
-          const beforeImage = was?.image ?? null
-          const afterImage = is?.image ?? null
-          return {
-            id: state.id,
-            platform,
-            title: is?.title ?? was?.title ?? state.id,
-            name: is?.name ?? was?.name ?? '',
-            via: state.via,
-            before: beforeImage,
-            after: afterImage,
-            status: is?.status ?? 'missing',
-            changed: !(is?.status === 'captured' && beforeImage !== null && afterImage !== null && beforeImage.hash === afterImage.hash),
-          }
-        }),
-      ),
-    }
-    const file = recaptureRecordFile(app.captureDir)
-    mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
+    const file = writeRecaptureRecord(app.captureDir, selectionRecord({ selection, before: done.before, after: done.after, at: now().toISOString(), since: options.files === null ? since : null, files: changed }))
     rebuilt.push(app.name)
-    reports.push({ ...report, captured: true, exit, record: file })
+    reports.push({ ...report, captured: true, exit: done.exit, record: file })
   }
   const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }

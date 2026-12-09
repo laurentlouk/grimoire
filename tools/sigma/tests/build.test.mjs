@@ -79,7 +79,7 @@ test('sigma with no command names every command', () => {
           'commands:',
           "  align            measured boxes checked against a capture's screenshots",
           '  assets           the asset bucket listed into its snapshot',
-          "  baseline         main's board recorded as the baseline a PR is compared with",
+          "  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD",
           "  build            the board of a capture folder, from the project's code",
           '  capture          every story of a React Native app on its devices, or every page of a web app in Chromium',
           '  compare          two capture folders compared by content',

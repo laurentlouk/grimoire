@@ -10,7 +10,8 @@
 //    results/ trees/ the capture's journal and trees, so a PR's capture can start from them
 //    images/ clips/  the images and clips the manifest names: the Changed view's "before"
 //  It refuses an app whose repo is not on the ref, or whose board was not captured from the ref's
-//  commit with a clean tree: a baseline is only ever main's.
+//  commit with a clean tree: a baseline is only ever main's. After a merge, `sigma baseline
+//  --refresh` (refresh.ts) brings it up to main's HEAD, capturing again only what main changed.
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -54,7 +55,8 @@ export function copyCaptureMedia(manifest: Manifest, from: string, to: string): 
   }
 }
 
-function recordOne(app: HubApp, out: string, ref: string, at: string, hubDir: string): BaselineReport['apps'][number] {
+/** Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board was captured from its commit with a clean tree. */
+export function recordBaseline(app: HubApp, out: string, ref: string, at: string, hubDir: string): BaselineReport['apps'][number] {
   const manifestFile = path.join(app.captureDir, 'manifest.json')
   const catalogFile = path.join(app.captureDir, 'site', 'data', 'catalog.json')
   if (!existsSync(manifestFile) || !existsSync(catalogFile)) return { name: app.name, skipped: `its board is not built: run sigma build --hub ${hubDir} on ${ref} first` }
@@ -81,7 +83,7 @@ export function runBaseline({ hub: hubDir, app, ref, now }: { hub: string; app: 
   const hub = readHub(hubDir)
   const apps = app === null ? hub.apps : [hubApp(hub, app)]
   const at = now().toISOString()
-  return { apps: apps.map((entry) => recordOne(entry, hub.out, ref, at, hub.hub)) }
+  return { apps: apps.map((entry) => recordBaseline(entry, hub.out, ref, at, hub.hub)) }
 }
 
 /**

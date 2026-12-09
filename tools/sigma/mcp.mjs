@@ -1538,7 +1538,16 @@ const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 //  reaches every state.
 //
 //  The import graph is read as text, without a compiler, as an over-approximation: an import in a
-//  comment still counts, which only ever captures more, never less.
+//  comment still counts, which only ever captures more, never less. A change is read against the
+//  code before it too (`before`, the text then of each changed file that existed): a file it
+//  removes stays in the graph with that text, so what imported it still reaches it, and so do the
+//  files removed with it; a file it edits also imports what it imported then, so a file it stopped
+//  importing (renamed away, say) is still reached through it. Any state that rendered a file before
+//  the change, or renders it after, is selected.
+//
+//  Given the states the changed code declares (`current`), a reached state it no longer declares is
+//  gone (the PR's board drops it), and a reached one that neither the capture nor the catalog knew
+//  is new (captured on the platforms given).
 
 
 const REACH_SKIPPED = new Set(['node_modules', '.git', '.next', '.expo', '.turbo', '.vercel', 'dist', 'build', 'coverage', 'Pods', '.worktrees', '.grimoire'])
@@ -1630,22 +1639,34 @@ function candidatesOf(base, files) {
   return direct.length > 0 ? direct : withExtension(`${base}/index`)
 }
 
-/** The app's import graph, from `root`: relative imports and those through an alias (tsconfig's `paths`, else the build config's `@/` for the app root); packages are left out. */
+/**
+ * The app's import graph, from `root`: relative imports and those through an alias (tsconfig's
+ * `paths`, else the build config's `@/` for the app root); packages are left out. `before` holds a
+ * change's files that existed before it, with their text then: one the change removed stays in the
+ * graph with that text, and one it kept imports what that text imported as well as what it imports now.
+ */
 function buildImportGraph(root, options) {
-  const list = appFiles(root, new Set(options.skipAtRoot))
-  const files = new Set(list)
+  const before = options.before ?? new Map()
+  const onDisk = new Set(appFiles(root, new Set(options.skipAtRoot)))
+  const files = new Set([...onDisk, ...before.keys()])
+  const list = [...files].sort(byCodePoint)
   const aliases = importAliases(root, options.importAlias)
   const imports = new Map()
   for (const file of list) {
     if (!REACH_SOURCE.test(file)) continue
-    let text
-    try {
-      text = readFileSync(path.join(root, file), 'utf8')
-    } catch {
-      continue
+    const texts = []
+    if (onDisk.has(file)) {
+      try {
+        texts.push(readFileSync(path.join(root, file), 'utf8'))
+      } catch {
+        // unreadable now: only its text from before, if any, counts
+      }
     }
+    const then = before.get(file)
+    if (then !== undefined) texts.push(then)
+    if (texts.length === 0) continue
     const targets = new Set()
-    for (const specifier of importSpecifiers(text)) {
+    for (const specifier of texts.flatMap(importSpecifiers)) {
       const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
       const bases = specifier.startsWith('.')
         ? [path.posix.join(path.posix.dirname(file), specifier)]
@@ -1688,11 +1709,17 @@ const layoutsAbove = (page, routesDir, files) => {
   return found
 }
 
-/** The states of the capture whose imports reach the changed files (paths relative to the app root). */
-function recaptureSelection(input) {
-  const { root, layout, catalog, manifest } = input
+/**
+ * The states of the capture whose imports reach the changed files (paths relative to the app root).
+ * `before`: the changed files that existed before the change, with their text then (buildImportGraph). `current`: the states
+ * the changed code declares, and the platforms a new one is captured on; given, a reached state it
+ * no longer declares is gone, and a reached one that neither the capture nor the catalog knew is new.
+ */
+function recaptureSelection(input
+) {
+  const { root, layout, catalog, manifest, current } = input
   const changed = [...new Set(input.changed)].sort(byCodePoint)
-  const graph = buildImportGraph(root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot })
+  const graph = buildImportGraph(root, { importAlias: layout.importAlias === '' ? null : layout.importAlias, skipAtRoot: layout.skipAtRoot, ...(input.before === undefined ? {} : { before: input.before }) })
   const routesDir = path.posix.normalize(layout.routes.dir)
   const previews = [...graph.files].filter((file) => path.posix.dirname(file) === path.posix.normalize(layout.stories.dir) && /^preview\.[cm]?[jt]sx?$/.test(path.posix.basename(file)))
   const entries = new Map()
@@ -1703,14 +1730,24 @@ function recaptureSelection(input) {
   for (const story of catalog.unmatchedStories) add(story.storyId, [story.storyFile, ...previews])
   for (const screen of catalog.screens.screens)
     for (const variant of screen.variants) add(variant.storyId, variant.mappedBy === 'route' ? [screen.file, ...layoutsAbove(screen.file, routesDir, graph.files)] : [variant.storyFile, ...previews])
+  // What the catalog knew before the change: a declared state outside it, and outside the capture, is new.
+  const known = new Set(entries.keys())
+  const declared = new Set()
+  for (const state of current?.declared ?? []) {
+    declared.add(state.id)
+    add(state.id, state.kind === 'route' ? [state.file, ...layoutsAbove(state.file, routesDir, graph.files)] : [state.file, ...previews])
+  }
   const tokenFiles = new Set([layout.tokens.tailwindConfig, ...(layout.tokens.themeCss ?? [])].filter((file) => typeof file === 'string').map((file) => path.posix.normalize(file)))
   const everywhere = changed.filter((file) => tokenFiles.has(file))
   // Per changed file, every file that reaches it.
   const reachedBy = new Map(changed.map((file) => [file, dependentsOf(graph, [file])]))
+  const viaOf = (own) => changed.filter((file) => everywhere.includes(file) || [...own].some((entry) => reachedBy.get(file)?.has(entry)))
 
   const platformsOf = new Map()
   for (const story of manifest.stories) platformsOf.set(story.id, [...(platformsOf.get(story.id) ?? []), story.platform])
+  for (const id of declared) if (!platformsOf.has(id) && !known.has(id)) platformsOf.set(id, [...(current?.platforms ?? [])])
   const states = []
+  const gone = []
   const unmapped = []
   const reaching = new Set()
   for (const [id, platforms] of [...platformsOf].sort(([a], [b]) => byCodePoint(a, b))) {
@@ -1719,39 +1756,54 @@ function recaptureSelection(input) {
       unmapped.push(id)
       continue
     }
-    const via = changed.filter((file) => everywhere.includes(file) || [...own].some((entry) => reachedBy.get(file)?.has(entry)))
+    const via = viaOf(own)
     if (via.length === 0) continue
     via.forEach((file) => reaching.add(file))
-    states.push({ id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via })
+    const state = { id, platforms: PLATFORMS.filter((platform) => platforms.includes(platform)), via }
+    if (current !== undefined && !declared.has(id)) gone.push(state)
+    else states.push(manifest.stories.some((story) => story.id === id) ? state : { ...state, added: true })
   }
-  return { states, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
+  // A state the catalog knew and the capture holds none of: reached, it is neither captured again nor new.
+  const uncaptured = []
+  for (const id of [...known].sort(byCodePoint)) {
+    if (platformsOf.has(id)) continue
+    const via = viaOf(entries.get(id) ?? new Set())
+    via.forEach((file) => reaching.add(file))
+    if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
+  }
+  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
 }
 
 // ── what reaches no state yet may change what renders ──
 //
 // The import graph sees only what a source file imports by a literal path. A changed file it ties to
-// no state may still change what renders: a dependency (package.json, a lockfile), the bundler's or
-// the compiler's config, a stylesheet another one `@import`s, a JSON a computed `import()` loads,
-// an image, a story file whose state is not captured yet. So only what is clearly not UI is left out:
+// no state may still change what renders: a dependency (package.json, a lockfile, a patch), the
+// bundler's or the compiler's config, a stylesheet another one `@import`s, a JSON a computed
+// `import()` loads, an image. So only what is clearly not UI is left out:
 //   • docs: `*.md`, `*.markdown`, `*.txt`, `*.rst`, `*.adoc`, LICENSE, CHANGELOG, AUTHORS,
 //     CODEOWNERS, and anything under a `docs/` folder (not `*.mdx`: a docs page can render);
-//   • tests: `*.test.*`, `*.spec.*`, `*.snap`, and anything under `__tests__/`, `__mocks__/`,
-//     `__snapshots__/`, `e2e/`, `test/` or `tests/`;
-//   • repository meta: anything under `.github/`, `.husky/`, `.vscode/` or `.idea/`, and git's,
-//     the editor's, Node's version, Prettier's and ESLint's own files.
+//   • tests and their tools: `*.test.*`, `*.spec.*`, `*.snap`, anything under `__tests__/`,
+//     `__mocks__/`, `__snapshots__/`, `e2e/`, `test/`, `tests/`, `test-utils/` or `.maestro/`, and
+//     Jest's, Vitest's and Playwright's config and setup files;
+//   • repository meta: anything under `.github/`, `.husky/`, `.vscode/`, `.idea/`, `.claude/` or
+//     `.cursor/`, and git's, the editor's, Node's version, Prettier's, ESLint's and the security
+//     scanners' (OSV-Scanner, Gitleaks) own files.
 // Every other unreached file may change what renders.
 
-const NOT_UI_DIRS = new Set(['docs', '__tests__', '__mocks__', '__snapshots__', 'e2e', 'test', 'tests', '.github', '.husky', '.vscode', '.idea'])
+const NOT_UI_DIRS = new Set(['docs', '__tests__', '__mocks__', '__snapshots__', 'e2e', 'test', 'tests', 'test-utils', '.maestro', '.github', '.husky', '.vscode', '.idea', '.claude', '.cursor'])
 const NOT_UI_FILES = [
   /\.(?:md|markdown|txt|rst|adoc)$/i,
   /^(?:LICENSE|LICENCE|CHANGELOG|AUTHORS|CODEOWNERS)(?:\.[\w-]+)?$/i,
   /\.(?:test|spec)\.[cm]?[jt]sx?$/,
   /\.snap$/,
-  /^\.(?:gitignore|gitattributes|gitmodules|editorconfig|nvmrc|node-version|prettierignore|eslintignore)$/,
+  /^\.(?:gitignore|gitattributes|gitmodules|editorconfig|nvmrc|node-version|prettierignore|eslintignore|gitleaks\.toml|gitleaksignore)$/,
   /^\.prettierrc(?:\.[\w]+)?$/,
   /^prettier\.config\.[cm]?[jt]s$/,
   /^\.eslintrc(?:\.[\w]+)?$/,
-  /^eslint\.config\.[cm]?[jt]s$/,
+  /^eslint(?:\.[\w-]+)?\.config\.[cm]?[jt]s$/,
+  /^(?:jest|vitest)\.(?:config|setup|env)\.[cm]?[jt]s$/,
+  /^playwright\.config\.[cm]?[jt]s$/,
+  /^osv-scanner\.toml$/,
 ]
 
 /** Whether a changed file (relative to the app root) is clearly not UI: see above. */
@@ -1761,7 +1813,7 @@ const clearlyNotUi = (file) => {
   return parts.slice(0, -1).some((dir) => NOT_UI_DIRS.has(dir)) || NOT_UI_FILES.some((pattern) => pattern.test(name))
 }
 
-/** Of the changed files no state reaches, those that may still change what renders (all but docs, tests and repository meta), in their order. */
+/** Of the changed files no state reaches, those that may still change what renders (all but docs, tests and their tools, and repository meta), in their order. */
 const renderingUnreached = (unreached) => unreached.filter((file) => !clearlyNotUi(file))
 
 /** A few of `files` for a message: the first three, then how many more. */
@@ -2332,4 +2384,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 4ace16c24f6108685707fc14acee442a87553267ca87ff6c9914b4768ec80ad2 · body b81b62b6919ac4db5785eb6263f728b2e6f9355575801c558d3a7b47d761540f · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 c06030b272a88e0ab9c5144475ab909fd95482411acde0376159e0d28f94a502 · body 7035146dd476289443a2420d69417e7835ea0656fe815df258533dd730d99a64 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

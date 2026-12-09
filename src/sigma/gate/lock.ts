@@ -3,7 +3,8 @@
 // ════════════════════════════════════════════════════════════════════════════
 //
 //  A gate captures on the machine's one browser or devices and its load-sensitive settle loop, so
-//  two never run at once, as the hub's other stamp gates hold. The lock is a folder (`mkdir` is
+//  two never run at once, as the hub's other stamp gates hold; a baseline refresh (refresh.ts)
+//  captures on them too and takes the same lock. The lock is a folder (`mkdir` is
 //  atomic) with an `owner` file: the holder's pid, the hub it gates and since when. A gate waits
 //  behind a live holder up to its wait, breaks the lock of a holder that is gone (or of a taker that
 //  died before writing its owner), and otherwise reports BLOCKED, naming the holder.
@@ -22,6 +23,10 @@ const DEFAULT_POLL_MS = 15_000
 
 /** The lock's folder: one per machine, `/tmp/grimoire-sigma-gate.lock`, unless SIGMA_GATE_LOCK_DIR names another. */
 export const gateLockDir = (env: Record<string, string | undefined>): string => env['SIGMA_GATE_LOCK_DIR'] ?? '/tmp/grimoire-sigma-gate.lock'
+
+/** What a run the lock turned away reports. */
+export const lockBlockedMessage = (dir: string, holder: GateLockHolder): string =>
+  `BLOCKED: another sigma gate or baseline refresh holds ${dir} (${lockHolderText(holder)}). Wait for it, or pass a longer --lock-wait.`
 
 /** The holder, as a BLOCKED line names it. */
 export const lockHolderText = (holder: GateLockHolder): string =>

@@ -13,7 +13,7 @@
 
 import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
 import { execFile } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { readGitInfo } from '../../capture/git.ts'
 import { captureAll } from '../../capture/loop.ts'
@@ -24,12 +24,11 @@ import type { CaptureStory, QuarantineEntry, RunFn } from '../../capture/types.t
 import type { SigmaCaptureConfig } from '../../config.ts'
 import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
-import { discoverPages } from '../../setup/discover.ts'
 import { reverseCommands } from './launch.ts'
 import { freePort, metroOverrideHonoured, type Metro, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
 import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
-import { defaultExportName, planRouteStates, ROUTE_STATE_PREFIX } from './route-states.ts'
+import { ROUTE_STATE_PREFIX, routePlanOf } from './route-states.ts'
 import { type CaptureArgs, pause, quarantineExclusion, resolveTarget } from './run.ts'
 
 /** Who quarantines a route that is not captured, as the manifest says. */
@@ -67,15 +66,7 @@ export const runRouteCapture = async (options: {
   mkdirSync(outDir, { recursive: true })
   const store = createFsStore(outDir)
   const git = await readGitInfo(runIn, quarantineExclusion(appRoot, config.quarantineFile))
-  const { pages, dataSources, routesDir } = discoverPages(appRoot)
-  const plan = planRouteStates({
-    pages,
-    routesDir,
-    dataSources,
-    scenarios: routes.scenarios,
-    exclude: routes.exclude ?? [],
-    screenOf: (file) => defaultExportName(readFileSync(path.join(appRoot, file), 'utf8')),
-  })
+  const { plan, dataSources } = routePlanOf(appRoot, routes)
   const only = args.only === null ? null : new RegExp(args.only)
   const wanted = (id: string): boolean => only === null || only.test(id)
   const states = plan.states.filter((state) => wanted(state.id))

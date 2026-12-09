@@ -63,21 +63,27 @@ const compilerOptions = (root: string, importAlias: string | null): TS.CompilerO
 /**
  * A compiler program over every `.ts`/`.tsx` file under `root` (tests included, so stories and
  * screens resolve), the root's directories named in `skipAtRoot` left out. Without a tsconfig,
- * `importAlias` (`@/`) maps to the root.
+ * `importAlias` (`@/`) maps to the root. `storiesOnly`: only the stories files, their imports not
+ * followed (what each declares is read from its own text, in a fraction of the time).
  */
 export const openProject = (
   root: string,
-  { skipAtRoot = [], importAlias = null }: { skipAtRoot?: readonly string[]; importAlias?: string | null } = {},
+  { skipAtRoot = [], importAlias = null, storiesOnly = false }: { skipAtRoot?: readonly string[]; importAlias?: string | null; storiesOnly?: boolean } = {},
 ): Project => {
   const found: string[] = []
   walk(root, '.', found, new Set(skipAtRoot))
-  const files = found.map((file) => file.split(path.sep).join('/').replace(/^\.\//, '')).sort()
-  const declarations = readdirSync(root)
-    .filter((name) => name.endsWith('.d.ts'))
-    .map((name) => path.join(root, name))
+  const files = found
+    .map((file) => file.split(path.sep).join('/').replace(/^\.\//, ''))
+    .filter((file) => !storiesOnly || isStoryFile(file))
+    .sort()
+  const declarations = storiesOnly
+    ? []
+    : readdirSync(root)
+        .filter((name) => name.endsWith('.d.ts'))
+        .map((name) => path.join(root, name))
   const program = ts.createProgram({
     rootNames: [...files.map((file) => path.join(root, file)), ...declarations],
-    options: compilerOptions(root, importAlias),
+    options: { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) },
   })
   const checker = program.getTypeChecker()
   return {
