@@ -7,3 +7,5 @@ tools/sigma/sigma.mjs linguist-generated text eol=lf
 tools/sigma/mcp.mjs linguist-generated text eol=lf
 tools/sigma/hooks/require-sigma-gate.mjs linguist-generated text eol=lf
 tools/reel/reel.mjs linguist-generated text eol=lf
+tools/graph/lib/review-drawing.mjs linguist-generated text eol=lf
+tools/graph/lib/review-view.mjs linguist-generated text eol=lf

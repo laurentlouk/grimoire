@@ -1,0 +1,10 @@
+{
+  "$comment": "The code graph's drawing code, built as ES modules (.mjs) into tools/graph/lib/: a change review's SVG drawings and the review tab the before and after pages run. Pure: no Node API and no DOM type; the page's own helpers and the layouts are passed in.",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": []
+  },
+  "include": ["**/*.ts"]
+}

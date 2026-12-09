@@ -8,7 +8,8 @@
 //    • each mark has its colour and its shape: green and a solid border for new, amber and a dot for
 //      changed, red and a strike-through for removed
 //    • the flow's focus: each changed state and step, one step either side, the rest as "+N states"
-//    • the architecture: the delta's changes over the saved diagram, focused the same way
+//    • the architecture: the delta's changes over the saved diagram, focused the same way; a line's
+//      label never covers a box
 //    • over 128 KB a drawing drops its neighbours first, then names what it left out
 //    • the today form carries no change mark, and leaves out what the change adds
 import { MAX_SVG, MARK_FORM, tablesSvg, flowsSvg, archSvg, overlayArch } from '../lib/review-svg.mjs'
@@ -106,6 +107,11 @@ console.log('\n4 · the architecture: the delta over the diagram, the change and
   eq(overlayArch([{ file: 'x', doc }], []), [], 'no architecture change: nothing to draw')
   const none = overlayArch([], items.slice(0, 1))
   eq(none.map((o) => [o.file, o.doc.components.map((c) => c.id)]), [[null, ['board']]], 'no saved diagram: the proposed component drawn alone')
+  // three boxes in a row, 184 wide, 296 apart, 36 to 100 high: the line from the first to the third
+  // crosses the middle box, and its label never covers that box's name
+  const row = { components: [{ id: 'a', label: 'Alpha', col: 0, row: 0 }, { id: 'b', label: 'Beta', col: 1, row: 0 }, { id: 'c', label: 'Gamma', col: 2, row: 0 }], connections: [{ from: 'a', to: 'b', label: 'x' }, { from: 'b', to: 'c', label: 'y' }, { from: 'a', to: 'c', label: 'long way round' }] }
+  const across = archSvg({ doc: row, focus: false })
+  eq(all(across, /<g class="lab"><rect x="[^"]+" y="([^"]+)"/g), ['56', '56', '102'], 'a label the middle box would hide is moved below it (the box ends at 100); the others stay on their line')
 }
 
 console.log('\n5 · over 128 KB: the neighbours go first, and the drawing says what it left out')
