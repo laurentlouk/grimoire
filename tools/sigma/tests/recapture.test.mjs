@@ -117,6 +117,11 @@ test('a dry run lists the states the change reaches (the Pill, and the tabs made
         gone: [],
         unreached: [],
         unmapped: [],
+        // The Pill's other story, and the home screen made of it: the catalog knows them, the capture never took them.
+        uncaptured: [
+          { id: 'atoms-pill--xp', via: ['components/atoms/pill/pill.tsx'] },
+          { id: 'screens-home--default', via: ['components/atoms/pill/pill.tsx'] },
+        ],
       },
       captured: false,
     },
@@ -183,7 +188,7 @@ test('a change that reaches nothing captures nothing and leaves the last record'
   const calls = []
   const report = await sigma.runRecapture({ hub, app: null, since: 'HEAD', files: ['utils/level-art.ts'], dryRun: false, capture: fakeCapture(dir, calls), now: () => AT })
   assert.deepEqual(calls, [])
-  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['utils/level-art.ts'], selection: { states: [], gone: [], unreached: ['utils/level-art.ts'], unmapped: [] }, mayRender: ['utils/level-art.ts'], captured: false }])
+  assert.deepEqual(report.apps, [{ name: 'mobile', changed: ['utils/level-art.ts'], selection: { states: [], gone: [], unreached: ['utils/level-art.ts'], unmapped: [], uncaptured: [] }, mayRender: ['utils/level-art.ts'], captured: false }])
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
 })
 
@@ -204,7 +209,7 @@ test('a recapture warns when a changed file no state reaches may still change wh
   assert.equal(dry.status, 0, dry.stderr)
   assert.equal(dry.stderr, `sigma recapture: ${lines[0]}\n`)
   const states = run(['states', '--hub', hub, '--files', 'package.json'])
-  assert.deepEqual(JSON.parse(states.stdout), { mobile: { changed: ['package.json'], states: [], gone: [], unreached: ['package.json'], unmapped: [], mayRender: ['package.json'] } })
+  assert.deepEqual(JSON.parse(states.stdout), { mobile: { changed: ['package.json'], states: [], gone: [], unreached: ['package.json'], unmapped: [], uncaptured: [], mayRender: ['package.json'] } })
 })
 
 test('a capture that stops is resumed once, and takes again every state it was asked for: one an earlier recapture of the same commit took, before the last edit, is not kept', { skip: NEEDS_DEPS }, async () => {
@@ -273,6 +278,12 @@ test('sigma states prints the selection as JSON; sigma recapture without --hub p
       gone: [],
       unreached: [],
       unmapped: [],
+      // Known to the catalog, never captured: the Pill's other story, the home screen made of it, and a story of a component made of Text.
+      uncaptured: [
+        { id: 'atoms-pill--xp', via: ['components/atoms/pill/index.ts', 'components/atoms/text/text.tsx'] },
+        { id: 'molecules-gone--default', via: ['components/atoms/text/text.tsx'] },
+        { id: 'screens-home--default', via: ['components/atoms/pill/index.ts', 'components/atoms/text/text.tsx'] },
+      ],
     },
   })
   const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'

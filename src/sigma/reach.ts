@@ -209,6 +209,12 @@ export type RecaptureSelection = {
   unreached: string[]
   /** States of the capture the catalog ties to no file: never selected. */
   unmapped: string[]
+  /**
+   * States the catalog knew that the capture holds none of, and that the change reaches (still
+   * declared, when the declared states are given): neither captured again nor new, the capture
+   * having left them out (spec D12).
+   */
+  uncaptured: { id: string; via: string[] }[]
 }
 
 /** A web page's layouts and templates, from its folder up to the routes folder. */
@@ -282,9 +288,15 @@ export function recaptureSelection(input: {
     if (current !== undefined && !declared.has(id)) gone.push(state)
     else states.push(manifest.stories.some((story) => story.id === id) ? state : { ...state, added: true })
   }
-  // A state the catalog knew, never captured, and still declared: reached, it is neither captured again nor new.
-  for (const id of known) if (!platformsOf.has(id)) viaOf(entries.get(id) ?? new Set()).forEach((file) => reaching.add(file))
-  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
+  // A state the catalog knew and the capture holds none of: reached, it is neither captured again nor new.
+  const uncaptured: { id: string; via: string[] }[] = []
+  for (const id of [...known].sort(byCodePoint)) {
+    if (platformsOf.has(id)) continue
+    const via = viaOf(entries.get(id) ?? new Set())
+    via.forEach((file) => reaching.add(file))
+    if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
+  }
+  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
 }
 
 // ── what reaches no state yet may change what renders ──

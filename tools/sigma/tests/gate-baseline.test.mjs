@@ -18,6 +18,13 @@ const AT = new Date('2026-12-03T09:30:00.000Z')
 const REFRESH_AT = new Date('2026-12-05T08:00:00.000Z')
 const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
 
+/**
+ * The note a refresh gets for the states main reaches that the baseline never captured: the
+ * fixture's board (writeCapture) holds neither the Pill's other story nor the home screen, which
+ * renders the Pill and the feed made of the tabs.
+ */
+const neverCaptured = (ids) => `mobile: main reaches ${ids}, which the baseline never captured: not captured, and not on it. To add ${ids.includes(',') ? 'them' : 'it'}, capture main whole and record its baseline.`
+
 async function builtOnMain() {
   const app = appRepo()
   const { hub, dir, out } = hubOver(app)
@@ -108,7 +115,7 @@ test('--refresh after a merge captures again only what main changed, and records
   const { app, hub, dir, base, from, to } = await mergedOnMain((root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n'))
   const calls = []
   const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: fakeCapture(dir, app, calls, 'main2') }) })
-  assert.deepEqual(report, { status: 'done', message: '', apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['molecules-toggletabs--first-active'], gone: [] }], notes: [] })
+  assert.deepEqual(report, { status: 'done', message: '', apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['molecules-toggletabs--first-active'], gone: [] }], notes: [neverCaptured('screens-home--default')] })
   assert.deepEqual(calls, [captureArgs(hub, app, '^(?:molecules-toggletabs--first-active)$')])
   assert.deepEqual(readJson(path.join(base, 'baseline.json')), { version: 1, app: 'mobile', ref: 'main', commit: to, treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), at: '2026-12-05T08:00:00.000Z' })
   const manifest = readJson(path.join(base, 'manifest.json'))
@@ -158,7 +165,7 @@ test('--refresh whose capture does not find a state main changed leaves it off t
     status: 'done',
     message: '',
     apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: [], gone: [] }],
-    notes: ['mobile: the capture did not find molecules-toggletabs--first-active, which main changed since the baseline: left off it until a capture finds it'],
+    notes: [neverCaptured('screens-home--default'), 'mobile: the capture did not find molecules-toggletabs--first-active, which main changed since the baseline: left off it until a capture finds it'],
   })
   assert.deepEqual(calls, [captureArgs(hub, app, '^(?:molecules-toggletabs--first-active)$')])
   const manifest = readJson(path.join(base, 'manifest.json'))
@@ -179,7 +186,7 @@ test('--refresh resumes a capture that stops once before it fails, and the next 
   assert.equal(readJson(path.join(base, 'baseline.json')).commit, from)
   const second = []
   const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: stoppingCapture(dir, app, second, { suffix: 'main2' }) }) })
-  assert.deepEqual(report, { status: 'done', message: '', apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['atoms-pill--time', 'molecules-toggletabs--first-active'], gone: [] }], notes: [] })
+  assert.deepEqual(report, { status: 'done', message: '', apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['atoms-pill--time', 'molecules-toggletabs--first-active'], gone: [] }], notes: [neverCaptured('atoms-pill--xp, screens-home--default')] })
   assert.deepEqual(second, [[...args, '--resume'], 'took molecules-toggletabs--first-active'])
   assert.deepEqual(imagesOf(base), [
     ['atoms-pill--time', 'atoms-pill--time@main2'],
@@ -189,6 +196,70 @@ test('--refresh resumes a capture that stops once before it fails, and the next 
     ['atoms-pill--time.json', versionKeyOf(app)],
     ['molecules-toggletabs--first-active.json', versionKeyOf(app)],
   ])
+})
+
+test('--refresh notes a state main reaches that the baseline never captured, and one no file is tied to: neither is captured', { skip: NEEDS_DEPS }, async () => {
+  const PILL = 'components/atoms/pill/pill.tsx'
+  const { app, hub, dir, base, from, to } = await mergedOnMain((root) => appendFileSync(path.join(root, PILL), '\n// pill, rounder\n'))
+  // A probe the capture took, its story since gone from the index: neither the catalog nor the code ties it to a file.
+  const manifest = readJson(path.join(base, 'manifest.json'))
+  const pill = manifest.stories.find((entry) => entry.id === 'atoms-pill--time')
+  const probe = { ...pill, id: 'tools-probe--boxes', title: 'Tools/Probe', name: 'Boxes', level: 'tools', tree: 'trees/ios/tools-probe--boxes.json' }
+  writeFileSync(path.join(base, 'manifest.json'), JSON.stringify({ ...manifest, stories: [...manifest.stories, probe] }))
+  writeFileSync(path.join(base, 'results', 'ios', 'tools-probe--boxes.json'), JSON.stringify({ ...readJson(path.join(base, 'results', 'ios', 'atoms-pill--time.json')), ...probe }))
+  writeFileSync(path.join(base, probe.tree), JSON.stringify({ ...readJson(path.join(base, pill.tree)), storyId: probe.id }))
+  const calls = []
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: fakeCapture(dir, app, calls, 'main2') }) })
+  assert.deepEqual(report, {
+    status: 'done',
+    message: '',
+    apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['atoms-pill--time', 'molecules-toggletabs--first-active'], gone: [] }],
+    notes: [
+      "mobile: the baseline holds tools-probe--boxes, which neither its catalog nor main's code ties to a file: no change reaches it, so it keeps the baseline's capture.",
+      neverCaptured('atoms-pill--xp, screens-home--default'),
+    ],
+  })
+  assert.deepEqual(calls, [captureArgs(hub, app, '^(?:atoms-pill--time|molecules-toggletabs--first-active)$')])
+  assert.deepEqual(imagesOf(base), [
+    ['atoms-pill--time', 'atoms-pill--time@main2'],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
+    ['tools-probe--boxes', 'atoms-pill--time@main'],
+  ])
+})
+
+test('--refresh that fails names every app in its report: the one that failed, with why, and each after it', { skip: NEEDS_DEPS }, async () => {
+  const { hub, from } = await mergedOnMain((root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n'))
+  const config = readJson(path.join(hub, 'grimoire.config.json'))
+  config.sigma.apps.push({ name: 'tablet', repo: 'mobile', kind: 'react-native', build: 'sigma/mobile/build.json', exclude: [] })
+  writeFileSync(path.join(hub, 'grimoire.config.json'), JSON.stringify(config))
+  const message = `mobile: the capture failed (exit 1): its baseline stays at ${from.slice(0, 7)}`
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: async () => 1 }) })
+  assert.deepEqual(report, {
+    status: 'failed',
+    message,
+    apps: [
+      { name: 'mobile', failed: message },
+      { name: 'tablet', skipped: 'it has no capture config in the sigma block: nothing captures it' },
+    ],
+    notes: [],
+  })
+})
+
+test('--refresh that waits on the lock while its holder brings the baseline to main\'s HEAD finds it current once it holds the lock: it captures nothing', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, base, to } = await mergedOnMain((root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n'))
+  const options = refreshOptions({ lockWait: 60 })
+  const held = await sigma.takeGateLock({ dir: options.lockDir, waitSeconds: 0, owner: { pid: process.pid, hub: 'another-hub', since: '2026-12-05T07:00:00.000Z' } })
+  // While this refresh waits, the holder captures main's HEAD, records it as the baseline, and lets go.
+  const sleep = async () => {
+    if (!existsSync(options.lockDir)) return
+    writeCapture(dir, app, { suffix: 'main2', versionKey: versionKeyOf(app) })
+    await sigma.runHubBuild({ hub })
+    sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+    held.release()
+  }
+  const report = await sigma.runBaselineRefresh({ hub, ...options, sleep })
+  assert.deepEqual(report, { status: 'done', message: '', apps: [{ name: 'mobile', current: base, commit: to }], notes: [] })
+  assert.equal(readJson(path.join(base, 'baseline.json')).commit, to)
 })
 
 test('--refresh after a merge reach cannot decide (package.json) captures the app whole, saying why', { skip: NEEDS_DEPS }, async () => {

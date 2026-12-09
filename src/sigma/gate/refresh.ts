@@ -7,6 +7,8 @@
 //  1. Each app must have a baseline, and its repo must be on the ref (main) with a clean tree; an
 //     app whose baseline is already at the ref's commit is current, and nothing runs for it.
 //  2. The machine's gate lock (lock.ts): the refresh captures on the gate's devices and browser.
+//     Once it holds the lock, each app is read again: a refresh that ran meanwhile may have
+//     recorded its baseline at the ref's HEAD already. A failure stops the run, naming every app.
 //  3. Per app, what the ref's code changed since the baseline is selected as the gate selects a
 //     PR's change (against.ts), and the capture folder reset to the baseline to capture it: files
 //     added, deleted and renamed included, new states captured as new, gone ones dropped. When
@@ -14,8 +16,10 @@
 //     captured: the board's states are stamped with the code version a capture of the ref's HEAD
 //     would record (capture/git.ts), so the board is the HEAD's. When reach cannot decide (a changed
 //     package.json, a Babel config), the app is captured whole, with a note saying why. A state
-//     the change reaches that the capture does not find is left off the board, with a note. A
-//     capture of this code that stopped is resumed, and one that stops is resumed once (resume.ts).
+//     the change reaches that the capture does not find is left off the board, with a note; so is a
+//     state the baseline never captured, and one no file is tied to keeps its capture, with a note
+//     (against.ts, selectionNotes). A capture of this code that stopped is resumed, and one that
+//     stops is resumed once (resume.ts).
 //  4. The board is built (without a Changed view or other PRs: it is main's) and recorded as the
 //     baseline (baseline.ts), which refuses it unless it is the ref's HEAD, clean.
 //  What the refresh never sees: a change outside the app's code, such as the hub's capture config or
@@ -28,7 +32,7 @@ import { runHubBuild } from '../build.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
 import { captureResumingOnce, captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
-import { selectAgainstBaseline } from './against.ts'
+import { selectAgainstBaseline, selectionNotes } from './against.ts'
 import { readBaseline, recordBaseline } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { repoState } from './repo.ts'
@@ -41,8 +45,8 @@ export type RefreshReport = {
   /** `done` once every app was refreshed, found current or skipped (with why); `blocked` by the lock; `failed` by a capture or the recording. */
   status: 'done' | 'blocked' | 'failed'
   message: string
-  /** `current`: the baseline, already at the ref's HEAD `commit`. */
-  apps: (RefreshedApp | { name: string; current: string; commit: string } | { name: string; skipped: string })[]
+  /** `current`: the baseline, already at the ref's HEAD `commit`. `failed`: why its refresh failed; each app after it is skipped, the run having stopped. */
+  apps: (RefreshedApp | { name: string; current: string; commit: string } | { name: string; skipped: string } | { name: string; failed: string })[]
   /** Why an app was captured whole. */
   notes: string[]
 }
@@ -98,6 +102,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
     endCapture(app)
     // Nothing captured, so nothing wrote the new code version: the board's states are stamped with it.
     if (done.after.commit !== to) restampCapture(app.captureDir, version)
+    notes.push(...selectionNotes(app.name, against.selection, { who: ref, code: `${ref}'s code`, board: 'the baseline', kept: "the baseline's capture", on: 'it' }))
     const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
     entry = {
@@ -134,13 +139,19 @@ export async function runBaselineRefresh(options: RefreshOptions): Promise<Refre
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const entries: RefreshReport['apps'] = []
-  const work: { at: number; app: HubApp; baseline: Baseline; head: string }[] = []
-  for (const app of apps) {
+  const work: { at: number; app: HubApp }[] = []
+  // The app's entry when it needs no refresh (skipped, or already current), else its baseline and the ref's HEAD.
+  const triage = (app: HubApp): { entry: RefreshReport['apps'][number] } | { baseline: Baseline; head: string } => {
     const checked = checkApp(app, hub.out, hub.hub, ref)
-    if ('skipped' in checked) entries.push({ name: app.name, skipped: checked.skipped })
-    else if (checked.baseline.info.commit === checked.head) entries.push({ name: app.name, current: checked.baseline.dir, commit: checked.head })
+    if ('skipped' in checked) return { entry: { name: app.name, skipped: checked.skipped } }
+    if (checked.baseline.info.commit === checked.head) return { entry: { name: app.name, current: checked.baseline.dir, commit: checked.head } }
+    return checked
+  }
+  for (const app of apps) {
+    const triaged = triage(app)
+    if ('entry' in triaged) entries.push(triaged.entry)
     else {
-      work.push({ at: entries.length, app, ...checked })
+      work.push({ at: entries.length, app })
       entries.push({ name: app.name, skipped: 'not refreshed: the run stopped before it' })
     }
   }
@@ -156,9 +167,18 @@ export async function runBaselineRefresh(options: RefreshOptions): Promise<Refre
   })
   if (!lock.taken) return { status: 'blocked', message: lockBlockedMessage(options.lockDir, lock.holder), apps: [], notes }
   try {
-    for (const { at, app, baseline, head } of work) {
-      const refreshed = await refreshApp(app, baseline, head, hub, options, notes)
-      if (typeof refreshed === 'string') return { status: 'failed', message: refreshed, apps: entries.slice(0, at), notes }
+    for (const { at, app } of work) {
+      // Read again under the lock: another refresh may have recorded the baseline while this one waited.
+      const triaged = triage(app)
+      if ('entry' in triaged) {
+        entries[at] = triaged.entry
+        continue
+      }
+      const refreshed = await refreshApp(app, triaged.baseline, triaged.head, hub, options, notes)
+      if (typeof refreshed === 'string') {
+        entries[at] = { name: app.name, failed: refreshed }
+        return { status: 'failed', message: refreshed, apps: entries, notes }
+      }
       entries[at] = refreshed
     }
   } finally {

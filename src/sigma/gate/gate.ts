@@ -32,7 +32,7 @@ import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { captureResumingOnce, captureSelection, recaptureRecordFile, selectionRecord, writeRecaptureRecord, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
 import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
-import { selectAgainstBaseline } from './against.ts'
+import { selectAgainstBaseline, selectionNotes } from './against.ts'
 import { copyCaptureMedia, readBaseline, recaptureBaselineOf } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
@@ -185,6 +185,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     const done = await captureSelection({ hub: hubDir, app, selection: against.selection, capture, log, resume })
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
+    report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })

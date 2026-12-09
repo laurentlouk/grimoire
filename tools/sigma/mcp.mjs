@@ -1763,9 +1763,15 @@ function recaptureSelection(input
     if (current !== undefined && !declared.has(id)) gone.push(state)
     else states.push(manifest.stories.some((story) => story.id === id) ? state : { ...state, added: true })
   }
-  // A state the catalog knew, never captured, and still declared: reached, it is neither captured again nor new.
-  for (const id of known) if (!platformsOf.has(id)) viaOf(entries.get(id) ?? new Set()).forEach((file) => reaching.add(file))
-  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped }
+  // A state the catalog knew and the capture holds none of: reached, it is neither captured again nor new.
+  const uncaptured = []
+  for (const id of [...known].sort(byCodePoint)) {
+    if (platformsOf.has(id)) continue
+    const via = viaOf(entries.get(id) ?? new Set())
+    via.forEach((file) => reaching.add(file))
+    if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
+  }
+  return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
 }
 
 // ── what reaches no state yet may change what renders ──
@@ -2378,4 +2384,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 95a13a0b1811855c9ac75a83e1e9eab60be7bcf79fd90ca60808014426401b17 · body 205ea510647b59e1632efd5446e02fad34c679990c6a6bc489ec3965a58d1689 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 c06030b272a88e0ab9c5144475ab909fd95482411acde0376159e0d28f94a502 · body 7035146dd476289443a2420d69417e7835ea0656fe815df258533dd730d99a64 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

@@ -815,6 +815,7 @@ const BASELINE_USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref 
 /** What `sigma baseline --refresh` says of one app. */
 const refreshLine = (app: RefreshReport['apps'][number], ref: string): string => {
   if ('skipped' in app) return `${app.name}: skipped: ${app.skipped}`
+  if ('failed' in app) return app.failed
   if ('current' in app) return `${app.name}: baseline already at ${ref}'s ${app.commit.slice(0, 7)}: nothing to refresh`
   const what =
     app.mode === 'whole'

@@ -12,7 +12,9 @@
 //     change, or renders it after, is reached.
 //  2. The states the code at HEAD declares (declared.ts): a state the change reaches that it no
 //     longer declares is gone, and one it declares that main's board and catalog did not know is
-//     new, captured on the platforms main's board was captured on.
+//     new, captured on the platforms main's board was captured on. One the catalog knew that main's
+//     board never captured is not captured, and noted; so is a state of the board no file is tied
+//     to, which no change reaches (selectionNotes).
 //  3. The selection (reach.ts) against the baseline's catalog and manifest. A changed file no state
 //     reaches is ignored when it is clearly not UI (a test, a doc, repository meta); any other
 //     (`renderingUnreached`: package.json, a Babel config, an image) means reach cannot decide,
@@ -23,7 +25,7 @@ import path from 'node:path'
 import { readBuildConfig } from '../config.ts'
 import { declaredStates } from '../declared.ts'
 import type { HubApp } from '../hub.ts'
-import { recaptureSelection, renderingUnreached, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
+import { recaptureSelection, renderingUnreached, someFiles, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { changesSince, textAt, type FileChange } from './repo.ts'
 
@@ -35,6 +37,27 @@ export type AgainstBaseline =
 
 /** The source files whose imports the graph reads (reach.ts). */
 const IMPORTABLE = /\.(tsx?|jsx?|mjs|cjs)$/
+
+/** `it` or `them`, for the states a note names. */
+const pronoun = (ids: readonly string[]): string => (ids.length === 1 ? 'it' : 'them')
+
+/**
+ * The notes on a selection captured against the baseline, by `who` changed the code (the PR, or
+ * main) and what holds main's states (`board`: main's board, or the baseline): the states it holds
+ * that no file is tied to, which no change reaches and which keep their capture, and the states the
+ * change reaches that it never captured, which are not captured (they are no new state: spec D12).
+ */
+export function selectionNotes(app: string, selection: RecaptureSelection, words: { who: string; code: string; board: string; kept: string; on: string }): string[] {
+  const notes: string[] = []
+  if (selection.unmapped.length > 0)
+    notes.push(
+      `${app}: ${words.board} holds ${someFiles(selection.unmapped)}, which neither its catalog nor ${words.code} ties to a file: no change reaches ${pronoun(selection.unmapped)}, so ${selection.unmapped.length === 1 ? 'it keeps' : 'they keep'} ${words.kept}.`,
+    )
+  const uncaptured = selection.uncaptured.map((state) => state.id)
+  if (uncaptured.length > 0)
+    notes.push(`${app}: ${words.who} reaches ${someFiles(uncaptured)}, which ${words.board} never captured: not captured, and not on ${words.on}. To add ${pronoun(uncaptured)}, capture main whole and record its baseline.`)
+  return notes
+}
 
 /** The file's path at the baseline's commit, for a change to a file that existed then. */
 const pathBefore = (change: FileChange): string | null => (change.status === 'A' ? null : change.status === 'R' ? (change.from ?? null) : change.file)

@@ -132,6 +132,7 @@ test('a change to a component file recaptures every state whose imports reach it
     gone: [],
     unreached: ['README.md', 'utils/unused.ts'],
     unmapped: ['tools-probe--boxes'],
+    uncaptured: [],
   })
 })
 
@@ -158,6 +159,7 @@ test('a removed file stays in the import graph with its text from before the cha
     gone: [],
     unreached: [],
     unmapped: ['tools-probe--boxes'],
+    uncaptured: [],
   })
   // Without its text from before, a removed file reaches nothing.
   assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: via }).unreached, via)
@@ -188,6 +190,7 @@ test('a file the change edits still imports what it imported before (`before`): 
     gone: [],
     unreached: [],
     unmapped: ['tools-probe--boxes'],
+    uncaptured: [],
   })
   // Read at HEAD alone, the old name reaches nothing.
   assert.deepEqual(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed, before: new Map([['utils/cn.ts', before.get('utils/cn.ts')]]) }).unreached, ['utils/cn.ts'])
@@ -226,6 +229,8 @@ test('given the states the changed code declares: a reached state it no longer d
     gone: [{ id: 'molecules-card--basic', platforms: ['ios'], via: ['.storybook/stories/card.stories.tsx', 'components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx'] }],
     unreached: [],
     unmapped: ['tools-probe--boxes'],
+    // The Button story the capture never took: reached, still declared.
+    uncaptured: [{ id: 'atoms-button--disabled', via: ['components/atoms/button/badge.tsx', 'components/atoms/button/button.tsx'] }],
   })
 })
 

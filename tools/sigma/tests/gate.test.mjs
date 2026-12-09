@@ -19,6 +19,12 @@ const PILL = 'components/atoms/pill/pill.tsx'
 const otherPr = { number: 12, title: 'Pill padding', url: 'https://github.example/acme/app/pull/12', headRefName: 'pill-padding', isCrossRepository: false, files: [{ path: PILL }] }
 const ownPr = { number: 14, title: 'This one', url: 'https://github.example/acme/app/pull/14', headRefName: 'pill-colour', isCrossRepository: false, files: [{ path: PILL }] }
 
+/**
+ * The note a PR that reaches the Pill gets: main's board (writeCapture) never captured the Pill's
+ * other story, nor the home screen, which renders the Pill. They are no new states (spec D12).
+ */
+const NEVER_CAPTURED = "mobile: the PR reaches atoms-pill--xp, screens-home--default, which main's board never captured: not captured, and not on this board. To add them, capture main whole and record its baseline."
+
 /** The PR's change by default: a new colour for the Pill. */
 const pillColour = (root) => appendFileSync(path.join(root, PILL), '\n// a new colour\n')
 
@@ -189,7 +195,7 @@ test('a test file the PR adds reaches no rendered state: only what the PR reache
   const calls = []
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
   assert.equal(report.status, 'stamped', report.message)
-  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], []])
+  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], [NEVER_CAPTURED]])
   assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual([record.since, record.files], [mainCommit, [TEST, PILL]])
@@ -215,7 +221,7 @@ test('a component the PR adds, with its story: the states that reach it are capt
   const calls = []
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls, 'pr', ['atoms-badge--default', 'atoms-pill--time', 'molecules-toggletabs--first-active']) }) })
   assert.equal(report.status, 'stamped', report.message)
-  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], []])
+  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], [NEVER_CAPTURED]])
   assert.deepEqual(calls, [captureArgs(hub, app, '^(?:atoms-badge--default|atoms-pill--time|molecules-toggletabs--first-active)$')])
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(record.files, [BADGE_STORIES, BADGE, BADGE_INDEX, PILL])
@@ -332,6 +338,48 @@ test('without a baseline, a gate whose capture stopped is resumed by the next ru
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
 })
 
+/**
+ * main's baseline holding a state neither its catalog nor any code ties to a file (a probe the
+ * capture took, its story since gone from the index): a copy of the Pill's capture under another id.
+ */
+function addUnmapped(out) {
+  const base = path.join(out, 'baseline', 'mobile')
+  const manifest = readJson(path.join(base, 'manifest.json'))
+  const pill = manifest.stories.find((entry) => entry.id === 'atoms-pill--time')
+  const probe = { ...pill, id: 'tools-probe--boxes', title: 'Tools/Probe', name: 'Boxes', level: 'tools', tree: 'trees/ios/tools-probe--boxes.json' }
+  writeFileSync(path.join(base, 'manifest.json'), JSON.stringify({ ...manifest, stories: [...manifest.stories, probe] }))
+  writeFileSync(path.join(base, 'results', 'ios', 'tools-probe--boxes.json'), JSON.stringify({ ...readJson(path.join(base, 'results', 'ios', 'atoms-pill--time.json')), ...probe }))
+  writeFileSync(path.join(base, probe.tree), JSON.stringify({ ...readJson(path.join(base, pill.tree)), storyId: probe.id }))
+}
+
+test('a PR that reaches a state main\'s catalog knows and its board never captured says so: it is not captured, as it is no new state', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
+  assert.deepEqual(report.notes, [NEVER_CAPTURED])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => story.id), ['atoms-pill--time', 'molecules-toggletabs--first-active'])
+})
+
+test('a state main\'s board holds that no file is tied to is named in a note: no change reaches it, so it keeps main\'s capture', { skip: NEEDS_DEPS }, async () => {
+  const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
+  const { app, hub, dir, out } = await prOnBaseline({ change: (root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n') })
+  addUnmapped(out)
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, []) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.notes, [
+    "mobile: main's board holds tools-probe--boxes, which neither its catalog nor the code at HEAD ties to a file: no change reaches it, so it keeps main's capture.",
+    // The home screen renders the feed, made of the tabs.
+    "mobile: the PR reaches screens-home--default, which main's board never captured: not captured, and not on this board. To add it, capture main whole and record its baseline.",
+  ])
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [
+    ['atoms-pill--time', 'atoms-pill--time@main'],
+    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@pr'],
+    ['tools-probe--boxes', 'atoms-pill--time@main'],
+  ])
+})
+
 /** A PR whose change reaches the tabs alone, gated once against the baseline: the Pill is carried into the PR's code version, never captured from it. */
 async function gatedOnce() {
   const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
@@ -436,7 +484,7 @@ test('a file the PR renames is reached under both names: only what reaches it is
   const calls = []
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
   assert.equal(report.status, 'stamped', report.message)
-  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], []])
+  assert.deepEqual([report.apps, report.notes], [[{ name: 'mobile', mode: 'recapture' }], [NEVER_CAPTURED]])
   assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(record.files, [PILL_INDEX, PILL_VIEW, PILL])
@@ -485,7 +533,7 @@ test('a PR that modifies a file no captured state is known to reach (package.jso
   const quiet = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
   assert.equal(quiet.status, 'stamped', quiet.message)
   assert.deepEqual(quiet.apps, [{ name: 'mobile', mode: 'recapture' }])
-  assert.deepEqual(quiet.notes, [])
+  assert.deepEqual(quiet.notes, [NEVER_CAPTURED])
   assert.deepEqual(calls.map((args) => args.includes('--only')), [true])
 
   // A dependency bump reaches no state through an import, and may change every screen.
@@ -511,7 +559,7 @@ test('gh missing: the badges are skipped with a note, and the gate still stamps'
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, []), gh: async () => ({ code: null, stdout: '', stderr: '', missing: true }) }) })
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(readJson(path.join(dir, 'others.json')).skipped, ['gh is not installed: other open PRs were not listed'])
-  assert.deepEqual(report.notes, ['mobile: gh is not installed: other open PRs were not listed'])
+  assert.deepEqual(report.notes, [NEVER_CAPTURED, 'mobile: gh is not installed: other open PRs were not listed'])
   assert.deepEqual(report.warnings, [])
 })
 
