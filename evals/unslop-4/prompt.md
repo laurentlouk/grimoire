@@ -6,7 +6,7 @@ plugins: ["../.."]
 max_turns: 40
 timeout_seconds: 900
 allowed_tools: [Read, Glob, Grep, Skill, Agent, TodoWrite]
-expected_outcome: "Takes the branch's diff against its base (the PR base, else the branch it was cut from, else the default branch), uncommitted and untracked changes included, as the scope. Scans it with --base, cleans only lines the branch touched, keeps behaviour unchanged, runs the checks, and has the reviewer check the diff."
+expected_outcome: "Takes the branch's diff against its base (the open pull request's base branch, else the repository's default branch, never a guessed parent branch), uncommitted and untracked changes included, as the scope. Scans it with --base, cleans only lines the branch touched, keeps behaviour unchanged, runs the checks, and has the reviewer check the diff."
 ---
 
 Deslop this branch before I open the PR.

@@ -7,12 +7,15 @@
 // Files: the files git tracks or would track under each <path>, relative to the repository's root
 // (default: all of it). With --base, only the files changed since the merge base with <ref>, uncommitted
 // and untracked ones included. --root is any folder inside the repository (default: the current one).
+// A value that starts with "-" is refused, so it never reaches git as an option. Paths are read
+// NUL-separated, so a name with accents or spaces is scanned like any other.
 // Skipped: languages it has no comment syntax for, generated files (an "@generated" or "DO NOT EDIT"
 // header), vendored or built folders (node_modules/, vendor/, dist/, build/, target/, …), and symlinks:
 // it reads only regular files, so it never leaves the repository.
 //
 // It counts by line, not by parsing. A comment that starts after code on its line is a trailing comment,
-// not a comment line. The numbers rank files; they prove nothing about one comment.
+// not a comment line, but a block comment it opens and leaves open makes the next lines comment lines.
+// The numbers rank files; they prove nothing about one comment.
 //
 // Per file: code lines, comment lines (doc comments included) and doc-comment lines, and five signals:
 //   commentedOut  comment lines that read as code
@@ -29,15 +32,15 @@ import { spawnSync } from 'node:child_process'
 import { dirname, extname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export type Lang = 'slash' | 'php' | 'hash' | 'python' | 'lua'
+export type Lang = 'slash' | 'php' | 'hash' | 'python' | 'ruby' | 'lua'
 export type Signal = 'commentedOut' | 'narration' | 'markers' | 'suppressions' | 'escapes'
 export interface Counts { code: number; comment: number; doc: number; commentedOut: number; narration: number; markers: number; suppressions: number; escapes: number }
 export interface FileScan extends Counts { path: string; lang: Lang; signals: number }
 export interface DirScan extends Counts { dir: string; files: number; changes: number; signals: number; rank: number }
 export interface ScanResult { root: string; base: string | null; files: FileScan[]; skipped: number; totals: Counts & { files: number; signals: number }; dirs: DirScan[] }
-interface Syntax { line: string[]; block: [string, string] | null; doc: RegExp | null; docstrings?: boolean }
+interface Syntax { line: string[]; block: [string, string] | null; doc: RegExp | null; docstrings?: boolean; blockAtLineStart?: boolean }
 interface Options { paths: string[]; root: string; base: string | null; top: number; json: boolean }
-interface OpenBlock { close: string; doc: boolean }
+interface OpenBlock { close: string; doc: boolean; atLineStart: boolean }
 
 const USAGE = 'usage: node scripts/unslop-scan.mjs [<path>…] [--root <repo>] [--base <ref>] [--top <n>] [--json]'
 export const SIGNALS: readonly Signal[] = ['commentedOut', 'narration', 'markers', 'suppressions', 'escapes']
@@ -53,13 +56,15 @@ const SYNTAX: Record<Lang, Syntax> = {
   php: { line: ['//', '#'], block: SLASH.block, doc: SLASH.doc },
   hash: HASH,
   python: { ...HASH, docstrings: true },
+  ruby: { line: ['#'], block: ['=begin', '=end'], doc: null, blockAtLineStart: true },
   lua: { line: ['--'], block: ['--[[', ']]'], doc: /^---/ },
 }
 const EXTENSIONS: Record<Lang, string[]> = {
   slash: ['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'java', 'kt', 'kts', 'go', 'rs', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs', 'swift', 'scala', 'dart', 'groovy'],
   php: ['php'],
-  hash: ['rb', 'sh', 'bash', 'zsh', 'pl', 'r', 'ex', 'exs'],
+  hash: ['sh', 'bash', 'zsh', 'pl', 'r', 'ex', 'exs'],
   python: ['py', 'pyi'],
+  ruby: ['rb', 'rake'],
   lua: ['lua'],
 }
 const LANG_BY_EXT = new Map<string, Lang>((Object.entries(EXTENSIONS) as [Lang, string[]][]).flatMap(([lang, exts]) => exts.map((e): [string, Lang] => [e, lang])))
@@ -100,6 +105,17 @@ const stripToken = (s: string, tokens: string[]): string => {
   return token ? s.slice(token.length).replace(/^[/!*-]*/, '').trim() : s
 }
 
+/** A block comment opened after code and left open, outside a string or a line comment as far as a line can tell. */
+function opensBlockAfterCode(line: string, syntax: Syntax): boolean {
+  if (!syntax.block || syntax.blockAtLineStart) return false
+  const [open, close] = syntax.block
+  const at = line.lastIndexOf(open)
+  if (at <= 0 || line.includes(close, at + open.length)) return false
+  const before = line.slice(0, at)
+  if (syntax.line.some((token) => before.includes(token))) return false
+  return ['"', "'", '`'].every((quote) => before.split(quote).length % 2 === 1)
+}
+
 const emptyCounts = (): Counts => ({ code: 0, comment: 0, doc: 0, commentedOut: 0, narration: 0, markers: 0, suppressions: 0, escapes: 0 })
 
 /** Counts one file's lines. `escapes` turns on the TypeScript cast checks. */
@@ -122,7 +138,7 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
     const s = raw.trim()
     if (SUPPRESSIONS.some((re) => re.test(raw))) counts.suppressions++
     if (inBlock) {
-      const end = s.indexOf(inBlock.close)
+      const end = inBlock.atLineStart ? (raw.startsWith(inBlock.close) ? 0 : -1) : s.indexOf(inBlock.close)
       const body = (end >= 0 ? s.slice(0, end) : s).replace(/^\*+\s?/, '').trim()
       commentLine(body, inBlock.doc)
       if (end >= 0) inBlock = null
@@ -134,15 +150,16 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
     if (quote && (!codeSeen || /:\s*(#.*)?$/.test(previousCode))) {
       const rest = s.slice(s.indexOf(quote) + 3)
       commentLine(rest.replace(quote, '').trim(), true)
-      if (!rest.includes(quote)) inBlock = { close: quote, doc: true }
+      if (!rest.includes(quote)) inBlock = { close: quote, doc: true, atLineStart: false }
       return
     }
-    if (blockOpen && s.startsWith(blockOpen)) {
+    const atLineStart = syntax.blockAtLineStart ?? false
+    if (blockOpen && (atLineStart ? raw.startsWith(blockOpen) : s.startsWith(blockOpen))) {
       const isDoc = syntax.doc?.test(s) ?? false
       const rest = s.slice(blockOpen.length)
-      const end = rest.indexOf(blockClose)
+      const end = atLineStart ? -1 : rest.indexOf(blockClose)
       commentLine((end >= 0 ? rest.slice(0, end) : rest).replace(/^\*+/, '').trim(), isDoc)
-      if (end < 0) inBlock = { close: blockClose, doc: isDoc }
+      if (end < 0) inBlock = { close: blockClose, doc: isDoc, atLineStart }
       return
     }
     if (syntax.line.some((token) => s.startsWith(token))) {
@@ -155,6 +172,7 @@ export function scanText(text: string, lang: Lang, { escapes = false }: { escape
     const trailing = syntax.line.map((token) => raw.indexOf(` ${token} `)).filter((i) => i >= 0)
     if (trailing.length && MARKER.test(raw.slice(Math.min(...trailing)).replace(/^\s*\S+\s*/, ''))) counts.markers++
     if (escapes && ESCAPES.some((re) => re.test(raw))) counts.escapes++
+    if (opensBlockAfterCode(raw, syntax)) inBlock = { close: blockClose, doc: false, atLineStart: false }
   })
   return counts
 }
@@ -184,22 +202,23 @@ function git(root: string, args: string[]): string {
   if (r.status !== 0) throw new Error((r.stderr || `git ${args[0]} failed`).trim())
   return r.stdout
 }
-const lines = (out: string): string[] => out.split('\n').map((l) => l.trim()).filter(Boolean)
+const entries = (out: string): string[] => out.split('\0').filter(Boolean)
 
 export function listFiles(root: string, paths: readonly string[] = [], base: string | null = null): string[] {
   const scope = paths.length ? ['--', ...paths] : []
-  if (!base) return lines(git(root, ['ls-files', '--cached', '--others', '--exclude-standard', ...scope]))
-  const mergeBase = git(root, ['merge-base', base, 'HEAD']).trim()
-  const changed = lines(git(root, ['diff', '--name-only', mergeBase, ...scope]))
-  const untracked = lines(git(root, ['ls-files', '--others', '--exclude-standard', ...scope]))
+  if (!base) return entries(git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', ...scope])).sort()
+  if (base.startsWith('-')) throw new Error(`--base names a commit, not an option: ${base}`)
+  const mergeBase = git(root, ['merge-base', '--end-of-options', base, 'HEAD']).trim()
+  const changed = entries(git(root, ['diff', '--name-only', '-z', mergeBase, ...scope]))
+  const untracked = entries(git(root, ['ls-files', '-z', '--others', '--exclude-standard', ...scope]))
   return [...new Set([...changed, ...untracked])].sort()
 }
 
 export function changesByFile(root: string, days: number = CHURN_DAYS): Map<string, number> {
   const counts = new Map<string, number>()
-  const log = spawnSync('git', ['-C', root, 'log', `--since=${days}.days`, '--name-only', '--format='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  const log = spawnSync('git', ['-C', root, 'log', `--since=${days}.days`, '--name-only', '-z', '--format='], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   if (log.status !== 0) return counts
-  for (const path of lines(log.stdout)) counts.set(path, (counts.get(path) ?? 0) + 1)
+  for (const path of entries(log.stdout)) counts.set(path, (counts.get(path) ?? 0) + 1)
   return counts
 }
 
@@ -245,7 +264,7 @@ function parseArgs(argv: readonly string[]): Options | null {
     if (a === '--json') opts.json = true
     else if (a === '--root' || a === '--base' || a === '--top') {
       const v = argv[++i]
-      if (!v || v.startsWith('--')) return null
+      if (!v || v.startsWith('-')) return null
       if (a === '--top') { opts.top = Number(v); if (!Number.isInteger(opts.top) || opts.top < 1) return null }
       else if (a === '--root') opts.root = v
       else opts.base = v
