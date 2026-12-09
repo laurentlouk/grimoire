@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.86.1 — unslop's scan refuses a dashed value, reads every path, and sees more block comments; the skill never guesses a base or a re-review rule
+
+The five follow-ups the 0.86.0 review left open.
+
+- **A dashed value never reaches git.** `--base -h` ran `git merge-base -h HEAD`. A value for `--base`, `--root` or `--top` that starts with `-` is now refused, exit 2 with the usage. The merge base is also asked with `--end-of-options`.
+- **Every path is read.** git quoted a path with accents (`src/café/é.ts`), so the scan found no such file and counted it skipped. It now reads paths NUL-separated (`ls-files -z`, `diff --name-only -z`, `log --name-only -z`). The files come out sorted in both modes.
+- **More block comments.** A `/*` after code that the line leaves open now makes the next lines comment lines. One inside a string, after a line comment, or closed on its line does not. Ruby's `=begin` … `=end` at the start of a line is a block comment (`.rb`, `.rake`).
+- **The skill's base.** The base is the open pull request's base branch, else the default branch. Git does not record the branch a branch was cut from, so the skill no longer asks an agent to find it.
+- **The skill's re-review.** After the fix round it follows the `review` skill's profile: `fast` re-runs the checks and reads the fix's own diff; `balanced` and `strict` re-review the failing lens, within three rounds.
+- **Tests**: four new cases (Ruby blocks, a block opened mid-line, dashed values, paths with accents and spaces, tracked and untracked, whole and since `--base`): 23 in all.
+
 ## 0.86.0 — unslop: code that says what its comments said, slop taken out, and code moved back toward the architecture the project declares
 
 A codebase written with AI help collects comments that restate the code, casts that silence the type checker, guards for states nothing reaches, and code that drifts from the layers the project chose. Deleting every comment loses the ones that carry a rule the code cannot state. Reorganizing to a textbook layout throws away the project's own design.
