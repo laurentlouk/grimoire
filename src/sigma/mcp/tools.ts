@@ -57,7 +57,8 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'sigma_status',
-    description: "What the hub's Sigma has: each app of the sigma block, its capture (commit, counts per platform), its board, its last recapture, and the board of all apps.",
+    description:
+      "What the hub's Sigma has: each app of the sigma block, its capture (commit, counts and seconds per platform, where the last run's time went: in all, Metro's start, the devices' preparation), its board, its last recapture (with its timing), and the board of all apps.",
     params: {},
   },
 ]
@@ -255,9 +256,10 @@ function statusTool(hub: Hub): ToolAnswer {
               platforms: Object.fromEntries(
                 PLATFORMS.flatMap((platform) => {
                   const summary = manifest.platforms[platform]
-                  return summary === undefined ? [] : [[platform, { device: summary.device, captured: summary.counts.captured, failed: summary.counts.failed, quarantined: summary.counts.quarantined }]]
+                  return summary === undefined ? [] : [[platform, { device: summary.device, captured: summary.counts.captured, failed: summary.counts.failed, quarantined: summary.counts.quarantined, seconds: summary.seconds }]]
                 }),
               ),
+              timing: manifest.timing ?? null,
             },
       site: existsSync(site) ? site : null,
       recapture: existsSync(recapture) ? readJsonAt<unknown>(recapture) : null,

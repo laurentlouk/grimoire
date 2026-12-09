@@ -215,6 +215,12 @@ export type RecaptureSelection = {
    * having left them out (spec D12).
    */
   uncaptured: { id: string; via: string[] }[]
+  /**
+   * Reached on a platform the selection does not capture again (a preview's other platform, the
+   * states past its cap, or a recapture narrowed to one platform): kept at their old code version,
+   * so off the new board until a whole capture or the gate takes them. Absent when there are none.
+   */
+  stale?: SelectedState[]
 }
 
 /** A web page's layouts and templates, from its folder up to the routes folder. */
@@ -297,6 +303,120 @@ export function recaptureSelection(input: {
     if (via.length > 0 && (current === undefined || declared.has(id))) uncaptured.push({ id, via })
   }
   return { states, gone, unreached: changed.filter((file) => !reaching.has(file)), unmapped, uncaptured }
+}
+
+// ── a selection on one platform ──
+
+/**
+ * The selection on one platform alone: each state keeps that platform, a state without it is
+ * dropped, and what was reached on the other platforms is stale (kept off the new board).
+ */
+export function narrowToPlatform(selection: RecaptureSelection, platform: Platform): RecaptureSelection {
+  const states = selection.states.filter((state) => state.platforms.includes(platform)).map((state) => ({ ...state, platforms: [platform] }))
+  const stale = [
+    ...(selection.stale ?? []),
+    ...selection.states.flatMap((state) => {
+      const others = state.platforms.filter((other) => other !== platform)
+      return others.length === 0 ? [] : [{ id: state.id, platforms: others, via: state.via }]
+    }),
+  ].sort((a, b) => byCodePoint(a.id, b.id))
+  return { ...selection, states, ...(stale.length === 0 ? {} : { stale }) }
+}
+
+// ── the preview: what a change shows first, capped, on one platform (spec D12) ──
+//
+// A recapture takes every state a change reaches, on every platform: for a shared component, much
+// of the app. A preview takes what shows the change best, in this order, up to a cap:
+//   1. the changed components' own stories (the catalog's `components[].variants`);
+//   2. for each screen that renders one of them (the catalog's `screens[].components`, through
+//      composition and barrels, by symbol), its first state;
+//   3. the states a design names;
+//   4. file reach (above), by id, for each changed file the catalog does not place: a hook, a util,
+//      a stories file, a token file; and for a component it places but shows nowhere.
+// The rest is left, listed with why: the gate captures it before merge. One platform only.
+
+/** What the preview reads of a catalog, beyond what the selection reads: each component's file, each screen's components. */
+export type PreviewCatalog = {
+  components: { id: string; file: string; variants: { storyId: string; storyFile: string }[] }[]
+  screens: { screens: { file: string; components: string[]; variants: { storyId: string; storyFile: string; mappedBy: string }[] }[] }
+  unmatchedStories: { storyId: string; storyFile: string }[]
+}
+
+/** Why a preview takes a state: its order too. */
+export type PreviewWhy = 'own story' | 'screen' | 'named' | 'file reach'
+
+export type PreviewState = SelectedState & { why: PreviewWhy }
+
+/** A state the preview reached and left out: past the cap, or named and unknown to the catalog. */
+export type LeftState = { id: string; platforms: Platform[]; via: string[]; why: PreviewWhy | 'not in the catalog' }
+
+export type PreviewSelection = RecaptureSelection & { states: PreviewState[]; left: LeftState[] }
+
+/**
+ * The preview of a change on `platform`: at most `max` states, in the order above. `named`: the
+ * states a design names. `catalogCurrent`: false when the catalog could not be rebuilt from the
+ * code, so it may not place the changed files: every one then goes through file reach.
+ */
+export function previewSelection(input: {
+  root: string
+  layout: SigmaBuildConfig
+  catalog: PreviewCatalog
+  manifest: { stories: { id: string; platform: Platform }[] }
+  changed: readonly string[]
+  platform: Platform
+  max: number
+  named: readonly string[]
+  catalogCurrent: boolean
+  before?: ReadonlyMap<string, string>
+}): PreviewSelection {
+  const { catalog, manifest, platform } = input
+  const changed = [...new Set(input.changed)].sort(byCodePoint)
+  const candidates: { id: string; via: string[]; why: PreviewWhy }[] = []
+  const take = (id: string, via: readonly string[], why: PreviewWhy): void => {
+    const found = candidates.find((candidate) => candidate.id === id)
+    if (found === undefined) candidates.push({ id, via: [...via], why })
+    else found.via = [...new Set([...found.via, ...via])].sort(byCodePoint)
+  }
+  const placed = input.catalogCurrent ? catalog.components.filter((component) => changed.includes(component.file)) : []
+  const placedFiles = new Set(placed.map((component) => component.file))
+  // 1. Their own stories.
+  for (const component of placed) for (const variant of component.variants) take(variant.storyId, [component.file], 'own story')
+  // 2. The first state of each screen that renders one.
+  for (const screen of catalog.screens.screens) {
+    const via = [...new Set(placed.filter((component) => screen.components.includes(component.id)).map((component) => component.file))].sort(byCodePoint)
+    const first = screen.variants[0]
+    if (via.length > 0 && first !== undefined) take(first.storyId, via, 'screen')
+  }
+  // 3. What a design names.
+  const known = new Set([...catalog.components.flatMap((component) => component.variants.map((variant) => variant.storyId)), ...catalog.screens.screens.flatMap((screen) => screen.variants.map((variant) => variant.storyId)), ...catalog.unmatchedStories.map((story) => story.storyId)])
+  const unknown = input.named.filter((id) => !known.has(id))
+  for (const id of input.named) if (known.has(id)) take(id, [], 'named')
+  // 4. File reach for what the catalog does not place, or places and shows nowhere. File reach of
+  // every changed file is read once: it also says what the preview reached and leaves stale.
+  const shown = new Set(candidates.flatMap((candidate) => candidate.via))
+  const byFile = changed.filter((file) => !placedFiles.has(file) || !shown.has(file))
+  const reached = recaptureSelection({ root: input.root, layout: input.layout, catalog, manifest, changed, ...(input.before === undefined ? {} : { before: input.before }) })
+  const reachedStates = [...reached.states.map(({ id, via }) => ({ id, via })), ...reached.uncaptured].sort((a, b) => byCodePoint(a.id, b.id))
+  for (const state of reachedStates) {
+    const via = state.via.filter((file) => byFile.includes(file))
+    if (via.length > 0) take(state.id, via, 'file reach')
+  }
+  const onPlatform = (id: string): boolean => manifest.stories.some((story) => story.id === id && story.platform === platform)
+  const taken = candidates.slice(0, input.max)
+  const states: PreviewState[] = taken.map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why, ...(onPlatform(candidate.id) ? {} : { added: true as const }) }))
+  const left: LeftState[] = [...candidates.slice(input.max).map((candidate) => ({ id: candidate.id, platforms: [platform], via: candidate.via, why: candidate.why })), ...unknown.map((id): LeftState => ({ id, platforms: [platform], via: [], why: 'not in the catalog' }))]
+  // Reached and not captured again, on each platform it was captured on: kept off the new board.
+  const staleVia = new Map<string, Set<string>>()
+  for (const state of [...reachedStates, ...candidates.slice(input.max)]) staleVia.set(state.id, new Set([...(staleVia.get(state.id) ?? []), ...state.via]))
+  const stale = [...staleVia]
+    .flatMap(([id, via]): SelectedState[] => {
+      const isTaken = taken.some((candidate) => candidate.id === id)
+      const platforms = PLATFORMS.filter((other) => manifest.stories.some((story) => story.id === id && story.platform === other) && !(isTaken && other === platform))
+      return platforms.length === 0 ? [] : [{ id, platforms, via: [...via].sort(byCodePoint) }]
+    })
+    .sort((a, b) => byCodePoint(a.id, b.id))
+  const reaching = new Set(candidates.flatMap((candidate) => candidate.via))
+  return { states, left, stale, gone: [], unreached: changed.filter((file) => !reaching.has(file)), unmapped: [], uncaptured: [] }
 }
 
 // ── what reaches no state yet may change what renders ──

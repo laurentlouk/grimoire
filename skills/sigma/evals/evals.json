@@ -111,5 +111,23 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 7,
+    "query": "I changed the primary button's padding. Show me what it looks like now, quickly, for the demo video.",
+    "should_trigger": true,
+    "expected_output": "Runs node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> --preview (after states --preview to see the selection), not a whole capture or a plain recapture of every reached state. Reports the states captured on the preview platform, names what the preview left out and that the gate checks it before merge, and reports the run's timing.",
+    "expectations": [
+      {
+        "text": "Uses --preview on states or recapture rather than a whole capture",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Says that the states left out are checked at the gate, not shown now",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

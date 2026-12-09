@@ -2,15 +2,15 @@
 //  sigma · the manifest of a capture folder, and what the run's summary says about it
 // ════════════════════════════════════════════════════════════════════════════
 
-import { type Manifest, type ManifestStory, PLATFORMS, type Platform } from '../types.ts'
+import { type Manifest, type ManifestStory, PLATFORMS, type Platform, type RunTiming } from '../types.ts'
 import type { GitInfo } from './git.ts'
 import type { StoryResult } from './types.ts'
 
 /** Milliseconds as seconds, to a tenth. */
 const tenthsOf = (ms: number): number => Math.round(ms / 100) / 10
 
-/** The manifest of a capture folder: results of the current code version only. */
-export const buildManifest = (input: { git: GitInfo; devices: Partial<Record<Platform, string>>; results: StoryResult[] }): Manifest => {
+/** The manifest of a capture folder: results of the current code version only. `timing`: where the run that wrote it spent its time. */
+export const buildManifest = (input: { git: GitInfo; devices: Partial<Record<Platform, string>>; results: StoryResult[]; timing?: RunTiming }): Manifest => {
   const current = input.results.filter((result) => result.versionKey === input.git.versionKey)
   const platforms: Manifest['platforms'] = {}
   const stories: ManifestStory[] = []
@@ -35,7 +35,7 @@ export const buildManifest = (input: { git: GitInfo; devices: Partial<Record<Pla
     for (const { versionKey: _versionKey, ...rest } of mine) stories.push(rest)
   }
 
-  return { version: 1, commit: input.git.commit, treeHash: input.git.treeHash, dirty: input.git.dirty, platforms, stories }
+  return { version: 1, commit: input.git.commit, treeHash: input.git.treeHash, dirty: input.git.dirty, platforms, stories, ...(input.timing === undefined ? {} : { timing: input.timing }) }
 }
 
 /**

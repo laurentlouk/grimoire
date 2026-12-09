@@ -363,3 +363,148 @@ test('the --only pattern a recapture hands the capture matches exactly the selec
   const re = new RegExp(pattern)
   assert.deepEqual(['a.b--1', 'axb--1', 'c(d)--2', 'a.b--10'].map((id) => re.test(id)), [true, false, true, false])
 })
+
+// ── the preview: the changed components first, then the screens that render them, capped, on one platform (spec D12) ──
+
+/** The catalog fields the preview reads: each component's file, each screen's components (symbol-level, through barrels). */
+const previewCatalog = {
+  components: [
+    {
+      id: 'components/atoms/button/button.tsx#Button',
+      file: 'components/atoms/button/button.tsx',
+      variants: [
+        { storyId: 'atoms-button--primary', storyFile: '.storybook/stories/button.stories.tsx' },
+        { storyId: 'atoms-button--ghost', storyFile: '.storybook/stories/button.stories.tsx' },
+      ],
+    },
+    { id: 'components/molecules/card.tsx#Card', file: 'components/molecules/card.tsx', variants: [{ storyId: 'molecules-card--basic', storyFile: '.storybook/stories/card.stories.tsx' }] },
+  ],
+  screens: {
+    screens: [
+      {
+        id: 'app/settings.tsx',
+        file: 'app/settings.tsx',
+        components: ['components/atoms/button/button.tsx#Button', 'components/molecules/card.tsx#Card'],
+        variants: [
+          { storyId: 'screens-settings--default', storyFile: '.storybook/stories/settings.stories.tsx', mappedBy: 'imports-route' },
+          { storyId: 'screens-settings--empty', storyFile: '.storybook/stories/settings.stories.tsx', mappedBy: 'imports-route' },
+        ],
+      },
+      { id: 'app/profile.tsx', file: 'app/profile.tsx', components: ['components/atoms/button/button.tsx#Button'], variants: [{ storyId: 'screens-profile--default', storyFile: '.storybook/stories/profile.stories.tsx', mappedBy: 'imports-route' }] },
+      { id: 'app/about.tsx', file: 'app/about.tsx', components: ['components/atoms/button/button.tsx#Button'], variants: [] },
+    ],
+  },
+  unmatchedStories: [],
+}
+
+const preview = (root, changed, options = {}) =>
+  sigma.previewSelection({ root, layout, catalog: previewCatalog, manifest: nativeManifest, changed, platform: 'ios', max: 12, named: [], catalogCurrent: true, ...options })
+
+test("a preview takes the changed component's own stories, then each screen that renders it (its first state), then stops at the cap: the rest is listed, with why", () => {
+  const root = nativeApp()
+  const button = 'components/atoms/button/button.tsx'
+  assert.deepEqual(preview(root, [button], { max: 3 }), {
+    states: [
+      { id: 'atoms-button--primary', platforms: ['ios'], via: [button], why: 'own story' },
+      // Known to the catalog, never captured: captured as new, with no before.
+      { id: 'atoms-button--ghost', platforms: ['ios'], via: [button], why: 'own story', added: true },
+      { id: 'screens-settings--default', platforms: ['ios'], via: [button], why: 'screen' },
+    ],
+    left: [{ id: 'screens-profile--default', platforms: ['ios'], via: [button], why: 'screen' }],
+    // Reached and not captured again, off the new board until the gate captures them: the primary
+    // button's Android capture, and the card, which file reach reaches through the barrel.
+    stale: [
+      { id: 'atoms-button--primary', platforms: ['android'], via: [button] },
+      { id: 'molecules-card--basic', platforms: ['ios'], via: [button] },
+    ],
+    gone: [],
+    unreached: [],
+    unmapped: [],
+    uncaptured: [],
+  })
+})
+
+test("a preview leaves out what file reach would add through a barrel: the card imports the button's barrel and has its own story, but renders on no screen of its own", () => {
+  const root = nativeApp()
+  const ids = preview(root, ['components/atoms/button/button.tsx']).states.map((state) => state.id)
+  assert.deepEqual(ids, ['atoms-button--primary', 'atoms-button--ghost', 'screens-settings--default', 'screens-profile--default'])
+  assert.ok(sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: nativeManifest, changed: ['components/atoms/button/button.tsx'] }).states.some((state) => state.id === 'molecules-card--basic'))
+})
+
+test('a changed file the catalog does not place (a hook, a util, a stories file) falls back to file reach, every state it reaches by id, captured or not', () => {
+  const root = nativeApp()
+  const selection = preview(root, ['utils/cn.ts'])
+  assert.deepEqual(
+    selection.states.map((state) => [state.id, state.why, state.via, state.added === true]),
+    [
+      ['atoms-button--ghost', 'file reach', ['utils/cn.ts'], true],
+      ['atoms-button--primary', 'file reach', ['utils/cn.ts'], false],
+      ['molecules-card--basic', 'file reach', ['utils/cn.ts'], false],
+      ['screens-settings--default', 'file reach', ['utils/cn.ts'], false],
+      ['screens-settings--empty', 'file reach', ['utils/cn.ts'], true],
+    ],
+  )
+  assert.deepEqual(selection.unreached, [])
+})
+
+test('a token file reaches every state, capped like the rest', () => {
+  const root = nativeApp()
+  const selection = preview(root, ['tailwind.config.ts'], { max: 2 })
+  assert.deepEqual(selection.states.map((state) => state.id), ['atoms-button--ghost', 'atoms-button--primary'])
+  assert.deepEqual(selection.left.map((state) => [state.id, state.why]), [
+    ['molecules-card--basic', 'file reach'],
+    // Every state the catalog knows, its stories file there or not.
+    ['screens-profile--default', 'file reach'],
+    ['screens-settings--default', 'file reach'],
+    ['screens-settings--empty', 'file reach'],
+  ])
+})
+
+test('the states a design names come after the screens; one the catalog does not know is left out, and says so', () => {
+  const root = nativeApp()
+  const selection = preview(root, ['components/molecules/card.tsx'], { named: ['screens-profile--default', 'molecules-card--basic', 'screens-nowhere--default'] })
+  assert.deepEqual(
+    selection.states.map((state) => [state.id, state.why, state.via]),
+    [
+      ['molecules-card--basic', 'own story', ['components/molecules/card.tsx']],
+      ['screens-settings--default', 'screen', ['components/molecules/card.tsx']],
+      ['screens-profile--default', 'named', []],
+    ],
+  )
+  assert.deepEqual(selection.left, [{ id: 'screens-nowhere--default', platforms: ['ios'], via: [], why: 'not in the catalog' }])
+})
+
+test('a component the catalog places but shows nowhere (no story, no screen) falls back to file reach; a file nothing reaches is unreached', () => {
+  const root = write(nativeApp(), { 'components/atoms/badge.tsx': 'export const Badge = () => null\n', 'components/molecules/card.tsx': "import { Badge } from '../atoms/badge'\nexport const Card = () => null\n" })
+  const catalog = { ...previewCatalog, components: [...previewCatalog.components, { id: 'components/atoms/badge.tsx#Badge', file: 'components/atoms/badge.tsx', variants: [] }] }
+  const selection = preview(root, ['components/atoms/badge.tsx', 'utils/unused.ts'], { catalog })
+  assert.deepEqual(selection.states.map((state) => [state.id, state.why]), [
+    ['molecules-card--basic', 'file reach'],
+    ['screens-settings--default', 'file reach'],
+    ['screens-settings--empty', 'file reach'],
+  ])
+  assert.deepEqual(selection.unreached, ['utils/unused.ts'])
+})
+
+test('with a catalog that could not be rebuilt from the code, every changed file goes through file reach', () => {
+  const root = nativeApp()
+  const selection = preview(root, ['components/atoms/button/button.tsx'], { catalogCurrent: false })
+  assert.deepEqual(selection.states.map((state) => [state.id, state.why]), [
+    ['atoms-button--ghost', 'file reach'],
+    ['atoms-button--primary', 'file reach'],
+    ['molecules-card--basic', 'file reach'],
+    ['screens-settings--default', 'file reach'],
+    ['screens-settings--empty', 'file reach'],
+  ])
+})
+
+test('a selection narrowed to one platform keeps the states on it; what it reached elsewhere is stale, kept off the new board', () => {
+  const root = nativeApp()
+  const selection = sigma.recaptureSelection({ root, layout, catalog: nativeCatalog, manifest: manifestOf([['atoms-button--primary', 'ios'], ['atoms-button--primary', 'android'], ['molecules-card--basic', 'android']]), changed: ['components/atoms/button/button.tsx'] })
+  const narrowed = sigma.narrowToPlatform(selection, 'ios')
+  assert.deepEqual(narrowed.states, [{ id: 'atoms-button--primary', platforms: ['ios'], via: ['components/atoms/button/button.tsx'] }])
+  assert.deepEqual(narrowed.stale, [
+    { id: 'atoms-button--primary', platforms: ['android'], via: ['components/atoms/button/button.tsx'] },
+    { id: 'molecules-card--basic', platforms: ['android'], via: ['components/atoms/button/button.tsx'] },
+  ])
+})

@@ -133,7 +133,8 @@ import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
 import { findDeclarations } from './sources.ts'
-import { buildImportGraph, dependentsOf, onlyPattern, recaptureSelection, renderingUnreached } from './reach.ts'
+import { buildImportGraph, dependentsOf, narrowToPlatform, onlyPattern, previewSelection, recaptureSelection, renderingUnreached } from './reach.ts'
+import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
 import { changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
@@ -250,6 +251,7 @@ export {
   metroOverrideHonoured,
   metroOverrideSource,
   missingHookMessage,
+  narrowToPlatform,
   openProject,
   onlyPattern,
   ownerResolver,
@@ -271,6 +273,7 @@ export {
   parseWebCaptureConfig,
   planRouteStates,
   planWebStates,
+  previewSelection,
   processRows,
   processTable,
   prepareAndroid,
@@ -499,10 +502,11 @@ async function captureMain(args: string[]): Promise<number> {
       warn: (line: string) => process.stderr.write(`${line}\n`),
     }
     // Stories first (Storybook's Metro), then the app's own routes (its normal root): one capture folder.
-    const stories = parsed.source === 'routes' ? 0 : await runCapture(common)
+    let earlier: RunTiming | null = null
+    const stories = parsed.source === 'routes' ? 0 : await runCapture({ ...common, onTiming: (timing) => (earlier = timing) })
     if (parsed.source === 'stories' || (parsed.source === 'all' && config.routes === undefined)) return stories
     const found = appDataForCapture(resolve(parsed.hub), parsed.config)
-    const routes = await runRouteCapture({ ...common, data: found === null ? null : { hub: resolve(parsed.hub), entries: found.data } })
+    const routes = await runRouteCapture({ ...common, earlier, data: found === null ? null : { hub: resolve(parsed.hub), entries: found.data } })
     return Math.max(stories, routes)
   } catch (error) {
     process.stderr.write(`sigma capture: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -676,15 +680,16 @@ async function installBrowserMain(args: string[]): Promise<number> {
   }
 }
 
-const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]\n'
-const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]\n'
+const RECAPTURE_USAGE = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]\n'
+const STATES_USAGE = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'
 
-/** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. */
+/** `sigma recapture`, and `sigma states`: its selection alone, printed as JSON. `--preview`: what shows the change first, capped, on one platform (spec D12). */
 async function recaptureMain(args: string[], statesOnly: boolean): Promise<number> {
   const usage = statesOnly ? STATES_USAGE : RECAPTURE_USAGE
-  const takesValue = new Set(['--hub', '--app', '--since', '--files'])
+  const takesValue = new Set(['--hub', '--app', '--since', '--files', '--platform', '--states'])
   const given = new Map<string, string>()
   let dryRun = statesOnly
+  let preview = false
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? ''
     const value = args[at + 1]
@@ -692,24 +697,28 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       given.set(arg, value)
       at++
     } else if (arg === '--dry-run' && !statesOnly) dryRun = true
+    else if (arg === '--preview') preview = true
     else {
       process.stderr.write(usage)
       return 2
     }
   }
   const hub = given.get('--hub')
-  if (hub === undefined) {
+  const platform = given.get('--platform')
+  if (hub === undefined || (platform !== undefined && !PLATFORMS.includes(platform as Platform)) || (given.has('--states') && !preview)) {
     process.stderr.write(usage)
     return 2
   }
+  const list = (value: string | undefined): string[] | null => (value === undefined ? null : value.split(',').map((entry) => entry.trim()).filter((entry) => entry !== ''))
   try {
-    const files = given.get('--files')
     const report = await runRecapture({
       hub,
       app: given.get('--app') ?? null,
       since: given.get('--since') ?? 'HEAD',
-      files: files === undefined ? null : files.split(',').map((file) => file.trim()).filter((file) => file !== ''),
+      files: list(given.get('--files')),
       dryRun,
+      preview: preview ? { named: list(given.get('--states')) ?? [] } : null,
+      platform: (platform as Platform | undefined) ?? null,
       // The capture runs as its own command, its output shown as it goes.
       capture: captureCommand,
       now: () => new Date(),
@@ -717,7 +726,12 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       log: (line) => process.stderr.write(`sigma recapture: ${line}\n`),
     })
     if (statesOnly) {
-      const out = Object.fromEntries(report.apps.map((app) => [app.name, app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) }]))
+      const out = Object.fromEntries(
+        report.apps.map((app) => [
+          app.name,
+          app.selection === null ? { changed: app.changed, skipped: app.skipped ?? null } : { changed: app.changed, ...(app.preview === undefined ? {} : { preview: app.preview }), ...app.selection, ...(app.mayRender === undefined ? {} : { mayRender: app.mayRender }) },
+        ]),
+      )
       process.stdout.write(`${JSON.stringify(out, null, 2)}\n`)
       return 0
     }
@@ -726,6 +740,8 @@ async function recaptureMain(args: string[], statesOnly: boolean): Promise<numbe
       const outcome = app.captured ? `, captured again, recorded in ${app.record ?? ''}` : app.exit !== undefined ? `, the capture failed (exit ${app.exit}): nothing recorded` : ''
       process.stdout.write(`${app.name}: ${reached}${outcome}\n`)
       for (const state of app.selection?.states ?? []) process.stdout.write(`  ${state.id} [${state.platforms.join(', ')}] via ${state.via.join(', ')}\n`)
+      const left = (app.selection as { left?: { id: string }[] } | null)?.left ?? []
+      if (left.length > 0) process.stdout.write(`  reached, not shown (checked at the gate): ${left.map((state) => state.id).join(', ')}\n`)
     }
     if (report.board !== null) process.stdout.write(`${report.board}\n`)
     return report.apps.some((app) => app.exit !== undefined && app.exit !== 0) ? 1 : 0
