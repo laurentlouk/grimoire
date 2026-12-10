@@ -16,7 +16,8 @@
 //       given with `--insets`. A pixel differs when a channel differs by more than
 //       `ARTBOARD_TOLERANCE`; a pixel the drawing does not cover differs;
 //    4. every text of the captured tree is looked for as live, visible text in the drawing, in the
-//       tree's order, and roughly where the capture measured it (`ARTBOARD_TEXT_SLACK`);
+//       tree's order, and roughly where the capture measured it (`ARTBOARD_TEXT_SLACK`); one in place
+//       in another colour than the tree's is named;
 //    5. each element that paints (a fill, an image, an asset, a gradient) is looked at in its own
 //       box: past `ARTBOARD_ELEMENT_LIMIT` of it differing, a pixel counting only when the drawing
 //       holds its colour nowhere within `ARTBOARD_ELEMENT_SLACK`, it is missing or wrong. The glyphs of a
@@ -95,14 +96,15 @@ export const ARTBOARD_REGION_LIMIT = 2000
  * share, but most of its own box differs. A pixel counts only when the drawing holds its colour
  * nowhere within `ARTBOARD_ELEMENT_SLACK`. Measured on the fixtures (model-canvas.test.mjs), the
  * largest share of an element's box that differs, by CoreText then by Chromium:
- * - the sign-in screen drawn as captured: 0.06%, then 0;
- * - a line moved, a word changed, every element nudged: at most 0.36%, then at most 0.33%;
+ * - the sign-in screen drawn as captured: 0.09%, then 0;
+ * - a line moved, a word changed, every element nudged: at most 0.37%, then at most 0.33%;
  * - a 1 pt hairline and a 2 pt divider drawn 0.5 or 1 pt off: under the limit (their own boxes
  *   counted pixel for pixel would differ by a third to all of it);
  * - the button left out: 98.12% of its box, both;
  * - five 24 × 24 icons left out: over 90% of each box, where each is 576 pt² and the five together
  *   about 0.88% of the frame, under the region limit and the share target;
- * - the hairline and the divider left out: over 90% of each box, both under every other check.
+ * - the hairline and the divider left out: over 90% of each box, both under every other check;
+ * - a hairline left out on a divider of the same grey, touching it: over 90% of its box.
  * So 25%: far over what a faithful drawing leaves, far under an element left out.
  */
 export const ARTBOARD_ELEMENT_LIMIT = 0.25
@@ -115,7 +117,10 @@ export const ARTBOARD_ELEMENT_MIN = 16
  * of the screenshot whose colour the drawing holds this near is drawn, a little off; one it does not
  * is missing or wrong. So a hairline or a divider drawn half a point or a point off passes, where
  * its own box would differ by half or all of it, and one left out still fails: its colour is
- * nowhere near.
+ * nowhere near. Only a pixel of the element itself or of its background (an element whose box holds
+ * it) explains one: a neighbour or a child of the same colour never does, so a hairline left out on
+ * a divider of its grey still fails. Measured on the fixtures, that rule moved no share by more
+ * than 0.03 percentage points (see `ARTBOARD_ELEMENT_LIMIT`).
  */
 export const ARTBOARD_ELEMENT_SLACK = 1
 
@@ -149,8 +154,8 @@ export type ArtboardCompare = {
   under: boolean
   /** Whether the frame is still the one Sigma wrote to draw. */
   toDraw: boolean
-  /** The tree's texts looked for, and those missing (or out of the tree's order) and those out of place. */
-  texts: { checked: number; missing: TextFinding[]; misplaced: TextFinding[] }
+  /** The tree's texts looked for, those missing (or out of the tree's order), those out of place, and those in place in another colour. */
+  texts: { checked: number; missing: TextFinding[]; misplaced: TextFinding[]; recoloured: ColourFinding[] }
   /** The elements that paint looked at in their own box, those past `ARTBOARD_ELEMENT_LIMIT`, and the one with most of its box differing. */
   elements: { checked: number; over: ElementFinding[]; limit: number; largest: ElementFinding | null }
   /** The differing regions, in points, the largest first: at most 12. */
@@ -302,41 +307,23 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
       }
     }
   }
-  const elements = input.elements ?? []
-  const unexplained = elements.length === 0 ? marks : acUnexplained(marks, drawn, shot, Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale)), tolerance)
-  return { compared, differing, regions: acRegions(marks, width, height, scale), overlay: { width, height, rgba: overlay }, elements: acElementShares(elements, unexplained, counted, width, height, scale) }
+  const reach = Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale))
+  return {
+    compared,
+    differing,
+    regions: acRegions(marks, width, height, scale),
+    overlay: { width, height, rgba: overlay },
+    elements: acElementShares(input.elements ?? [], { marks, counted, drawn, shot, scale, reach, tolerance }),
+  }
 }
 
-/** The marked pixels whose screenshot colour the drawing holds nowhere within `reach` pixels: what is missing or wrong, not merely off. */
-function acUnexplained(marks: Uint8Array, drawn: Raster, shot: Raster, reach: number, tolerance: number): Uint8Array {
-  const { width, height } = shot
-  const out = new Uint8Array(width * height)
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (marks[y * width + x] !== 1) continue
-      const at = (y * width + x) * 4
-      const r = shot.rgba[at] ?? 0
-      const g = shot.rgba[at + 1] ?? 0
-      const b = shot.rgba[at + 2] ?? 0
-      let found = false
-      for (let dy = -reach; dy <= reach && !found; dy++) {
-        const yy = y + dy
-        if (yy < 0 || yy >= drawn.height) continue
-        for (let dx = -reach; dx <= reach; dx++) {
-          const xx = x + dx
-          if (xx < 0 || xx >= drawn.width) continue
-          const d = (yy * drawn.width + xx) * 4
-          if (Math.abs((drawn.rgba[d] ?? 0) - r) <= tolerance && Math.abs((drawn.rgba[d + 1] ?? 0) - g) <= tolerance && Math.abs((drawn.rgba[d + 2] ?? 0) - b) <= tolerance) {
-            found = true
-            break
-          }
-        }
-      }
-      if (!found) out[y * width + x] = 1
-    }
-  }
-  return out
-}
+/** A box in points as device pixels, cut to `width` × `height`. */
+const acPixels = (box: Box, scale: number, width: number, height: number): { x0: number; y0: number; x1: number; y1: number } => ({
+  x0: Math.max(0, Math.round(box.x * scale)),
+  y0: Math.max(0, Math.round(box.y * scale)),
+  x1: Math.min(width, Math.round((box.x + box.width) * scale)),
+  y1: Math.min(height, Math.round((box.y + box.height) * scale)),
+})
 
 /** Sums over a mask, so the sum over any box is four reads. */
 function acIntegral(mask: Uint8Array, width: number, height: number): (x0: number, y0: number, x1: number, y1: number) => number {
@@ -351,21 +338,62 @@ function acIntegral(mask: Uint8Array, width: number, height: number): (x0: numbe
   return (x0, y0, x1, y1) => (sums[y1 * (width + 1) + x1] ?? 0) - (sums[y0 * (width + 1) + x1] ?? 0) - (sums[y1 * (width + 1) + x0] ?? 0) + (sums[y0 * (width + 1) + x0] ?? 0)
 }
 
-/** Each element's share of differing pixels over the pixels of its box that count; one with fewer than `ARTBOARD_ELEMENT_MIN` pt² of them is not looked at. */
-function acElementShares(elements: readonly PaintedElement[], marks: Uint8Array, counted: Uint8Array, width: number, height: number, scale: number): ElementShare[] {
+/** Whether box `a` holds box `b` whole. */
+const acHolds = (a: Box, b: Box): boolean => a.x <= b.x && a.y <= b.y && a.x + a.width >= b.x + b.width && a.y + a.height >= b.y + b.height
+
+/**
+ * Each element's share of its box's counted pixels that differ and are not explained, over those
+ * pixels; one with fewer than `ARTBOARD_ELEMENT_MIN` pt² of them is not looked at. A differing pixel
+ * is explained when the drawing holds its screenshot colour within `reach` pixels, at a pixel of this
+ * element or of its background: never inside another element's box that does not hold this one (a
+ * neighbour, a child), whose colour says nothing of this one's.
+ */
+function acElementShares(elements: readonly PaintedElement[], input: { marks: Uint8Array; counted: Uint8Array; drawn: Raster; shot: Raster; scale: number; reach: number; tolerance: number }): ElementShare[] {
   if (elements.length === 0) return []
-  const differ = acIntegral(marks, width, height)
+  const { marks, counted, drawn, shot, scale, reach, tolerance } = input
+  const { width, height } = shot
   const count = acIntegral(counted, width, height)
   const shares: ElementShare[] = []
   for (const element of elements) {
-    const x0 = Math.max(0, Math.round(element.box.x * scale))
-    const y0 = Math.max(0, Math.round(element.box.y * scale))
-    const x1 = Math.min(width, Math.round((element.box.x + element.box.width) * scale))
-    const y1 = Math.min(height, Math.round((element.box.y + element.box.height) * scale))
+    const { x0, y0, x1, y1 } = acPixels(element.box, scale, width, height)
     if (x1 <= x0 || y1 <= y0) continue
     const pixels = count(x0, y0, x1, y1)
     if (pixels < ARTBOARD_ELEMENT_MIN * scale * scale) continue
-    shares.push({ ...element, share: Math.round((differ(x0, y0, x1, y1) / pixels) * 1e4) / 1e4 })
+    // The pixels within reach that are another element's: a neighbour or a child, never an ancestor.
+    const gx0 = Math.max(0, x0 - reach)
+    const gy0 = Math.max(0, y0 - reach)
+    const gx1 = Math.min(width, x1 + reach)
+    const gy1 = Math.min(height, y1 + reach)
+    const gw = gx1 - gx0
+    const foreign = new Uint8Array(gw * (gy1 - gy0))
+    for (const other of elements) {
+      if (other === element || acHolds(other.box, element.box)) continue
+      const o = acPixels(other.box, scale, width, height)
+      for (let y = Math.max(o.y0, gy0); y < Math.min(o.y1, gy1); y++) for (let x = Math.max(o.x0, gx0); x < Math.min(o.x1, gx1); x++) foreign[(y - gy0) * gw + (x - gx0)] = 1
+    }
+    let unexplained = 0
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (marks[y * width + x] !== 1) continue
+        const at = (y * width + x) * 4
+        const r = shot.rgba[at] ?? 0
+        const g = shot.rgba[at + 1] ?? 0
+        const b = shot.rgba[at + 2] ?? 0
+        let found = false
+        for (let yy = Math.max(gy0, y - reach); yy <= Math.min(gy1 - 1, y + reach, drawn.height - 1) && !found; yy++) {
+          for (let xx = Math.max(gx0, x - reach); xx <= Math.min(gx1 - 1, x + reach, drawn.width - 1); xx++) {
+            if (foreign[(yy - gy0) * gw + (xx - gx0)] === 1) continue
+            const d = (yy * drawn.width + xx) * 4
+            if (Math.abs((drawn.rgba[d] ?? 0) - r) <= tolerance && Math.abs((drawn.rgba[d + 1] ?? 0) - g) <= tolerance && Math.abs((drawn.rgba[d + 2] ?? 0) - b) <= tolerance) {
+              found = true
+              break
+            }
+          }
+        }
+        if (!found) unexplained += 1
+      }
+    }
+    shares.push({ ...element, share: Math.round((unexplained / pixels) * 1e4) / 1e4 })
   }
   return shares
 }
@@ -374,10 +402,22 @@ function acElementShares(elements: readonly PaintedElement[], marks: Uint8Array,
  * A run of live, visible text the drawing holds, in the frame's points. `glued`: it follows the run
  * before it in the same line of the same block with no space between (`Hel<b>lo</b>`).
  */
-export type DrawnText = { text: string; x: number; y: number; width: number; height: number; glued?: boolean }
+export type DrawnText = { text: string; x: number; y: number; width: number; height: number; glued?: boolean; color?: string }
 
-/** A text of the captured tree: its reference, its text, its box in the frame's points. */
-export type ExpectedText = { ref: string; text: string; box: Box }
+/** A text of the captured tree: its reference, its text, its box in the frame's points, and its colour (0xRRGGBBAA) when the tree gives one. */
+export type ExpectedText = { ref: string; text: string; box: Box; color?: number }
+
+/** A text in place drawn in another colour than the tree's: both as `#rrggbb`, `#rrggbbaa` when not opaque. */
+export type ColourFinding = { ref: string; text: string; box: Box; color: string; drawnColor: string }
+
+/** A colour as `#rrggbb`, or `#rrggbbaa` when not opaque. */
+const acHex = (color: number): string => {
+  const hex = (color >>> 0).toString(16).padStart(8, '0')
+  return hex.endsWith('ff') ? `#${hex.slice(0, 6)}` : `#${hex}`
+}
+
+/** Whether two colours are within `tolerance` on every channel, alpha too. */
+const acSameColour = (a: number, b: number, tolerance: number): boolean => [24, 16, 8, 0].every((shift) => Math.abs(((a >>> shift) & 0xff) - ((b >>> shift) & 0xff)) <= tolerance)
 
 const acWords = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
@@ -386,7 +426,7 @@ const acWords = (text: string): string => text.replace(/\s+/g, ' ').trim()
  * last one was found. Missing when the drawing does not hold it there (left out, cut, or out of
  * order); misplaced when the centre of its drawn glyphs is outside its captured box grown by `slack`.
  */
-export function checkTexts(expected: readonly ExpectedText[], drawn: readonly DrawnText[], slack = ARTBOARD_TEXT_SLACK): { missing: TextFinding[]; misplaced: TextFinding[]; placed: ExpectedText[] } {
+export function checkTexts(expected: readonly ExpectedText[], drawn: readonly DrawnText[], slack = ARTBOARD_TEXT_SLACK): { missing: TextFinding[]; misplaced: TextFinding[]; placed: ExpectedText[]; recoloured: ColourFinding[] } {
   const runs = drawn.map((run) => ({ ...run, words: acWords(run.text) })).filter((run) => run.words !== '')
   const spans: { start: number; end: number; run: (typeof runs)[number] }[] = []
   let stream = ''
@@ -406,6 +446,7 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
   const missing: TextFinding[] = []
   const misplaced: TextFinding[] = []
   const placed: ExpectedText[] = []
+  const recoloured: ColourFinding[] = []
   let cursor = 0
   for (const entry of expected) {
     const words = acWords(entry.text)
@@ -426,9 +467,17 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
     const { box } = entry
     if (cx < box.x - slack || cx > box.x + box.width + slack || cy < box.y - slack || cy > box.y + box.height + slack) {
       misplaced.push({ ref: entry.ref, text: entry.text, box, drawn: { x: acRound(x0), y: acRound(y0), width: acRound(x1 - x0), height: acRound(y1 - y0) } })
-    } else placed.push(entry)
+      continue
+    }
+    placed.push(entry)
+    // In place, in the tree's colour: one of its runs is (a nested run may have its own), unless none could be read.
+    const colours = covering.map((run) => (run.color === undefined ? null : parseCssColor(run.color)))
+    const { color } = entry
+    if (color !== undefined && colours.length > 0 && colours.every((drawnColour) => drawnColour !== null) && !colours.some((drawnColour) => acSameColour(drawnColour as number, color, ARTBOARD_TOLERANCE))) {
+      recoloured.push({ ref: entry.ref, text: entry.text, box, color: acHex(color), drawnColor: acHex(colours[0] as number) })
+    }
   }
-  return { missing, misplaced, placed }
+  return { missing, misplaced, placed, recoloured }
 }
 
 /**
@@ -436,7 +485,10 @@ export function checkTexts(expected: readonly ExpectedText[], drawn: readonly Dr
  * read. `paints`: what it draws that shows when it is left out; `slot`: a picture the system holds no
  * file for, which the drawing shows as a labelled box.
  */
-type TextNode = { type: string; text: string | null; box: Box | null; ref: string; paints: Paint | null; slot: boolean; children: TextNode[] }
+type TextNode = { type: string; text: string | null; box: Box | null; ref: string; paints: Paint | null; slot: boolean; color: number | null; children: TextNode[] }
+
+/** A node's text colour, from its style: 0xRRGGBBAA, null when it gives none this reads. */
+const textColourOf = (style: Record<string, unknown> | undefined): number | null => (typeof style?.color === 'string' ? parseCssColor(style.color) : null)
 
 /** What a node paints: a CDN image, the app's own image, a gradient, else a background with some alpha. */
 function paintOf(node: { style: Record<string, unknown>; images?: readonly unknown[]; asset?: unknown; gradients?: readonly unknown[] }): Paint | null {
@@ -454,7 +506,7 @@ function nodesOfLines(lines: readonly BriefLine[]): TextNode | null {
   let root: TextNode | null = null
   for (const line of lines) {
     const slot = (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null
-    const node: TextNode = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, children: [] }
+    const node: TextNode = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), children: [] }
     while (stack.length > 0 && (stack[stack.length - 1] as { depth: number }).depth >= line.depth) stack.pop()
     const parent = stack[stack.length - 1]
     if (parent === undefined) root ??= node
@@ -476,7 +528,7 @@ export function expectedTextsOf(root: TextNode, frame: Box): ExpectedText[] {
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
         const cx = box.x + box.width / 2
         const cy = box.y + box.height / 2
-        if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height } })
+        if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height }, ...(node.color === null ? {} : { color: node.color }) })
       }
       // A nested text is part of its paragraph.
       return
@@ -584,7 +636,7 @@ export const ARTBOARD_SCRIPT = (state: string): string => `(async () => {
       continue
     }
     const glued = last !== null && !spaced && !/^\s/.test(node.nodeValue) && !/\s$/.test(last.nodeValue) && blockOf(node.parentElement) === blockOf(last.parentElement)
-    texts.push({ text: node.nodeValue, x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height, ...(glued ? { glued: true } : {}) })
+    texts.push({ text: node.nodeValue, x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height, color: getComputedStyle(node.parentElement).color, ...(glued ? { glued: true } : {}) })
     last = node
     spaced = false
   }
@@ -701,7 +753,7 @@ function acCrop(shot: Raster, box: Box, scale: number): Raster {
  */
 function acTextTree(node: TreeNode, refs: ReadonlyMap<TreeNode, string>, slots: ReadonlySet<string>): TextNode {
   const ref = refs.get(node) ?? ''
-  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), children: node.children.map((child) => acTextTree(child, refs, slots)) }
+  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
 }
 
 /** Compares one state's frame with its screenshot, and writes the overlay. */
@@ -771,14 +823,14 @@ export async function compareArtboard(options: { hub: string; app: string; state
     target: ARTBOARD_TARGET,
     under,
     toDraw,
-    texts: { checked: expected.length, missing: texts.missing, misplaced: texts.misplaced },
+    texts: { checked: expected.length, missing: texts.missing, misplaced: texts.misplaced, recoloured: texts.recoloured },
     elements: { checked: diff.elements.length, over: elementsOver, limit: ARTBOARD_ELEMENT_LIMIT, largest: byShare[0] ?? null },
     regions: diff.regions.map((region) => region.box),
     largestRegion: diff.regions[0]?.area ?? 0,
     regionsOver,
     regionLimit: ARTBOARD_REGION_LIMIT,
-    passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
-    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
   }
 }
 
@@ -792,9 +844,10 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
   const lines = [`${result.app}/${result.state}: ${acPercent(result.share)} of the pixels differ (${result.differing} of ${result.compared}), target ${acPercent(result.target)}: ${result.under ? 'under it' : 'over it'}`]
   if (result.toDraw) lines.push('  still to draw: no model drew this frame yet, so it is over the target whatever it shares')
   const placed = texts.checked - texts.missing.length - texts.misplaced.length
-  lines.push(`  texts: ${placed} of ${texts.checked} in place`)
+  lines.push(`  texts: ${placed} of ${texts.checked} in place${texts.recoloured.length > 0 ? `, ${texts.recoloured.length} in another colour` : ''}`)
   for (const finding of texts.missing) lines.push(`  missing text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}: not drawn, or not in the tree's order`)
   for (const finding of texts.misplaced) lines.push(`  misplaced text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}, drawn at ${finding.drawn === undefined ? 'nowhere' : acBox(finding.drawn)}`)
+  for (const finding of texts.recoloured) lines.push(`  text ${JSON.stringify(finding.text)} (${finding.ref}) drawn in ${finding.drawnColor}, captured in ${finding.color}`)
   const { elements } = result
   lines.push(`  elements that paint: ${elements.checked - elements.over.length} of ${elements.checked} under ${acPercent(elements.limit)} of their box differing`)
   for (const finding of elements.over) lines.push(`  element ${finding.ref} (${finding.paints}) at ${acBox(finding.box)}: ${acPercent(finding.share)} of its box differs: missing, or not drawn as captured`)
@@ -816,7 +869,7 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
   if (drawn.width !== shot.width || drawn.height !== shot.height) lines.push(`  size: drawn ${drawn.width} × ${drawn.height} px, screenshot ${shot.width} × ${shot.height} px: what the drawing does not cover differs`)
   lines.push(result.regions.length === 0 ? '  regions: none' : `  regions, in points, the most differing first: ${result.regions.map(acBox).join('; ')}`)
   lines.push(`  overlay: ${result.overlay}`)
-  if (result.shareOnly) lines.push('  only the share is over: every text, region and element passes. It is likely glyph drift: the browser and the device space the same type apart along a line. Stop redrawing, and report the share')
+  if (result.shareOnly) lines.push("  only the share fails: probably glyph drift, unless a text's colour, weight or size or a border is wrong; check those, then stop")
   lines.push(`  ${result.passes ? 'passes' : 'fails'}`)
   return `${lines.join('\n')}\n`
 }

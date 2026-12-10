@@ -87,16 +87,16 @@ When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status b
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
 - **The share** of pixels that differ, against the target, 1.5%.
-- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing.
+- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing. A text in place in another colour than the tree's `color` is named too, with both colours.
 - **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
-- **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon, a hairline or a divider is the usual one. Drawn a point off, it is not named.
+- **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon, a hairline or a divider is the usual one. Drawn a point off, it is not named. A neighbour of the same colour does not hide one you left out.
 - **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
-- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place, and no region and no element that paints is past its limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
+- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place in its colour, and no region and no element that paints is past its limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
 
 The first compare, after your first drawing, is round 1. Each round:
 
 1. **Run the compare,** and open the overlay with the Read tool.
-2. **Fix each text and each element it names,** then the largest region. Read the region in the overlay:
+2. **Fix each text and each element it names,** its colour too, then the largest region. Read the region in the overlay:
    - a whole box in magenta: a size, a colour or a radius is wrong, or the element is missing;
    - a whole run of text in magenta: its inset or line height is off by a point or more;
    - every glyph doubled at its edges: the text is off by a fraction of a point. Move it with `transform: translate(…)` in thirds of a point. `top` and `left` on a relative element snap to whole points;
@@ -105,7 +105,11 @@ The first compare, after your first drawing, is round 1. Each round:
 
 Stop as soon as a run passes: under the target, every text in place, no region and no element past its limit. Otherwise stop after the fourth round.
 
-**When the compare says only the share is over** (the line `only the share is over`, `shareOnly` in JSON), stop at once, whatever the round. Every text, region and element passes, so it is likely glyph drift: along a long line, Chromium's glyph advances drift from the device's by fractions of a point, and no spacing fixes it. Redrawing burns rounds for nothing. Report the share.
+**When the compare says only the share fails** (the line `only the share fails`, `shareOnly` in JSON), it is probably glyph drift. Along a long line, Chromium's glyph advances drift from the device's by fractions of a point, and no spacing fixes it. But a wrong weight or size, or a thin border or a shadow left out, can look the same. So, in that round:
+
+1. **Check each text** against its `tree.json` line: its `fontWeight` and `fontSize`. The compare already checks its colour.
+2. **Check each border and shadow** the tree gives (`borderWidth`, `borderColor`, `shadow…`) in the overlay: a thin magenta outline where one should be.
+3. **Fix what does not match,** and run the compare again. When everything matches, stop at once, whatever the round: redrawing burns rounds for nothing.
 
 ## Return
 
@@ -113,6 +117,7 @@ One line of status, then the numbers:
 
 - `DONE`: the last run passes. Give the share after each round, and what each round fixed.
 - `DONE_WITH_CONCERNS`: it still fails after the fourth round. Give the share after each round, the texts and the largest regions left, and what you think they are.
+- `DONE_WITH_CONCERNS` too when you stopped on `only the share fails`, with the texts' weights and sizes and the borders checked. Give the last share, and say it is the share alone: likely glyph drift.
 - `BLOCKED`: the compare cannot run (no screenshot, no Chromium, an artboard it refuses). Give its message.
 
 ## Never

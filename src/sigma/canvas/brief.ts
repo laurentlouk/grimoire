@@ -265,17 +265,26 @@ const nameWords = (name: string): string[] =>
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== '')
 
-/** Whether a name says it holds a secret: one of `SECRET_WORDS` among its words, in order. */
+/** Whether a name says it holds a secret: one of `SECRET_WORDS` among its words, in order, each alone or plural (`signingKeys`). */
 export function secretName(name: string): boolean {
   const words = nameWords(name)
-  return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word)))
+  return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word || words[at + offset] === `${word}s`)))
 }
 
 /**
  * A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``, `name: Type = "…"` (a type
  * with generics, unions, arrays), and `name = other ?? "…"` or `|| "…"`, a default.
  */
-const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()\s'"]+?\s*)?[:=]\s*(?:[\w$.]+(?:\[[^\]]*\])?\s*(?:\?\?|\|\|)\s*)?(["'`])((?:(?!\3).)*)\3/g
+const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()'"]+(?:\s[\w$.<>,|&\[\]()'"]+)*\s*)?[:=]\s*(?:[\w$.]+(?:\[[^\]]*\])?\s*(?:\?\?|\|\|)\s*)?(["'`])((?:(?!\3).)*)\3/g
+
+/** A name given a list: `name = ["…", …]`, `name: string[] = […]`; its literals are read one by one. */
+const NAMED_LIST = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()'"]+(?:\s[\w$.<>,|&\[\]()'"]+)*\s*)?[:=]\s*\[([^\]]*)\]/g
+
+/** A state or a value destructured, its first name given a literal: `const [token, setToken] = useState("…")`. */
+const DESTRUCTURED_LITERAL = /\[\s*([A-Za-z_$][\w$]*)\s*,[^\]=]*\]\s*=\s*[\w$.]+(?:<[^<>()]*>)?\(\s*(["'`])((?:(?!\2).)*)\2/g
+
+/** A literal that is a credential on its own, whatever its name: a scheme word and a long value (`"Bearer …"`). */
+const SCHEMED_CREDENTIAL = /^\s*(?:bearer|basic|token)\s+(?!\$\{)[A-Za-z0-9._~+/=-]{8,}\s*$/i
 
 /** A default given to a name: `name ?? "…"`, `name || '…'`; the name is the one the default stands in for. */
 const DEFAULTED_LITERAL = /([A-Za-z_$][\w$.]*)\s*(?:\?\?|\|\|)\s*(["'`])((?:(?!\2).)*)\2/g
@@ -300,7 +309,12 @@ export function secretLine(line: string): boolean {
   if (SECRET_LINES.some((pattern) => pattern.test(line))) return true
   for (const match of line.matchAll(NAMED_LITERAL)) if (secretName(match[2] ?? '') && secretLiteral(match[4] ?? '')) return true
   for (const match of line.matchAll(DEFAULTED_LITERAL)) if (secretName(match[1] ?? '') && secretLiteral(match[3] ?? '')) return true
+  for (const match of line.matchAll(DESTRUCTURED_LITERAL)) if (secretName(match[1] ?? '') && secretLiteral(match[3] ?? '')) return true
+  for (const match of line.matchAll(NAMED_LIST)) {
+    if (secretName(match[2] ?? '') && [...(match[3] ?? '').matchAll(STRING_LITERAL)].some((literal) => secretLiteral(literal[2] ?? ''))) return true
+  }
   for (const literal of line.matchAll(STRING_LITERAL)) {
+    if (SCHEMED_CREDENTIAL.test(literal[2] ?? '')) return true
     for (const pair of (literal[2] ?? '').matchAll(KEY_VALUE)) if (secretName(pair[1] ?? '') && secretLiteral(pair[2] ?? '')) return true
   }
   return false

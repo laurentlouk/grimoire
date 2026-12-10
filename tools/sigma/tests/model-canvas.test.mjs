@@ -212,7 +212,7 @@ test("a component's story is compared in the box its story shows it in: the scre
   writeFileSync(path.join(dir, 'images', `${PILL}-image.png`), await rendered(design, page, 'none'))
   const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL, '--json')
   const result = JSON.parse(stdout)
-  assert.deepEqual([status, result.kind, result.frame, result.sizes, result.differing, result.texts, result.passes], [0, 'component', { x: 0, y: 0, width: 60, height: 20 }, { drawn: { width: 180, height: 60 }, shot: { width: 180, height: 60 } }, 0, { checked: 1, missing: [], misplaced: [] }, true])
+  assert.deepEqual([status, result.kind, result.frame, result.sizes, result.differing, result.texts, result.passes], [0, 'component', { x: 0, y: 0, width: 60, height: 20 }, { drawn: { width: 180, height: 60 }, shot: { width: 180, height: 60 } }, 0, { checked: 1, missing: [], misplaced: [], recoloured: [] }, true])
   // Its text left out: the share may pass, the text check does not.
   redrawFrame(preview, PILL, DRAWN_PILL.replace('>18:00 14<', '>&nbsp;<'))
   const [lostStatus, lostOut] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL, '--json')
@@ -318,7 +318,7 @@ test('the measured fixture: the sign-in screen the model pass drew passes agains
   const result = compareSignIn(hub, artboard, (html) => html)
   // The capture's safe area view says where the status bar and the home indicator are.
   assert.deepEqual(result.leftOut, { top: 54, right: 0, bottom: 34, left: 0, from: 'safe area view' })
-  assert.deepEqual([result.status, result.passes, result.under, result.toDraw, result.target, result.texts], [0, true, true, false, sigma.ARTBOARD_TARGET, { checked: 10, missing: [], misplaced: [] }])
+  assert.deepEqual([result.status, result.passes, result.under, result.toDraw, result.target, result.texts], [0, true, true, false, sigma.ARTBOARD_TARGET, { checked: 10, missing: [], misplaced: [], recoloured: [] }])
   // Every element of the brief keeps its reference in the drawing, and the drawing names no other.
   const briefRefs = briefIn(dir, SIGN_IN).tree.map((line) => line.ref)
   const html = readFileSync(path.join(FIXTURE, `${SIGN_IN}.dc.html`), 'utf8')
@@ -414,6 +414,67 @@ test('a hairline and a divider drawn half a point or a point off pass the elemen
   assert.equal(left.elements.over.every((finding) => finding.share > 0.9), true)
 })
 
+test('a pixel of a left-out element is not explained by a neighbour of its colour: a hairline on a divider of the same grey, left out, is named', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const rules = [
+    { x: 24, y: 200, width: 342, height: 1 },
+    { x: 24, y: 201, width: 342, height: 2 },
+  ]
+  const tree = node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, { box: { x: 0, y: 0, width: 390, height: 844 }, children: rules.map((box) => node('RCTView', ['Home', 'Rule'], { height: box.height, backgroundColor: '#c8c8c8' }, { box })) })
+  const { hub, dir, design, artboard } = await initialised({ [HOME]: tree, [PILL]: TREES[PILL] })
+  const refs = briefIn(dir, HOME).tree.map((line) => line.ref)
+  const drawing = (hairline) =>
+    [
+      `<div data-sigma-state="${HOME}" data-sigma-ref="${refs[0]}" style="width: 390px; height: 844px; position: relative; background-color: #ffffff">`,
+      ...rules.map((box, at) => `  <div data-sigma-ref="${refs[at + 1]}" style="position: absolute; left: ${box.x}px; top: ${box.y}px; width: ${box.width}px; height: ${box.height}px${at === 0 && !hairline ? '' : '; background-color: #c8c8c8'}"></div>`),
+      '</div>',
+    ].join('\n')
+  drawFrameIn(artboard, HOME, drawing(true))
+  writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
+  redrawFrame(artboard, HOME, drawing(false))
+  const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
+  const result = JSON.parse(stdout)
+  assert.deepEqual([status, result.under, result.regionsOver], [1, true, []])
+  assert.deepEqual(result.elements.over.map((finding) => finding.ref), [refs[1]])
+  assert.equal(result.elements.over[0].share > 0.9, true)
+})
+
+test('a text drawn in another colour than the tree gives it is named by its reference, and the share alone is not said to fail', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const rows = [['Kept', '#111111'], ['Recoloured', '#111111'], ['Translucent', 'rgba(17, 17, 17, 0.5)']]
+  const tree = node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, {
+    box: { x: 0, y: 0, width: 390, height: 844 },
+    children: rows.map(([value, color], at) => node('RCTText', ['Home', 'Text'], { color, fontSize: 16 }, { text: value, box: { x: 24, y: 100 + at * 40, width: 200, height: 20 } })),
+  })
+  const { hub, dir, design, artboard } = await initialised({ [HOME]: tree, [PILL]: TREES[PILL] })
+  const refs = briefIn(dir, HOME).tree.map((line) => line.ref)
+  const drawing = (colors) =>
+    [
+      `<div data-sigma-state="${HOME}" data-sigma-ref="${refs[0]}" style="width: 390px; height: 844px; position: relative; background-color: #ffffff">`,
+      ...rows.map(([value], at) => `  <div data-sigma-ref="${refs[at + 1]}" style="position: absolute; left: 24px; top: ${100 + at * 40}px; width: 200px; font: 16px/20px system-ui, sans-serif; color: ${colors[at]}">${value}</div>`),
+      '</div>',
+    ].join('\n')
+  drawFrameIn(artboard, HOME, drawing(rows.map(([, color]) => color)))
+  writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
+  const compare = () => {
+    const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
+    return { status, ...JSON.parse(stdout) }
+  }
+  const same = compare()
+  assert.deepEqual([same.status, same.texts.recoloured], [0, []])
+  redrawFrame(artboard, HOME, drawing(['#111111', '#d00000', '#111111']))
+  const wrong = compare()
+  assert.deepEqual([wrong.status, wrong.passes, wrong.shareOnly, wrong.texts.missing, wrong.texts.misplaced], [1, false, false, [], []])
+  assert.deepEqual(
+    wrong.texts.recoloured.map((finding) => [finding.ref, finding.text, finding.color, finding.drawnColor]),
+    [
+      [refs[2], 'Recoloured', '#111111', '#d00000'],
+      [refs[3], 'Translucent', '#11111180', '#111111'],
+    ],
+  )
+  const [, text] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME)
+  assert.match(text, /\n  texts: 3 of 3 in place, 2 in another colour\n/)
+  assert.match(text, new RegExp(`\\n  text "Recoloured" \\(${refs[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\) drawn in #d00000, captured in #111111\\n`))
+})
+
 test('a text no one sees is missing: faded out, transparent or hidden; runs adjacent in one line with no space between are one word', { skip: NEEDS_DEPS || needsChromium() }, async () => {
   const rows = ['Hello there', 'Faded', 'Clear', 'Gone', 'Wide', 'Deep']
   const tree = node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, {
@@ -479,12 +540,12 @@ test('the region limit holds on a dense paragraph: fourteen lines 18 points apar
   const { hub, design, artboard, tree, shot, state } = await articleHub()
   const [, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', state, '--json')
   const result = JSON.parse(stdout)
-  assert.deepEqual([result.texts, result.regionsOver, result.elements.over], [{ checked: 2, missing: [], misplaced: [] }, [], []])
+  assert.deepEqual([result.texts, result.regionsOver, result.elements.over], [{ checked: 2, missing: [], misplaced: [], recoloured: [] }, [], []])
   // Only the share is over: said to be glyph drift, so the model stops redrawing. It still fails.
   assert.deepEqual([result.under, result.passes, result.shareOnly], [false, false, true])
   const [status, text] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', state)
   assert.equal(status, 1)
-  assert.match(text, /\n  only the share is over: every text, region and element passes\. It is likely glyph drift: the browser and the device space the same type apart along a line\. Stop redrawing, and report the share\n/)
+  assert.match(text, /\n  only the share fails: probably glyph drift, unless a text's colour, weight or size or a border is wrong; check those, then stop\n/)
   // The texts in place grow no region; and even counted, the paragraph's edges stay under the limit.
   assert.equal(result.largestRegion < 100, true)
   const drawn = sigma.decodePng(await rendered(design, artboard, state, tree.window))
@@ -640,6 +701,35 @@ test('a secret redacted wherever it sits: a typed declaration, a default after ?
     cases.map(([line, secret]) => [line, secret]),
   )
   assert.equal(excerpt.join('\n').includes(value), false)
+})
+
+test('a secret in a destructured state, an array, or a header value redacted, whatever its name; a long run of spaces read in linear time', () => {
+  const value = ['Zq8', 'vR2m', 'Lx7t', 'Pw4k', 'Nb9s'].join('')
+  const cases = [
+    [`const [token, setToken] = useState("${value}");`, true],
+    [`const [apiKey, setApiKey] = React.useState<string>('${value}');`, true],
+    [`const secretKey = ["${value}"];`, true],
+    [`const signingKeys: string[] = ['${value}', 'other-${value}'];`, true],
+    [`const bearer = "Bearer ${value}";`, true],
+    [`const header = 'Basic ${value}';`, true],
+    [`send(\`Token ${value}\`);`, true],
+    // Kept: no secret name, a short list, a sentence that starts with Bearer.
+    ['const [count, setCount] = useState("zero-or-more");', false],
+    ['const tokens = ["a", "b"];', false],
+    ['const greeting = "Bearer of good news";', false],
+  ]
+  const source = ['export function Panel() {', ...cases.map(([line]) => line), '  return null;', '}'].join('\n')
+  const excerpt = sigma.excerptOf(source, 1).split('\n').slice(1, 1 + cases.length)
+  assert.deepEqual(
+    excerpt.map((line, at) => [cases[at][0], line.endsWith(sigma.REDACTED_LINE)]),
+    cases.map(([line, secret]) => [line, secret]),
+  )
+  // A name, a colon, then 5,000 spaces: no pattern backtracks over them.
+  for (const line of [`a:${' '.repeat(5000)}`, `a: ${'x '.repeat(2500)}`, `const a: ${' | '.repeat(2000)}`]) {
+    const started = performance.now()
+    sigma.excerptOf(`export function Panel() {\n${line}\n}`, 1)
+    assert.equal(performance.now() - started < 50, true, `${line.slice(0, 12)}… took ${performance.now() - started} ms`)
+  }
 })
 
 test("the status bar and home indicator a screen leaves out are the safe area view's own insets: its children's margins, and its own padding, are not the inset", () => {

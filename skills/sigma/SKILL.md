@@ -59,8 +59,9 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
   - It is split to be read a page at a time: a short `index.json` names `system.json`, `tree.json` (one element a line) and `sources.json`, in that order, with their line counts.
   - An excerpt runs from the declaration to its end, the JSX it returns kept past 160 lines.
   - A line that looks like a secret is redacted: a key or a token by its shape, a PEM block, an `Authorization: Bearer …` header.
-  - So is a long literal given to a name holding a secret word, in any case (`JWT_SECRET`, `dbPassword`, `stripe-secret-key`). The words: `secret(s)`, `password`, `passwd`, `pwd`, `pw`, `passphrase`, `token`, `apiKey`, `privateKey`, `signingKey`, `masterKey`, `auth`, `authorization`, `credential(s)`.
-  - The literal may follow a type (`apiSecret: string = "…"`), or be a default (`process.env.TOKEN ?? "…"`, `|| "…"`). A key and its value inside one string (`` `?secret=…` ``) count too.
+  - So is a long literal given to a name holding a secret word, in any case, plural too (`JWT_SECRET`, `dbPassword`, `stripe-secret-key`, `signingKeys`). The words: `secret`, `password`, `passwd`, `pwd`, `pw`, `passphrase`, `token`, `apiKey`, `privateKey`, `signingKey`, `masterKey`, `auth`, `authorization`, `credential`.
+  - The literal may follow a type (`apiSecret: string = "…"`), be a default (`process.env.TOKEN ?? "…"`, `|| "…"`), sit in a list (`secretKey = ["…"]`) or be a destructured state's first value (`const [token, setToken] = useState("…")`). A key and its value inside one string (`` `?secret=…` ``) count too.
+  - A literal that is a credential on its own is redacted whatever its name: `"Bearer …"`, `"Basic …"`, `"Token …"` and a long value.
   - So does a URL with a password (`scheme://user:password@host`), and an `Authorization` header of any scheme, its value on the line or the next. `author` and `tokenCount: 'many'` are kept.
   - A state whose tree changed since a model drew it carries that drawing as `seed.html`.
 - **Sigma draws no element itself.** Every screen and every component story is the model pass's. The bundle's components render only the children they are given.
@@ -95,7 +96,7 @@ The session runs it, after init and after each rewrite that leaves a frame to dr
    - a header: the plugin root, the hub, the app, the state, its kind, the brief's `index.json`, and the round cap, 4;
    - then `skills/sigma/draw.md` from the plugin, verbatim. It is self-contained: the subagent reads the brief, the screenshot and the code, writes the artboard, then compares, looks and fixes.
    - Two states that share one file go to one subagent, in turn: two writers never share a file. That is a page past the cap, or a component's stories, which share its preview.
-3. **Read each return:** `DONE` when its last compare passes, `DONE_WITH_CONCERNS` when it still fails after 4 rounds, or `BLOCKED`. Run the compare yourself on any you doubt.
+3. **Read each return:** `DONE` when its last compare passes, `DONE_WITH_CONCERNS` when it still fails after 4 rounds or stopped on the share alone (with that share), or `BLOCKED`. Run the compare yourself on any you doubt.
 4. **Show the owner** what was drawn, and what still fails, with its texts and largest regions.
 5. **Run `sigma init --cleanup`** once the drawings are in. It deletes the screenshots `draw/pictures.json` lists and the `draw/` folder, then commit the design folder.
    - While a frame is still to draw, it deletes nothing and names those frames, exit `1`: their briefs and screenshots are what draws them.
@@ -112,9 +113,10 @@ The session runs it, after init and after each rewrite that leaves a frame to dr
   - Runs of one block with no space between them are one word (`Hel<b>lo</b>`).
 - **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share. The glyphs of each text in place grow no region, and neither does an image slot the drawing leaves grey.
 - **The elements that paint:** a fill, an image, an asset or a gradient, its box over 16 square points. One with more than 25% of its own box differing is left out or drawn wrong, and is named by its reference. An icon left out is under the region limit and lost in the share; this check catches it.
-  - A pixel counts only when the drawing holds its colour nowhere within 1 point. So a hairline or a divider drawn half a point or a point off passes, and one left out fails.
+  - A pixel counts only when the drawing holds its colour nowhere within 1 point, in the element itself or its background, never in a neighbour or a child. So a hairline or a divider drawn half a point or a point off passes, and one left out fails, even beside one of the same colour.
 - **It passes** when the share is under the target, every text is in place, no region is past the limit and no element that paints is past its own. A frame still marked to draw never passes.
-- **When only the share fails,** it says so in a line before its verdict (`shareOnly` in JSON). It is likely glyph drift: the browser and the device space the same type apart along a line. The frame still fails; the model stops redrawing and reports the share.
+- **A text in another colour** than the tree's `color`, in place, is named by its reference with both colours, and fails the frame.
+- **When only the share fails,** it says so in a line before its verdict (`shareOnly` in JSON). It is probably glyph drift: the browser and the device space the same type apart along a line. A wrong weight or size, or a thin border or shadow left out, looks the same: the model checks those against the tree, then stops and returns `DONE_WITH_CONCERNS` with the share. The frame still fails.
 - **Measured** on the fixture `tools/sigma/tests/fixtures/model-canvas/`, a sign-in screen whose screenshot CoreText drew:
   - the model pass's drawing: 0.62%, its largest region 161 pt². What is left is glyph edges, where Chromium and the device set one font apart;
   - a line of text left out: 0.77%, and a word: 0.79%. Both pass the share; the text check fails them;

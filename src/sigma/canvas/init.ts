@@ -246,7 +246,11 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   // The states `--only` left out, as the journal holds them: those this capture did not take again.
   const onBoard = new Set(manifest.stories.filter((story) => story.platform === platform).map((story) => story.id))
   const carried = only === null ? null : carriedThrough(app, hub.design, only)
-  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never dropped unsaid.
+  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never
+  // dropped unsaid. Checked here, after the capture, not before: init asks the capture for both
+  // platforms (its default), and the canvas is written from the first in `PLATFORMS` that captured a
+  // state (`canvasPlatformOf`). Neither the capture config, which pins a device for each, nor the
+  // journal says which that will be until the capture ran. Nothing is written before this check.
   const stranded = carried === null || carried.platform === null || carried.platform === platform ? [] : carried.carried.map((result) => result.id)
   if (stranded.length > 0) {
     return {

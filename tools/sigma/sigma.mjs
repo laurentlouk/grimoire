@@ -9544,9 +9544,13 @@ const createLauncher = (deps
             continue
           }
         }
-        // Any other answer (no app connected, the server down) is waited for up to APP_WAIT_TRIES, then
-        // ends the launch as it came. A time-out never ends it here: it relaunches first, past
-        // COLD_WAIT_TRIES (under APP_WAIT_TRIES) before a story, at once after one.
+        // `attempt` counts every try of this launch, time-outs and other answers (no app connected, the
+        // server down) alike; `cold`, the time-outs alone, before the app first showed a story. A
+        // time-out relaunches at once after a story, and at the COLD_WAIT_TRIES-th before one; a
+        // relaunch starts both counts again; past PROBE_RELAUNCHES, one that would relaunch ends the
+        // launch instead. Any try that did not relaunch is followed by a wait, unless it was the
+        // APP_WAIT_TRIES-th: then the launch ends with that try's error as it came. With time-outs and
+        // other answers taking turns, that error can be a time-out: `cold` had not reached its count.
         if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
@@ -12946,17 +12950,26 @@ const nameWords = (name) =>
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== '')
 
-/** Whether a name says it holds a secret: one of `SECRET_WORDS` among its words, in order. */
+/** Whether a name says it holds a secret: one of `SECRET_WORDS` among its words, in order, each alone or plural (`signingKeys`). */
 function secretName(name) {
   const words = nameWords(name)
-  return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word)))
+  return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word || words[at + offset] === `${word}s`)))
 }
 
 /**
  * A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``, `name: Type = "…"` (a type
  * with generics, unions, arrays), and `name = other ?? "…"` or `|| "…"`, a default.
  */
-const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()\s'"]+?\s*)?[:=]\s*(?:[\w$.]+(?:\[[^\]]*\])?\s*(?:\?\?|\|\|)\s*)?(["'`])((?:(?!\3).)*)\3/g
+const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()'"]+(?:\s[\w$.<>,|&\[\]()'"]+)*\s*)?[:=]\s*(?:[\w$.]+(?:\[[^\]]*\])?\s*(?:\?\?|\|\|)\s*)?(["'`])((?:(?!\3).)*)\3/g
+
+/** A name given a list: `name = ["…", …]`, `name: string[] = […]`; its literals are read one by one. */
+const NAMED_LIST = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()'"]+(?:\s[\w$.<>,|&\[\]()'"]+)*\s*)?[:=]\s*\[([^\]]*)\]/g
+
+/** A state or a value destructured, its first name given a literal: `const [token, setToken] = useState("…")`. */
+const DESTRUCTURED_LITERAL = /\[\s*([A-Za-z_$][\w$]*)\s*,[^\]=]*\]\s*=\s*[\w$.]+(?:<[^<>()]*>)?\(\s*(["'`])((?:(?!\2).)*)\2/g
+
+/** A literal that is a credential on its own, whatever its name: a scheme word and a long value (`"Bearer …"`). */
+const SCHEMED_CREDENTIAL = /^\s*(?:bearer|basic|token)\s+(?!\$\{)[A-Za-z0-9._~+/=-]{8,}\s*$/i
 
 /** A default given to a name: `name ?? "…"`, `name || '…'`; the name is the one the default stands in for. */
 const DEFAULTED_LITERAL = /([A-Za-z_$][\w$.]*)\s*(?:\?\?|\|\|)\s*(["'`])((?:(?!\2).)*)\2/g
@@ -12981,7 +12994,12 @@ function secretLine(line) {
   if (SECRET_LINES.some((pattern) => pattern.test(line))) return true
   for (const match of line.matchAll(NAMED_LITERAL)) if (secretName(match[2] ?? '') && secretLiteral(match[4] ?? '')) return true
   for (const match of line.matchAll(DEFAULTED_LITERAL)) if (secretName(match[1] ?? '') && secretLiteral(match[3] ?? '')) return true
+  for (const match of line.matchAll(DESTRUCTURED_LITERAL)) if (secretName(match[1] ?? '') && secretLiteral(match[3] ?? '')) return true
+  for (const match of line.matchAll(NAMED_LIST)) {
+    if (secretName(match[2] ?? '') && [...(match[3] ?? '').matchAll(STRING_LITERAL)].some((literal) => secretLiteral(literal[2] ?? ''))) return true
+  }
   for (const literal of line.matchAll(STRING_LITERAL)) {
+    if (SCHEMED_CREDENTIAL.test(literal[2] ?? '')) return true
     for (const pair of (literal[2] ?? '').matchAll(KEY_VALUE)) if (secretName(pair[1] ?? '') && secretLiteral(pair[2] ?? '')) return true
   }
   return false
@@ -15697,7 +15715,11 @@ async function initApp(app, hub, options) {
   // The states `--only` left out, as the journal holds them: those this capture did not take again.
   const onBoard = new Set(manifest.stories.filter((story) => story.platform === platform).map((story) => story.id))
   const carried = only === null ? null : carriedThrough(app, hub.design, only)
-  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never dropped unsaid.
+  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never
+  // dropped unsaid. Checked here, after the capture, not before: init asks the capture for both
+  // platforms (its default), and the canvas is written from the first in `PLATFORMS` that captured a
+  // state (`canvasPlatformOf`). Neither the capture config, which pins a device for each, nor the
+  // journal says which that will be until the capture ran. Nothing is written before this check.
   const stranded = carried === null || carried.platform === null || carried.platform === platform ? [] : carried.carried.map((result) => result.id)
   if (stranded.length > 0) {
     return {
@@ -15899,7 +15921,8 @@ function formatInitCleanup(apps) {
 //       given with `--insets`. A pixel differs when a channel differs by more than
 //       `ARTBOARD_TOLERANCE`; a pixel the drawing does not cover differs;
 //    4. every text of the captured tree is looked for as live, visible text in the drawing, in the
-//       tree's order, and roughly where the capture measured it (`ARTBOARD_TEXT_SLACK`);
+//       tree's order, and roughly where the capture measured it (`ARTBOARD_TEXT_SLACK`); one in place
+//       in another colour than the tree's is named;
 //    5. each element that paints (a fill, an image, an asset, a gradient) is looked at in its own
 //       box: past `ARTBOARD_ELEMENT_LIMIT` of it differing, a pixel counting only when the drawing
 //       holds its colour nowhere within `ARTBOARD_ELEMENT_SLACK`, it is missing or wrong. The glyphs of a
@@ -15964,14 +15987,15 @@ const ARTBOARD_REGION_LIMIT = 2000
  * share, but most of its own box differs. A pixel counts only when the drawing holds its colour
  * nowhere within `ARTBOARD_ELEMENT_SLACK`. Measured on the fixtures (model-canvas.test.mjs), the
  * largest share of an element's box that differs, by CoreText then by Chromium:
- * - the sign-in screen drawn as captured: 0.06%, then 0;
- * - a line moved, a word changed, every element nudged: at most 0.36%, then at most 0.33%;
+ * - the sign-in screen drawn as captured: 0.09%, then 0;
+ * - a line moved, a word changed, every element nudged: at most 0.37%, then at most 0.33%;
  * - a 1 pt hairline and a 2 pt divider drawn 0.5 or 1 pt off: under the limit (their own boxes
  *   counted pixel for pixel would differ by a third to all of it);
  * - the button left out: 98.12% of its box, both;
  * - five 24 × 24 icons left out: over 90% of each box, where each is 576 pt² and the five together
  *   about 0.88% of the frame, under the region limit and the share target;
- * - the hairline and the divider left out: over 90% of each box, both under every other check.
+ * - the hairline and the divider left out: over 90% of each box, both under every other check;
+ * - a hairline left out on a divider of the same grey, touching it: over 90% of its box.
  * So 25%: far over what a faithful drawing leaves, far under an element left out.
  */
 const ARTBOARD_ELEMENT_LIMIT = 0.25
@@ -15984,7 +16008,10 @@ const ARTBOARD_ELEMENT_MIN = 16
  * of the screenshot whose colour the drawing holds this near is drawn, a little off; one it does not
  * is missing or wrong. So a hairline or a divider drawn half a point or a point off passes, where
  * its own box would differ by half or all of it, and one left out still fails: its colour is
- * nowhere near.
+ * nowhere near. Only a pixel of the element itself or of its background (an element whose box holds
+ * it) explains one: a neighbour or a child of the same colour never does, so a hairline left out on
+ * a divider of its grey still fails. Measured on the fixtures, that rule moved no share by more
+ * than 0.03 percentage points (see `ARTBOARD_ELEMENT_LIMIT`).
  */
 const ARTBOARD_ELEMENT_SLACK = 1
 
@@ -16108,41 +16135,23 @@ function diffArtboard(input) {
       }
     }
   }
-  const elements = input.elements ?? []
-  const unexplained = elements.length === 0 ? marks : acUnexplained(marks, drawn, shot, Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale)), tolerance)
-  return { compared, differing, regions: acRegions(marks, width, height, scale), overlay: { width, height, rgba: overlay }, elements: acElementShares(elements, unexplained, counted, width, height, scale) }
+  const reach = Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale))
+  return {
+    compared,
+    differing,
+    regions: acRegions(marks, width, height, scale),
+    overlay: { width, height, rgba: overlay },
+    elements: acElementShares(input.elements ?? [], { marks, counted, drawn, shot, scale, reach, tolerance }),
+  }
 }
 
-/** The marked pixels whose screenshot colour the drawing holds nowhere within `reach` pixels: what is missing or wrong, not merely off. */
-function acUnexplained(marks, drawn, shot, reach, tolerance) {
-  const { width, height } = shot
-  const out = new Uint8Array(width * height)
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (marks[y * width + x] !== 1) continue
-      const at = (y * width + x) * 4
-      const r = shot.rgba[at] ?? 0
-      const g = shot.rgba[at + 1] ?? 0
-      const b = shot.rgba[at + 2] ?? 0
-      let found = false
-      for (let dy = -reach; dy <= reach && !found; dy++) {
-        const yy = y + dy
-        if (yy < 0 || yy >= drawn.height) continue
-        for (let dx = -reach; dx <= reach; dx++) {
-          const xx = x + dx
-          if (xx < 0 || xx >= drawn.width) continue
-          const d = (yy * drawn.width + xx) * 4
-          if (Math.abs((drawn.rgba[d] ?? 0) - r) <= tolerance && Math.abs((drawn.rgba[d + 1] ?? 0) - g) <= tolerance && Math.abs((drawn.rgba[d + 2] ?? 0) - b) <= tolerance) {
-            found = true
-            break
-          }
-        }
-      }
-      if (!found) out[y * width + x] = 1
-    }
-  }
-  return out
-}
+/** A box in points as device pixels, cut to `width` × `height`. */
+const acPixels = (box, scale, width, height) => ({
+  x0: Math.max(0, Math.round(box.x * scale)),
+  y0: Math.max(0, Math.round(box.y * scale)),
+  x1: Math.min(width, Math.round((box.x + box.width) * scale)),
+  y1: Math.min(height, Math.round((box.y + box.height) * scale)),
+})
 
 /** Sums over a mask, so the sum over any box is four reads. */
 function acIntegral(mask, width, height) {
@@ -16157,24 +16166,74 @@ function acIntegral(mask, width, height) {
   return (x0, y0, x1, y1) => (sums[y1 * (width + 1) + x1] ?? 0) - (sums[y0 * (width + 1) + x1] ?? 0) - (sums[y1 * (width + 1) + x0] ?? 0) + (sums[y0 * (width + 1) + x0] ?? 0)
 }
 
-/** Each element's share of differing pixels over the pixels of its box that count; one with fewer than `ARTBOARD_ELEMENT_MIN` pt² of them is not looked at. */
-function acElementShares(elements, marks, counted, width, height, scale) {
+/** Whether box `a` holds box `b` whole. */
+const acHolds = (a, b) => a.x <= b.x && a.y <= b.y && a.x + a.width >= b.x + b.width && a.y + a.height >= b.y + b.height
+
+/**
+ * Each element's share of its box's counted pixels that differ and are not explained, over those
+ * pixels; one with fewer than `ARTBOARD_ELEMENT_MIN` pt² of them is not looked at. A differing pixel
+ * is explained when the drawing holds its screenshot colour within `reach` pixels, at a pixel of this
+ * element or of its background: never inside another element's box that does not hold this one (a
+ * neighbour, a child), whose colour says nothing of this one's.
+ */
+function acElementShares(elements, input) {
   if (elements.length === 0) return []
-  const differ = acIntegral(marks, width, height)
+  const { marks, counted, drawn, shot, scale, reach, tolerance } = input
+  const { width, height } = shot
   const count = acIntegral(counted, width, height)
   const shares = []
   for (const element of elements) {
-    const x0 = Math.max(0, Math.round(element.box.x * scale))
-    const y0 = Math.max(0, Math.round(element.box.y * scale))
-    const x1 = Math.min(width, Math.round((element.box.x + element.box.width) * scale))
-    const y1 = Math.min(height, Math.round((element.box.y + element.box.height) * scale))
+    const { x0, y0, x1, y1 } = acPixels(element.box, scale, width, height)
     if (x1 <= x0 || y1 <= y0) continue
     const pixels = count(x0, y0, x1, y1)
     if (pixels < ARTBOARD_ELEMENT_MIN * scale * scale) continue
-    shares.push({ ...element, share: Math.round((differ(x0, y0, x1, y1) / pixels) * 1e4) / 1e4 })
+    // The pixels within reach that are another element's: a neighbour or a child, never an ancestor.
+    const gx0 = Math.max(0, x0 - reach)
+    const gy0 = Math.max(0, y0 - reach)
+    const gx1 = Math.min(width, x1 + reach)
+    const gy1 = Math.min(height, y1 + reach)
+    const gw = gx1 - gx0
+    const foreign = new Uint8Array(gw * (gy1 - gy0))
+    for (const other of elements) {
+      if (other === element || acHolds(other.box, element.box)) continue
+      const o = acPixels(other.box, scale, width, height)
+      for (let y = Math.max(o.y0, gy0); y < Math.min(o.y1, gy1); y++) for (let x = Math.max(o.x0, gx0); x < Math.min(o.x1, gx1); x++) foreign[(y - gy0) * gw + (x - gx0)] = 1
+    }
+    let unexplained = 0
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        if (marks[y * width + x] !== 1) continue
+        const at = (y * width + x) * 4
+        const r = shot.rgba[at] ?? 0
+        const g = shot.rgba[at + 1] ?? 0
+        const b = shot.rgba[at + 2] ?? 0
+        let found = false
+        for (let yy = Math.max(gy0, y - reach); yy <= Math.min(gy1 - 1, y + reach, drawn.height - 1) && !found; yy++) {
+          for (let xx = Math.max(gx0, x - reach); xx <= Math.min(gx1 - 1, x + reach, drawn.width - 1); xx++) {
+            if (foreign[(yy - gy0) * gw + (xx - gx0)] === 1) continue
+            const d = (yy * drawn.width + xx) * 4
+            if (Math.abs((drawn.rgba[d] ?? 0) - r) <= tolerance && Math.abs((drawn.rgba[d + 1] ?? 0) - g) <= tolerance && Math.abs((drawn.rgba[d + 2] ?? 0) - b) <= tolerance) {
+              found = true
+              break
+            }
+          }
+        }
+        if (!found) unexplained += 1
+      }
+    }
+    shares.push({ ...element, share: Math.round((unexplained / pixels) * 1e4) / 1e4 })
   }
   return shares
 }
+
+/** A colour as `#rrggbb`, or `#rrggbbaa` when not opaque. */
+const acHex = (color) => {
+  const hex = (color >>> 0).toString(16).padStart(8, '0')
+  return hex.endsWith('ff') ? `#${hex.slice(0, 6)}` : `#${hex}`
+}
+
+/** Whether two colours are within `tolerance` on every channel, alpha too. */
+const acSameColour = (a, b, tolerance) => [24, 16, 8, 0].every((shift) => Math.abs(((a >>> shift) & 0xff) - ((b >>> shift) & 0xff)) <= tolerance)
 
 const acWords = (text) => text.replace(/\s+/g, ' ').trim()
 
@@ -16203,6 +16262,7 @@ function checkTexts(expected, drawn, slack = ARTBOARD_TEXT_SLACK) {
   const missing = []
   const misplaced = []
   const placed = []
+  const recoloured = []
   let cursor = 0
   for (const entry of expected) {
     const words = acWords(entry.text)
@@ -16223,10 +16283,21 @@ function checkTexts(expected, drawn, slack = ARTBOARD_TEXT_SLACK) {
     const { box } = entry
     if (cx < box.x - slack || cx > box.x + box.width + slack || cy < box.y - slack || cy > box.y + box.height + slack) {
       misplaced.push({ ref: entry.ref, text: entry.text, box, drawn: { x: acRound(x0), y: acRound(y0), width: acRound(x1 - x0), height: acRound(y1 - y0) } })
-    } else placed.push(entry)
+      continue
+    }
+    placed.push(entry)
+    // In place, in the tree's colour: one of its runs is (a nested run may have its own), unless none could be read.
+    const colours = covering.map((run) => (run.color === undefined ? null : parseCssColor(run.color)))
+    const { color } = entry
+    if (color !== undefined && colours.length > 0 && colours.every((drawnColour) => drawnColour !== null) && !colours.some((drawnColour) => acSameColour(drawnColour, color, ARTBOARD_TOLERANCE))) {
+      recoloured.push({ ref: entry.ref, text: entry.text, box, color: acHex(color), drawnColor: acHex(colours[0]) })
+    }
   }
-  return { missing, misplaced, placed }
+  return { missing, misplaced, placed, recoloured }
 }
+
+/** A node's text colour, from its style: 0xRRGGBBAA, null when it gives none this reads. */
+const textColourOf = (style) => (typeof style?.color === 'string' ? parseCssColor(style.color) : null)
 
 /** What a node paints: a CDN image, the app's own image, a gradient, else a background with some alpha. */
 function paintOf(node) {
@@ -16244,7 +16315,7 @@ function nodesOfLines(lines) {
   let root = null
   for (const line of lines) {
     const slot = (line.images ?? []).some((image) => image.file === null) || line.asset?.file === null
-    const node = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, children: [] }
+    const node = { type: line.type, text: line.text ?? null, box: line.box === undefined ? null : { x: line.box[0], y: line.box[1], width: line.box[2], height: line.box[3] }, ref: line.ref, paints: paintOf({ style: line.style ?? {}, images: line.images, asset: line.asset, gradients: line.gradients }), slot, color: textColourOf(line.style), children: [] }
     while (stack.length > 0 && (stack[stack.length - 1]).depth >= line.depth) stack.pop()
     const parent = stack[stack.length - 1]
     if (parent === undefined) root ??= node
@@ -16266,7 +16337,7 @@ function expectedTextsOf(root, frame) {
       if (box !== null && box.width > 0 && box.height > 0 && acWords(node.text) !== '') {
         const cx = box.x + box.width / 2
         const cy = box.y + box.height / 2
-        if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height } })
+        if (cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height) found.push({ ref: node.ref, text: node.text, box: { x: acRound(box.x - frame.x), y: acRound(box.y - frame.y), width: box.width, height: box.height }, ...(node.color === null ? {} : { color: node.color }) })
       }
       // A nested text is part of its paragraph.
       return
@@ -16374,7 +16445,7 @@ const ARTBOARD_SCRIPT = (state) => `(async () => {
       continue
     }
     const glued = last !== null && !spaced && !/^\s/.test(node.nodeValue) && !/\s$/.test(last.nodeValue) && blockOf(node.parentElement) === blockOf(last.parentElement)
-    texts.push({ text: node.nodeValue, x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height, ...(glued ? { glued: true } : {}) })
+    texts.push({ text: node.nodeValue, x: at.x - box.x, y: at.y - box.y, width: at.width, height: at.height, color: getComputedStyle(node.parentElement).color, ...(glued ? { glued: true } : {}) })
     last = node
     spaced = false
   }
@@ -16482,7 +16553,7 @@ function acCrop(shot, box, scale) {
  */
 function acTextTree(node, refs, slots) {
   const ref = refs.get(node) ?? ''
-  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), children: node.children.map((child) => acTextTree(child, refs, slots)) }
+  return { type: node.type, text: node.text, box: node.box, ref, paints: paintOf(node), slot: slots.has(ref), color: textColourOf(node.style), children: node.children.map((child) => acTextTree(child, refs, slots)) }
 }
 
 /** Compares one state's frame with its screenshot, and writes the overlay. */
@@ -16552,14 +16623,14 @@ async function compareArtboard(options) {
     target: ARTBOARD_TARGET,
     under,
     toDraw,
-    texts: { checked: expected.length, missing: texts.missing, misplaced: texts.misplaced },
+    texts: { checked: expected.length, missing: texts.missing, misplaced: texts.misplaced, recoloured: texts.recoloured },
     elements: { checked: diff.elements.length, over: elementsOver, limit: ARTBOARD_ELEMENT_LIMIT, largest: byShare[0] ?? null },
     regions: diff.regions.map((region) => region.box),
     largestRegion: diff.regions[0]?.area ?? 0,
     regionsOver,
     regionLimit: ARTBOARD_REGION_LIMIT,
-    passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
-    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && texts.recoloured.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
   }
 }
 
@@ -16573,9 +16644,10 @@ function formatArtboardCompare(result) {
   const lines = [`${result.app}/${result.state}: ${acPercent(result.share)} of the pixels differ (${result.differing} of ${result.compared}), target ${acPercent(result.target)}: ${result.under ? 'under it' : 'over it'}`]
   if (result.toDraw) lines.push('  still to draw: no model drew this frame yet, so it is over the target whatever it shares')
   const placed = texts.checked - texts.missing.length - texts.misplaced.length
-  lines.push(`  texts: ${placed} of ${texts.checked} in place`)
+  lines.push(`  texts: ${placed} of ${texts.checked} in place${texts.recoloured.length > 0 ? `, ${texts.recoloured.length} in another colour` : ''}`)
   for (const finding of texts.missing) lines.push(`  missing text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}: not drawn, or not in the tree's order`)
   for (const finding of texts.misplaced) lines.push(`  misplaced text ${JSON.stringify(finding.text)} (${finding.ref}), captured at ${acBox(finding.box)}, drawn at ${finding.drawn === undefined ? 'nowhere' : acBox(finding.drawn)}`)
+  for (const finding of texts.recoloured) lines.push(`  text ${JSON.stringify(finding.text)} (${finding.ref}) drawn in ${finding.drawnColor}, captured in ${finding.color}`)
   const { elements } = result
   lines.push(`  elements that paint: ${elements.checked - elements.over.length} of ${elements.checked} under ${acPercent(elements.limit)} of their box differing`)
   for (const finding of elements.over) lines.push(`  element ${finding.ref} (${finding.paints}) at ${acBox(finding.box)}: ${acPercent(finding.share)} of its box differs: missing, or not drawn as captured`)
@@ -16597,7 +16669,7 @@ function formatArtboardCompare(result) {
   if (drawn.width !== shot.width || drawn.height !== shot.height) lines.push(`  size: drawn ${drawn.width} × ${drawn.height} px, screenshot ${shot.width} × ${shot.height} px: what the drawing does not cover differs`)
   lines.push(result.regions.length === 0 ? '  regions: none' : `  regions, in points, the most differing first: ${result.regions.map(acBox).join('; ')}`)
   lines.push(`  overlay: ${result.overlay}`)
-  if (result.shareOnly) lines.push('  only the share is over: every text, region and element passes. It is likely glyph drift: the browser and the device space the same type apart along a line. Stop redrawing, and report the share')
+  if (result.shareOnly) lines.push("  only the share fails: probably glyph drift, unless a text's colour, weight or size or a border is wrong; check those, then stop")
   lines.push(`  ${result.passes ? 'passes' : 'fails'}`)
   return `${lines.join('\n')}\n`
 }
@@ -18778,4 +18850,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 cd2d431102e5d3335cb65a3ec49a5f6a7f925bd02a75b21d8b3ea59fd157cfea · body 237709d3209beefcc67730997b0806d07badc43bc34594f92e17c64820f38093 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 8a37f0cc870fc0812b8156dd980be41a98e6a377b8feb183b3f26cdd1b255b35 · body 2b43f2bdeb0c24fa54ddac28997bec08d6493319a45b68eb3bb46fafc3799623 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

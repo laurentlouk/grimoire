@@ -192,9 +192,13 @@ export const createLauncher = (deps: {
             continue
           }
         }
-        // Any other answer (no app connected, the server down) is waited for up to APP_WAIT_TRIES, then
-        // ends the launch as it came. A time-out never ends it here: it relaunches first, past
-        // COLD_WAIT_TRIES (under APP_WAIT_TRIES) before a story, at once after one.
+        // `attempt` counts every try of this launch, time-outs and other answers (no app connected, the
+        // server down) alike; `cold`, the time-outs alone, before the app first showed a story. A
+        // time-out relaunches at once after a story, and at the COLD_WAIT_TRIES-th before one; a
+        // relaunch starts both counts again; past PROBE_RELAUNCHES, one that would relaunch ends the
+        // launch instead. Any try that did not relaunch is followed by a wait, unless it was the
+        // APP_WAIT_TRIES-th: then the launch ends with that try's error as it came. With time-outs and
+        // other answers taking turns, that error can be a time-out: `cold` had not reached its count.
         if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
