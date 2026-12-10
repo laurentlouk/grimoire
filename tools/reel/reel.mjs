@@ -1265,6 +1265,25 @@ const changesLine = (changes) => changes.map((c) => `${c.tool} changed (${versio
 const versionsLine = (tools) => TOOL_NAMES.map((t) => `${t} ${versionOf(tools[t])}`).join(', ')
 
 /**
+ * Why tools.json holds no record: there is none, it cannot be read, or an older grimoire wrote it
+ * with other tools (Kokoro's, before Kitten). The reference is then stored again, compared with nothing.
+ */
+function noRecord(env) {
+  const file = toolsFile(env)
+  if (!existsSync(file)) return 'no tools are recorded yet'
+  try {
+    const tools = (JSON.parse(readFileSync(file, 'utf8')))?.tools
+    if (tools !== null && typeof tools === 'object' && !Array.isArray(tools)) {
+      const names = Object.keys(tools).sort()
+      if (names.join() !== [...TOOL_NAMES].sort().join()) return `${file} was recorded by an older grimoire, with other tools (${names.join(', ')})`
+    }
+  } catch {
+    // not JSON: unreadable
+  }
+  return `${file} cannot be read`
+}
+
+/**
  * The check. Reads the tools' versions (cheap) and compares them with tools.json. Only when a
  * version, the engine or the stored reference changed, it waits on the machine and renders the
  * reference: to store it (the first check, a new engine, a missing reference), or to compare it
@@ -1283,7 +1302,7 @@ async function checkTools({ env, log, render, wait, versions, engine, reference 
 
   const compare = pinned !== null && hasReference && changes.length > 0
   const why =
-    !pinned ? (existsSync(toolsFile(env)) ? `${toolsFile(env)} cannot be read` : 'no tools are recorded yet')
+    !pinned ? noRecord(env)
     : !hasReference ? `the stored reference is missing (${stored})`
     : changes.length > 0 ? changesLine(changes)
     : 'grimoire\'s engine changed, and the tools did not'
@@ -7422,4 +7441,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 c836bbde47a2ab854e74af2369640c1e43b6848be01440f78fd4f72b66abc4d7 · body 02bac10ed4ac42c8515d3f9ca23af5a114145949617ba68c263433c9b4fd5af3 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 0b455d68eac7536bdaa9852731829275fae2b9a4e88d0f195df3ef80e934a498 · body f2a04e0740743028daecc3871a7b6f17d739a425dba02bfeadf6b470cc23811e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

@@ -635,6 +635,21 @@ test('someone Kokoro read to who closes the dialog: nothing kept, and asked agai
   ])
 })
 
+test('someone Kokoro read to with Kitten already installed: nothing asked, Kitten reads at once, as the voice they picked for it', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { store: { engine: 'kokoro', voice: 'bf_emma', kittenVoice: 'danny' }, files: { ...INSTALLED }, answer: ASK_NO })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'read')).text).toMatch(
+    /off turns it off\. grimoire-voice no longer uses Kokoro: Kitten, installed already, reads replies from now on, as danny\. Kokoro's folder, ~\/\.claude\/grimoire-voice\/kokoro, is no longer used and can be removed\.$/,
+  )
+  expect([seen.asks, seen.setups, seen.store.engine]).toEqual([[], [], 'kitten'])
+  await complete($, REPLY)
+  await clock.settle()
+  expect(seen.natural.map((c) => c.argv.at(-1))).toEqual(['danny'])
+  await run($, 'off')
+  expect((await run($, 'read')).text).not.toMatch(/Kokoro/)
+})
+
 test('someone Kokoro read to who says yes: Grace downloads, the Mac voice reads until then', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, { store: { engine: 'kokoro', kittenAnswer: 'no' }, answer: ASK_YES })

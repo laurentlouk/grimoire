@@ -1,8 +1,9 @@
 // grimoire · kitten-say.py --batch against the real voice environment, when Kitten is installed on
 // this machine (grimoire-voice's /talk setup): a wav and its sentence timings per line, captions as
 // written while the voice says them in words, the gap its job asks between sentences, a line that
-// fails on its own, and a second run that makes nothing. It loads the model once, at 4 threads: it
-// runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
+// fails on its own, a second run that makes nothing, and a line whose sidecar cannot be read made
+// again. It loads the model once, at 4 threads: it runs alone, after the other test files
+// (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/kitten.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -47,4 +48,13 @@ test('kitten-say.py --batch works against the real environment', { skip: needs(H
   assert.deepEqual(ava2, { ...ava, cached: true })
   assert.deepEqual(iris2, { ...iris, cached: true })
   assert.deepEqual(JSON.parse(readFileSync(`${ava.out}.json`, 'utf8')), ava.parts)
+
+  // a sidecar that cannot be read is not served: the line is made again, the same
+  writeFileSync(`${iris.out}.json`, '{ cut sho')
+  const third = batch(jobs)
+  const [, iris3] = third.stdout.trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(iris3.cached, undefined, 'made again, not served')
+  assert.deepEqual(iris3.parts.map((p) => p.text), iris.parts.map((p) => p.text))
+  assert.ok(Math.abs(iris3.sec - iris.sec) < 0.05, `${iris3.sec} s again, ${iris.sec} s before`)
+  assert.deepEqual(reel.readCached(iris.out).parts, iris3.parts)
 })

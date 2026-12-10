@@ -97,6 +97,7 @@ import {
   kittenVoices,
   kittenVoicesFile,
   KOKORO_GONE,
+  KOKORO_GONE_KITTEN_READS,
   kokoroFolder,
   lastLine,
   listenerLines,
@@ -478,12 +479,17 @@ async function offer($: EngineInterface, s: Settings, wasKokoro = false): Promis
 
 // The first time voice turns on: asked unless Kitten reads replies, an install runs, or the question
 // was answered: Kitten's, or Kokoro's with a no before Kitten came. Someone Kokoro read to is asked
-// once more, whatever they answered: Kokoro no longer reads.
+// once more, whatever they answered: Kokoro no longer reads. With Kitten already on disk, nothing is
+// asked: Kitten reads from now on, and they are told so.
 async function firstTime($: EngineInterface): Promise<string> {
   const s = await settings($)
   if (s.engine === 'kitten' || installing) return ''
   const [engine, kitten, kokoro] = await Promise.all([$.store.get('engine'), $.store.get('kittenAnswer'), $.store.get('kokoroAnswer')])
-  if (engine === 'kokoro') return ` ${await offer($, s, true)}`
+  if (engine === 'kokoro') {
+    if (!(await $.fs.exists(kittenMarker(s.vh)))) return ` ${await offer($, s, true)}`
+    await $.store.set('engine', 'kitten')
+    return ` ${KOKORO_GONE_KITTEN_READS(s.kittenVoice, tilde(kokoroFolder(s.vh), s.home))}`
+  }
   if (kitten !== undefined || kokoro === 'no') return ''
   return ` ${await offer($, s)}`
 }

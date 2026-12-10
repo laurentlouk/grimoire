@@ -178,6 +178,9 @@ export const askKitten = (folder: string, oldKokoro?: string) =>
   oldKokoro
     ? `grimoire-voice no longer uses Kokoro: the natural voice is now Grace, from KittenTTS 2 Mini (Apache 2.0). Download it, about 300 MB, into ${folder}? Until it is ready the Mac voice reads replies. Kokoro's folder, ${oldKokoro}, is no longer used and can be removed.`
     : `Download the natural voice (Grace, from KittenTTS 2 Mini, Apache 2.0), about 300 MB, into ${folder}?`
+// What someone Kokoro read to is told when Kitten is installed already: it reads from now on.
+export const KOKORO_GONE_KITTEN_READS = (voice: string, oldKokoro: string) =>
+  `grimoire-voice no longer uses Kokoro: Kitten, installed already, reads replies from now on, as ${voice}. Kokoro's folder, ${oldKokoro}, is no longer used and can be removed.`
 // What `/talk setup kokoro` answers now.
 export const KOKORO_GONE = `Kokoro is no longer part of grimoire-voice: the natural voice is Kitten, and /${COMMAND} setup installs it.`
 // The ears' question (`/talk setup parakeet`), and its answers.

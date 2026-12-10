@@ -136,6 +136,13 @@ test('kitten-say.py --batch skips a job whose two files exist, and prints one JS
       { out: path.join(dir, 'b.wav'), sec: 1, parts: [{ text: 'Again.', start: 0, end: 1 }], cached: true },
     ],
   )
+  // a sidecar that cannot be read is never served: the line is made again (here, with no model, it fails)
+  writeFileSync(path.join(dir, 'b.wav.json'), JSON.stringify({ not: 'a list' }))
+  const again = spawnSync('python3', [KITTEN_SCRIPT, '--home', temp('home'), '--batch', jobs], { encoding: 'utf8', env: { ...process.env, ...reel.VOICE_ENV } })
+  assert.equal(again.status, 1, 'the line could not be made again')
+  const [a, b] = again.stdout.trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(a.cached, true)
+  assert.deepEqual(Object.keys(b), ['out', 'error'])
 })
 
 function writeJobs(dir, jobs) {

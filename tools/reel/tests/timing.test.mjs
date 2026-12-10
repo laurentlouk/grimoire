@@ -10,7 +10,8 @@
 //   Run:  node tools/reel/tests/timing.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { reel } from './support.mjs'
+import { spawnSync } from 'node:child_process'
+import { HAS_PYTHON3, KITTEN_SCRIPT, needs, reel } from './support.mjs'
 
 test('a scene lasts as long as its line or its clip, and never less than its hold', () => {
   const { VOICE_AT, sceneSeconds } = reel
@@ -325,6 +326,24 @@ test('a silent line\'s captions are timed at a reading pace, sentence by sentenc
   assert.deepEqual(parts.map((p) => p.text), ['A short one.', 'Then a sentence of eight words in it!', 'Ok?'])
   // 2.6 words a second, at least a second each, 0.22 s between two
   assert.deepEqual(parts.map((p) => [p.start, p.end]), [[0, 1.154], [1.374, 4.451], [4.671, 5.671]])
+})
+
+test('the split agrees with kitten-say.py\'s own, run on Python, line for line', { skip: needs(HAS_PYTHON3, 'python3') }, () => {
+  const lines = [
+    'Mr. Smith met Dr. Jones. They talked.', 'J. R. R. Tolkien wrote it. Then more.', 'Pick A. Or pick B, which waits.',
+    'A. B. C. D. Done.', 'Meet at 9 a.m. tomorrow. Or at 10 p.m. Today works.', 'Tools, e.g. this one. And etc. Then more.',
+    'Vs. them. No. 5 wins. Inc. and Ltd. too.', 'É. Durand signe. Ω. Then.', 'Version 0.96.0 ships today! Really? Yes…  Done.',
+    '  Spaced\n out.   Done…  ...  ', 'i.e. the last. I.E. Upper. e.g. Upper.', 'Plan B. It works. Mrs. X. Y. Zed left.',
+  ]
+  // the script's module loads with the standard library alone: its split needs no model
+  const py = `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("kitten_say", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print(json.dumps([m.sentences(t) for t in json.load(sys.stdin)]))`
+  const r = spawnSync('python3', ['-I', '-B', '-c', py, KITTEN_SCRIPT], { input: JSON.stringify(lines), encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(lines.map((l) => reel.sentences(l)), JSON.parse(r.stdout))
 })
 
 test('a line splits into sentences as kitten-say.py splits it: never after a title, an opening initial or a lowercase abbreviation', () => {

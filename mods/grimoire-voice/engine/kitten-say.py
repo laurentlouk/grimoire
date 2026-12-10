@@ -69,6 +69,7 @@ RATE = 24000
 GAP = 0.15  # seconds of silence between two sentences, as the model's lines were joined in training
 MAX_PHONEMES = 350  # the longest line the model was trained on, nearly: a longer sentence is cut at a space
 END = 10  # the id that ends every line the model was trained on
+LONG = 16  # a run of this many digits is not read out digit by digit or as a number
 BATCH_GAP = 0.22  # seconds between two sentences of a batch line, when its job gives no "gap"
 LOG_CAP = 512 * 1024  # past this, the log keeps its newest half
 log_path = None
@@ -127,22 +128,35 @@ SHORT = re.compile(r"\b(?:e\.g|i\.e|etc|[ap]\.m)\.$", re.I)
 
 
 def number(digits):
-    """A number as words, digits after its point one by one: 2.5 is "two point five"."""
+    """A number as words, digits after its point one by one: 2.5 is "two point five". Past
+    LONG digits after the point, the first few are said, then "and so on"."""
     from num2words import num2words
 
     whole, _, part = digits.replace(",", "").partition(".")
     said = num2words(int(whole or 0))
-    return f"{said} point {' '.join(num2words(int(d)) for d in part)}" if part else said
+    if not part:
+        return said
+    more = ", and so on" if len(part) >= LONG else ""
+    return f"{said} point {' '.join(num2words(int(d)) for d in part[: 6 if more else None])}{more}"
+
+
+def long_number(m):
+    """A number no one reads out, said as such, apart from the letters it touches."""
+    text, at, end = m.string, m.start(), m.end()
+    left = " " if at > 0 and text[at - 1].isalpha() else ""
+    right = " " if end < len(text) and text[end].isalpha() else ""
+    return f"{left}a long number{right}"
 
 
 def kept(rule):
-    """A rule's replacement, or the text as it was when its number is too large to say in words."""
+    """A rule's replacement, or "a long number" when its number is too large to say in words: left
+    as written, it would reach the lexicon, which fails on it."""
 
     def replace(m):
         try:
             return rule(m)
         except (OverflowError, ValueError, ArithmeticError):
-            return m[0]
+            return long_number(m)
 
     return replace
 
@@ -155,8 +169,13 @@ def spoken(text):
     s = s.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     s = re.sub(r"https?://\S+|www\.\S+", " a link ", s)
     s = re.sub(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b", " an email address ", s)
-    # A run of digits this long is an identifier or a count no one reads out: it is said as such.
-    s = re.sub(r"\d{16,}(?:[.,]\d+)*", "a long number", s)
+    # A number of LONG digits or more, in thousands or not, is an identifier or a count no one reads
+    # out: it is said as such. A decimal's long fraction is not one: the decimal rule says its first digits.
+    s = re.sub(
+        r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:[.,]\d+)*",
+        lambda m: long_number(m) if len(m[1].replace(",", "")) >= LONG else m[0],
+        s,
+    )
     s = re.sub(r"\be\.\s?g\.", "for example,", s, flags=re.I)
     s = re.sub(r"\bi\.\s?e\.", "that is,", s, flags=re.I)
     s = re.sub(r"\betc\.(?=\s*[,;:]|\s+(?-i:[a-z]))", "etcetera", s, flags=re.I)
@@ -181,7 +200,7 @@ def spoken(text):
         return f"{number(m[1])} {word[:-1] if m[1] in ('1', '1.0') and word.endswith('s') else word}"
 
     s = re.sub(rf"\b(\d[\d,]*(?:\.\d+)?)\s?({units})\b", kept(unit), s, flags=re.I)
-    s = re.sub(r"(?<![\d.])(\d+\.\d+)(?![\d.])", kept(lambda m: number(m[1])), s)
+    s = re.sub(r"(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d+)\.\d+)(?![\d.])", kept(lambda m: number(m[1])), s)
     for a, b in SYMBOLS.items():
         s = s.replace(a, b)
     # A colon left over is the pause of a comma.
@@ -607,17 +626,20 @@ def write_atomic(path, write):
 
 
 def read_made(out):
-    """A line already made: its wav's length and its sentences."""
+    """A line already made: its wav's length and its sentences. Raises when either cannot be read."""
     with wave.open(out, "rb") as w:
         sec = w.getnframes() / w.getframerate()
     with open(out + ".json", encoding="utf-8") as f:
         parts = json.load(f)
+    if not isinstance(parts, list) or not all(isinstance(p, dict) and isinstance(p.get("text"), str) for p in parts):
+        raise ValueError("its sentences are not a list of {text, start, end}")
     return round(sec, 3), parts
 
 
 def batch(a, models):
     """--batch JOBS.json: one wav and its sentence timings per job. Returns how many lines failed.
-    A job already made is answered from its files alone: nothing is imported for it."""
+    A job already made is answered from its files alone: nothing is imported for it. One whose files
+    cannot be read is made again."""
     with open(a.batch, encoding="utf-8") as f:
         jobs = json.load(f)
     if not isinstance(jobs, list) or not all(
@@ -630,9 +652,13 @@ def batch(a, models):
         out = j["out"]
         try:
             if os.path.exists(out) and os.path.exists(out + ".json"):
-                sec, parts = read_made(out)
-                print(json.dumps({"out": out, "sec": sec, "parts": parts, "cached": True}), flush=True)
-                continue
+                try:
+                    sec, parts = read_made(out)
+                except (OSError, EOFError, ValueError, wave.Error) as err:
+                    log(f"batch: {out}: made before, but unreadable ({err!r}): made again")
+                else:
+                    print(json.dumps({"out": out, "sec": sec, "parts": parts, "cached": True}), flush=True)
+                    continue
             if broken is not None:
                 raise broken
             if voice is None:

@@ -292,6 +292,25 @@ export const changesLine = (changes: readonly ToolChange[]): string => changes.m
 const versionsLine = (tools: ToolVersions): string => TOOL_NAMES.map((t) => `${t} ${versionOf(tools[t])}`).join(', ')
 
 /**
+ * Why tools.json holds no record: there is none, it cannot be read, or an older grimoire wrote it
+ * with other tools (Kokoro's, before Kitten). The reference is then stored again, compared with nothing.
+ */
+function noRecord(env: NodeJS.ProcessEnv): string {
+  const file = toolsFile(env)
+  if (!existsSync(file)) return 'no tools are recorded yet'
+  try {
+    const tools = (JSON.parse(readFileSync(file, 'utf8')) as { tools?: unknown } | null)?.tools
+    if (tools !== null && typeof tools === 'object' && !Array.isArray(tools)) {
+      const names = Object.keys(tools).sort()
+      if (names.join() !== [...TOOL_NAMES].sort().join()) return `${file} was recorded by an older grimoire, with other tools (${names.join(', ')})`
+    }
+  } catch {
+    // not JSON: unreadable
+  }
+  return `${file} cannot be read`
+}
+
+/**
  * The check. Reads the tools' versions (cheap) and compares them with tools.json. Only when a
  * version, the engine or the stored reference changed, it waits on the machine and renders the
  * reference: to store it (the first check, a new engine, a missing reference), or to compare it
@@ -310,7 +329,7 @@ export async function checkTools({ env, log, render, wait, versions, engine, ref
 
   const compare = pinned !== null && hasReference && changes.length > 0
   const why =
-    !pinned ? (existsSync(toolsFile(env)) ? `${toolsFile(env)} cannot be read` : 'no tools are recorded yet')
+    !pinned ? noRecord(env)
     : !hasReference ? `the stored reference is missing (${stored})`
     : changes.length > 0 ? changesLine(changes)
     : 'grimoire\'s engine changed, and the tools did not'

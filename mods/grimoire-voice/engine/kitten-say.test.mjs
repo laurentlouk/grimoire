@@ -1,14 +1,16 @@
 // grimoire-voice · engine/kitten-say.py against a real install of the natural voice: how a text is said,
-// where its sentences end, what the model is given, and a reply made into a wav. Skipped, with why,
+// numbers too long to read included, where its sentences end, what the model is given, a reply made
+// into a wav, an empty reply ending its queue, and the check's line of voices, as the installer reads it. Skipped, with why,
 // unless GRIMOIRE_VOICE_TEST_KITTEN names a voice folder Kitten is installed in (engine/setup.mjs --home).
 // Run: GRIMOIRE_VOICE_TEST_KITTEN=~/.claude/grimoire-voice node --test mods/grimoire-voice/engine/
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { checkedVoices } from './setup.mjs'
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'kitten-say.py')
 const HOME = process.env.GRIMOIRE_VOICE_TEST_KITTEN
@@ -39,6 +41,13 @@ test('a reply is said in words, and its sentences end where a reader stops', { s
     ['Run npm test: it passes.', ['Run npm test, it passes.']],
     ['Use `code_here` & go.', ['Use code here and go.']],
     ['Write to someone@example.com, e.g. today.', ['Write to an email address, for example, today.']],
+    // a number no one reads out, in thousands or not, inside a word or not; a decimal's long fraction is cut short
+    ['Order 12345678901234567 shipped.', ['Order a long number shipped.']],
+    [`${Array(8).fill('123').join(',')} people came.`, ['a long number people came.']],
+    ['Pi to 0.12345678901234567, then a1234567890123456b.', ['Pi to zero point one two three four five six, and so on, then a a long number b.']],
+    ['Pay 2,500.75 later.', ['Pay two thousand, five hundred point seven five later.']],
+    // a number too large for words, in a rule of its own, is said as a long number, never left for the lexicon
+    [`Build 1.${'7'.repeat(400)}.2 ships.`, ['Build a long number ships.']],
   ]
   const r = python(['-c', SAID, SCRIPT], JSON.stringify(cases.map(([text]) => text)))
   assert.equal(r.status, 0, r.stderr)
@@ -71,6 +80,29 @@ test('--out: a reply made into one 24 kHz wav, the second sentence after the fir
   assert.equal(wav.readUInt32LE(24), 24000)
   const seconds = (wav.length - 44) / 2 / 24000
   assert.ok(seconds > 3 && seconds < 15, `${seconds} s`)
+})
+
+test('--phonemes: a number too large for words reaches the lexicon as words, and the line is made', { skip }, () => {
+  const r = python([SCRIPT, '--home', HOME, '--phonemes'], `It weighs ${Array(120).fill('123').join(',')} kg. And ${'9'.repeat(400)} more.`)
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(r.stdout.trim().split('\n').map((l) => JSON.parse(l).text), ['It weighs a long number kg.', 'And a long number more.'])
+})
+
+test('--queue: an empty reply writes no sentence, and ends the queue at once', { skip }, () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'grimoire-voice-kitten-'))
+  roots.push(root)
+  const r = python([SCRIPT, '--home', HOME, '--queue', root], '  \n')
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(readdirSync(root), ['end'])
+})
+
+test('--check: one JSON line of the voices, the line the installer keeps them from', { skip }, () => {
+  const r = python([SCRIPT, '--home', HOME, '--check'])
+  assert.equal(r.status, 0, r.stderr)
+  const last = JSON.parse(r.stdout.trim().split('\n').at(-1))
+  assert.equal(last.ok, true)
+  assert.ok(last.voices.includes('grace') && last.voices.length === 11, last.voices.join(' '))
+  assert.deepEqual(checkedVoices(r.stdout), last.voices)
 })
 
 test('a voice it does not have fails with a message and exit code 1, so the Mac voice reads instead', { skip }, () => {

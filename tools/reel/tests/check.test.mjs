@@ -143,6 +143,23 @@ test('the first check stores the reference; an unchanged one renders nothing; a 
   assert.equal(reel.readPinned(env).engine, 'engine-2')
 })
 
+test('a record from an older grimoire, with Kokoro among its tools, is named as such; one that is not JSON cannot be read: both store the reference again', { skip }, async () => {
+  const { env, lines, base } = checking()
+  const good = standIn()
+  mkdirSync(path.dirname(reel.toolsFile(env)), { recursive: true })
+  const old = { chrome: 'Google Chrome 158.0.1', ffmpeg: '4.4.8', node: 'v26.13.1', kokoro: 'kokoro-onnx==0.6.1' }
+  writeFileSync(reel.toolsFile(env), JSON.stringify({ schema: 1, engine: 'engine-1', tools: old, reference: { scenes: [] } }))
+  assert.equal(reel.readPinned(env), null)
+  const stored = await reel.checkTools({ ...base, render: good.render, versions: V1 })
+  assert.equal(stored.state, 'stored')
+  assert.equal(stored.why, `${reel.toolsFile(env)} was recorded by an older grimoire, with other tools (chrome, ffmpeg, kokoro, node)`)
+  assert.ok(lines.some((l) => l.startsWith(`reel check: ${stored.why}: rendering the reference`)), lines.join('\n'))
+  assert.deepEqual(reel.readPinned(env).tools, V1)
+
+  writeFileSync(reel.toolsFile(env), '{ not json')
+  assert.equal((await reel.checkTools({ ...base, render: good.render, versions: V1 })).why, `${reel.toolsFile(env)} cannot be read`)
+})
+
 test('the reference\'s before and after are of one size and differ in one box, so the page draws its ring (spec D11)', { skip }, async () => {
   const { base } = checking()
   const reference = path.join(ROOT, 'tools', 'reel', 'reference.json')
