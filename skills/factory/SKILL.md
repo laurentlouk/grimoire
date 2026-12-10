@@ -50,7 +50,7 @@ For each variant that built something:
 
    - `<prototype base>` is `prototype.json`'s `base`. Video in asks for the same preview.
    - The variant's board starts from the baseline the workspace recorded (`sigma baseline`). So its before is main's.
-   - A state main changed after the baseline's commit keeps the baseline's tree. Say so when that commit is not the base.
+   - A state main changed after the baseline's commit keeps the baseline's tree. Compare the record's `baseline.commit` (`<capture>/recaptures/latest.json`) with the prototype base, and say so when they differ.
    - Run one capture at a time on the machine: React Native captures share the simulators.
    - An app of kind `none` has no capture. Video in says why.
 3. **No baseline.** The recapture then prints `skipped: no baseline of <app> is recorded`. Capture that app on the preview platform only, then build the board:

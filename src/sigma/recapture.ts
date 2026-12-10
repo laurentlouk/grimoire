@@ -28,8 +28,9 @@
 //
 //  With `--baseline <hub>` (spec D13), each app's board starts from main's baseline as that hub
 //  recorded it (gate/baseline.ts): a prototype's worktree, whose own capture folder is empty, is
-//  recaptured over main's board, and before is main's. A dry run selects from the baseline itself
-//  and writes nothing.
+//  recaptured over main's board, and before is main's. The restore takes away an earlier run's
+//  record, and the restored board is built even when nothing is captured again or the capture fails.
+//  A dry run selects from the baseline itself and writes nothing.
 //
 //  The gate (gate/against.ts) selects against main's baseline instead, and hands its selection to
 //  `captureSelection` and `selectionRecord`: there a selection may hold new states (captured as new)
@@ -461,7 +462,7 @@ export async function runRecapture(options: {
   const baselineHub = options.baseline === undefined || options.baseline === null ? null : readHub(options.baseline)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const reports: RecaptureAppReport[] = []
-  const rebuilt: string[] = []
+  const rebuilt = new Set<string>()
   for (const app of apps) {
     const changed = options.files === null ? changedFiles(app.root, since) : [...new Set(options.files)].sort(byCodePoint)
     const baseline = baselineHub === null ? null : readBaseline(baselineHub.out, app.name)
@@ -470,7 +471,12 @@ export async function runRecapture(options: {
       continue
     }
     // The board starts from the baseline: put back in the capture folder, or, in a dry run, read where it is.
-    if (baseline !== null && !dryRun) restoreBaseline(baseline.dir, app.captureDir)
+    // Put back, it is built whatever the capture does, and an earlier run's record no longer stands beside it.
+    if (baseline !== null && !dryRun) {
+      restoreBaseline(baseline.dir, app.captureDir)
+      rmSync(recaptureRecordFile(app.captureDir), { force: true })
+      rebuilt.add(app.name)
+    }
     const board: HubApp = baseline !== null && dryRun ? { ...app, captureDir: baseline.dir } : app
     const catalogFile = board === app ? path.join(app.captureDir, 'site', 'data', 'catalog.json') : path.join(board.captureDir, 'catalog.json')
     if (!existsSync(path.join(board.captureDir, 'manifest.json')) || !existsSync(catalogFile)) {
@@ -498,8 +504,6 @@ export async function runRecapture(options: {
     }
     const report = { name: app.name, changed, ...(previewed === undefined ? {} : { preview: previewed }), selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (dryRun || selection.states.length === 0) {
-      // A board put back from the baseline is built, even with nothing to capture again.
-      if (baseline !== null && !dryRun) rebuilt.push(app.name)
       reports.push({ ...report, captured: false })
       continue
     }
@@ -521,7 +525,9 @@ export async function runRecapture(options: {
     const done = await captureSelection({ hub: hub.hub, app, selection, capture, log })
     const ended = now()
     if (done.exit !== 0) {
-      // A failed run may have stopped anywhere: no before and after is recorded from it.
+      // A failed run may have stopped anywhere: no before and after is recorded from it. A board put
+      // back from the baseline is put back again, the states it took out with it, and built as main's.
+      if (baseline !== null) restoreBaseline(baseline.dir, app.captureDir)
       reports.push({ ...report, captured: false, exit: done.exit })
       continue
     }
@@ -534,7 +540,7 @@ export async function runRecapture(options: {
       timing,
     }
     const file = writeRecaptureRecord(app.captureDir, record)
-    rebuilt.push(app.name)
+    rebuilt.add(app.name)
     // The app's canvas, only where its trees changed (spec D1); none until sigma init wrote it.
     let canvas: CanvasRewrite | null = null
     if (canvasRecord !== null) {
@@ -547,6 +553,6 @@ export async function runRecapture(options: {
     }
     reports.push({ ...report, captured: true, exit: done.exit, record: file, ...(canvas === null ? {} : { canvas }) })
   }
-  const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
+  const board = rebuilt.size === 0 ? null : (await runHubBuild({ hub: hub.hub, only: [...rebuilt], log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }
 }

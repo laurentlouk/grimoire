@@ -450,6 +450,31 @@ test("--baseline <hub>: the board starts from that hub's baseline, its before is
   assert.equal(readFileSync(path.join(base, 'manifest.json'), 'utf8'), recorded)
 })
 
+/** An earlier recapture's record in the variant's capture folder, as a run before the restore left it. */
+function oldRecord(dir) {
+  mkdirSync(path.join(dir, 'recaptures'), { recursive: true })
+  writeFileSync(path.join(dir, 'recaptures', 'latest.json'), JSON.stringify({ version: 1, at: '2026-12-01T00:00:00.000Z', since: 'HEAD', files: ['old.tsx'], states: [] }))
+}
+
+test("--baseline <hub>: the restore takes away an earlier recapture's record; with nothing to capture again, the restored board is built with none beside it", { skip: NEEDS_DEPS }, async () => {
+  const { main, variant } = await baselineAndVariant()
+  oldRecord(variant.dir)
+  const report = await sigma.runRecapture({ hub: variant.hub, app: null, since: 'HEAD', files: ['docs/notes.md'], dryRun: false, preview: { named: [] }, baseline: main.hub, capture: async () => assert.fail('nothing to capture'), now: () => AT })
+  assert.deepEqual(report.apps.map(({ captured, selection }) => [captured, selection.states.length]), [[false, 0]])
+  assert.equal(existsSync(path.join(variant.dir, 'recaptures', 'latest.json')), false)
+  assert.ok(existsSync(path.join(variant.dir, 'site', 'index.html')))
+})
+
+test('--baseline <hub>: a capture that fails still builds the restored board, with no record from before, and reports its exit code', { skip: NEEDS_DEPS }, async () => {
+  const { main, variant } = await baselineAndVariant()
+  oldRecord(variant.dir)
+  const report = await sigma.runRecapture({ hub: variant.hub, app: null, since: 'HEAD', files: [PILL], dryRun: false, preview: { named: [] }, baseline: main.hub, capture: async () => 1, now: () => AT })
+  assert.deepEqual(report.apps.map(({ name, captured, exit, record }) => ({ name, captured, exit, record })), [{ name: 'mobile', captured: false, exit: 1, record: undefined }])
+  assert.notEqual(report.board, null)
+  assert.ok(existsSync(path.join(variant.dir, 'site', 'index.html')))
+  assert.equal(existsSync(path.join(variant.dir, 'recaptures', 'latest.json')), false)
+})
+
 test('--baseline <hub> in a dry run (sigma states) selects from the baseline and writes nothing; with no baseline recorded the app is skipped with why', { skip: NEEDS_DEPS }, async () => {
   const { main, variant } = await baselineAndVariant()
   const states = run(['states', '--hub', variant.hub, '--files', PILL, '--preview', '--baseline', main.hub])

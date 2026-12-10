@@ -14592,8 +14592,9 @@ async function canvasChanges(app, design, options) {
 //
 //  With `--baseline <hub>` (spec D13), each app's board starts from main's baseline as that hub
 //  recorded it (gate/baseline.ts): a prototype's worktree, whose own capture folder is empty, is
-//  recaptured over main's board, and before is main's. A dry run selects from the baseline itself
-//  and writes nothing.
+//  recaptured over main's board, and before is main's. The restore takes away an earlier run's
+//  record, and the restored board is built even when nothing is captured again or the capture fails.
+//  A dry run selects from the baseline itself and writes nothing.
 //
 //  The gate (gate/against.ts) selects against main's baseline instead, and hands its selection to
 //  `captureSelection` and `selectionRecord`: there a selection may hold new states (captured as new)
@@ -14898,7 +14899,7 @@ async function runRecapture(options
   const baselineHub = options.baseline === undefined || options.baseline === null ? null : readHub(options.baseline)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const reports = []
-  const rebuilt = []
+  const rebuilt = new Set()
   for (const app of apps) {
     const changed = options.files === null ? changedFiles(app.root, since) : [...new Set(options.files)].sort(byCodePoint)
     const baseline = baselineHub === null ? null : readBaseline(baselineHub.out, app.name)
@@ -14907,7 +14908,12 @@ async function runRecapture(options
       continue
     }
     // The board starts from the baseline: put back in the capture folder, or, in a dry run, read where it is.
-    if (baseline !== null && !dryRun) restoreBaseline(baseline.dir, app.captureDir)
+    // Put back, it is built whatever the capture does, and an earlier run's record no longer stands beside it.
+    if (baseline !== null && !dryRun) {
+      restoreBaseline(baseline.dir, app.captureDir)
+      rmSync(recaptureRecordFile(app.captureDir), { force: true })
+      rebuilt.add(app.name)
+    }
     const board = baseline !== null && dryRun ? { ...app, captureDir: baseline.dir } : app
     const catalogFile = board === app ? path.join(app.captureDir, 'site', 'data', 'catalog.json') : path.join(board.captureDir, 'catalog.json')
     if (!existsSync(path.join(board.captureDir, 'manifest.json')) || !existsSync(catalogFile)) {
@@ -14935,8 +14941,6 @@ async function runRecapture(options
     }
     const report = { name: app.name, changed, ...(previewed === undefined ? {} : { preview: previewed }), selection, ...(mayRender.length === 0 ? {} : { mayRender }) }
     if (dryRun || selection.states.length === 0) {
-      // A board put back from the baseline is built, even with nothing to capture again.
-      if (baseline !== null && !dryRun) rebuilt.push(app.name)
       reports.push({ ...report, captured: false })
       continue
     }
@@ -14958,7 +14962,9 @@ async function runRecapture(options
     const done = await captureSelection({ hub: hub.hub, app, selection, capture, log })
     const ended = now()
     if (done.exit !== 0) {
-      // A failed run may have stopped anywhere: no before and after is recorded from it.
+      // A failed run may have stopped anywhere: no before and after is recorded from it. A board put
+      // back from the baseline is put back again, the states it took out with it, and built as main's.
+      if (baseline !== null) restoreBaseline(baseline.dir, app.captureDir)
       reports.push({ ...report, captured: false, exit: done.exit })
       continue
     }
@@ -14971,7 +14977,7 @@ async function runRecapture(options
       timing,
     }
     const file = writeRecaptureRecord(app.captureDir, record)
-    rebuilt.push(app.name)
+    rebuilt.add(app.name)
     // The app's canvas, only where its trees changed (spec D1); none until sigma init wrote it.
     let canvas = null
     if (canvasRecord !== null) {
@@ -14984,7 +14990,7 @@ async function runRecapture(options
     }
     reports.push({ ...report, captured: true, exit: done.exit, record: file, ...(canvas === null ? {} : { canvas }) })
   }
-  const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
+  const board = rebuilt.size === 0 ? null : (await runHubBuild({ hub: hub.hub, only: [...rebuilt], log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }
 }
 
@@ -17239,4 +17245,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 46ccfbe95fef6cbe2b747bd8cdddae1006c43e5fc9a83d0dbc9a5fbb1f21b9d1 · body 75c5a3d16c3995f0cb4dfff0ded769511e27f1b43ad3d1f35e5df244e1e3f04e · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 ff63b82366166a586b76fa5e0b7760224543629f86cb3b6d2da26250f6acfa21 · body 72d0e7dcb568bcd2f061e82f1b0ff572eeb0f88ff8f05c86d8960e1b4ae7605d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
