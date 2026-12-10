@@ -266,14 +266,14 @@ const readInputs = (file: string): MetroInputs | null => {
   }
 }
 
-const listed = (names: string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`)
+const metroInputsListed = (names: string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`)
 
 /** Why the cache is cleared, or null when it is kept. */
 const clearReason = (inputs: MetroInputs, earlier: MetroInputs | null, force: boolean): string | null => {
   if (force) return 'SIGMA_METRO_CLEAR is set'
   if (earlier === null) return 'no earlier start is recorded'
   const changed = (Object.keys(INPUT_NAMES) as (keyof MetroInputs)[]).filter((key) => inputs[key] !== earlier[key]).map((key) => INPUT_NAMES[key])
-  return changed.length === 0 ? null : `${listed(changed)} changed since the last start`
+  return changed.length === 0 ? null : `${metroInputsListed(changed)} changed since the last start`
 }
 
 /**
@@ -293,7 +293,7 @@ export const startMetro = (options: { appRoot: string; port: number; overrideCon
     const record = path.join(path.dirname(overrideConfig), METRO_INPUTS_FILE)
     const inputs = metroInputs(appRoot, overrideConfig, env, appEnv)
     const reason = clearReason(inputs, readInputs(record), baseEnv.SIGMA_METRO_CLEAR === '1')
-    log(reason === null ? `Metro's cache kept: ${listed(Object.values(INPUT_NAMES))} are unchanged since the last start` : `Metro's cache cleared: ${reason} (takes a minute)`)
+    log(reason === null ? `Metro's cache kept: ${metroInputsListed(Object.values(INPUT_NAMES))} are unchanged since the last start` : `Metro's cache cleared: ${reason} (takes a minute)`)
     const args = ['expo', 'start', ...(reason === null ? [] : ['--clear']), '--dev-client', '--port', String(port)]
     const child: ChildProcess = spawn('npx', args, { cwd: appRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const stop = (): void => {

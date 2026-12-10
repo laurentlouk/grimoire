@@ -132,11 +132,15 @@ const openProject = (
     : readdirSync(root)
         .filter((name) => name.endsWith('.d.ts'))
         .map((name) => path.join(root, name))
+  const options = { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) }
+  const host = ts.createCompilerHost(options)
   const program = ts.createProgram({
     rootNames: [...files.map((file) => path.join(root, file)), ...declarations],
-    options: { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) },
+    options,
+    host,
   })
   const checker = program.getTypeChecker()
+  const cache = ts.createModuleResolutionCache(root, (name) => host.getCanonicalFileName(name), options)
   return {
     root,
     files,
@@ -148,6 +152,7 @@ const openProject = (
       return source
     },
     relative: (source) => path.relative(root, source.fileName).split(path.sep).join('/'),
+    resolveModule: (name, from) => ts.resolveModuleName(name, from, options, host, cache).resolvedModule?.resolvedFileName ?? null,
   }
 }
 
@@ -2135,6 +2140,9 @@ function routePlanOf(appRoot, routes) {
 /** Every platform, in the order every list of the board shows them. */
 const PLATFORMS = ['ios', 'android', 'web']
 
+/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
+const BOTH_NATIVE = ['ios', 'android']
+
 /** Code-point order, as every sorted list of the catalog is. */
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -2447,228 +2455,6 @@ const barrelNameOf = (project, file, symbol) => {
     }
   }
   return null
-}
-
-// ── src/sigma/visible-content.ts
-/**
- * Host elements that only lay out, scroll or wrap their children: they draw
- * nothing of their own, so their size says nothing about what the story shows.
- */
-const STRUCTURAL = new Set([
-  'KeyboardControllerView',
-  'RCTScrollView',
-  'RCTScrollContentView',
-  'RCTVirtualText',
-  'RNCSafeAreaView',
-  'RNCSafeAreaProvider',
-  'RNCMaskedView',
-  'ModalHostView',
-  'AndroidHorizontalScrollView',
-  'AndroidHorizontalScrollContentView',
-  'AndroidSwipeRefreshLayout',
-  'PullToRefreshView',
-  'RNGestureHandlerRootView',
-  'RNGestureHandlerButton',
-  'DebuggingOverlay',
-  // An svg draws through its shapes, below.
-  'RNSVGSvgView',
-  'RNSVGSvgViewAndroid',
-  'RNSVGDefs',
-  'RNSVGGroup',
-  'RNSVGClipPath',
-  'RNSVGLinearGradient',
-  'RNSVGRadialGradient',
-  'RNSVGFilter',
-  'RNSVGFeGaussianBlur',
-])
-
-const SVG_SHAPES = new Set(['RNSVGPath', 'RNSVGRect', 'RNSVGCircle', 'RNSVGEllipse'])
-
-const isVisibleOn = (box, frame) =>
-  box !== null &&
-  box.width > 0 &&
-  box.height > 0 &&
-  box.x < frame.x + frame.width &&
-  box.y < frame.y + frame.height &&
-  box.x + box.width > frame.x &&
-  box.y + box.height > frame.y
-
-const paints = (style) => {
-  const background = style.backgroundColor
-  return (
-    (background !== undefined && background !== 'transparent') ||
-    (typeof style.borderWidth === 'number' && style.borderWidth > 0) ||
-    Object.entries(style).some(([key, value]) => (key.startsWith('shadow') || key === 'elevation') && Boolean(value))
-  )
-}
-
-/** Not drawn at all: `display: none`, or clipped by an ancestor with no area. */
-const isHidden = (node) =>
-  node.style.display === 'none' || (node.style.overflow === 'hidden' && node.box !== null && (node.box.width <= 0 || node.box.height <= 0))
-
-const drawsSomething = (node, frame) => {
-  if (node.type === 'RCTText') {
-    return isVisibleOn(node.box, frame) && (node.text ?? '').trim() !== ''
-  }
-  if (SVG_SHAPES.has(node.type)) return true
-  if (node.type === 'RCTView') {
-    // A painted view as big as the whole story area is the story's backdrop
-    // (the capture's own wrapper, a black container), not something it shows.
-    return isVisibleOn(node.box, frame) && paints(node.style) && !(node.box.width >= frame.width && node.box.height >= frame.height)
-  }
-  if (STRUCTURAL.has(node.type)) return false
-  return isVisibleOn(node.box, frame)
-}
-
-/** Every node under `node` that draws something, in tree order; hidden subtrees are skipped. */
-const paintedBelow = (node, frame) =>
-  node.children.flatMap((child) => (isHidden(child) ? [] : [...(drawsSomething(child, frame) ? [child] : []), ...paintedBelow(child, frame)]))
-
-/**
- * The nodes that draw something the user could see: text, an image, a shape,
- * an input, a view that paints (a fill, a border, a shadow) and is smaller
- * than the story area. The wrappers the capture puts around every story,
- * views clipped to nothing, and elements laid out off the screen are not
- * among them.
- */
-const paintedNodes = (tree) => (tree.root.box === null ? [] : paintedBelow(tree.root, storyArea(tree)))
-
-/**
- * Where the story is shown, in points: the root's box less its padding (a
- * component story is padded into the safe area), the whole window when the
- * root was not measured.
- */
-const storyArea = (tree) =>
-  tree.root.box === null ? { x: 0, y: 0, width: tree.window.width, height: tree.window.height } : contentBox(tree.root.box, tree.root.style)
-
-const points = (value) => (typeof value === 'number' ? value : 0)
-
-/**
- * The story area: the root's box less its padding. A component story is kept
- * inside the safe area by padding the root, and the wrappers then fill only
- * what is left of it.
- */
-const contentBox = (box, style) => {
-  const side = (own, axis) => points(style[own] ?? style[axis] ?? style.padding)
-  const top = side('paddingTop', 'paddingVertical')
-  const bottom = side('paddingBottom', 'paddingVertical')
-  const left = side('paddingLeft', 'paddingHorizontal')
-  const right = side('paddingRight', 'paddingHorizontal')
-  return {
-    x: box.x + left,
-    y: box.y + top,
-    width: Math.max(0, box.width - left - right),
-    height: Math.max(0, box.height - top - bottom),
-  }
-}
-
-/**
- * Whether the story draws anything the user could see: see `paintedNodes`. A
- * hidden sheet, an empty list or a closed modal leaves only wrappers.
- */
-const hasVisibleContent = (tree) => paintedNodes(tree).length > 0
-
-// ── src/sigma/catalog/crop.ts
-/** Space kept around the component, so shadows and glows are not cut off. */
-const MARGIN = 8
-/** A component this large (of the story area) is a screen: it keeps the whole story area. */
-const FULL_SCREEN_RATIO = 0.5
-/** A see-through or blurred node this large (of the window's area) is a backdrop. */
-const SCRIM_RATIO = 0.9
-
-const isOwnedBy = (node, names) => node.owners.some((owner) => names.some((name) => owner === name || owner.endsWith(`(${name})`)))
-
-/** The alpha of an `rgba(r, g, b, a)` colour, 1 for anything else. */
-const alphaOf = (color) => {
-  const match = typeof color === 'string' ? /^rgba\(.*,\s*([0-9.]+)\s*\)$/.exec(color) : null
-  return match ? Number(match[1]) : 1
-}
-
-/**
- * A backdrop behind a sheet or a modal: a blur or a see-through fill that
- * covers (nearly) the whole window. It dims the screen rather than being part
- * of the component, so it does not set the crop.
- */
-const isScrim = (node, window) => {
-  const box = node.box
-  if (!box || box.width * box.height < SCRIM_RATIO * window.width * window.height) return false
-  return node.type.includes('Blur') || alphaOf(node.style.backgroundColor) < 1
-}
-
-const union = (boxes) => {
-  const left = Math.min(...boxes.map((b) => b.x))
-  const top = Math.min(...boxes.map((b) => b.y))
-  const right = Math.max(...boxes.map((b) => b.x + b.width))
-  const bottom = Math.max(...boxes.map((b) => b.y + b.height))
-  return { x: left, y: top, width: right - left, height: bottom - top }
-}
-
-/**
- * The part of the screenshot that shows the component, in points: the union
- * of the boxes of what it paints (the nodes whose owner chain holds one of
- * `names`; everything painted when none does), with a margin, on the pixel
- * grid, clamped to the story area (the window, or the safe area a component
- * story is padded into). A backdrop behind a sheet or modal is not part of
- * the component. A component that covers half the window or more,
- * or one that paints nothing, keeps the whole story area.
- */
-const cropOf = (tree, names) => {
-  const { scale } = tree.window
-  // The story area: the window, or the safe area a component story is padded into.
-  const frame = storyArea(tree)
-  const whole = { ...frame, scale }
-  const painted = paintedNodes(tree).filter((node) => !isScrim(node, frame))
-  const mine = painted.filter((node) => isOwnedBy(node, names))
-  const boxes = (mine.length > 0 ? mine : painted).flatMap((node) => (node.box ? [node.box] : []))
-  if (boxes.length === 0) return whole
-
-  return cropAround(union(boxes), frame, scale)
-}
-
-/**
- * The crop around `area` (points), in `frame` (the story area): with a margin, on the pixel grid,
- * clamped to the frame; the whole frame when the area covers half of it or more.
- */
-const cropAround = (area, frame, scale) => {
-  const whole = { ...frame, scale }
-  const frameRight = frame.x + frame.width
-  const frameBottom = frame.y + frame.height
-  const left = Math.max(frame.x, area.x)
-  const top = Math.max(frame.y, area.y)
-  const right = Math.min(frameRight, area.x + area.width)
-  const bottom = Math.min(frameBottom, area.y + area.height)
-  if ((right - left) * (bottom - top) >= FULL_SCREEN_RATIO * frame.width * frame.height) return whole
-
-  const snapDown = (v) => Math.floor(v * scale + 1e-6) / scale
-  const snapUp = (v) => Math.ceil(v * scale - 1e-6) / scale
-  const x = snapDown(Math.max(frame.x, left - MARGIN))
-  const y = snapDown(Math.max(frame.y, top - MARGIN))
-  return {
-    x,
-    y,
-    width: snapUp(Math.min(frameRight, right + MARGIN)) - x,
-    height: snapUp(Math.min(frameBottom, bottom + MARGIN)) - y,
-    scale,
-  }
-}
-
-/** The crop's rectangle in screenshot pixels. */
-const cropPixels = (crop, image) => {
-  const x = Math.round(crop.x * crop.scale)
-  const y = Math.round(crop.y * crop.scale)
-  const width = Math.round(crop.width * crop.scale)
-  const height = Math.round(crop.height * crop.scale)
-  if (image === undefined) return { x, y, width, height }
-  // CSS pixels times a fractional scale can round one row or column past the screenshot's edge.
-  const left = Math.min(Math.max(x, 0), image.width)
-  const top = Math.min(Math.max(y, 0), image.height)
-  return { x: left, y: top, width: Math.min(width, image.width - left), height: Math.min(height, image.height - top) }
-}
-
-/** Where the crop of a screenshot lives under `site/`: content addressed. */
-const cropFileName = (imageHash, crop) => {
-  const px = cropPixels(crop)
-  return `crops/${imageHash}-${px.x}x${px.y}x${px.width}x${px.height}.png`
 }
 
 // ── src/sigma/catalog/declared-tokens.ts
@@ -3045,33 +2831,207 @@ const registers = (registration, route) => {
 }
 
 // ── src/sigma/catalog/usage.ts
-/** The symbols a file imports (value imports only), resolved through barrels to where they are declared. */
-const valueImports = (project, file) => {
+/** The alias symbol an import binds, resolved to the symbol it stands for. */
+const resolved = (project, symbol) => (symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
+
+/** True for a wrapper that changes nothing a value is: parentheses, `as`, `satisfies`, a non-null `!`. */
+const isWrapper = (node) =>
+  ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)
+
+/** The outermost expression that is `node` in wrappers (`(X as T)!` for `X`). */
+const unwrapped = (node) => {
+  let at = node
+  while (isWrapper(at.parent)) at = at.parent
+  return at
+}
+
+/**
+ * True when the identifier is what an export passes on, as it is: an export specifier (`export { X }`)
+ * or the whole expression of `export default X`, wrappers aside (`export default (X as T)`). A read
+ * inside a larger expression (`export default memo(X)`, `export default () => <X />`) is a use.
+ */
+const passedOn = (identifier) => {
+  const node = unwrapped(identifier)
+  const parent = node.parent
+  return ts.isExportSpecifier(parent) || (ts.isExportAssignment(parent) && parent.expression === node)
+}
+
+/** The names a binding pattern takes out of an object; null when it keeps the rest (`...rest`) or is no object pattern. */
+const pickedNames = (pattern) => {
+  if (!ts.isObjectBindingPattern(pattern)) return null
+  const names = []
+  for (const element of pattern.elements) {
+    if (element.dotDotDotToken !== undefined) return null
+    const key = element.propertyName ?? element.name
+    if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return null
+    names.push(key.text)
+  }
+  return names
+}
+
+/**
+ * What is read of a module value (the awaited `import()`, or the `require()` call): the names a
+ * destructuring takes (`const { X } = …`) or the member read (`(…).X`); null when it is used
+ * otherwise, and so all of it may be.
+ */
+const namesReadOf = (value) => {
+  const node = unwrapped(value)
+  const parent = node.parent
+  if (ts.isVariableDeclaration(parent) && parent.initializer === node) return pickedNames(parent.name)
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) return [parent.name.text]
+  if (ts.isElementAccessExpression(parent) && parent.expression === node && ts.isStringLiteralLike(parent.argumentExpression)) return [parent.argumentExpression.text]
+  return null
+}
+
+/** What a `.then` reader takes of the module: its destructured parameter, or the members read of its parameter; null otherwise. */
+const namesThenReads = (reader) => {
+  if (reader === undefined || !(ts.isArrowFunction(reader) || ts.isFunctionExpression(reader))) return null
+  const parameter = reader.parameters[0]
+  if (parameter === undefined) return []
+  if (!ts.isIdentifier(parameter.name)) return pickedNames(parameter.name)
+  // `(module) => module.X`: each read of the parameter a member; any other read may use all of it.
+  const name = parameter.name.text
+  const names = []
+  let whole = false
+  const visit = (node) => {
+    if (ts.isIdentifier(node) && node.text === name) {
+      const read = namesReadOf(node)
+      if (read === null) whole = true
+      else names.push(...read)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(reader.body)
+  return whole ? null : names
+}
+
+/** True when `call` is the whole body of a loader handed to `lazy(…)` / `React.lazy(…)`, which reads the module's default export. */
+const isLazyLoader = (call) => {
+  const body = unwrapped(call)
+  const loader = body.parent
+  if (!ts.isArrowFunction(loader) || loader.body !== body) return false
+  const lazy = loader.parent
+  if (!ts.isCallExpression(lazy) || lazy.arguments[0] !== loader) return false
+  const callee = lazy.expression
+  return (ts.isIdentifier(callee) && callee.text === 'lazy') || (ts.isPropertyAccessExpression(callee) && callee.name.text === 'lazy')
+}
+
+/** The names an `import()` call's module is read for; null when all of it may be. */
+const namesImportReads = (call) => {
+  if (isLazyLoader(call)) return ['default']
+  const node = unwrapped(call)
+  const parent = node.parent
+  if (ts.isAwaitExpression(parent)) return namesReadOf(parent)
+  const then = parent.parent
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === 'then' && ts.isCallExpression(then) && then.expression === parent) return namesThenReads(then.arguments[0])
+  return null
+}
+
+/** True when `require` here is a binding the project declares itself (a local function, a parameter): it loads no module. */
+const isOwnRequire = (project, callee) =>
+  (project.checker.getSymbolAtLocation(callee)?.declarations ?? []).some(
+    (declaration) => !declaration.getSourceFile().isDeclarationFile && (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient) === 0,
+  )
+
+/**
+ * The symbols a call loads when it is `import('<literal>')` or `require('<literal>')`, resolved as a
+ * static import is: what is read of the module when that is known (a destructuring, a member, a
+ * `.then` reader; React.lazy's loader reads its default export), else every value it exports. None
+ * for any other call, a path that is not a literal or resolves to no file of the project, and a
+ * `require` the project declares itself.
+ */
+const dynamicImportTargets = (project, call) => {
+  const isImport = call.expression.kind === ts.SyntaxKind.ImportKeyword
+  const isRequire = ts.isIdentifier(call.expression) && call.expression.text === 'require' && !isOwnRequire(project, call.expression)
+  const literal = call.arguments[0]
+  if (!(isImport || isRequire) || call.arguments.length !== 1 || literal === undefined || !ts.isStringLiteralLike(literal)) return []
+  const file = project.resolveModule(literal.text, call.getSourceFile().fileName)
+  const module = file === null ? undefined : project.program.getSourceFile(file)
+  const symbol = module === undefined ? undefined : project.checker.getSymbolAtLocation(module)
+  if (symbol === undefined) return []
+  const read = isImport ? namesImportReads(call) : namesReadOf(call)
+  return project.checker.getExportsOfModule(symbol).flatMap((exported) => {
+    if (read !== null && !read.includes(exported.name)) return []
+    const target = resolved(project, exported)
+    return target.flags & ts.SymbolFlags.Value ? [target] : []
+  })
+}
+
+/**
+ * The symbols a file imports (value imports only), resolved through barrels to where they are declared.
+ * A namespace import (`import * as Ui`) imports each member the file reads through it (`Ui.Button`,
+ * `<Ui.Button />`). `import('<literal>')` (as in `React.lazy`) and `require('<literal>')` import what
+ * is read of the module (`dynamicImportTargets`). A path that is not a literal, and
+ * `export { X } from`, import nothing.
+ */
+const valueImports = (project, file, options = {}) => {
+  const source = project.source(file)
   const symbols = new Set()
-  for (const statement of project.source(file).statements) {
+  const named = []
+  const namespaces = []
+  for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement)) continue
     const clause = statement.importClause
     if (!clause || clause.isTypeOnly) continue
     const names = []
     if (clause.name) names.push(clause.name)
-    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-      for (const element of clause.namedBindings.elements) if (!element.isTypeOnly) names.push(element.name)
+    const bindings = clause.namedBindings
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const element of bindings.elements) if (!element.isTypeOnly) names.push(element.name)
+    }
+    if (bindings && ts.isNamespaceImport(bindings)) {
+      const local = project.checker.getSymbolAtLocation(bindings.name)
+      if (local) namespaces.push({ local, text: bindings.name.text })
     }
     for (const name of names) {
-      const symbol = project.checker.getSymbolAtLocation(name)
-      if (!symbol) continue
-      symbols.add(symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
+      const local = project.checker.getSymbolAtLocation(name)
+      if (local) named.push({ local, text: name.text })
+    }
+  }
+  // Where each import is read: only the identifiers that spell one of their names are asked about.
+  const wanted = new Set([...named, ...namespaces].map((entry) => entry.text))
+  const reads = new Map()
+  const read = (symbol, identifier) => {
+    if (symbol) reads.set(symbol, [...(reads.get(symbol) ?? []), identifier])
+  }
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node)) return
+    // `export { X }` names the import it passes on through its local target, not its own symbol.
+    if (ts.isExportSpecifier(node)) {
+      const identifier = node.propertyName ?? node.name
+      if (ts.isIdentifier(identifier) && wanted.has(identifier.text) && node.parent.parent.moduleSpecifier === undefined) read(project.checker.getExportSpecifierLocalTargetSymbol(node), identifier)
+      return
+    }
+    if (ts.isIdentifier(node) && wanted.has(node.text)) read(project.checker.getSymbolAtLocation(node), node)
+    if (ts.isCallExpression(node)) for (const target of dynamicImportTargets(project, node)) symbols.add(target)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+
+  const passOn = options.reexports === false
+  for (const { local } of named) {
+    const at = reads.get(local) ?? []
+    // Read only to be exported again: passed on, not used.
+    if (passOn && at.length > 0 && at.every(passedOn)) continue
+    symbols.add(resolved(project, local))
+  }
+  for (const { local } of namespaces) {
+    for (const identifier of reads.get(local) ?? []) {
+      const access = identifier.parent
+      if (!access || !ts.isPropertyAccessExpression(access) || access.expression !== identifier) continue
+      const member = project.checker.getSymbolAtLocation(access.name)
+      if (member) symbols.add(resolved(project, member))
     }
   }
   return symbols
 }
 
-/** For every non-test, non-story file: the symbols it imports. */
+/** For every non-test, non-story file: the symbols it imports and uses (a re-export alone is no use). */
 const importsByFile = (project) => {
   const imports = new Map()
   for (const file of project.files) {
     if (isTestFile(file) || isStoryFile(file)) continue
-    imports.set(file, valueImports(project, file))
+    imports.set(file, valueImports(project, file, { reexports: false }))
   }
   return imports
 }
@@ -4105,24 +4065,12 @@ const matchStoryFile = (
   }
 }
 
-const variantCaptureOf = (
-  manifest,
-  id,
-  platform,
-  entry,
-  treeOf,
-  windowOf,
-) => {
+const variantCaptureOf = (manifest, id, platform, windowOf) => {
   const story = manifest?.stories.find((s) => s.id === id && s.platform === platform)
   if (!story) return undefined
-  const imageHash = story.status === 'captured' ? (story.image?.hash ?? null) : null
-  const tree = imageHash === null ? null : (treeOf?.(story) ?? null)
-  const crop = tree === null ? null : cropOf(tree, [entry.name, entry.exportName])
   return {
     status: story.status,
-    imageHash,
-    crop,
-    cropImage: crop === null || imageHash === null ? null : cropFileName(imageHash, crop),
+    imageHash: story.status === 'captured' ? (story.image?.hash ?? null) : null,
     ...captureClipOf(story, windowOf),
   }
 }
@@ -4187,10 +4135,16 @@ const componentEntries = (
   const entryOf = new Map(entries.map((e, i) => [(found[i]).symbol, e]))
   const entriesIn = (file) => entries.filter((e) => e.file === file)
 
-  /** Components referenced under `node`, through imports and same-file references. */
+  /** Components referenced under `node`, through imports, same-file references and `import()` / `require()` of a literal. */
   const referencedIn = (node) => {
     const referenced = new Set()
     const visit = (child) => {
+      if (ts.isCallExpression(child)) {
+        for (const target of dynamicImportTargets(project, child)) {
+          const entry = entryOf.get(target)
+          if (entry) referenced.add(entry)
+        }
+      }
       if (ts.isIdentifier(child)) {
         const symbol = project.checker.getSymbolAtLocation(child)
         if (symbol) {
@@ -4273,7 +4227,7 @@ const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets, asset
       }
       const captures = {}
       for (const platform of PLATFORMS) {
-        const capture = variantCaptureOf(manifest, story.storyId, platform, entry, treeOf, windowOf)
+        const capture = variantCaptureOf(manifest, story.storyId, platform, windowOf)
         if (capture) captures[platform] = capture
       }
       const name = manifest?.stories.find((s) => s.id === story.storyId)?.name ?? story.name
@@ -4531,6 +4485,125 @@ const cropRaster = (raster, rect) => {
   }
   return { width, height, rgba }
 }
+
+// ── src/sigma/visible-content.ts
+/**
+ * Host elements that only lay out, scroll or wrap their children: they draw
+ * nothing of their own, so their size says nothing about what the story shows.
+ */
+const STRUCTURAL = new Set([
+  'KeyboardControllerView',
+  'RCTScrollView',
+  'RCTScrollContentView',
+  'RCTVirtualText',
+  'RNCSafeAreaView',
+  'RNCSafeAreaProvider',
+  'RNCMaskedView',
+  'ModalHostView',
+  'AndroidHorizontalScrollView',
+  'AndroidHorizontalScrollContentView',
+  'AndroidSwipeRefreshLayout',
+  'PullToRefreshView',
+  'RNGestureHandlerRootView',
+  'RNGestureHandlerButton',
+  'DebuggingOverlay',
+  // An svg draws through its shapes, below.
+  'RNSVGSvgView',
+  'RNSVGSvgViewAndroid',
+  'RNSVGDefs',
+  'RNSVGGroup',
+  'RNSVGClipPath',
+  'RNSVGLinearGradient',
+  'RNSVGRadialGradient',
+  'RNSVGFilter',
+  'RNSVGFeGaussianBlur',
+])
+
+const SVG_SHAPES = new Set(['RNSVGPath', 'RNSVGRect', 'RNSVGCircle', 'RNSVGEllipse'])
+
+const isVisibleOn = (box, frame) =>
+  box !== null &&
+  box.width > 0 &&
+  box.height > 0 &&
+  box.x < frame.x + frame.width &&
+  box.y < frame.y + frame.height &&
+  box.x + box.width > frame.x &&
+  box.y + box.height > frame.y
+
+const paints = (style) => {
+  const background = style.backgroundColor
+  return (
+    (background !== undefined && background !== 'transparent') ||
+    (typeof style.borderWidth === 'number' && style.borderWidth > 0) ||
+    Object.entries(style).some(([key, value]) => (key.startsWith('shadow') || key === 'elevation') && Boolean(value))
+  )
+}
+
+/** Not drawn at all: `display: none`, or clipped by an ancestor with no area. */
+const isHidden = (node) =>
+  node.style.display === 'none' || (node.style.overflow === 'hidden' && node.box !== null && (node.box.width <= 0 || node.box.height <= 0))
+
+const drawsSomething = (node, frame) => {
+  if (node.type === 'RCTText') {
+    return isVisibleOn(node.box, frame) && (node.text ?? '').trim() !== ''
+  }
+  if (SVG_SHAPES.has(node.type)) return true
+  if (node.type === 'RCTView') {
+    // A painted view as big as the whole story area is the story's backdrop
+    // (the capture's own wrapper, a black container), not something it shows.
+    return isVisibleOn(node.box, frame) && paints(node.style) && !(node.box.width >= frame.width && node.box.height >= frame.height)
+  }
+  if (STRUCTURAL.has(node.type)) return false
+  return isVisibleOn(node.box, frame)
+}
+
+/** Every node under `node` that draws something, in tree order; hidden subtrees are skipped. */
+const paintedBelow = (node, frame) =>
+  node.children.flatMap((child) => (isHidden(child) ? [] : [...(drawsSomething(child, frame) ? [child] : []), ...paintedBelow(child, frame)]))
+
+/**
+ * The nodes that draw something the user could see: text, an image, a shape,
+ * an input, a view that paints (a fill, a border, a shadow) and is smaller
+ * than the story area. The wrappers the capture puts around every story,
+ * views clipped to nothing, and elements laid out off the screen are not
+ * among them.
+ */
+const paintedNodes = (tree) => (tree.root.box === null ? [] : paintedBelow(tree.root, storyArea(tree)))
+
+/**
+ * Where the story is shown, in points: the root's box less its padding (a
+ * component story is padded into the safe area), the whole window when the
+ * root was not measured.
+ */
+const storyArea = (tree) =>
+  tree.root.box === null ? { x: 0, y: 0, width: tree.window.width, height: tree.window.height } : contentBox(tree.root.box, tree.root.style)
+
+const points = (value) => (typeof value === 'number' ? value : 0)
+
+/**
+ * The story area: the root's box less its padding. A component story is kept
+ * inside the safe area by padding the root, and the wrappers then fill only
+ * what is left of it.
+ */
+const contentBox = (box, style) => {
+  const side = (own, axis) => points(style[own] ?? style[axis] ?? style.padding)
+  const top = side('paddingTop', 'paddingVertical')
+  const bottom = side('paddingBottom', 'paddingVertical')
+  const left = side('paddingLeft', 'paddingHorizontal')
+  const right = side('paddingRight', 'paddingHorizontal')
+  return {
+    x: box.x + left,
+    y: box.y + top,
+    width: Math.max(0, box.width - left - right),
+    height: Math.max(0, box.height - top - bottom),
+  }
+}
+
+/**
+ * Whether the story draws anything the user could see: see `paintedNodes`. A
+ * hidden sheet, an empty list or a closed modal leaves only wrappers.
+ */
+const hasVisibleContent = (tree) => paintedNodes(tree).length > 0
 
 // ── src/sigma/css-color.ts
 // ════════════════════════════════════════════════════════════════════════════
@@ -4947,10 +5020,10 @@ async function loadWebToolchain(appRoot, themeCss) {
 //  and the components a route folder keeps beside its page), and each captured page says how they
 //  looked there:
 //    • every element carries its owners with an instance key; the elements one instance of a
-//      component draws are cropped together from the page's screenshot;
+//      component draws are read together from the page's screenshot, while the capture keeps it;
 //    • an owner is tied to a component by name, and to the one the page reaches through its imports
 //      when several components share the name, so components are keyed by file, never by name alone;
-//    • the looks are deduplicated by the crop's pixels and the instance's tree (positions left out):
+//    • the looks are deduplicated by the instance's pixels and its tree (positions left out):
 //      each distinct look is a variant, with every state it is seen in, and how many times;
 //    • the routes are the screens, their states the variants (each locale and viewport); a page that
 //      is not captured is there with its quarantined state, which says why.
@@ -4977,6 +5050,43 @@ const lookOf = (node) => ({
 })
 
 const sha = (value) => createHash('sha256').update(value).digest('hex').slice(0, 16)
+
+/** Space kept around an instance, so shadows and glows count in its pixels. */
+const MARGIN = 8
+/** An instance this large (of the story area) is a screen: its pixels are the whole story area's. */
+const FULL_SCREEN_RATIO = 0.5
+
+/** The box holding every box of `boxes`. */
+const unionOf = (boxes) => {
+  const left = Math.min(...boxes.map((b) => b.x))
+  const top = Math.min(...boxes.map((b) => b.y))
+  return { x: left, y: top, width: Math.max(...boxes.map((b) => b.x + b.width)) - left, height: Math.max(...boxes.map((b) => b.y + b.height)) - top }
+}
+
+/**
+ * The screenshot pixels an instance covers (`area`, in points, inside `frame`, the story area): with a
+ * margin, on the pixel grid, clamped to the frame and the screenshot; the whole frame when the area
+ * covers half of it or more. What its look's pixels are read from.
+ */
+const pixelsAround = (area, frame, scale, image) => {
+  const frameRight = frame.x + frame.width
+  const frameBottom = frame.y + frame.height
+  const left = Math.max(frame.x, area.x)
+  const top = Math.max(frame.y, area.y)
+  const right = Math.min(frameRight, area.x + area.width)
+  const bottom = Math.min(frameBottom, area.y + area.height)
+  const whole = (right - left) * (bottom - top) >= FULL_SCREEN_RATIO * frame.width * frame.height
+  const snapDown = (v) => Math.floor(v * scale + 1e-6) / scale
+  const snapUp = (v) => Math.ceil(v * scale - 1e-6) / scale
+  const x0 = whole ? frame.x : snapDown(Math.max(frame.x, left - MARGIN))
+  const y0 = whole ? frame.y : snapDown(Math.max(frame.y, top - MARGIN))
+  const x1 = whole ? frameRight : snapUp(Math.min(frameRight, right + MARGIN))
+  const y1 = whole ? frameBottom : snapUp(Math.min(frameBottom, bottom + MARGIN))
+  // CSS pixels times a fractional scale can round one row or column past the screenshot's edge.
+  const x = Math.min(Math.max(Math.round(x0 * scale), 0), image.width)
+  const y = Math.min(Math.max(Math.round(y0 * scale), 0), image.height)
+  return { x, y, width: Math.min(Math.round((x1 - x0) * scale), image.width - x), height: Math.min(Math.round((y1 - y0) * scale), image.height - y) }
+}
 
 /** The section of a route: its first route group, else its first static segment past the locale; one alone in its section is `standalone`. */
 const sectionCandidate = (route, groups) => groups[0] ?? route.split('/').find((segment) => segment !== '' && !/^\[.*\]$/.test(segment)) ?? 'standalone'
@@ -5063,10 +5173,9 @@ const buildWebCatalog = (options) => {
       const tops = nodes.filter((node) => !nodes.some((other) => other !== node && other.children.includes(node)))
       const boxes = nodes.flatMap((node) => (node.box !== null && node.box.width > 0 && node.box.height > 0 ? [node.box] : []))
       if (boxes.length === 0 || inside.size === 0) continue
-      const crop = cropAround(union(boxes), frame, tree.window.scale)
       // No picture kept: the look alone tells variants apart.
       const raster = rasterOf(story.image.hash)
-      const pixels = raster === null ? 'no picture' : sha(Buffer.from(cropRaster(raster, cropPixels(crop, raster)).rgba))
+      const pixels = raster === null ? 'no picture' : sha(Buffer.from(cropRaster(raster, pixelsAround(unionOf(boxes), frame, tree.window.scale, raster)).rgba))
       const key = `${pixels}:${sha(JSON.stringify(tops.map(lookOf)))}`
       const known = looks.get(entry) ?? []
       let look = known.find((candidate) => candidate.key === key)
@@ -5081,7 +5190,7 @@ const buildWebCatalog = (options) => {
             exportName: entry.exportName,
             storyFile: page?.file ?? '',
             args: {},
-            captures: { web: { status: 'captured', imageHash: story.image.hash, crop, cropImage: cropFileName(story.image.hash, crop) } },
+            captures: { web: { status: 'captured', imageHash: story.image.hash } },
           },
         }
         known.push(look)
@@ -5583,8 +5692,8 @@ async function loadTypeScript({ install = true, log } = {}) {
 //
 //  `sigma build --hub` builds each app's board where it always lives (`<capture>/site/`), then
 //  writes, in the hub's `out` folder:
-//  - `index.html`: one tab per app and one link per section (screens, design system, assets),
-//    showing that app's board in a frame. Static, opens from disk.
+//  - `index.html`: one tab per app and one link per section (design system, assets), showing that
+//    app's board in a frame. Static, opens from disk. The app's screens are its canvas (spec D10).
 //  - `board.js`: the page's script.
 //  - `board.json`: for agents, every app (its board, its catalog) and every component keyed by app
 //    and source file (`<app>:<file>#<export>`), so two apps' same-named components never merge.
@@ -5603,8 +5712,6 @@ const boardIndex = (apps) => ({
     states: app.states,
     components: app.catalog.components.length,
     screens: app.catalog.screens.screens.length,
-    changed: app.changed,
-    pr: app.pr,
   })),
   components: apps.flatMap((app) => app.catalog.components.map((component) => ({ key: `${app.name}:${component.id}`, app: app.name, name: component.name, file: component.file }))),
 })
@@ -5634,7 +5741,7 @@ iframe { flex: 1; width: 100%; border: 0; }
 </style>
 </head>
 <body>
-<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site, changed: app.changed, pr: app.pr })) }).replace(/</g, '\\u003c')};</script>
+<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site })) }).replace(/</g, '\\u003c')};</script>
 <script src="board.js"></script>
 </body>
 </html>
@@ -5655,10 +5762,12 @@ function writeBoard(out, title, apps) {
 
 // ── src/sigma/refs.ts
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · element references: what the board's "copy for Claude" button copies
+//  sigma · element references: what each element of the app's canvas carries
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  A reference names one element of one captured state:
+//  A reference names one element of one captured state. `sigma init` writes it on every element it
+//  draws, in the screens canvas and the Design System's previews (`data-sigma-ref`, canvas/markup.ts),
+//  and the inspect view of the board shows it; `sigma_resolve` turns it into file:line (mcp/tools.ts):
 //
 //      sigma://<app>/<platform>/<state id>#<element path>
 //
@@ -5728,6 +5837,11 @@ function elementPaths(tree) {
   }
   visit(tree.root, null, segmentName(tree.root, null))
   return paths
+}
+
+/** The reference of every element of the tree of `state`, in tree order. */
+function elementRefs(app, platform, state, tree) {
+  return new Map([...elementPaths(tree)].map(([node, path]) => [node, formatRef({ app, platform, state, path })]))
 }
 
 /** The element an element path names in the tree, or null when it names none. */
@@ -6003,7 +6117,7 @@ const buildStoryIndex = (manifest) => {
 }
 
 // ── src/sigma/generator/site.ts
-import { unlinkSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 
 /** `<` is written as `<`: nothing in the data can end a script tag. */
 const safeJson = (value) => JSON.stringify(value).replace(/</g, '\\u003c')
@@ -6013,7 +6127,11 @@ const storyDataScript = (key, data) => `window.CANVAS_STORY(${JSON.stringify(key
 
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** The page: the project's title, its settings inline, then the data and the views; the other open PRs once listed, and the Changed view once the app was recaptured. */
+/**
+ * The page: the project's title, its settings inline, then the data and the views (the design system,
+ * the assets, each state's inspect view); the other open PRs once listed. The screens and the Changed
+ * view retired: the app's canvas and the changes canvas show them (spec D10).
+ */
 const indexHtml = (settings, options = {}) => `<!doctype html>
 <html lang="en">
 <head>
@@ -6031,9 +6149,8 @@ const indexHtml = (settings, options = {}) => `<!doctype html>
 <script src="canvas.js"></script>
 <script src="tokens.js"></script>
 <script src="design-system.js"></script>
-<script src="screens.js"></script>
 <script src="assets.js"></script>
-${options.others ? '<script src="data/others.js"></script>\n' : ''}${options.changed ? '<script src="data/changed.js"></script>\n<script src="changed.js"></script>\n' : ''}<script src="site.js"></script>
+${options.others ? '<script src="data/others.js"></script>\n' : ''}<script src="site.js"></script>
 </body>
 </html>
 `
@@ -6045,57 +6162,6 @@ const readTreeOf =
   (dir) =>
   (story) =>
     story.tree === null ? null : (JSON.parse(readFileSync(path.join(dir, story.tree), 'utf8')))
-
-/**
- * Writes the cropped screenshots the catalog names under `<dir>/site/crops/`,
- * so the canvas loads small component images, not full screens. The file
- * names hold the screenshot's hash and the rectangle: one that exists is
- * already right; ones nothing names any more are removed. Returns how many were written and their total size.
- */
-const writeCrops = (
-  dir,
-  catalog
-  ,
-) => {
-  /** Per screenshot, the crops wanted of it: file name to rectangle. */
-  const wanted = new Map()
-  for (const component of catalog.components)
-    for (const variant of component.variants)
-      for (const capture of Object.values(variant.captures)) {
-        if (!capture.imageHash || !capture.crop || !capture.cropImage) continue
-        const forImage = wanted.get(capture.imageHash) ?? new Map()
-        forImage.set(capture.cropImage, capture.crop)
-        wanted.set(capture.imageHash, forImage)
-      }
-
-  const site = path.join(dir, 'site')
-  const result = { written: 0, existing: 0, bytes: 0 }
-  for (const [hash, crops] of wanted) {
-    let raster = null
-    for (const [file, crop] of crops) {
-      const target = path.join(site, file)
-      if (existsSync(target)) {
-        result.existing += 1
-        result.bytes += statSync(target).size
-        continue
-      }
-      // No picture kept (main keeps none, spec D1): no crop; the board shows the element without it.
-      const picture = path.join(dir, 'images', `${hash}.png`)
-      if (raster === null && !existsSync(picture)) break
-      raster ??= decodePng(readFileSync(picture))
-      const png = encodePng(cropRaster(raster, cropPixels(crop, raster)))
-      mkdirSync(path.dirname(target), { recursive: true })
-      writeFileSync(target, png)
-      result.written += 1
-      result.bytes += png.length
-    }
-  }
-  // A crop no variant names any more (the component changed shape) goes.
-  const keep = new Set([...wanted.values()].flatMap((crops) => [...crops.keys()].map((file) => path.basename(file))))
-  const cropsDir = path.join(site, 'crops')
-  if (existsSync(cropsDir)) for (const file of readdirSync(cropsDir)) if (!keep.has(file)) unlinkSync(path.join(cropsDir, file))
-  return result
-}
 
 /** The browser side, beside the built file: `tools/sigma/site/`. */
 const SITE_SOURCE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'site')
@@ -6126,14 +6192,18 @@ const copyTokenAssets = (site, catalog, appRoot, assetsDir) => {
   }
 }
 
+/** What the board wrote before its picture pages retired (spec D10): removed from a site built over. */
+const RETIRED_SITE_FILES = ['crops', 'screens.js', 'changed.js', 'data/changed.js']
+
 /**
  * Turns a capture folder (manifest, trees, images) into `<dir>/site/`: plain
  * static files that open from disk. The story index is one script; each
  * story's inspect data is its own script, loaded when the story is opened.
  * The catalog goes out twice: `data/catalog.json` for agents, and
- * `data/catalog.js`, the same data as a script, for the Screens and Design
- * system views (a page opened from disk cannot fetch JSON).
+ * `data/catalog.js`, the same data as a script, for the Design system view
+ * (a page opened from disk cannot fetch JSON). No picture is cut for it.
  */
+
 const writeSite = (
   dir,
   catalog,
@@ -6142,21 +6212,19 @@ const writeSite = (
 ) => {
   const manifest = readCaptureManifest(dir)
   const site = path.join(dir, 'site')
+  // A site an older Sigma built keeps its retired picture pages (spec D10) unless they go here.
+  for (const retired of RETIRED_SITE_FILES) rmSync(path.join(site, retired), { force: true, recursive: true })
 
-  // A recapture's record (recapture.ts): each state it captured again, before and after.
-  const recaptured = path.join(dir, 'recaptures', 'latest.json')
-  const changed = existsSync(recaptured)
   // The other open PRs that reach the app (gate/others.ts): badges on the states and components.
   const othersFile = path.join(dir, 'others.json')
   const others = existsSync(othersFile)
-  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { changed, others }))
+  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { others }))
   if (others) writeSiteFile(path.join(site, 'data', 'others.js'), `window.SIGMA_OTHERS=${safeJson(JSON.parse(readFileSync(othersFile, 'utf8')))};\n`)
   if (options.app) copyTokenAssets(site, catalog, options.app.root, options.app.assetsDir)
-  for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'screens.js', 'assets.js', ...(changed ? ['changed.js'] : [])]) {
+  for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'assets.js']) {
     mkdirSync(site, { recursive: true })
     copyFileSync(path.join(SITE_SOURCE, asset), path.join(site, asset))
   }
-  if (changed) writeSiteFile(path.join(site, 'data', 'changed.js'), `window.SIGMA_CHANGED=${safeJson(JSON.parse(readFileSync(recaptured, 'utf8')))};\n`)
   writeSiteFile(path.join(site, 'data', 'stories.js'), `window.CANVAS_STORIES=${safeJson(buildStoryIndex(manifest))};\n`)
 
   writeSiteFile(path.join(site, 'data', 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`)
@@ -6887,10 +6955,11 @@ function hubApp(hub, name) {
 //
 //  Reads the capture (manifest, trees, images), scans the project's components, routes, stories
 //  and tokens into the catalog, and writes `<capture>/site/`: plain static files that open from
-//  disk, the catalog at `site/data/catalog.json` for agents, and each variant's component crop
-//  under `site/crops/`. The asset view comes from the project's bucket snapshot, read from disk:
-//  a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
-//  its pages instead of its stories (catalog/web-catalog.ts), and its tokens read from its @theme.
+//  disk, the catalog at `site/data/catalog.json` for agents. The board keeps no picture page: the
+//  app's screens and components are its canvas (`sigma init`, spec D10). The asset view comes
+//  from the project's bucket snapshot, read from disk: a build needs no access to the bucket. A
+//  web app's capture (platform `web`) is catalogued from its pages instead of its stories
+//  (catalog/web-catalog.ts), and its tokens read from its @theme.
 //
 //  With a hub, every captured app of its `sigma` block is built so, then the board of them all
 //  (generator/board.ts) is written in the block's `out` folder.
@@ -6936,8 +7005,7 @@ async function runBuild({
     })
     if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
     writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
-    const crops = writeCrops(dir, catalog)
-    return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
+    return { catalog, index: path.join(dir, 'site', 'index.html') }
   }
   const toolchain = loadToolchain(root)
   const assets = config.assets
@@ -6953,8 +7021,7 @@ async function runBuild({
   })
   if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
   writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
-  const crops = writeCrops(dir, catalog)
-  return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
+  return { catalog, index: path.join(dir, 'site', 'index.html') }
 }
 
 /**
@@ -6970,9 +7037,6 @@ async function catalogFromCode(app, config) {
   }
   return buildCatalog({ root: app.root, layout: config, toolchain: loadToolchain(app.root), manifest, treeOf: readTreeOf(dir) })
 }
-
-/** A recapture record a gate wrote against main's baseline (recapture.ts `baseline`). */
-const isGatedRecord = (value) => typeof value === 'object' && value !== null && typeof (value)['baseline'] === 'object' && (value)['baseline'] !== null
 
 const writeOthers = (dir, record) => writeFileSync(path.join(dir, 'others.json'), `${JSON.stringify(record, null, 2)}\n`)
 
@@ -7023,7 +7087,6 @@ async function runHubBuild({ hub: hubDir, only, log = () => {}, others }) {
             ...(others === undefined ? {} : { othersOf: othersOfApp(app, others, listedByRepo) }),
           })
     const manifest = readCaptureManifest(app.captureDir)
-    const recaptureFile = path.join(app.captureDir, 'recaptures', 'latest.json')
     apps.push({ name: app.name, index })
     shown.push({
       name: app.name,
@@ -7032,8 +7095,6 @@ async function runHubBuild({ hub: hubDir, only, log = () => {}, others }) {
       site: path.relative(hub.out, index).split(path.sep).join('/'),
       catalog,
       states: manifest.stories.filter((story) => story.status === 'captured').length,
-      changed: existsSync(recaptureFile),
-      pr: existsSync(recaptureFile) && isGatedRecord(JSON.parse(readFileSync(recaptureFile, 'utf8'))),
     })
   }
   if (shown.length === 0) {
@@ -7244,29 +7305,75 @@ const createAwsBucket = (options) => ({
 const imageHash = (bytes) => createHash('sha256').update(bytes).digest('hex').slice(0, 16)
 
 class SettleTimeoutError extends Error {
-  constructor(screenshots, timeoutMs, identical) {
-    super(`did not settle: ${screenshots} screenshots in ${timeoutMs} ms without ${identical} identical in a row`)
+  constructor(screenshots, elapsedMs, identical) {
+    super(`did not settle: ${screenshots} screenshots in ${elapsedMs} ms without ${identical} identical in a row`)
     this.name = 'SettleTimeoutError'
   }
 }
 
+const realTimer = (ms) => {
+  let id
+  const done = new Promise((resolve) => {
+    id = setTimeout(resolve, ms)
+  })
+  return { done, cancel: () => clearTimeout(id) }
+}
+
+/**
+ * The screenshot, or null when `ms` passed first: the call is then told to stop (its signal), and
+ * left to settle in the background.
+ */
+async function screenshotWithin(options, ms) {
+  const stop = new AbortController()
+  const call = options.screenshot(stop.signal)
+  // A call that fails after the time ran out has no one waiting for it.
+  call.catch(() => undefined)
+  const wait = (options.timer ?? realTimer)(ms)
+  try {
+    const png = await Promise.race([call, wait.done.then(() => null)])
+    if (png === null) stop.abort()
+    return png
+  } finally {
+    wait.cancel()
+  }
+}
+
+/** Screenshots past `identical` the timeout waits for: a screen that changed once more still has its chance to hold. */
+const MORE_THAN_IDENTICAL = 2
+
+/** However few screenshots a device takes, settling stops at this many times the timeout. */
+const HARD_LIMIT_TIMES = 6
+
+/** The longest settling takes, and so the longest a screenshot call can be worth waiting for. */
+const settleLimitMs = (timeoutMs) => HARD_LIMIT_TIMES * timeoutMs
+
 /**
  * Screenshots until `identical` in a row are the same bytes: the screen has stopped changing
- * (animations done, images decoded, layout final).
+ * (animations done, images decoded, layout final). It fails once `timeoutMs` has passed and it has
+ * taken `identical` + 2 screenshots: a slow device (an emulator under load) can take seconds per
+ * screenshot, too few in `timeoutMs` to see a still screen as still. A fast device takes those long
+ * before the timeout, so it fails on the clock as before. Past HARD_LIMIT_TIMES the timeout, it
+ * fails however few it took, a screenshot call still running included: the call is raced against
+ * the time left, and left to settle in the background. The error names the screenshots taken and
+ * the time they took.
  */
 const settle = async (options) => {
   const start = options.now()
   let screenshots = 0
   let streak = 0
   let lastHash = ''
+  const limit = settleLimitMs(options.timeoutMs)
   for (;;) {
-    const png = await options.screenshot()
+    const png = await screenshotWithin(options, limit - (options.now() - start))
+    if (png === null) throw new SettleTimeoutError(screenshots, options.now() - start, options.identical)
     const hash = imageHash(png)
     screenshots += 1
     streak = hash === lastHash ? streak + 1 : 1
     lastHash = hash
     if (streak >= options.identical) return { png, hash, screenshots }
-    if (options.now() - start >= options.timeoutMs) throw new SettleTimeoutError(screenshots, options.timeoutMs, options.identical)
+    const elapsed = options.now() - start
+    const enoughTaken = screenshots >= options.identical + MORE_THAN_IDENTICAL
+    if ((elapsed >= options.timeoutMs && enoughTaken) || elapsed >= limit) throw new SettleTimeoutError(screenshots, elapsed, options.identical)
     await options.sleep(options.intervalMs)
   }
 }
@@ -7475,6 +7582,30 @@ const SELECT_TIMEOUT = /did not render in time/
 const SELECT_ATTEMPTS = 2
 const SELECT_RETRY_MS = 2000
 
+/** The control server's answer when the app did not render a story in time (its 408): the app may be hung on an earlier one. */
+const isRenderTimeout = (message) => SELECT_TIMEOUT.test(message)
+
+/** The story was never on screen: its select timed out, both times asked. */
+const isUnrendered = (result) => result.failure?.class === 'timeout' && isRenderTimeout(result.failure.reason)
+
+/**
+ * Stories in a row that never render before the app is taken as hung on one of them, not as slow:
+ * it is relaunched, and the last one captured again. One alone is left to the end-of-run retry.
+ */
+const HUNG_AFTER = 2
+/**
+ * Relaunches for stories that did not render, each followed by another story that did not render,
+ * after which the run stops relaunching for them: relaunches do not help this app, and each costs
+ * a launch and the story's timeouts. Those stories are left to the end-of-run retry. A next story
+ * that ended empty, threw or returned no tree counts as helped: the app answered.
+ */
+const FRUITLESS_RELAUNCHES = 3
+/**
+ * Stories in a row that get an answer from the app (any result but a render timeout), once
+ * relaunching stopped, before it starts again (FRUITLESS_RELAUNCHES).
+ */
+const RELAUNCH_AGAIN_AFTER = 5
+
 const baseResult = (entry, deps) => ({
   id: entry.id,
   title: entry.title,
@@ -7520,7 +7651,7 @@ const captureStory = async (entry, deps, previous) => {
     } catch (error) {
       if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       const message = error instanceof Error ? error.message : String(error)
-      if (!SELECT_TIMEOUT.test(message)) throw error
+      if (!isRenderTimeout(message)) throw error
       if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)
       await deps.sleep(SELECT_RETRY_MS)
     }
@@ -7575,7 +7706,7 @@ const captureStory = async (entry, deps, previous) => {
   let collected
   for (let round = 1; ; round++) {
     try {
-      settled = await settle({ screenshot: () => deps.device.screenshot(), sleep: deps.sleep, now: deps.now, ...deps.settle })
+      settled = await settle({ screenshot: (signal) => deps.device.screenshot(signal), sleep: deps.sleep, now: deps.now, ...deps.settle })
     } catch (error) {
       if (error instanceof SettleTimeoutError) {
         const skip = await declare().then(
@@ -7641,10 +7772,17 @@ const MAX_FAILED_RETRIES_IN_A_ROW = 5
 
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
- * stopped run resumes where it left off. A story that failed as a slow or loaded device fails
- * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
- * before it, unless the story retried just before it was captured. Once several retries in a row
- * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
+ * stopped run resumes where it left off.
+ *
+ * A story that never renders can leave the app hung, so every story after it would time out too.
+ * Once HUNG_AFTER stories in a row do not render, the app is relaunched and the last one captured
+ * again. After FRUITLESS_RELAUNCHES such relaunches in a row each followed by another story that
+ * did not render, it is not relaunched for them, until RELAUNCH_AGAIN_AFTER stories in a row render.
+ *
+ * A story that failed as a slow or loaded device fails (RETRIED_AT_END) is captured once more at
+ * the end of the run, on its own: the app relaunched before it, unless the story retried just
+ * before it was captured. Once several retries in a row fail (MAX_FAILED_RETRIES_IN_A_ROW), the
+ * rest are left failed.
  */
 const captureAll = async (deps) => {
   const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
@@ -7657,6 +7795,45 @@ const captureAll = async (deps) => {
 
   const results = []
   let silent = 0
+  // Stories taken in a row whose select timed out: the app may be hung (HUNG_AFTER). A story the
+  // run skips (quarantined, or resumed) never touches the app: it neither counts nor breaks the row.
+  let unrendered = 0
+  // Relaunches for unrendered stories in a row that the next story taken did not render
+  // (FRUITLESS_RELAUNCHES), and whether the last such relaunch waits for that story.
+  let fruitless = 0
+  let judging = false
+  // Once relaunching stopped: stories taken in a row the app answered (RELAUNCH_AGAIN_AFTER).
+  let answered = 0
+  const relaunchesHelp = () => fruitless < FRUITLESS_RELAUNCHES
+  // Any other relaunch: the next story's result is its, not the pending one's.
+  const relaunch = async (recover) => {
+    // Cleared whether or not a verdict is pending: with none, it changes nothing.
+    judging = false
+    await recover()
+  }
+  const relaunchForUnrendered = async (recover) => {
+    await recover()
+    judging = true
+  }
+  const judge = (result) => {
+    if (!judging) return
+    judging = false
+    fruitless = isUnrendered(result) ? fruitless + 1 : 0
+    if (fruitless === FRUITLESS_RELAUNCHES) {
+      answered = 0
+      deps.onNote?.(
+        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render until ${RELAUNCH_AGAIN_AFTER} stories in a row get an answer from the app; the end-of-run retry takes them again`,
+      )
+    }
+  }
+  const countAnswered = (result) => {
+    if (relaunchesHelp()) return
+    answered = isUnrendered(result) ? 0 : answered + 1
+    if (answered < RELAUNCH_AGAIN_AFTER) return
+    fruitless = 0
+    answered = 0
+    deps.onNote?.(`${RELAUNCH_AGAIN_AFTER} stories in a row got an answer from the app (last: '${result.id}'): the app is relaunched again for stories that do not render`)
+  }
   const streak = []
   // What the journal held of each story from this code before the run (`--again` compares with it).
   const before = new Map()
@@ -7680,23 +7857,31 @@ const captureAll = async (deps) => {
     } else if (deps.resume && !deps.again && sameVersion?.status === 'captured') {
       result = sameVersion
     } else {
-      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await deps.recover()
+      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)
-      if (deps.recover && needsRecovery(result)) {
-        // The app stopped answering, or a story threw and may have left an error over the
-        // screen: relaunch, and try the story once more.
-        await deps.recover()
+      judge(result)
+      const hung = isUnrendered(result) && unrendered + 1 >= HUNG_AFTER && relaunchesHelp()
+      if (deps.recover && (needsRecovery(result) || hung)) {
+        // The app stopped answering, a story threw and may have left an error over the screen, or
+        // stories in a row never rendered (the app is hung on one): relaunch, and try the story
+        // once more. One that throws or does not render again leaves the next story a fresh app.
+        if (hung) await relaunchForUnrendered(deps.recover)
+        else await relaunch(deps.recover)
         result = await captureStory(entry, deps, sameVersion)
-        if (result.failure?.class === 'threw') await deps.recover()
-      }
+        judge(result)
+        if (result.failure?.class === 'threw') await relaunch(deps.recover)
+        else if (isUnrendered(result) && relaunchesHelp()) await relaunchForUnrendered(deps.recover)
+        unrendered = 0
+      } else unrendered = isUnrendered(result) ? unrendered + 1 : 0
+      countAnswered(result)
       // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
       // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
       // it a little slower: start the next story from a clean app.
-      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await deps.recover()
+      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await relaunch(deps.recover)
       if (result.status === 'captured' && result.image) {
         const stuck = trackStreak(streak, result)
         if (stuck && deps.recover) {
-          await deps.recover()
+          await relaunch(deps.recover)
           for (const earlier of stuck) {
             const again = stories.find((s) => s.id === earlier.id)
             const retried = await captureStory(again, deps, null)
@@ -7784,6 +7969,16 @@ const buildManifest = (input) => {
 
   return { version: 1, commit: input.git.commit, treeHash: input.git.treeHash, dirty: input.git.dirty, platforms, stories, ...(input.timing === undefined ? {} : { timing: input.timing }) }
 }
+
+/**
+ * The states of `manifest` that ended failed (after the capture's end-of-run retry, loop.ts), or only
+ * those `keys` names (`<platform>/<id>`): by id, then platform.
+ */
+const failedStates = (manifest, keys) =>
+  manifest.stories
+    .filter((story) => story.status === 'failed' && (keys === undefined || keys.has(`${story.platform}/${story.id}`)))
+    .sort((a, b) => byCodePoint(a.id, b.id) || PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform))
+    .map((story) => ({ key: `${story.platform}/${story.id}`, id: story.id, why: story.failure === null ? 'no reason recorded' : `${story.failure.class}: ${story.failure.reason}` }))
 
 /**
  * Runs of consecutive stories (in run order, on one platform) that all show the same image: a
@@ -8050,20 +8245,28 @@ const createHttpControl = (baseUrl, fetchFn) => ({
 //  sigma · React Native · the simulator's and the emulator's screenshots
 // ════════════════════════════════════════════════════════════════════════════
 
-const createIosDevice = (simulator, run, scratch) => ({
+/** How a screenshot command runs: stopped with `signal`, and past `limitMs` (the longest settling takes). */
+const bounded = (signal, limitMs) => ({ ...(signal === undefined ? {} : { signal }), ...(limitMs === undefined ? {} : { timeoutMs: limitMs }) })
+
+const createIosDevice = (simulator, run, scratch, limitMs) => ({
   platform: 'ios',
   label: simulator.label,
-  screenshot: async () => {
+  screenshot: async (signal) => {
     const file = scratch()
-    await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path])
+    try {
+      await run('xcrun', ['simctl', 'io', simulator.udid, 'screenshot', '--type=png', file.path], bounded(signal, limitMs))
+    } catch (error) {
+      file.discard?.()
+      throw error
+    }
     return file.take()
   },
 })
 
-const createAndroidDevice = (emulator, run) => ({
+const createAndroidDevice = (emulator, run, limitMs) => ({
   platform: 'android',
   label: emulator.label,
-  screenshot: () => run('adb', ['-s', emulator.serial, 'exec-out', 'screencap', '-p']),
+  screenshot: (signal) => run('adb', ['-s', emulator.serial, 'exec-out', 'screencap', '-p'], bounded(signal, limitMs)),
 })
 
 // ── src/sigma/drivers/rn/discover.ts
@@ -8400,14 +8603,14 @@ const readInputs = (file) => {
   }
 }
 
-const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`)
+const metroInputsListed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`)
 
 /** Why the cache is cleared, or null when it is kept. */
 const clearReason = (inputs, earlier, force) => {
   if (force) return 'SIGMA_METRO_CLEAR is set'
   if (earlier === null) return 'no earlier start is recorded'
   const changed = (Object.keys(INPUT_NAMES)).filter((key) => inputs[key] !== earlier[key]).map((key) => INPUT_NAMES[key])
-  return changed.length === 0 ? null : `${listed(changed)} changed since the last start`
+  return changed.length === 0 ? null : `${metroInputsListed(changed)} changed since the last start`
 }
 
 /**
@@ -8427,7 +8630,7 @@ const startMetro = (options) =>
     const record = path.join(path.dirname(overrideConfig), METRO_INPUTS_FILE)
     const inputs = metroInputs(appRoot, overrideConfig, env, appEnv)
     const reason = clearReason(inputs, readInputs(record), baseEnv.SIGMA_METRO_CLEAR === '1')
-    log(reason === null ? `Metro's cache kept: ${listed(Object.values(INPUT_NAMES))} are unchanged since the last start` : `Metro's cache cleared: ${reason} (takes a minute)`)
+    log(reason === null ? `Metro's cache kept: ${metroInputsListed(Object.values(INPUT_NAMES))} are unchanged since the last start` : `Metro's cache cleared: ${reason} (takes a minute)`)
     const args = ['expo', 'start', ...(reason === null ? [] : ['--clear']), '--dev-client', '--port', String(port)]
     const child = spawn('npx', args, { cwd: appRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const stop = () => {
@@ -8857,7 +9060,7 @@ const createWsTreeSource = (options) => {
 
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 
@@ -8888,7 +9091,7 @@ const parseCaptureArgs = (argv) => {
   if (app === undefined) throw new Error('--app is required')
   if (config === undefined) throw new Error('--config is required')
   const platforms =
-    values.platform === 'both' ? ['ios', 'android'] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
+    values.platform === 'both' ? [...BOTH_NATIVE] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
   if (platforms === null) throw new Error('--platform must be ios, android or both')
   const only = values.only ?? null
   if (only !== null) {
@@ -8920,36 +9123,62 @@ const APP_WAIT_MS = 5000
 const CONFIGURE_TRIES = 6
 
 /**
+ * Launches after a probe story did not render before the launch fails. The app answered, but it is
+ * hung on that story: waiting does not help, a relaunch and another story may.
+ */
+const PROBE_RELAUNCHES = 3
+
+/**
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
- * app that was not running, is no error), then a select of the first story until the app shows
- * it (it connects to the control server a while after it launches), then the project's values
- * sent and applied. A relaunched app starts with none, so every launch sends them again, until it
- * takes them. An app that never took them lacks the hook (the channel's reason says so); one that
- * took them on an earlier launch is still loading or stuck, and the error says that instead.
+ * app that was not running, is no error), then a select of a probe story until the app shows it
+ * (it connects to the control server a while after it launches), then the project's values sent
+ * and applied. A probe that does not render in time (the control server's 408) left the app hung:
+ * it is launched again and the next probe story asked, up to PROBE_RELAUNCHES times. A relaunched
+ * app starts with no values, so every launch sends them again, until it takes them. An app that
+ * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
+ * launch is still loading or stuck, and the error says that instead.
  */
 const createLauncher = (deps
 ) => {
   let configuredBefore = false
-  return async () => {
+  const launchCommands = async () => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd, args).catch(() => undefined)
-    const { firstStoryId } = deps
-    if (firstStoryId === undefined) return
-    for (let attempt = 1; ; attempt++) {
+  }
+  return async () => {
+    await launchCommands()
+    if (deps.probeIds.length === 0) return
+    // The relaunches for a probe that did not render are counted per call of this launcher: each
+    // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
+    // up throws, and the throw ends the run (its results are saved for --resume).
+    let relaunches = 0
+    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
+    let attempt = 0
+    for (;;) {
+      attempt += 1
+      const probe = deps.probeIds[relaunches % deps.probeIds.length]
       try {
-        await deps.control.selectStory(firstStoryId)
+        await deps.control.selectStory(probe)
         break
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (isRenderTimeout(message)) {
+          if (relaunches >= PROBE_RELAUNCHES) throw new Error(`The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`)
+          relaunches += 1
+          attempt = 0
+          await launchCommands()
+          continue
+        }
         if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
-    for (let attempt = 1; ; attempt++) {
+    for (let sent = 1; ; sent++) {
       try {
         await deps.channel.configure(deps.values)
         configuredBefore = true
         return
       } catch (error) {
-        if (attempt >= CONFIGURE_TRIES) {
+        if (sent >= CONFIGURE_TRIES) {
           if (!configuredBefore) throw error
           const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
           throw new Error(
@@ -8964,19 +9193,48 @@ const createLauncher = (deps
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** A scratch file the device tools write to, deleted once read. */
+/** The scratch folders not yet taken or discarded: removed when the process exits (a command that ended late never took its file). */
+const leftScratch = new Set()
+let removesScratchOnExit = false
+
+/** Removes every scratch folder still left. */
+const removeLeftScratch = () => {
+  for (const dir of leftScratch) rmSync(dir, { recursive: true, force: true })
+  leftScratch.clear()
+}
+
+/** A scratch file the device tools write to, deleted once read, or discarded unread. */
 const scratchFile = (name = 'screenshot.png') => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-shot-'))
+  leftScratch.add(dir)
+  if (!removesScratchOnExit) {
+    removesScratchOnExit = true
+    process.once('exit', removeLeftScratch)
+  }
   const file = path.join(dir, name)
+  const remove = () => {
+    rmSync(dir, { recursive: true, force: true })
+    leftScratch.delete(dir)
+  }
   return {
     path: file,
     take: async () => {
       const bytes = readFileSync(file)
-      rmSync(dir, { recursive: true, force: true })
+      remove()
       return bytes
     },
+    discard: remove,
   }
 }
+
+/** Runs commands in `cwd`. Given a signal or a time limit, the command is killed once either is reached: none is left running. */
+const commandRunner =
+  (cwd) =>
+  (cmd, cmdArgs, options = {}) =>
+    new Promise((resolve, reject) => {
+      const bounds = { ...(options.signal === undefined ? {} : { signal: options.signal }), ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }) }
+      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd, ...bounds }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
 
 const resolveTarget = async (platform, metroPort, config, runIn) => {
   if (platform === 'ios') {
@@ -8984,7 +9242,7 @@ const resolveTarget = async (platform, metroPort, config, runIn) => {
     const udid = findBootedSimulator((await runIn('xcrun', ['simctl', 'list', 'devices', '-j'])).toString(), label)
     return {
       launchTarget: { platform, udid },
-      device: createIosDevice({ udid, label }, runIn, scratchFile),
+      device: createIosDevice({ udid, label }, runIn, scratchFile, settleLimitMs(config.settle.timeoutMs)),
       recorder: createIosRecorder({ udid }, spawnProcess, scratchFile),
       commands: launchCommands({ platform, udid }, metroPort, config.app),
       prepare: () => prepareIos(udid, runIn),
@@ -8994,7 +9252,7 @@ const resolveTarget = async (platform, metroPort, config, runIn) => {
   const serial = await findEmulatorForAvd((await runIn('adb', ['devices'])).toString(), label, async (candidate) => (await runIn('adb', ['-s', candidate, 'emu', 'avd', 'name'])).toString())
   return {
     launchTarget: { platform, serial },
-    device: createAndroidDevice({ serial, label }, runIn),
+    device: createAndroidDevice({ serial, label }, runIn, settleLimitMs(config.settle.timeoutMs)),
     recorder: createAndroidRecorder({ serial }, spawnProcess, runIn, pause, scratchFile),
     commands: launchCommands({ platform, serial }, metroPort, config.app),
     prepare: () => prepareAndroid(serial, runIn),
@@ -9014,10 +9272,7 @@ const runCapture = async (options) => {
   const runStarted = Date.now()
   let prepareMs = 0
   const appRoot = path.resolve(args.app)
-  const runIn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
+  const runIn = commandRunner(appRoot)
 
   const outDir = args.out === null ? config.outDir : path.resolve(args.out)
   mkdirSync(outDir, { recursive: true })
@@ -9074,7 +9329,7 @@ const runCapture = async (options) => {
           timeoutMs: config.treeTimeoutMs,
           newRequestId: () => randomUUID(),
         })
-        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, firstStoryId: stories[0]?.id, sleep: pause })
+        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, probeIds: stories.map((entry) => entry.id), sleep: pause })
         await launchApp()
         await captureAll({
           stories,
@@ -9101,6 +9356,7 @@ const runCapture = async (options) => {
           restartEvery: config.restartEvery,
           resume: args.resume,
           again: args.again,
+          onNote: (line) => warn(`${platform}: ${line}`),
           onProgress: (result, at, total) =>
             log(
               `[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`,
@@ -9657,10 +9913,7 @@ const runRouteCapture = async (options
   const routes = config.routes
   if (routes === undefined) throw new Error("the capture config has no routes block: sigma setup drafts one (the app's own routes, captured without Storybook)")
   const appRoot = path.resolve(args.app)
-  const runIn = (cmd, cmdArgs) =>
-    new Promise((resolve, reject) => {
-      execFile(cmd, cmdArgs, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, cwd: appRoot }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
-    })
+  const runIn = commandRunner(appRoot)
 
   const outDir = args.out === null ? config.outDir : path.resolve(args.out)
   mkdirSync(outDir, { recursive: true })
@@ -12424,6 +12677,138 @@ const inlineCss = (css) => css.map(([property, value]) => `${property}: ${value}
 /** `flex-grow` → `flexGrow`: a React style key. */
 const camelCss = (property) => property.replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase())
 
+// ── src/sigma/canvas/improve.ts
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · canvas · the code-improvement report: what the Design System flags
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  From what the catalog knows of each component (its level, what its file imports, who imports it)
+//  and what the canvas draws for it, three kinds of flag (spec D9):
+//    layer        its file imports a component of a higher level (an atom using a molecule). The
+//                 config's level order is the rank, low to high: atoms first. `other`, `routes` and
+//                 a level the config does not name have no rank: never flagged, nor a reason to flag
+//    look-alike   components whose reference story renders the same tree: the same boxes with the
+//                 same styles, and in them the same components and hosts with the same styles, text
+//                 aside (its words differ from story to story), and where the story places the
+//                 component aside (its position, margins and size). The reference story is the one
+//                 named Default, else the first that draws it. One flag names them all. A component
+//                 whose boxes carry only the layout every box gets (a bare wrapper), or that draws no
+//                 box of its own, or has no captured story, is compared with nothing
+//    unused       nothing imports it, stories and tests aside (the issue's rule: an import, not a
+//                 screen, is the use). Uses start from the files that are no component (screens,
+//                 hooks, the app's entry) and from route pages, which the framework loads; a component
+//                 imported only by components nothing uses is unused too, a cycle of them included.
+//                 Route pages (level `routes`, or a file under the routes folder) are never flagged.
+//                 An import is static, or `import()` / `require()` of a literal path (catalog/usage.ts);
+//                 a computed path and `export { X } from` are not, and a file that only exports an
+//                 import again passes it on. Stories, config and native code are not imports: a
+//                 component only they reach is flagged, and its flag says so
+//  Each flag is written on the README of each component it names and listed in the system's
+//  (system.ts). A report only: Sigma changes no code, and each fix is a change the owner chooses.
+
+
+/** How a flag is labelled in a README. */
+const IMPROVEMENT_LABEL = { layer: 'Layer', 'look-alike': 'Look-alike', unused: 'Unused' }
+
+/** What every Unused flag ends with: what is not an import. */
+const NOT_A_USE = 'a component only stories, config or native code reach counts as unused.'
+
+/** What every report section says first. */
+const IMPROVEMENTS_NOTE = "Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice."
+
+/** The level the web catalog gives a route's page: the framework loads it, nothing imports it. */
+const ROUTE_PAGE_LEVEL = 'routes'
+
+/** The layout every box of a frame gets (canvas/nodes.ts): a box with only these is a bare wrapper. */
+const LAYOUT_DEFAULTS = { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', position: 'relative', flexGrow: '1', flexShrink: '0' }
+
+/** True when a frame holds a box of the component's own with a style beyond the layout every box gets. */
+const stylesABox = (frame) =>
+  frame.some((item) => typeof item !== 'number' && (Object.entries(item.s).some(([key, value]) => LAYOUT_DEFAULTS[key] !== value) || item.a !== undefined || stylesABox(item.c ?? [])))
+
+/**
+ * What a placed node renders, its words and references aside: its styles, hosts, images and the
+ * components it starts. At the instance's root (`root`), what places it in the story is aside too,
+ * except a native host's size, which is what it draws (markup.ts keeps it too).
+ */
+const shapeOf = (node, startsAfter, designName, root = false) => ({
+  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css,
+  instances: (node.instances ?? []).slice(startsAfter).map(designName),
+  text: node.text !== undefined,
+  native: node.native ?? null,
+  asset: node.asset?.src ?? null,
+  images: (node.images ?? []).map((image) => image.src),
+  children: (node.children ?? []).map((child) => shapeOf(child, 0, designName)),
+})
+
+/**
+ * What one instance of a component renders, as a key two look-alikes share: the instance's whole tree
+ * (`at`: where the component starts in its node's `instances`; the components started inside it on the
+ * same node count, the ones around it do not).
+ */
+const renderedLookOf = (instance, designName) => canonicalJson(shapeOf(instance.node, instance.at + 1, designName, true))
+
+/** `A`, `A and B`, `A, B and C`. */
+const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
+
+/** The report's flags: layer breaks, then look-alikes, then unused components, each kind in the components' order. */
+function codeImprovements(components, layout) {
+  const byId = new Map(components.map((component) => [component.entry.id, component]))
+  const rank = (level) => layout.levels.indexOf(level)
+  const routesDir = layout.routesDir.replace(/\/+$/, '')
+  const isRoute = (entry) => entry.level === ROUTE_PAGE_LEVEL || (routesDir !== '' && entry.file.startsWith(`${routesDir}/`))
+
+  const layers = components.flatMap((component) => {
+    const own = rank(component.entry.level)
+    if (own < 0) return []
+    const higher = [...new Set(component.entry.composes)]
+      .flatMap((id) => {
+        const target = byId.get(id)
+        return target !== undefined && rank(target.entry.level) > own ? [target] : []
+      })
+      .sort((a, b) => rank(a.entry.level) - rank(b.entry.level) || byCodePoint(a.name, b.name))
+    if (higher.length === 0) return []
+    const imported = listed(higher.map((target) => `${target.name}, in ${target.entry.level}`))
+    return [{ kind: 'layer', components: [component.name], text: `${component.name}, in ${component.entry.level}, imports ${imported}: a higher layer.` }]
+  })
+
+  const alike = new Map()
+  for (const component of components) {
+    if (component.look === null || component.frame === null || !stylesABox(component.frame)) continue
+    alike.set(component.look, [...(alike.get(component.look) ?? []), component.name])
+  }
+  const lookAlikes = [...alike.values()].filter((names) => names.length > 1).map((names) => ({ kind: 'look-alike', components: names, text: `${listed(names)} draw the same tree: likely duplicates.` }))
+
+  // Used: a route page, a component a file that is no component imports, and what a used one imports.
+  const used = new Set(components.filter((component) => isRoute(component.entry) || component.entry.usedBy.some((use) => use.componentIds.length === 0)).map((component) => component.entry.id))
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const component of components) {
+      if (used.has(component.entry.id) || !component.entry.usedBy.some((use) => use.componentIds.some((id) => used.has(id)))) continue
+      used.add(component.entry.id)
+      grew = true
+    }
+  }
+  const unused = components
+    .filter((component) => !used.has(component.entry.id))
+    .map((component) => {
+      const importers = [...new Set(component.entry.usedBy.flatMap((use) => use.componentIds))].map((id) => byId.get(id)?.name ?? id).sort(byCodePoint)
+      const text =
+        importers.length === 0
+          ? `nothing imports ${component.name}, stories and tests aside; ${NOT_A_USE}`
+          : `only components nothing uses import ${component.name} (${listed(importers)}), stories and tests aside; ${NOT_A_USE}`
+      return { kind: 'unused', components: [component.name], text }
+    })
+
+  return [...layers, ...lookAlikes, ...unused]
+}
+
+/** A README's "Code improvements" section for `improvements`; no lines when there are none. */
+function improvementsSection(improvements) {
+  if (improvements.length === 0) return []
+  return ['', '## Code improvements', '', IMPROVEMENTS_NOTE, '', ...improvements.map((improvement) => `- **${IMPROVEMENT_LABEL[improvement.kind]}:** ${improvement.text}`)]
+}
+
 // ── src/sigma/canvas/nodes.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · canvas · a captured tree drawn as elements, cut where a component starts
@@ -12522,6 +12907,8 @@ function drawTree(node, context, parentKeys = new Set()) {
   if (note !== null) drawn.note = note
   if (started.length > 0) drawn.instances = started
   if (node.box !== null) drawn.measured = { width: node.box.width, height: node.box.height }
+  const ref = context.refOf?.(node)
+  if (ref !== undefined) drawn.ref = ref
   return drawn
 }
 
@@ -12531,6 +12918,17 @@ function instancesOf(root, componentId) {
   if (at >= 0) return [{ node: root, at }]
   return (root.children ?? []).flatMap((child) => instancesOf(child, componentId))
 }
+
+/** A frame with no reference: what a component draws mounted with no frame names no state. */
+const frameWithoutRefs = (items) =>
+  items.map((item) => {
+    if (typeof item === 'number') return item
+    const copy = { s: item.s }
+    if (item.a !== undefined) copy.a = item.a
+    if (item.z !== undefined) copy.z = item.z
+    if (item.c !== undefined) copy.c = frameWithoutRefs(item.c)
+    return copy
+  })
 
 /** A node's declarations as a React style object; `drop` left out, `add` after. */
 function styleObject(css, drop = new Set(), add = []) {
@@ -12572,6 +12970,11 @@ const canvasEscape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 //  read it as a hole (`{{`).
 //  A node outside every instance is a `<div>` with its style; one where instances start is wrapped
 //  in a `<div>` that places it, since an `x-import` keeps only its position and size.
+//  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts), so a
+//  reference copied from the canvas leads `sigma_resolve` to the code: an element as its
+//  `data-sigma-ref` attribute, a box a component draws as its frame's `r`, which the bundle writes as
+//  the same attribute. Where an instance starts, its wrapper `<div>` carries the reference, and the
+//  box or text it starts with does not again: each reference is on one element.
 
 
 /**
@@ -12582,6 +12985,9 @@ const dcImage = (image, base) =>
   image.src === null
     ? `<div data-picture-slot${image.fit === 'contain' ? '="contain"' : ''} style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background-color: #e6e6e6; color: #555555; font-family: sans-serif; font-size: 12px">${canvasEscape(image.label)}</div>`
     : `<img src="${canvasEscape(`${base}${image.src}`)}" alt="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: ${image.fit}">`
+
+/** The element's reference as an attribute, when it has one. */
+const refAttribute = (node) => (node.ref === undefined ? [] : [`data-sigma-ref="${canvasEscape(node.ref)}"`])
 
 /** Consecutive places merged: `[1, 1, {…}, 2]` → `[2, {…}, 2]`. */
 const dcMergePlaces = (items) => {
@@ -12641,13 +13047,14 @@ class CanvasMarkup {
     else this.host(node, node.css, depth)
   }
 
-  /** A host as an element with the declarations `css`. */
-  host(node, css, depth) {
+  /** A host as an element with the declarations `css`; `referenced` false when its instance's wrapper carries its reference. */
+  host(node, css, depth, referenced = true) {
     const pad = '  '.repeat(depth)
     const attributes = [
       ...(node.asset === undefined ? [] : [`class="${this.assetClass(node.asset)}"`]),
       ...(node.native === undefined ? [] : [`data-native="${canvasEscape(node.native)}"`]),
       ...(node.note === undefined ? [] : [`data-sigma-note="${canvasEscape(node.note)}"`]),
+      ...(referenced ? refAttribute(node) : []),
       `style="${canvasEscape(inlineCss(css))}"`,
     ].join(' ')
     const images = (node.images ?? []).map((image) => dcImage(image, this.assetBase))
@@ -12671,7 +13078,7 @@ class CanvasMarkup {
     const ids = (node.instances ?? []).slice(from)
     const pad = (level) => '  '.repeat(depth + level)
     const place = [['display', 'flex'], ['flex-direction', 'column'], ['box-sizing', 'border-box'], ...node.css.filter(([property]) => OUTER_PROPERTIES.has(property))]
-    this.lines.push(`${pad(0)}<div style="${canvasEscape(inlineCss(place))}">`)
+    this.lines.push(`${pad(0)}<div ${[...refAttribute(node), `style="${canvasEscape(inlineCss(place))}"`].join(' ')}>`)
     const frames = ids.map((component, index) => {
       const id = this.value('f', [1])
       const mount = { component, frame: [1] }
@@ -12701,12 +13108,14 @@ class CanvasMarkup {
     if (node.text !== undefined || node.native !== undefined) {
       // Text and placeholders are markup; at the instance's root, its wrapper places them.
       const css = root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css
-      this.host(node, css, depth)
+      this.host(node, css, depth, !root)
       return [1]
     }
     const frame = { s: root ? styleObject(node.css, OUTER_PROPERTIES, [['position', 'relative'], ['flex-grow', '1']]) : styleObject(node.css) }
     if (node.asset !== undefined) frame.a = { src: node.asset.src, size: assetSize(node.asset), repeat: node.asset.repeat }
     if (node.note !== undefined) frame.z = node.note
+    // At the instance's root the wrapper carries the reference: one element per reference.
+    if (node.ref !== undefined && !root) frame.r = node.ref
     const places = []
     for (const image of node.images ?? []) {
       this.lines.push(`${'  '.repeat(depth)}${dcImage(image, this.assetBase)}`)
@@ -12724,7 +13133,9 @@ class CanvasMarkup {
 // ════════════════════════════════════════════════════════════════════════════
 //
 //  The files of a Design canvas kept in files (the type's `format.md`), under `screens/project/`:
-//    canvas.json      the index: pages, boards (each with its page), order, notes, designSystems
+//    canvas.json      the index: pages, boards (each with its page), order, notes, designSystems,
+//                     and launch: it names the first page that drew a screen when the first
+//                     page drew none (only its note of what wasn't captured)
 //    <state>.dc.html  one artboard per captured screen state: the skeleton the type gives, the
 //                     window's size, the tree's elements and text as markup, each catalog
 //                     component's instance imported from the system (`<x-import>`, markup.ts)
@@ -12917,11 +13328,13 @@ function screensFiles(input, designName) {
       notesOut[`uncaptured-${id}`] = { x: 0, y: drawn.length === 0 ? 0 : y + rowHeight + GAP_Y, w: 360, text: ['Not captured, so not drawn:', ...missing.map((entry) => `- ${entry.title}: ${entry.why}`)].join('\n'), page: id }
     }
   }
+  // A canvas opens on its first page. When that page drew nothing (only a note of what wasn't captured), it opens on the first page that did.
+  const firstDrawn = order[0] === undefined ? undefined : boards[order[0]]?.page
   const index = {
     v: 3,
     createdOnFiles: { v: 1, at: input.at },
     title: input.title,
-    launch: { view: 'canvas' },
+    launch: firstDrawn === undefined || firstDrawn === pageIds.get(pageNames[0] ?? '') ? { view: 'canvas' } : { view: 'canvas', page: firstDrawn },
     pages: pageNames.map((name) => ({ id: pageIds.get(name) ?? '', name })),
     boards,
     order,
@@ -12949,10 +13362,13 @@ function screensFiles(input, designName) {
 //    design-system.json   the index, `"editing": "code"`: synced from code, read-only on its page
 //    tokens.json          the catalog's look as LIST families (never a name-to-value map)
 //    tokens.css           compiled from it, as `/design-sync` writes it: the canvas links it
-//    README.md            what the system is and where it comes from
+//    README.md            what the system is and where it comes from, and the code-improvement
+//                         report (improve.ts): each flag, listed
 //    components/bundle.js one classic script, `window.<Namespace>`: each component draws its own
-//                         boxes (its `frame`), and places its children, the markup, in them
-//    components/<Comp>/   README.md (guidelines) and preview.html (`@dsCard group=<level>/<folder>`)
+//                         boxes (its `frame`), each with its element's reference, and places its
+//                         children, the markup, in them
+//    components/<Comp>/   README.md (guidelines, and the report's flags on it) and preview.html
+//                         (`@dsCard group=<level>/<folder>`)
 //    components/Cover/    the cover: the palette as blocks and the name
 //    fonts/, assets/Images/  the app's embedded fonts and bundled images, copied once each
 //    assets/cdn/             the images the app loads from its asset CDN, one file per content
@@ -13078,7 +13494,7 @@ function bundleJs(input) {
 (function () {
   var script = document.currentScript;
   var base = script && script.src ? new URL('../', script.src).href : '../../';
-  // Each component's boxes when it is mounted with no frame: its first story's, styles only.
+  // Each component's boxes when it is mounted with no frame: its Default story's, else its first's, styles only.
   var frames = ${scriptJson(frames)};
   function h() {
     return window.React.createElement.apply(null, arguments);
@@ -13100,6 +13516,7 @@ function bundleJs(input) {
       }
       var props = { style: Object.assign({}, item.s) };
       if (item.z) props['data-sigma-note'] = item.z;
+      if (item.r) props['data-sigma-ref'] = item.r;
       if (item.a) {
         props.style.backgroundImage = 'url("' + base + item.a.src + '")';
         props.style.backgroundSize = item.a.size;
@@ -13186,7 +13603,7 @@ const DC_MOUNT = `(function () {
 })();`
 
 /** A component's guidelines: the first sentence is its summary. */
-function componentReadme(component) {
+function componentReadme(component, improvements) {
   const { entry } = component
   const summary = entry.description?.trim() || `${component.name}, from ${entry.file}.`
   const importLine = entry.import.named === null ? `import ${entry.name} from '${entry.import.from}'` : `import { ${entry.import.named} } from '${entry.import.from}'`
@@ -13206,6 +13623,7 @@ function componentReadme(component) {
     if (entry.inheritsExternalProps) lines.push('- It also takes the props of the library type its props extend.')
   }
   if (component.notes.length > 0) lines.push('', '## Notes', '', ...component.notes.map((note) => `- ${note}`))
+  lines.push(...improvementsSection(improvements.filter((improvement) => improvement.components.includes(component.name))))
   return `${lines.join('\n')}\n`
 }
 
@@ -13300,7 +13718,7 @@ ${dots.join('\n')}
 `
 }
 
-/** The system's README: what it is, where it comes from, what it holds and what it left out. */
+/** The system's README: what it is, where it comes from, what it holds, what it left out, and what the code could improve. */
 function systemReadme(input, tables) {
   const groups = new Map()
   for (const component of input.components) groups.set(component.group, [...(groups.get(component.group) ?? []), component.name])
@@ -13322,6 +13740,7 @@ function systemReadme(input, tables) {
   ]
   const notSynced = [...input.fontsLeftOut, ...(undrawn.length === 0 ? [] : [`Components with no captured story, shown as a note: ${undrawn.join(', ')}.`])]
   if (notSynced.length > 0) lines.push('', '## Not synced', '', ...notSynced.map((line) => `- ${line}`))
+  lines.push(...improvementsSection(input.improvements))
   return `${lines.join('\n')}\n`
 }
 
@@ -13363,7 +13782,7 @@ function systemFiles(input) {
     text('tokens.json', tokensJson(input, tables)),
     text('tokens.css', tokensCss(input, tables)),
     text('components/bundle.js', bundleJs(input)),
-    ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
+    ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component, input.improvements)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
     text('components/Cover/preview.html', coverHtml(input, tables)),
     ...input.fonts.map((font) => ({ path: font.file, bytes: font.bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),
@@ -13385,6 +13804,8 @@ function systemFiles(input) {
 //    screens/project/…  the Design canvas (screens.ts), with the system installed
 //    sigma.json         per state: its artboard (a screen) or its component and variant, the hash
 //                       of its tree, and the file:line of what draws it
+//  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts).
+//  The system's READMEs carry the code-improvement report (improve.ts): flags, never a code change.
 //  A state's tree hash covers its tree and the content of each bundled image, asset CDN image and
 //  font it names: one replaced under the same name or address changes it (spec, edge cases).
 //  Each asset CDN image is copied once into the system, as `assets/cdn/<sha256-16>.<ext>`: the same
@@ -13516,6 +13937,11 @@ function writeCanvas(input) {
     image: (address) => cdnPaths.get(address) ?? null,
     notes,
   }
+  // Each tree drawn with its elements' references: what a copy from the canvas resolves (refs.ts).
+  const contextOf = (storyId, tree) => {
+    const refs = elementRefs(input.app, platform, storyId, tree)
+    return { ...context, refOf: (node) => refs.get(node) }
+  }
   const storyOf = (id) => input.stories.find((story) => story.id === id)
   const states = []
   const hashOf = (tree) => treeHashOf(tree, input, fonts)
@@ -13527,6 +13953,8 @@ function writeCanvas(input) {
     const missing = []
     const before = notes.length
     let frame = null
+    let look = null
+    let fromDefault = false
     for (const variant of entry.variants) {
       const own = notes.length
       const tree = input.trees.get(variant.storyId)
@@ -13534,19 +13962,27 @@ function writeCanvas(input) {
         missing.push({ name: variant.name, why: dcWhyMissing(storyOf(variant.storyId), platform) })
         continue
       }
-      const drawn = drawTree(tree.root, context)
+      const drawn = drawTree(tree.root, contextOf(variant.storyId, tree))
       // The story mounts the component as an artboard would; a story that never shows it is drawn whole.
       const found = instancesOf(drawn, entry.id)
       const markup = new CanvasMarkup(namespace, designName, '../../')
       if (found.length === 0) markup.element(drawn, 0)
       for (const { node, at } of found) markup.instance(node, at, 0)
-      frame ??= markup.mounted.find((mount) => mount.component === entry.id)?.frame ?? null
+      const mounted = markup.mounted.find((mount) => mount.component === entry.id)?.frame
+      // Its reference story gives its default boxes, and what the report compares: the story named
+      // Default, else the first that mounts it.
+      const isDefault = variant.exportName === 'Default' || variant.name.toLowerCase() === 'default'
+      if ((frame === null || (isDefault && !fromDefault)) && mounted !== undefined && found[0] !== undefined) {
+        frame = frameWithoutRefs(mounted)
+        look = renderedLookOf(found[0], designName)
+        fromDefault = isDefault
+      }
       const height = found.length === 0 ? (drawn.measured?.height ?? 0) : found.reduce((sum, { node }) => sum + (node.measured?.height ?? 0), 0)
       variants.push({ name: variant.name, storyId: variant.storyId, lines: markup.lines, values: markup.values, assetRules: markup.assetRules, height })
       states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(tree), notes: [...new Set(notes.slice(own))] })
     }
     const own = [...new Set(notes.slice(before).filter((note) => note.startsWith(`${name}: `)).map((note) => note.slice(name.length + 2)))]
-    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, missing, source: input.sources.get(entry.id) ?? null, notes: own }
+    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, look, missing, source: input.sources.get(entry.id) ?? null, notes: own }
   })
 
   // The screens: one state per captured screen story or route state.
@@ -13563,12 +13999,14 @@ function writeCanvas(input) {
         continue
       }
       const before = notes.length
-      screenStates.push({ id: variant.storyId, title, folder: section, node: drawTree(tree.root, context), width: tree.window.width, height: tree.window.height })
+      screenStates.push({ id: variant.storyId, title, folder: section, node: drawTree(tree.root, contextOf(variant.storyId, tree)), width: tree.window.width, height: tree.window.height })
       screenNotes.set(variant.storyId, [...new Set(notes.slice(before))])
     }
   }
 
-  const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn })
+  // The code-improvement report: flags on the components, never a change to the code (spec D9).
+  const improvements = codeImprovements(components, { levels: input.levels, routesDir: input.routesDir })
+  const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn, improvements })
   if (system.length > input.limits.systemFiles) throw new Error(`the system would hold ${system.length} files, past the ${input.limits.systemFiles} a Design System holds`)
   const bundle = system.find((file) => file.path === 'components/bundle.js')
   if (bundle !== undefined && bundle.bytes.length > 6 * 1024 * 1024) throw new Error(`the system's bundle would be ${bundle.bytes.length} bytes, past the 6 MB a bundle holds`)
@@ -13723,7 +14161,7 @@ async function treeHashesOf(app, input) {
 //    tree-hashes.json  each captured state's tree hash (canvas/hash.ts), by `<platform>/<id>`, read
 //                    with main's bytes: what "changed" is measured against (spec D1)
 //  No picture and no clip: main keeps none (spec D1). A PR's pictures live in its own feature's
-//  capture folder (capture/pictures.ts), and the Changed view's "before" is main's canvas.
+//  capture folder (capture/pictures.ts), and a change's "before" is main's canvas.
 //  It refuses an app whose repo is not on the ref, or whose board was not captured from the ref's
 //  commit with a clean tree: a baseline is only ever main's. After a merge, `sigma baseline
 //  --refresh` (refresh.ts) brings it up to main's HEAD, capturing again only what main changed.
@@ -13766,7 +14204,7 @@ async function captureTreeHashes(app, captureDir, manifest, catalog, fetch) {
   return Object.fromEntries([...hashes].sort(([a], [b]) => byCodePoint(a, b)))
 }
 
-/** What the Changed view says of a baseline. */
+/** What a recapture's record says of a baseline. */
 const recaptureBaselineOf = (info) => ({ ref: info.ref, commit: info.commit, at: info.at })
 
 /** Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board was captured from its commit with a clean tree. */
@@ -14140,8 +14578,9 @@ async function canvasChanges(app, design, options) {
 //  4. Each state before and after, recorded in `<capture>/recaptures/latest.json`: its tree hash
 //     (canvas/hash.ts), and its picture where the capture folder keeps one. A state changed when its
 //     tree hash did, never its pixels (spec D1); "before" is the hash `sigma.json` records for it,
-//     else its tree's before the capture. The app's board is rebuilt with a Changed view, and the
-//     board of all apps after it.
+//     else its tree's before the capture. The app's board is rebuilt, and the board of all apps
+//     after it. The record is what the changes canvas and the review video show (the board's Changed
+//     view retired, spec D10).
 //  5. The app's canvas (`sigma/design/<app>/`, written by `sigma init`) is drawn again from the new
 //     trees, and only the files that differ are written (canvas/rewrite.ts).
 //  Its pictures and clips land in the feature's own capture folder (capture/pictures.ts).
@@ -14320,6 +14759,20 @@ async function captureResumingOnce(input) {
   return capture([...args, '--resume'])
 }
 
+/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both (BOTH_NATIVE). */
+const askedPlatforms = (web, native) => (web ? ['web'] : native.length === 1 ? [...native] : [...BOTH_NATIVE])
+
+/** Whether an app's capture config is a web one (its `platform`); a config that cannot be read is an error naming it. */
+function capturesWeb(captureConfig) {
+  let value
+  try {
+    value = JSON.parse(readFileSync(captureConfig, 'utf8'))
+  } catch (error) {
+    throw new Error(`cannot read the capture config at ${captureConfig}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  return isWebCaptureConfig(value)
+}
+
 /**
  * Captures the selected states of an app again, the new ones included (`sigma capture --only`, on
  * the one native platform when they are all on it), drops the gone ones from its capture folder,
@@ -14334,13 +14787,14 @@ async function captureSelection(input) {
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
-    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone) }
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), asked: [], took: [] }
   }
   if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
   const ids = selection.states.map((state) => state.id)
   const native = [...new Set(selection.states.flatMap((state) => state.platforms))].filter((platform) => platform !== 'web')
   const args = ['capture', '--hub', hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
   if (native.length === 1) args.push('--platform', native[0] ?? '')
+  const asked = askedPlatforms(capturesWeb(app.captureConfig), native)
   const added = selection.states.filter((state) => state.added === true).length
   log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
   // Starting over, what the journal holds of the selection goes first: a capture that stops is resumed
@@ -14348,8 +14802,9 @@ async function captureSelection(input) {
   if (input.resume !== true) forgetKeys(app.captureDir, keysOf(selection.states))
   const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
   // A failed run may have stopped anywhere: nothing is carried over from it.
-  if (exit !== 0) return { ran: true, exit, before, after: before }
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, readManifestOf(app), selection) }
+  if (exit !== 0) return { ran: true, exit, before, after: before, asked, took: [] }
+  const captured = readManifestOf(app)
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: PLATFORMS.filter((platform) => captured.platforms[platform] !== undefined) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */
@@ -14359,7 +14814,7 @@ function sidesOf(was, is) {
 }
 
 /**
- * The Changed view's record of a selection captured: each state reached, before and after (a new
+ * The record of a selection captured: each state reached, before and after (a new
  * one the capture did not take is left out: it is no state of the board), and each gone one, its
  * before main's and no after; by id, then platform. `looks` give each side's tree hash and picture:
  * a state changed unless it was captured again with the same tree hash.
@@ -14957,13 +15412,14 @@ const pathBefore = (change) => (change.status === 'A' ? null : change.status ===
 /** What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and `catalog.json` in `dir`. */
 async function selectAgainstBaseline(app, hubDir, baseline) {
   const changes = changesSince(app.root, baseline.commit)
-  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [] }
+  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [] }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
   const before = new Map()
   for (const change of changes) {
     const was = pathBefore(change)
     if (was !== null) before.set(was, IMPORTABLE.test(was) ? (textAt(app.root, baseline.commit, was) ?? '') : '')
   }
+  const declared = await declaredStates(app, hubDir)
   const selection = recaptureSelection({
     root: app.root,
     layout: readBuildConfig(app.buildConfig),
@@ -14971,10 +15427,10 @@ async function selectAgainstBaseline(app, hubDir, baseline) {
     manifest: baseline.manifest,
     changed: files,
     before,
-    current: { declared: await declaredStates(app, hubDir), platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
+    current: { declared, platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
   })
   const unaccounted = renderingUnreached(selection.unreached)
-  return unaccounted.length === 0 ? { mode: 'recapture', files, selection } : { mode: 'whole', files, selection, unaccounted }
+  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared } : { mode: 'whole', files, selection, unaccounted, declared }
 }
 
 // ── src/sigma/gate/publish.ts
@@ -15112,17 +15568,21 @@ function uiGlobsOf(entry, buildConfig) {
 //     BLOCKED, naming the holder.
 //  3. Per app, against main's baseline (baseline.ts) when there is one: the capture folder is reset
 //     to the baseline and only what the PR reaches is captured again (against.ts, recapture.ts), so
-//     the Changed view is the PR against main. Files added, deleted and renamed go through the same
+//     the record is the PR against main. Files added, deleted and renamed go through the same
 //     reach as modified ones: a new story is captured as new, a state whose story or route is gone
 //     is dropped, and a file that reaches no rendered state (a test, a doc) is ignored. Only when
 //     reach cannot decide (a changed file no state reaches that may still change what renders:
 //     package.json, a Babel config, an image) is the PR captured whole, compared with the baseline
-//     state by state, with a note saying why. Without a baseline it is captured whole, and the
-//     board has no Changed view. A capture of this code that stopped here is resumed, and one that
+//     state by state, with a note saying why. Without a baseline it is captured whole, with no
+//     record of before and after. A capture of this code that stopped here is resumed, and one that
 //     stops is resumed once before the gate fails (resume.ts).
 //     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
 //     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
 //     its feature's capture folder (capture/pictures.ts), and "before" points at main's canvas.
+//     A state the run captured that ends failed, after the capture's end-of-run retry (capture/loop.ts),
+//     fails the gate, each named with why: nobody could review it. So does one the PR reaches that
+//     the capture never found (missing). `--allow-failed <id>` lets a state known to be flaky through,
+//     with a note. One the PR reaches that main's baseline holds failed is noted: no before.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -15146,6 +15606,90 @@ function wholeRecord(input) {
       return changed ? [{ id: key.id, platform: key.platform, title: is?.title ?? was?.title ?? key.id, name: is?.name ?? was?.name ?? '', via: via.get(key.id) ?? [], ...sides, status: is?.status ?? 'missing', changed }] : []
     })
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
+}
+
+/** Why the capture did not find a story on a platform it took: the story index lacks it, or the capture skipped it. */
+const STORY_NOT_FOUND = "not in the capture's story index or not taken"
+/** Why the capture did not find a route or page state on a platform it took. */
+const NOT_TAKEN = 'not taken'
+/**
+ * Why the capture took no state on a platform it was asked for, by how the gate captured: `sigma
+ * capture` runs each platform on the stories of one story index, those `--only` matches in recapture.
+ */
+const NO_STATE_ON = {
+  recapture: "it was not run there, or none of its selected stories is in the capture's story index",
+  whole: "it was not run there, or the capture's story index has no story for it",
+}
+
+/**
+ * What the gate checks of a capture: each platform it asked the capture for (`asked`) that the
+ * capture's manifest does not list (`took`: a platform is listed once it has a result) is not taken,
+ * whether or not a selected state is on it; each selected state the capture lacks is missing.
+ * `kind`: whether a state is a story, or a route's (a web app's pages are routes').
+ */
+function checkSelected(input) {
+  const { after, took } = input
+  const missing = []
+  for (const state of input.selected) {
+    for (const platform of state.platforms) {
+      if (after.stories.some((story) => story.id === state.id && story.platform === platform)) continue
+      const why = !took.includes(platform) ? `the capture took no state on ${platform}` : input.kind(state.id) === 'story' ? STORY_NOT_FOUND : NOT_TAKEN
+      missing.push({ key: `${platform}/${state.id}`, id: state.id, why, ended: 'missing' })
+    }
+  }
+  return { missing, notTaken: input.asked.filter((platform) => !took.includes(platform)) }
+}
+
+/** Each declared state's kind, by id; one the code does not declare is a web app's page, or a native app's story. */
+const kindsOf = (declared, web) => {
+  const kinds = new Map(declared.map((state) => [state.id, state.kind]))
+  return (id) => kinds.get(id) ?? (web ? 'route' : 'story')
+}
+
+/** The `<platform>/<id>` keys of the selected states. */
+const keysOfStates = (states) => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+
+/** The `<platform>/<id>` keys of the states the PR reaches: the selection's, or every state captured when reach could not tell (whole mode only). */
+const reachedKeys = (selection, captured) => (selection === null ? new Set(captured.stories.map(stateKey)) : keysOfStates(selection.states))
+
+/** What nobody can review, by id, then platform: the states `after` holds failed among `keys`, and the missing ones; the asked platforms the capture did not take. */
+function unreviewedOf(after, keys, missing) {
+  const failed = failedStates(after, keys).map((state) => ({ ...state, ended: 'failed' }))
+  const order = (key) => PLATFORMS.indexOf(key.slice(0, key.indexOf('/')))
+  return [...failed, ...missing].sort((a, b) => byCodePoint(a.id, b.id) || order(a.key) - order(b.key))
+}
+
+/**
+ * Why the gate fails: each platform it asked the capture for that the capture took no state on
+ * (`notTaken`), and the states nobody can review (failed after the capture's end-of-run retry, or
+ * missing). Null when there is none of either, or each state is allowed: those are noted, and their
+ * ids added to `used`. No `--allow-failed` lets a platform not taken through.
+ */
+function unreviewedVerdict(app, mode, unreviewed, notTaken, allowed, notes) {
+  for (const state of unreviewed.filter((entry) => allowed.ids.has(entry.id))) {
+    allowed.used.add(state.id)
+    notes.push(`${app}: ${state.key} ended ${state.ended}: ${state.why}; allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
+  }
+  const blocking = unreviewed.filter((entry) => !allowed.ids.has(entry.id))
+  const untaken = notTaken.map((platform) => `${app}: the capture took no state on ${platform}, which the gate asked for: ${NO_STATE_ON[mode]}: no stamp`)
+  if (blocking.length === 0) return untaken.length === 0 ? null : [...untaken, 'Run the capture on every platform the gate asks for.'].join('\n')
+  const one = blocking.length === 1
+  const kinds = (['failed', 'missing']).filter((kind) => blocking.some((state) => state.ended === kind)).join(' or ')
+  return [
+    ...untaken,
+    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended ${kinds}, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    ...blocking.map((state) => `  ${state.key}: ${state.ended === 'missing' ? `missing: ${state.why}` : state.why}`),
+    `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
+  ].join('\n')
+}
+
+/**
+ * The notes on the states the PR reaches that main's baseline holds failed, so they have no before
+ * to compare with; those that block the gate say so in its failure instead.
+ */
+function failedOnMain(app, baseline, reached, unreviewed, allowed) {
+  const blocking = new Set(unreviewed.filter((state) => !allowed.has(state.id)).map((state) => state.key))
+  return failedStates(baseline, new Set([...reached].filter((key) => !blocking.has(key)))).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
 }
 
 /** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
@@ -15188,11 +15732,13 @@ async function runGate(options) {
   if (!lock.taken) return end('blocked', lockBlockedMessage(options.lockDir, lock.holder))
   try {
     const others = { gh, now }
-    // 3–4. Each app captured and built.
+    const allowed = { ids: new Set(options.allowFailed ?? []), used: new Set() }
+    // 3–4. Each app captured and built; a state its capture left failed fails the gate, unless allowed.
     for (const app of apps) {
-      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report)
+      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report, allowed)
       if (failure !== null) return end('failed', failure)
     }
+    for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
     // 5. Published.
     const branch = [...repos.values()][0]?.start.branch ?? 'board'
     log(`publishing the board (${hub.publish.target})`)
@@ -15224,10 +15770,17 @@ async function runGate(options) {
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
-async function gateApp(app, hubDir, out, design, others, options, report) {
+async function gateApp(app, hubDir, out, design, others, options, report, allowed) {
   const { capture, now, log } = options
   const fetchOf = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
+  // A capture config the gate cannot read fails the app, naming it: the gate still gives a verdict.
+  let web
+  try {
+    web = app.captureConfig !== null && capturesWeb(app.captureConfig)
+  } catch (error) {
+    return `${app.name}: ${error instanceof Error ? error.message : String(error)}: no stamp`
+  }
   const baseline = readBaseline(out, app.name)
   // Each state as the baseline holds it: the tree hash it recorded with main's bytes (else its tree's, hashed now), a picture only where this feature's folder keeps one.
   const canvas = canvasOf(readCanvasRecord(design, app.name), { design, hub: hubDir })
@@ -15240,6 +15793,12 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
+  // The states this run captured that nobody can review (failed, or missing): checked once the board is built, so it shows them.
+  let unreviewed
+  // The platforms the gate asked the capture for that it did not take.
+  let notTaken = []
+  // How the gate captured: again where the PR reaches, or whole.
+  const mode = baseline !== null && against?.mode === 'recapture' ? 'recapture' : 'whole'
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -15250,6 +15809,12 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    // against.selection is set in recapture mode: reachedKeys takes its keys.
+    const reached = reachedKeys(against.selection, done.after)
+    const checked = checkSelected({ after: done.after, selected: against.selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
+    notTaken = checked.notTaken
+    unreviewed = unreviewedOf(done.after, reached, checked.missing)
+    report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
     const looks = { before: await baselineLooks(keys), after: await currentLooks(done.after, keys) }
@@ -15257,7 +15822,7 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   } else {
     report.apps.push({ name: app.name, mode: 'whole' })
-    if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
+    if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, with no before and after (record one with sigma baseline on main)`)
     else if (against?.files === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
@@ -15267,14 +15832,22 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     endCapture(app)
+    const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
+    // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
+    const selection = against?.selection ?? null
+    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
+    notTaken = checked.notTaken
+    unreviewed = unreviewedOf(current, undefined, checked.missing)
+    if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
-      const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
       const looks = { before: await baselineLooks(keys), after: await currentLooks(current, keys) }
       writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, looks, selection: against.selection, files: against.files, at }))
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
+  const verdict = unreviewedVerdict(app.name, mode, unreviewed, notTaken, allowed, report.notes)
+  if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')
   if (!existsSync(othersFile)) return null
@@ -15383,8 +15956,10 @@ function commitCanvas(hub, apps, branch, changed) {
 //     the change reaches that the capture does not find is left off the board, with a note; so is a
 //     state the baseline never captured, and one no file is tied to keeps its capture, with a note
 //     (against.ts, selectionNotes). A capture of this code that stopped is resumed, and one that
-//     stops is resumed once (resume.ts).
-//  4. The board is built (without a Changed view or other PRs: it is main's) and recorded as the
+//     stops is resumed once (resume.ts). A state it captured that ends failed is recorded failed,
+//     with no tree, and noted: the next gate has no before for it, and the canvas notes it in place
+//     of its artboard (canvas/screens.ts).
+//  4. The board is built (without a recapture's record or other PRs: it is main's) and recorded as the
 //     baseline (baseline.ts), which refuses it unless it is the ref's HEAD, clean.
 //  5. The safety net of "commit the canvas?" (spec D6), for each app refreshed or already current:
 //     its canvas (`sigma/design/<app>/`, once `sigma init` wrote it) is drawn again from main's
@@ -15398,6 +15973,14 @@ function commitCanvas(hub, apps, branch, changed) {
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
 //  it out too). After one, capture the app whole on main and record the baseline again.
 
+
+/**
+ * The notes on the states a refresh captured that ended failed (after the capture's end-of-run
+ * retry): the baseline records each with no tree, so a gate has no before for it, and the canvas
+ * draws a note in place of its artboard (canvas/screens.ts).
+ */
+const endedFailed = (app, manifest, keys) =>
+  failedStates(manifest, keys).map((state) => `${app}: ${state.key} ended failed (${state.why}): the baseline records it failed, with no tree. A PR that reaches it has no before to compare with, and the canvas draws a note saying why, not an artboard.`)
 
 /** Why an app cannot be refreshed, else its baseline and the ref's HEAD commit. */
 function checkApp(app, out, hubDir, ref) {
@@ -15419,7 +16002,7 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
   const version = await codeVersionOf(app, hub.hub)
   const resume = resumes(app, version.versionKey)
   const at = now().toISOString()
-  // main's board, not a PR's: no Changed view, no other PRs.
+  // main's board, not a PR's: no record of before and after, no other PRs.
   rmSync(recaptureRecordFile(app.captureDir), { force: true })
   rmSync(path.join(app.captureDir, 'others.json'), { force: true })
   let entry
@@ -15436,6 +16019,7 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
     notes.push(...selectionNotes(app.name, against.selection, { who: ref, code: `${ref}'s code`, board: 'the baseline', kept: "the baseline's capture", on: 'it' }))
     const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
+    notes.push(...endedFailed(app.name, done.after, new Set(against.selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))))
     entry = {
       name: app.name,
       refreshed: baseline.dir,
@@ -15457,6 +16041,7 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
+    notes.push(...endedFailed(app.name, JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))))
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })
@@ -15648,10 +16233,11 @@ async function runCanvasPr(options) {
 //        1 when one is not, 2 on a bad call. --json prints the list, each with its reason.
 //
 //  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config> [--name <app name>]
-//      → the board of a capture folder: <capture>/site/ (open index.html from disk), the catalog
-//        at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
-//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when built,
-//        1 when the build failed, 2 on a bad call.
+//      → the board of a capture folder: <capture>/site/ (open index.html from disk: the design
+//        system, the assets, each state's inspect view), the catalog at
+//        <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
+//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when
+//        built, 1 when the build failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs build --hub <dir>
 //      → every captured app of the hub's sigma block built as above, then the board of them all,
@@ -15697,9 +16283,9 @@ async function runCanvasPr(options) {
 //  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
-//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt with a Changed
-//        view. A changed file that reaches no state yet may still change what renders (package.json,
-//        a config) is warned about on stderr: the states not captured again keep their old capture.
+//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed
+//        file that reaches no state yet may still change what renders (package.json, a config):
+//        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]
@@ -15719,6 +16305,7 @@ async function runCanvasPr(options) {
 import { basename, dirname, relative, resolve, sep } from 'node:path'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
+export { pixelsAround }
 export {
   alignmentLines,
   alignmentReport,
@@ -15736,9 +16323,11 @@ export {
   changedFiles,
   buildWebCatalog,
   captureAll,
+  capturesWeb,
   clipReport,
   colorConstantsOf,
   colorId,
+  commandRunner,
   componentNamesOf,
   compareCaptures,
   createAndroidDevice,
@@ -15753,9 +16342,6 @@ export {
   createInterrupt,
   createRouteSession,
   createWsTreeSource,
-  cropFileName,
-  cropOf,
-  cropPixels,
   cropRaster,
   defaultExportName,
   decodePng,
@@ -15771,6 +16357,7 @@ export {
   elementPaths,
   encodePng,
   evaluateCssLength,
+  failedStates,
   findBootedSimulator,
   findDeclarations,
   findEmulatorForAvd,
@@ -15850,6 +16437,7 @@ export {
   readTreeOf,
   readWebCaptureConfig,
   recaptureSelection,
+  removeLeftScratch,
   renderingUnreached,
   repeatedImageRuns,
   resolveAnswers,
@@ -15864,6 +16452,7 @@ export {
   runSetup,
   runWebCapture,
   scalesOf,
+  scratchFile,
   settle,
   SettleTimeoutError,
   SetupAnswerError,
@@ -15891,7 +16480,6 @@ export {
   webCollectorScript,
   webTreeNode,
   writeBoard,
-  writeCrops,
   writeMetroOverride,
   writeSite,
 }
@@ -15921,11 +16509,13 @@ export {
 }
 
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
-export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
+export { changesSince, checkSelected, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
 export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
+// The code-improvement report (spec D9): what the Design System flags.
+export { codeImprovements, renderedLookOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
@@ -16000,8 +16590,7 @@ async function buildMain(args) {
     const config = readBuildConfig(configFile)
     // An app's name defaults to its build config's folder, as setup lays the hub out (sigma/<name>/build.json).
     const result = await runBuild({ captureDir: capture, appRoot: app, config, name: name ?? basename(dirname(resolve(configFile))), log })
-    const { crops } = result
-    process.stdout.write(`crops: ${crops.written} written, ${crops.existing} already there, ${(crops.bytes / 1e6).toFixed(1)} MB\n${result.index}\n`)
+    process.stdout.write(`${result.index}\n`)
     return 0
   } catch (error) {
     process.stderr.write(`sigma build: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -16340,19 +16929,21 @@ const captureCommand = (captureArgs) =>
     spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
   })
 
-const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>]\n'
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...\n'
 
 /** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
 async function gateMain(args) {
   const given = new Map()
+  const allowFailed = []
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--allow-failed'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(GATE_USAGE)
       return 2
     }
-    given.set(flag, value)
+    if (flag === '--allow-failed') allowFailed.push(value)
+    else given.set(flag, value)
   }
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
@@ -16368,6 +16959,7 @@ async function gateMain(args) {
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
+      allowFailed,
       capture: captureCommand,
       gh: realGh,
       exec: realExec,
@@ -16629,4 +17221,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 c21322eae87072d52b11e0857ace6d5a21d0336257eab4ead5b98a2a90c8ff86 · body 5e7d664e6aa30c351249edfd61df3678bbdf572177b94bc70c06a1c09de1d2a6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 2f0e21aadf70ff7bbc0968e637b60faae78f5987351c20182cfa51a81605492c · body 69fdb29973281ea355745c630fc27d120b1dce4aa95806c1da964dfeb5d18ad5 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
