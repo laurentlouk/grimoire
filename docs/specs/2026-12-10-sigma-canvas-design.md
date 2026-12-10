@@ -48,6 +48,8 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - **Layout comes from the style.** React Native lays out with flexbox, and each tree node carries its flattened style (`src/sigma/types.ts:49-75`). It becomes CSS flexbox. React Native's default direction is a column; CSS's is a row, so it is written out.
 - **Text is live text,** in the app's own fonts. It wraps, and can be edited on the canvas.
 - **Components are imported,** never copied into each screen.
+- **Copy and nested components are markup inside each import.** *(owner, 2026-12-10, while building S1)* An instance is `<x-import component-from-global-scope="Mobile.Pill">home 12</x-import>`. Its text is element content, and a component nested in it is a nested `<x-import>`. The system's code draws only the component's own boxes, and puts that content where it belongs. So screen text is edited with a double-click, as Claude Design's own rule asks: "screens, layout and copy stay markup".
+  - Rejected: the instance's whole drawn tree passed as one data prop. Its text was live, but no one could select or edit it on the canvas.
 - **A measured box is used only to check,** never to place.
 - **What has no HTML equivalent** becomes a placeholder component of the right size, labelled native: maps, video, pickers, switches.
 - **How close a screen is gets measured, screen by screen.** While a run still has the device's picture, the artboard is drawn offline and compared with it. A screen past a threshold is flagged "approximate" on the canvas. This needs the offline renderer (old spec D5, issue #236).
