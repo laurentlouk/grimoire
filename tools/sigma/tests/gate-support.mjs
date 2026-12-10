@@ -43,9 +43,9 @@ const TITLES = { 'atoms-pill--time': ['Atoms/Pill', 'Time'], 'molecules-toggleta
 export const stateTree = (id, suffix) => ({ storyId: id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTText', testID: null, className: null, style: {}, text: `${id}@${suffix}`, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
 
 /** One captured iOS story, its image named `hash`. */
-const captured = (id, hash) => {
+const captured = (id, hash, platform = 'ios') => {
   const [title, name] = TITLES[id]
-  const entry = story(id, title, name, 'ios', { status: 'captured', hash })
+  const entry = story(id, title, name, platform, { status: 'captured', hash })
   entry.image = { hash, width: 4, height: 4 }
   return entry
 }
@@ -53,14 +53,16 @@ const captured = (id, hash) => {
 /**
  * Writes a capture of the two stories into `dir`, as made from the app repo's HEAD, each image
  * `<id>@<suffix>`, its pictures the app branch's (capture/pictures.ts), as a capture there marks them.
+ * The stories `android` names are captured on Android too.
  */
-export function writeCapture(dir, app, { suffix = 'main', versionKey = 'v1' } = {}) {
+export function writeCapture(dir, app, { suffix = 'main', versionKey = 'v1', android = [] } = {}) {
   json(path.join(dir, 'pictures.json'), { version: 2, feature: git(app, 'rev-parse', '--abbrev-ref', 'HEAD') })
-  const stories = STORY_IDS.map((id) => captured(id, `${id}@${suffix}`))
-  const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
-  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  const stories = [...STORY_IDS.map((id) => captured(id, `${id}@${suffix}`)), ...android.map((id) => captured(id, `${id}@${suffix}`, 'android'))]
+  const countsOf = (platform) => ({ captured: stories.filter((entry) => entry.platform === platform).length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 })
+  const platforms = { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts: countsOf('ios') }, ...(android.length === 0 ? {} : { android: { device: 'example_api36', seconds: 1, clipSeconds: 0, counts: countsOf('android') } }) }
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms, stories })
   for (const entry of stories) {
-    json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey })
+    json(path.join(dir, 'results', entry.platform, `${entry.id}.json`), { ...entry, versionKey })
     json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
@@ -184,7 +186,7 @@ export const failingCapture = (dir, capture, failures) => async (args) => {
     if (failures[entry.id] !== undefined && existsSync(file)) json(file, fail(JSON.parse(readFileSync(file, 'utf8'))))
   }
   const counts = { ...manifest.platforms.ios.counts, captured: stories.filter((entry) => entry.status === 'captured').length, failed: stories.filter((entry) => entry.status === 'failed').length }
-  json(manifestFile, { ...manifest, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories })
+  json(manifestFile, { ...manifest, platforms: { ...manifest.platforms, ios: { ...manifest.platforms.ios, counts } }, stories })
   return exit
 }
 

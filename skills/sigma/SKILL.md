@@ -242,7 +242,7 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - Without a baseline the PR is captured whole, with no record of before and after.
    - A capture that stops (the app stopped answering on a loaded machine) is resumed once before the gate fails. A gate run again on the same code resumes it rather than starting over, unless the capture config changed. A story that timed out is captured once more at the end of the run, on its own.
    - **A state the gate captured that ends failed fails the gate,** after the end-of-run retry. It names each state and why, and writes no stamp: nobody could review that screen.
-   - **A state the PR reaches that the capture does not find fails the gate the same way,** named `missing`. A new story the capture does not take counts too. The board shows it missing.
+   - **A state the PR reaches that the capture does not find fails the gate the same way,** named `missing`. A new story the capture does not take counts too. The board shows it missing. The likely cause is a story file outside the capture's Storybook stories glob, and the failure says so. Only the platforms the capture took are checked.
    - `--allow-failed <id>` lets a state known to be flaky end failed or missing. The gate notes it, and the board shows it so. Name it only for a known flake, never to get a stamp.
    - A state the PR reaches that main's baseline holds failed is noted: it has no before to compare with. One that blocks the gate is named in the failure instead.
    - A state changed when its tree hash differs from the baseline's, never its pixels.

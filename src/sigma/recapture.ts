@@ -298,8 +298,11 @@ export async function captureResumingOnce(input: { capture: (args: string[]) => 
   return capture([...args, '--resume'])
 }
 
-/** What capturing a selection did: whether a capture ran, its exit code (0 when none ran), and the app's manifest before and after. */
-export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest }
+/**
+ * What capturing a selection did: whether a capture ran, its exit code (0 when none ran), the app's
+ * manifest before and after, and the platforms the capture took (none when it ran none, or failed).
+ */
+export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest; took: Platform[] }
 
 /**
  * Captures the selected states of an app again, the new ones included (`sigma capture --only`, on
@@ -315,7 +318,7 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
-    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone) }
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), took: [] }
   }
   if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
   const ids = selection.states.map((state) => state.id)
@@ -329,8 +332,9 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   if (input.resume !== true) forgetKeys(app.captureDir, keysOf(selection.states))
   const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
   // A failed run may have stopped anywhere: nothing is carried over from it.
-  if (exit !== 0) return { ran: true, exit, before, after: before }
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, readManifestOf(app), selection) }
+  if (exit !== 0) return { ran: true, exit, before, after: before, took: [] }
+  const captured = readManifestOf(app)
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), took: PLATFORMS.filter((platform) => captured.platforms[platform] !== undefined) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */
