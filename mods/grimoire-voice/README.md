@@ -24,9 +24,10 @@ The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice
 | `/talk read` | Voice on in this session, read-only: Claude's replies are spoken, the microphone stays off. From `/talk`, it stops listening and keeps the voice. |
 | `/talk off` | Voice off in this session. |
 | `/talk always` | Always on: every session you start from now on turns voice on by itself, as `/talk` does. `/talk always off` stops that. |
-| `/talk voices` | Lists the voices: Kokoro's 54, grouped American and British, female and male, then the other languages'; before Kokoro, the Mac's, grouped by accent. |
-| `/talk use <name>` | Picks a voice for every session and says a line in it at once: `/talk use bf_emma`, or `/talk use emma`. |
-| `/talk setup` | Offers the natural voice's download again, whatever you answered before. |
+| `/talk voices` | Lists the voices of the natural voice that reads: Kitten's 11, female and male, each said in words (grace, a soothing nurse); or Kokoro's 54, grouped American and British, female and male, then the other languages'. Before either, the Mac's, grouped by accent. |
+| `/talk use <name>` | Picks a voice for every session and says a line in it at once: `/talk use danny`. A voice of the other natural voice, once installed, switches to it: `/talk use bf_emma` (or `emma`) to Kokoro, `/talk use grace` back to Kitten. |
+| `/talk setup` | Offers the natural voice's download again (Kitten), whatever you answered before. Installed, it makes it read again. |
+| `/talk setup kokoro` | Offers Kokoro's 54 voices, beside Kitten. Once installed, Kokoro reads replies, and grimoire's videos speak with it. |
 | `/talk setup parakeet` | Offers the ears' download: Parakeet, which writes down your answers more accurately than Apple's recognizer. Once installed, it says where. |
 | `/talk pause` | Says how long a pause sends your answer. `/talk pause 3` sets it to 3 seconds, `/talk pause 3 6` sets the one for a sentence left open too, for every session (1 to 15 seconds). |
 | `/talk band off` | Hides the band above the prompt in every session; `/talk band on` shows it again. |
@@ -102,7 +103,7 @@ After each reply, while voice is on with `/talk`, a small app, the listener, tur
 - **Built on your Mac, on first use.** `listen/build.sh` compiles `listen/listen.swift` with the Xcode Command Line Tools into `~/.claude/grimoire-voice/VoiceListen.app`, signed so the permissions you give it survive rebuilds. It is rebuilt only when its source changes. Without the tools, voice stays read-only and names `xcode-select --install`.
 - **Two permissions, asked once.** The first time it listens, macOS asks to allow grimoire-voice to use the microphone and speech recognition. If one is refused, listening turns off and says where to allow it, and replies are still read aloud.
 - **Talking over Claude, on speakers too.** While listening is on, the listener plays Claude's voice itself, through the Mac's voice processing. Voice processing removes from the microphone what the listener plays (and turns other apps' sound down as little as macOS allows).
-  - The voice writes each reply's sentences into `~/.claude/grimoire-voice/state/play/` (Kokoro one file a sentence, the Mac voice one for the reply), and the listener plays them as they come.
+  - The voice writes each reply's sentences into `~/.claude/grimoire-voice/state/play/` (the natural voice one file a sentence or a line, the Mac voice one for the reply), and the listener plays them as they come.
   - What still reaches the microphone of Claude's words is taken for their echo, never for yours.
   - Two words of your own stop the voice at once, three once the microphone has heard Claude, and so does a stop word ("stop", "wait", "hold", "pause"). What you say is your answer.
   - If the listener stops before the reply is read (from its menu, a failure, a prompt from another session, `/talk read`), the plugin reads the rest itself, as read-only does.
@@ -132,21 +133,40 @@ In the desktop app and the terminal, it is drawn by `hooks/meter.tsx`, which mov
 
 ## The natural voice
 
-The first time you turn voice on, the plugin asks before it downloads the natural voice: [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (the code MIT, the model Apache-2.0), about 430 MB, into `~/.claude/grimoire-voice/kokoro`. If you say no, it never asks again. `/talk setup` offers it whenever you want.
+The first time you turn voice on, the plugin asks before it downloads the natural voice: Grace, one of the 11 English voices of [KittenTTS 2 Mini](https://huggingface.co/KittenML/kitten-tts-2-mini) (Apache 2.0). That is about 300 MB, into `~/.claude/grimoire-voice/kitten`. If you say no, it never asks again, and `/talk setup` offers it whenever you want. If Kokoro already reads your replies, it asks once whether to switch, and a no keeps Kokoro.
 
 On a yes, `engine/setup.mjs` runs in the background, its progress on the status line:
 
-1. It needs [`uv`](https://docs.astral.sh/uv/) (`brew install uv`), which makes a Python 3.13 environment (kokoro-onnx 0.6.1 needs Python below 3.14) with kokoro-onnx 0.6.1 and onnxruntime 1.32.0.
-2. It downloads `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the kokoro-onnx release, each checked against a pinned size and SHA-256 before it is moved into place. A file that does not match is deleted, never used.
-3. It lists the voices into `kokoro/voices.txt` and marks the install finished, so it is never repeated.
+1. It needs [`uv`](https://docs.astral.sh/uv/) (`brew install uv`), which makes a Python 3.13 environment. In it go onnxruntime and numpy, and the English lexicon and tagger the voice reads with: misaki 0.9.4, spaCy 3.8.21, and spaCy's small English model, whose wheel is pinned by its SHA-256.
+2. It downloads six files from the model's repository, at a pinned commit: the 8-bit model, the English voices, the model's phoneme alphabet, a pronouncing dictionary, and a tiny speller model with its settings. Each is checked against a pinned size and SHA-256 before it is moved into place. A file that does not match is deleted, never used.
+3. It proves the install: `engine/kitten-say.py --check` says a word, spells a word no dictionary has, and lists the voices into `kitten/voices.txt`. Then it marks the install finished, so it is never repeated.
 
 Until it is done, the Mac's own voice reads replies. Closing the session stops the download, and `/talk setup` starts it again.
 
-The voice starts as `af_heart`. `engine/kokoro-say.py` makes each reply sentence by sentence, on 4 threads. It plays it with `afplay`, or, while the listener listens, writes the sentences for it to play (`--queue`). With `--batch JOBS.json`, it makes the lines of grimoire's video engine (`tools/reel`): one wav per line, and when each sentence starts and ends. Its timings and failures go to `~/.claude/grimoire-voice/state/kokoro.log`.
+`engine/kitten-say.py` is grimoire's own runner for the model. A reply becomes sound in four steps:
 
-**The Mac voice is the fallback.** Without `uv`, after a failed download or a sum that does not match, or for a reply Kokoro cannot make, the Mac's own voice (`say`) reads it. The plugin says why once. Before Kokoro, `/talk use` picks among the Mac's voices. Until you pick one, the Mac speaks with the voice set in System Settings.
+1. Links, times, versions, units, decimals and a few symbols are written out in words, and a colon becomes a comma.
+2. The lexicon turns each sentence into the model's phonemes. A word it lacks goes to the pronouncing dictionary, and a word neither knows to the speller: one encoder and one decoder layer, run in numpy from their weights.
+3. The first sentence is made alone, so the voice starts soon. The rest is read as one flow, in lines as long as the model's training lines.
+4. The model takes each line's phonemes, the voice's style for that length, and the speed. Its own timing of each phoneme says what silence to trim.
 
-Nothing of Kokoro is part of grimoire or this plugin: it lives in your voice folder, which a plugin update never touches. Removing that folder removes it.
+It plays the lines with `afplay`, or, while the listener listens, writes them for it to play (`--queue`). It runs on 4 threads. Its timings and failures go to `~/.claude/grimoire-voice/state/kitten.log`. `--phonemes` prints what the model would be given, and says nothing.
+
+### Kokoro
+
+`/talk setup kokoro` installs [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (the code MIT, the model Apache-2.0) beside Kitten: 54 voices, about 430 MB, into `~/.claude/grimoire-voice/kokoro`. Once installed, it reads replies as `af_heart` until you pick another, and `/talk use grace` goes back to Kitten. grimoire's video engine (`tools/reel`) speaks with Kokoro.
+
+Its install has the same three steps:
+
+1. kokoro-onnx 0.6.1 and onnxruntime 1.32.0 (kokoro-onnx needs Python below 3.14);
+2. `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the kokoro-onnx release, pinned the same way;
+3. its voices listed into `kokoro/voices.txt`.
+
+`engine/kokoro-say.py` makes each reply sentence by sentence, on 4 threads. With `--batch JOBS.json`, it makes the video engine's lines: one wav per line, and when each sentence starts and ends. Its timings and failures go to `~/.claude/grimoire-voice/state/kokoro.log`.
+
+**The Mac voice is the fallback.** Without `uv`, after a failed download or a sum that does not match, or for a reply the natural voice cannot make, the Mac's own voice (`say`) reads it. The plugin says why once. Before a natural voice is installed, `/talk use` picks among the Mac's voices. Until you pick one, the Mac speaks with the voice set in System Settings.
+
+Nothing of Kitten or Kokoro is part of grimoire or this plugin: they live in your voice folder, which a plugin update never touches. Removing a folder removes that voice.
 
 ## The ears (Parakeet)
 
@@ -178,7 +198,7 @@ Nothing of Parakeet is part of grimoire or this plugin: it lives in your voice f
 
 - **macOS 14 or later.** On another system, or in a session that runs on another machine (a cloud session, or a terminal attached to one), `/talk` says why and turns nothing on.
 - **The Xcode Command Line Tools**, to build the listener on your Mac (answering by voice). Without them, voice is read-only.
-- **`uv`**, for the natural voice (Kokoro) and the ears (Parakeet). Without it, the Mac's voice and Apple's words.
+- **`uv`**, for the natural voice (Kitten), Kokoro and the ears (Parakeet). Without it, the Mac's voice and Apple's words.
 - **Node**, which runs the natural voice's and the ears' installs, as it runs grimoire's scripts.
 
 ## Install
@@ -205,6 +225,12 @@ The install has tests of its own, with `fetch` and the commands faked: nothing i
 
 ```bash
 node --test engine/
+```
+
+With `GRIMOIRE_VOICE_TEST_KITTEN` naming a voice folder Kitten is installed in, the same run also tests the natural voice's runner for real: how a reply is said in words, where its sentences end, what the model is given, a reply made into a wav, and a voice it does not have. Without it, those four are skipped and say so:
+
+```bash
+GRIMOIRE_VOICE_TEST_KITTEN=~/.claude/grimoire-voice node --test engine/
 ```
 
 The listener has tests that run it for real, on spoken answers made with `say` at run time and mixed with silence and noise by `listen/tests/mix.mjs`. In the order they run:
@@ -245,5 +271,5 @@ What lives where:
 - `hooks/voice.ts` holds what is said and what Claude is told, as plain functions.
 - `hooks/register.tsx` holds the hooks, and `hooks/meter.tsx` draws the band.
 - `types/index.d.ts` holds the values the mod keeps, for the session and across sessions.
-- `engine/setup.mjs` installs the natural voice (`--engine kokoro`, the default) and the ears (`--engine parakeet`). `engine/kokoro-say.py` speaks with the first, and `engine/parakeet-hear.py` writes down with the second: its own decoding of the model's three graphs, on onnxruntime and numpy.
+- `engine/setup.mjs` installs the natural voice (`--engine kitten`, the default), Kokoro (`--engine kokoro`) and the ears (`--engine parakeet`). `engine/kitten-say.py` and `engine/kokoro-say.py` speak with the first two. `engine/parakeet-hear.py` writes down with the ears: its own decoding of the model's three graphs, on onnxruntime and numpy.
 - `listen/` holds the listener: its Swift source, its `Info.plist`, and `build.sh`, which takes `--out` and `--id`.

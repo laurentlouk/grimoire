@@ -1,5 +1,5 @@
 // grimoire · kokoro-say.py --batch against the real voice environment, when Kokoro is installed on
-// this machine (grimoire-voice's /talk setup): a wav and its sentence timings per line, the gap its
+// this machine (grimoire-voice's /talk setup kokoro): a wav and its sentence timings per line, the gap its
 // job asks between sentences, a line that fails on its own, and a second run that makes nothing. It
 // loads the model once, at 4 threads: it runs alone, after the other test files (scripts/run-tests.mjs,
 // SERIAL).
@@ -14,7 +14,7 @@ import { HAS_KOKORO, KOKORO_SCRIPT, VOICE_HOME, needs, reel, temp } from './supp
 const python = path.join(VOICE_HOME, 'kokoro', '.venv', 'bin', 'python')
 const batch = (jobs) => spawnSync(python, [KOKORO_SCRIPT, '--home', VOICE_HOME, '--batch', jobs], { encoding: 'utf8', env: { ...process.env, ...reel.KOKORO_ENV } })
 
-test('kokoro-say.py --batch works against the real environment', { skip: needs(HAS_KOKORO, 'Kokoro (grimoire-voice\'s /talk setup)'), timeout: 300000 }, () => {
+test('kokoro-say.py --batch works against the real environment', { skip: needs(HAS_KOKORO, 'Kokoro (grimoire-voice\'s /talk setup kokoro)'), timeout: 300000 }, () => {
   const dir = temp('kokoro')
   const jobs = path.join(dir, 'jobs.json')
   writeFileSync(jobs, JSON.stringify([
