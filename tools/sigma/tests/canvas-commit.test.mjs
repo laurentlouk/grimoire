@@ -202,12 +202,16 @@ test('a hub with other staged changes: sigma canvas refuses and writes nothing; 
   const refusal = `the hub has other staged changes (notes.md): commit or unstage them, then run again`
   assert.deepEqual(canvasCli(hub, '--pr', 'home-warmer', '--write', '--commit'), [1, '', `sigma canvas: ${refusal}; nothing written\n`])
   assert.deepEqual(differing(design, main), [])
-  // Merged: the refresh draws main's new home, and leaves the commit to the owner.
+  // Merged, its branch kept: the refresh draws main's new home, and leaves the commit to the owner.
   git(app, 'checkout', '-q', 'main')
   git(app, 'merge', '-q', '--no-ff', '-m', 'merge home-warmer', 'home-warmer')
-  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, WARMER) }) })
+  const calls = []
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, WARMER), gh: fakeGh([{ number: 9, state: 'MERGED' }], calls) }) })
   assert.equal(report.status, 'done', report.message)
   assert.deepEqual(report.commit, { refused: `${refusal}: the canvas is written, not committed` })
+  // gh, asked in the app repo, says its PR merged: its pictures go, though the branch is still here.
+  assert.deepEqual(calls, [{ args: ['pr', 'list', '--state', 'all', '--head', 'home-warmer', '--json', 'state,mergedAt,headRefOid,number'], cwd: app }])
+  assert.deepEqual(report.pictures, [{ name: 'mobile', deleted: ['home-warmer'] }])
   assert.deepEqual(differing(design, main), HOME_FILES)
   assert.equal(git(hub, 'rev-parse', 'HEAD'), head)
   assert.equal(git(hub, 'diff', '--cached', '--name-only'), 'notes.md')

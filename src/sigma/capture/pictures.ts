@@ -23,13 +23,19 @@
 //  `feature.json`). Such a name is read as the one branch, local or on a remote, whose safe name it
 //  is, and moved to that branch's folder; as itself when no branch has it (its branch is gone). One
 //  that two live branches could have written is left where it is, named in a note, never deleted.
-//  Deleting a done feature's pictures is `sigma baseline --refresh`'s (spec D6, `deleteDonePictures`):
-//  done means its branch is merged into main, or no longer exists here nor on a remote.
+//  Deleting a done feature's pictures is `sigma baseline --refresh`'s (spec D6, `deleteDonePictures`).
+//  A branch is done when GitHub says its latest PR merged or was closed (`gh pr list --state all
+//  --head <branch>`): a squash merge leaves no ancestry, and a branch cut from main and not yet
+//  committed to is an ancestor of main, so ancestry alone never deletes. A branch with no PR is
+//  kept. Without gh (not installed, signed out, not a GitHub remote, a failed call) only a branch
+//  gone here and on every remote is done; each other one is kept with a note. A detached HEAD is
+//  done when its commit is gone, or is on main. Never done: the feature checked out now, and main.
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import type { GhRunner } from '../gate/others.ts'
 import { byCodePoint } from '../types.ts'
 
 /** The two kinds of picture a capture takes, each its own folder: `images/<hash>.png`, `clips/<hash>.mp4`. */
@@ -233,45 +239,102 @@ export function useFeaturePictures(root: string, captureDir: string): string | n
   return feature
 }
 
-/** Whether `feature` is done in the repo at `root`: its branch merged into `ref`, or gone here and on every remote; a detached commit on `ref`, or gone. */
-export function featureDone(root: string, feature: string, ref: string): boolean {
-  if (feature.startsWith('detached:')) {
-    const commit = feature.slice('detached:'.length)
-    if (!/^[0-9a-f]{4,40}$/.test(commit)) return false
-    const resolved = picturesGit(root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`])
-    return resolved === null || resolved === '' || picturesGitOk(root, ['merge-base', '--is-ancestor', resolved, ref])
+/** What `gh pr list` is asked of a branch: every PR whose head it is, open, merged or closed. */
+const featurePrsArgs = (branch: string): string[] => ['pr', 'list', '--state', 'all', '--head', branch, '--json', 'state,mergedAt,headRefOid,number']
+
+/** Whether a feature is done, and when it cannot be told, the note saying why it is kept. */
+export type FeatureVerdict = { done: boolean; note: string | null }
+
+const cannotTell = (branch: string, why: string): FeatureVerdict => ({ done: false, note: `kept ${branch}: cannot tell whether it merged (${why}); delete the branch or install gh` })
+
+/** What GitHub says of `branch`'s PRs: the latest one's state (null when it has none), or why gh could not tell. */
+async function latestPrState(gh: GhRunner, root: string, branch: string): Promise<{ state: string | null } | { failed: string }> {
+  let result
+  try {
+    result = await gh(featurePrsArgs(branch), root)
+  } catch (error) {
+    return { failed: `gh failed: ${error instanceof Error ? error.message : String(error)}` }
   }
-  const refs = [`refs/heads/${feature}`, ...picturesRemotesOf(root).map((name) => `refs/remotes/${name}/${feature}`)].filter((name) => picturesGitOk(root, ['show-ref', '--verify', '--quiet', name]))
-  return refs.every((name) => picturesGitOk(root, ['merge-base', '--is-ancestor', name, ref]))
+  if (result.missing) return { failed: 'no gh' }
+  if (result.code !== 0) return { failed: `gh failed: ${result.stderr.trim().split('\n')[0] || `exit ${result.code ?? 'signal'}`}` }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(result.stdout)
+  } catch {
+    parsed = null
+  }
+  if (!Array.isArray(parsed)) return { failed: 'gh failed: its answer is not a list of PRs' }
+  let latest: { number: number; state: string } | null = null
+  for (const value of parsed) {
+    const entry = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null
+    const number = entry?.['number']
+    const state = entry?.['state']
+    if (typeof number !== 'number' || typeof state !== 'string') continue
+    if (latest === null || number > latest.number) latest = { number, state }
+  }
+  return { state: latest?.state ?? null }
 }
 
 /**
- * Deletes the pictures of each done feature in `captureDir` (`featureDone`, against `ref`): its
- * folder under `features/`, and `images/`, `clips/` and `pictures.json` when it is the one capturing.
- * `ref`'s own pictures are never deleted. The deleted features, sorted, and notes on what was kept and why.
+ * Whether `feature` is done in the repo at `root`. Never `ref` (main) nor the feature checked out
+ * now. A detached commit: gone, or on `ref`. A branch: gone here and on every remote; else its latest
+ * PR merged or closed, as `gh` says (null: no gh). With no PR it is kept; when gh cannot answer, it
+ * is kept with a note, since ancestry alone never tells (a squash merge has none, a new branch has it).
  */
-export function deleteDonePictures(root: string, captureDir: string, ref: string): { deleted: string[]; notes: string[] } {
+export async function featureDone(root: string, feature: string, ref: string, gh: GhRunner | null): Promise<FeatureVerdict> {
+  const kept: FeatureVerdict = { done: false, note: null }
+  if (feature === ref || feature === featureOf(root)) return kept
+  if (feature.startsWith('detached:')) {
+    const commit = feature.slice('detached:'.length)
+    if (!/^[0-9a-f]{4,40}$/.test(commit)) return kept
+    const resolved = picturesGit(root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`])
+    return { done: resolved === null || resolved === '' || picturesGitOk(root, ['merge-base', '--is-ancestor', resolved, ref]), note: null }
+  }
+  const refs = [`refs/heads/${feature}`, ...picturesRemotesOf(root).map((name) => `refs/remotes/${name}/${feature}`)]
+  if (!refs.some((name) => picturesGitOk(root, ['show-ref', '--verify', '--quiet', name]))) return { done: true, note: null }
+  if (gh === null) return cannotTell(feature, 'no gh')
+  const latest = await latestPrState(gh, root, feature)
+  if ('failed' in latest) return cannotTell(feature, latest.failed)
+  return { done: latest.state === 'MERGED' || latest.state === 'CLOSED', note: null }
+}
+
+/**
+ * Deletes the pictures of each done feature in `captureDir` (`featureDone`, against `ref`, asking
+ * `gh`): its folder under `features/`, and `images/`, `clips/` and `pictures.json` when it is the one
+ * capturing. `ref`'s own pictures, and the checked-out feature's, are never deleted. The deleted
+ * features, sorted, and notes on what was kept and why.
+ */
+export async function deleteDonePictures(root: string, captureDir: string, ref: string, gh: GhRunner | null): Promise<{ deleted: string[]; notes: string[] }> {
   if (picturesGit(root, ['rev-parse', '--git-dir']) === null) return { deleted: [], notes: [`${root} is not in a git repository: no feature can be known done, so no picture is deleted`] }
   const unresolved = settlePictures(captureDir, legacyNamesIn(root))
   const deleted: string[] = []
-  const done = (feature: string): boolean => feature !== ref && featureDone(root, feature, ref)
+  const verdicts = new Map<string, FeatureVerdict>()
+  const done = async (feature: string): Promise<boolean> => {
+    let verdict = verdicts.get(feature)
+    if (verdict === undefined) {
+      verdict = await featureDone(root, feature, ref, gh)
+      verdicts.set(feature, verdict)
+    }
+    return verdict.done
+  }
   for (const name of featureFoldersIn(captureDir)) {
     const dir = path.join(captureDir, FEATURES_FOLDER, name)
     const feature = featureFieldOf(readPicturesJson(path.join(dir, FEATURE_FILE)))
-    if (feature === null || !done(feature)) continue
+    if (feature === null || !(await done(feature))) continue
     rmSync(dir, { recursive: true, force: true })
     deleted.push(feature)
   }
   const live = livePictures(captureDir)
-  if (live !== null && done(live)) {
+  if (live !== null && (await done(live))) {
     // pictures.json last: a run that stops before it deletes them again.
     for (const folder of PICTURE_FOLDERS) rmSync(path.join(captureDir, folder), { recursive: true, force: true })
     rmSync(path.join(captureDir, PICTURES_FILE), { force: true })
     deleted.push(live)
   }
   dropEmptyFeatures(captureDir)
-  const notes = unresolved.map(({ folder, features }) => `${FEATURES_FOLDER}/${folder} was written before folders were per branch, by one of ${features.join(', ')}: kept; delete it by hand once they are done`)
-  return { deleted: [...new Set(deleted)].sort(byCodePoint), notes }
+  const kept = [...verdicts.values()].flatMap((verdict) => (verdict.note === null ? [] : [verdict.note])).sort(byCodePoint)
+  const legacy = unresolved.map(({ folder, features }) => `${FEATURES_FOLDER}/${folder} was written before folders were per branch, by one of ${features.join(', ')}: kept; delete it by hand once they are done`)
+  return { deleted: [...new Set(deleted)].sort(byCodePoint), notes: [...kept, ...legacy] }
 }
 
 /** A manifest's picture, when its file is in the capture folder's `images/`: what a board can still show. */

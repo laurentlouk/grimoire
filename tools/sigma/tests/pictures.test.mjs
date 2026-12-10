@@ -1,10 +1,10 @@
 // grimoire · tests for a capture folder's pictures, kept by feature (capture/pictures.ts): one folder
 // per branch, unique even when two branches share a safe name; a switch that stops part way repaired
 // by the next one; a detached HEAD; a run outside git; folders written with the old names moved; and
-// the refresh's cleanup, which deletes the pictures of a done feature (its branch merged into main or
-// gone) and keeps a live one's and main's.
+// the refresh's cleanup, which deletes the pictures of a done feature (its latest PR merged or closed,
+// as gh says; or its branch gone everywhere) and keeps an open one's, the checked-out one's and main's.
 //   Run:  node tools/sigma/tests/pictures.test.mjs
-// Real git repos in temporary folders; no capture, no device.
+// Real git repos in temporary folders; gh is a fake; no capture, no device.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -39,6 +39,19 @@ function branch(root, name) {
   git(root, 'checkout', '-q', 'main')
 }
 
+/**
+ * A gh that answers `gh pr list --state all --head <branch>` from `prs` (each branch's PRs, none when
+ * it names none), and records each call's arguments and folder in `calls`.
+ */
+const ghSaying = (prs, calls = []) => async (args, cwd) => {
+  calls.push({ args, cwd })
+  return { code: 0, stdout: JSON.stringify(prs[args[args.indexOf('--head') + 1]] ?? []), stderr: '', missing: false }
+}
+/** A gh that is not installed. */
+const noGh = async () => ({ code: null, stdout: '', stderr: '', missing: true })
+const PR_LIST = (branch) => ['pr', 'list', '--state', 'all', '--head', branch, '--json', 'state,mergedAt,headRefOid,number']
+const cannotTell = (branch, why = 'no gh') => `kept ${branch}: cannot tell whether it merged (${why}); delete the branch or install gh`
+
 /** A picture the capture took, into `images/` (or `clips/`). */
 const take = (dir, file, folder = 'images') => {
   mkdirSync(path.join(dir, folder), { recursive: true })
@@ -71,7 +84,7 @@ test('a feature is its exact branch, a detached HEAD its commit, and none outsid
   assert.notEqual(sigma.featureFolder('a/b'), sigma.featureFolder('a-b'))
 })
 
-test('two branches whose names collapse to one safe name keep their pictures apart, and deleting one feature’s leaves the other’s', () => {
+test('two branches whose names collapse to one safe name keep their pictures apart, and deleting one feature’s leaves the other’s', async () => {
   const { root, dir } = repo()
   branch(root, 'a/b')
   branch(root, 'a-b')
@@ -88,9 +101,8 @@ test('two branches whose names collapse to one safe name keep their pictures apa
   assert.deepEqual(filesUnder(dir), [`features/${dash}/feature.json`, `features/${dash}/images/dash.png`, `features/${slash}/feature.json`, `features/${slash}/images/slash.png`, 'pictures.json'].sort())
   assert.deepEqual(json(path.join(dir, 'features', slash, 'feature.json')), { version: 1, feature: 'a/b' })
   assert.deepEqual(json(path.join(dir, 'pictures.json')), { version: 2, feature: 'main' })
-  // `a-b` merged into main: its pictures go, `a/b`'s stay.
-  git(root, 'merge', '-q', '--no-ff', '-m', 'merge a-b', 'a-b')
-  assert.deepEqual(sigma.deleteDonePictures(root, dir, 'main'), { deleted: ['a-b'], notes: [] })
+  // `a-b`'s PR merged (gh says so): its pictures go, `a/b`'s stay.
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', ghSaying({ 'a-b': [{ number: 4, state: 'MERGED' }] })), { deleted: ['a-b'], notes: [] })
   assert.deepEqual(filesUnder(dir), [`features/${slash}/feature.json`, `features/${slash}/images/slash.png`, 'pictures.json'])
 })
 
@@ -130,7 +142,7 @@ test('a switch that stopped part way is finished by the next one: every picture 
   assert.deepEqual(filesUnder(path.join(dir, 'features')), [`${two}/feature.json`, `${two}/images/two-a.png`, `${two}/images/two-b.png`])
 })
 
-test('folders written with the old names are moved to their branch’s folder; one two branches could have written is left, named in a note, and never deleted', () => {
+test('folders written with the old names are moved to their branch’s folder; one two branches could have written is left, named in a note, and never deleted', async () => {
   const { root, dir } = repo()
   for (const name of ['pill-red', 'feat/x', 'a/b', 'a-b']) branch(root, name)
   // As slice 2 wrote them: pictures.json version 1 naming a safe name, folders by safe name alone, no feature.json.
@@ -152,49 +164,115 @@ test('folders written with the old names are moved to their branch’s folder; o
   ].sort())
   assert.deepEqual(json(path.join(dir, 'features', folderOf('feat-x', 'feat/x'), 'feature.json')), { version: 1, feature: 'feat/x' })
   // The refresh deletes the gone branch's; `a-b` (from `a/b` or `a-b`, both alive) is kept, saying so.
-  assert.deepEqual(sigma.deleteDonePictures(root, dir, 'main'), {
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', ghSaying({})), {
     deleted: ['gone-one'],
     notes: ['features/a-b was written before folders were per branch, by one of a-b, a/b: kept; delete it by hand once they are done'],
   })
   assert.equal(existsSync(path.join(dir, 'features', 'a-b', 'images', 'ab.png')), true)
 })
 
-test('the cleanup deletes a merged branch’s and a gone branch’s pictures, the live ones too when their feature is done; it keeps an open branch’s, one on a remote only, and main’s', () => {
-  const { root, dir } = repo()
-  for (const name of ['merged', 'gone', 'open', 'remote-only', 'live-done']) branch(root, name)
-  const visit = (name, file) => {
+/** Visits each branch in turn, each taking one picture: the last one visited is the one capturing. */
+function visitAll(root, dir, names) {
+  for (const name of names) {
     git(root, 'checkout', '-q', name)
     sigma.useFeaturePictures(root, dir)
-    take(dir, file)
+    take(dir, `${name}.png`)
   }
-  visit('main', 'main.png')
-  visit('merged', 'merged.png')
-  visit('gone', 'gone.png')
-  visit('open', 'open.png')
-  visit('remote-only', 'remote.png')
-  visit('live-done', 'live.png')
+}
+
+test('with gh, a feature is done when its latest PR is merged or closed, squash-merged with its branch kept included; an open PR, a branch with no PR and main keep theirs', async () => {
+  const { root, dir } = repo()
+  for (const name of ['squashed', 'closed', 'open', 'reopened', 'gone', 'remote-only']) branch(root, name)
+  // Cut from main, no commit of its own: an ancestor of main, yet live.
+  git(root, 'branch', 'empty', 'main')
+  visitAll(root, dir, ['main', 'closed', 'open', 'reopened', 'empty', 'gone', 'remote-only', 'squashed'])
   git(root, 'checkout', '-q', 'main')
-  git(root, 'merge', '-q', '--no-ff', '-m', 'merge merged', 'merged')
-  git(root, 'merge', '-q', '--no-ff', '-m', 'merge live-done', 'live-done')
+  // Squash-merged: main gains the change as a commit of its own, and the branch stays.
+  writeFileSync(path.join(root, 'squashed.txt'), 'squashed')
+  git(root, 'add', '.')
+  git(root, 'commit', '-qm', 'squashed (#1)')
   git(root, 'branch', '-q', '-D', 'gone')
-  // On the remote only: its local branch deleted, its remote-tracking ref left.
   git(root, 'remote', 'add', 'origin', path.join(root, '..', 'nowhere.git'))
   git(root, 'update-ref', 'refs/remotes/origin/remote-only', git(root, 'rev-parse', 'remote-only'))
   git(root, 'branch', '-q', '-D', 'remote-only')
-  // live-done is the one capturing (pictures.json names it), and it is done.
-  assert.deepEqual(json(path.join(dir, 'pictures.json')), { version: 2, feature: 'live-done' })
-  assert.deepEqual(sigma.deleteDonePictures(root, dir, 'main'), { deleted: ['gone', 'live-done', 'merged'], notes: [] })
+  const calls = []
+  const gh = ghSaying(
+    {
+      squashed: [{ number: 1, state: 'MERGED', mergedAt: '2026-12-09T10:00:00Z', headRefOid: git(root, 'rev-parse', 'squashed') }],
+      closed: [{ number: 2, state: 'CLOSED', mergedAt: null }],
+      open: [{ number: 3, state: 'OPEN', mergedAt: null }],
+      reopened: [{ number: 5, state: 'OPEN', mergedAt: null }, { number: 4, state: 'CLOSED', mergedAt: null }],
+      'remote-only': [{ number: 6, state: 'OPEN', mergedAt: null }],
+    },
+    calls,
+  )
+  // squashed is the one capturing (pictures.json names it), and it is done.
+  assert.deepEqual(json(path.join(dir, 'pictures.json')), { version: 2, feature: 'squashed' })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', gh), { deleted: ['closed', 'gone', 'squashed'], notes: [] })
   assert.deepEqual(filesUnder(dir), [
+    `features/${folderOf('empty', 'empty')}/feature.json`,
+    `features/${folderOf('empty', 'empty')}/images/empty.png`,
     `features/${folderOf('main', 'main')}/feature.json`,
     `features/${folderOf('main', 'main')}/images/main.png`,
     `features/${folderOf('open', 'open')}/feature.json`,
     `features/${folderOf('open', 'open')}/images/open.png`,
     `features/${folderOf('remote-only', 'remote-only')}/feature.json`,
-    `features/${folderOf('remote-only', 'remote-only')}/images/remote.png`,
-  ])
+    `features/${folderOf('remote-only', 'remote-only')}/images/remote-only.png`,
+    `features/${folderOf('reopened', 'reopened')}/feature.json`,
+    `features/${folderOf('reopened', 'reopened')}/images/reopened.png`,
+  ].sort())
+  // gh is asked in the app repo, once per branch that exists; never of main, nor of a branch gone everywhere.
+  assert.deepEqual(calls.map((call) => call.cwd), calls.map(() => root))
+  assert.deepEqual(calls.map((call) => call.args).sort(), ['closed', 'empty', 'open', 'remote-only', 'reopened', 'squashed'].map(PR_LIST))
 })
 
-test('a detached HEAD’s pictures are kept until its commit is on main, then deleted', () => {
+test('without gh, only a branch gone everywhere is done: a merged or empty branch is kept, with a note saying why', async () => {
+  for (const gh of [null, noGh]) {
+    const { root, dir } = repo()
+    for (const name of ['merged', 'gone']) branch(root, name)
+    git(root, 'branch', 'empty', 'main')
+    visitAll(root, dir, ['merged', 'empty', 'gone'])
+    git(root, 'checkout', '-q', 'main')
+    git(root, 'merge', '-q', '--no-ff', '-m', 'merge merged', 'merged')
+    git(root, 'branch', '-q', '-D', 'gone')
+    assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', gh), { deleted: ['gone'], notes: [cannotTell('empty'), cannotTell('merged')] })
+    assert.deepEqual(filesUnder(path.join(dir, 'features')), [`${folderOf('empty', 'empty')}/feature.json`, `${folderOf('empty', 'empty')}/images/empty.png`, `${folderOf('merged', 'merged')}/feature.json`, `${folderOf('merged', 'merged')}/images/merged.png`])
+  }
+})
+
+test('a gh that fails or throws falls back to the safe side: nothing it cannot judge is deleted, and the run goes on', async () => {
+  const { root, dir } = repo()
+  for (const name of ['shipped', 'gone']) branch(root, name)
+  visitAll(root, dir, ['shipped', 'gone'])
+  git(root, 'checkout', '-q', 'main')
+  git(root, 'branch', '-q', '-D', 'gone')
+  const failing = async () => ({ code: 1, stdout: '', stderr: 'HTTP 401: Bad credentials\nmore', missing: false })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', failing), { deleted: ['gone'], notes: [cannotTell('shipped', 'gh failed: HTTP 401: Bad credentials')] })
+  const throwing = async () => {
+    throw new Error('spawn failed')
+  }
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', throwing), { deleted: [], notes: [cannotTell('shipped', 'gh failed: spawn failed')] })
+  const garbled = async () => ({ code: 0, stdout: 'not json', stderr: '', missing: false })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', garbled), { deleted: [], notes: [cannotTell('shipped', 'gh failed: its answer is not a list of PRs')] })
+  assert.deepEqual(filesUnder(path.join(dir, 'features')), [`${folderOf('shipped', 'shipped')}/feature.json`, `${folderOf('shipped', 'shipped')}/images/shipped.png`])
+})
+
+test('the feature checked out now is never done, even when gh says its PR merged', async () => {
+  const { root, dir } = repo()
+  branch(root, 'shipped')
+  git(root, 'checkout', '-q', 'shipped')
+  sigma.useFeaturePictures(root, dir)
+  take(dir, 'shipped.png')
+  const merged = ghSaying({ shipped: [{ number: 7, state: 'MERGED' }] })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', merged), { deleted: [], notes: [] })
+  assert.deepEqual(filesUnder(dir), ['images/shipped.png', 'pictures.json'])
+  // Checked out elsewhere, it is done.
+  git(root, 'checkout', '-q', 'main')
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', merged), { deleted: ['shipped'], notes: [] })
+  assert.deepEqual(filesUnder(dir), [])
+})
+
+test('a detached HEAD’s pictures are kept until its commit is on main and no longer checked out, then deleted', async () => {
   const { root, dir } = repo()
   branch(root, 'probe')
   git(root, 'checkout', '-q', '--detach', 'probe')
@@ -205,19 +283,26 @@ test('a detached HEAD’s pictures are kept until its commit is on main, then de
   git(root, 'checkout', '-q', 'main')
   sigma.useFeaturePictures(root, dir)
   const folder = folderOf(`detached-${commit}`, `detached:${commit}`)
-  assert.deepEqual(sigma.deleteDonePictures(root, dir, 'main'), { deleted: [], notes: [] })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', noGh), { deleted: [], notes: [] })
   assert.deepEqual(filesUnder(path.join(dir, 'features')), [`${folder}/feature.json`, `${folder}/images/probe.png`])
   git(root, 'merge', '-q', '--ff-only', commit)
-  assert.deepEqual(sigma.deleteDonePictures(root, dir, 'main'), { deleted: [`detached:${commit}`], notes: [] })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', noGh), { deleted: [`detached:${commit}`], notes: [] })
   assert.equal(existsSync(path.join(dir, 'features')), false)
+  // Detached at a commit of main, and checked out: live, so kept.
+  git(root, 'checkout', '-q', '--detach', 'main')
+  const here = git(root, 'rev-parse', 'HEAD')
+  assert.equal(sigma.useFeaturePictures(root, dir), `detached:${here}`)
+  take(dir, 'here.png')
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', noGh), { deleted: [], notes: [] })
+  assert.deepEqual(filesUnder(dir), ['images/here.png', 'pictures.json'])
 })
 
-test('outside git, a capture’s pictures are left where they are, and the cleanup deletes nothing, saying why', () => {
+test('outside git, a capture’s pictures are left where they are, and the cleanup deletes nothing, saying why', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'sigma-no-git-'))
   const dir = path.join(root, 'captures')
   take(dir, 'a.png')
   assert.equal(sigma.useFeaturePictures(root, dir), null)
   assert.deepEqual(filesUnder(dir), ['images/a.png'])
-  assert.deepEqual(sigma.deleteDonePictures(root, dir, 'main'), { deleted: [], notes: [`${root} is not in a git repository: no feature can be known done, so no picture is deleted`] })
+  assert.deepEqual(await sigma.deleteDonePictures(root, dir, 'main', noGh), { deleted: [], notes: [`${root} is not in a git repository: no feature can be known done, so no picture is deleted`] })
   assert.deepEqual(filesUnder(dir), ['images/a.png'])
 })

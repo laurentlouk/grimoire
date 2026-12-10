@@ -896,6 +896,7 @@ async function baselineMain(args: string[]): Promise<number> {
         capture: captureCommand,
         now: () => new Date(),
         log: (line) => process.stderr.write(`sigma baseline: ${line}\n`),
+        gh: realGh,
       })
       for (const note of report.notes) process.stderr.write(`sigma baseline: note: ${note}\n`)
       for (const app of report.apps) process.stdout.write(`${refreshLine(app, ref)}\n`)

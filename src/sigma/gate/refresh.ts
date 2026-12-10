@@ -26,8 +26,9 @@
 //     its canvas (`sigma/design/<app>/`, once `sigma init` wrote it) is drawn again from main's
 //     baseline, by tree hash (canvas/rewrite.ts): what main changed is rewritten, and a PR committed
 //     with a yes and then closed unmerged is drawn back to main. Then the pictures of each done
-//     feature are deleted (capture/pictures.ts): its branch merged into the ref, or gone here and on
-//     every remote; the ref's own are kept. Last, one local hub commit when anything under the design
+//     feature are deleted (capture/pictures.ts): its latest PR merged or closed, as gh says, or its
+//     branch gone here and on every remote; the ref's own and the checked-out feature's are kept.
+//     Last, one local hub commit when anything under the design
 //     folder changed, naming each app's commit and the ref (canvas/commit.ts); none when nothing did.
 //  What the refresh never sees: a change outside the app's code, such as the hub's capture config or
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
@@ -40,6 +41,7 @@ import type { CdnFetch } from '../canvas/cdn.ts'
 import { commitCanvas, type DrawnApp, type HubCommit } from '../canvas/commit.ts'
 import { canvasChanges, designDirOf, readCanvasRecord, type CanvasRewrite } from '../canvas/rewrite.ts'
 import { deleteDonePictures } from '../capture/pictures.ts'
+import type { GhRunner } from './others.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
 import { captureResumingOnce, captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
@@ -83,6 +85,8 @@ export type RefreshOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Reads the asset CDN's images the baseline's tree hashes cover; Node's own by default. */
   fetch?: CdnFetch
+  /** Asks GitHub whether a feature's PR merged or closed (`deleteDonePictures`); none: only a branch gone everywhere is done. */
+  gh?: GhRunner | null
 }
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
@@ -167,7 +171,7 @@ async function settleCanvas(hub: { hub: string; design: string; out: string }, a
       report.canvas.push({ name: app.name, ...rewrite })
       if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
     }
-    const pictures = deleteDonePictures(app.root, app.captureDir, options.ref)
+    const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
     if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
     report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
   }

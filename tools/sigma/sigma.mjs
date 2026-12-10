@@ -11584,8 +11584,13 @@ async function takeGateLock(options
 //  `feature.json`). Such a name is read as the one branch, local or on a remote, whose safe name it
 //  is, and moved to that branch's folder; as itself when no branch has it (its branch is gone). One
 //  that two live branches could have written is left where it is, named in a note, never deleted.
-//  Deleting a done feature's pictures is `sigma baseline --refresh`'s (spec D6, `deleteDonePictures`):
-//  done means its branch is merged into main, or no longer exists here nor on a remote.
+//  Deleting a done feature's pictures is `sigma baseline --refresh`'s (spec D6, `deleteDonePictures`).
+//  A branch is done when GitHub says its latest PR merged or was closed (`gh pr list --state all
+//  --head <branch>`): a squash merge leaves no ancestry, and a branch cut from main and not yet
+//  committed to is an ancestor of main, so ancestry alone never deletes. A branch with no PR is
+//  kept. Without gh (not installed, signed out, not a GitHub remote, a failed call) only a branch
+//  gone here and on every remote is done; each other one is kept with a note. A detached HEAD is
+//  done when its commit is gone, or is on main. Never done: the feature checked out now, and main.
 
 
 /** The two kinds of picture a capture takes, each its own folder: `images/<hash>.png`, `clips/<hash>.mp4`. */
@@ -11779,45 +11784,99 @@ function useFeaturePictures(root, captureDir) {
   return feature
 }
 
-/** Whether `feature` is done in the repo at `root`: its branch merged into `ref`, or gone here and on every remote; a detached commit on `ref`, or gone. */
-function featureDone(root, feature, ref) {
-  if (feature.startsWith('detached:')) {
-    const commit = feature.slice('detached:'.length)
-    if (!/^[0-9a-f]{4,40}$/.test(commit)) return false
-    const resolved = picturesGit(root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`])
-    return resolved === null || resolved === '' || picturesGitOk(root, ['merge-base', '--is-ancestor', resolved, ref])
+/** What `gh pr list` is asked of a branch: every PR whose head it is, open, merged or closed. */
+const featurePrsArgs = (branch) => ['pr', 'list', '--state', 'all', '--head', branch, '--json', 'state,mergedAt,headRefOid,number']
+
+const cannotTell = (branch, why) => ({ done: false, note: `kept ${branch}: cannot tell whether it merged (${why}); delete the branch or install gh` })
+
+/** What GitHub says of `branch`'s PRs: the latest one's state (null when it has none), or why gh could not tell. */
+async function latestPrState(gh, root, branch) {
+  let result
+  try {
+    result = await gh(featurePrsArgs(branch), root)
+  } catch (error) {
+    return { failed: `gh failed: ${error instanceof Error ? error.message : String(error)}` }
   }
-  const refs = [`refs/heads/${feature}`, ...picturesRemotesOf(root).map((name) => `refs/remotes/${name}/${feature}`)].filter((name) => picturesGitOk(root, ['show-ref', '--verify', '--quiet', name]))
-  return refs.every((name) => picturesGitOk(root, ['merge-base', '--is-ancestor', name, ref]))
+  if (result.missing) return { failed: 'no gh' }
+  if (result.code !== 0) return { failed: `gh failed: ${result.stderr.trim().split('\n')[0] || `exit ${result.code ?? 'signal'}`}` }
+  let parsed
+  try {
+    parsed = JSON.parse(result.stdout)
+  } catch {
+    parsed = null
+  }
+  if (!Array.isArray(parsed)) return { failed: 'gh failed: its answer is not a list of PRs' }
+  let latest = null
+  for (const value of parsed) {
+    const entry = typeof value === 'object' && value !== null ? (value) : null
+    const number = entry?.['number']
+    const state = entry?.['state']
+    if (typeof number !== 'number' || typeof state !== 'string') continue
+    if (latest === null || number > latest.number) latest = { number, state }
+  }
+  return { state: latest?.state ?? null }
 }
 
 /**
- * Deletes the pictures of each done feature in `captureDir` (`featureDone`, against `ref`): its
- * folder under `features/`, and `images/`, `clips/` and `pictures.json` when it is the one capturing.
- * `ref`'s own pictures are never deleted. The deleted features, sorted, and notes on what was kept and why.
+ * Whether `feature` is done in the repo at `root`. Never `ref` (main) nor the feature checked out
+ * now. A detached commit: gone, or on `ref`. A branch: gone here and on every remote; else its latest
+ * PR merged or closed, as `gh` says (null: no gh). With no PR it is kept; when gh cannot answer, it
+ * is kept with a note, since ancestry alone never tells (a squash merge has none, a new branch has it).
  */
-function deleteDonePictures(root, captureDir, ref) {
+async function featureDone(root, feature, ref, gh) {
+  const kept = { done: false, note: null }
+  if (feature === ref || feature === featureOf(root)) return kept
+  if (feature.startsWith('detached:')) {
+    const commit = feature.slice('detached:'.length)
+    if (!/^[0-9a-f]{4,40}$/.test(commit)) return kept
+    const resolved = picturesGit(root, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`])
+    return { done: resolved === null || resolved === '' || picturesGitOk(root, ['merge-base', '--is-ancestor', resolved, ref]), note: null }
+  }
+  const refs = [`refs/heads/${feature}`, ...picturesRemotesOf(root).map((name) => `refs/remotes/${name}/${feature}`)]
+  if (!refs.some((name) => picturesGitOk(root, ['show-ref', '--verify', '--quiet', name]))) return { done: true, note: null }
+  if (gh === null) return cannotTell(feature, 'no gh')
+  const latest = await latestPrState(gh, root, feature)
+  if ('failed' in latest) return cannotTell(feature, latest.failed)
+  return { done: latest.state === 'MERGED' || latest.state === 'CLOSED', note: null }
+}
+
+/**
+ * Deletes the pictures of each done feature in `captureDir` (`featureDone`, against `ref`, asking
+ * `gh`): its folder under `features/`, and `images/`, `clips/` and `pictures.json` when it is the one
+ * capturing. `ref`'s own pictures, and the checked-out feature's, are never deleted. The deleted
+ * features, sorted, and notes on what was kept and why.
+ */
+async function deleteDonePictures(root, captureDir, ref, gh) {
   if (picturesGit(root, ['rev-parse', '--git-dir']) === null) return { deleted: [], notes: [`${root} is not in a git repository: no feature can be known done, so no picture is deleted`] }
   const unresolved = settlePictures(captureDir, legacyNamesIn(root))
   const deleted = []
-  const done = (feature) => feature !== ref && featureDone(root, feature, ref)
+  const verdicts = new Map()
+  const done = async (feature) => {
+    let verdict = verdicts.get(feature)
+    if (verdict === undefined) {
+      verdict = await featureDone(root, feature, ref, gh)
+      verdicts.set(feature, verdict)
+    }
+    return verdict.done
+  }
   for (const name of featureFoldersIn(captureDir)) {
     const dir = path.join(captureDir, FEATURES_FOLDER, name)
     const feature = featureFieldOf(readPicturesJson(path.join(dir, FEATURE_FILE)))
-    if (feature === null || !done(feature)) continue
+    if (feature === null || !(await done(feature))) continue
     rmSync(dir, { recursive: true, force: true })
     deleted.push(feature)
   }
   const live = livePictures(captureDir)
-  if (live !== null && done(live)) {
+  if (live !== null && (await done(live))) {
     // pictures.json last: a run that stops before it deletes them again.
     for (const folder of PICTURE_FOLDERS) rmSync(path.join(captureDir, folder), { recursive: true, force: true })
     rmSync(path.join(captureDir, PICTURES_FILE), { force: true })
     deleted.push(live)
   }
   dropEmptyFeatures(captureDir)
-  const notes = unresolved.map(({ folder, features }) => `${FEATURES_FOLDER}/${folder} was written before folders were per branch, by one of ${features.join(', ')}: kept; delete it by hand once they are done`)
-  return { deleted: [...new Set(deleted)].sort(byCodePoint), notes }
+  const kept = [...verdicts.values()].flatMap((verdict) => (verdict.note === null ? [] : [verdict.note])).sort(byCodePoint)
+  const legacy = unresolved.map(({ folder, features }) => `${FEATURES_FOLDER}/${folder} was written before folders were per branch, by one of ${features.join(', ')}: kept; delete it by hand once they are done`)
+  return { deleted: [...new Set(deleted)].sort(byCodePoint), notes: [...kept, ...legacy] }
 }
 
 /** A manifest's picture, when its file is in the capture folder's `images/`: what a board can still show. */
@@ -15163,8 +15222,9 @@ function commitCanvas(hub, apps, branch, changed) {
 //     its canvas (`sigma/design/<app>/`, once `sigma init` wrote it) is drawn again from main's
 //     baseline, by tree hash (canvas/rewrite.ts): what main changed is rewritten, and a PR committed
 //     with a yes and then closed unmerged is drawn back to main. Then the pictures of each done
-//     feature are deleted (capture/pictures.ts): its branch merged into the ref, or gone here and on
-//     every remote; the ref's own are kept. Last, one local hub commit when anything under the design
+//     feature are deleted (capture/pictures.ts): its latest PR merged or closed, as gh says, or its
+//     branch gone here and on every remote; the ref's own and the checked-out feature's are kept.
+//     Last, one local hub commit when anything under the design
 //     folder changed, naming each app's commit and the ref (canvas/commit.ts); none when nothing did.
 //  What the refresh never sees: a change outside the app's code, such as the hub's capture config or
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
@@ -15251,7 +15311,7 @@ async function settleCanvas(hub, apps, options, report) {
       report.canvas.push({ name: app.name, ...rewrite })
       if (!('skipped' in rewrite)) drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit })
     }
-    const pictures = deleteDonePictures(app.root, app.captureDir, options.ref)
+    const pictures = await deleteDonePictures(app.root, app.captureDir, options.ref, options.gh ?? null)
     if (pictures.deleted.length > 0) report.pictures.push({ name: app.name, deleted: pictures.deleted })
     report.notes.push(...pictures.notes.map((note) => `${app.name}: ${note}`))
   }
@@ -16214,6 +16274,7 @@ async function baselineMain(args) {
         capture: captureCommand,
         now: () => new Date(),
         log: (line) => process.stderr.write(`sigma baseline: ${line}\n`),
+        gh: realGh,
       })
       for (const note of report.notes) process.stderr.write(`sigma baseline: note: ${note}\n`)
       for (const app of report.apps) process.stdout.write(`${refreshLine(app, ref)}\n`)
@@ -16399,4 +16460,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e3c81abf9cb06eccf550b4b16f30fb7914e3b35544dc9c19f8e9a97c5d7e3a15 · body 95eb5177c1c6b5d072f46a10f68353e288f47ae5978d1bd8232faa8e31fb53f1 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 1b253634f7e9deb3db74bc4c21f3a10d6cd82350abbe1fe347eec9bc3246d559 · body 399df985dc4a500afa48e29f84cf3b51e10070e2d89cde2b93c883618f960a38 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

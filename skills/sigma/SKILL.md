@@ -209,7 +209,13 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - It captures the app whole only when reach cannot decide, and says why, as the gate does.
    - After a change to the hub's capture config or quarantine file, capture main whole and record the baseline again: no reach sees those.
    - **It is the canvas's safety net** (see "Commit the canvas", below). It draws each app's canvas again from main's baseline, by tree hash, then commits what changed in the hub, once.
-   - **It deletes the pictures of each done feature:** its branch is merged into main, or no longer exists here nor on a remote. It never deletes main's. Run `git fetch --prune` in the app repo first, so a branch deleted on the remote counts.
+   - **It deletes the pictures of each done feature.** How "done" is decided:
+     - **With gh (preferred):** a branch is done when its latest PR is merged or closed (`gh pr list --state all --head <branch>`, run in the app repo). A squash-merged branch you kept counts. An open PR, or a branch with no PR, is kept.
+     - **Without gh** (not installed, signed out, not a GitHub remote, or a failed call): only a branch gone here and on every remote is done. Each other branch is kept with the note `kept <branch>: cannot tell whether it merged (no gh); delete the branch or install gh`.
+     - **Ancestry alone never deletes.** A squash merge leaves none, and a branch just cut from main has it.
+     - **A detached HEAD** is done when its commit is gone, or is on main and not checked out.
+     - **Never done:** the feature the app repo has checked out now, and main's own pictures.
+     - Run `git fetch --prune` in the app repo first, so a branch deleted on the remote counts.
 2. **Commit everything on the PR's branch.** The gate refuses a dirty tree: the stamp certifies the committed tree.
 3. **Run the gate once, on the final tree.**
    - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
