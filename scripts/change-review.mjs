@@ -219,7 +219,8 @@ async function gather(root, { delta: deltaArg, base, checkouts = null }) {
   const items = parsed.delta ? deltaItems(parsed.delta, read, changeHash) : []
   // the rules of every map, on the working tree
   let rules = []
-  if (project.root && existsSync(project.dbPath)) {
+  // a set's index gone since graph_changes is built again by openIndex; a hub with no index has no rules
+  if (project.root && (existsSync(project.dbPath) || (project.checkouts.length && existsSync(project.hubDbPath)))) {
     const { openIndex } = await import(path.join(GRAPH, 'commands.mjs'))
     const db = await openIndex(project)
     const idx = loadFlowIndex(db)

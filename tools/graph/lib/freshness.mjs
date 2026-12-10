@@ -161,10 +161,13 @@ export function markUsed(project) {
   try { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'used'), '') } catch {}
 }
 // The set's folder, removed when it holds nothing but the `used` markUsed wrote: a set nothing seeded.
+// Checked again just before removing, so a seeder that has started since (a .tmp, a lock) keeps it.
 export function dropUnbuilt(project) {
   if (!(project.checkouts && project.checkouts.length)) return
   const dir = path.dirname(project.dbPath)
-  try { const f = readdirSync(dir); if (f.length === 1 && f[0] === 'used') rmSync(dir, { recursive: true, force: true }) } catch {}
+  const onlyUsed = () => { try { const f = readdirSync(dir); return f.length === 1 && f[0] === 'used' } catch { return false } }
+  if (!onlyUsed()) return
+  if (onlyUsed()) try { rmSync(dir, { recursive: true, force: true }) } catch {}
 }
 const mtime = (p) => { try { return statSync(p).mtimeMs } catch { return 0 } }
 function lastAlive(d) {
@@ -267,6 +270,11 @@ function stale(lock) {
   if (age > STALE_MS) return true
   if (!(pid > 0)) return age > 10_000 // unreadable pid: being written right now, unless it stays that way
   return !alive(pid)
+}
+
+// Is the index in dir locked by a live indexer? A lock whose holder died, or one too old, is not.
+export function lockHeld(dir) {
+  try { return stale(path.join(dir, 'index.lock')) === false } catch { return false }
 }
 
 // Temp files a crashed process left behind (they are uniquely named, so only litter).

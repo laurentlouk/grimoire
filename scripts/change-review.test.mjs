@@ -419,10 +419,11 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
         // the set's index removed between the seed and the read (a concurrent prune): built again
         const { loadProject } = await import('../tools/graph/lib/project.mjs')
         const { openIndex } = await import('../tools/graph/lib/commands.mjs')
+        const { runIndex } = await import('../tools/graph/lib/run.mjs')
         const pj = loadProject(P, { checkouts: { shop: W3 } })
         rmSync(path.dirname(pj.dbPath), { recursive: true, force: true })
-        const { probedIndexes } = await import('../tools/graph/lib/commands.mjs')
-        ok(probedIndexes().includes(pj.dbPath), 'the set was just probed: the next answer would skip its probe')
+        const { _probedIndexes } = await import('../tools/graph/lib/commands.mjs')
+        ok(_probedIndexes().includes(pj.dbPath), 'the set was just probed: the next answer would skip its probe')
         const db = await openIndex(pj, () => {})
         ok(db && existsSync(pj.dbPath), 'an index removed under the reader is seeded and indexed again, then opened')
         if (db) db.close()
@@ -431,11 +432,31 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
 
         // another process indexing the set while it is rebuilt: wait for its lock, bounded
         const setDir = path.dirname(pj.dbPath), lock = path.join(setDir, 'index.lock')
-        rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid))
-        setTimeout(() => rmSync(lock, { force: true }), 400)
-        const waited = await openIndex(pj, () => {}, { waitMs: 20_000 }).then((d) => d, (e) => e)
-        ok(waited && typeof waited.close === 'function', `a rebuild that finds the set's index busy waits for the lock, then builds and opens it (${waited && waited.message})`)
-        if (waited && typeof waited.close === 'function') waited.close()
+        // the lock is held until the waiter is seen polling, then released: the wait is exercised, never raced
+        const busyAgain = () => { rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid)) }
+        const opened = (d) => d && typeof d.close === 'function' && (d.close(), true)
+        busyAgain()
+        let polls = 0
+        const waited = await openIndex(pj, () => {}, { waitMs: 20_000, onWait: () => { polls++; rmSync(lock, { force: true }) } }).then((d) => d, (e) => e)
+        ok(opened(waited) && polls === 1, `a rebuild that finds the set's index busy waits for the lock, seen polling once, then builds and opens it (${polls} poll(s) ${waited && waited.message || ''})`)
+
+        // a holder killed mid-index leaves its lock: a dead pid is a released lock, never a wait to the end
+        const dead = spawnSync(process.execPath, ['-e', '0']).pid
+        busyAgain()
+        let deadPolls = 0
+        const t0 = Date.now()
+        const reaped = await openIndex(pj, () => {}, { waitMs: 20_000, onWait: () => { deadPolls++; writeFileSync(lock, String(dead)) } }).then((d) => d, (e) => e)
+        ok(opened(reaped) && deadPolls === 1 && Date.now() - t0 < 15_000, `a lock whose holder died is released at the next poll (${deadPolls} poll(s), ${Date.now() - t0} ms ${reaped && reaped.message || ''})`)
+
+        // the holder re-ran for the busy run's pending mark and left the index fresh: no second index
+        busyAgain()
+        const lines = []
+        const built = await openIndex(pj, (l) => lines.push(l), { waitMs: 20_000, onWait: async () => {
+          rmSync(lock, { force: true })
+          const r = await runIndex(P, { checkouts: { shop: W3 } }) // the other holder: clears the pending mark, indexes the set
+          if (r.error || r.busy) throw new Error(`the stand-in holder failed: ${r.error || 'busy'}`)
+        } }).then((d) => d, (e) => e)
+        ok(opened(built) && lines.includes('the other index built it meanwhile'), `a fresh index the holder built is opened without indexing it twice (${lines.slice(-3).join(' | ')} ${built && built.message || ''})`)
         rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid))
         const held = await openIndex(pj, () => {}, { waitMs: 300 }).then(() => null, (e) => e)
         ok(held && /another index of these checkouts is running/.test(held.message), `a lock still held past the wait is said, never "could not be built" (${held && held.message})`)
@@ -448,7 +469,7 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
 
         // a prune that removes a set forgets when it was probed
         const wSet = loadProject(P, { checkouts: { shop: W } })
-        ok(probedIndexes().includes(wSet.dbPath), 'the first worktree\'s set was probed in this process')
+        ok(_probedIndexes().includes(wSet.dbPath), 'the first worktree\'s set was probed in this process')
         const ago = new Date(Date.now() - 20 * 86_400_000)
         for (const f of readdirSync(path.dirname(wSet.dbPath))) utimesSync(path.join(path.dirname(wSet.dbPath), f), ago, ago)
         utimesSync(path.dirname(wSet.dbPath), ago, ago)
@@ -457,7 +478,7 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
           rmSync(W4, { recursive: true, force: true })
           git(SHOP, 'worktree', 'add', '-q', '-b', 'feat4', W4, 'feat')
           await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W4}`] }, { root: P })
-          eq([existsSync(path.dirname(wSet.dbPath)), probedIndexes().includes(wSet.dbPath)], [false, false], 'the set a prune removed is no longer remembered as probed')
+          eq([existsSync(path.dirname(wSet.dbPath)), _probedIndexes().includes(wSet.dbPath)], [false, false], 'the set a prune removed is no longer remembered as probed')
         } finally { rmSync(W4, { recursive: true, force: true }) }
       } finally { rmSync(W3, { recursive: true, force: true }) }
 
@@ -500,6 +521,12 @@ console.log('\n5b · pruning never takes an index being written')
     const removed = pruneCheckouts({ checkouts: [{ name: 'shop', abs: CK }], dbPath: path.join(CK, 'ffffffffffff', 'graph.db') }, { now: t })
     eq([removed.sort(), readdirSync(CK).sort()], [['333333333333', '555555555555'], ['111111111111', '222222222222', '444444444444']],
       'a fresh folder holding only a seed\'s .tmp is kept, so is an old folder whose .tmp is fresh and one an indexer holds; an old index and an old empty folder go')
+    // a set nothing seeded holds only `used`: removed, unless a seeder has started there since
+    const { dropUnbuilt } = await import('../tools/graph/lib/freshness.mjs')
+    const setOf = (name) => ({ checkouts: [{ name: 'shop', abs: CK }], dbPath: path.join(CK, name, 'graph.db') })
+    mk('666666666666', ['used']); mk('777777777777', ['used', 'graph.db.seed.7.z.tmp']); mk('888888888888', ['used', 'index.lock'])
+    for (const n of ['666666666666', '777777777777', '888888888888']) dropUnbuilt(setOf(n))
+    eq(['666666666666', '777777777777', '888888888888'].map((n) => existsSync(path.join(CK, n))), [false, true, true], 'dropUnbuilt removes a folder holding only `used`, never one with a seed\'s .tmp or a lock')
   } finally { rmSync(CK, { recursive: true, force: true }) }
 }
 

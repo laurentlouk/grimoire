@@ -12,7 +12,7 @@ import path from 'node:path'
 import { loadProject, scanRepo, listPaths, resolveInputPaths, parseCheckouts, badCheckout, checkoutState } from './project.mjs'
 import { openStore, SCHEMA_VERSION } from './store.mjs'
 import { runIndex } from './run.mjs'
-import { seed, markUsed, dropUnbuilt, pruneCheckouts } from './freshness.mjs'
+import { seed, markUsed, dropUnbuilt, pruneCheckouts, lockHeld } from './freshness.mjs'
 import { candidates, inspect, asideOf, MAX_BYTES, SOURCE } from './data/registry.mjs'
 import { resolveBase, modelAt, treeAt, blobs } from './data/base.mjs'
 import { extractAside } from './data/readers/code-aside.mjs'
@@ -41,25 +41,37 @@ function checkoutLines(project) {
 // hub's index and every set of checkouts' apart, so a probe of one never spares another its own. An
 // entry goes when its set does (a prune, an index found gone), so the map holds the sets alive.
 const lastFresh = new Map()
-export const probedIndexes = () => [...lastFresh.keys()]
+// test-only: the index paths this process remembers probing (scripts/change-review.test.mjs)
+export const _probedIndexes = () => [...lastFresh.keys()]
 
-// How long a rebuild waits for another process indexing the same set (its index.lock) before it says so.
-const LOCK_WAIT_MS = Number(process.env.GRIMOIRE_GRAPH_LOCK_WAIT_MS ?? 120_000)
+// How long a rebuild waits for another process indexing the same set (its index.lock) before it says
+// so: under the usual MCP client timeout (about 60 s). GRIMOIRE_GRAPH_LOCK_WAIT_MS overrides it.
+const LOCK_WAIT_MS = Number(process.env.GRIMOIRE_GRAPH_LOCK_WAIT_MS ?? 45_000)
 const movedOf = (project) => Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs]))
-async function lockReleased(project, waitMs) {
-  const lock = path.join(path.dirname(project.dbPath), 'index.lock')
-  for (const end = Date.now() + waitMs; existsSync(lock);) {
+// Waits until no live indexer holds the set's lock: gone, or left by a holder that died (withLock's
+// own stale check, so a killed holder never hangs the call). onWait runs on each poll: a test's seam.
+async function lockReleased(project, waitMs, onWait) {
+  const dir = path.dirname(project.dbPath)
+  for (const end = Date.now() + waitMs; lockHeld(dir);) {
     if (Date.now() >= end) return false
+    if (onWait) await onWait()
     await new Promise((r) => setTimeout(r, 100))
   }
   return true
+}
+
+const pendingOf = (project) => path.join(path.dirname(project.dbPath), 'index.pending')
+async function isFresh(project) {
+  if (!existsSync(project.dbPath)) return false
+  let db = null
+  try { db = await openStore(project.dbPath, { readOnly: true }); return !Object.keys(staleness(project, db)).length } catch { return false } finally { if (db) db.close() }
 }
 
 // The set's index, opened to read. A concurrent prune may remove a set between its seed and this
 // read. It is then seeded again and indexed against its checkouts before anything is read, since a
 // seed is the hub's code: never answered from. Another process indexing it is waited for, bounded.
 // Throws with the reason when it still cannot be read.
-export async function openIndex(project, log = () => {}, { waitMs = LOCK_WAIT_MS } = {}) {
+export async function openIndex(project, log = () => {}, { waitMs = LOCK_WAIT_MS, onWait = null } = {}) {
   if (project.checkouts.length && !existsSync(project.dbPath)) {
     lastFresh.delete(project.dbPath)
     const names = project.checkouts.map((c) => c.name).join(', ')
@@ -68,9 +80,17 @@ export async function openIndex(project, log = () => {}, { waitMs = LOCK_WAIT_MS
     await seed(project).catch((e) => log(`could not seed from the base checkout: ${e.message}`))
     let r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
     if (r.busy) {
-      if (!(await lockReleased(project, waitMs))) throw new Error(`another index of these checkouts is running (${names}), and it did not finish within ${Math.round(waitMs / 1000)}s: ask again once it has`)
-      r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
-      if (r.busy) throw new Error(`another index of these checkouts is running (${names}): ask again once it has finished`)
+      log(`waiting for another index of these checkouts (${names})`)
+      if (!(await lockReleased(project, waitMs, onWait))) throw new Error(`another index of these checkouts is running (${names}), and it did not finish within ${Math.round(waitMs / 1000)}s: ask again once it has`)
+      // The holder re-runs for the pending mark the busy run left (withLock), then clears it: when it
+      // did and the index is fresh, it already built what this rebuild asked for.
+      if (!existsSync(pendingOf(project)) && (await isFresh(project))) {
+        log('the other index built it meanwhile')
+        r = {}
+      } else {
+        r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
+        if (r.busy) throw new Error(`another index of these checkouts is running (${names}): ask again once it has finished`)
+      }
     }
     if (r.error) throw new Error(`the index of the checkouts ${names} was removed, and building it again failed: ${r.error}`)
     if (!existsSync(project.dbPath)) throw new Error(`the index of the checkouts ${names} was removed and could not be built again: call graph_index, then ask again`)
