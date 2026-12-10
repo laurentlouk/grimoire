@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.95.0 — Sigma: changed means the tree changed; pictures are kept only during a feature, never in main's baseline
+
+A state counted as changed when its picture's bytes differed, and main's baseline kept every picture and clip. Now "changed" is the tree hash `sigma init` records, and main keeps no picture (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D1; issue #251, slice 2 of 7).
+
+- **Changed means the tree hash changed**, in the gate, `sigma compare`, a recapture and a preview. The hash is slice 1's: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts as changed. One function reads those bytes for every caller (`canvas/hash.ts`). `sigma init` now uses it too, through the writer's input (`canvas/input.ts`).
+- **The baseline keeps trees and tree hashes, no picture and no clip.** `sigma baseline` and `--refresh` write `tree-hashes.json`, read with main's bytes. They no longer copy `images/` or `clips/`, and restoring a baseline leaves the feature's pictures alone.
+- **The Changed record** gains `trees: { before, after }` per state. `before` and `after` are pictures only where the capture folder keeps one. When there is no before picture, `canvas` names the state's file in the app's canvas. The gate's before is the baseline's recorded hash. A recapture's before is the hash `sigma.json` holds, else its tree's before the capture.
+- **A recapture or a preview rewrites the app's canvas only where its trees changed** (`canvas/rewrite.ts`). The writer draws the app again, with the commit and time `sigma.json` names. Only the files whose bytes differ are written, a file no longer drawn is removed, and `sigma.json` goes last. The report gains `canvas`: the changed states and the files written and removed. An app with no `sigma.json` is left as it is.
+- **Pictures belong to the feature that took them** (`capture/pictures.ts`). A feature is the app repo's branch, the name the gate already publishes a PR's board under; a detached HEAD is `detached-<commit>`. While a feature captures, its pictures and clips are in the capture folder's `images/` and `clips/`, and `pictures.json` names it. When another feature captures, they move to `features/<branch>/`, ready for slice 3's refresh to delete. A stopped capture's pictures stay with its feature, so `--resume` works as before.
+- **The board shows "No picture kept: see the app canvas"** where a before picture was, with the state's canvas path. The badge "new" now means the state had no tree before. The screens and story views show the same note in place of a broken image. Crops, the web catalog, the MCP element crop and `align` skip a picture that is not there.
+- **`sigma compare`** no longer has an `images` section: trees decide.
+
+**Tests:** 
+- `init.test.mjs` gains three tests:
+  - a one-component change after init: exactly the files whose bytes differ are written, `sigma.json` changes by that state's hash alone, a home screen with the same tree is untouched, and a second run writes nothing;
+  - a texture replaced under the same name, with the same tree, counts as changed and rewrites its copy;
+  - a feature's pictures moved aside by name when another branch captures, then put back.
+- `gate.test.mjs` gains a gate run and a refresh after which the baseline holds no `.png` and no `.mp4`. Its stopped-capture test now also checks that the stopped capture's pictures stay in the feature's folder.
+- `gate-board.test.mjs` gains the Changed view with no before picture, and the story and screens views when a picture is gone.
+- The gate, baseline, recapture and compare tests are now written in tree hashes. Their fakes draw a tree per code (`<id>@main`, `<id>@pr`), and the expected hashes are computed in the tests themselves.
+
 ## 0.94.0 — grimoire-voice's natural voice is Grace, from KittenTTS 2 Mini; Kokoro stays one command away
 
 The natural voice that reads replies is now Grace, one of the 11 English voices of KittenTTS 2 Mini (KittenML, Apache 2.0). It is a smaller model than Kokoro: about 300 MB installed against 430, and an 80 MB model against 310. grimoire-voice 0.4.0 runs it with code of its own.

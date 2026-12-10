@@ -2,7 +2,7 @@
 //  sigma · measured boxes checked against the screenshot
 // ════════════════════════════════════════════════════════════════════════════
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { decodePng, type Raster } from '../png.ts'
 import type { Box, CollectedTree, Manifest, TreeNode } from '../types.ts'
@@ -138,8 +138,13 @@ export const alignmentLines = (captureDir: string, platform: string, pattern: Re
   let worst = 0
   for (const entry of manifest.stories) {
     if (entry.platform !== platform || entry.status !== 'captured' || !pattern.test(entry.id) || !entry.image || !entry.tree) continue
+    const picture = path.join(captureDir, 'images', `${entry.image.hash}.png`)
+    if (!existsSync(picture)) {
+      lines.push(`${entry.platform} ${entry.id}: no picture kept, nothing to align`)
+      continue
+    }
     const tree = JSON.parse(readFileSync(path.join(captureDir, entry.tree), 'utf8')) as CollectedTree
-    const png = readFileSync(path.join(captureDir, 'images', `${entry.image.hash}.png`))
+    const png = readFileSync(picture)
     const rows = alignmentReport(png, tree).filter((row) => row.maxOffset !== null)
     const max = Math.max(0, ...rows.map((row) => row.maxOffset as number))
     worst = Math.max(worst, max)

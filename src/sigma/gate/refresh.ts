@@ -29,6 +29,7 @@
 import { rmSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild } from '../build.ts'
+import type { CdnFetch } from '../canvas/cdn.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
 import { captureResumingOnce, captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
@@ -64,6 +65,8 @@ export type RefreshOptions = {
   log: (line: string) => void
   isAlive?: (pid: number) => boolean
   sleep?: (ms: number) => Promise<void>
+  /** Reads the asset CDN's images the baseline's tree hashes cover; Node's own by default. */
+  fetch?: CdnFetch
 }
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
@@ -129,7 +132,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })
-  const recorded = recordBaseline(app, hub.out, ref, at, hub.hub)
+  const recorded = await recordBaseline(app, hub.out, ref, at, hub.hub, options.fetch ?? ((url, init) => fetch(url, init)))
   return 'skipped' in recorded ? `${app.name}: the refreshed board was not recorded: ${recorded.skipped}` : entry
 }
 

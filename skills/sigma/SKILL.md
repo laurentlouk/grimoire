@@ -157,7 +157,11 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
   - every state, for a token file (the Tailwind config, a theme stylesheet).
 - **The others keep their capture.** Out of the change's reach, they are carried into the new code version.
 - **A warning names a changed file that reaches no state but may still change what renders** (`package.json`, a config). The others' capture may then be stale: capture the app whole, or run the gate.
-- **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state's images side by side.
+- **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state before and after.
+- **Changed means the tree changed,** never the pixels. A state changed when its tree hash differs: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts.
+- **Main keeps no picture.** A before with no picture says "No picture kept: see the app canvas", with the state's file in `sigma/design/<app>/`.
+- **The app's canvas is rewritten where its trees changed,** once `sigma init` wrote it. Only the files whose bytes differ are written; every other file stays byte for byte. Commit them with the change.
+- **Pictures and clips belong to the feature that took them:** the app repo's branch. They sit in the capture folder's `images/` and `clips/` while that branch captures, and under `features/<branch>/` once another does. They never go into the baseline.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
 - **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until a whole capture or the gate takes it.
@@ -195,6 +199,7 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
 ```
 
 1. **Record main's baseline once.** On main, capture and build each app, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
+   - The baseline keeps the trees and each state's tree hash (`tree-hashes.json`), read with main's bytes. It keeps no picture and no clip.
    - **After each merge, refresh it** with `baseline --refresh`, on main with a clean tree. It captures again only what main changed since the baseline, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
    - A baseline already at main's HEAD is left as it is. A merge that reaches no state captures nothing.
    - It captures the app whole only when reach cannot decide, and says why, as the gate does.
@@ -208,8 +213,9 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
    - Without a baseline the PR is captured whole, and its board has no Changed view.
    - A capture that stops (the app stopped answering on a loaded machine) is resumed once before the gate fails. A gate run again on the same code resumes it rather than starting over, unless the capture config changed. A story that timed out is captured once more at the end of the run, on its own.
-   - A state the PR reaches that the capture does not find is shown missing, not with main's image.
-   - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date.
+   - A state the PR reaches that the capture does not find is shown missing.
+   - A state changed when its tree hash differs from the baseline's, never its pixels.
+   - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date. Before has no picture: main keeps none.
    - The board is published where setup said: local, Vercel (the owner's `vercel` CLI) or S3 (the owner's `aws` CLI).
    - The stamp is written only when every repo's committed tree is still the one the run started on, and clean.
 4. **Open the PR** with `cd /abs/path/to/the/worktree && gh pr create …`.
@@ -265,8 +271,8 @@ node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture> --explain
 node <plugin root>/tools/sigma/sigma.mjs compare <reference> <capture> --json
 ```
 
-- **What is compared:** the stories on each platform, their image hashes, their trees (the first differing path), the platforms' devices and counts, and every catalog section (components, screens, tokens, divergences, assets).
-- **What is not:** what a run stamps on its output. That means the commit, the tree hash, the dirty flag, the version key, timings, and where a tree file sits.
+- **What is compared:** the stories on each platform, their trees (the first differing path), the platforms' devices and counts, and every catalog section (components, screens, tokens, divergences, assets).
+- **What is not:** a story's picture: changed means a tree changed, never pixels. Nor what a run stamps on its output: the commit, the tree hash, the dirty flag, the version key, timings, and where a tree file sits.
 
 Exit codes:
 - `0` when there is no difference, or every one is explained.
@@ -278,9 +284,9 @@ Exit codes:
 A difference between a reference and a new capture is a bug, until a reason says otherwise. Write the reason in the explanations file, a JSON list:
 
 ```json
-[{ "section": "images", "key": "ios/atoms-button--primary", "reason": "the simulator's font hinting changed with iOS 27.2" }]
+[{ "section": "trees", "key": "ios/atoms-button--primary", "reason": "the simulator reports the text box 0.5 pt taller since iOS 27.2" }]
 ```
 
 - `section` and `key` are what the report prints.
 - The report keeps listing every explained difference, with its reason. Nothing is filtered out.
-- Never explain a difference you have not looked at: open both images or both trees first.
+- Never explain a difference you have not looked at: open both trees first.

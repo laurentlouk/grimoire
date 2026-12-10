@@ -1,6 +1,10 @@
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · the clip of an animated story
 // ════════════════════════════════════════════════════════════════════════════
+//
+//  A clip is a picture by spec D1: it is kept only while its feature runs. It goes through the
+//  store into the feature's capture folder (`clips/<hash>.mp4`, store.ts, pictures.ts), never into
+//  main's baseline, which keeps trees and tree hashes alone (gate/baseline.ts).
 
 import type { ClipInfo } from '../types.ts'
 import type { MotionSpec } from './motion.ts'
