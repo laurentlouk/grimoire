@@ -15,16 +15,26 @@
 //                    holds a recommendation
 //   prototype.json   optional while the skill runs: the intent, the caps, and each variant's branch
 //                    and how far it got
+//   a.delta.json     A's branch measured against prototype.json's base (`graph changes --json`, spec
+//                    2026-12-09 D11): a delta whose every change is `measured`; b.delta.json, B's
+//   a.design/        A's screens, a design folder (scripts/design.mjs), when the intent changes what a
+//                    user sees; b.design/, B's
 //
 // `check` refuses the folder, listing every problem, when an answer names no source, a recommendation
 // lacks its confidence, what was checked or its runner-up, a variant spec lacks its marker, or
-// prototype.json disagrees with the log. `variants` checks the log, then picks the one to three
+// prototype.json disagrees with the log. Once a variant has built a slice, its measured delta must be
+// there: it validates as a delta, every change is `measured` and none acknowledged, its spec is the
+// variant's, and it was measured against prototype.json's base. A design folder passes `design.mjs
+// check`, its design.json names the variant's spec, and when both variants exist, both or neither have
+// one. A delta or a design of a B that does not exist is refused. `variants` checks the log, then picks the one to three
 // recommendations B answers with their runner-up: the least sure first (low, medium, high), one-way
 // doors first among equals, then in the log's order. With no recommendation there is no B.
 // Exit 0 ok, 1 refused, 2 a usage error. Plain Node, no dependencies.
 import { readFileSync, existsSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { validateDelta } from '../tools/graph/lib/data/delta.mjs'
 
 export const KINDS = ['doc', 'code', 'decision', 'memory', 'note', 'conversation', 'recommendation']
 export const CONFIDENCE = ['low', 'medium', 'high']
@@ -162,7 +172,74 @@ export function checkPrototype(doc, id, picked) {
   return bad
 }
 
-/** Every check on a prototype folder. → { id, problems, decisions, recommendations, b, prototype } */
+const DESIGN_CLI = join(dirname(fileURLToPath(import.meta.url)), 'design.mjs')
+const specPath = (id, v) => `docs/prototypes/${id}/${v}-design.md`
+const measureHint = (id, v, base) => `measure ${v.toUpperCase()}'s branch in its worktree: graph.mjs changes --base ${base ?? "<prototype.json's base>"} --json --spec ${specPath(id, v)}`
+
+/** A variant's measured delta's problems: `base` is prototype.json's, or null when there is none yet. */
+export function checkDelta(doc, id, v, base) {
+  const file = `${v}.delta.json`
+  const errors = validateDelta(doc)
+  if (errors.length) return errors.map((e) => `${file}: ${e}`)
+  const bad = []
+  if (doc.measured === undefined) bad.push(`${file}: measured: missing; it is written by graph changes --json, never by hand`)
+  else if (base !== null && doc.measured.base !== base) bad.push(`${file}: measured against ${JSON.stringify(doc.measured.base)}, not prototype.json's base ${JSON.stringify(base)}: ${measureHint(id, v, base)}`)
+  if (!String(doc.spec).endsWith(specPath(id, v))) bad.push(`${file}: spec ${JSON.stringify(doc.spec)} is not ${specPath(id, v)}`)
+  for (const list of ['data', 'architecture', 'flows', 'reach']) {
+    ;(doc[list] || []).forEach((c, i) => {
+      const at = `${file}: ${list}[${i}] (${c.id})`
+      if (c.origin !== 'measured') bad.push(`${at}: origin ${JSON.stringify(c.origin)}: a variant's delta is measured, every change "measured"`)
+      if (c.ack !== undefined) bad.push(`${at}: ack: a measured change is never acknowledged`)
+    })
+  }
+  return bad
+}
+
+/** A variant's design folder's problems: design.mjs check's faults, and design.json naming the variant's spec. */
+export function checkDesign(folder, id, v) {
+  const name = `${v}.design/`
+  const r = spawnSync(process.execPath, [DESIGN_CLI, 'check', folder, '--json'], { encoding: 'utf8' })
+  let result = null
+  try { result = JSON.parse(r.stdout) } catch {}
+  if (!isObj(result) || !Array.isArray(result.faults)) return [`${name}: design.mjs check gave no answer (exit ${r.status ?? 'none'}): ${(r.stderr || '').trim().split('\n')[0] || 'no message'}`]
+  const bad = result.faults.map((f) => `${name}: ${f}`)
+  const side = readJson(join(folder, 'design.json'))
+  if (side.value && isObj(side.value) && side.value.spec !== null && side.value.spec !== undefined && !String(side.value.spec).endsWith(specPath(id, v))) bad.push(`${name}design.json: spec ${JSON.stringify(side.value.spec)} is not ${specPath(id, v)}`)
+  return bad
+}
+
+/** The deltas and designs of the variants: { problems, deltas: { a, b }, designs: { a, b } } (b: null with no B). */
+export function checkVariants(dir, id, picked, proto) {
+  const problems = []
+  const base = isObj(proto) && text(proto.base) ? proto.base : null
+  const variants = isObj(proto) && isObj(proto.variants) ? proto.variants : null
+  const out = { deltas: { a: false, b: picked.b ? false : null }, designs: { a: false, b: picked.b ? false : null } }
+  const designed = {}
+  for (const v of ['a', 'b']) {
+    const exists = v === 'a' || picked.b
+    const deltaFile = join(dir, `${v}.delta.json`)
+    const designDir = join(dir, `${v}.design`)
+    designed[v] = existsSync(designDir) && statSync(designDir).isDirectory()
+    if (!exists) {
+      if (existsSync(deltaFile)) problems.push(`${v}.delta.json: there is no B without a recommendation; remove it`)
+      if (designed[v]) problems.push(`${v}.design/: there is no B without a recommendation; remove it`)
+      continue
+    }
+    const delta = readJson(deltaFile)
+    const built = variants && isObj(variants[v]) && Number.isInteger(variants[v].built) ? variants[v].built : 0
+    if (delta.missing) { if (built > 0) problems.push(`${v}.delta.json: missing; ${v.toUpperCase()} built ${built} slice${built === 1 ? '' : 's'}, so ${measureHint(id, v, base)}`) }
+    else if (delta.error) problems.push(`${v}.delta.json: invalid JSON (${delta.error})`)
+    else { const bad = checkDelta(delta.value, id, v, base); problems.push(...bad); out.deltas[v] = !bad.length }
+    if (designed[v]) { const bad = checkDesign(designDir, id, v); problems.push(...bad); out.designs[v] = !bad.length }
+  }
+  if (picked.b && designed.a !== designed.b) {
+    const [has, lacks] = designed.a ? ['a', 'b'] : ['b', 'a']
+    problems.push(`${lacks}.design/: missing; ${has.toUpperCase()} has a design, so ${lacks.toUpperCase()}'s screens are designed too (each variant's design: skills/prototype/SKILL.md)`)
+  }
+  return { problems, ...out }
+}
+
+/** Every check on a prototype folder. → { id, problems, decisions, recommendations, b, prototype, deltas, designs } */
 export function checkDir(dir) {
   const id = basename(resolve(dir))
   const problems = []
@@ -182,7 +259,9 @@ export function checkDir(dir) {
   const proto = readJson(join(dir, 'prototype.json'))
   if (proto.error) problems.push(`prototype.json: invalid JSON (${proto.error})`)
   else if (!proto.missing) problems.push(...checkPrototype(proto.value, id, picked).map((p) => `prototype.json: ${p}`))
-  return { id, problems, decisions: decisions.length, recommendations: decisions.filter(isRec).length, b: picked.b, prototype: !proto.missing }
+  const variants = checkVariants(dir, id, picked, proto.value ?? null)
+  problems.push(...variants.problems)
+  return { id, problems, decisions: decisions.length, recommendations: decisions.filter(isRec).length, b: picked.b, prototype: !proto.missing, deltas: variants.deltas, designs: variants.designs }
 }
 
 function refuse(problems) {
@@ -201,7 +280,8 @@ export function main(argv) {
     if (json) { const { id, ...rest } = r; console.log(JSON.stringify({ prototype: id, ok: !r.problems.length, ...rest }, null, 2)); return r.problems.length ? 1 : 0 }
     if (r.problems.length) return refuse(r.problems)
     const specs = r.b ? 'a-design.md and b-design.md carry their markers' : 'a-design.md carries its marker; no B without a recommendation'
-    console.log(`ok: ${r.id}: ${plural(r.decisions, 'decision')} (${r.decisions - r.recommendations} sourced, ${plural(r.recommendations, 'recommendation')}); ${specs}${r.prototype ? '; prototype.json matches the log' : ''}`)
+    const both = (o, word) => { const have = ['a', 'b'].filter((v) => o[v] === true); return have.length ? `; ${have.map((v) => `${v}${word}`).join(' and ')} ${have.length === 1 ? 'passes' : 'pass'}` : '' }
+    console.log(`ok: ${r.id}: ${plural(r.decisions, 'decision')} (${r.decisions - r.recommendations} sourced, ${plural(r.recommendations, 'recommendation')}); ${specs}${r.prototype ? '; prototype.json matches the log' : ''}${both(r.deltas, '.delta.json')}${both(r.designs, '.design/')}`)
     return 0
   }
   const id = basename(resolve(dir))

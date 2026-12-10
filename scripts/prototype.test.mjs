@@ -1,7 +1,7 @@
 // grimoire · tests for scripts/prototype.mjs: the prototype skill's decision log, its variant specs'
-// markers, and where B differs from A.
+// markers, where B differs from A, and each variant's measured delta and design.
 //   Run:  node scripts/prototype.test.mjs
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -165,29 +165,88 @@ eq(checkLog({ schema: 1, prototype: ID, intent: 'x', decisions: [] }, ID), ['dec
   eq([r.code, r.out], [1, '- decisions[0] (d1): a recommendation carries a confidence: low, medium or high\n1 problem(s): fix them before building\n'], 'an invalid log: the problems, exit 1')
 }
 
+// a variant's measured delta, as graph changes --base <base> --json --spec <its spec> writes it
+const MEASURED = (v, { base = 'abc1234', data = [], ...extra } = {}) => ({ schema: 1, spec: `docs/prototypes/${ID}/${v}-design.md`, measured: { base, repos: [{ name: 'api', at: 'abc1234', head: 'def5678' }], skipped: [], left: [] }, data, architecture: [], flows: [], ...extra })
+const DELTAS = { 'a.delta.json': MEASURED('a'), 'b.delta.json': MEASURED('b') }
+
 // 11. prototype.json, when present, matches the log
 {
+  const BUILT = { ...SPECS, ...DELTAS } // each variant built a slice: its measured delta is there (12)
   const variant = (v, extra = {}) => ({ branch: `proto/${ID}-${v}`, spec: `${v}-design.md`, slices: 3, built: 2, stoppedBy: 'maxMinutes', minutes: 61, outputTokens: 240000, smoke: 'passed', ...extra })
   const proto = (b) => ({ schema: 1, prototype: ID, intent: LOG.intent, repo: 'api', base: 'abc1234', caps: { maxMinutes: 60, maxOutputTokens: 500000 }, variants: { a: variant('a', { stoppedBy: null, built: 3 }), b }, sigma: null })
-  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'] })) })).problems, [], 'a prototype.json that matches the log passes')
-  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d4', 'd2'], built: 4, branch: 'proto/x-b' })) })).problems, [
+  eq(checkDir(folder(LOG, { ...BUILT, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'] })) })).problems, [], 'a prototype.json that matches the log passes')
+  eq(checkDir(folder(LOG, { ...BUILT, 'prototype.json': proto(variant('b', { differsOn: ['d4', 'd2'], built: 4, branch: 'proto/x-b' })) })).problems, [
     `prototype.json: variants.b.branch must be proto/${ID}-b`,
     'prototype.json: variants.b.built: an integer from 0 to slices (3)',
     'prototype.json: variants.b.differsOn must be what variants picks: d5, d4',
   ], 'a wrong branch, more slices built than planned, and a hand-picked B are refused')
   // (0.76.0) stoppedBy agrees with how far the variant got: a variant that built every slice was not
   // stopped, and one short of its slices says what stopped it
-  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 3, stoppedBy: 'maxOutputTokens' })) })).problems,
+  eq(checkDir(folder(LOG, { ...BUILT, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 3, stoppedBy: 'maxOutputTokens' })) })).problems,
     ['prototype.json: variants.b.stoppedBy: not maxOutputTokens, since all 3 slices are built: a cap stops a variant before a slice'], 'a cap stop on a variant that built every slice is refused')
   // a last slice that landed, then a smoke check that failed twice: every slice built, and stopped as failed
-  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 3, stoppedBy: 'failed', reason: 'the smoke check failed twice', smoke: 'failed' })) })).problems,
+  eq(checkDir(folder(LOG, { ...BUILT, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 3, stoppedBy: 'failed', reason: 'the smoke check failed twice', smoke: 'failed' })) })).problems,
     [], 'a variant that built every slice and then failed its smoke check is accepted')
-  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 1, stoppedBy: null })) })).problems,
+  eq(checkDir(folder(LOG, { ...BUILT, 'prototype.json': proto(variant('b', { differsOn: ['d5', 'd4'], built: 1, stoppedBy: null })) })).problems,
     ['prototype.json: variants.b.stoppedBy: what stopped it at 1 of 3 slices: maxMinutes, maxOutputTokens or failed'], 'a variant short of its slices with no stoppedBy is refused')
-  eq(checkDir(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'], 'prototype.json': proto(variant('b', { differsOn: [] })) })).problems, ['prototype.json: variants.b must be null: there is no B without a recommendation'], 'a B entry with no recommendation is refused')
+  eq(checkDir(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'], 'a.delta.json': MEASURED('a'), 'prototype.json': proto(variant('b', { differsOn: [] })) })).problems, ['prototype.json: variants.b must be null: there is no B without a recommendation'], 'a B entry with no recommendation is refused')
 }
 
-// 12. usage
+// 12. each variant's measured delta, once it built a slice (spec 2026-12-09 D11)
+{
+  const variant = (v, extra = {}) => ({ branch: `proto/${ID}-${v}`, spec: `${v}-design.md`, slices: 2, built: 2, stoppedBy: null, minutes: 30, outputTokens: 90000, smoke: 'passed', ...extra })
+  const proto = (a, b) => ({ schema: 1, prototype: ID, intent: LOG.intent, repo: null, base: 'abc1234', caps: { maxMinutes: 60, maxOutputTokens: 500000 }, variants: { a, b }, sigma: null })
+  const PROTO = proto(variant('a'), variant('b', { differsOn: ['d5', 'd4'] }))
+  const TABLE = { id: 'D1', op: 'add', target: 'api:db/migrations/exports', after: { fields: [{ name: 'id', type: 'INTEGER', nullable: false }] }, why: 'added: measured on the branch', origin: 'measured' }
+  const ok = cli('check', folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': MEASURED('a', { data: [TABLE] }), 'b.delta.json': MEASURED('b') }))
+  eq([ok.code, ok.out], [0, `ok: ${ID}: 5 decisions (3 sourced, 2 recommendations); a-design.md and b-design.md carry their markers; prototype.json matches the log; a.delta.json and b.delta.json pass\n`], 'both deltas measured against the base: ok, and said')
+  const j = cli('check', folder(LOG, { ...SPECS, 'prototype.json': PROTO, ...DELTAS }), '--json')
+  eq([j.code, JSON.parse(j.out).deltas, JSON.parse(j.out).designs], [0, { a: true, b: true }, { a: false, b: false }], '--json says which deltas and designs passed')
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': MEASURED('a') })).problems, [
+    `b.delta.json: missing; B built 2 slices, so measure B's branch in its worktree: graph.mjs changes --base abc1234 --json --spec docs/prototypes/${ID}/b-design.md`,
+  ], 'a variant that built and has no delta: the missing one is named, with how to measure it')
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': proto(variant('a', { built: 0, stoppedBy: 'failed' }), variant('b', { differsOn: ['d5', 'd4'], built: 0, stoppedBy: 'maxMinutes' })) })).problems, [], 'a variant that built nothing has nothing to measure')
+  eq(checkDir(folder(LOG, SPECS)).problems, [], 'before the build (no prototype.json): no delta is asked for')
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': '{ not json', 'b.delta.json': { schema: 1, data: [] } })).problems, [
+    'a.delta.json: invalid JSON (Expected property name or \'}\' in JSON at position 2 (line 1 column 3))',
+    'b.delta.json: spec: the design this delta belongs to (docs/specs/<date>-<topic>-design.md)',
+    'b.delta.json: architecture: an array of changes to the architecture ([] when none)',
+  ], 'a delta that does not parse, or does not validate, is refused with why')
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': MEASURED('a', { base: 'main', spec: 'docs/specs/x-design.md', data: [{ ...TABLE, origin: 'planned', ack: { by: 'x', at: 'y', hash: 'z' } }] }), 'b.delta.json': (({ measured, ...d }) => d)(MEASURED('b')) })).problems, [
+    `a.delta.json: measured against "main", not prototype.json's base "abc1234": measure A's branch in its worktree: graph.mjs changes --base abc1234 --json --spec docs/prototypes/${ID}/a-design.md`,
+    `a.delta.json: spec "docs/specs/x-design.md" is not docs/prototypes/${ID}/a-design.md`,
+    'a.delta.json: data[0] (D1): origin "planned": a variant\'s delta is measured, every change "measured"',
+    'a.delta.json: data[0] (D1): ack: a measured change is never acknowledged',
+    'b.delta.json: measured: missing; it is written by graph changes --json, never by hand',
+  ], 'a delta measured against another base, for another spec, planned, acknowledged, or written by hand: each refused')
+  eq(checkDir(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'], 'a.delta.json': MEASURED('a'), 'b.delta.json': MEASURED('b') })).problems, ['b.delta.json: there is no B without a recommendation; remove it'], 'a delta of a B that does not exist is refused')
+}
+
+// 13. each variant's design passes design.mjs check, names its spec, and both variants have one or neither
+{
+  const DESIGN = new URL('./fixtures/design/reminders', import.meta.url).pathname
+  const design = (dir, v, edit = (d) => d) => {
+    const to = join(dir, `${v}.design`)
+    cpSync(DESIGN, to, { recursive: true })
+    const file = join(to, 'design.json')
+    writeFileSync(file, JSON.stringify(edit({ ...JSON.parse(readFileSync(file, 'utf8')), spec: `docs/prototypes/${ID}/${v}-design.md` }), null, 2))
+    return dir
+  }
+  const both = design(design(folder(), 'a'), 'b')
+  const r = cli('check', both)
+  eq([r.code, r.out], [0, `ok: ${ID}: 5 decisions (3 sourced, 2 recommendations); a-design.md and b-design.md carry their markers; a.design/ and b.design/ pass\n`], 'two designs that pass design check and name their specs: ok')
+  eq(checkDir(design(folder(), 'a')).problems, ["b.design/: missing; A has a design, so B's screens are designed too (each variant's design: skills/prototype/SKILL.md)"], 'A designed and B not: the missing design is named')
+  const broken = design(design(folder(), 'a', (d) => ({ ...d, spec: 'docs/specs/x-design.md' })), 'b')
+  rmSync(join(broken, 'b.design', 'Main.dc.html'))
+  eq(checkDir(broken).problems, [
+    `a.design/design.json: spec "docs/specs/x-design.md" is not docs/prototypes/${ID}/a-design.md`,
+    'b.design/: Main.dc.html: listed in canvas.json and missing',
+  ], "a design naming another spec, and one design check refuses: each said")
+  eq(checkDir(design(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'] }), 'b')).problems, ['b.design/: there is no B without a recommendation; remove it'], 'a design of a B that does not exist is refused')
+  eq(checkDir(design(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'] }), 'a')).problems, [], 'A alone, designed: ok')
+}
+
+// 14. usage
 eq([cli().code, cli('check').code, cli('pick', ROOT).code], [2, 2, 2], 'no command, no folder, or an unknown command: exit 2')
 
 rmSync(ROOT, { recursive: true, force: true })
