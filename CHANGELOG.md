@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.115.0 — Prototypes' designs and measured deltas: video in draws what each variant changed
+
+A prototype's variants were shown by their screens and their decisions alone. Now each variant's branch is measured into a delta, and video in draws it (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D11; issue #237, slice 7 of #230).
+
+- **`graph changes --base <ref> --json [--spec <file>]`** (`tools/graph/lib/commands.mjs`, new `lib/measured.mjs`). A branch's data, architecture and user flows changes against a base, with no delta, as a delta: every change has `origin: "measured"`.
+  - A table carries its whole shape: fields, keys, indexes and foreign keys. A diagram's change names its file in `why`.
+  - A `measured` block names the base, each repository's revisions, the repositories skipped, and what the delta's words cannot state (`left`). With `--repo`, the diagrams and maps are left out, and `left` says so.
+  - It refuses `--delta`. A base that does not resolve prints nothing on stdout and exits 1. The text answer is unchanged.
+- **The delta format** (`tools/graph/lib/data/delta.mjs`) accepts the `measured` origin and the `measured` block, and validates them.
+- **The prototype skill** (`skills/prototype/SKILL.md`) measures each variant that built a slice, in its worktree, against `prototype.json`'s `base`, into `docs/prototypes/<id>/<a|b>.delta.json`. Designs go to both variants or neither.
+- **`scripts/prototype.mjs check`** validates the deltas and the designs. Once a variant built a slice, its delta must be there, hold as a delta, be measured against the base for its own spec, and hold only measured, unacknowledged changes. A design folder must pass `design.mjs check` and name its variant's spec. A missing delta or design is named, with how to make it. A B's delta or design with no B is refused.
+- **Video in** (`src/reel/facts-in.ts`, new `src/reel/drawings-in.ts`) draws each delta as the change review does, under `drawings/`, in 0.113.0's shapes: each drawing's today form, then the change.
+  - what both deltas change alike, in what A and B share;
+  - what only one changes, in that variant's chapter;
+  - side by side, A's change of each kind beside B's, in one scene.
+  - Each variant lists its designed screens from its design folder, and side by side names the artboards the two design differently. A delta that is missing or invalid is said, never guessed.
+- **Docs:** the graph's README documents the measured delta; the factory skill and the narrator's brief say what the drawings show.
+
+**Tests:** `tools/graph/tests/changes-json.test.mjs` builds a git repository whose branch adds a table, a column, a component and a user flow, and checks the whole JSON, `--repo`, `--delta` refused, a bad base and an empty branch. `scripts/prototype.test.mjs` checks the deltas and the designs: missing, invalid, measured elsewhere, planned or acknowledged, and a B's with no B. `tools/reel/tests/facts-in.test.mjs` checks each chapter's drawings in full, side by side, the storyboard's stills, and a delta missing, invalid or empty. The prototype skill's evals gain the measuring step.
+
 ## 0.114.0 — Sigma writes the canvas with a model: each screen and each component story drawn from the code and the screenshot, measured against it
 
 `sigma init` no longer draws a screen or a component from its tree alone: the result was far from the device. It keeps the structure, and a model draws each frame (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D2 amended; issue #283).
