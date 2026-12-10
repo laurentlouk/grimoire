@@ -131,6 +131,8 @@ It reads the listener's live state, `~/.claude/grimoire-voice/state/live.json`, 
 
 In the desktop app and the terminal, it is drawn by `hooks/meter.tsx`, which moves between polls on its own. Elsewhere it is one line of text. It is on by default, and `/talk band off` hides it in every session.
 
+The desktop app may tear the meter down when it is slow to load or to draw. The band then shows its one line of text in that window and tries the meter again 3 seconds later. Each further failure within two minutes doubles that wait, up to a minute.
+
 ## The natural voice
 
 The first time you turn voice on, the plugin asks before it downloads the natural voice: Grace, one of the 11 English voices of [KittenTTS 2 Mini](https://huggingface.co/KittenML/kitten-tts-2-mini) (Apache 2.0). That is about 300 MB, into `~/.claude/grimoire-voice/kitten`. If you say no, it never asks again, and `/talk setup` offers it whenever you want. grimoire's video engine (`tools/reel`) speaks with it too.
