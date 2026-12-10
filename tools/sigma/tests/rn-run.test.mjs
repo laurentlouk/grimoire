@@ -75,14 +75,17 @@ describe('quarantineExclusion', () => {
 const CHANNEL = { assetHosts: ['asset.example.com'], screenTitles: ['Screens/'], edgeToEdgeTitles: ['Templates/'] }
 
 /** A launcher over fakes that log every step: `selectFails` selects fail before the app answers. */
-const launcherWith = ({ selectFails = 0, configure = async () => undefined, launchFails = false, unrendered = [] } = {}) => {
+const launcherWith = ({ selectFails = 0, configure = async () => undefined, launchFails = false, unrendered = [], connectAfter = 0 } = {}) => {
   const steps = []
   let selects = 0
+  // Selects since the app was last launched: the first `connectAfter` find no app connected yet.
+  let sinceLaunch = 0
   let hung = false
   const launch = createLauncher({
     run: async (cmd, args) => {
       steps.push(`run ${[cmd, ...args].join(' ')}`)
       hung = false
+      sinceLaunch = 0
       if (launchFails) throw new Error('the app was not running')
       return Buffer.alloc(0)
     },
@@ -95,7 +98,8 @@ const launcherWith = ({ selectFails = 0, configure = async () => undefined, laun
       selectStory: async (id) => {
         selects += 1
         steps.push(`select ${id}`)
-        if (selects <= selectFails) throw new Error('select-story-sync failed (503): no app connected')
+        sinceLaunch += 1
+        if (selects <= selectFails || sinceLaunch <= connectAfter) throw new Error('select-story-sync failed (503): no app connected')
         // A story that never renders leaves the app hung until it is launched again.
         if (unrendered.includes(id)) hung = true
         if (hung) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
@@ -173,6 +177,15 @@ describe('createLauncher', () => {
     })
     assert.deepEqual(steps.filter((step) => step.startsWith('select')), ['select atoms-pill--time', 'select atoms-badge--default', 'select atoms-pill--time', 'select atoms-badge--default'])
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 4)
+  })
+
+  it('gives a relaunched app all 30 tries to connect: the tries before a probe timed out are not counted against it', async () => {
+    // 29 tries before the app connects, on each launch; the first probe then does not render.
+    const { launch, steps } = launcherWith({ connectAfter: 29, unrendered: ['atoms-pill--time'] })
+    await launch()
+    assert.equal(steps.filter((step) => step.includes('terminate')).length, 2)
+    assert.equal(steps.filter((step) => step === 'sleep 5000').length, 58)
+    assert.deepEqual(steps.slice(-2), ['select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
   })
 
   it('sends the project values again until the app takes them: a relaunched app can show a story before its runtime listens', async () => {

@@ -144,8 +144,14 @@ export const createLauncher = (deps: {
   return async () => {
     await launchCommands()
     if (deps.probeIds.length === 0) return
+    // The relaunches for a probe that did not render are counted per call of this launcher: each
+    // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
+    // up throws, and the throw ends the run (its results are saved for --resume).
     let relaunches = 0
-    for (let attempt = 1; ; attempt++) {
+    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
+    let attempt = 0
+    for (;;) {
+      attempt += 1
       const probe = deps.probeIds[relaunches % deps.probeIds.length] as string
       try {
         await deps.control.selectStory(probe)
@@ -155,6 +161,7 @@ export const createLauncher = (deps: {
         if (isRenderTimeout(message)) {
           if (relaunches >= PROBE_RELAUNCHES) throw new Error(`The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`)
           relaunches += 1
+          attempt = 0
           await launchCommands()
           continue
         }
@@ -323,6 +330,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
           restartEvery: config.restartEvery,
           resume: args.resume,
           again: args.again,
+          onNote: (line) => warn(`${platform}: ${line}`),
           onProgress: (result, at, total) =>
             log(
               `[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`,
