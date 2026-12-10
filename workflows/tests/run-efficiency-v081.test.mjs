@@ -187,6 +187,42 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   ok(labels.some((l) => l.startsWith('fix:api:final:terminal')), 'a terminal fix round was dispatched')
 }
 {
+  // a harness-tagged finding is never polish: a minor on the loop config is routed too, and the fix the
+  // sweep buys for a product minor carries the product minor alone
+  const { result, labels, prompt } = await run('5b2 · terminal: a harness blocker and a harness minor are routed; only the product minor is fixed', [TASK], (label) => {
+    if (label.startsWith('reliability-sre')) return label.includes('#') ? V('PASS') : V('FAIL', [
+      { severity: 'blocker', file: `${ROOT}/grimoire.config.json`, line: 30, issue: 'laneSetup symlinks node_modules' },
+      { severity: 'minor', file: `${ROOT}/.claude/agents/backend-engineer.md`, line: 4, issue: 'stale stack line' },
+      { severity: 'minor', file: `${ROOT}/src/app.ts`, line: 8, issue: 'the log line names the wrong port' },
+    ])
+    if (label.startsWith('guard:')) return { decision: 'PASS', reason: 'addressed' }
+    return happy(label)
+  }, { args: QUIET })
+  const fixes = labels.filter((l) => l.startsWith('fix:api:final:terminal'))
+  const fixPrompt = prompt(fixes[0] || '')
+  const carried = (fixPrompt.split('fix every item')[1] || '').split('\n## ')[0]
+  ok(fixes.length === 1 && /src\/app\.ts:8/.test(carried) && !/grimoire\.config\.json:30|backend-engineer\.md:4/.test(carried), `one terminal fix, carrying the product minor alone (${JSON.stringify([fixes, carried.slice(0, 400)])})`)
+  const harness = result.advisoryNotes.filter((n) => n.harness).map((n) => n.where).sort()
+  ok(JSON.stringify(harness) === JSON.stringify([`${ROOT}/.claude/agents/backend-engineer.md:4`, `${ROOT}/grimoire.config.json:30`]),`both harness findings kept as harness notes (${JSON.stringify(harness)})`)
+  ok(!result.advisoryNotes.some((n) => !n.harness) && result.reviewStats.polishFindings === 1 && result.reviewStats.harnessRouted === 2, `none of them counted as polish (${JSON.stringify(result.reviewStats)})`)
+}
+{
+  // a harness finding nobody fixed is filed: crystallize 'off' never sees it, so it becomes a follow-up
+  const HARNESS_MINOR = (label) => {
+    if (label.startsWith('reliability-sre')) return V('PASS', [{ severity: 'minor', file: `${ROOT}/grimoire.config.json`, line: 12, issue: 'the lane setup comment is stale' }])
+    return happy(label)
+  }
+  const off = await run("5b3 · crystallize 'off': a harness minor goes to followUps, tagged harness", [TASK], HARNESS_MINOR, { args: { ...QUIET, crystallize: 'off' } })
+  const f = (off.result.followUps || []).filter((n) => n.harness)
+  ok(!off.labels.includes('crystallize') && f.length === 1 && /grimoire\.config\.json:12$/.test(f[0].where), `filed as a follow-up, tagged harness (${JSON.stringify(off.result.followUps)})`)
+  const after = await run("5b4 · crystallize 'after': the learning step has not run yet — filed too, and its brief says so", [TASK], HARNESS_MINOR, { args: QUIET })
+  ok((after.result.followUps || []).some((n) => n.harness) && /the loop already filed each as a follow-up issue/.test((after.result.harness && after.result.harness.next && after.result.harness.next.prompt) || ''), 'a follow-up, and the deferred brief says it is filed')
+  const fixedIt = await run("5b5 · crystallize 'always' names the finding it fixed — not filed", [TASK], HARNESS_MINOR, { args: { ...QUIET, crystallize: 'always' }, crystallize: { ...CRY_OK, harnessFixed: ['grimoire.config.json:12'] } })
+  ok(fixedIt.labels.includes('crystallize') && !(fixedIt.result.followUps || []).some((n) => n.harness), 'fixed in the harness PR: no follow-up')
+  const leftIt = await run("5b6 · crystallize 'always' leaves it — filed", [TASK], HARNESS_MINOR, { args: { ...QUIET, crystallize: 'always' } })
+  ok(leftIt.labels.includes('crystallize') && (leftIt.result.followUps || []).some((n) => n.harness), 'not named as fixed: a follow-up')
+}
+{
   const { labels } = await run('5c · per-task review: a blocker on a harness file the task changed still gates', [TASK], (label) => {
     if (label.startsWith('break-it')) return label.includes('#') ? V('PASS') : V('FAIL', [{ severity: 'major', file: '.claude/agents/backend-engineer.md', line: 2, issue: 'stale stack line' }])
     return happy(label)

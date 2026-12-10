@@ -157,6 +157,23 @@ const learning = (label) => {
   ok(labels.includes('fix:PROJ-1:spec#1'), 'the fix was dispatched')
 }
 
+{
+  // Every finding buys a fix, so the verifier checks a minor too: one REJECTED with evidence is reported, not fixed.
+  const { labels, calls, result } = await run('V4 · a minor is verified like a major; overturned with evidence, it buys no fix', [TASK], (label) => {
+    const l = learning(label); if (l !== undefined) return l
+    if (label.startsWith('impl:')) return IMPL_OK
+    if (label.startsWith('fix:')) return FIX_OK
+    if (label === 'spec-hawk:PROJ-1') return { verdict: 'PASS', findings: [{ severity: 'minor', file: 'src/a.ts', line: 3, issue: 'the empty list is not documented' }], summary: 'one minor' }
+    if (label.startsWith('verify:')) return { results: [{ index: 1, verdict: 'REJECTED', evidence: 'src/a.ts:1 documents the empty list' }] }
+    return PASSV
+  }, { extraArgs: { precheck: false, telemetry: { enabled: false } } })
+  const verify = calls.find((c) => c.label.startsWith('verify:PROJ-1:spec'))
+  ok(!!verify && /\[minor[^\]]*\] src\/a\.ts:3 — the empty list is not documented/.test(verify.prompt), 'the minor went to the verifier')
+  ok(!labels.some((l) => l.startsWith('fix:')), 'no fix for the overturned minor')
+  ok(result.overturnedFindings.length === 1 && /documents the empty list/.test(result.overturnedFindings[0].evidence), 'it is reported with its evidence')
+  ok(result.done.length === 1 && result.advisoryNotes.length === 0, 'landed, nothing parked')
+}
+
 // ── 3 · the selector ──
 {
   const SPEC = { ...TASK, agent: 'migration-engineer', model: 'sonnet', routeReason: 'adds a column + backfill' }

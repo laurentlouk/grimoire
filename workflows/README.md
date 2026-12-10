@@ -780,7 +780,7 @@ flowchart TB
     check --> ledger["LEDGER — cheap, own worktree\nruns/&lt;date&gt;-&lt;project&gt;.json · every execute run"]
     ledger -- "ready PRs exist · something to learn" --> cry["LEARNING STEP — handed back (harness.next)\n/grimoire:orchestrate launches it after the run, in its own worktree\nthe crystallize skill over the run's logs + every PR + ledger\nskills · memory · docs → ONE PR"]
     ledger -- "no ready PR" --> summary
-    cry --> summary["SUMMARY — PRs · draftPrs · shipped · blocked · absorbed · resumedLanded ·\nadvisoryNotes · ungatedRepos · environment · guardChecks · reviewStats ·\ncontextResolves · replans + learnings · halt + kind"]
+    cry --> summary["SUMMARY — PRs · draftPrs · shipped · blocked · absorbed · resumedLanded ·\nadvisoryNotes · followUps · ungatedRepos · environment · guardChecks · reviewStats ·\ncontextResolves · replans + learnings · halt + kind"]
 ```
 
 Replans, terminal slots and halts happen **only at quiescence**: nothing in flight, or nothing
@@ -818,19 +818,19 @@ flowchart TB
     impl --> pre["PRECHECK — haiku · one fact script, one Bash call\nrange · non-empty diff · no markers or stubs · footprint · ancestry\nlandedBefore not yet reviewed → that range is checked, no fix bought"]
     pre -- "FAIL → same implementer · ≤ maxPrecheckFixes" --> impl
     pre -- "PASS" --> par{{"reviewParallel: 'stages' (default)\nspec ∥ quality round 0 on the SAME head\na reviewer that runs commands does so in its own detached worktree"}}
-    par --> specr["SPEC REVIEW — Spec Hawk (1 reviewer)\nfidelity to the task — blocker/major gates only"]
-    par --> qr["QUALITY CORE — build-safety lenses in PARALLEL\nadversarial QA · + data-integrity on backend/infra tags\nonly what a DEPENDENT task would inherit gates here\nfirst review is ALWAYS the full core\nminor/nit → advisory only, never a rework round"]
-    specr -- "blocking findings" --> fixs["FIX — same implementer · ≤ maxFixAttempts"]
-    fixs -- "re-review — unguarded (1 reviewer)" --> specr
+    par --> specr["SPEC REVIEW — Spec Hawk (1 reviewer)\nfidelity to the task — every finding fixed"]
+    par --> qr["QUALITY CORE — build-safety lenses in PARALLEL\nadversarial QA · + data-integrity on backend/infra tags\nonly what a DEPENDENT task would inherit gates here\nfirst review is ALWAYS the full core\nevery finding fixed · minor/nit-only round → guard, no re-review"]
+    specr -- "findings to fix" --> fixs["FIX — same implementer · ≤ maxFixAttempts"]
+    fixs -- "blocker/major → re-review (1 reviewer) · minor/nit only → guard" --> specr
     fixs -. "the fix moved HEAD → quality round 0 discarded,\nre-run on the new head" .-> qr
     specr -- "PASS" --> both{{"both stages PASS"}}
     qr -- "PASS" --> both
     both --> done
-    qr -- "blocking findings" --> fix["FIX — same implementer\nfix brief = the gating findings only"]
-    fix --> guard{{"GUARD — cheap · read-only · multi-reviewer stages only\nreads the fix's OWN diff (pre-fix HEAD‥new HEAD)\nverifies every finding truly fixed &amp; fix contained\n&amp; no test weakened (fact sheet of the fix diff)\nbinary — NEW defects stay the panel's job"}}
+    qr -- "findings to fix" --> fix["FIX — same implementer\nfix brief = every finding, blocking first"]
+    fix --> guard{{"GUARD — cheap · read-only · multi-reviewer stages, or a minor/nit-only round\nreads the fix's OWN diff (pre-fix HEAD‥new HEAD)\nverifies every finding truly fixed &amp; fix contained\n&amp; no test weakened (fact sheet of the fix diff)\nbinary — NEW defects stay the panel's job"}}
     guard -- "PASS — panel NOT re-run" --> both
     guard -- "RE_REVIEW · guard died → full panel again" --> qr
-    done["DONE / DONE_WITH_CONCERNS / DONE_PENDING_GATE\nlane? → serialized integrate into the run branch\nunblocks dependents · ship + journal flush (non-blocking)\nadvisory notes ride into the summary"]
+    done["DONE / DONE_WITH_CONCERNS / DONE_PENDING_GATE\nlane? → serialized integrate into the run branch\nunblocks dependents · ship + journal flush (non-blocking)\npolish left at the cap · follow-ups ride into the summary"]
 ```
 
 ### The final wave
@@ -929,10 +929,18 @@ gates exactly what a dependent would inherit: fidelity (Spec Hawk), plus a build
 The polish and compliance lenses judge the *integrated* feature. So they run once per repo, at
 project end, over the whole run branch. Implementation never pays a gate.
 
-**Severity is the gate, not the verdict flag.**
+**Every finding is fixed. Severity decides how the fix is checked, not the verdict flag.**
 
-- Only `blocker` and `major` buy a rework round. Each one is a full implementation dispatch.
-- `minor` and `nit` are collected and reported in `advisoryNotes`, never reworked.
+- Every finding goes back to the same implementer, `minor` and `nit` included. Blocking ones
+  come first in the fix brief.
+- A round that carried a `blocker` or `major` ends on a re-review (or the guard, on a
+  multi-reviewer quality stage). One still open when the fix rounds run out fails the stage.
+- A round that carried only `minor` and `nit` findings ends on the guard, in every stage, with
+  the repo's `check` command. It never buys a panel re-run by itself.
+- A minor or nit still open at the cap, or one whose fix the implementer could not make, goes
+  to `advisoryNotes` for a person. It never fails reviewed code.
+- A minor or nit the reviewer marks `outsideChange` (pre-existing code the diff does not touch)
+  is not fixed here. It goes to `followUps`, to file as a tracker issue and name in the PR.
 - A reviewer that returns FAIL with no finding at all is unverifiable. So it gates anyway,
   carrying its summary as a synthesized major.
 
@@ -1124,14 +1132,14 @@ Neither of these hydrates early:
 A run the start-up refuses has paid for this read-only hydration.
 
 **Harness findings in the terminal sweep.** The harness files are `grimoire.config.json`,
-`.claude/`, `AGENTS.md`, the memory and runs directories, and `docs/crystallize/`. A blocker
-or major the terminal sweep finds in one of them does not buy a fix round on the product
-branch. It is kept as an advisory note tagged `harness` and listed in crystallize's header,
+`.claude/`, `AGENTS.md`, the memory and runs directories, and `docs/crystallize/`. A finding
+the terminal sweep makes in one of them, of any severity, does not buy a fix round on the
+product branch. It is kept as an advisory note tagged `harness` and listed in crystallize's header,
 which fixes it in the harness PR. A per-task review still gates a task's own change to such a
 file.
 
-**Finding verification.** Every failing review round sends its gating findings to one sonnet
-verifier (`briefs/verify.md`) before a fix is bought.
+**Finding verification.** Every review round with findings to fix sends all of them, minors and
+nits included, to one sonnet verifier (`briefs/verify.md`) before a fix is bought.
 
 - A finding is overturned only when the verifier cites the code that proves it false.
 - Overturned findings are reported in `overturnedFindings`, never reworked.
@@ -2007,6 +2015,11 @@ reference (`$NPM_TOKEN`, `<file`) is not a value, and is kept.
 
 - `harness-routed` (from 0.8.1) records a terminal-sweep finding on a harness file routed to
   crystallize.
+- From 0.109.0, `review` names each minor/nit it counts in `found` (`{at, issue, severity,
+  followUp?, harness?}`), and `verify` names what it overturned in `overturnedAt`. `left` names
+  the minor/nit findings no fix round cleared, with `why`. `check` records the repo's check run
+  alone on a FAST minor/nit fix whose guard died. A reader with no `result.json` counts distinct
+  findings from them.
 - `run.close` (from 0.19.0, `{reason, note, by}`) is written by a person through
   `manager.mjs close-run`, never by the loop, when the run's work finished outside it. The run
   reads `closed` until a later session's `run.start`.
@@ -2290,9 +2303,12 @@ The result holds these fields.
 - `deferred`.
 - `resumedLanded`: tasks absorbed from an earlier session, verified on the run branch, each with
   `source: 'checkpoint' | 'pr'`.
-- `advisoryNotes`: the minor/nit findings not reworked, plus any repeated footprint-only precheck
-  problems demoted to advisory, plus terminal-sweep findings on harness files tagged `harness`.
-  Triage them by hand.
+- `advisoryNotes`: what a person still has to look at. That is a minor/nit finding the fix rounds
+  could not clear (the cap, or a fix the implementer could not make), any repeated
+  footprint-only precheck problems demoted to advisory, and terminal-sweep findings on harness
+  files tagged `harness`. Every other finding was fixed, so an empty list is the normal outcome.
+- `followUps`: minor/nit findings on code the change does not touch. File each as a tracker
+  issue and name it in its repo's PR.
 
 **PRs and what reached the remote:**
 
@@ -2475,10 +2491,11 @@ policy is the owner's word, floors aside.
 
 **FAST, step by step.**
 
-1. After the precheck, `spec-hawk` and `break-it` judge the same head once. Gating findings are
+1. After the precheck, `spec-hawk` and `break-it` judge the same head once. Their findings are
    verified as everywhere else.
 2. None: the task lands.
-3. Otherwise ONE fix (`fix:<id>:fast#1`) carries every stage's gating findings, spec first.
+3. Otherwise ONE fix (`fix:<id>:fast#1`) carries every stage's findings, minors and nits
+   included, blockers and majors first, spec first.
 4. The guard alone checks it (`guard:<id>:fast`), running `repos[].check` in its own worktree when
    the repo sets one. A guard PASS lands the task.
 5. Anything else, a dead guard included, is a visible FAST failure (`fast` event, `then`), and the
@@ -2492,6 +2509,17 @@ policy is the owner's word, floors aside.
 With `policies.fast.onFail: 'fail'`, the task is booked `SPEC_FAILED` (a spec finding gated) or
 `QUALITY_FAILED` instead, for the replanner. An implementer that blocks during the FAST fix fails
 the same way, without escalating.
+
+A fix that carried only minors and nits never fails the task, nor escalates it, and is still
+fixed. When its guard does not pass it:
+1. A dead guard: the repo's `check` runs alone (`check:<id>:fast#n`), as one verbatim script in
+   its own worktree at the fixed head. Green ends it.
+2. Otherwise, the reviewers that raised the findings review the fixed head once
+   (`<persona>:<id>#n`). A blocker or major they find fails or escalates the task, as above.
+3. What they still find, or find new, buys the next fix and its guard (`fix:<id>:fast#n`,
+   `guard:<id>:fast#n`), then back to step 1, up to `maxFixAttempts` fixes in all.
+4. Only what is open at the cap is left for a person. So is what a blocked fix could not clear,
+   or a re-review no reviewer answered (a harness failure): the task lands.
 
 **After the build, routed again (raise-only).** The router classified the declared files. Before
 the panel, the files the implementer changed are classified again.

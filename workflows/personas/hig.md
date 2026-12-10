@@ -14,7 +14,7 @@ Interface craft against the platform's own human-interface guidelines:
 
 Polish, not just function.
 
-FAIL on blocker/major UX breaks. Note polish nits.
+FAIL on blocker/major UX breaks. Report every polish nit too: it is fixed.
 
 ## Scope (terminal sweep: read only these)
 Screens, components, navigation, styles, animation and haptics, theming, layout. Skip server code, migrations, infra.

@@ -130,6 +130,24 @@ let D1 = null
   ok(heredocs(s2)[0].includes('- PROJ-1 — Title of PROJ-1 · `aaaaaaa` · passed spec and quality review') && heredocs(s2)[0].includes('- PROJ-2 — Title of PROJ-2 · `bbbbbbb` · passed spec and quality review') && heredocs(s2)[0].includes('### Landed (2/2)'), "ship #2's body: both tasks, each with its head SHA")
 }
 {
+  // what no fix round cleared reaches the PR itself, not only the end-of-run summary
+  const MINOR = { verdict: 'PASS', findings: [{ severity: 'minor', file: 'src/a.ts', line: 7, issue: 'the error names the wrong flag' }], summary: 'PASS' }
+  const SWEEP = { verdict: 'PASS', findings: [{ severity: 'nit', file: 'src/b.ts', line: 2, issue: 'a stale comment' }], summary: 'PASS' }
+  const { prompt, result } = await run('D1b · polish left at the cap is named in the draft PR body and the final one', [A], (label, p) => {
+    if (label.startsWith('impl:')) return impl('aaaaaaa')
+    if (label.startsWith('fix:')) return impl('bbbbbbb', 'aaaaaaa')
+    if (label.startsWith('guard:')) return { decision: 'RE_REVIEW', reason: 'not addressed' }
+    if (label.startsWith('break-it:PROJ-1')) return MINOR
+    if (/^reliability-sre:api:final/.test(label)) return SWEEP
+    return happy(label, p)
+  }, { args: QUIET })
+  eq((result.advisoryNotes || []).map((n) => n.where).sort(), ['src/a.ts:7', 'src/b.ts:2'], 'both are left for a person')
+  const draft = heredocs(prompt('ship:api#1'))[0] || ''
+  ok(draft.includes('### Left for a person') && draft.includes('- PROJ-1 · minor at src/a.ts:7 — the error names the wrong flag'), `the draft body names the task's minor under "Left for a person" (${JSON.stringify(draft.slice(draft.indexOf('### Left')).slice(0, 300))})`)
+  const gate = prompt('gate:api')
+  ok(/\*\*Left for a person\*\* section/.test(gate) && gate.includes('### Left for a person') && gate.includes('- PROJ-1 · minor at src/a.ts:7 — the error names the wrong flag') && gate.includes('- api terminal sweep · nit at src/b.ts:2 — a stale comment'), "the gate's final body carries the task's minor and the sweep's nit")
+}
+{
   console.log('\n── K · ship and env dispatches: haiku, low effort, the runtime\'s closed option set')
   const sh = D1.calls.filter((c) => /^(ship|env):/.test(c.label))
   ok(sh.length >= 2 && sh.every((c) => Object.keys(c.opts).every((k) => ['label', 'phase', 'schema', 'model', 'effort', 'agentType'].includes(k)) && c.opts.model === 'haiku' && c.opts.effort === 'low' && [undefined, 'grimoire:scribe'].includes(c.opts.agentType)), 'no kind, repo or task key reaches agent(); the scribe (once the preflight saw it) or a generic agent, on haiku/low')

@@ -46,8 +46,8 @@ A comment that restates the code goes stale the day the code changes. A name, a 
    - Spec: behaviour unchanged. Every edit deletes a comment, renames, moves, extracts, encodes a comment into code, or removes dead code, and no caller can tell.
    - Lens: `workflows/personas/slop.md`, under the plugin root.
    - Give it the shape note and each Keep and Hold verdict, so it can check them.
-   - Fix every blocker and major. Minors go in the pull request as follow-ups.
-   - After the fix, follow the `review` skill's profile for the change. Under `fast`, re-run the checks and confirm each finding is fixed in the fix's own diff. Under `balanced` or `strict`, re-review the failing lens only, within three fix rounds.
+   - Fix every finding, minors and nits included. Only one outside the change goes to a ticket, named in the pull request.
+   - After the fix, follow the `review` skill's profile for the change. Under `fast`, or after a round of only minors and nits, re-run the checks and confirm each finding is fixed in the fix's own diff. Otherwise, re-review the failing lens only, within three fix rounds.
 8. **Open the pull request**, one per module. Its body holds the shape note, the counts per verdict, each Hold and each proposal, and the checks that ran.
 9. **Offer what stops it coming back** ([below](#stop-it-coming-back)). Change no lint config without the user's yes.
 

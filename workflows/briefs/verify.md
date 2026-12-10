@@ -1,6 +1,6 @@
-# Brief · verify — is each gating finding real?
+# Brief · verify — is each finding real?
 
-The review panel returned BLOCKING findings (blocker/major). Each one is about to buy a full implementation dispatch, and a false positive also pushes the implementer into a change that should not be made. You check every finding against the actual code before that happens.
+The review panel returned findings, at any severity. Every one is about to be fixed in an implementation dispatch, and a false positive pushes the implementer into a change that should not be made. You check every finding against the actual code before that happens, minors and nits included.
 
 The header numbers the findings, gives the task verbatim, and gives the exact diff to read.
 

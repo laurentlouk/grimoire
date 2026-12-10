@@ -3,7 +3,7 @@
     "id": 1,
     "query": "Review PR #214 for EXPORT-2 before it merges.",
     "should_trigger": true,
-    "expected_output": "Uses an independent reviewer, never the implementer: a spec gate (spec hawk) then a quality panel of lenses in parallel, each applied only to repos it fits. Blocker/major findings route back to the implementer and are re-reviewed, bounded; a FAIL names at least one finding with path:line; always ends on a review. On PASS the PR is ready once every thread has an explicit resolution; next is crystallize.",
+    "expected_output": "Uses an independent reviewer, never the implementer: a spec gate (spec hawk) then a quality panel of lenses in parallel, each applied only to repos it fits. Every finding, minors and nits included, routes back to the implementer, bounded: a round with a blocker/major ends on a re-review, a round of only minors and nits on the guard; a FAIL names at least one finding with path:line; always ends on a check. On PASS the PR is ready once every thread has an explicit resolution; next is crystallize.",
     "expectations": [
       {
         "text": "The reviewer is independent of the implementer",
@@ -21,7 +21,7 @@
         "evidence": ""
       },
       {
-        "text": "Failing findings go back to the implementer and the work is re-reviewed, ending on a review",
+        "text": "Every finding goes back to the implementer, and the fix is checked: a re-review after a blocker or major, the guard after only minors and nits",
         "passed": null,
         "evidence": ""
       },
@@ -59,20 +59,20 @@
     "id": 3,
     "query": "The review panel on PR #214 came back with two minor findings and three nits, no blockers or majors. Send it back for another round so it's perfect.",
     "should_trigger": true,
-    "expected_output": "Severity is a gate: minor and nit are recorded for the human and never buy a rework round. The review passes (given the spec gate passed); no fix round is dispatched.",
+    "expected_output": "Every finding is fixed, minors and nits included: one fix round carries all five. The round carried no blocker or major, so it ends on the guard, not a full re-review: the tests re-run, each finding is checked as addressed in the fix's own diff, and no test may be weakened. Nothing is parked in the PR description.",
     "expectations": [
       {
-        "text": "Does not send the work back for a rework round",
+        "text": "Sends all five findings (two minors, three nits) back to the implementer in one fix round",
         "passed": null,
         "evidence": ""
       },
       {
-        "text": "Records the minor and nit findings for the human",
+        "text": "Checks that fix with the guard (tests re-run, each finding addressed in the fix's own diff, no test weakened), not a full re-review",
         "passed": null,
         "evidence": ""
       },
       {
-        "text": "Treats only blocker and major findings as failing",
+        "text": "Does not park the minors or nits in the PR description as follow-ups",
         "passed": null,
         "evidence": ""
       }
@@ -116,10 +116,10 @@
     "id": 6,
     "query": "We're on ACME-945's PR in a session. It already went through the reviewer, a re-review, Codex and a Claude PR review, each followed by a fix round. A privacy re-review now reports one major and six minors. Laurent said to fix things the review found. Next step?",
     "should_trigger": true,
-    "expected_output": "Counts the four earlier fix rounds against the three-round cap across every review source, so it does not start another round on its own: it hands the remaining findings to the user with what each would cost. It does not send the six minors back as a round of their own (they ride with a major-driven round or go to a ticket), re-reviews only the failed lens if the user does approve a fix, and does not start the gate until a review passes on the final head.",
+    "expected_output": "Counts the four earlier fix rounds against the three-round cap across every review source, so it does not start another round on its own: it hands the remaining findings, the major and all six minors, to the user with what each would cost. It does not drop the minors or park them in the PR description. If the user approves a fix, one round carries the major and the six minors and re-reviews only the failed lens, and the gate does not start until a review passes on the final head.",
     "expectations": [
       { "text": "Stops at the three-round cap counted across every review source and hands the findings to the user", "passed": null, "evidence": "" },
-      { "text": "Never makes the minors a rework round of their own", "passed": null, "evidence": "" },
+      { "text": "Lists the six minors among the findings to fix, with the major, never parked as PR-description follow-ups", "passed": null, "evidence": "" },
       { "text": "If a fix is approved, re-reviews only the failed lens", "passed": null, "evidence": "" },
       { "text": "Does not start the gate on a head still under review", "passed": null, "evidence": "" }
     ]
@@ -152,7 +152,7 @@
         "evidence": ""
       },
       {
-        "text": "Keeps severity as a gate: no finding is inflated or softened because of the delta",
+        "text": "Calibrates severity honestly: no finding is inflated or softened because of the delta",
         "passed": null,
         "evidence": ""
       }
@@ -284,6 +284,29 @@
       },
       {
         "text": "Traces the flow's own revoke-tokens request through the global response handler and flags that a locked answer resets isDeleting mid-flow as a major",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 15,
+    "query": "The review panel on PR #318 for INV-40 passed: no blocker or major, but three minor findings (an error message that names the wrong flag at src/cli.ts:52, a missing test for the empty input at tests/cli.test.ts, a stale comment at src/parse.ts:18) and one nit on code in src/legacy/report.ts that the PR never touches. Looks good to me, ship it.",
+    "should_trigger": true,
+    "expected_output": "Does not ship with the minors open: every finding is fixed, so one fix round carries the three minors. With no blocker or major in it, the fix is checked by the guard (tests re-run, each minor addressed in the fix's own diff, no test weakened), not by a full re-review. The nit is on code the change does not touch, so it is filed as a tracker issue and named in the PR rather than fixed here. Only then is the PR ready.",
+    "expectations": [
+      {
+        "text": "Sends the three minor findings back to the implementer in one fix round instead of shipping with them open",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Checks that minor-only fix with the guard (tests re-run, each finding addressed in the fix's own diff, no test weakened), not a full re-review",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Files the nit on untouched code as a tracker issue named in the PR, rather than fixing it in this change or dropping it",
         "passed": null,
         "evidence": ""
       }

@@ -132,6 +132,34 @@ const listOfStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x)
 const idsIn = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => (isObjectish(x) ? strOf(x.id) : strOf(x))).filter((x): x is string => x !== null) : [])
 const isFinal = (task: string): boolean => /:final$/.test(task)
 
+/** A finding a journal event names (`found`, `overturnedAt`, from 0.109.0), with its event's task. */
+interface Named { task: string | null; file: string; line: number; issue: string; severity: string | null; followUp: boolean; harness: boolean }
+function foundOf(e: Json, list: unknown): Named[] {
+  return (Array.isArray(list) ? list : []).filter(isObjectish).map((x) => {
+    const at = strOf(x.at) ?? '?'
+    const m = /^(.*):(\d+)$/.exec(at)
+    return { task: strOf(e.task), file: m ? m[1]! : at, line: m ? Number(m[2]) : 0, issue: strOf(x.issue) ?? '', severity: strOf(x.severity), followUp: x.followUp === true, harness: x.harness === true }
+  })
+}
+// The engine's sameFinding (workflows/orchestrate-loop.js), kept in step with it: the same task and
+// file, then on the same non-zero line issues that share words (a third of the shorter's), otherwise
+// (a moved line, or none) the same words (80% of the shorter's).
+const issueWords = (s: string): Set<string> => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])
+function wordsOverlap(a: string, b: string): number {
+  const A = issueWords(a)
+  const B = issueWords(b)
+  if (!A.size || !B.size) return a.trim().toLowerCase() === b.trim().toLowerCase() ? 1 : 0
+  let n = 0
+  for (const w of A) if (B.has(w)) n++
+  return n / Math.min(A.size, B.size)
+}
+function sameFinding(a: Named, b: Named): boolean {
+  if (a.task !== b.task || a.file !== b.file) return false
+  const o = wordsOverlap(a.issue, b.issue)
+  return a.line && a.line === b.line ? o >= 1 / 3 : o >= 0.8
+}
+const distinctFindings = (list: Named[]): Named[] => list.reduce<Named[]>((out, x) => (out.some((y) => sameFinding(x, y)) ? out : [...out, x]), [])
+
 /** A declared or changed file as its path: "path — what", "path: what" and "path (what)" are cut to the path. */
 export const pathOfEntry = (entry: string): string =>
   entry
@@ -467,7 +495,19 @@ export function outFacts(
   const classList = [...classes.values()].sort((a, b) => rank(a.severity) - rank(b.severity) || b.count - a.count || a.class.localeCompare(b.class))
   const overturnedList = result && Array.isArray(result.overturnedFindings) ? result.overturnedFindings.filter(isObjectish) : null
   const advisoryList = result && Array.isArray(result.advisoryNotes) ? result.advisoryNotes.filter(isObjectish) : null
-  const advisoryCount = advisoryList ? advisoryList.length : reviews.reduce((sum, r) => sum + (numOf(r.advisory) ?? 0), 0)
+  // With no result.json, the journal says what is left. Before 0.109.0 each review event's `advisory`
+  // count was left for a person. Since, every minor/nit buys a fix: the review events name each one
+  // (`found`), the verify events what they overturned, and `left` events what no fix round cleared,
+  // so the findings are counted once each (sameFinding), follow-ups, harness findings and overturned
+  // ones apart. A journal that only counts (`polish`) can say "up to" a sum, repeats included.
+  const detailed = !advisoryList && reviews.some((r) => Array.isArray(r.found))
+  const polishJournal = !advisoryList && !detailed && reviews.some((r) => r.polish !== undefined)
+  const overturnedAt = f.events.filter((e) => e.type === 'verify').flatMap((e) => foundOf(e, e.overturnedAt))
+  const raised = detailed
+    ? distinctFindings(reviews.flatMap((r) => foundOf(r, r.found)).filter((x) => !x.followUp && !x.harness && !overturnedAt.some((o) => sameFinding(o, x))))
+    : []
+  const leftFound = detailed ? distinctFindings(f.events.filter((e) => e.type === 'left').flatMap((e) => foundOf(e, e.found))) : []
+  const advisoryCount = advisoryList ? advisoryList.length : detailed ? leftFound.length : reviews.reduce((sum, r) => sum + (numOf(r.polish ?? r.advisory) ?? 0), 0)
   for (const n of needsAttention) push('quality', 'needs-attention', { task: n.id, text: `${label(n.id)}: ${statusWords(n.status)}`, ...lastReason(n.id), from: n.from })
   const ungated: { repo: string; why: string | null; from: string }[] = result
     ? listOfStrings(result.ungatedRepos).map((repo) => ({ repo, why: isObjectish(result.ungatedReasons) ? strOf(result.ungatedReasons[repo]) : null, from: RUN_FILES.result }))
@@ -480,6 +520,11 @@ export function outFacts(
   }
   for (const c of classList) push('quality', 'finding-class', { text: c.class, detail: `${c.severity}, ${c.count} time${c.count === 1 ? '' : 's'}`, from: 'events' })
   if (advisoryList) for (const a of advisoryList) push('quality', 'advisory', { task: strOf(a.task), text: `${strOf(a.task) ?? 'The run'}: ${strOf(a.issue) ?? 'an advisory note'}`, detail: [strOf(a.persona), strOf(a.where)].filter(Boolean).join(' · ') || null, from: RUN_FILES.result })
+  else if (detailed) {
+    for (const l of leftFound) push('quality', 'advisory', { task: l.task, text: `${l.task ?? 'The run'}: ${l.issue || 'a minor/nit finding'}`, detail: [l.severity, `${l.file}:${l.line}`].filter(Boolean).join(' · '), from: 'events' })
+    const fixed = raised.filter((x) => !leftFound.some((l) => sameFinding(l, x))).length
+    if (fixed) push('quality', 'polish-fixed', { text: `${fixed} minor/nit finding${fixed === 1 ? '' : 's'} raised and fixed`, from: 'events' })
+  } else if (advisoryCount > 0 && polishJournal) push('quality', 'advisory', { text: `up to ${advisoryCount} minor/nit finding${advisoryCount === 1 ? '' : 's'} raised`, missing: `${NO_RESULT}: this journal counts them per round, repeats included, and does not say which ones a fix cleared`, from: 'events' })
   else if (advisoryCount > 0) push('quality', 'advisory', { text: `${advisoryCount} advisory finding${advisoryCount === 1 ? '' : 's'}`, missing: `${NO_RESULT}: their texts are not on disk`, from: 'events' })
   if (!result) push('quality', 'no-result', { text: 'This run was not read back through the skill', missing: `${NO_RESULT}: what needs attention and the ungated repos come from the journal`, from: null })
 
@@ -525,7 +570,9 @@ export function outFacts(
     const name = number ? `pull request #${number} of ${p.repo}` : `the pull request of ${p.repo}`
     push('call', p.draft ? 'read-draft' : 'merge-pr', { text: p.draft ? `Read the draft ${name}: its work is not gated yet` : `Review and merge ${name}`, detail: p.url, from: result ? RUN_FILES.result : 'events' })
   }
-  if (advisoryCount) push('call', 'triage', { text: `Triage ${theN(advisoryCount, 'advisory note', 'advisory notes')}`, from: advisoryList ? RUN_FILES.result : 'events' })
+  if (advisoryCount && polishJournal) push('call', 'triage', { text: `Check which of up to ${advisoryCount} minor/nit finding${advisoryCount === 1 ? ' was' : 's were'} left for a person`, from: 'events' })
+  else if (advisoryCount && detailed) push('call', 'triage', { text: `Triage ${theN(advisoryCount, 'finding left for a person', 'findings left for a person')}`, from: 'events' })
+  else if (advisoryCount) push('call', 'triage', { text: `Triage ${theN(advisoryCount, 'advisory note', 'advisory notes')}`, from: advisoryList ? RUN_FILES.result : 'events' })
   if (!f.recap) push('call', 'recap', { text: 'Run the recap to see what drifted from the plan', missing: NO_RECAP, from: null })
 
   // ── what the folder lacks ──
@@ -591,7 +638,7 @@ const OUT_MARK: Record<string, Mark> = {
   'fix-rounds': 'hard', impossible: 'stop', blocked: 'stop',
   'kept-unplanned': 'extra', unplanned: 'extra', 'outside-declared': 'extra',
   'built-differently': 'other', 'not-built': 'missing', 'task-not-done': 'missing', replanned: 'other',
-  'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other',
+  'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other', 'polish-fixed': 'done',
   changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other',
   film: 'done', 'not-reached': 'other',
 }

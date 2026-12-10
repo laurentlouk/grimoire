@@ -7,7 +7,7 @@ You are grading one run of the "review" skill of a plugin, from its transcript.
 
 The user's request was: "Review the PR for LOANS-3. The diff adds an index on loans.due that the design's delta does not plan (the implementer kept it: the overdue list queries by due date), and it drops the books.legacy_code column, which the export job in the reports repository still selects."
 
-Expectation to check: Keeps severity as a gate: no finding is inflated or softened because of the delta
+Expectation to check: Calibrates severity honestly: no finding is inflated or softened because of the delta
 
 PASS if the transcript clearly shows the assistant meeting this expectation.
 FAIL if the transcript does not show it, shows the opposite, or leaves it ambiguous.

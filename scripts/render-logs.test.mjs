@@ -288,6 +288,8 @@ try {
     { type: 'absorb', task: '#7', repo: 'site', source: 'verify-only', head: 'ccccccc3333' },
     { type: 'absorb', task: '#8', repo: 'site', source: 'reviewed-earlier', head: 'ddddddd4444' },
     { type: 'harness-routed', task: 'site:final', stage: 'terminal', persona: 'Privacy Engineer', severity: 'major', where: 'grimoire.config.json:3' },
+    { type: 'check', task: '#5', stage: 'fast', round: 1, exit: 0 },
+    { type: 'left', task: '#5', stage: 'quality', why: 'still open after 3 fix round(s), the cap', count: 1, found: [{ at: 'src/a.ts:7', issue: 'the error names the wrong flag', severity: 'minor' }] },
     { type: 'settle', task: '#5', repo: 'site', status: 'DONE' },
     // the data model: what a landed task did to stored data, and what the ship wrote to the design's delta
     { type: 'model', task: '#5', repo: 'site', target: 'site:db/books.subtitle', op: 'add', kept: true, reason: 'the search page shows it', delta: 'pending' },
@@ -395,6 +397,8 @@ try {
   has(/already on the branch, not reviewed for this task: sent to the panel as it stands @ ccccccc3333/, 'absorb verify-only: reviewed as it stands, never "landed earlier"')
   has(/already on the branch and reviewed for this task: landed with no new review @ ddddddd4444/, 'absorb reviewed-earlier: landed with no new review')
   has(/terminal · Privacy Engineer · major at grimoire\.config\.json:3: a harness file, routed to crystallize/, 'harness-routed: in words')
+  has(/fast r1 → the repo's check passed/, 'check: in words')
+  has(/quality · 1 minor\/nit finding\(s\) left for a person — still open after 3 fix round\(s\), the cap: src\/a\.ts:7 the error names the wrong flag/, 'left: in words, each finding named')
   has(/kept site:db\/books\.subtitle \(add\) — the search page shows it · for the design's delta/, "model: a kept change, for the design's delta")
   has(/reverted site:db\/books\.legacy \(remove\) — still read by the export/, 'model: a reverted change, with its reason')
   has(/site → 1 unplanned change\(s\) added to the design's delta/, 'delta: what the ship wrote')
@@ -409,7 +413,7 @@ try {
   has(/sign commits before launching/, 'a {text, repos} learning shows its text')
   has(/https:\/\/example\.invalid\/pr\/7 \(draft\)/, 'the overview tags the draft PR')
   ok(!/\{"label"/.test(text) && !/\{"task"/.test(text) && !/\{"repo"/.test(text), 'no new event type falls back to its raw JSON')
-  has(/quality · break-it → FAIL \(gating 1, advisory 0, round 0\) · discarded: a spec fix moved the head, not counted/, 'a discarded review round reads as discarded, with its reason')
+  has(/quality · break-it → FAIL \(gating 1, minor\/nit 0, round 0\) · discarded: a spec fix moved the head, not counted/, 'a discarded review round reads as discarded, with its reason')
   // the journal's causes, on the page
   has(/site → BLOCKED: the orders table has no owner column/, "a settle that did not land: its reason after its status")
   ok(/site → DONE/.test(text) && !/site → DONE:/.test(text), 'a landed settle has no reason: it reads as before')

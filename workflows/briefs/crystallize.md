@@ -20,7 +20,7 @@ When a PR in the header lives in this same repo and is not merged yet, merge its
 - the directories holding the loop's briefs, personas and memory;
 - the replanner's learnings;
 - the NEEDS_CONTEXT questions (each a candidate ROAST MISS);
-- the advisory-finding count;
+- the count of advisory notes left for a person (a minor or nit the fix rounds could not clear, a repeated footprint precheck);
 - whether the run halted.
 
 Its last section, **Work from this run's logs**, says why this run is worth learning from, and lists the findings its fixes answered.
@@ -47,7 +47,7 @@ That list, the ledger, the decision journal and the PRs' review threads are your
 
 - **The design spec and the plan are design artifacts, not docs that follow code.** Where the code now disagrees with one, say so in the report and leave the file as it is.
 - **Docs follow code**: where a doc disagreed with the shipped code, fix the doc.
-- **The header's "harness findings"** are blocker/major defects the terminal sweep found in harness files (the loop's config, agent definitions, memory). The run did not fix them on the product branch, so that its PR stays product-only. Fix each one here, or say in the report why not.
+- **The header's "harness findings"** are the defects, of any severity, the terminal sweep found in harness files (the loop's config, agent definitions, memory). The run did not fix them on the product branch, so that its PR stays product-only. Fix each one here, and list its `where` in `harnessFixed`. One you cannot fix here becomes a follow-up: leave it out of `harnessFixed`, and the loop files it as a tracker issue. When the header says the loop already filed them, close the issue of each one you fix from this PR.
 - **A defect in grimoire itself** (an engine bug, a brief rule wrong for every project, a halt whose stated cause the journal contradicts, landed work rebuilt) **goes UPSTREAM**, never into the engine or its project copy. Upstream means:
   - the report's Upstream section, with runs, `seq` numbers and version;
   - and an issue on the plugin's repository (`repository` in its `.claude-plugin/plugin.json`), after searching its open issues (comment on a match).

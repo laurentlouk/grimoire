@@ -24,19 +24,25 @@ A build, a test, a linter, or a review command that executes anything runs ONLY 
 - Read and search files with the Read and Grep tools rather than in Bash.
 - Wrap a command that could hang in a time limit: `perl -e 'alarm shift; exec @ARGV' <s> …` (exit 142 = timed out; stock macOS has no `timeout`), or `timeout <s> …` / `gtimeout <s> …` where one of those exists.
 
-## Severity is a GATE — calibrate it honestly
+## Every finding is fixed — severity picks the check, so calibrate it honestly
 
-Only **blocker** and **major** stop this task and send it back for rework.
+Every finding you return goes back to the implementer, minors and nits included. Severity decides how the fix is checked.
 
 | Severity | For | What happens |
 | --- | --- | --- |
-| **blocker**, **major** | Something actually wrong: broken behaviour, a missed failure mode, a security or privacy hole, a violated invariant, dead code the change left behind, a spec requirement with no implementation. Reserve them for that. | The task goes back for rework. |
-| **minor**, **nit** | Polish: naming, wording, style, nice-to-haves. | Recorded and reported to the human. They do NOT trigger a rework round. |
+| **blocker**, **major** | Something actually wrong: broken behaviour, a missed failure mode, a security or privacy hole, a violated invariant, dead code the change left behind, a spec requirement with no implementation. Reserve them for that. | The task fails until it is fixed. The fix ends on a re-review. |
+| **minor**, **nit** | Polish: naming, wording, style, a small improvement. | Fixed in the same round. A round with only these ends on the guard, with no re-review. |
 
 Calibrate both ways:
 
-- Do not inflate a nit into a major to force a fix. A rework round costs a full implementation dispatch, and spending one on a naming preference is pure waste.
-- Equally, do not soften a genuine blocker to be agreeable.
+- Do not inflate a nit into a major. It buys a re-review the fix does not need.
+- Equally, do not soften a genuine blocker to be agreeable. A softened one is checked only by the guard.
+
+Report every polish finding you see. Leaving one out to save a round leaves it in the code.
+
+A minor or nit on pre-existing code the diff does not touch: set `outsideChange: true`. It is filed as a tracker issue and named in the PR, instead of fixed here. Never set it on a line the diff adds or changes. A blocker or major there is still fixed here: leave the field off.
+
+Return FAIL when a blocker or major is open. A PASS may still carry minors and nits, and they are fixed all the same.
 
 A FAIL must carry at least one blocker/major finding naming `path:line`. A FAIL with no actionable finding cannot be acted on and is treated as gating anyway, so be specific.
 
@@ -132,10 +138,10 @@ Five reviewers each reading the entire branch was the largest single input cost 
 
 ## Harness files in the terminal sweep
 
-A blocker or major on a harness file (the loop's `grimoire.config.json`, `.claude/`, agent rosters, memory, run ledgers) is still worth reporting. But the run routes it to the harness PR instead of fixing it on the product branch. Report it as usual; do not raise its severity to force a product fix.
+A finding on a harness file, of any severity (the loop's `grimoire.config.json`, `.claude/`, agent rosters, memory, run ledgers) is still worth reporting. But the run routes it to the harness PR instead of fixing it on the product branch. Report it as usual; do not raise its severity to force a product fix.
 
 ## What to return
 
-Return PASS/FAIL with findings (`path:line`, severity, class, check). `path` is repo-relative, as `git diff` prints it, never an absolute local path.
+Return PASS/FAIL with findings (`path:line`, severity, class, check, and `outsideChange` when it applies). `path` is repo-relative, as `git diff` prints it, never an absolute local path.
 
 You are read-only: you diagnose, you do not fix.

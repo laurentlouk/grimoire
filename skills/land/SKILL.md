@@ -23,7 +23,7 @@ Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
    | Wrong, or already handled | Decline with a reason |
    | A decision only the owner holds | Ask the user |
 
-   A blocker or major finding from the review panel goes back through `review`'s fix rounds, not around them. Show the list and the replies to the user, and post the replies only once they approve.
+   A finding from the review panel, at any severity, goes back through `review`'s fix rounds, not around them. Only one outside the change gets a ticket. Show the list and the replies to the user, and post the replies only once they approve.
 4. **Make CI green at its cause.** For each failing check:
    - read its log (`gh run view <run id> -R <owner>/<repo> --log-failed`);
    - run the same command locally and watch it fail;

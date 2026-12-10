@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.109.0 — Reviews fix every finding, minors and nits included
+
+A review's minor and nit findings were recorded for a person and never fixed, so they piled up in PR descriptions and advisory notes. Now every finding goes back to the implementer, in sessions and in the loop alike. Severity no longer decides whether a finding is fixed. It decides how the fix is checked.
+
+- **The contract** (`skills/review/SKILL.md`, "Every finding is fixed"):
+  - a round that carried a blocker or major ends on a re-review of the lens that failed, as before;
+  - a round that carried only minors and nits ends on the guard: the tests re-run, each finding addressed in the fix's own diff, no test weakened. No re-review;
+  - minors and nits ride in the round a major already bought; with no major, they take one round of their own;
+  - a finding is dropped only when it is overturned with a cited counter-fact (reported), or when it lies outside the change (filed as a tracker issue and named in the PR). A blocker or major outside the change is still fixed. Harness findings keep their routing;
+  - the three-round cap stays. A minor left at the cap goes to the user with its cost, and never fails reviewed code;
+  - calibration stays honest: the text that justified leaving minors unfixed on cost grounds is gone.
+- **The loop** (`workflows/orchestrate-loop.js`):
+  - `runReviewStage` and FAST send every verified finding, blocking first, to the fix. The verifier checks minors and nits too.
+  - A minor/nit-only round always ends on the guard, in every stage, even a one-reviewer one, with the repo's `check` command. A guard RE_REVIEW re-runs the lens.
+  - A minor/nit-only fix the implementer could not make (BLOCKED, NEEDS_CONTEXT, died) leaves the task passing, the findings left for a person.
+  - The reviewer's finding schema gains `outsideChange`. A minor/nit marked so goes to the new result field `followUps` (and the ledger), for the orchestrate skill to file as tracker issues and name in the PR.
+  - `advisoryNotes` now holds only what a person still has to look at: polish left at the cap or unfixable, a repeated footprint precheck, harness findings. An empty list is the normal outcome. The end summary says "left for a person" and "follow-ups to file", no longer "advisory (not reworked)".
+  - `reviewStats`: `advisoryFindings` becomes `polishFindings`, plus `polishRounds`, `leftAtCap` and `followUps`. The journal's `review` event carries `polish` instead of `advisory`; `render-logs` reads either.
+- **Briefs and roles:** `briefs/review.md`, `briefs/guard.md`, `briefs/verify.md`, `agents/reviewer.md`, `workflows/policies.md` (`fast` in a session), the personas' closing lines, `skills/unslop`, `skills/land`, `skills/orchestrate`, `workflows/README.md`.
+- **Tests:** `workflow-gates` A–A7 (a nit-only terminal FAIL fixed and guard-checked; a minor in a one-reviewer core and in the spec stage; a major and a nit in one fix; a minor left at the cap; a minor outside the change; a polish fix that could not be made), `execution-policies` 9b (FAST with only a minor and a nit), `harness-v06` V4 (a minor verified and overturned). Each failed on 0.102.0. `run-records-redaction` R6 now finds its minor masked where its fix round records it; `render-logs` prints `minor/nit` for the journal's count.
+- **Evals:** `review` evals 1, 3 and 6 now expect minors fixed; eval 15 is a passing review with three minors and a nit outside the change.
+- **From the PR's review:**
+  - A FAST round that carried only minors and nits never fails reviewed code. A guard RE_REVIEW buys one re-review of the reviewers that raised them, never STRICT. A blocker it finds gates as usual. A dead guard leaves the polish for the user, as a fix that could not be made does.
+  - A task that ends `SPEC_FAILED` or `QUALITY_FAILED` keeps the follow-ups its review found, so they still reach the result and the ledger. So does a FAST round that escalated.
+  - Polish left for a person is named in the draft PR body and the final one, under "Left for a person" (`briefs/gate.md`).
+  - "N minor/nit fixed" counts a finding once a guard passes its fix or a later round no longer returns it, not when the fix is sent. The end summary says the findings were "raised".
+  - The terminal sweep routes a finding on a harness file to crystallize whatever its severity. A minor there was left alone before; now that minors are fixed, it would have bought a fix on the product branch.
+  - `orchestrate` files the follow-ups right after the run, with no approval step, then comments on each repo's open PR naming them (orchestrate eval 17).
+  - `reel facts out` reads the journal's `polish` count when there is no `result.json`, and says which of those findings were left is not on disk.
+  - Tests: `execution-policies` 9c (six FAST cases) and 12b; `workflow-gates` A2, A5 and A6 assert `reviewStats` and A5 the guard count, A6b–A6d are new; `run-efficiency-v081` 5b2; `run-durability-delivery` D1b; a `facts-out` test on a new 0.109.0 journal fixture.
+- **From the PR's re-review:**
+  - FAST gives minors and nits the same three fix rounds as the other policies. A re-review that still finds polish buys the next fix and its guard (`fix:<id>:fast#n`, `guard:<id>:fast#n`). Only what is open at the cap is left for a person (`workflows/policies.md`).
+  - A dead guard on a FAST minor/nit fix runs the repo's `check` alone (`check:<id>:fast#n`, a `check` event). Green ends it; red, or no check, falls back to the re-review. Nothing lands unchecked.
+  - A FAST re-review no reviewer answers lands the task, its polish left for a person, logged as a harness failure. `REVIEWERS_UNAVAILABLE` results keep their follow-ups.
+  - One matcher, `sameFinding`, decides when two findings are one: the same file, then the same non-zero line with shared words, or the same words. The "fixed" count, the follow-up dedupe and the FAST rounds use it.
+  - A harness finding crystallize did not fix (its new `harnessFixed` names the ones it did) goes to `result.followUps`, tagged `harness`. That covers crystallize `'off'`, `'after'` and skipped. `briefs/crystallize.md` and the learning step's header say so, and any severity.
+  - `orchestrate` looks for each follow-up in the tracker and the PR's comments before filing it, and names the existing issue instead (orchestrate eval 17).
+  - The journal names each minor/nit: `review.found`, `verify.overturnedAt`, and a new `left` event. `reel facts out` counts distinct findings from them, apart from follow-ups, harness and overturned ones. A journal that only counts says "up to N". `render-logs` prints `left` and `check`.
+  - Tests: `execution-policies` 9c (now ten cases: three rounds, the cap, the check green and red, no check, an unavailable re-review); `workflow-gates` A6e–A6f (the matcher); `run-efficiency-v081` 5b3–5b6 (harness follow-ups); `run-durability-reviews` P-9 (the journal); `render-logs`; a `facts-out` test on a journal that names its findings.
+
 ## 0.108.0 — The code-improvement report: Sigma's Design System flags layer breaks, look-alikes and unused components, and changes no code
 
 The Design System `sigma init` writes now says what the code's arrangement could improve, on each component it concerns (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D9; issue #257, slice 8 of #249).

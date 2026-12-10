@@ -17,7 +17,7 @@ The drift check (`scripts/check-drift.mjs`) holds this file to the engine's cons
 | **Precheck** | yes | yes | yes |
 | **Per-task panel** | `spec-hawk` ∥ `break-it` | `spec-hawk` ∥ the repo's quality core | the repo's, plus `privacy`, `data-integrity` and/or `contract` promoted by the task's files (and a cross-repo dependency) |
 | **Verify findings** | yes | yes | yes |
-| **Fix rounds** | one, carrying every stage's gating findings (spec first) | up to `maxFixAttempts` per stage | up to `maxFixAttempts` per stage |
+| **Fix rounds** | one, carrying every stage's findings, minors and nits included (spec first); a fix that carried only minors and nits gets more, up to `maxFixAttempts` | up to `maxFixAttempts` per stage | up to `maxFixAttempts` per stage |
 | **After a fix** | the guard once, plus the repo's `check` command | the guard, then the panel again on RE_REVIEW | the same |
 | **On failure** | escalates to `strict` on the same head (`policies.fast.onFail: 'fail'` stops instead) | the replanner | the replanner |
 | **Terminal sweep, gate** | unchanged, per repo | unchanged | unchanged |
@@ -25,6 +25,11 @@ The drift check (`scripts/check-drift.mjs`) holds this file to the engine's cons
 How a FAST task fails and escalates:
 
 - **A blocked fix does not escalate.** An implementer that blocks (or needs context it cannot get) during the FAST fix fails the task as any blocked fix does. Escalation only follows a review outcome: a guard RE_REVIEW, a dead guard, a failing check.
+- **A minor never fails a FAST task, and is still fixed.** A fix that carried only minors and nits never escalates and is never booked as a failure. When its guard does not pass it:
+  1. A dead guard: the repo's `check` runs alone (`check:<id>:fast#n`). Green: the fix is done.
+  2. Otherwise, the reviewers that raised them review the fixed head once (`<persona>:<id>#n`). A blocker or major they find fails or escalates the task, as any FAST failure does.
+  3. Minors and nits they still find, or find new, buy the next fix and its guard (`fix:<id>:fast#n`, `guard:<id>:fast#n`), then back to step 1. The rounds stop at `maxFixAttempts` (3), as under the other policies.
+  4. Only what is open at the cap is left for a person. So is what a blocked fix could not clear, or a re-review no reviewer answered (a harness failure, not the code's): the task lands.
 - **A FAST failure is never silent.** It is journaled (`fast` event, `then: 'escalate'`) and counted in `result.policies.fast`.
 - **Escalation keeps the commits.** The strict panel judges the task's whole range, the fix round already spent counts against its budget, and nothing is re-implemented.
 
@@ -121,8 +126,7 @@ A session has no terminal sweep. So `balanced` and `strict` add the terminal len
 In a session, `fast` may run its two lenses as one reviewer dispatch:
 
 - one review;
-- one fix round for blockers and majors, carrying every finding;
-- minors to the PR description;
+- one fix round carrying every finding, minors and nits included;
 - no re-review after the fix.
 
 The session itself plays the guard: re-run the tests and check each finding against the fix's own diff. Anything still open, or a test weakened, escalates the same way: the full panel reviews the change as `strict`.
