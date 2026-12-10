@@ -23,7 +23,7 @@
 //   add the new one). Their states are computed by lib/arch-change.mjs, against the diagrams.
 //   `reach` (optional) holds what roast's closing sweep found the design reaches: { id, target:
 //   def:<path>#<qualified name> | file:<path>, disposition: change | unaffected | out-of-scope, why,
-//   slice?, origin, ack? }, checked against the branch by lib/reach-change.mjs.
+//   guarantee?, slice?, origin, ack? }, checked against the branch by lib/reach-change.mjs.
 //   Ids are unique across every list: an acknowledgement names a change by its id alone.
 //
 // Targets address an element the way diff.mjs identifies it (KEY), so a target resolves exactly

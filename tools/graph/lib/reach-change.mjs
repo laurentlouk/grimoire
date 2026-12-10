@@ -6,13 +6,17 @@
 // and after the data model (data/delta.mjs), the architecture (arch-change.mjs) and the user flows
 // (flows-change.mjs) already have.
 //
-// An entry: { id, target, disposition: change | unaffected | out-of-scope, why, slice?, origin:
-// planned | unplanned, ack? }. Its target names what the graph names, the path as its answers print
-// it (the repository's folder first in a project of several):
+// An entry: { id, target, disposition: change | unaffected | out-of-scope, why, guarantee?, slice?,
+// origin: planned | unplanned, ack? }. Its target names what the graph names, the path as its answers
+// print it (the repository's folder first in a project of several):
 //   def:<path>#<qualified name>    a definition          def:api/src/session.ts#Session.refresh
 //   file:<path>                    a file, code or not   file:api/config/default.yml
 // A route or a configuration key the sweep found is recorded as the definition or the file that holds
 // it: those are what a diff changes.
+//
+// `guarantee`, optional: on a path the design gives a new caller, what the old caller's flow
+// guarantees that the path never checks (roast, "A new caller reaches the path it calls"). One entry
+// per guarantee. It is printed with the entry and is part of its hash, like the rest.
 //
 // States, as the other parts': planned-built (a `change` the branch changed; an `unaffected` or
 // `out-of-scope` one it left alone), pending (a `change` it has not changed yet), built-differently (an
@@ -27,7 +31,7 @@ import { unresolved } from './reach.mjs'
 import { changeHash } from './data/delta.mjs'
 
 export const DISPOSITIONS = ['change', 'unaffected', 'out-of-scope']
-const KEYS = ['id', 'target', 'disposition', 'why', 'slice', 'origin', 'ack']
+const KEYS = ['id', 'target', 'disposition', 'why', 'guarantee', 'slice', 'origin', 'ack']
 const ORIGINS = ['planned', 'unplanned']
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const str = (x) => typeof x === 'string' && x.trim() !== ''
@@ -57,6 +61,7 @@ export function reachEntryErrors(c) {
   if (t.error) out.push(`target: ${t.error}`)
   if (!DISPOSITIONS.includes(c.disposition)) out.push(`disposition ${q(c.disposition)} is not one of ${DISPOSITIONS.join(', ')}`)
   if (!str(c.why)) out.push('why: say what the design does with it: the slice that changes it, or why it is unaffected or out of scope')
+  if (c.guarantee !== undefined && !str(c.guarantee)) out.push('guarantee: what the old caller\'s flow guarantees that the path never checks, a non-empty string (or leave it out)')
   if (!ORIGINS.includes(c.origin)) out.push(`origin ${q(c.origin)} is not one of ${ORIGINS.join(', ')}`)
   if (c.slice !== undefined && !(Number.isInteger(c.slice) && c.slice > 0) && !str(c.slice)) out.push('slice: the plan slice that changes it, a number or a name')
   if (c.ack !== undefined && !(isObj(c.ack) && str(c.ack.by) && str(c.ack.at) && str(c.ack.hash) && Object.keys(c.ack).every((k) => ['by', 'at', 'hash'].includes(k)))) out.push('ack: { by, at, hash }, written when the entry is acknowledged')
@@ -156,6 +161,7 @@ export function reachDeltaLines(s, { against = true } = {}) {
     else if (!against) out.push('    not compared: no base to compare the branch against')
     else if (c.disposition === 'change') out.push(r.hits.length ? `    changed in the branch: ${r.hits.join('; ')}` : '    not changed in the branch')
     else out.push(r.hits.length ? `    changed in the branch, though the design says ${c.disposition}: ${r.hits.join('; ')}` : '    left as it was')
+    if (c.guarantee !== undefined) out.push(`    guarantee: ${c.guarantee}`)
     out.push(`    why: ${c.why}${c.slice !== undefined ? ` · slice ${c.slice}` : ''} · ${r.ack === 'acked' ? `acknowledged by ${c.ack.by} at ${c.ack.at}` : r.ack === 'stale' ? 'stale: acknowledged, then edited' : 'not acknowledged'}`)
   }
   if (against) {

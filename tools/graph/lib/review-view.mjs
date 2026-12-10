@@ -49,6 +49,7 @@ export function reviewClient(ctx) {
     return h('li', { class: 'rvchange' },
       h('div', null, h('span', { class: `pill rv-${tone}` }, word), ' ', h('b', null, i.op), ' ', h('code', null, i.target), h('span', { class: 'muted' }, ` · ${i.id} · ${ackText(i)}`)),
       (i.detail || []).length ? h('ul', { class: 'rvdetail' }, (i.detail || []).map((d) => h('li', { class: 'mono' }, d))) : i.after ? h('div', { class: 'rvdetail' }, 'planned: ', h('span', { class: 'mono' }, fmt(i.after))) : null,
+      i.guarantee ? h('div', { class: 'muted' }, `guarantee: ${i.guarantee}`) : null,
       h('div', { class: 'muted' }, `why: ${i.why}`))
   }
   const parts = (items) => Object.keys(PART).map((p) => {
@@ -129,4 +130,4 @@ export function reviewClient(ctx) {
   }
   return { view }
 }
-// grimoire build · sha256 3179a29d0776071b866c3410d6039cbfce54bc617d5167927a49795c8be1ef41 · body fa9d852e96cd86873c4c431ed82f32cbae9590d769fd70dc3752cd6724807d1f · from src/graph/review-view.ts · do not edit: npm run build
+// grimoire build · sha256 74c219fbe5c1cd796c1196eb8b782e5b5ee87ac314d31f2ed9465131b5c1f228 · body cec9b415f906e8fb4e1983845410b91d61dd64701d5c3852482590ba13370700 · from src/graph/review-view.ts · do not edit: npm run build

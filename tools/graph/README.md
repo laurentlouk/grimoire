@@ -2838,7 +2838,7 @@ A delta that does not validate answers with its problems. Without `delta`, `grap
 
 #### The reach
 
-**The reach**, the delta's `reach` list, is what `roast`'s closing sweep found the design reaches, recorded before approval. Each entry is `{ id, target, disposition, why, slice?, origin, ack? }` (`lib/reach-change.mjs`).
+**The reach**, the delta's `reach` list, is what `roast`'s closing sweep found the design reaches, recorded before approval. Each entry is `{ id, target, disposition, why, guarantee?, slice?, origin, ack? }` (`lib/reach-change.mjs`). `guarantee`, on a path the design gives a new caller, is what the old caller's flow guarantees that the path never checks: a non-empty string, printed with the entry.
 
 `target` is a definition, `def:<path>#<qualified name>` (`def:api/src/session.ts#Session.refresh`), or a file, `file:<path>`. The path is as the graph prints it (the repository's folder first in a project of several). A route or a configuration key is recorded as the definition or the file that holds it, since those are what a diff changes.
 

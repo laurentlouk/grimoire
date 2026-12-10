@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.103.0 — roast: a design that adds a caller to an unchanged path reaches that path
+
+Roast's closing sweep looked at what a design changes. A design that puts a new client on an existing path (an agent, a wrapper tool, a script) changes nothing there, so the path was never read. Twice the build found what the old caller's flow guaranteed and the path never checked, once at the cost of a stored-data change found in review (issue #222).
+
+- **`skills/roast/SKILL.md`,** "Sweep what the design reaches": the sweep also covers each existing path the design gives a new caller, and that is a third kind of hit that needs more than "it still runs". The new "A new caller reaches the path it calls":
+  1. read the path end to end, with the cascades it triggers;
+  2. list what the old caller's flow guarantees that the path never checks (call order, values never reused, fields always sent, filters, client-side limits);
+  3. record each as its own `reach` entry, the guarantee in its `guarantee` field, `unaffected` only when the new caller keeps it too, otherwise `change` with the check in the path itself;
+  4. put the stored data a check needs (an index) in the delta at design time.
+- **A reach entry's `guarantee`** (`tools/graph/lib/reach-change.mjs`): optional, a non-empty string, validated with the delta and printed in `graph_changes`'s Reach part before the entry's `why`. `scripts/change-review.mjs` carries it next to `why`: the report's items (`recap.json`, `before.json`), `recap.md`, the kept-unplanned drift line, the list the pane acknowledges from, and the review page (`src/graph/review-view.ts`). The delta's header comment and `tools/graph/README.md` name it.
+
+**Tests:** `tools/graph/tests/reach-change.test.mjs`: an entry with a guarantee validates, an empty or non-string one is refused, the unknown-key message lists it, and the Reach part prints it. `scripts/change-review.test.mjs` §2a: a reach item carries it (and its detail does not repeat it), and the kept-unplanned line, `recap.md` and the page show it before the why.
+
+**Evals:** `roast` 12 (a bulk tool on existing create and delete endpoints: the endpoints are read end to end, the web app's guarantees listed, each its own `change` reach entry with its `guarantee` and the check in the server, and the index it needs in the delta's data).
+
 ## 0.102.0 — delta: an attribute that fails its check says what it takes
 
 A GSI's partition written as a string was refused with `a GSI's partition "…" is not valid`, and only the validator's source said a key is a list (issue #221). Now every attribute check in `tools/graph/lib/data/delta.mjs` carries the text of what it takes, and the error names it:

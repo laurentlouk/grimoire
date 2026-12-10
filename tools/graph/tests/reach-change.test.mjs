@@ -51,7 +51,13 @@ console.log('\n2 · the delta holds the reach')
   eq(D.validateDelta(DELTA({ reach: {} })), ['reach: an array of what the design reaches, from roast\'s closing sweep (or leave it out)'], 'reach must be an array')
   eq(D.validateDelta(DELTA({ reach: [ENTRY({ disposition: 'maybe' })] })), ['reach[0] (r1): disposition "maybe" is not one of change, unaffected, out-of-scope'], 'an unknown disposition is named')
   eq(D.validateDelta(DELTA({ reach: [ENTRY({ target: 'app:db/orders' })] })), ['reach[0] (r1): target: "app:db/orders" is no reach target: def:<path>#<qualified name> or file:<path>'], 'a data target is not a reach target')
-  eq(D.validateDelta(DELTA({ reach: [ENTRY({ op: 'change' })] })), ['reach[0] (r1): unknown key "op" (a reach entry has id, target, disposition, why, slice, origin, ack)'], 'a reach entry has a disposition, not an op')
+  eq(D.validateDelta(DELTA({ reach: [ENTRY({ op: 'change' })] })), ['reach[0] (r1): unknown key "op" (a reach entry has id, target, disposition, why, guarantee, slice, origin, ack)'], 'a reach entry has a disposition, not an op')
+  // a path a new caller reaches: the old caller's guarantee the path never checks, in its own field
+  eq(D.validateDelta(DELTA({ reach: [ENTRY({ guarantee: 'the web client uploads a fresh file before each create' })] })), [], 'an entry may state the guarantee it records')
+  eq(D.validateDelta(DELTA({ reach: [ENTRY({ guarantee: '' }), ENTRY({ id: 'r2', guarantee: ['never reused'] })] })), [
+    'reach[0] (r1): guarantee: what the old caller\'s flow guarantees that the path never checks, a non-empty string (or leave it out)',
+    'reach[1] (r2): guarantee: what the old caller\'s flow guarantees that the path never checks, a non-empty string (or leave it out)',
+  ], 'a guarantee is a non-empty string')
   eq(D.validateDelta(DELTA({ reach: [ENTRY({ why: '' })] })), ['reach[0] (r1): why: say what the design does with it: the slice that changes it, or why it is unaffected or out of scope'], 'an entry says why')
   eq(D.validateDelta(DELTA({ architecture: [{ id: 'r1', op: 'remove', target: 'component:old', why: 'gone', origin: 'planned' }], reach: [ENTRY()] })), ['reach[0] (r1): the id "r1" is architecture[0]\'s too: ids are unique'], 'ids are unique across every list, reach included')
 }
@@ -165,6 +171,11 @@ console.log('\n6 · the lines graph_changes prints')
     '    why: slice 1 renews the token here · slice 2 · not acknowledged',
     'Summary: 0 planned and built · 1 pending · 0 built differently · 0 acknowledged · 0 stale · 1 not acknowledged',
   ], 'no base: nothing compared, no unplanned line; a slice is named')
+  eq(R.reachDeltaLines(R.reachDeltaStates([ENTRY({ guarantee: 'a value is never reused' })], null), { against: false }).slice(1, 4), [
+    '  pending  r1  change def:src/session.js#Session.refresh',
+    '    not compared: no base to compare the branch against',
+    '    guarantee: a value is never reused',
+  ], 'an entry\'s guarantee is printed before its why')
 }
 
 console.log('\n7 · on a real repository: graph_changes --delta, against the base')

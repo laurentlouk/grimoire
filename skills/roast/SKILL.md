@@ -89,11 +89,11 @@ Example: in grimoire's execution policies, the router sent 1 of 113 recorded tas
 
 ## Sweep what the design reaches, before approval
 
-The recon mapped the area before any decision existed, and decisions reach further than that first map. So once the design is settled, and before the user approves it, sweep what it changes.
+The recon mapped the area before any decision existed, and decisions reach further than that first map. So once the design is settled, and before the user approves it, sweep what it changes. Sweep too each existing path it gives a new caller: that path is reached even when the design changes nothing in it.
 
 With the code graph:
 
-- `graph_impact` on each function, type, file and route the design changes: what reaches it, what implements it, the routes it serves, and the tests on those paths.
+- `graph_impact` on each function, type, file and route the design changes or gives a new caller: what reaches it, what implements it, the routes it serves, and the tests on those paths.
 - `graph_config` on each configuration key it changes.
 - `graph_search` for each table or column, to find the code that names it.
 
@@ -107,16 +107,26 @@ Record each hit in the delta's `reach` (see below) as one of:
 | `unaffected` | You read it and it keeps working as it is. Say why. |
 | `out-of-scope` | Give the reason. |
 
-Two kinds of hit need more than "it still runs":
+Three kinds of hit need more than "it still runs":
 
 - **A reader of data the design adds or changes:** a page, a report, a command that prints the records. It is `unaffected` only when it should not show the new part. Otherwise it is `change`.
 - **A producer whose output the design pairs with another's**, such as a before and an after, or a request and its record. Read what each one emits, and check that the pair holds. A pairing no producer emits is a gap.
+- **An existing path the design gives a new caller** (a new client, an agent, a wrapper tool, a script). See *A new caller reaches the path it calls*, below.
 
 A hit that fits none of these is a gap. Settle it from the code, or ask it as the next question. Then sweep again whatever the answer changed.
 
 The roast ends when a sweep finds nothing new.
 
 Without a code graph, sweep with search the same way, and still record the reach.
+
+### A new caller reaches the path it calls
+
+A design that only adds a caller changes nothing in the path it calls. So a sweep of what the design changes never reads that path. Read it anyway:
+
+1. **Read it end to end:** the handler or resolver, the command, the repository, and the cascades it triggers. Look for what each step does with the caller's input: a query that applies only some of the filters it is given, a limit it never caps, a delete that also deletes a stored file.
+2. **List what the old caller's flow guarantees that the path never checks:** the call order (a file uploaded before the record that points at it), values never reused, fields always sent, filters always applied, limits the client enforces.
+3. **Record each guarantee as a `reach` hit**, one entry per guarantee, the guarantee in its `guarantee` field. It is `unaffected` only when the new caller keeps it too: say how in `why`. Otherwise it is `change`, with the check placed in the path itself, so every caller gets it.
+4. **Put the stored data a check needs in the delta now.** A check such as "does another record use this value?" may need an index. It goes in the delta's `data` at design time, not after the build finds it.
 
 ## The spec
 
@@ -183,6 +193,7 @@ Their `after` is in the diagram's words: a component `{ "label", "type", "paths"
 - `target` names a definition or a file the way the graph prints them: `def:<path>#<qualified name>` (`def:api/src/session.ts#Session.refresh`) or `file:<path>`.
 - Record a route or a configuration key as the definition or the file that holds it. Those are what a diff changes.
 - `why` says what the design does with it: the slice that changes it, or why it is unaffected or out of scope.
+- `guarantee`, on a path the design gives a new caller: what the old caller's flow guarantees that the path never checks. One sentence is enough.
 
 **Check it.** `node <plugin root>/tools/graph/graph.mjs changes --delta <file>` validates the delta and gives each change its state against the code. At design time:
 
