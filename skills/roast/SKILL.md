@@ -221,7 +221,7 @@ When the design changes what a user sees (a screen, a state, a step on screen), 
 
 Before writing an artboard, read the type's own rules: `list_types` finds the Design type, and `describe_type` gives its instructions, then its `artifact-type/reference/format.md`. Write the files as they say, at the folder's root: the canvas's `project/` folder is left out in git.
 
-1. **Today.** For each screen the change touches, a `today` artboard is the app canvas's artboard of that state. It is the markup `sigma init` wrote: real elements and live text, never a picture.
+1. **Today.** For each screen the change touches, a `today` artboard is the app canvas's artboard of that state. It is the frame the model pass drew there: real elements and live text, never a picture.
    - Find the states with `sigma states --hub <hub> --preview --files <the files the design changes, comma-separated>`.
    - Fill each one: `node <plugin root>/scripts/design.mjs today <folder> --hub <hub> --app <app> --state <id> --changed Main.dc.html`.
    - It copies the state's artboard and installs the app's design system under `ds/<folder>/`, with its record in `canvas.json`. It records the copy's source and the state's tree hash in `design.json`. It creates the folder when it is new.
@@ -229,6 +229,7 @@ Before writing an artboard, read the type's own rules: `list_types` finds the De
    - The copy keeps each element's `data-sigma-ref`. Those references name the app's main capture, so they still resolve with `sigma_resolve` to the code as it is today.
    - Never edit a `today` artboard by hand. When `check --hub` says it is stale, run `today` again.
    - When `today` says to run `sigma init`, the app has no canvas yet. Run it as the sigma skill says, or draw no `today` artboard and say why in a note on the canvas.
+   - When `today` says a state is still to draw, `sigma init` wrote its frame and no model drew it yet. Run the model pass on it, as the sigma skill says, then `today` again. It copies no empty box.
    - With no Sigma in the project, there is no `today` artboard. A note on the canvas says why.
 2. **New and changed.** Edit each `changed` copy into the change. Draw each `new` artboard with the app's installed system: the same `ds/<folder>/` links as today's artboard, and its components mounted with `<x-import>`. A phone screen is 390×844.
 3. **`design.json`.** `today` writes the `today` and `changed` entries. Add `spec` and each `new` artboard by hand, in this shape:

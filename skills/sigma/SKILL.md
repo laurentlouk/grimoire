@@ -65,7 +65,7 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
   - So does a URL with a password (`scheme://user:password@host`), and an `Authorization` header of any scheme, its value on the line or the next. `author` and `tokenCount: 'many'` are kept.
   - A state whose tree changed since a model drew it carries that drawing as `seed.html`.
 - **Sigma draws no element itself.** Every screen and every component story is the model pass's. The bundle's components render only the children they are given.
-- **The fonts are the app's own:** the `expo-font` list in the app config, as literals or a list mapped to paths, and the fonts the root layout or a module it imports loads.
+- **The fonts are the app's own:** the app config's font list, as literals or a list mapped to paths, and the fonts the root layout or a module it imports loads.
 - **The images are the app's own:** each bundled image, from the assets folder, else from the `require` or `import` that loads it anywhere in the app.
 - **Each element carries its reference** in `data-sigma-ref` once the model drew it. See "Copy for Claude".
 - **The Design System flags what the code could improve,** in each component's README and in the system's:

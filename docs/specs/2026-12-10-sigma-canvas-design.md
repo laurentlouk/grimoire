@@ -114,6 +114,7 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - It becomes: "today = the app canvas's artboard, imported".
   - **Imported means copied.** *(found while building S4, from the Design type's own format reference)* A `<dc-import>` mounts a sibling file of the same canvas, and a design is its own canvas once published. So it cannot import an artboard of the app's canvas.
   - `design.mjs today` copies the state's artboard byte for byte, and installs the app's design system under the design's `ds/<folder>/`, as the type installs one.
+  - Since #283, that artboard is the model pass's drawing: real elements, live text, no import. A frame still to draw is refused by name: an empty box is not today.
   - `design.json` records the copy's source and the state's tree hash. `check --hub` warns when the app canvas's hash moved on.
 - It merges only once that works (S4).
 
