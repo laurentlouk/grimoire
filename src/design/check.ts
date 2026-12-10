@@ -22,6 +22,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { CHANGES_DIR } from './changes-dir.ts'
 import { fileURLToPath } from 'node:url'
 import {
   ASSETS_DIR, BLOB_PREFIX, DS_DIR, INDEX_FILE, SIDECAR_FILE, STATE_REF, assetFiles, canonicalRef, canvasFiles, isRecord, isTextFile,
@@ -195,12 +196,21 @@ function hubWarnings(sidecar: Sidecar, hub: string): string[] {
   return warnings
 }
 
-/** Check a design folder; `hub` adds the catalog's warnings. */
+/**
+ * Check a design folder; `hub` adds the catalog's warnings. The changes canvas inside it (`changes/`)
+ * is a design folder of its own: checked as one, its faults and warnings named from the outer folder.
+ */
 export function checkFolder(folderArg: string, hub: string | null = null): CheckResult {
   const folder = resolve(folderArg)
   if (!existsSync(folder) || !statSync(folder).isDirectory()) return { folder, faults: [`${folder}: not a folder`], warnings: [] }
   const { sidecar, faults } = readDesign(folder)
   faults.push(...copyFaults(folder))
   const warnings = hub !== null && sidecar !== null ? hubWarnings(sidecar, resolve(hub)) : []
+  const changes = join(folder, CHANGES_DIR)
+  if (existsSync(changes) && statSync(changes).isDirectory()) {
+    const inner = checkFolder(changes, hub)
+    faults.push(...inner.faults.map((fault) => `${CHANGES_DIR}/${fault}`))
+    warnings.push(...inner.warnings.map((warning) => `${CHANGES_DIR}/${warning}`))
+  }
   return { folder, faults, warnings }
 }
