@@ -113,7 +113,8 @@ const refreshOptions = (overrides) => ({
 })
 
 const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
-const imagesOf = (dir) => readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash])
+/** The pictures of the states on iOS: a whole capture takes Android too. */
+const imagesOf = (dir) => readJson(path.join(dir, 'manifest.json')).stories.filter((story) => story.platform === 'ios').map((story) => [story.id, story.image.hash])
 const versionKeysOf = (dir) => readdirSync(path.join(dir, 'results', 'ios')).sort().map((file) => [file, readJson(path.join(dir, 'results', 'ios', file)).versionKey])
 
 test('--refresh after a merge captures again only what main changed, and records main\'s HEAD as the baseline: no whole capture', { skip: NEEDS_DEPS }, async () => {
@@ -217,6 +218,7 @@ test('--refresh that captures the app whole notes each state that ended failed',
   assert.deepEqual(report.notes, [
     `mobile: main changed package.json since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
     endedFailed('ios/atoms-pill--time', 'the app did not answer'),
+    endedFailed('android/atoms-pill--time', 'the app did not answer'),
   ])
 })
 

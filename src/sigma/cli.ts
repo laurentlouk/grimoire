@@ -148,7 +148,7 @@ import { formatInitReport, runInit } from './canvas/init.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
 import { codeImprovements, renderedLookOf } from './canvas/improve.ts'
 import { CANVAS_LIMITS } from './canvas/types.ts'
-import { changedFiles, runRecapture } from './recapture.ts'
+import { capturesWeb, changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
 import { loadAnswerSet, readAnswersFile, storedRequestKey } from './data/answers.ts'
@@ -192,6 +192,7 @@ export {
   changedFiles,
   buildWebCatalog,
   captureAll,
+  capturesWeb,
   clipReport,
   colorConstantsOf,
   colorId,

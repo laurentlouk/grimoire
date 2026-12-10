@@ -2140,6 +2140,9 @@ function routePlanOf(appRoot, routes) {
 /** Every platform, in the order every list of the board shows them. */
 const PLATFORMS = ['ios', 'android', 'web']
 
+/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
+const BOTH_NATIVE = ['ios', 'android']
+
 /** Code-point order, as every sorted list of the catalog is. */
 const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -8951,7 +8954,7 @@ const parseCaptureArgs = (argv) => {
   if (app === undefined) throw new Error('--app is required')
   if (config === undefined) throw new Error('--config is required')
   const platforms =
-    values.platform === 'both' ? ['ios', 'android'] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
+    values.platform === 'both' ? [...BOTH_NATIVE] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
   if (platforms === null) throw new Error('--platform must be ios, android or both')
   const only = values.only ?? null
   if (only !== null) {
@@ -14588,16 +14591,18 @@ async function captureResumingOnce(input) {
   return capture([...args, '--resume'])
 }
 
-/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both. */
-const askedPlatforms = (web, native) => (web ? ['web'] : native.length === 1 ? [...native] : ['ios', 'android'])
+/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both (BOTH_NATIVE). */
+const askedPlatforms = (web, native) => (web ? ['web'] : native.length === 1 ? [...native] : [...BOTH_NATIVE])
 
-/** Whether an app's capture config is a web one (its `platform`); one that cannot be read is not, and the capture says why. */
+/** Whether an app's capture config is a web one (its `platform`); a config that cannot be read is an error naming it. */
 function capturesWeb(captureConfig) {
+  let value
   try {
-    return isWebCaptureConfig(JSON.parse(readFileSync(captureConfig, 'utf8')))
-  } catch {
-    return false
+    value = JSON.parse(readFileSync(captureConfig, 'utf8'))
+  } catch (error) {
+    throw new Error(`cannot read the capture config at ${captureConfig}: ${error instanceof Error ? error.message : String(error)}`)
   }
+  return isWebCaptureConfig(value)
 }
 
 /**
@@ -15239,13 +15244,14 @@ const pathBefore = (change) => (change.status === 'A' ? null : change.status ===
 /** What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and `catalog.json` in `dir`. */
 async function selectAgainstBaseline(app, hubDir, baseline) {
   const changes = changesSince(app.root, baseline.commit)
-  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [] }
+  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [] }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
   const before = new Map()
   for (const change of changes) {
     const was = pathBefore(change)
     if (was !== null) before.set(was, IMPORTABLE.test(was) ? (textAt(app.root, baseline.commit, was) ?? '') : '')
   }
+  const declared = await declaredStates(app, hubDir)
   const selection = recaptureSelection({
     root: app.root,
     layout: readBuildConfig(app.buildConfig),
@@ -15253,10 +15259,10 @@ async function selectAgainstBaseline(app, hubDir, baseline) {
     manifest: baseline.manifest,
     changed: files,
     before,
-    current: { declared: await declaredStates(app, hubDir), platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
+    current: { declared, platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
   })
   const unaccounted = renderingUnreached(selection.unreached)
-  return unaccounted.length === 0 ? { mode: 'recapture', files, selection } : { mode: 'whole', files, selection, unaccounted }
+  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared } : { mode: 'whole', files, selection, unaccounted, declared }
 }
 
 // ── src/sigma/gate/publish.ts
@@ -15434,34 +15440,36 @@ function wholeRecord(input) {
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
 }
 
-/** Why the capture did not find a story it took the platform of: the story index lacks it, or the capture skipped it. */
+/** Why the capture did not find a story on a platform it took: the story index lacks it, or the capture skipped it. */
 const STORY_NOT_FOUND = "not in the capture's story index or not taken"
-/** Why the capture did not find a route or page state it took the platform of. */
+/** Why the capture did not find a route or page state on a platform it took. */
 const NOT_TAKEN = 'not taken'
+/** Why the capture took no state on a platform it was asked for: `sigma capture` runs each platform on the stories `--only` matches in one story index. */
+const NO_STATE_ON = 'it was not run there, or none of its selected stories is in the capture\'s story index'
 
 /**
- * What the gate checks of the selected states, by the platforms it asked the capture for (`asked`)
- * and those the capture's manifest lists (`took`): a state missing on a platform it took, and each
- * state on an asked platform it did not take (`notTaken`), are missing. A platform the gate never
- * asked for is not checked: a note names it. `story`: whether a state is a story, not a route or page.
+ * What the gate checks of a capture: each platform it asked the capture for (`asked`) that the
+ * capture's manifest does not list (`took`: a platform is listed once it has a result) is not taken,
+ * whether or not a selected state is on it; each selected state the capture lacks is missing.
+ * `kind`: whether a state is a story, or a route's (a web app's pages are routes').
  */
 function checkSelected(input) {
-  const { app, after, asked, took } = input
+  const { after, took } = input
   const missing = []
-  const notAsked = new Map()
   for (const state of input.selected) {
     for (const platform of state.platforms) {
-      const key = `${platform}/${state.id}`
-      if (!asked.includes(platform)) notAsked.set(platform, [...(notAsked.get(platform) ?? []), state.id])
-      else if (!took.includes(platform)) missing.push({ key, id: state.id, why: `the capture did not take ${platform}`, ended: 'missing' })
-      else if (!after.stories.some((story) => story.id === state.id && story.platform === platform)) missing.push({ key, id: state.id, why: input.story(state.id) ? STORY_NOT_FOUND : NOT_TAKEN, ended: 'missing' })
+      if (after.stories.some((story) => story.id === state.id && story.platform === platform)) continue
+      const why = !took.includes(platform) ? `the capture took no state on ${platform}` : input.kind(state.id) === 'story' ? STORY_NOT_FOUND : NOT_TAKEN
+      missing.push({ key: `${platform}/${state.id}`, id: state.id, why, ended: 'missing' })
     }
   }
-  const notTaken = asked.filter((platform) => !took.includes(platform) && missing.some((state) => state.key.startsWith(`${platform}/`)))
-  const notes = PLATFORMS.filter((platform) => notAsked.has(platform)).map(
-    (platform) => `${app}: the gate did not ask the capture for ${platform}, so the states the PR reaches on it are not checked: ${[...new Set(notAsked.get(platform))].sort(byCodePoint).join(', ')}`,
-  )
-  return { missing, notTaken, notes }
+  return { missing, notTaken: input.asked.filter((platform) => !took.includes(platform)) }
+}
+
+/** Each declared state's kind, by id; one the code does not declare is a web app's page, or a native app's story. */
+const kindsOf = (declared, web) => {
+  const kinds = new Map(declared.map((state) => [state.id, state.kind]))
+  return (id) => kinds.get(id) ?? (web ? 'route' : 'story')
 }
 
 /** The `<platform>/<id>` keys of the selected states. */
@@ -15477,13 +15485,11 @@ function unreviewedOf(after, keys, missing) {
   return [...failed, ...missing].sort((a, b) => byCodePoint(a.id, b.id) || order(a.key) - order(b.key))
 }
 
-/** Whether a state of the app is a story: not a native route state, and not a web page. */
-const storyOf = (web) => (id) => !web && !id.startsWith(ROUTE_STATE_PREFIX)
-
 /**
- * Why the gate fails on the states nobody can review (failed after the capture's end-of-run retry,
- * or missing), or null when there are none, or each is allowed: those are noted, and their ids
- * added to `used`.
+ * Why the gate fails: each platform it asked the capture for that the capture took no state on
+ * (`notTaken`), and the states nobody can review (failed after the capture's end-of-run retry, or
+ * missing). Null when there is none of either, or each state is allowed: those are noted, and their
+ * ids added to `used`. No `--allow-failed` lets a platform not taken through.
  */
 function unreviewedVerdict(app, unreviewed, notTaken, allowed, notes) {
   for (const state of unreviewed.filter((entry) => allowed.ids.has(entry.id))) {
@@ -15491,13 +15497,13 @@ function unreviewedVerdict(app, unreviewed, notTaken, allowed, notes) {
     notes.push(`${app}: ${state.key} ended ${state.ended}: ${state.why}; allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
   }
   const blocking = unreviewed.filter((entry) => !allowed.ids.has(entry.id))
-  if (blocking.length === 0) return null
+  const untaken = notTaken.map((platform) => `${app}: the capture took no state on ${platform}, which the gate asked for: ${NO_STATE_ON}: no stamp`)
+  if (blocking.length === 0) return untaken.length === 0 ? null : [...untaken, 'Run the capture on every platform the gate asks for.'].join('\n')
   const one = blocking.length === 1
   const kinds = (['failed', 'missing']).filter((kind) => blocking.some((state) => state.ended === kind)).join(' or ')
-  const dropped = notTaken.filter((platform) => blocking.some((state) => state.key.startsWith(`${platform}/`)))
-  const platforms = dropped.length === 0 ? '' : `the capture did not take ${dropped.join(' or ')}, which the gate asked for. `
   return [
-    `${app}: ${platforms}${blocking.length} ${one ? 'state' : 'states'} the gate captured ended ${kinds}, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    ...untaken,
+    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended ${kinds}, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
     ...blocking.map((state) => `  ${state.key}: ${state.ended === 'missing' ? `missing: ${state.why}` : state.why}`),
     `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
   ].join('\n')
@@ -15623,8 +15629,7 @@ async function gateApp(app, hubDir, out, design, others, options, report, allowe
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
     // against.selection is set in recapture mode: reachedKeys takes its keys.
     const reached = reachedKeys(against.selection, done.after)
-    const checked = checkSelected({ app: app.name, after: done.after, selected: against.selection.states, asked: done.asked, took: done.took, story: storyOf(web) })
-    report.notes.push(...checked.notes)
+    const checked = checkSelected({ after: done.after, selected: against.selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
     notTaken = checked.notTaken
     unreviewed = unreviewedOf(done.after, reached, checked.missing)
     report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
@@ -15648,8 +15653,7 @@ async function gateApp(app, hubDir, out, design, others, options, report, allowe
     const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
     // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
     const selection = against?.selection ?? null
-    const checked = checkSelected({ app: app.name, after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), story: storyOf(web) })
-    report.notes.push(...checked.notes)
+    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
     notTaken = checked.notTaken
     unreviewed = unreviewedOf(current, undefined, checked.missing)
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
@@ -16137,6 +16141,7 @@ export {
   changedFiles,
   buildWebCatalog,
   captureAll,
+  capturesWeb,
   clipReport,
   colorConstantsOf,
   colorId,
@@ -17033,4 +17038,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 5fa0136b25ba57515480fc7070bf63989c4f4eccdb75e5f73d39b5e092928d22 · body fec83f3fdea642f9f92be42765ee530457e78946156f4533fcceef33ce7fc245 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 b1e2efa7d198755f8c7865ab28dca463597918ce4676a4bc3a61749bd756e793 · body e84fd71bf5a7d53f4d98baa5ca90746e7467e440a70756cae3383f9b2ebc12ca · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

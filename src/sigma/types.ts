@@ -169,5 +169,8 @@ export type Manifest = {
 /** Every platform, in the order every list of the board shows them. */
 export const PLATFORMS: Platform[] = ['ios', 'android', 'web']
 
+/** The native platforms `sigma capture` takes when no one platform is given (`--platform both`, its default). */
+export const BOTH_NATIVE: readonly NativePlatform[] = ['ios', 'android']
+
 /** Code-point order, as every sorted list of the catalog is. */
 export const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)

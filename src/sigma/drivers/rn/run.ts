@@ -26,7 +26,7 @@ import { createFsStore } from '../../capture/store.ts'
 import { transcodeClip } from '../../capture/transcode.ts'
 import type { ControlClient, DeviceDriver, RunFn, ScratchFile } from '../../capture/types.ts'
 import type { SigmaCaptureConfig } from '../../config.ts'
-import type { NativePlatform, RunTiming } from '../../types.ts'
+import { BOTH_NATIVE, type NativePlatform, type RunTiming } from '../../types.ts'
 import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
@@ -81,7 +81,7 @@ export const parseCaptureArgs = (argv: string[]): CaptureArgs => {
   if (app === undefined) throw new Error('--app is required')
   if (config === undefined) throw new Error('--config is required')
   const platforms: NativePlatform[] | null =
-    values.platform === 'both' ? ['ios', 'android'] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
+    values.platform === 'both' ? [...BOTH_NATIVE] : values.platform === 'ios' || values.platform === 'android' ? [values.platform] : null
   if (platforms === null) throw new Error('--platform must be ios, android or both')
   const only = values.only ?? null
   if (only !== null) {

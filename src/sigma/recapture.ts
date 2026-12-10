@@ -58,7 +58,7 @@ import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
 import { keptImage, useFeaturePictures } from './capture/pictures.ts'
 import { readTreeOf } from './generator/site.ts'
-import { PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platform, type StoryStatus } from './types.ts'
+import { BOTH_NATIVE, PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platform, type StoryStatus } from './types.ts'
 
 /** A picture a capture folder keeps: its content hash, and its size in pixels. */
 export type RecapturedPicture = { hash: string; width: number; height: number }
@@ -305,16 +305,18 @@ export async function captureResumingOnce(input: { capture: (args: string[]) => 
  */
 export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest; asked: Platform[]; took: Platform[] }
 
-/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both. */
-export const askedPlatforms = (web: boolean, native: readonly Platform[]): Platform[] => (web ? ['web'] : native.length === 1 ? [...native] : ['ios', 'android'])
+/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both (BOTH_NATIVE). */
+export const askedPlatforms = (web: boolean, native: readonly Platform[]): Platform[] => (web ? ['web'] : native.length === 1 ? [...native] : [...BOTH_NATIVE])
 
-/** Whether an app's capture config is a web one (its `platform`); one that cannot be read is not, and the capture says why. */
+/** Whether an app's capture config is a web one (its `platform`); a config that cannot be read is an error naming it. */
 export function capturesWeb(captureConfig: string): boolean {
+  let value: unknown
   try {
-    return isWebCaptureConfig(JSON.parse(readFileSync(captureConfig, 'utf8')))
-  } catch {
-    return false
+    value = JSON.parse(readFileSync(captureConfig, 'utf8'))
+  } catch (error) {
+    throw new Error(`cannot read the capture config at ${captureConfig}: ${error instanceof Error ? error.message : String(error)}`)
   }
+  return isWebCaptureConfig(value)
 }
 
 /**

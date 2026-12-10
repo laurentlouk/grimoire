@@ -99,22 +99,34 @@ export function hubOver(app, { publish = { target: 'local' }, entry = {} } = {})
 /**
  * A capture as `sigma capture` runs it on the app's current code, whose stories are `stories`: with
  * `--only`, the matching stories redrawn (image `<id>@<suffix>`) and the manifest of the new version
- * holding only them; without, every story redrawn.
+ * holding only them; without, every story redrawn. It takes the platforms `--platform` names, else
+ * both, as the capture does; `platforms`, when given, are those it takes instead (a platform it
+ * dropped). A platform it takes no story on is not in its manifest.
  */
-export const fakeCapture = (dir, app, calls, suffix = 'pr', stories = STORY_IDS) => async (args) => {
+export const fakeCapture = (dir, app, calls, suffix = 'pr', stories = STORY_IDS, platforms = null) => async (args) => {
   calls.push(args)
   const at = args.indexOf('--only')
   const only = at >= 0 ? new RegExp(args[at + 1]) : null
+  const named = args.indexOf('--platform')
+  const taking = platforms ?? (named >= 0 ? [args[named + 1]] : ['ios', 'android'])
   const ids = stories.filter((id) => only === null || only.test(id))
-  const shot = ids.map((id) => captured(id, `${id}@${suffix}`))
+  const shot = taking.flatMap((platform) => ids.map((id) => captured(id, `${id}@${suffix}`, platform)))
   for (const entry of shot) {
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
-    json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: `v-${suffix}` })
+    json(path.join(dir, 'results', entry.platform, `${entry.id}.json`), { ...entry, versionKey: `v-${suffix}` })
     json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
   }
-  const counts = { captured: shot.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
-  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: shot })
+  const devices = { ios: 'iPhone 18 Pro', android: 'example_api36' }
+  const manifestPlatforms = Object.fromEntries(
+    taking
+      .filter((platform) => shot.some((entry) => entry.platform === platform))
+      .map((platform) => {
+        const on = shot.filter((entry) => entry.platform === platform)
+        return [platform, { device: devices[platform], seconds: 1, clipSeconds: 0, counts: { captured: on.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 } }]
+      }),
+  )
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: manifestPlatforms, stories: shot })
   return 0
 }
 
@@ -138,34 +150,46 @@ export const stoppingCapture = (dir, app, calls, { stops = [], suffix = 'pr', st
     const at = args.indexOf('--only')
     const only = at >= 0 ? new RegExp(args[at + 1]) : null
     const resume = args.includes('--resume')
+    // The platforms `--platform` names, else both, as the capture takes them; a state is taken on each.
+    const named = args.indexOf('--platform')
+    const taking = named >= 0 ? [args[named + 1]] : ['ios', 'android']
     let taken = 0
     let left = false
     for (const id of stories.filter((candidate) => only === null || only.test(candidate))) {
-      const file = path.join(dir, 'results', 'ios', `${id}.json`)
+      const file = path.join(dir, 'results', taking[0], `${id}.json`)
       const journalled = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
       if (resume && journalled?.versionKey === versionKey && journalled.status === 'captured') continue
       if (taken >= limit) {
         left = true
         continue
       }
-      const entry = captured(id, `${id}@${suffix}`)
-      mkdirSync(path.join(dir, 'images'), { recursive: true })
-      writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
-      json(file, { ...entry, versionKey })
-      json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
+      for (const platform of taking) {
+        const entry = captured(id, `${id}@${suffix}`, platform)
+        mkdirSync(path.join(dir, 'images'), { recursive: true })
+        writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
+        json(path.join(dir, 'results', platform, `${id}.json`), { ...entry, versionKey })
+        json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
+      }
       calls.push(`took ${id}`)
       taken += 1
     }
     // As the capture leaves it when the app stops answering: the journal written, no manifest.
     if (left) return 1
-    const shot = STORY_IDS.flatMap((id) => {
-      const file = path.join(dir, 'results', 'ios', `${id}.json`)
-      if (!existsSync(file)) return []
-      const { versionKey: key, ...entry } = JSON.parse(readFileSync(file, 'utf8'))
-      return key === versionKey ? [entry] : []
-    })
-    const counts = { captured: shot.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
-    json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: shot })
+    const shot = taking.flatMap((platform) =>
+      STORY_IDS.flatMap((id) => {
+        const file = path.join(dir, 'results', platform, `${id}.json`)
+        if (!existsSync(file)) return []
+        const { versionKey: key, ...entry } = JSON.parse(readFileSync(file, 'utf8'))
+        return key === versionKey ? [entry] : []
+      }),
+    )
+    const devices = { ios: 'iPhone 18 Pro', android: 'example_api36' }
+    const platforms = Object.fromEntries(
+      taking
+        .filter((platform) => shot.some((entry) => entry.platform === platform))
+        .map((platform) => [platform, { device: devices[platform], seconds: 1, clipSeconds: 0, counts: { captured: shot.filter((entry) => entry.platform === platform).length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 } }]),
+    )
+    json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms, stories: shot })
     return 0
   }
 }
