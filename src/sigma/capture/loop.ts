@@ -78,6 +78,30 @@ const SELECT_TIMEOUT = /did not render in time/
 const SELECT_ATTEMPTS = 2
 const SELECT_RETRY_MS = 2000
 
+/** The control server's answer when the app did not render a story in time (its 408): the app may be hung on an earlier one. */
+export const isRenderTimeout = (message: string): boolean => SELECT_TIMEOUT.test(message)
+
+/** The story was never on screen: its select timed out, both times asked. */
+const isUnrendered = (result: StoryResult): boolean => result.failure?.class === 'timeout' && isRenderTimeout(result.failure.reason)
+
+/**
+ * Stories in a row that never render before the app is taken as hung on one of them, not as slow:
+ * it is relaunched, and the last one captured again. One alone is left to the end-of-run retry.
+ */
+const HUNG_AFTER = 2
+/**
+ * Relaunches for stories that did not render, each followed by another story that did not render,
+ * after which the run stops relaunching for them: relaunches do not help this app, and each costs
+ * a launch and the story's timeouts. Those stories are left to the end-of-run retry. A next story
+ * that ended empty, threw or returned no tree counts as helped: the app answered.
+ */
+const FRUITLESS_RELAUNCHES = 3
+/**
+ * Stories in a row that get an answer from the app (any result but a render timeout), once
+ * relaunching stopped, before it starts again (FRUITLESS_RELAUNCHES).
+ */
+const RELAUNCH_AGAIN_AFTER = 5
+
 const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, 'status' | 'durationMs'> => ({
   id: entry.id,
   title: entry.title,
@@ -123,7 +147,7 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
     } catch (error) {
       if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       const message = error instanceof Error ? error.message : String(error)
-      if (!SELECT_TIMEOUT.test(message)) throw error
+      if (!isRenderTimeout(message)) throw error
       if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)
       await deps.sleep(SELECT_RETRY_MS)
     }
@@ -244,10 +268,17 @@ const MAX_FAILED_RETRIES_IN_A_ROW = 5
 
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
- * stopped run resumes where it left off. A story that failed as a slow or loaded device fails
- * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
- * before it, unless the story retried just before it was captured. Once several retries in a row
- * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
+ * stopped run resumes where it left off.
+ *
+ * A story that never renders can leave the app hung, so every story after it would time out too.
+ * Once HUNG_AFTER stories in a row do not render, the app is relaunched and the last one captured
+ * again. After FRUITLESS_RELAUNCHES such relaunches in a row each followed by another story that
+ * did not render, it is not relaunched for them, until RELAUNCH_AGAIN_AFTER stories in a row render.
+ *
+ * A story that failed as a slow or loaded device fails (RETRIED_AT_END) is captured once more at
+ * the end of the run, on its own: the app relaunched before it, unless the story retried just
+ * before it was captured. Once several retries in a row fail (MAX_FAILED_RETRIES_IN_A_ROW), the
+ * rest are left failed.
  */
 export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
   const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
@@ -260,6 +291,45 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
 
   const results: StoryResult[] = []
   let silent = 0
+  // Stories taken in a row whose select timed out: the app may be hung (HUNG_AFTER). A story the
+  // run skips (quarantined, or resumed) never touches the app: it neither counts nor breaks the row.
+  let unrendered = 0
+  // Relaunches for unrendered stories in a row that the next story taken did not render
+  // (FRUITLESS_RELAUNCHES), and whether the last such relaunch waits for that story.
+  let fruitless = 0
+  let judging = false
+  // Once relaunching stopped: stories taken in a row the app answered (RELAUNCH_AGAIN_AFTER).
+  let answered = 0
+  const relaunchesHelp = (): boolean => fruitless < FRUITLESS_RELAUNCHES
+  // Any other relaunch: the next story's result is its, not the pending one's.
+  const relaunch = async (recover: () => Promise<void>): Promise<void> => {
+    // Cleared whether or not a verdict is pending: with none, it changes nothing.
+    judging = false
+    await recover()
+  }
+  const relaunchForUnrendered = async (recover: () => Promise<void>): Promise<void> => {
+    await recover()
+    judging = true
+  }
+  const judge = (result: StoryResult): void => {
+    if (!judging) return
+    judging = false
+    fruitless = isUnrendered(result) ? fruitless + 1 : 0
+    if (fruitless === FRUITLESS_RELAUNCHES) {
+      answered = 0
+      deps.onNote?.(
+        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render until ${RELAUNCH_AGAIN_AFTER} stories in a row get an answer from the app; the end-of-run retry takes them again`,
+      )
+    }
+  }
+  const countAnswered = (result: StoryResult): void => {
+    if (relaunchesHelp()) return
+    answered = isUnrendered(result) ? 0 : answered + 1
+    if (answered < RELAUNCH_AGAIN_AFTER) return
+    fruitless = 0
+    answered = 0
+    deps.onNote?.(`${RELAUNCH_AGAIN_AFTER} stories in a row got an answer from the app (last: '${result.id}'): the app is relaunched again for stories that do not render`)
+  }
   const streak: StoryResult[] = []
   // What the journal held of each story from this code before the run (`--again` compares with it).
   const before = new Map<string, StoryResult | null>()
@@ -283,23 +353,31 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
     } else if (deps.resume && !deps.again && sameVersion?.status === 'captured') {
       result = sameVersion
     } else {
-      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await deps.recover()
+      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)
-      if (deps.recover && needsRecovery(result)) {
-        // The app stopped answering, or a story threw and may have left an error over the
-        // screen: relaunch, and try the story once more.
-        await deps.recover()
+      judge(result)
+      const hung = isUnrendered(result) && unrendered + 1 >= HUNG_AFTER && relaunchesHelp()
+      if (deps.recover && (needsRecovery(result) || hung)) {
+        // The app stopped answering, a story threw and may have left an error over the screen, or
+        // stories in a row never rendered (the app is hung on one): relaunch, and try the story
+        // once more. One that throws or does not render again leaves the next story a fresh app.
+        if (hung) await relaunchForUnrendered(deps.recover)
+        else await relaunch(deps.recover)
         result = await captureStory(entry, deps, sameVersion)
-        if (result.failure?.class === 'threw') await deps.recover()
-      }
+        judge(result)
+        if (result.failure?.class === 'threw') await relaunch(deps.recover)
+        else if (isUnrendered(result) && relaunchesHelp()) await relaunchForUnrendered(deps.recover)
+        unrendered = 0
+      } else unrendered = isUnrendered(result) ? unrendered + 1 : 0
+      countAnswered(result)
       // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
       // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
       // it a little slower: start the next story from a clean app.
-      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await deps.recover()
+      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await relaunch(deps.recover)
       if (result.status === 'captured' && result.image) {
         const stuck = trackStreak(streak, result)
         if (stuck && deps.recover) {
-          await deps.recover()
+          await relaunch(deps.recover)
           for (const earlier of stuck) {
             const again = stories.find((s) => s.id === earlier.id) as CaptureStory
             const retried = await captureStory(again, deps, null)

@@ -7475,6 +7475,30 @@ const SELECT_TIMEOUT = /did not render in time/
 const SELECT_ATTEMPTS = 2
 const SELECT_RETRY_MS = 2000
 
+/** The control server's answer when the app did not render a story in time (its 408): the app may be hung on an earlier one. */
+const isRenderTimeout = (message) => SELECT_TIMEOUT.test(message)
+
+/** The story was never on screen: its select timed out, both times asked. */
+const isUnrendered = (result) => result.failure?.class === 'timeout' && isRenderTimeout(result.failure.reason)
+
+/**
+ * Stories in a row that never render before the app is taken as hung on one of them, not as slow:
+ * it is relaunched, and the last one captured again. One alone is left to the end-of-run retry.
+ */
+const HUNG_AFTER = 2
+/**
+ * Relaunches for stories that did not render, each followed by another story that did not render,
+ * after which the run stops relaunching for them: relaunches do not help this app, and each costs
+ * a launch and the story's timeouts. Those stories are left to the end-of-run retry. A next story
+ * that ended empty, threw or returned no tree counts as helped: the app answered.
+ */
+const FRUITLESS_RELAUNCHES = 3
+/**
+ * Stories in a row that get an answer from the app (any result but a render timeout), once
+ * relaunching stopped, before it starts again (FRUITLESS_RELAUNCHES).
+ */
+const RELAUNCH_AGAIN_AFTER = 5
+
 const baseResult = (entry, deps) => ({
   id: entry.id,
   title: entry.title,
@@ -7520,7 +7544,7 @@ const captureStory = async (entry, deps, previous) => {
     } catch (error) {
       if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       const message = error instanceof Error ? error.message : String(error)
-      if (!SELECT_TIMEOUT.test(message)) throw error
+      if (!isRenderTimeout(message)) throw error
       if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)
       await deps.sleep(SELECT_RETRY_MS)
     }
@@ -7641,10 +7665,17 @@ const MAX_FAILED_RETRIES_IN_A_ROW = 5
 
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
- * stopped run resumes where it left off. A story that failed as a slow or loaded device fails
- * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
- * before it, unless the story retried just before it was captured. Once several retries in a row
- * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
+ * stopped run resumes where it left off.
+ *
+ * A story that never renders can leave the app hung, so every story after it would time out too.
+ * Once HUNG_AFTER stories in a row do not render, the app is relaunched and the last one captured
+ * again. After FRUITLESS_RELAUNCHES such relaunches in a row each followed by another story that
+ * did not render, it is not relaunched for them, until RELAUNCH_AGAIN_AFTER stories in a row render.
+ *
+ * A story that failed as a slow or loaded device fails (RETRIED_AT_END) is captured once more at
+ * the end of the run, on its own: the app relaunched before it, unless the story retried just
+ * before it was captured. Once several retries in a row fail (MAX_FAILED_RETRIES_IN_A_ROW), the
+ * rest are left failed.
  */
 const captureAll = async (deps) => {
   const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
@@ -7657,6 +7688,45 @@ const captureAll = async (deps) => {
 
   const results = []
   let silent = 0
+  // Stories taken in a row whose select timed out: the app may be hung (HUNG_AFTER). A story the
+  // run skips (quarantined, or resumed) never touches the app: it neither counts nor breaks the row.
+  let unrendered = 0
+  // Relaunches for unrendered stories in a row that the next story taken did not render
+  // (FRUITLESS_RELAUNCHES), and whether the last such relaunch waits for that story.
+  let fruitless = 0
+  let judging = false
+  // Once relaunching stopped: stories taken in a row the app answered (RELAUNCH_AGAIN_AFTER).
+  let answered = 0
+  const relaunchesHelp = () => fruitless < FRUITLESS_RELAUNCHES
+  // Any other relaunch: the next story's result is its, not the pending one's.
+  const relaunch = async (recover) => {
+    // Cleared whether or not a verdict is pending: with none, it changes nothing.
+    judging = false
+    await recover()
+  }
+  const relaunchForUnrendered = async (recover) => {
+    await recover()
+    judging = true
+  }
+  const judge = (result) => {
+    if (!judging) return
+    judging = false
+    fruitless = isUnrendered(result) ? fruitless + 1 : 0
+    if (fruitless === FRUITLESS_RELAUNCHES) {
+      answered = 0
+      deps.onNote?.(
+        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render until ${RELAUNCH_AGAIN_AFTER} stories in a row get an answer from the app; the end-of-run retry takes them again`,
+      )
+    }
+  }
+  const countAnswered = (result) => {
+    if (relaunchesHelp()) return
+    answered = isUnrendered(result) ? 0 : answered + 1
+    if (answered < RELAUNCH_AGAIN_AFTER) return
+    fruitless = 0
+    answered = 0
+    deps.onNote?.(`${RELAUNCH_AGAIN_AFTER} stories in a row got an answer from the app (last: '${result.id}'): the app is relaunched again for stories that do not render`)
+  }
   const streak = []
   // What the journal held of each story from this code before the run (`--again` compares with it).
   const before = new Map()
@@ -7680,23 +7750,31 @@ const captureAll = async (deps) => {
     } else if (deps.resume && !deps.again && sameVersion?.status === 'captured') {
       result = sameVersion
     } else {
-      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await deps.recover()
+      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)
-      if (deps.recover && needsRecovery(result)) {
-        // The app stopped answering, or a story threw and may have left an error over the
-        // screen: relaunch, and try the story once more.
-        await deps.recover()
+      judge(result)
+      const hung = isUnrendered(result) && unrendered + 1 >= HUNG_AFTER && relaunchesHelp()
+      if (deps.recover && (needsRecovery(result) || hung)) {
+        // The app stopped answering, a story threw and may have left an error over the screen, or
+        // stories in a row never rendered (the app is hung on one): relaunch, and try the story
+        // once more. One that throws or does not render again leaves the next story a fresh app.
+        if (hung) await relaunchForUnrendered(deps.recover)
+        else await relaunch(deps.recover)
         result = await captureStory(entry, deps, sameVersion)
-        if (result.failure?.class === 'threw') await deps.recover()
-      }
+        judge(result)
+        if (result.failure?.class === 'threw') await relaunch(deps.recover)
+        else if (isUnrendered(result) && relaunchesHelp()) await relaunchForUnrendered(deps.recover)
+        unrendered = 0
+      } else unrendered = isUnrendered(result) ? unrendered + 1 : 0
+      countAnswered(result)
       // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
       // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
       // it a little slower: start the next story from a clean app.
-      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await deps.recover()
+      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await relaunch(deps.recover)
       if (result.status === 'captured' && result.image) {
         const stuck = trackStreak(streak, result)
         if (stuck && deps.recover) {
-          await deps.recover()
+          await relaunch(deps.recover)
           for (const earlier of stuck) {
             const again = stories.find((s) => s.id === earlier.id)
             const retried = await captureStory(again, deps, null)
@@ -8783,36 +8861,62 @@ const APP_WAIT_MS = 5000
 const CONFIGURE_TRIES = 6
 
 /**
+ * Launches after a probe story did not render before the launch fails. The app answered, but it is
+ * hung on that story: waiting does not help, a relaunch and another story may.
+ */
+const PROBE_RELAUNCHES = 3
+
+/**
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
- * app that was not running, is no error), then a select of the first story until the app shows
- * it (it connects to the control server a while after it launches), then the project's values
- * sent and applied. A relaunched app starts with none, so every launch sends them again, until it
- * takes them. An app that never took them lacks the hook (the channel's reason says so); one that
- * took them on an earlier launch is still loading or stuck, and the error says that instead.
+ * app that was not running, is no error), then a select of a probe story until the app shows it
+ * (it connects to the control server a while after it launches), then the project's values sent
+ * and applied. A probe that does not render in time (the control server's 408) left the app hung:
+ * it is launched again and the next probe story asked, up to PROBE_RELAUNCHES times. A relaunched
+ * app starts with no values, so every launch sends them again, until it takes them. An app that
+ * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
+ * launch is still loading or stuck, and the error says that instead.
  */
 const createLauncher = (deps
 ) => {
   let configuredBefore = false
-  return async () => {
+  const launchCommands = async () => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd, args).catch(() => undefined)
-    const { firstStoryId } = deps
-    if (firstStoryId === undefined) return
-    for (let attempt = 1; ; attempt++) {
+  }
+  return async () => {
+    await launchCommands()
+    if (deps.probeIds.length === 0) return
+    // The relaunches for a probe that did not render are counted per call of this launcher: each
+    // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
+    // up throws, and the throw ends the run (its results are saved for --resume).
+    let relaunches = 0
+    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
+    let attempt = 0
+    for (;;) {
+      attempt += 1
+      const probe = deps.probeIds[relaunches % deps.probeIds.length]
       try {
-        await deps.control.selectStory(firstStoryId)
+        await deps.control.selectStory(probe)
         break
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (isRenderTimeout(message)) {
+          if (relaunches >= PROBE_RELAUNCHES) throw new Error(`The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`)
+          relaunches += 1
+          attempt = 0
+          await launchCommands()
+          continue
+        }
         if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
-    for (let attempt = 1; ; attempt++) {
+    for (let sent = 1; ; sent++) {
       try {
         await deps.channel.configure(deps.values)
         configuredBefore = true
         return
       } catch (error) {
-        if (attempt >= CONFIGURE_TRIES) {
+        if (sent >= CONFIGURE_TRIES) {
           if (!configuredBefore) throw error
           const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
           throw new Error(
@@ -8937,7 +9041,7 @@ const runCapture = async (options) => {
           timeoutMs: config.treeTimeoutMs,
           newRequestId: () => randomUUID(),
         })
-        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, firstStoryId: stories[0]?.id, sleep: pause })
+        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, probeIds: stories.map((entry) => entry.id), sleep: pause })
         await launchApp()
         await captureAll({
           stories,
@@ -8964,6 +9068,7 @@ const runCapture = async (options) => {
           restartEvery: config.restartEvery,
           resume: args.resume,
           again: args.again,
+          onNote: (line) => warn(`${platform}: ${line}`),
           onProgress: (result, at, total) =>
             log(
               `[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`,
@@ -16464,4 +16569,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e7a01cb6cdb2429141b78e04977c3e111eab9a92f4e133865ee12d2bf91989a5 · body 166502090f4e8ccc84c19514aa33ff77f12173264e57b5e7851962ce8b064c90 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 49045429f9dd651c96308e15887151264fb0065e2ead7583492d6c3fab83d7ad · body dd16a6a5aa063a3e833bed297a5f72b2a9e4c452d42d87ee8d4e5683767b5588 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

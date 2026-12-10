@@ -18,7 +18,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { createClipRecording, type ScreenRecorder } from '../../capture/clip.ts'
 import { readGitInfo } from '../../capture/git.ts'
-import { captureAll } from '../../capture/loop.ts'
+import { captureAll, isRenderTimeout } from '../../capture/loop.ts'
 import { buildManifest, clipReport, repeatedImageRuns } from '../../capture/manifest.ts'
 import { loadQuarantine } from '../../capture/quarantine.ts'
 import { createFsStore } from '../../capture/store.ts'
@@ -112,12 +112,20 @@ const APP_WAIT_MS = 5000
 const CONFIGURE_TRIES = 6
 
 /**
+ * Launches after a probe story did not render before the launch fails. The app answered, but it is
+ * hung on that story: waiting does not help, a relaunch and another story may.
+ */
+const PROBE_RELAUNCHES = 3
+
+/**
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
- * app that was not running, is no error), then a select of the first story until the app shows
- * it (it connects to the control server a while after it launches), then the project's values
- * sent and applied. A relaunched app starts with none, so every launch sends them again, until it
- * takes them. An app that never took them lacks the hook (the channel's reason says so); one that
- * took them on an earlier launch is still loading or stuck, and the error says that instead.
+ * app that was not running, is no error), then a select of a probe story until the app shows it
+ * (it connects to the control server a while after it launches), then the project's values sent
+ * and applied. A probe that does not render in time (the control server's 408) left the app hung:
+ * it is launched again and the next probe story asked, up to PROBE_RELAUNCHES times. A relaunched
+ * app starts with no values, so every launch sends them again, until it takes them. An app that
+ * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
+ * launch is still loading or stuck, and the error says that instead.
  */
 export const createLauncher = (deps: {
   run: RunFn
@@ -125,30 +133,49 @@ export const createLauncher = (deps: {
   control: ControlClient
   channel: Pick<AppChannel, 'configure'>
   values: AppConfig
-  firstStoryId: string | undefined
+  /** The stories a launch may probe, in order: the run's own, so a story outside `--only` is never asked. */
+  probeIds: readonly string[]
   sleep: (ms: number) => Promise<void>
 }): (() => Promise<void>) => {
   let configuredBefore = false
-  return async () => {
+  const launchCommands = async (): Promise<void> => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd as string, args).catch(() => undefined)
-    const { firstStoryId } = deps
-    if (firstStoryId === undefined) return
-    for (let attempt = 1; ; attempt++) {
+  }
+  return async () => {
+    await launchCommands()
+    if (deps.probeIds.length === 0) return
+    // The relaunches for a probe that did not render are counted per call of this launcher: each
+    // launch, and each relaunch the capture loop asks for, has its own PROBE_RELAUNCHES. Using them
+    // up throws, and the throw ends the run (its results are saved for --resume).
+    let relaunches = 0
+    // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
+    let attempt = 0
+    for (;;) {
+      attempt += 1
+      const probe = deps.probeIds[relaunches % deps.probeIds.length] as string
       try {
-        await deps.control.selectStory(firstStoryId)
+        await deps.control.selectStory(probe)
         break
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (isRenderTimeout(message)) {
+          if (relaunches >= PROBE_RELAUNCHES) throw new Error(`The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`)
+          relaunches += 1
+          attempt = 0
+          await launchCommands()
+          continue
+        }
         if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
-    for (let attempt = 1; ; attempt++) {
+    for (let sent = 1; ; sent++) {
       try {
         await deps.channel.configure(deps.values)
         configuredBefore = true
         return
       } catch (error) {
-        if (attempt >= CONFIGURE_TRIES) {
+        if (sent >= CONFIGURE_TRIES) {
           if (!configuredBefore) throw error
           const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
           throw new Error(
@@ -276,7 +303,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
           timeoutMs: config.treeTimeoutMs,
           newRequestId: () => randomUUID(),
         })
-        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, firstStoryId: stories[0]?.id, sleep: pause })
+        const launchApp = createLauncher({ run: runIn, commands: target.commands, control, channel, values: config.channel, probeIds: stories.map((entry) => entry.id), sleep: pause })
         await launchApp()
         await captureAll({
           stories,
@@ -303,6 +330,7 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
           restartEvery: config.restartEvery,
           resume: args.resume,
           again: args.again,
+          onNote: (line) => warn(`${platform}: ${line}`),
           onProgress: (result, at, total) =>
             log(
               `[${at + 1}/${total}] ${platform} ${result.id} ${result.status}${result.failure ? ` (${result.failure.class}: ${result.failure.reason})` : ''} ${(result.durationMs / 1000).toFixed(1)}s`,

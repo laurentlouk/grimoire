@@ -164,6 +164,7 @@ const run = async (setup = {}) => {
     },
   }
   let relaunched = false
+  let hung = false
   const painted = new Set ()
   let changes = 0
   let selected = 0
@@ -183,10 +184,13 @@ const run = async (setup = {}) => {
         selected += 1
         const refused = setup.refused?.[id]
         if (refused) throw refused
+        // A story that never renders leaves the app hung: no story renders until a relaunch.
+        if (setup.hangs?.includes(id)) hung = true
+        if (hung) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
         if (setup.slowUntilRelaunch?.includes(id) && !relaunched) {
           throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
         }
-        if (setup.slowSelect?.()) {
+        if (setup.slowSelect?.(id)) {
           throw new Error(
             `select-story-sync '${id}' failed (408): Story "${id}" did not render in time`,
           )
@@ -225,6 +229,7 @@ const run = async (setup = {}) => {
     recover: async () => {
       calls.push('recover')
       relaunched = true
+      hung = false
       if (setup.recovers) selected = 0
     },
     clips: {
@@ -241,9 +246,11 @@ const run = async (setup = {}) => {
     relaunchAfterClip: setup.relaunchAfterClip,
     resume: setup.resume ?? false,
     again: setup.again ?? false,
+    onNote: (line) => notes.push(line),
   }
+  const notes = []
   const results = await captureAll(deps)
-  return { results, calls, store }
+  return { results, calls, store, notes }
 }
 
 let flip = 0
@@ -600,8 +607,178 @@ describe('captureAll', () => {
     const { results, calls } = await run({ stories: many, slowSelect: () => true })
 
     assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), many.map((entry) => [entry.id, 'failed', 'timeout']))
-    // Each story asked twice in the run; then five retried, each after a relaunch, and no more.
-    assert.deepEqual(calls.slice(16), many.slice(0, 5).flatMap((entry) => ['recover', `select:${entry.id}`, `select:${entry.id}`]))
+    // In the run, the second story in a row that does not render relaunches the app and is asked
+    // again, then relaunches it once more, as it still does not render. The third relaunch that does
+    // not help is the last: the stories after it are asked without one.
+    const asked = (entry) => [`select:${entry.id}`, `select:${entry.id}`]
+    const inRun = [
+      ...asked(many[0]), ...asked(many[1]), 'recover', ...asked(many[1]), 'recover',
+      ...asked(many[2]), ...asked(many[3]), 'recover', ...asked(many[3]),
+      ...many.slice(4).flatMap(asked),
+    ]
+    assert.deepEqual(calls.slice(0, inRun.length), inRun)
+    // Then five retried at the end, each after a relaunch, and no more.
+    assert.deepEqual(calls.slice(inRun.length), many.slice(0, 5).flatMap((entry) => ['recover', ...asked(entry)]))
+  })
+
+  it('relaunches the app once two stories in a row do not render (one left it hung), and captures the second again: the stories after it are taken in the fresh app', async () => {
+    const many = Array.from({ length: 5 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    const { results, calls } = await run({ stories: many, hangs: ['atoms-row--r1'] })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), [
+      ['atoms-row--r0', 'captured', null],
+      ['atoms-row--r1', 'failed', 'timeout'],
+      ['atoms-row--r2', 'captured', null],
+      ['atoms-row--r3', 'captured', null],
+      ['atoms-row--r4', 'captured', null],
+    ])
+    assert.deepEqual(calls, [
+      'select:atoms-row--r0',
+      'tree:atoms-row--r0',
+      // r1 never renders, and leaves the app hung: r2 does not render either.
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r2',
+      'tree:atoms-row--r2',
+      'select:atoms-row--r3',
+      'tree:atoms-row--r3',
+      'select:atoms-row--r4',
+      'tree:atoms-row--r4',
+      // At the end, r1 once more, on its own.
+      'recover',
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+    ])
+  })
+
+  it('relaunches once more when the story retried after the relaunch still does not render: the next story starts in a fresh app', async () => {
+    const many = Array.from({ length: 4 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    const { results, calls } = await run({ stories: many, hangs: ['atoms-row--r1', 'atoms-row--r2'] })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status]), [
+      ['atoms-row--r0', 'captured'],
+      ['atoms-row--r1', 'failed'],
+      ['atoms-row--r2', 'failed'],
+      ['atoms-row--r3', 'captured'],
+    ])
+    assert.deepEqual(calls.slice(0, calls.indexOf('tree:atoms-row--r3') + 1), [
+      'select:atoms-row--r0',
+      'tree:atoms-row--r0',
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r3',
+      'tree:atoms-row--r3',
+    ])
+  })
+
+  it('a story the run skips (quarantined, or resumed) neither counts nor breaks the row: two timeouts around it relaunch the app', async () => {
+    const many = Array.from({ length: 4 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    const slow = { stories: many, slowUntilRelaunch: ['atoms-row--r0', 'atoms-row--r2'] }
+    const quarantined = await run({ ...slow, quarantine: [{ id: 'atoms-row--r1', reason: 'r', date: '2026-12-01', owner: 'o' }] })
+    const first = await run({ stories: [many[1]] })
+    const resumed = await run({ ...slow, store: first.store, resume: true })
+
+    for (const { calls } of [quarantined, resumed]) {
+      // r0 and r2 time out with r1 skipped between them, which never touched the app: two in a row.
+      assert.deepEqual(calls.slice(0, calls.indexOf('tree:atoms-row--r3') + 1), [
+        'select:atoms-row--r0',
+        'select:atoms-row--r0',
+        'select:atoms-row--r2',
+        'select:atoms-row--r2',
+        'recover',
+        'select:atoms-row--r2',
+        'tree:atoms-row--r2',
+        'select:atoms-row--r3',
+        'tree:atoms-row--r3',
+      ])
+    }
+  })
+
+  it('stops relaunching for stories that do not render once three relaunches in a row did not help, with a note: the end-of-run retry takes them', async () => {
+    const many = Array.from({ length: 7 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    // Every story from r1 on hangs the app again, relaunched or not.
+    const { results, calls, notes } = await run({ stories: many, hangs: many.slice(1).map((entry) => entry.id) })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status]), [['atoms-row--r0', 'captured'], ...many.slice(1).map((entry) => [entry.id, 'failed'])])
+    const inRun = calls.slice(0, calls.indexOf('select:atoms-row--r6') + 2)
+    assert.deepEqual(inRun, [
+      'select:atoms-row--r0',
+      'tree:atoms-row--r0',
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      // Relaunched: r2 again does not render (one), relaunched: r3 does not render (two).
+      'recover',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r3',
+      'select:atoms-row--r3',
+      'select:atoms-row--r4',
+      'select:atoms-row--r4',
+      // Relaunched: r4 again does not render (three). No relaunch after it, nor for r5 and r6.
+      'recover',
+      'select:atoms-row--r4',
+      'select:atoms-row--r4',
+      'select:atoms-row--r5',
+      'select:atoms-row--r5',
+      'select:atoms-row--r6',
+      'select:atoms-row--r6',
+    ])
+    assert.deepEqual(notes, [
+      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r4'): the app is not relaunched for stories that do not render until 5 stories in a row get an answer from the app; the end-of-run retry takes them again",
+    ])
+    // The end-of-run retry still takes each, after a relaunch.
+    assert.deepEqual(calls.slice(inRun.length, inRun.length + 3), ['recover', 'select:atoms-row--r1', 'select:atoms-row--r1'])
+  })
+
+  it('relaunches again for stories that do not render once 5 stories in a row got an answer after it stopped, with a note', async () => {
+    const ids = Array.from({ length: 13 }, (_, at) => `atoms-row--r${String(at).padStart(2, '0')}`)
+    const many = ids.map((id, at) => story(id, `Atoms/Row${at}`, 'R'))
+    // r00 to r04 do not render, r05 to r09 do, r10 and r11 do not, r12 does.
+    const never = new Set([...ids.slice(0, 5), ids[10], ids[11]])
+    const { calls, notes } = await run({ stories: many, slowSelect: (id) => never.has(id) })
+
+    assert.deepEqual(notes, [
+      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r03'): the app is not relaunched for stories that do not render until 5 stories in a row get an answer from the app; the end-of-run retry takes them again",
+      "5 stories in a row got an answer from the app (last: 'atoms-row--r09'): the app is relaunched again for stories that do not render",
+    ])
+    // r04 is not relaunched for; r11, two in a row after the five, is.
+    assert.deepEqual(calls.slice(calls.indexOf('select:atoms-row--r04'), calls.indexOf('select:atoms-row--r05')), ['select:atoms-row--r04', 'select:atoms-row--r04'])
+    assert.deepEqual(calls.slice(calls.indexOf('select:atoms-row--r10'), calls.indexOf('tree:atoms-row--r12') + 1), [
+      'select:atoms-row--r10',
+      'select:atoms-row--r10',
+      'select:atoms-row--r11',
+      'select:atoms-row--r11',
+      'recover',
+      'select:atoms-row--r11',
+      'select:atoms-row--r11',
+      'recover',
+      'select:atoms-row--r12',
+      'tree:atoms-row--r12',
+    ])
+  })
+
+  it('credits a relaunch for stories that do not render only with the story right after it: another relaunch in between (every few stories) drops the verdict', async () => {
+    const many = Array.from({ length: 10 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    // Every story from r1 on hangs the app; the app is also relaunched before r3, r6 and r9.
+    const { notes } = await run({ stories: many, hangs: many.slice(1).map((entry) => entry.id), restartEvery: 3 })
+
+    // r2's second relaunch is followed by the one before r3: r3 judges neither. r4's two relaunches
+    // and r5 make the third that did not help.
+    assert.deepEqual(notes, [
+      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r5'): the app is not relaunched for stories that do not render until 5 stories in a row get an answer from the app; the end-of-run retry takes them again",
+    ])
   })
 
   it('captures no story again at the end that failed for what the story does (a page that went elsewhere)', async () => {

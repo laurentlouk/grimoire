@@ -123,6 +123,8 @@ export type CaptureDeps = {
   /** Relaunch the app after every recorded clip (a slow device: the emulator). */
   relaunchAfterClip?: boolean
   onProgress?: (result: StoryResult, index: number, total: number) => void
+  /** A line about the run as a whole, for the person who reads its log. */
+  onNote?: (line: string) => void
 }
 
 /** Runs a command and resolves with its stdout. */
