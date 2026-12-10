@@ -17,8 +17,22 @@ export const NARRATOR_WORDS: readonly string[] = ['say', 'heading', 'sub', 'labe
 /** The brief's word limits (skills/factory/narrate.md, skills/orchestrate/narrate.md): the most words each slot holds, and what it is called. */
 export const WORD_LIMITS: Readonly<Record<string, { most: number; what: string }>> = { say: { most: 35, what: 'a line' }, heading: { most: 8, what: 'a heading' }, label: { most: 3, what: 'a label' } }
 
-/** The words of a text: what whitespace parts, holding a letter or a digit (a dash alone is no word; `*so*` is one). */
-export const wordCount = (text: string): number => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length
+/** What parts words: whitespace, or a dash that is not a hyphen (`a—b` is two words, `well-known` one). */
+const WORD_BREAK = /\s+|(?:(?![-\u2010\u2011])\p{Pd})+/u
+/** A script written without spaces: each of its characters is said as a word, or near enough to one. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/gu
+
+/**
+ * The words of a text, as a voice says them. Whitespace and a dash between words part them; a part
+ * counts when it holds a letter or a digit (a dash alone is no word; `*so*` is one). Each character of
+ * an unspaced script (Han, Hiragana, Katakana, Hangul, Thai) is a word, and the rest of its part one more.
+ */
+export const wordCount = (text: string): number =>
+  text.split(WORD_BREAK).reduce((n, part) => {
+    const unspaced = part.match(UNSPACED)?.length ?? 0
+    const rest = part.replace(UNSPACED, '').replace(/\u30fc/g, '')
+    return n + unspaced + (/[\p{L}\p{N}]/u.test(rest) ? 1 : 0)
+  }, 0)
 
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const shown = (v: unknown): string => (v === undefined ? 'nothing' : JSON.stringify(v))

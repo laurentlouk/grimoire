@@ -4229,8 +4229,9 @@ function readDrawings(review, { reelDir, root, what }) {
       return { why: `${file}, its ${form}, could not be read: ${(error).message}` }
     }
     if (!text.trim()) return { why: `${file}, its ${form}, is empty` }
-    if (!/^<svg[\s>]/.test(text.trimStart())) return { why: `${file}, its ${form}, is no SVG` }
-    return { svg: lightForm(text) }
+    const root = svgRoot(text)
+    if (root === null) return { why: `${file}, its ${form}, is no SVG` }
+    return { svg: lightForm(root) }
   }
   const keep = (file, svg) => {
     mkdirSync(join(reelDir, DRAWINGS_DIR), { recursive: true })
@@ -4248,8 +4249,13 @@ function readDrawings(review, { reelDir, root, what }) {
       out.push({ text: title, detail: null, missing: change.why, from, drawing: null, svgs: { today: null, change: null } })
       continue
     }
+    // only an explicit null says nothing of it is there today; any other today it cannot show is missing
     const t = isObjectish(d.today) ? d.today : null
-    const today = d.today === undefined ? { why: `${what} is older than 0.114.0: it holds no today form (run change-review.mjs again)` } : t === null ? null : svgOf(t.file, 'today form')
+    const today =
+      d.today === null ? null
+      : d.today === undefined ? { why: `${what} holds no today form: it was written before change-review.mjs drew one (run it again)` }
+      : t === null ? { why: `its today form ${JSON.stringify(d.today)} is no object naming its file` }
+      : svgOf(t.file, 'today form')
     const todayPic = today !== null && 'svg' in today ? { title: strOf(t?.title) ?? title, alt: strOf(t?.alt) ?? alt, image: keep(strOf(t?.file), today.svg) } : null
     out.push({
       text: title,
@@ -4261,6 +4267,20 @@ function readDrawings(review, { reelDir, root, what }) {
     })
   }
   return out
+}
+
+/**
+ * An SVG file from its `<svg` root: an XML prolog, comments and a doctype before it are dropped. Null
+ * when no `<svg` root follows them, or when the doctype declares its own entities (`[…]`): never read.
+ */
+function svgRoot(text) {
+  let rest = text.replace(/^\uFEFF/, '').trimStart()
+  for (;;) {
+    const lead = /^(?:<\?xml[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*>)/i.exec(rest)
+    if (!lead) break
+    rest = rest.slice(lead[0].length).trimStart()
+  }
+  return /^<svg[\s>]/.test(rest) ? rest : null
 }
 
 /** A drawing scene's own style: the drawing on a white card, filling the stage under its caption. */
@@ -6216,8 +6236,22 @@ const NARRATOR_WORDS = ['say', 'heading', 'sub', 'label', 'points']
 /** The brief's word limits (skills/factory/narrate.md, skills/orchestrate/narrate.md): the most words each slot holds, and what it is called. */
 const WORD_LIMITS = { say: { most: 35, what: 'a line' }, heading: { most: 8, what: 'a heading' }, label: { most: 3, what: 'a label' } }
 
-/** The words of a text: what whitespace parts, holding a letter or a digit (a dash alone is no word; `*so*` is one). */
-const wordCount = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length
+/** What parts words: whitespace, or a dash that is not a hyphen (`a—b` is two words, `well-known` one). */
+const WORD_BREAK = /\s+|(?:(?![-\u2010\u2011])\p{Pd})+/u
+/** A script written without spaces: each of its characters is said as a word, or near enough to one. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/gu
+
+/**
+ * The words of a text, as a voice says them. Whitespace and a dash between words part them; a part
+ * counts when it holds a letter or a digit (a dash alone is no word; `*so*` is one). Each character of
+ * an unspaced script (Han, Hiragana, Katakana, Hangul, Thai) is a word, and the rest of its part one more.
+ */
+const wordCount = (text) =>
+  text.split(WORD_BREAK).reduce((n, part) => {
+    const unspaced = part.match(UNSPACED)?.length ?? 0
+    const rest = part.replace(UNSPACED, '').replace(/\u30fc/g, '')
+    return n + unspaced + (/[\p{L}\p{N}]/u.test(rest) ? 1 : 0)
+  }, 0)
 
 const isPlain = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const shown = (v) => (v === undefined ? 'nothing' : JSON.stringify(v))
@@ -6357,7 +6391,7 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
 //                                     the report times (a scene's `parts`), else its scene's `say` at its
 //                                     start, to its end; `thumbs`: the thumbnail sheet's address and layout
 //                                     { url, every, width, height, columns, rows, count }, or null;
-//                                     a card with a picture (a screen, a pair, a drawing) has `pictures`:
+//                                     and `pictures`, from its screen, pair or drawing (else []):
 //                                     [{ kind, label, url, alt, missing }], url null when it is not there
 //   GET  /api/reels/<id>/pictures/<file…>  a picture of the reel (PNG, JPEG, SVG), inside its own folder
 //                                     only: anything else, or a file that leaves it, is a 404
@@ -6654,8 +6688,8 @@ function serveReelView(dir, id) {
         ...span,
         cards: c.cards.map((card) => {
           const scene = card.path ? scenes.find((s) => s.scene === card.path) : undefined
-          const pictures = servePicturesOf(card, dir, id)
-          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card), ...(pictures.length ? { pictures } : {}) }
+          // `pictures` is always this server's own: one typed into cards.json never passes through
+          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card), pictures: servePicturesOf(card, dir, id) }
         }),
       }
     }),
@@ -7236,6 +7270,7 @@ export {
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
+  wordCount,
   wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
@@ -7798,4 +7833,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 4cf9b91ce5762c6df0de189bf49eb583c029a51a95080b2f778a2d57ccc843a0 · body ba2dd679978495b139df7133c0a23cecd10968578120dc7db93b36704aff9fe4 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 72d298e42c8abf9040c1289cccf49c9a8f94c1d3427cca5154f938a2c59166df · body 1c9f6eb1ec1eb24cb7e07c99cff3dc16cc291cbd9f30d85e36dde2b10e57664e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

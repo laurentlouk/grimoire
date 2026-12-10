@@ -1,13 +1,14 @@
 // grimoire · tests for `reel narrated` (src/reel/narrated.ts): the narrator's storyboard holds when only
 // its words changed (an optional word may be left out), and is refused, with each path, when a number
 // was edited, a scene dropped or repeated, a chapter moved, or a word left empty. The brief's word
-// limits hold in code: a line of 36 words, a heading of 9 and a label of 4 are refused. A bad call exits 2.
+// limits hold in code: a line of 36 words, a heading of 9 and a label of 4 are refused; a dash between
+// words splits them, and each character of an unspaced script (Han, kana, Hangul, Thai) is a word. A bad call exits 2.
 //   Run:  node tools/reel/tests/narrated.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { FIXTURES, runCli, temp } from './support.mjs'
+import { FIXTURES, reel, runCli, temp } from './support.mjs'
 
 const RUN = '20261201-090000-ledger-clean'
 const WORDS = ['say', 'heading', 'sub', 'label']
@@ -92,6 +93,37 @@ test("the brief's word limits, in code: a line of 35 words, a heading of 8 and a
     assert.equal(r.code, 1, key)
     assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim()), [line], key)
   }
+})
+
+test('a word is what a voice says as one: a dash between words splits them, a hyphen does not, and each character of an unspaced script is a word', async () => {
+  const cases = [
+    ['a—b—c—d', 4],
+    ['a – b – c', 3],
+    ['a well-known flag', 3],
+    ['*Ten* — words', 2],
+    ['—', 0],
+    ['订单导出', 4],
+    ['ひらがな カタカナ', 8],
+    ['한국어 문장', 5],
+    ['ภาษาไทย', 7],
+    ['export 订单 now', 4],
+  ]
+  for (const [text, n] of cases) assert.equal(reel.wordCount(text), n, text)
+  // a 30-character Chinese line is 30 words: within a say's 35; 36 characters are over it
+  const { skeleton } = await skeletonFile()
+  const kept = placeholderWords(JSON.parse(readFileSync(skeleton, 'utf8')))
+  const at = (story) => story.chapters[3].scenes[0]
+  for (const [n, code] of [[30, 0], [36, 1]]) {
+    const story = structuredClone(kept)
+    at(story).say = '订'.repeat(n)
+    const r = await narrated(skeleton, story)
+    assert.equal(r.code, code, `${n} characters`)
+    if (code) assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim()), ['chapters[3].scenes[0].say: 36 words, over the 35 a line holds'])
+  }
+  // and over the label's 3: a four-character tag
+  const tag = structuredClone(kept)
+  at(tag).label = '订单导出'
+  assert.equal((await narrated(skeleton, tag)).code, 1)
 })
 
 test('a bad call exits 2', async () => {

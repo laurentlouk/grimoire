@@ -91,7 +91,7 @@ import { factsInMain } from './facts-in.ts'
 import { DRAWING_CSS, OUT_DRAWINGS, factsOutMain, lightForm, rowLine } from './facts-out.ts'
 import { flowOutside } from './flows.ts'
 import { FILM_USAGE, filmMain } from './film.ts'
-import { narratedMain } from './narrated.ts'
+import { narratedMain, wordCount } from './narrated.ts'
 import { readRunCost } from './run-folder.ts'
 import { SERVE_USAGE, serveMain } from './serve.ts'
 import type { Reel, Timed } from './types.ts'
@@ -179,6 +179,7 @@ export {
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
+  wordCount,
   wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }

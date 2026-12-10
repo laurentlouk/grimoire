@@ -659,7 +659,7 @@ test('a drawing it cannot show is a row that says why; a today form it cannot sh
   ]
   writeFileSync(path.join(changes, 'recap.json'), JSON.stringify(recap))
   const { r, facts, skeleton } = await factsOut(run, { root })
-  const NO_TODAY = 'the recap is older than 0.114.0: it holds no today form (run change-review.mjs again): the change is shown alone'
+  const NO_TODAY = 'the recap holds no today form: it was written before change-review.mjs drew one (run it again): the change is shown alone'
   assert.deepEqual(itemsOf(facts, 'built'), [
     ['drawing', null, flows.title, 'ledger, user flows: 1 planned and built'],
     ['drawing', null, tables.title, 'entries: 1 planned and built; 1 neighbour in gray'],
@@ -685,7 +685,55 @@ test('a drawing it cannot show is a row that says why; a today form it cannot sh
   const built = skeleton.chapters.find((c) => c.id === 'built')
   assert.deepEqual(built.scenes.map((s) => s.id), ['built-draw-1-change', 'built-draw-2-change', 'built-1', 'built-2'])
   assert.deepEqual(rowsOf(skeleton, 'built-1').map(([mark, text]) => [mark, text]), [['missing', arch.title], ['missing', arch.title], ['missing', arch.title], ['missing', arch.title]])
-  assert.match(r.stdout, /reel: drawings: ledger: what was built against the plan: the recap is older than 0\.114\.0/)
+  assert.match(r.stdout, /reel: drawings: ledger: what was built against the plan: the recap holds no today form: it was written before change-review\.mjs drew one/)
+  assert.doesNotMatch(JSON.stringify(facts), /older than|0\.11\d\.0/)
+})
+
+test('only an explicit null today is a drawing with nothing before the run: a today that is no object, or names no file there, is missing, with why', async () => {
+  const { root, run, changes } = drawnRoot()
+  const recap = JSON.parse(readFileSync(path.join(changes, 'recap.json'), 'utf8'))
+  const [flows] = recap.diagrams
+  recap.diagrams = [
+    { ...flows, today: 'recap.flows-ledger.today.svg' },
+    { ...flows, today: ['recap.flows-ledger.today.svg'] },
+    { ...flows, today: { ...flows.today, file: 'recap.flows-gone.today.svg' } },
+    { ...flows, today: { title: 'ledger: before the run' } },
+    { ...flows, today: null },
+  ]
+  writeFileSync(path.join(changes, 'recap.json'), JSON.stringify(recap))
+  const { facts, skeleton } = await factsOut(run, { root })
+  const alone = ': the change is shown alone'
+  const drawn = facts.items.filter((i) => i.kind === 'drawing')
+  assert.deepEqual(drawn.map((i) => [i.missing, i.drawing.today, i.drawing.empty]), [
+    [`its today form "recap.flows-ledger.today.svg" is no object naming its file${alone}`, null, false],
+    [`its today form ["recap.flows-ledger.today.svg"] is no object naming its file${alone}`, null, false],
+    [`recap.flows-gone.today.svg, its today form, is not beside the recap${alone}`, null, false],
+    [`its today form file null is no file name beside the recap${alone}`, null, false],
+    [null, null, true],
+  ])
+  // a missing today leaves the change alone; only the explicit null says, in words, that nothing was there
+  const built = skeleton.chapters.find((c) => c.id === 'built').scenes
+  assert.deepEqual(built.filter((s) => s.kind === 'html').map((s) => s.id), ['built-draw-1-change', 'built-draw-2-change', 'built-draw-3-change', 'built-draw-4-change'])
+  assert.deepEqual(rowsOf(skeleton, 'built-1').map(([mark, text]) => [mark, text]), [['other', flows.title], ['done', '#22 Tag each entry']])
+})
+
+test('an SVG may open with an XML prolog, a doctype or a comment: the reel keeps it from its <svg> root', async () => {
+  const { root, run, changes } = drawnRoot()
+  const svg = readFileSync(path.join(changes, 'recap.arch.svg'), 'utf8')
+  const lead = '<?xml version="1.0" encoding="UTF-8"?>\n<!-- drawn by change-review.mjs -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n'
+  writeFileSync(path.join(changes, 'recap.arch.svg'), lead + svg)
+  writeFileSync(path.join(changes, 'recap.flows-ledger.svg'), `<!DOCTYPE svg [<!ENTITY x "y">]>\n${readFileSync(path.join(changes, 'recap.flows-ledger.svg'), 'utf8')}`)
+  writeFileSync(path.join(changes, 'recap.tables.svg'), `<!-- a comment left open <svg></svg>`)
+  const { facts, skeleton } = await factsOut(run, { root })
+  const [flows, tables, arch] = facts.items.filter((i) => i.group === 'built' && i.kind !== 'task')
+  // a doctype that declares its own entities, and a comment left open, are not read as a drawing
+  assert.deepEqual([flows.kind, flows.missing], ['no-drawing', 'recap.flows-ledger.svg, its change, is no SVG'])
+  assert.deepEqual([tables.kind, tables.missing], ['no-drawing', 'recap.tables.svg, its change, is no SVG'])
+  assert.deepEqual([arch.kind, arch.missing], ['drawing', null])
+  const kept = readFileSync(path.join(root, '.grimoire', 'reels', `${DRAWN}-out`, 'drawings', 'recap.arch.svg'), 'utf8')
+  assert.equal(kept, light('recap.arch.svg'))
+  const change = skeleton.chapters.find((c) => c.id === 'built').scenes.find((s) => s.id === 'built-draw-1-change')
+  assert.equal(change.html, beat('built-draw-1-change', arch.text, 'recap.arch.svg', arch.detail).html)
 })
 
 test('a bad call is refused with the usage, and writes nothing', async () => {

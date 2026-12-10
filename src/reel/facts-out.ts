@@ -119,8 +119,9 @@ export function readDrawings(review: string, { reelDir, root, what }: { reelDir:
       return { why: `${file}, its ${form}, could not be read: ${(error as Error).message}` }
     }
     if (!text.trim()) return { why: `${file}, its ${form}, is empty` }
-    if (!/^<svg[\s>]/.test(text.trimStart())) return { why: `${file}, its ${form}, is no SVG` }
-    return { svg: lightForm(text) }
+    const root = svgRoot(text)
+    if (root === null) return { why: `${file}, its ${form}, is no SVG` }
+    return { svg: lightForm(root) }
   }
   const keep = (file: string, svg: string): string => {
     mkdirSync(join(reelDir, DRAWINGS_DIR), { recursive: true })
@@ -138,8 +139,13 @@ export function readDrawings(review: string, { reelDir, root, what }: { reelDir:
       out.push({ text: title, detail: null, missing: change.why, from, drawing: null, svgs: { today: null, change: null } })
       continue
     }
+    // only an explicit null says nothing of it is there today; any other today it cannot show is missing
     const t = isObjectish(d.today) ? d.today : null
-    const today = d.today === undefined ? { why: `${what} is older than 0.114.0: it holds no today form (run change-review.mjs again)` } : t === null ? null : svgOf(t.file, 'today form')
+    const today =
+      d.today === null ? null
+      : d.today === undefined ? { why: `${what} holds no today form: it was written before change-review.mjs drew one (run it again)` }
+      : t === null ? { why: `its today form ${JSON.stringify(d.today)} is no object naming its file` }
+      : svgOf(t.file, 'today form')
     const todayPic = today !== null && 'svg' in today ? { title: strOf(t?.title) ?? title, alt: strOf(t?.alt) ?? alt, image: keep(strOf(t?.file)!, today.svg) } : null
     out.push({
       text: title,
@@ -151,6 +157,20 @@ export function readDrawings(review: string, { reelDir, root, what }: { reelDir:
     })
   }
   return out
+}
+
+/**
+ * An SVG file from its `<svg` root: an XML prolog, comments and a doctype before it are dropped. Null
+ * when no `<svg` root follows them, or when the doctype declares its own entities (`[…]`): never read.
+ */
+export function svgRoot(text: string): string | null {
+  let rest = text.replace(/^\uFEFF/, '').trimStart()
+  for (;;) {
+    const lead = /^(?:<\?xml[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*>)/i.exec(rest)
+    if (!lead) break
+    rest = rest.slice(lead[0].length).trimStart()
+  }
+  return /^<svg[\s>]/.test(rest) ? rest : null
 }
 
 /** A drawing scene's own style: the drawing on a white card, filling the stage under its caption. */

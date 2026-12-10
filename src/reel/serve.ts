@@ -20,7 +20,7 @@
 //                                     the report times (a scene's `parts`), else its scene's `say` at its
 //                                     start, to its end; `thumbs`: the thumbnail sheet's address and layout
 //                                     { url, every, width, height, columns, rows, count }, or null;
-//                                     a card with a picture (a screen, a pair, a drawing) has `pictures`:
+//                                     and `pictures`, from its screen, pair or drawing (else []):
 //                                     [{ kind, label, url, alt, missing }], url null when it is not there
 //   GET  /api/reels/<id>/pictures/<file…>  a picture of the reel (PNG, JPEG, SVG), inside its own folder
 //                                     only: anything else, or a file that leaves it, is a 404
@@ -335,8 +335,8 @@ function serveReelView(dir: string, id: string) {
         ...span,
         cards: c.cards.map((card) => {
           const scene = card.path ? scenes.find((s) => s.scene === card.path) : undefined
-          const pictures = servePicturesOf(card, dir, id)
-          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card), ...(pictures.length ? { pictures } : {}) }
+          // `pictures` is always this server's own: one typed into cards.json never passes through
+          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card), pictures: servePicturesOf(card, dir, id) }
         }),
       }
     }),

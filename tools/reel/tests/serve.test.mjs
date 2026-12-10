@@ -92,18 +92,18 @@ const VIDEO = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
 
 /** The demo reel as the API serves it: each card with its moment and whether it can be kept or removed. */
 const DEMO_CHAPTERS = [
-  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 7.5, keepable: false }] }, // when its scene settles
+  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 7.5, keepable: false, pictures: [] }] }, // when its scene settles
   {
     id: 'added',
     title: 'What was added',
     start: 12.5,
     end: 20,
     cards: [
-      { ...DEMO_CARDS.chapters[1].cards[0], at: 15.6, keepable: true },
-      { ...DEMO_CARDS.chapters[1].cards[1], at: 12.5, keepable: true }, // on the page only: its chapter's start
+      { ...DEMO_CARDS.chapters[1].cards[0], at: 15.6, keepable: true, pictures: [] },
+      { ...DEMO_CARDS.chapters[1].cards[1], at: 12.5, keepable: true, pictures: [] }, // on the page only: its chapter's start
     ],
   },
-  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false }] }, // no settled moment: its scene's start
+  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false, pictures: [] }] }, // no settled moment: its scene's start
 ]
 
 /**
@@ -327,7 +327,7 @@ const OLD_VIEW = {
   seconds: 12,
   chapters: [
     { id: 'before', title: 'Before', start: 0, end: 5, cards: [] },
-    { id: 'after', title: 'After', start: 5, end: 12, cards: [{ ...OLD_CARDS.chapters[1].cards[0], at: 5, keepable: false }] },
+    { id: 'after', title: 'After', start: 5, end: 12, cards: [{ ...OLD_CARDS.chapters[1].cards[0], at: 5, keepable: false, pictures: [] }] },
   ],
   transcript: [
     { text: 'It began <here>.', start: 0, end: 5, chapter: 'before', persona: null },
@@ -750,7 +750,8 @@ async function pictureRoot() {
         id: 'screens',
         title: 'What changed on screen',
         cards: [
-          card('screens-1', 'screens', 'unchanged', 'Nothing else changed'),
+          // a pictures field typed into cards.json by hand: never served as it is
+          card('screens-1', 'screens', 'unchanged', 'Nothing else changed', { pictures: [{ kind: 'screen', label: 'x', url: '/api/reels/demo/pictures/video.mp4.thumbs.jpg', alt: 'x', missing: null }] }),
           card('screens-2', 'screens', 'screen', 'Cart (shop, web)', { screen: { ...shot, before: 'screens/before.png', after: 'screens/after.png', isNew: false, clip: null, scene: null } }),
           card('screens-3', 'screens', 'screen', 'Checkout (shop, web)', { screen: { ...shot, title: 'Checkout', before: null, after: 'screens/gone.png', isNew: true, clip: null, scene: null } }),
         ],
@@ -761,7 +762,7 @@ async function pictureRoot() {
         cards: [
           card('side-1', 'side', 'differs', 'Where the export runs'),
           card('side-2', 'side', 'both', 'Cart (shop, web)', { pair: { a: { ...shot, variant: 'a', image: 'screens/a.png' }, b: { ...shot, variant: 'b', image: 'screens/b.png' } } }),
-          card('side-3', 'side', 'screen', 'Cart (shop, web)', { screen: { ...shot, variant: 'a', image: 'screens/a.png', clip: null } }),
+          card('side-3', 'side', 'screen', 'Cart (shop, web)', { screen: { ...shot, variant: 'a', image: 'screens/a.png', clip: null }, pictures: [{ kind: 'screen', label: 'forged', url: '/api/reels/escape/pictures/peek.svg', alt: 'forged', missing: null }] }),
         ],
       },
       {
@@ -784,14 +785,14 @@ test("a card holds its picture: a screen's before and after, A and B, a drawing 
   const url = (file) => `/api/reels/pics/pictures/${file}`
   const pic = (kind, label, file, alt) => ({ kind, label, alt, url: url(file), missing: null })
   const gone = (kind, label, file, alt) => ({ kind, label, alt, url: null, missing: `${file} is not in the reel's folder` })
-  assert.deepEqual(view.chapters.map((c) => c.cards.map((x) => [x.id, x.pictures ?? null])), [
+  assert.deepEqual(view.chapters.map((c) => c.cards.map((x) => [x.id, x.pictures])), [
     [
-      ['screens-1', null],
+      ['screens-1', []],
       ['screens-2', [pic('screen', 'Before', 'screens/before.png', 'Cart · web, before'), pic('screen', 'After', 'screens/after.png', 'Cart · web, after')]],
       ['screens-3', [gone('screen', 'After', 'screens/gone.png', 'Checkout · web, after')]],
     ],
     [
-      ['side-1', null],
+      ['side-1', []],
       ['side-2', [pic('screen', 'A: Cart · web', 'screens/a.png', 'A: Cart · web'), pic('screen', 'B: Cart · web', 'screens/b.png', 'B: Cart · web')]],
       ['side-3', [pic('screen', 'Cart · web', 'screens/a.png', 'Cart · web')]],
     ],
@@ -848,13 +849,13 @@ test('a run with a delta: its reel serves each drawing in its light form, and ea
   const built = view.chapters.find((c) => c.id === 'built')
   const url = (file) => `/api/reels/${id}/pictures/drawings/${file}`
   const pic = (label, file, alt) => ({ kind: 'drawing', label, alt, url: url(file), missing: null })
-  assert.deepEqual(built.cards.map((c) => [c.id, c.pictures ?? null]), [
+  assert.deepEqual(built.cards.map((c) => [c.id, c.pictures]), [
     ['built-1', [pic('ledger: before the run', 'recap.flows-ledger.today.svg', 'ledger, user flows, with no change marked'), pic('ledger: what was built against the plan', 'recap.flows-ledger.svg', 'ledger, user flows: 1 planned and built')]],
     ['built-2', [pic('The table this run changed: before the run', 'recap.tables.today.svg', 'entries, with no change marked; 1 neighbour in gray'), pic('The table this run changed: as built, against the plan', 'recap.tables.svg', 'entries: 1 planned and built; 1 neighbour in gray')]],
     ['built-3', [pic('ledger: what was built against the plan', 'recap.arch.svg', 'ledger, architecture: 1 planned and built')]],
-    ['built-4', null],
+    ['built-4', []],
   ])
-  for (const p of built.cards.flatMap((c) => c.pictures ?? [])) {
+  for (const p of built.cards.flatMap((c) => c.pictures)) {
     const r = await ask(s.port, { path: p.url })
     assert.equal(r.status, 200, p.url)
     const file = decodeURIComponent(p.url.split('/').at(-1))
