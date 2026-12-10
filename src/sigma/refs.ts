@@ -2,9 +2,10 @@
 //  sigma · element references: what each element of the app's canvas carries
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  A reference names one element of one captured state. `sigma init` writes it on every element it
-//  draws, in the screens canvas and the Design System's previews (`data-sigma-ref`, canvas/markup.ts),
-//  and the inspect view of the board shows it; `sigma_resolve` turns it into file:line (mcp/tools.ts):
+//  A reference names one element of one captured state. `sigma init` gives it to the model that draws
+//  each frame, in the screens canvas and the Design System's previews (canvas/brief.ts), which writes
+//  it on the element it draws (`data-sigma-ref`); the inspect view of the board shows it, and
+//  `sigma_resolve` turns it into file:line (mcp/tools.ts):
 //
 //      sigma://<app>/<platform>/<state id>#<element path>
 //

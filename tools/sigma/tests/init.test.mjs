@@ -11,12 +11,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
-import { appRepo, featureFolderOf, git } from './gate-support.mjs'
-import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, drawHome, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
+import { appRepo, featureFolderOf, git, versionKeyOf } from './gate-support.mjs'
+import { AT, CDN, CDN_A, FONT, TITLES, TREES, WINDOW, bytesUnder, captureArgs, cdnFetch, filesUnder, init, json, initApp, initCapture, initHub, node, redraw, DRAWN_HOME, DRAWN_PILL, briefIn, drawAll, drawFrameIn, renderValsOf, sha256, text, treeHash } from './canvas-support.mjs'
 
 const EXPECTED = path.join(FIXTURES, 'init-expected')
 
-test('sigma init writes the Design System, the screens canvas and sigma.json byte for byte, each screen artboard to draw with its brief, prints the size report and deletes the run’s pictures but the screenshots the briefs name', { skip: NEEDS_DEPS }, async () => {
+test('sigma init writes the Design System, the screens canvas and sigma.json byte for byte, each screen and component story a frame to draw with its brief, prints the size report and deletes the run’s pictures but the screenshots the briefs name', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
   const { hub, dir } = initHub(app)
   const calls = []
@@ -59,37 +59,37 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
 
   // The brief: the screen's tree, each element with its reference and the file:line that renders it,
   // the code there, the screenshot kept for the model pass, and the system as the artboard links it.
-  const brief = JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-home--default.brief.json'), 'utf8'))
+  const { index, system, tree, sources } = briefIn(dir, 'screens-home--default')
   const shot = path.join(dir, 'images', 'screens-home--default-image.png')
-  assert.deepEqual(brief.files, {
-    artboard: path.join(design, 'screens/project/screens-home--default.dc.html'),
-    screenshot: shot,
-    appRoot: app,
-    brief: path.join(dir, 'draw', 'screens-home--default.brief.json'),
-    overlay: path.join(dir, 'draw', 'screens-home--default.overlay.png'),
-  })
-  assert.deepEqual([brief.version, brief.app, brief.platform, brief.state, brief.title, brief.artboard], [1, 'mobile', 'ios', 'screens-home--default', '/home · Default', 'screens/project/screens-home--default.dc.html'])
-  assert.deepEqual([brief.frame, brief.leftOut], [{ width: 390, height: 844, scale: 3 }, null])
-  assert.deepEqual(brief.system, { base: 'ds/mobile/', tokens: 'ds/mobile/tokens.css', fonts: [{ family: 'Inter', weight: 400, italic: false, file: 'ds/mobile/fonts/Inter-Regular.ttf' }], images: ['ds/mobile/assets/Images/noise.png', `ds/mobile/${copy}`] })
-  const flat = (entry) => [entry, ...entry.children.flatMap(flat)]
-  const elements = flat(brief.tree)
+  const folder = path.join(dir, 'draw', 'screens-home--default')
   assert.deepEqual(
-    elements.map((entry) => [entry.ref, entry.source, entry.text]),
+    [index.version, index.app, index.platform, index.state, index.kind, index.title, index.artboard, index.screenshot, index.appRoot, index.overlay, index.seed],
+    [2, 'mobile', 'ios', 'screens-home--default', 'screen', '/home · Default', path.join(design, 'screens/project/screens-home--default.dc.html'), shot, app, path.join(folder, 'overlay.png'), null],
+  )
+  assert.deepEqual([index.frame, index.leftOut], [{ x: 0, y: 0, width: 390, height: 844, scale: 3 }, null])
+  assert.deepEqual(index.read.map((entry) => entry.file), ['system.json', 'tree.json', 'sources.json'].map((name) => path.join(folder, name)))
+  assert.deepEqual(system, { base: 'ds/mobile/', tokens: 'ds/mobile/tokens.css', fonts: [{ family: 'Inter', weight: 400, italic: false, file: 'ds/mobile/fonts/Inter-Regular.ttf' }], images: ['ds/mobile/assets/Images/noise.png', `ds/mobile/${copy}`] })
+  assert.deepEqual(
+    tree.map((entry) => [entry.depth, entry.ref, entry.source, entry.text]),
     [
-      ['sigma://mobile/ios/screens-home--default#Home:RCTView', 'app/home.tsx:4', null],
-      ['sigma://mobile/ios/screens-home--default#Home:RCTView/Feed:RCTView', 'components/organisms/feed/feed.tsx:8', null],
-      ['sigma://mobile/ios/screens-home--default#Home:RCTView/Feed:RCTView/RCTImageView', 'components/organisms/feed/feed.tsx:8', null],
-      ['sigma://mobile/ios/screens-home--default#Home:RCTView/RCTSwitch', 'app/home.tsx:4', null],
-      ['sigma://mobile/ios/screens-home--default#Home:RCTView/Pill:RCTView', 'components/atoms/pill/pill.tsx:14', null],
-      ['sigma://mobile/ios/screens-home--default#Home:RCTView/Pill:RCTView/Text:RCTText', 'components/atoms/text/text.tsx:8', 'home 12'],
+      [0, 'sigma://mobile/ios/screens-home--default#Home:RCTView', 'app/home.tsx:4', undefined],
+      [1, 'sigma://mobile/ios/screens-home--default#Home:RCTView/Feed:RCTView', 'components/organisms/feed/feed.tsx:8', undefined],
+      [2, 'sigma://mobile/ios/screens-home--default#Home:RCTView/Feed:RCTView/RCTImageView', 'components/organisms/feed/feed.tsx:8', undefined],
+      [1, 'sigma://mobile/ios/screens-home--default#Home:RCTView/RCTSwitch', 'app/home.tsx:4', undefined],
+      [1, 'sigma://mobile/ios/screens-home--default#Home:RCTView/Pill:RCTView', 'components/atoms/pill/pill.tsx:14', undefined],
+      [2, 'sigma://mobile/ios/screens-home--default#Home:RCTView/Pill:RCTView/Text:RCTText', 'components/atoms/text/text.tsx:8', 'home 12'],
     ],
   )
-  assert.deepEqual(elements[1].asset, { name: 'noise.png', resizeMode: 'repeat', file: 'ds/mobile/assets/Images/noise.png' })
-  assert.deepEqual(elements[2].images, [{ address: 'https://cdn.example.com/a.png', file: `ds/mobile/${copy}` }])
-  assert.deepEqual(elements[2].box, { x: 0, y: 0, width: 100, height: 100 })
-  assert.deepEqual(Object.keys(brief.sources), ['app/home.tsx:4', 'components/atoms/pill/pill.tsx:14', 'components/atoms/text/text.tsx:8', 'components/organisms/feed/feed.tsx:8'])
+  assert.deepEqual(tree[1].asset, { name: 'noise.png', resizeMode: 'repeat', file: 'ds/mobile/assets/Images/noise.png' })
+  assert.deepEqual(tree[2].images, [{ address: 'https://cdn.example.com/a.png', file: `ds/mobile/${copy}` }])
+  assert.deepEqual(tree[2].box, [0, 0, 100, 100])
+  assert.deepEqual(Object.keys(sources), ['app/home.tsx:4', 'components/atoms/pill/pill.tsx:14', 'components/atoms/text/text.tsx:8', 'components/organisms/feed/feed.tsx:8'])
   const pill = readFileSync(path.join(app, 'components/atoms/pill/pill.tsx'), 'utf8').split('\n')
-  assert.equal(brief.sources['components/atoms/pill/pill.tsx:14'].split('\n')[0], `14: ${pill[13]}`)
+  assert.equal(sources['components/atoms/pill/pill.tsx:14'].split('\n')[0], `14: ${pill[13]}`)
+  // The pill's story is a frame to draw too, in its preview: its brief names the system as the preview links it.
+  const pillBrief = briefIn(dir, 'atoms-pill--time')
+  assert.deepEqual([pillBrief.index.kind, pillBrief.index.artboard, pillBrief.index.frame, pillBrief.system.base], ['component', path.join(design, 'system/project/components/Pill/preview.html'), { x: 0, y: 0, width: 60, height: 20, scale: 3 }, '../../'])
+  const pillShot = path.join(dir, 'images', 'atoms-pill--time-image.png')
 
   const bytes = expectedFiles.reduce((sum, file) => sum + readFileSync(path.join(design, file)).length, 0)
   assert.equal(report.status, 'done')
@@ -97,15 +97,15 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
     text,
     [
       `mobile: wrote ${design} from ${commit.slice(0, 7)} on ios: 8 components, 1 artboard on 1 page`,
-      `mobile: size: ${expectedFiles.length} files, ${(bytes / 1024).toFixed(1)} KB (${bytes} bytes) written, against 3 pictures, 178 B (178 bytes), no longer kept: 2 deleted, 1 kept for the model pass until sigma init --cleanup`,
-      `mobile: 1 screen artboard to draw, a brief each in ${path.join(dir, 'draw')}: screens-home--default`,
-      `mobile: CDN images: 1 file, ${CDN_A.length} B (${CDN_A.length} bytes), copied into system/project/assets/cdn/; 0 not copied, drawn as picture slots`,
+      `mobile: size: ${expectedFiles.length} files, ${(bytes / 1024).toFixed(1)} KB (${bytes} bytes) written, against 3 pictures, 178 B (178 bytes), no longer kept: 1 deleted, 2 kept for the model pass until sigma init --cleanup`,
+      `mobile: 2 frames to draw, a brief each in ${path.join(dir, 'draw')}: atoms-pill--time, screens-home--default`,
+      `mobile: CDN images: 1 file, ${CDN_A.length} B (${CDN_A.length} bytes), copied into system/project/assets/cdn/; 0 not copied, named in the briefs as picture slots`,
       '',
     ].join('\n'),
   )
-  // The pictures are gone but the screenshot the brief names; the trees and the manifest stay.
-  assert.deepEqual(readdirSync(path.join(dir, 'images')), ['screens-home--default-image.png'])
-  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'draw', 'pictures.json'), 'utf8')), { version: 1, pictures: [shot] })
+  // The pictures are gone but the screenshots the briefs name; the trees and the manifest stay.
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time-image.png', 'screens-home--default-image.png'])
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'draw', 'pictures.json'), 'utf8')), { version: 1, pictures: [pillShot, shot] })
   assert.equal(existsSync(path.join(dir, 'clips')), false)
   assert.equal(existsSync(path.join(dir, 'trees', 'ios', 'screens-home--default.json')), true)
   assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
@@ -137,11 +137,26 @@ test('a state’s tree hash covers the bundled images and fonts it names: a text
   assert.equal(hashes()['atoms-pill--time'], treeHash(pillTree, [`font ${FONT} ${sha256('inter v2')}`]))
 })
 
-/** Each image a brief's tree draws, in tree order. */
-const briefImages = (brief) => {
-  const flat = (entry) => [entry, ...entry.children.flatMap(flat)]
-  return flat(brief.tree).flatMap((entry) => entry.images ?? [])
-}
+test('a bundled image the app loads from a component’s folder, not its assets folder, is in the brief’s images and copied beside the artboard', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const dot = testPng(4, 4, () => [255, 0, 0, 255])
+  writeFileSync(path.join(app, 'components/atoms/pill/dot.png'), dot)
+  writeFileSync(path.join(app, 'components/atoms/pill/pill.tsx'), `${readFileSync(path.join(app, 'components/atoms/pill/pill.tsx'), 'utf8')}\nconst DOT = require("./dot.png");\n`)
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'a dot beside the pill')
+  const trees = structuredClone(TREES)
+  trees['screens-home--default'].children[2].asset = { file: 'dot.png', resizeMode: 'cover' }
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, [], { trees }))
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  assert.deepEqual([readFileSync(path.join(design, 'system/project/assets/Images/dot.png')), readFileSync(path.join(design, 'screens/project/ds/mobile/assets/Images/dot.png'))], [dot, dot])
+  const { system, tree } = briefIn(dir, 'screens-home--default')
+  assert.equal(system.images.includes('ds/mobile/assets/Images/dot.png'), true)
+  assert.deepEqual(tree.find((line) => line.ref.endsWith('#Home:RCTView/Pill:RCTView')).asset, { name: 'dot.png', resizeMode: 'cover', file: 'ds/mobile/assets/Images/dot.png' })
+})
+
+/** Each image a state's brief's tree draws, in tree order. */
+const briefImages = (dir, state) => briefIn(dir, state).tree.flatMap((entry) => entry.images ?? [])
 
 /** The fixture's trees, the home screen's image node loading `addresses`. */
 const treesShowing = (addresses) => {
@@ -170,8 +185,7 @@ test('each CDN image is fetched once and copied once, named by its content: two 
   assert.deepEqual(filesUnder(path.join(design, 'screens/project/ds/mobile/assets/cdn')), [name])
   // Each brief points the image at the one copy, as the artboard links it.
   for (const state of ['screens-home--default', 'screens-cart--default', 'screens-detail--default']) {
-    const brief = JSON.parse(readFileSync(path.join(dir, 'draw', `${state}.brief.json`), 'utf8'))
-    assert.deepEqual(briefImages(brief).map((image) => image.file), [`ds/mobile/assets/cdn/${name}`], state)
+    assert.deepEqual(briefImages(dir, state).map((image) => image.file), [`ds/mobile/assets/cdn/${name}`], state)
   }
   assert.deepEqual(report.apps[0].canvas.cdn, { files: 1, bytes: CDN_A.length, missing: [] })
   const index = JSON.parse(readFileSync(path.join(design, 'system/project/design-system.json'), 'utf8'))
@@ -210,8 +224,7 @@ test('an image on another host is never fetched nor copied: the brief says so, a
   assert.deepEqual(calls, [])
   const design = path.join(hub, 'sigma', 'design', 'mobile')
   const why = 'not on the asset CDN (cdn.example.com): never fetched'
-  const brief = JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-home--default.brief.json'), 'utf8'))
-  assert.deepEqual(briefImages(brief), [
+  assert.deepEqual(briefImages(dir, 'screens-home--default'), [
     { address: elsewhere, file: null, why },
     { address: lookalike, file: null, why },
   ])
@@ -225,7 +238,7 @@ test('an image on another host is never fetched nor copied: the brief says so, a
   ])
   const lines = text.split('\n')
   assert.deepEqual(lines.slice(3, 6), [
-    'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 2 not copied, drawn as picture slots',
+    'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 2 not copied, named in the briefs as picture slots',
     `mobile: picture slot for ${lookalike}: ${why}`,
     `mobile: picture slot for ${elsewhere}: ${why}`,
   ])
@@ -241,8 +254,7 @@ test('a CDN image that cannot be fetched, is not found or is past 8 MB is not co
   assert.equal(report.status, 'done')
   assert.deepEqual(calls, [big, down, gone])
   const design = path.join(hub, 'sigma', 'design', 'mobile')
-  const brief = JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-home--default.brief.json'), 'utf8'))
-  assert.deepEqual(briefImages(brief), [
+  assert.deepEqual(briefImages(dir, 'screens-home--default'), [
     { address: down, file: null, why: 'the fetch failed: connect ECONNREFUSED' },
     { address: gone, file: null, why: 'the CDN answered 404' },
     { address: big, file: null, why: 'larger than the 8388608 bytes an image may be' },
@@ -254,7 +266,7 @@ test('a CDN image that cannot be fetched, is not found or is past 8 MB is not co
     { address: gone, why: 'the CDN answered 404', states },
   ])
   assert.deepEqual(text.split('\n').slice(3, 7), [
-    'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 3 not copied, drawn as picture slots',
+    'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 3 not copied, named in the briefs as picture slots',
     `mobile: picture slot for ${big}: larger than the 8388608 bytes an image may be`,
     `mobile: picture slot for ${down}: the fetch failed: connect ECONNREFUSED`,
     `mobile: picture slot for ${gone}: the CDN answered 404`,
@@ -334,11 +346,39 @@ test('past the page cap, sections merge into their parent folder; past the file 
   // The two settings screens share one artboard: a frame to draw each, a brief each.
   const sheet = readFileSync(path.join(screens, 'sheet-app-settings.dc.html'), 'utf8')
   assert.deepEqual(sheet.split('\n').filter((line) => line.includes('data-sigma-state')).map((line) => /data-sigma-state="([^"]+)" data-sigma-draw="to draw"/.exec(line)?.[1]), ['screens-account--default', 'screens-profile--default'])
-  assert.deepEqual(readdirSync(path.join(dir, 'draw')).filter((file) => file.endsWith('.brief.json')).sort(), ['screens-account--default', 'screens-cart--default', 'screens-detail--default', 'screens-home--default', 'screens-profile--default'].map((id) => `${id}.brief.json`))
-  assert.equal(JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-profile--default.brief.json'), 'utf8')).artboard, 'screens/project/sheet-app-settings.dc.html')
+  assert.deepEqual(readdirSync(path.join(dir, 'draw')).filter((file) => existsSync(path.join(dir, 'draw', file, 'index.json'))).sort(), ['screens-account--default', 'screens-cart--default', 'screens-detail--default', 'screens-home--default', 'screens-profile--default'])
+  assert.equal(briefIn(dir, 'screens-profile--default').index.artboard, path.join(screens, 'sheet-app-settings.dc.html'))
   const lines = text.split('\n')
-  assert.equal(lines[3], 'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 0 not copied, drawn as picture slots')
+  assert.equal(lines[3], 'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 0 not copied, named in the briefs as picture slots')
   assert.deepEqual(lines.slice(4), ['mobile: past the page cap, app/shop/items merged into app/shop', 'mobile: past the file cap, the page app/settings drawn on one artboard', ''])
+})
+
+test("on a shared artboard, a state whose tree changed is the only frame to draw again: its siblings keep what the model drew, and its brief's seed is its last drawing", { skip: NEEDS_DEPS }, async () => {
+  const { app, trees, titles, failed } = sectionedApp()
+  const { hub, dir } = initHub(app)
+  const limits = { limits: { pages: 3, canvasFiles: 8, systemFiles: 4080 } }
+  await init(hub, initCapture(dir, app, [], { trees, titles, failed }), limits)
+  const sheet = path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'sheet-app-settings.dc.html')
+  const drawn = (id, words) => `<div data-sigma-state="${id}" style="width: 390px; height: 844px">${words}</div>`
+  drawFrameIn(sheet, 'screens-account--default', drawn('screens-account--default', 'account drawn'))
+  drawFrameIn(sheet, 'screens-profile--default', drawn('screens-profile--default', 'profile drawn'))
+  // Profile's tree changes; Account's does not.
+  const changed = structuredClone(trees)
+  changed['screens-profile--default'].children[0].text = 'Profile, renamed'
+  const { report } = await init(hub, initCapture(dir, app, [], { trees: changed, titles, failed }), limits)
+  // The three screens the model never drew are still to draw; of the sheet's two, Profile alone.
+  const stillToDraw = ['screens-cart--default', 'screens-detail--default', 'screens-home--default', 'screens-profile--default']
+  assert.deepEqual(report.apps[0].canvas.toDraw, stillToDraw)
+  const html = readFileSync(sheet, 'utf8')
+  assert.equal(html.includes(drawn('screens-account--default', 'account drawn')), true)
+  assert.equal(html.includes('profile drawn'), false)
+  assert.equal(html.includes('<div data-sigma-state="screens-profile--default" data-sigma-draw="to draw"'), true)
+  // The per-frame tag agrees everywhere: to-draw names Profile and not Account, and the compare reads Account as drawn.
+  assert.deepEqual(sigma.framesToDraw(path.join(hub, 'sigma', 'design'), 'mobile').sort(), stillToDraw)
+  assert.deepEqual([sigma.frameToDraw(html, 'screens-account--default'), sigma.frameToDraw(html, 'screens-profile--default')], [false, true])
+  // Profile's brief starts the model from its last drawing; Account has no brief.
+  assert.equal(readFileSync(briefIn(dir, 'screens-profile--default').index.seed, 'utf8'), `${drawn('screens-profile--default', 'profile drawn')}\n`)
+  assert.equal(existsSync(path.join(dir, 'draw', 'screens-account--default')), false)
 })
 
 test('a canvas whose first page drew nothing opens on the first page that did', { skip: NEEDS_DEPS }, async () => {
@@ -378,23 +418,96 @@ test('a canvas whose first page drew nothing opens on the first page that did', 
   assert.deepEqual([Object.keys(again.notes), again.launch], [['uncaptured-app-shop-items'], { view: 'canvas' }])
 })
 
-test('in a component preview, a native-only host is a labelled placeholder of its measured size, placed as its style places it; one never measured is drawn at a default size and noted', { skip: NEEDS_DEPS }, async () => {
+test("a component preview is a frame to draw per story, the size of the box the story shows it in, else the story's window: no element of it drawn by Sigma; the bundle's components draw only what they are given", { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
   const { hub, dir } = initHub(app)
+  const plain = (owners, value) => node('RCTText', owners, {}, { text: value })
+  const tabs = 'molecules-toggletabs--first-active'
   const trees = {
+    // Two instances in the story, at 20,10 and 20,60: the frame is the box around both, out to whole points.
     'atoms-pill--time': node('RCTView', [], {}, {
       box: { x: 0, y: 0, width: 390, height: 844 },
-      children: [node('RCTView', ['Pill'], {}, { box: { x: 0, y: 0, width: 390, height: 200 }, children: [node('AIRMap', ['Pill'], { position: 'absolute', top: 10, left: 20, width: 999 }, { box: { x: 20, y: 10, width: 300, height: 150 } }), node('RNCPicker', ['Pill'], { alignSelf: 'center' })] })],
+      children: [
+        node('RCTView', ['Pill'], {}, { box: { x: 20.4, y: 10, width: 299.2, height: 40 }, children: [node('AIRMap', ['Pill'], { width: 999 }, { box: { x: 20.4, y: 10, width: 299.2, height: 40 } })] }),
+        node('RCTView', ['Pill'], {}, { box: { x: 20, y: 60, width: 100, height: 19.5 }, children: [plain(['Pill', 'Text'], 'a < b')] }),
+      ],
     }),
+    // Never measured: the frame is the story's window.
+    [tabs]: node('RCTView', [], {}, { box: { x: 0, y: 0, width: 390, height: 844 }, children: [node('RCTView', ['ToggleTabs'], { flexDirection: 'row' }, { children: [plain(['ToggleTabs'], '{{ name }} </script>')] })] }),
   }
-  const { report } = await init(hub, initCapture(dir, app, [], { trees, titles: TITLES, failed: [] }))
-  const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components', 'Pill', 'preview.html'), 'utf8')
-  const placeholders = html.split('\n').filter((line) => line.includes('data-native')).map((line) => line.trim())
-  assert.deepEqual(placeholders, [
-    '<div data-native="AIRMap" data-sigma-ref="sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView/AIRMap" style="display: flex; align-items: center; justify-content: center; position: absolute; flex-shrink: 0; top: 10px; left: 20px; box-sizing: border-box; width: 300px; height: 150px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Map · native</div>',
-    '<div data-native="RNCPicker" data-sigma-ref="sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView/RNCPicker" style="display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0; align-self: center; box-sizing: border-box; width: 44px; height: 44px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Picker · native</div>',
-  ])
-  assert.deepEqual(report.apps[0].canvas.notes, ['RNCPicker: not measured, drawn at 44 × 44'])
+  await init(hub, initCapture(dir, app, [], { trees, titles: { ...TITLES, [tabs]: ['Molecules/ToggleTabs', 'First Active'] }, failed: [] }))
+  const components = path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components')
+  const frames = (name) => readFileSync(path.join(components, name, 'preview.html'), 'utf8').split('\n').filter((line) => line.includes('data-sigma-state'))
+  const toDraw = (state, width, height, title) => `<div data-sigma-state="${state}" data-sigma-draw="to draw" style="width: ${width}px; height: ${height}px; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; box-sizing: border-box; flex-shrink: 0; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 14px">To draw: ${title}</div>`
+  assert.deepEqual(frames('Pill'), [toDraw('atoms-pill--time', 300, 70, 'Pill · Time')])
+  assert.deepEqual(frames('ToggleTabs'), [toDraw(tabs, 390, 844, 'ToggleTabs · First Active')])
+  // Nothing of the trees is in a preview: no text, no native host, no script. The briefs hold them.
+  for (const name of ['Pill', 'ToggleTabs']) {
+    const html = readFileSync(path.join(components, name, 'preview.html'), 'utf8')
+    for (const absent of ['a &lt; b', 'name }}', 'AIRMap', '<script', 'x-import']) assert.equal(html.includes(absent), false, `${name}: ${absent}`)
+  }
+  assert.deepEqual(briefIn(dir, 'atoms-pill--time').index.frame, { x: 20, y: 10, width: 300, height: 70, scale: 3 })
+  assert.deepEqual(briefIn(dir, tabs).index.frame, { x: 0, y: 0, width: 390, height: 844, scale: 3 })
+  assert.deepEqual(briefIn(dir, 'atoms-pill--time').tree.map((line) => [line.type, line.text]), [['RCTView', undefined], ['RCTView', undefined], ['AIRMap', undefined], ['RCTView', undefined], ['RCTText', 'a < b']])
+
+  // The bundle: a React of plain objects, and each component draws the children it is given, nothing of its own.
+  const bundle = readFileSync(path.join(components, 'bundle.js'), 'utf8')
+  const toArray = (children) => [children].flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false)
+  const window = { React: { Fragment: 'Fragment', createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Children: { toArray } } }
+  runInNewContext(bundle, { window })
+  const el = (name) => ({ type: 'span', props: {}, children: [name] })
+  assert.deepEqual(JSON.parse(JSON.stringify(window.Mobile.Pill({ frame: [{ s: { padding: '8px' } }], children: ['\n  ', el('one'), el('two')] }))), { type: 'Fragment', props: {}, children: ['\n  ', el('one'), el('two')] })
+  assert.equal(window.Mobile.ToggleTabs.displayName, 'ToggleTabs')
+})
+
+/**
+ * A capture of only the states `--only` matches, as `sigma capture` journals it: each one drawn from
+ * `trees` under the app's code version, and the manifest holding every state that version's journal
+ * holds, the earlier capture's included.
+ */
+const onlyCapture = (dir, app, calls, trees) => async (args) => {
+  calls.push(args)
+  const only = new RegExp(args[args.indexOf('--only') + 1])
+  for (const [id, root] of Object.entries(trees).filter(([id]) => only.test(id))) {
+    const entry = story(id, TITLES[id][0], TITLES[id][1], 'ios', { status: 'captured', hash: `${id}-again` })
+    json(path.join(dir, 'results', 'ios', `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
+    json(path.join(dir, entry.tree), { storyId: id, platform: 'ios', window: WINDOW, root })
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${id}-again.png`), testPng(4, 4, () => [0, 255, 0, 255]))
+  }
+  const journal = readdirSync(path.join(dir, 'results', 'ios')).map((file) => JSON.parse(readFileSync(path.join(dir, 'results', 'ios', file), 'utf8')))
+  const stories = journal.filter((result) => result.versionKey === versionKeyOf(app)).map(({ versionKey: _versionKey, ...entry }) => entry)
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  json(path.join(dir, 'manifest.json'), { ...manifest, stories })
+  return 0
+}
+
+test('sigma init --only captures just the states it names: the capture is asked for them alone, and every other state this code’s capture took stays as it was, drawn', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, []))
+  drawAll(hub)
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const preview = readFileSync(path.join(design, 'system/project/components/Pill/preview.html'))
+  // The home screen reads `home 13` now; the pill's story is as it was.
+  const trees = structuredClone(TREES)
+  trees['screens-home--default'].children[2].children[0].text = 'home 13'
+  const calls = []
+  const { report, logs } = await init(hub, onlyCapture(dir, app, calls, trees), { only: ['screens-home--default'] })
+  assert.deepEqual(calls, [[...captureArgs(hub, app), '--only', '^(?:screens-home--default)$']])
+  assert.deepEqual(logs, ["mobile: capturing only screens-home--default, keeping every other state this code's capture took"])
+  assert.equal(report.status, 'done')
+  // Home is to draw again, from its new tree; the pill's drawing, and its preview, are untouched.
+  assert.deepEqual(report.apps[0].canvas.toDraw, ['screens-home--default'])
+  assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
+  assert.equal(briefIn(dir, 'screens-home--default').tree.some((line) => line.text === 'home 13'), true)
+  assert.deepEqual(JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states.map((state) => state.id), ['atoms-pill--time', 'screens-home--default'])
+
+  const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8' })
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+  for (const args of [['--only'], ['--only', ''], ['--only', 'screens-home--default', '--cleanup']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
+  const dry = run('--dry-run', '--only', 'screens-home--default,atoms-pill--time')
+  assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture only screens-home--default and atoms-pill--time, keeping every other state this code's capture took, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
 })
 
 test('--dry-run prints the plan and writes, captures and locks nothing; an app not on main’s clean code is skipped with why', () => {
@@ -402,7 +515,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
   const { hub } = initHub(app)
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(hub, '.gate-lock') } })
   const dry = run('--dry-run')
-  assert.deepEqual([dry.status, dry.stderr, dry.stdout], [0, '', "mobile: would capture it whole, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per screen artboard to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
+  assert.deepEqual([dry.status, dry.stderr, dry.stdout], [0, '', "mobile: would capture it whole, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
   assert.deepEqual(readdirSync(hub).sort(), ['grimoire.config.json', 'sigma'])
   assert.deepEqual(readdirSync(path.join(hub, 'sigma')), ['mobile'])
   writeFileSync(path.join(app, 'app', 'home.tsx'), '// changed\n', { flag: 'a' })
@@ -412,7 +525,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
   const branch = run('--dry-run')
   assert.deepEqual([branch.status, branch.stdout], [1, 'mobile: skipped: its repo is on feature, not main: check out main, then run sigma init\n'])
   const bad = run('--dry-run', '--lock-wait')
-  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup\n'
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
   assert.deepEqual([bad.status, bad.stderr], [2, usage])
   const mixed = run('--cleanup', '--resume')
   assert.deepEqual([mixed.status, mixed.stderr], [2, usage])
@@ -437,8 +550,8 @@ test('a capture that stops is resumed once; one that stops again writes nothing 
   assert.deepEqual(resumed.logs, ['mobile: capturing it whole, resuming the capture of this code that stopped'])
   assert.equal(resumed.report.status, 'done')
   assert.equal(existsSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json')), true)
-  // Only the screenshot of the screen to draw is left; the picture of the stopped run is gone.
-  assert.deepEqual(readdirSync(path.join(dir, 'images')), ['screens-home--default-image.png'])
+  // Only the screenshots of the frames to draw are left; the picture of the stopped run is gone.
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time-image.png', 'screens-home--default-image.png'])
 })
 
 test('the gate lock held by a live process blocks sigma init, which writes nothing', { skip: NEEDS_DEPS }, async () => {
@@ -452,96 +565,6 @@ test('the gate lock held by a live process blocks sigma init, which writes nothi
   assert.equal(report.status, 'blocked')
   assert.deepEqual(calls, [])
   assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
-})
-
-test('in a component preview, text and nested components are markup inside each x-import: text escaped as written, a component in a component a nested x-import, only text the template would read as a hole in the values', { skip: NEEDS_DEPS }, async () => {
-  const app = appRepo()
-  const { hub, dir } = initHub(app)
-  const plain = (owners, value) => node('RCTText', owners, {}, { text: value })
-  const id = 'molecules-toggletabs--first-active'
-  const trees = {
-    [id]: node('RCTView', [], {}, {
-      box: { x: 0, y: 0, width: 390, height: 844 },
-      children: [
-        node('RCTView', ['ToggleTabs'], { flexDirection: 'row' }, {
-          children: [
-            plain(['ToggleTabs'], 'Tabs:'),
-            node('RCTView', ['ToggleTabs', 'Pill'], { borderRadius: 9999 }, { children: [plain(['ToggleTabs', 'Pill', 'Text'], 'First')] }),
-            plain(['ToggleTabs'], 'a < b & "c" </script>'),
-            plain(['ToggleTabs'], '{{ name }} </script>'),
-          ],
-        }),
-      ],
-    }),
-  }
-  await init(hub, initCapture(dir, app, [], { trees, titles: { [id]: ['Molecules/ToggleTabs', 'First Active'] }, failed: [] }))
-  const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components', 'ToggleTabs', 'preview.html'), 'utf8')
-  const body = html.slice(html.indexOf('<template data-variant="First Active">\n') + '<template data-variant="First Active">\n'.length, html.indexOf('\n</template>'))
-  // Each element carries the reference of the one it draws: an instance's wrapper and its content alike.
-  const ref = (elementPath) => `data-sigma-ref="sigma://mobile/ios/${id}#${elementPath}" `
-  assert.equal(
-    body,
-    [
-      `<div ${ref('RCTView/ToggleTabs:RCTView')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
-      '  <x-import component-from-global-scope="Mobile.ToggleTabs" frame="{{ f1 }}">',
-      `    <div ${ref('RCTView/ToggleTabs:RCTView/RCTText')}style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">Tabs:</div>`,
-      `    <div ${ref('RCTView/ToggleTabs:RCTView/Pill:RCTView')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
-      '      <x-import component-from-global-scope="Mobile.Pill" frame="{{ f2 }}">',
-      `        <div ${ref('RCTView/ToggleTabs:RCTView/Pill:RCTView/Text:RCTText')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
-      '          <x-import component-from-global-scope="Mobile.Text" frame="{{ f3 }}">',
-      // The text an instance starts with: its wrapper carries the reference, it does not again.
-      '            <div style="box-sizing: border-box; white-space: pre-wrap">First</div>',
-      '          </x-import>',
-      '        </div>',
-      '      </x-import>',
-      '    </div>',
-      `    <div ${ref('RCTView/ToggleTabs:RCTView/RCTText[1]')}style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">a &lt; b &amp; &quot;c&quot; &lt;/script&gt;</div>`,
-      `    <div ${ref('RCTView/ToggleTabs:RCTView/RCTText[2]')}style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">{{ t4 }}</div>`,
-      '  </x-import>',
-      '</div>',
-    ].join('\n'),
-  )
-  // The values hold the components' own boxes (styles and places; an instance's first box has its reference on the wrapper) and the one text with `{{`, its `<` escaped.
-  const values = /var VALUES = (.*);\n/.exec(html)[1]
-  assert.equal(
-    values,
-    '[{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","position":"relative","flexGrow":"1"},"c":[4]}],' +
-      '"f2":[{"s":{"display":"flex","flexDirection":"column","boxSizing":"border-box","borderRadius":"9999px","position":"relative","flexGrow":"1"},"c":[1]}],' +
-      '"f3":[1],"t4":"{{ name }} \\u003c/script>"}]',
-  )
-  // No text closes a script early: the page's one script is the only one closed.
-  assert.equal(html.split('</script>').length - 1, 1)
-})
-
-test("the bundle draws a component's own boxes from its frame and places the x-import's children in them, in order; children past its places follow", { skip: NEEDS_DEPS }, async () => {
-  const app = initApp()
-  const { hub, dir } = initHub(app)
-  await init(hub, initCapture(dir, app, []))
-  const bundle = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components', 'bundle.js'), 'utf8')
-  // A React of plain objects: what the bundle asks it to draw.
-  const Fragment = 'Fragment'
-  const toArray = (children) => [children].flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false)
-  const React = { Fragment, createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Children: { toArray } }
-  const window = { React }
-  runInNewContext(bundle, { window, document: { currentScript: { src: 'https://example.com/ds/components/bundle.js' } }, URL })
-  const el = (name) => ({ type: 'span', props: {}, children: [name] })
-  const drawn = window.Mobile.Pill({ frame: [{ s: { padding: '8px' }, a: { src: 'assets/Images/noise.png', size: '8px 4px', repeat: true }, c: [1, { s: { gap: '4px' }, c: [2] }] }], children: ['\n  ', el('one'), '\n  ', el('two'), el('three'), el('added')] })
-  // Objects made in the bundle's context: compared as data.
-  assert.deepEqual(JSON.parse(JSON.stringify(drawn)), {
-    type: Fragment,
-    props: {},
-    children: [
-      {
-        type: 'div',
-        props: { style: { padding: '8px', backgroundImage: 'url("https://example.com/ds/assets/Images/noise.png")', backgroundSize: '8px 4px', backgroundRepeat: 'repeat', backgroundPosition: '0 0' } },
-        children: [el('one'), { type: 'div', props: { style: { gap: '4px' } }, children: [el('two'), el('three')] }],
-      },
-      el('added'),
-    ],
-  })
-  // With no frame, a component draws its Default story's boxes, else its first's: the Pill's yellow box around its content.
-  const fresh = window.Mobile.Pill({ children: [el('label')] })
-  assert.deepEqual(fresh.children.map((child) => [child.props.style?.backgroundColor, child.children]), [['#ffcc00', [el('label')]]])
 })
 
 test('a half-written design folder a stopped run left beside the app’s is removed before the capture', { skip: NEEDS_DEPS }, async () => {
@@ -578,8 +601,8 @@ async function initialisedOnFeature() {
   const app = initApp()
   const { hub, dir } = initHub(app)
   await init(hub, initCapture(dir, app, []))
-  // The model pass drew the home screen; its screenshot and brief are gone.
-  drawHome(hub)
+  // The model pass drew the home screen and the pill's story; their screenshots and briefs are gone.
+  drawAll(hub)
   sigma.runInitCleanup({ hub, app: null })
   await sigma.runHubBuild({ hub })
   git(app, 'checkout', '-qb', 'pill-red')
@@ -624,12 +647,16 @@ test('a recapture after init rewrites only what a changed tree reaches: every ot
   const is = bytesUnder(design)
   assert.deepEqual([...is.keys()], [...was.keys()])
   const differ = [...is.keys()].filter((file) => !is.get(file).equals(was.get(file)))
-  assert.deepEqual(canvas, { changed: ['atoms-pill--time'], written: differ, removed: [], toDraw: [] })
+  assert.deepEqual(canvas, { changed: ['atoms-pill--time'], written: differ, removed: [], toDraw: ['atoms-pill--time'] })
+  // The pill's story is to draw again, in its preview, with a brief; its last drawing is the brief's seed.
   assert.equal(differ.includes('system/project/components/Pill/preview.html'), true)
-  // The home screen's tree did not change: what the model drew stays, and no brief is written.
+  assert.equal(is.get('system/project/components/Pill/preview.html').toString('utf8').includes('<div data-sigma-state="atoms-pill--time" data-sigma-draw="to draw"'), true)
+  assert.equal(briefIn(dir, 'atoms-pill--time').index.seed, path.join(dir, 'draw', 'atoms-pill--time', 'seed.html'))
+  assert.equal(readFileSync(path.join(dir, 'draw', 'atoms-pill--time', 'seed.html'), 'utf8'), `${DRAWN_PILL}\n`)
+  // The home screen's tree did not change: what the model drew stays, and no brief is written for it.
   assert.equal(differ.includes('screens/project/screens-home--default.dc.html'), false)
   assert.equal(is.get('screens/project/screens-home--default.dc.html').toString('utf8').includes(DRAWN_HOME), true)
-  assert.equal(existsSync(path.join(dir, 'draw')), false)
+  assert.deepEqual(readdirSync(path.join(dir, 'draw')).sort(), ['atoms-pill--time', 'pictures.json'])
   // sigma.json changes by the pill's tree hash alone: same commit, same time, same states.
   const sidecar = (bytes) => JSON.parse(bytes.toString('utf8'))
   const expected = sidecar(was.get('sigma.json'))
@@ -640,9 +667,9 @@ test('a recapture after init rewrites only what a changed tree reaches: every ot
   for (const file of ['screens/project/canvas.json', 'system/project/components/Text/preview.html', 'system/project/components/ToggleTabs/preview.html', 'system/project/fonts/Inter-Regular.ttf', 'system/project/assets/Images/noise.png']) assert.equal(differ.includes(file), false, file)
   assert.equal(differ.includes('system/project/tokens.json'), true)
 
-  // A second recapture that changes no tree writes nothing.
+  // A second recapture that changes no tree writes nothing; the pill's story is still to draw.
   const again = await recapture(hub, [PILL], redraw(dir, [], trees))
-  assert.deepEqual(again.apps[0].canvas, { changed: [], written: [], removed: [], toDraw: [] })
+  assert.deepEqual(again.apps[0].canvas, { changed: [], written: [], removed: [], toDraw: ['atoms-pill--time'] })
 })
 
 test('a pixel-only change counts as changed: a texture replaced under the same name, the tree the same, changes the state and its copy, and its artboard is to draw again, with a brief', { skip: NEEDS_DEPS }, async () => {
@@ -671,8 +698,10 @@ test('a pixel-only change counts as changed: a texture replaced under the same n
   assert.deepEqual(canvas.toDraw, ['screens-home--default'])
   assert.equal(canvas.written.includes('screens/project/screens-home--default.dc.html'), true)
   assert.equal(is.get('screens/project/screens-home--default.dc.html').toString('utf8').includes('data-sigma-draw="to draw"'), true)
-  const brief = JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-home--default.brief.json'), 'utf8'))
-  assert.equal(brief.files.screenshot, path.join(dir, 'images', 'screens-home--default-after.png'))
+  const after = path.join(dir, 'images', 'screens-home--default-after.png')
+  assert.equal(briefIn(dir, 'screens-home--default').index.screenshot, after)
+  // The cleanup deletes the recapture's screenshot too: the list of pictures names it.
+  assert.equal(JSON.parse(readFileSync(path.join(dir, 'draw', 'pictures.json'), 'utf8')).pictures.includes(after), true)
 })
 
 test('the pictures a recapture takes are its feature’s: in the capture folder while it runs, set aside by name when another feature captures, never in the baseline', { skip: NEEDS_DEPS }, async () => {

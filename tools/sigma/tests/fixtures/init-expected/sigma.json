@@ -22,16 +22,14 @@
       "component": "Pill",
       "variant": "Time",
       "source": "components/atoms/pill/pill.tsx:14",
-      "treeHash": "@PILL_HASH@",
-      "notes": []
+      "treeHash": "@PILL_HASH@"
     },
     {
       "id": "screens-home--default",
       "kind": "screen",
       "artboard": "screens/project/screens-home--default.dc.html",
       "source": "app/home.tsx:4",
-      "treeHash": "@HOME_HASH@",
-      "notes": []
+      "treeHash": "@HOME_HASH@"
     }
   ],
   "uncaptured": [

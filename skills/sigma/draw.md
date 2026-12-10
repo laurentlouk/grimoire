@@ -1,51 +1,78 @@
-# Brief · sigma draw: one screen artboard, drawn from the code and its screenshot
+# Brief · sigma draw: one frame, drawn from the code and its screenshot
 
-The sigma skill sends this to one subagent per screen state still to draw, all of them at once. The header gives you:
+The sigma skill sends this to one subagent per frame still to draw, all of them at once. A frame is one captured state: a screen, or a component's story in its Design System preview. The header gives you:
 
 - the plugin root, the hub and the app;
-- the state's id, and its brief: `<capture folder>/draw/<state>.brief.json`;
+- the state's id, its kind (`screen` or `component`), and its brief: `<capture folder>/draw/<state>/index.json`;
 - the round cap: 4.
 
 This file is the rest. The brief and this file are all you need: nothing else from the session reaches you.
 
 ## What you draw
 
-`sigma init` wrote the app's screens canvas with each screen's frame "to draw": a dashed box of the window's size. You replace that frame with the screen as the app draws it.
+`sigma init` wrote each frame "to draw": a dashed box of the frame's size. You replace that box with what the app draws there.
 
+- **A screen's frame** is the window, in its artboard under `screens/project/`.
+- **A component's frame** is the box its story shows it in, in its preview, `system/project/components/<Name>/preview.html`. Its screenshot is the story's whole window: the compare cuts it to that box.
 - **Real elements, not a picture.** Boxes, borders, radii, live text in the app's fonts, images from the system.
 - **The screenshot is the truth.** The tree and the code say why it looks that way. Where they disagree with the screenshot, draw the screenshot.
 - **The drawing must survive a reader.** A designer moves and edits it on the canvas, and Claude resolves each of its elements to the code.
 
-## Read first
+## Read the brief
 
-1. **The brief.** It holds:
-   - `files`: the artboard to write, the screenshot, the app's root, and the overlay the compare writes;
-   - `frame`: the window in points, and the device's pixels per point;
-   - `leftOut`: the status bar and the home indicator, left out of the compare (null when the capture cannot tell);
-   - `system`: the tokens stylesheet, the fonts and the images the artboard may use, each as the artboard links it;
-   - `tree`: each element as captured, with its box in points, its style, its text, its `ref`, and its `source`;
-   - `sources`: the code at each `source`, from its line on.
-2. **The screenshot.** Open it with the Read tool and look at it whole.
-3. **The code,** at each `source`, when the excerpt does not say enough. It is under the app's root. Read it; never edit it.
+The brief is a folder, `draw/<state>/`, split so no file is too big to read:
 
-## Write the artboard
+| File | What it holds |
+| --- | --- |
+| `index.json` | Short. Where everything is, and `read`: the files to read, in order, each with its line count. |
+| `system.json` | The tokens stylesheet, the fonts and the images the frame may use, each as its artboard links it. |
+| `tree.json` | One element per line, in document order. |
+| `sources.json` | The code at each element's `source`, from the declaration to its end. |
+| `seed.html` | Only when the state's tree changed since a model drew it: that last drawing. |
 
-Edit only the artboard the brief names, and only its frame: the element with `data-sigma-state="<state>"`.
+1. **Read `index.json` whole.** It names:
+   - `artboard`: the file to write, and `screenshot`, `appRoot`, `overlay`;
+   - `frame`: the frame's box in the window, in points, and the device's pixels per point;
+   - `leftOut`: the rows of the status bar and the home indicator. For a component, and for a screen whose capture cannot tell, it is null;
+   - `seed`: the seed's path, or null.
+2. **Read each file `read` lists, in its order, to its last line.** A file can be longer than one Read returns. Read it with `offset` and `limit`, a page at a time, until you have read every line its `lines` gives. Never draw from the first page alone.
+3. **The screenshot.** Open it with the Read tool and look at it whole.
+4. **The code,** under `appRoot`, when an excerpt does not say enough. Read it; never edit it. A line that looked like a secret reads `<redacted: it looks like a secret>`: it holds nothing you draw.
 
-- **Keep the file's skeleton.** The head, its links, `<x-dc>`, `<helmet>` and the script stay as they are. Styles go inline, or in the helmet's `<style>`.
-- **The frame keeps `data-sigma-state`.** Drop `data-sigma-draw="to draw"`: that is how `sigma to-draw` knows it is drawn. The frame is the window's size in CSS pixels, one per point.
-- **One element per element of the tree, each with its `data-sigma-ref`,** copied from the brief. Never invent a reference, and never drop one: an element that draws nothing of its own is a plain container that still carries its reference.
+A line of `tree.json`:
+
+- `depth`: 0 for the frame's root, one more per level;
+- `ref`: the element's `sigma://` reference;
+- `type`, `testID`, `text`;
+- `owners`: the components this element adds to its parent's. `kept`: how many of its parent's it keeps, when not all;
+- `source`: the `file:line` that renders it, a key of `sources.json`;
+- `box`: `[x, y, width, height]` in points, in the window;
+- `style`: as the app set it;
+- `asset`, `images`, `gradients`: the bundled image, the CDN images and the gradients it draws, each image with its `file` in the system.
+
+`system.json`'s paths are relative to the artboard: `ds/<app>/…` from `screens/project/`, `../../…` from a component's preview. Use them as they are.
+
+## Write the frame
+
+Edit only the artboard `index.json` names, and only its frame: the element with `data-sigma-state="<state>"`.
+
+- **Keep the file's skeleton.** The head, its links and the rest of the file stay as they are. Another state's frame in the same file is not yours.
+- **Write everything inside the frame.** Its styles go inline. The frame keeps `data-sigma-state`; drop `data-sigma-draw="to draw"`: that is how `sigma to-draw` knows it is drawn.
+- **The frame's size is `frame`'s width and height,** in CSS pixels, one per point. A screen's frame is the window; a component's sits at `frame`'s `x` and `y` in the story's window, so take them off each element's box.
+- **One element per line of the tree, each with its `data-sigma-ref`,** copied from the line. Never invent a reference, and never drop one. An element that draws nothing of its own is a plain container that still carries its reference.
+- **Check every reference before you compare.** Each `ref` of `tree.json` is in the frame once, and the frame holds no other. Count them.
 - **Lay out as the code does.** Flexbox with the code's paddings, margins and gaps, not a box placed by its coordinates. Check each box against the tree's.
-- **Text is live markup:** the captured text, as written, escaped. Never a picture of text.
+- **Text is live markup:** the captured text, as written, escaped. Never a picture of text. The compare looks for each text of the tree in your drawing.
 - **Fonts:**
-  - a family the brief's `system.fonts` lists: by that family name, at that weight;
+  - a family `system.fonts` lists: by that family name, at that weight;
   - text with no font family: the platform's system font, `system-ui, -apple-system, sans-serif`.
-- **Colours:** a token's variable from `tokens.css` when one matches; otherwise the value as captured.
-- **Images:** only the files `system.images` lists, by the path the brief gives. An image whose `file` is null is a grey box of its size, labelled with its name.
-- **A native view** (a map, a video, a picker): a labelled placeholder of its box.
+- **Colours:** a token's variable from the tokens stylesheet when one matches; otherwise the value as captured.
+- **Images:** only the files `system.images` lists, by the path given. An image whose `file` is null is a grey box of its size, labelled with its name.
+- **A native view** (a map, a video, a picker, a switch): a labelled placeholder of its box.
+- **A seed** is where you start: the frame a model drew before the tree changed. Keep what still matches the tree and the screenshot; redraw the rest.
 - **Never:**
   - an `<x-import>`: the compare draws the artboard offline and cannot mount one;
-  - an address outside the folder (`http:`, `https:`): the canvas blocks the network, and so does the compare;
+  - an address outside the app's design folder: `http:`, `https:`, or a `file:` path elsewhere. The canvas blocks the network, and so does the compare;
   - a script of your own;
   - the status bar or the home indicator: they are the device's, not the app's. Draw the screen's background under them.
 
@@ -55,34 +82,38 @@ Edit only the artboard the brief names, and only its frame: the element with `da
 node <plugin root>/tools/sigma/sigma.mjs compare-artboard --hub <hub> --app <app> --state <state>
 ```
 
-It draws your artboard in Chromium at the device's size and density, and compares it with the screenshot.
+When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status bar's and the home indicator's heights in points, read off the screenshot. A component needs none.
 
-- It prints the share of pixels that differ, against the target, and the regions that differ, in points, the largest first.
-- It writes the overlay the brief names: the screenshot faded, what differs in magenta, the rows left out tinted.
-- Exit `0` when under the target, `1` when over it or when the artboard cannot be drawn, `2` on a bad call.
+It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
-Each round:
+- **The share** of pixels that differ, against the target, 1.5%.
+- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`.
+- **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
+- **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
+- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place and no region is past the limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
+
+The first compare, after your first drawing, is round 1. Each round:
 
 1. **Run the compare,** and open the overlay with the Read tool.
-2. **Fix the largest region first.** Read what it is in the overlay:
+2. **Fix each text it names,** then the largest region. Read the region in the overlay:
    - a whole box in magenta: a size, a colour or a radius is wrong, or the element is missing;
    - a whole run of text in magenta: its inset or line height is off by a point or more;
    - every glyph doubled at its edges: the text is off by a fraction of a point. Move it with `transform: translate(…)` in thirds of a point. `top` and `left` on a relative element snap to whole points;
    - glyph edges only, thin and even: that is where Chromium and the device set the same font apart. Leave them.
 3. **Run the compare again.**
 
-Stop when the run is under the target and what is left is glyph edges, or after the fourth round.
+Stop as soon as a run passes: under the target, every text in place, no region past the limit. Otherwise stop after the fourth round.
 
 ## Return
 
 One line of status, then the numbers:
 
-- `DONE`: under the target. Give the share after each round, and what each round fixed.
-- `DONE_WITH_CONCERNS`: over the target after the fourth round. Give the share after each round, the largest regions left, and what you think they are.
+- `DONE`: the last run passes. Give the share after each round, and what each round fixed.
+- `DONE_WITH_CONCERNS`: it still fails after the fourth round. Give the share after each round, the texts and the largest regions left, and what you think they are.
 - `BLOCKED`: the compare cannot run (no screenshot, no Chromium, an artboard it refuses). Give its message.
 
 ## Never
 
-- Edit the app's code, `sigma.json`, another artboard, or the Design System.
+- Edit the app's code, `sigma.json`, another frame, or any file but the artboard `index.json` names.
 - Run `sigma init`, a capture or a recapture.
 - Commit, push, or delete a file.

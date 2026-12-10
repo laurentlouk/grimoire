@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
 import { failingCapture, fakeGh, git, hubOver, readJson } from './gate-support.mjs'
-import { AT, DRAWN_HOME, TREES, bytesUnder, drawHome, init, initApp, initCapture, redraw } from './canvas-support.mjs'
+import { AT, DRAWN_HOME, TREES, bytesUnder, briefIn, drawAll, init, initApp, initCapture, redraw } from './canvas-support.mjs'
 
 const HOME = 'app/home.tsx'
 const ARTBOARD = 'screens/project/screens-home--default.dc.html'
@@ -54,12 +54,12 @@ function hubRepo(hub) {
   git(hub, 'commit', '-qm', 'hub')
 }
 
-/** main initialised (its canvas written, the home screen drawn by the model pass), its board built and its baseline recorded; the hub in git unless `inGit` is false. */
+/** main initialised (its canvas written, the home screen and the pill's story drawn by the model pass), its board built and its baseline recorded; the hub in git unless `inGit` is false. */
 async function canvasHub({ inGit = true } = {}) {
   const app = initApp()
   const { hub, dir, out } = hubOver(app)
   await init(hub, initCapture(dir, app, []), { fetch: noFetch })
-  drawHome(hub)
+  drawAll(hub)
   sigma.runInitCleanup({ hub, app: null })
   await sigma.runHubBuild({ hub })
   await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => new Date(AT), fetch: noFetch })
@@ -126,8 +126,7 @@ test('a refresh after a merge rewrites exactly the artboards whose tree changed,
   // What the model drew is of the old tree: the artboard is to draw again, its brief of main's new tree.
   assert.equal(readFileSync(path.join(design, ARTBOARD), 'utf8').includes(TO_DRAW), true)
   // The brief is in the capture folder the refresh drew from: main's baseline.
-  const brief = readJson(path.join(out, 'baseline', 'mobile', 'draw', 'screens-home--default.brief.json'))
-  assert.equal(JSON.stringify(brief.tree).includes('"home 13"'), true)
+  assert.equal(briefIn(path.join(out, 'baseline', 'mobile'), 'screens-home--default').tree.some((line) => line.text === 'home 13'), true)
   const message = `sigma: canvas of mobile at ${to.slice(0, 7)} (main)`
   assert.deepEqual(report.commit, { committed: git(hub, 'rev-parse', 'HEAD'), message, files: inHub(HOME_FILES) })
   assert.equal(commitCount(hub), before + 1)

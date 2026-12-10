@@ -56,12 +56,14 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - Rejected:
   - **Absolute boxes from the measurement.** Edited text would overflow, and nothing would reflow.
   - **Pixel-perfect only.** With native rendering, few screens would qualify.
-- **Amended by issue #283: a model draws each screen artboard.** *(owner, 2026-12-10)* The code alone drew screens far from the device. So:
-  - `sigma init` writes each screen's frame "to draw", and a brief beside the capture: the tree, each element's reference and `file:line`, the code there, the screenshot, and the system.
+- **Amended by issue #283: a model draws each screen and each component story.** *(owner, 2026-12-10)* The code alone drew screens far from the device. So:
+  - `sigma init` writes each frame "to draw": a screen's in its artboard, a component story's in its preview. Beside the capture it writes a brief per frame: the tree, each element's reference and `file:line`, the code there, the screenshot, and the system.
+  - Sigma draws no element itself. The code drawing of screens and of component previews is deleted, and the bullets above on imports, markup inside each import and placeholders no longer describe what Sigma writes: they are the model pass's to follow.
   - The session draws each frame through a subagent (`skills/sigma/draw.md`): real elements, live text, every reference kept.
-  - `sigma compare-artboard` is the fidelity check. It draws the artboard offline in Chromium and compares it with the screenshot, less the status bar and the home indicator. The subagent iterates on its overlay, 4 rounds at most.
-  - The target, 1.5% of pixels, was measured on a fixture: a drawing with every element in place passes, one with an element missing does not.
-  - The Design System's component previews are still drawn by the code, as above.
+  - `sigma compare-artboard` is the fidelity check. It draws the frame offline in Chromium and compares it with the screenshot, less the status bar and the home indicator, or cut to a component's box. The subagent iterates on its overlay, 4 rounds at most.
+  - A frame passes when under 1.5% of its pixels differ, each text of its tree is in place, and no region of difference is past 2,000 square points. The share was measured on a fixture: the model pass's drawing is 0.62%, a button left out 6.51%. A line or a word left out stays under the share (0.77%, 0.79%): the text check is what fails them.
+  - **An addition, not asked for in #283:** a rewrite whose tree comes back to one the hub's last 20 commits of the design folder drew restores that drawing. A PR closed unmerged then returns to main's drawing with no model pass. Its history is read once per rewrite.
+  - **Excerpts are redacted:** a line of code that looks like a secret reaches a brief as a marker, never as its value.
 
 **D3. The files live in the hub, at `sigma/design/<app>/`, tracked by git.** *(owner)*
 - The hub ignores `/.grimoire/` and `sigma/captures/`. The rest of `sigma/` is tracked, including each app's `build.json` and `capture.json`. So `sigma/design/` needs no ignore rule.

@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { texturePathIn } from '../catalog/texture-size.ts'
+import { bundledImagesIn } from '../catalog/texture-size.ts'
 import type { Catalog } from '../catalog/types.ts'
 import type { SigmaBuildConfig } from '../config.ts'
 import { flattenTree } from '../inspect.ts'
@@ -82,8 +82,9 @@ const copyTokenAssets = (site: string, catalog: Catalog, appRoot: string, assets
     copyFileSync(from, path.join(site, 'fonts', path.basename(font.file)))
   }
   const textures = new Set(catalog.tokens.paints.flatMap((paint) => paint.layers.flatMap((layer) => (layer.kind === 'texture' ? [layer.file] : []))))
+  const imageOf = bundledImagesIn(appRoot, assetsDir)
   for (const file of textures) {
-    const from = texturePathIn(appRoot, assetsDir, file)
+    const from = imageOf(file)?.file ?? null
     if (!from) continue
     mkdirSync(path.join(site, 'textures'), { recursive: true })
     copyFileSync(from, path.join(site, 'textures', file))

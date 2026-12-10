@@ -1,23 +1,29 @@
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · canvas · the draw brief: what a model reads to draw one screen artboard
+//  sigma · canvas · the draw brief: what a model reads to draw one frame
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  The code keeps the canvas's structure; a model draws each screen artboard (issue #283). `sigma
-//  init` and a canvas rewrite write each screen artboard "to draw" (screens.ts) and, for each state
-//  on it, a brief, in the capture folder's `draw/` (never in git):
-//    <stem>.brief.json   the state's captured tree, each element with its `sigma://` reference and
-//                        the `file:line` of the component that renders it; the source around each
-//                        of those lines; the screenshot's path; the frame at device scale; the insets
-//                        the compare leaves out; and the system's tokens, fonts and images, as the
-//                        artboard links them (`ds/<folder>/…`)
-//    <stem>.overlay.png  what the last compare of the state found (compare.ts), replaced each run
-//    pictures.json       the screenshots `sigma init` kept for the model pass: `sigma init --cleanup`
-//                        deletes them, and this folder
-//  One subagent per artboard reads its brief (skills/sigma/draw.md), writes the artboard, and runs
-//  `sigma compare-artboard` until it is under the target or out of rounds.
+//  The code keeps the canvas's structure; a model draws every frame (issue #283): each screen in its
+//  artboard (screens.ts), each component story in its preview (system.ts). `sigma init` and a canvas
+//  rewrite write each new or changed frame "to draw" (frames.ts) and, for each, a brief in the
+//  capture folder's `draw/<state>/` (never in git), split so one read never takes it whole:
+//    index.json    short: the state, its artboard and frame, the screenshot, the insets the compare
+//                  leaves out, and the files to read, in order, each with its line count
+//    system.json   the system as the artboard links it: its stylesheet, fonts and images
+//    tree.json     the captured tree, one element a line, in document order: its depth, its
+//                  `sigma://` reference, the owners it adds to its parent's, the `file:line` of the
+//                  component that renders it, its box, its style, its text and images
+//    sources.json  the source of each of those components, one line a line: from its declaration
+//                  to its end, the JSX it returns kept past the cap. A line that looks like a secret
+//                  (a key, a token, a private key) is redacted
+//    seed.html     when the state's tree changed since a model drew it: that last drawing, to start from
+//    overlay.png   what the last compare of the state found (artboard-compare.ts), replaced each run
+//  `draw/pictures.json` lists the screenshots kept for the model pass: `sigma init --cleanup`
+//  deletes them, and the folder. One subagent per frame reads its brief (skills/sigma/draw.md),
+//  draws the frame, and runs `sigma compare-artboard` until it passes or is out of rounds.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { SECRET_PATTERNS } from '../data/pii.ts'
 import { elementRefs } from '../refs.ts'
 import type { Box, CollectedTree, NativePlatform, TreeNode } from '../types.ts'
 
@@ -45,35 +51,89 @@ export type BriefNode = {
 
 /** What the writer knows of a brief: everything but where the files are on this machine. */
 export type DrawBrief = {
-  version: 1
   app: string
   platform: NativePlatform
   state: string
+  /** A screen (its artboard) or a component's story (its preview in the system). */
+  kind: 'screen' | 'component'
   title: string
-  /** The artboard, relative to the app's design folder: `screens/project/<file>.dc.html`. */
+  /** The artboard, relative to the app's design folder: `screens/project/<file>.dc.html`, `system/project/components/<Name>/preview.html`. */
   artboard: string
-  /** The window the state was captured in: points, and pixels per point. */
-  frame: { width: number; height: number; scale: number }
+  /** The frame, in points of the window the state was captured in (a component's: the box its story shows it in), and pixels per point. */
+  frame: { x: number; y: number; width: number; height: number; scale: number }
   leftOut: LeftOut | null
   /** The system as the artboard links it: its folder, its stylesheet, its fonts and images. */
   system: { base: string; tokens: string; fonts: { family: string; weight: number; italic: boolean; file: string }[]; images: string[] }
   tree: BriefNode
-  /** The source around each `file:line` the tree names, from that line on. */
+  /** The source of each `file:line` the tree names, from that line on, each line with its number. */
   sources: Record<string, string>
+  /** The frame a model last drew of this state, from a tree that has since changed; null when none. */
+  seed: string | null
 }
 
-/** A brief as written: where the artboard, the screenshot and the app are on this machine. */
-export type WrittenBrief = DrawBrief & { files: { artboard: string; screenshot: string | null; appRoot: string; brief: string; overlay: string } }
+/** A brief's index as written: what to read, in order, and where everything is on this machine. */
+export type BriefIndex = {
+  version: 2
+  app: string
+  platform: NativePlatform
+  state: string
+  kind: DrawBrief['kind']
+  title: string
+  artboard: string
+  screenshot: string | null
+  appRoot: string
+  frame: DrawBrief['frame']
+  leftOut: LeftOut | null
+  overlay: string
+  seed: string | null
+  read: { file: string; what: string; lines: number }[]
+}
 
-/** The lines of source a brief quotes from each declaration on. */
-export const EXCERPT_LINES = 40
+/** One line of a brief's `tree.json`: an element, in document order. */
+export type BriefLine = {
+  depth: number
+  ref: string
+  type: string
+  testID?: string
+  text?: string
+  /** The owners the element adds to its parent's; `kept`: how many of the parent's it keeps, when not all. */
+  owners?: string[]
+  kept?: number
+  source?: string
+  /** `[x, y, width, height]` in points of the window. */
+  box?: [number, number, number, number]
+  style?: Record<string, unknown>
+  images?: BriefNode['images']
+  asset?: BriefNode['asset']
+  gradients?: BriefNode['gradients']
+}
+
+/** The lines of source a brief quotes at most from each declaration; past it, the head and the JSX it returns. */
+export const EXCERPT_LINES = 160
+
+/** The head of a declaration kept when it is past `EXCERPT_LINES`. */
+const EXCERPT_HEAD = 40
 
 /** Every node of a tree. */
 const briefNodes = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(briefNodes)]
 
+type InsetEdge = 'Top' | 'Right' | 'Bottom' | 'Left'
+
+/** A style's margin or padding on one edge, in points: its edge's own key, then its axis's, then the whole; 0 when none is a number. */
+function edgePointsOf(style: Record<string, unknown> | null | undefined, kind: 'margin' | 'padding', edge: InsetEdge): number {
+  const axis = edge === 'Top' || edge === 'Bottom' ? 'Vertical' : 'Horizontal'
+  for (const key of [`${kind}${edge}`, `${kind}${axis}`, kind]) {
+    const value = style?.[key]
+    if (value === undefined || value === null) continue
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  }
+  return 0
+}
+
 /**
  * The insets a safe area view covering the window holds its children at: where the status bar and
- * the home indicator are. Null when no such view says.
+ * the home indicator are. A child's margins and the view's own padding are the app's: they are
+ * taken off. Null when no such view says.
  */
 export function safeAreaInsetsOf(tree: CollectedTree): LeftOut | null {
   const { width, height } = tree.window
@@ -81,14 +141,22 @@ export function safeAreaInsetsOf(tree: CollectedTree): LeftOut | null {
   for (const node of briefNodes(tree.root)) {
     const box = node.box
     if (!/SafeAreaView$/.test(node.type) || box === null || !near(box.x, 0) || !near(box.y, 0) || !near(box.width, width) || !near(box.height, height)) continue
-    const held = node.children.flatMap((child) => (child.box !== null && child.box.width > 0 && child.box.height > 0 ? [child.box] : []))
+    // Each child's margin box: its own margins are the app's, not the device's.
+    const held = node.children.flatMap((child) => {
+      const at = child.box
+      if (at === null || at.width <= 0 || at.height <= 0) return []
+      const margin = (edge: InsetEdge): number => edgePointsOf(child.style, 'margin', edge)
+      return [{ top: at.y - margin('Top'), right: at.x + at.width + margin('Right'), bottom: at.y + at.height + margin('Bottom'), left: at.x - margin('Left') }]
+    })
     if (held.length === 0) continue
+    // The view's own padding is the app's too: the device's insets are added to it.
+    const padding = (edge: InsetEdge): number => edgePointsOf(node.style, 'padding', edge)
     const round = (value: number): number => Math.max(0, Math.round(value * 100) / 100)
     return {
-      top: round(Math.min(...held.map((at) => at.y))),
-      right: round(width - Math.max(...held.map((at) => at.x + at.width))),
-      bottom: round(height - Math.max(...held.map((at) => at.y + at.height))),
-      left: round(Math.min(...held.map((at) => at.x))),
+      top: round(Math.min(...held.map((at) => at.top)) - padding('Top')),
+      right: round(width - Math.max(...held.map((at) => at.right)) - padding('Right')),
+      bottom: round(height - Math.max(...held.map((at) => at.bottom)) - padding('Bottom')),
+      left: round(Math.min(...held.map((at) => at.left)) - padding('Left')),
       from: 'safe area view',
     }
   }
@@ -106,15 +174,18 @@ const briefSourceOf = (owners: readonly string[], declared: ReadonlyMap<string, 
 
 /**
  * A state's brief, from its tree: each element with its reference and source, its images as the
- * system holds them. `base` is the system's folder from the artboard (`ds/<folder>/`).
+ * system holds them. `base` is the system's folder from the artboard (`ds/<folder>/`, `../../`).
  */
 export function briefOf(input: {
   app: string
   platform: NativePlatform
   state: string
+  kind: DrawBrief['kind']
   title: string
   artboard: string
   tree: CollectedTree
+  /** The frame's box in the window: the whole window for a screen. */
+  frame: Box
   base: string
   fonts: DrawBrief['system']['fonts']
   images: string[]
@@ -124,6 +195,7 @@ export function briefOf(input: {
   cdn: (address: string) => { file: string } | { why: string }
   /** A bundled image's copy in the system (`assets/Images/<name>`), null when the app holds none. */
   asset: (name: string) => string | null
+  seed: string | null
 }): DrawBrief {
   const refs = elementRefs(input.app, input.platform, input.state, input.tree)
   const sources: Record<string, string> = {}
@@ -149,26 +221,101 @@ export function briefOf(input: {
   }
   const tree = walk(input.tree.root)
   return {
-    version: 1,
     app: input.app,
     platform: input.platform,
     state: input.state,
+    kind: input.kind,
     title: input.title,
     artboard: input.artboard,
-    frame: { width: input.tree.window.width, height: input.tree.window.height, scale: input.tree.window.scale },
-    leftOut: safeAreaInsetsOf(input.tree),
+    frame: { ...input.frame, scale: input.tree.window.scale },
+    leftOut: input.kind === 'screen' ? safeAreaInsetsOf(input.tree) : null,
     system: { base: input.base, tokens: `${input.base}tokens.css`, fonts: input.fonts, images: input.images },
     tree,
     sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    seed: input.seed,
   }
 }
 
-/** The lines of `text` from `line` (1-based) on, `EXCERPT_LINES` of them, each with its number. */
+/** A line that looks like a secret: a token or a key by its known form, or a secret's name given a long literal. */
+const SECRET_LINES: readonly RegExp[] = [
+  ...SECRET_PATTERNS.map((pattern) => new RegExp(pattern.source, pattern.flags.replace('g', ''))),
+  /\b(?:secret|password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["'`][^"'`\s]{8,}["'`]/i,
+]
+
+/** What a redacted line of source says instead. */
+export const REDACTED_LINE = '<redacted: it looks like a secret>'
+
+/**
+ * Where a declaration that starts at `start` (0-based) ends: the first line after which its brackets
+ * are all closed again, strings and comments aside. Its last line when they never close.
+ */
+function declarationEnd(lines: readonly string[], start: number): number {
+  let depth = 0
+  let opened = false
+  let comment = false
+  for (let index = start; index < lines.length; index++) {
+    const line = lines[index] as string
+    for (let at = 0; at < line.length; at++) {
+      const char = line[at] as string
+      if (comment) {
+        if (char === '*' && line[at + 1] === '/') {
+          comment = false
+          at += 1
+        }
+        continue
+      }
+      if (char === '/' && line[at + 1] === '/') break
+      if (char === '/' && line[at + 1] === '*') {
+        comment = true
+        at += 1
+        continue
+      }
+      // A string closes on its line, or it is text (JSX's `Don't`): its brackets do not count.
+      if (char === '"' || char === "'" || char === '`') {
+        const close = line.indexOf(char, at + 1)
+        if (close > at) at = close
+        continue
+      }
+      if ('({['.includes(char)) {
+        depth += 1
+        opened = true
+      } else if (')}]'.includes(char)) depth = Math.max(0, depth - 1)
+    }
+    if (opened && depth === 0 && !comment) return index
+    if (!opened && /;\s*$/.test(line)) return index
+  }
+  return lines.length - 1
+}
+
+/**
+ * The source of a declaration that starts at `line` (1-based), each line with its number: to its
+ * end, or past `EXCERPT_LINES` its head and the JSX it returns (from its last `return`). A line that
+ * looks like a secret, and every line of a private key's armour, is redacted.
+ */
 export function excerptOf(text: string, line: number): string {
   const lines = text.split('\n')
-  return lines
-    .slice(Math.max(0, line - 1), Math.max(0, line - 1) + EXCERPT_LINES)
-    .map((content, index) => `${line + index}: ${content}`)
+  const start = Math.min(Math.max(0, line - 1), Math.max(0, lines.length - 1))
+  const end = declarationEnd(lines, start)
+  const range = (from: number, to: number): number[] => Array.from({ length: Math.max(0, to - from + 1) }, (_, at) => from + at)
+  let picked = range(start, end)
+  if (picked.length > EXCERPT_LINES) {
+    // The head, then the JSX it returns: from its last `return`, else its last lines.
+    const room = EXCERPT_LINES - EXCERPT_HEAD
+    let back = end
+    while (back >= start + EXCERPT_HEAD && !/^\s*return\b/.test(lines[back] as string)) back -= 1
+    const from = back >= start + EXCERPT_HEAD ? back : end - room + 1
+    picked = [...range(start, start + EXCERPT_HEAD - 1), -1, ...range(from, Math.min(end, from + room - 1))]
+  }
+  let armour = false
+  return picked
+    .map((index) => {
+      if (index < 0) return '…'
+      const content = lines[index] as string
+      if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content)) armour = true
+      const secret = armour || SECRET_LINES.some((pattern) => pattern.test(content))
+      if (/-----END [A-Z ]*PRIVATE KEY-----/.test(content)) armour = false
+      return `${index + 1}: ${secret ? REDACTED_LINE : content}`
+    })
     .join('\n')
 }
 
@@ -178,57 +325,146 @@ export const drawDirOf = (captureDir: string): string => path.join(captureDir, '
 /** A state's file stem in the draw folder: letters, digits, `_`, `.`, `-`. */
 export const drawStemOf = (state: string): string => state.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^[.-]+/, '') || 'state'
 
-export const briefFileOf = (captureDir: string, state: string): string => path.join(drawDirOf(captureDir), `${drawStemOf(state)}.brief.json`)
+/** A state's brief folder in the draw folder. */
+export const briefDirOf = (captureDir: string, state: string): string => path.join(drawDirOf(captureDir), drawStemOf(state))
 
-export const overlayFileOf = (captureDir: string, state: string): string => path.join(drawDirOf(captureDir), `${drawStemOf(state)}.overlay.png`)
+/** A state's brief index: what the subagent reads first. */
+export const briefFileOf = (captureDir: string, state: string): string => path.join(briefDirOf(captureDir, state), 'index.json')
 
-/** The file that lists the screenshots `sigma init` kept for the model pass. */
+export const overlayFileOf = (captureDir: string, state: string): string => path.join(briefDirOf(captureDir, state), 'overlay.png')
+
+/** The file that lists the screenshots kept for the model pass. */
 export const keptPicturesFileOf = (captureDir: string): string => path.join(drawDirOf(captureDir), 'pictures.json')
 
-/**
- * Writes the briefs of the artboards to draw into the capture folder's `draw/`, each with where its
- * artboard, screenshot and app are; the briefs of an earlier run, and their overlays, go first.
- */
-export function writeBriefs(app: { root: string; captureDir: string }, designDir: string, briefs: readonly DrawBrief[], screenshots: ReadonlyMap<string, string>): WrittenBrief[] {
-  const dir = drawDirOf(app.captureDir)
-  if (existsSync(dir)) for (const entry of readdirSync(dir)) if (entry.endsWith('.brief.json') || entry.endsWith('.overlay.png')) rmSync(path.join(dir, entry), { force: true })
-  if (briefs.length === 0) return []
-  mkdirSync(dir, { recursive: true })
-  return briefs.map((brief) => {
-    const written: WrittenBrief = {
-      ...brief,
-      files: {
-        artboard: path.join(designDir, brief.artboard),
-        screenshot: screenshots.get(brief.state) ?? null,
-        appRoot: app.root,
-        brief: briefFileOf(app.captureDir, brief.state),
-        overlay: overlayFileOf(app.captureDir, brief.state),
-      },
-    }
-    writeFileSync(written.files.brief, `${JSON.stringify(written, null, 2)}\n`)
-    return written
-  })
+/** JSON a model can page through: each member of the outer object or array on its own line, every value compact. */
+export function linesJson(value: unknown): string {
+  if (Array.isArray(value)) return value.length === 0 ? '[]\n' : `[\n${value.map((item) => JSON.stringify(item)).join(',\n')}\n]\n`
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value)
+    return entries.length === 0 ? '{}\n' : `{\n${entries.map(([key, item]) => `${JSON.stringify(key)}: ${JSON.stringify(item)}`).join(',\n')}\n}\n`
+  }
+  return `${JSON.stringify(value)}\n`
 }
 
-/** A state's written brief, null when there is none or it does not read. */
-export function readBrief(captureDir: string, state: string): WrittenBrief | null {
+const briefRound = (value: number): number => Math.round(value * 100) / 100
+
+/** A brief's tree as lines, in document order: each element's depth, and the owners it adds to its parent's. */
+export function treeLinesOf(tree: BriefNode): BriefLine[] {
+  const lines: BriefLine[] = []
+  const visit = (node: BriefNode, depth: number, parentOwners: readonly string[]): void => {
+    let kept = 0
+    while (kept < parentOwners.length && kept < node.owners.length && parentOwners[kept] === node.owners[kept]) kept += 1
+    const line: BriefLine = { depth, ref: node.ref, type: node.type }
+    if (node.testID !== null) line.testID = node.testID
+    if (node.text !== null) line.text = node.text
+    if (node.owners.length > kept) line.owners = node.owners.slice(kept)
+    if (kept < parentOwners.length) line.kept = kept
+    if (node.source !== null) line.source = node.source
+    if (node.box !== null) line.box = [briefRound(node.box.x), briefRound(node.box.y), briefRound(node.box.width), briefRound(node.box.height)]
+    if (Object.keys(node.style).length > 0) line.style = node.style
+    if (node.images !== undefined) line.images = node.images
+    if (node.asset !== undefined) line.asset = node.asset
+    if (node.gradients !== undefined) line.gradients = node.gradients
+    lines.push(line)
+    for (const child of node.children) visit(child, depth + 1, node.owners)
+  }
+  visit(tree, 0, [])
+  return lines
+}
+
+const lineCount = (text: string): number => text.split('\n').length - 1
+
+/**
+ * Lists `files` in the draw folder's `pictures.json`, with what it lists already: each a screenshot of
+ * the capture folder's `images/`, kept for the model pass until `sigma init --cleanup`.
+ */
+export function listKeptPictures(captureDir: string, files: Iterable<string>): string[] {
+  const images = path.join(path.resolve(captureDir), 'images') + path.sep
+  const listed = new Set<string>()
   try {
-    const brief = JSON.parse(readFileSync(briefFileOf(captureDir, state), 'utf8')) as WrittenBrief
-    return brief.version === 1 && brief.state === state ? brief : null
+    const read = JSON.parse(readFileSync(keptPicturesFileOf(captureDir), 'utf8')) as { pictures?: unknown }
+    for (const file of Array.isArray(read.pictures) ? read.pictures : []) if (typeof file === 'string') listed.add(file)
+  } catch {
+    // None listed yet.
+  }
+  for (const file of files) if (path.resolve(file).startsWith(images)) listed.add(file)
+  const pictures = [...listed].sort()
+  if (pictures.length === 0) return []
+  mkdirSync(drawDirOf(captureDir), { recursive: true })
+  writeFileSync(keptPicturesFileOf(captureDir), `${JSON.stringify({ version: 1, pictures }, null, 2)}\n`)
+  return pictures
+}
+
+/**
+ * Writes the briefs of the frames to draw into the capture folder's `draw/`, each in its folder with
+ * where its artboard, screenshot and app are; an earlier run's briefs and overlays go first. The
+ * screenshots they name are listed in `pictures.json`, for `sigma init --cleanup`.
+ */
+export function writeBriefs(app: { root: string; captureDir: string }, designDir: string, briefs: readonly DrawBrief[], screenshots: ReadonlyMap<string, string>): BriefIndex[] {
+  const dir = drawDirOf(app.captureDir)
+  if (existsSync(dir))
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() || entry.name.endsWith('.brief.json') || entry.name.endsWith('.overlay.png')) rmSync(path.join(dir, entry.name), { recursive: true, force: true })
+    }
+  if (briefs.length === 0) return []
+  const written = briefs.map((brief) => {
+    const folder = briefDirOf(app.captureDir, brief.state)
+    mkdirSync(folder, { recursive: true })
+    const files: { name: string; what: string; text: string }[] = [
+      { name: 'system.json', what: 'the system as the artboard links it: its folder, its stylesheet, its fonts and images', text: linesJson(brief.system) },
+      {
+        name: 'tree.json',
+        what: "the captured tree, one element a line, in document order: depth, sigma:// reference (data-sigma-ref), the owners it adds to its parent's (kept: how many of the parent's it keeps), the source that renders it, box [x, y, width, height] in points of the window, style, text, images",
+        text: linesJson(treeLinesOf(brief.tree)),
+      },
+      {
+        name: 'sources.json',
+        what: 'the source of each component the tree names, one line a line, after a line that names its file:line; a line that looks like a secret is redacted',
+        text: linesJson(Object.entries(brief.sources).flatMap(([at, excerpt]) => [{ source: at }, ...excerpt.split('\n')])),
+      },
+    ]
+    if (brief.seed !== null) files.push({ name: 'seed.html', what: 'the frame a model last drew of this state, from a tree that has since changed: start from it', text: `${brief.seed}\n` })
+    for (const file of files) writeFileSync(path.join(folder, file.name), file.text)
+    const index: BriefIndex = {
+      version: 2,
+      app: brief.app,
+      platform: brief.platform,
+      state: brief.state,
+      kind: brief.kind,
+      title: brief.title,
+      artboard: path.join(designDir, brief.artboard),
+      screenshot: screenshots.get(brief.state) ?? null,
+      appRoot: app.root,
+      frame: brief.frame,
+      leftOut: brief.leftOut,
+      overlay: overlayFileOf(app.captureDir, brief.state),
+      seed: brief.seed === null ? null : path.join(folder, 'seed.html'),
+      read: files.map((file) => ({ file: path.join(folder, file.name), what: file.what, lines: lineCount(file.text) })),
+    }
+    writeFileSync(path.join(folder, 'index.json'), linesJson(index))
+    return index
+  })
+  listKeptPictures(app.captureDir, written.flatMap((index) => (index.screenshot === null ? [] : [index.screenshot])))
+  return written
+}
+
+/** A state's brief index, null when there is none or it does not read. */
+export function readBrief(captureDir: string, state: string): BriefIndex | null {
+  try {
+    const brief = JSON.parse(readFileSync(briefFileOf(captureDir, state), 'utf8')) as BriefIndex
+    return brief.version === 2 && brief.state === state ? brief : null
   } catch {
     return null
   }
 }
 
-/** What marks a frame no model drew yet. */
-export const TO_DRAW_MARK = 'data-sigma-draw="to draw"'
-
-/** Whether the frame of `state` in an artboard is still to draw: its opening tag carries the mark. */
-export function frameToDraw(html: string, state: string): boolean {
-  const escaped = state.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-  const at = html.indexOf(`data-sigma-state="${escaped}"`)
-  if (at < 0) return false
-  const open = html.lastIndexOf('<', at)
-  const close = html.indexOf('>', at)
-  return html.slice(open, close).includes(TO_DRAW_MARK)
+/** The elements of a brief's tree, in document order; none when it does not read. */
+export function readBriefTree(index: BriefIndex): BriefLine[] {
+  const file = index.read.find((entry) => path.basename(entry.file) === 'tree.json')?.file
+  try {
+    const lines = file === undefined ? [] : (JSON.parse(readFileSync(file, 'utf8')) as BriefLine[])
+    return Array.isArray(lines) ? lines : []
+  } catch {
+    return []
+  }
 }

@@ -1,4 +1,4 @@
-// grimoire · tests for the bundled images' sizes and paths, under the app's assets folder.
+// grimoire · tests for the bundled images' sizes and paths: under the app's assets folder, else where the app's code loads them from.
 //   Run:  node tools/sigma/tests/texture-size.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -26,7 +26,7 @@ test("textureSizeIn reads a bundled image's size in points from its PNG header, 
   ])
 })
 
-test('textureSizeIn and texturePathIn look in the assets folder the config names, and only there', () => {
+test('textureSizeIn and texturePathIn look in the assets folder the config names; an image no code loads is not looked for elsewhere', () => {
   const root = appWithTextures('static')
   assert.deepEqual(
     [sigma.textureSizeIn(root, 'static')('noise.png'), sigma.textureSizeIn(root, 'assets')('noise.png')],
@@ -52,4 +52,33 @@ test('textureSizeIn and texturePathIn pick one file of an image at several densi
   // Two files at the lowest density: the first by path.
   writeFileSync(path.join(root, 'assets', 'a', 'noise.png'), testPng(6, 2, black))
   assert.deepEqual([sigma.texturePathIn(root, 'assets', 'noise.png'), sigma.textureSizeIn(root, 'assets')('noise.png')], [path.join(root, 'assets', 'a', 'noise.png'), { width: 6, height: 2 }])
+})
+
+test('an image the app loads from outside its assets folder is found from the require or import that loads it: beside a component, through the alias, at its lowest density; never outside the app or in a package', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'texture-'))
+  const write = (file, content) => {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), content)
+  }
+  mkdirSync(path.join(root, 'assets'), { recursive: true })
+  write('components/atoms/badge/star@2x.png', testPng(40, 20, black))
+  write('components/atoms/badge/star.png', testPng(20, 10, black))
+  write('components/atoms/badge/badge.tsx', 'const STAR = require("./star.png");\nexport const Badge = () => null;\n')
+  write('images/cover@3x.png', testPng(90, 60, black))
+  write('components/molecules/card/card.tsx', 'import cover from "@/images/cover.png";\nexport const Card = () => cover;\n')
+  write('tsconfig.json', '{\n  // the alias the app imports through\n  "extends": "expo/tsconfig.base",\n  "compilerOptions": { "paths": { "@/*": ["./*"] } },\n}\n')
+  // A package's image, and one outside the app: never the app's.
+  write('node_modules/kit/logo.png', testPng(4, 4, black))
+  write('node_modules/kit/index.js', 'module.exports = require("./logo.png");\n')
+  write('components/far.tsx', 'const FAR = require("../../far.png");\n')
+  writeFileSync(path.join(path.dirname(root), 'far.png'), testPng(4, 4, black))
+  const sizeOf = sigma.textureSizeIn(root, 'assets')
+  assert.deepEqual(
+    [sigma.texturePathIn(root, 'assets', 'star.png'), sigma.texturePathIn(root, 'assets', 'cover.png'), sigma.texturePathIn(root, 'assets', 'logo.png'), sigma.texturePathIn(root, 'assets', 'far.png')],
+    [path.join(root, 'components/atoms/badge/star.png'), path.join(root, 'images/cover@3x.png'), null, null],
+  )
+  assert.deepEqual([sizeOf('star.png'), sizeOf('cover.png')], [{ width: 20, height: 10 }, { width: 30, height: 20 }])
+  // An image of that name in the assets folder is the one: the folder the config names comes first.
+  write('assets/star.png', testPng(6, 6, black))
+  assert.equal(sigma.texturePathIn(root, 'assets', 'star.png'), path.join(root, 'assets/star.png'))
 })

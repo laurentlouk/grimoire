@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FIXTURE_APP, NEEDS_DEPS, fixtureConfig, sigma, story, testPng } from './support.mjs'
-import { init, initApp, initCapture, initHub, renderValsOf } from './canvas-support.mjs'
+import { briefIn, init, initApp, initCapture, initHub, renderValsOf } from './canvas-support.mjs'
 
 const MCP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'mcp.mjs')
 
@@ -241,12 +241,12 @@ test('a reference copied from a canvas element resolves to the component that dr
   const artboard = readFileSync(path.join(design, 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
   // The screen is to draw: its frame carries no reference yet, and its brief carries every element's, for the model to keep.
   assert.deepEqual(refsIn(artboard), { attributes: [], values: [] })
-  const flat = (entry) => [entry, ...entry.children.flatMap(flat)]
-  const briefRefs = flat(JSON.parse(readFileSync(path.join(dir, 'draw', 'screens-home--default.brief.json'), 'utf8')).tree).map((entry) => entry.ref)
+  const briefRefs = briefIn(dir, 'screens-home--default').tree.map((entry) => entry.ref)
   assert.deepEqual(briefRefs, [`${home}Home:RCTView`, `${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/Feed:RCTView/RCTImageView`, `${home}Home:RCTView/RCTSwitch`, `${home}Home:RCTView/Pill:RCTView`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`])
-  // A component's preview in the Design System carries its story's references.
+  // A component's preview in the Design System is a frame to draw too: its story's references are in its brief, for the model to keep.
   const preview = readFileSync(path.join(design, 'system', 'project', 'components', 'Pill', 'preview.html'), 'utf8')
-  assert.deepEqual([...new Set([...preview.matchAll(/ data-sigma-ref="([^"]*)"/g), ...preview.matchAll(/"r":"([^"]*)"/g)].map((match) => match[1]))].sort(), ['sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView', 'sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView/Text:RCTText'])
+  assert.equal(preview.includes('sigma://'), false)
+  assert.deepEqual(briefIn(dir, 'atoms-pill--time').tree.map((entry) => entry.ref), ['sigma://mobile/ios/atoms-pill--time#RCTView', 'sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView', 'sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView/Text:RCTText'])
   // The bundle a design mounts with no frame names no state.
   assert.equal(readFileSync(path.join(design, 'system', 'project', 'components', 'bundle.js'), 'utf8').includes('sigma://'), false)
 

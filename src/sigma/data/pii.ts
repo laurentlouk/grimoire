@@ -45,6 +45,15 @@ export type RedactRule = { path: string; replace: string } | { pattern: string; 
 
 const RESERVED_EMAIL_DOMAIN = /@(?:(?:[\w-]+\.)*example(?:\.(?:com|org|net))?|(?:[\w-]+\.)*(?:invalid|test|localhost))$/i
 
+/** A signed token (a JWT). */
+const TOKEN_PATTERNS = [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g]
+
+/** A key by its known prefix (a payment provider's, a cloud's, a code host's, a chat app's), and a private key's armour. */
+const KEY_PATTERNS = [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g, /\bAKIA[0-9A-Z]{16}\b/g, /\bgh[pousr]_[A-Za-z0-9]{30,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /-----BEGIN [A-Z ]*PRIVATE KEY-----/g]
+
+/** The patterns of a secret: a token or a key, as the record's scan finds them. Global: reset `lastIndex`, or copy without `g`. */
+export const SECRET_PATTERNS: readonly RegExp[] = [...TOKEN_PATTERNS, ...KEY_PATTERNS]
+
 const PII_PATTERNS: { kind: PiiKind; patterns: RegExp[] }[] = [
   // The local part is bounded (64, as RFC 5321 bounds it), and so are the labels: unbounded, a long
   // run of letters with no `@` took time quadratic in its length.
@@ -60,11 +69,8 @@ const PII_PATTERNS: { kind: PiiKind; patterns: RegExp[] }[] = [
       /\b\d{1,5}[A-Za-z]?\s+(?:[A-Z][\w'-]*\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Court|Ct)\b/g,
     ],
   },
-  { kind: 'token', patterns: [/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g] },
-  {
-    kind: 'key',
-    patterns: [/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}/g, /\bAKIA[0-9A-Z]{16}\b/g, /\bgh[pousr]_[A-Za-z0-9]{30,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
-  },
+  { kind: 'token', patterns: TOKEN_PATTERNS },
+  { kind: 'key', patterns: KEY_PATTERNS },
 ]
 
 /** A field whose value is a secret whatever it looks like. */

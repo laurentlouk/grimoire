@@ -53,33 +53,36 @@ export type CanvasInput = {
   cdnImages: ReadonlyMap<string, CdnImage | string>
   /** Where each component (by catalog id) and each screen (by route file) is declared: `file:line`. */
   sources: ReadonlyMap<string, string>
-  /** Where the app declares each owner a screen's tree names (`file:line`), null when it declares none: the briefs' sources. */
+  /** Where the app declares each owner a captured tree names (`file:line`), null when it declares none: the briefs' sources. */
   declared: ReadonlyMap<string, string | null>
   /** The source around each of those declarations, from its line on (brief.ts `excerptOf`). */
   excerpts: ReadonlyMap<string, string>
   /**
-   * What the app's design folder holds now, when it was written from this platform. An artboard
-   * whose states' trees did not change keeps its bytes, so what a model drew stays.
+   * What the app's design folder holds now, when it was written from this platform. A frame whose
+   * state's tree did not change keeps what a model drew in it.
    */
   previous?: CanvasDrawing
   /**
-   * What the folder held in the hub's history, newest first, read only when `previous` cannot keep
-   * an artboard: a tree that comes back (a PR closed unmerged) gets back what a model drew of it.
+   * What the folder held in the hub's history, newest first, read once, and only when `previous`
+   * cannot keep a frame: a tree that comes back (a PR closed unmerged) gets back what a model drew of it.
    */
   earlier?: () => Iterable<CanvasDrawing>
   limits: CanvasLimits
 }
 
-/** A canvas as written once: each state's tree hash and artboard, and an artboard's bytes. */
-export type CanvasDrawing = { states: ReadonlyMap<string, { treeHash: string; artboard: string | null }>; artboard: (file: string) => Buffer | null }
+/**
+ * A canvas as written once: each state's tree hash and the file its frame is in (relative to the
+ * app's design folder: an artboard, or a component's preview), and a file's bytes by that path.
+ */
+export type CanvasDrawing = { states: ReadonlyMap<string, { treeHash: string; artboard: string }>; file: (file: string) => Buffer | null }
 
 /** One file to write, its path relative to the app's design folder (`system/project/tokens.json`). */
 export type CanvasFile = { path: string; bytes: Buffer }
 
 /** A state of `sigma.json`: its artboard (a screen) or its component and variant, its tree hash, its source. */
 export type CanvasState =
-  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string; notes: string[] }
-  | { id: string; kind: 'component'; component: string; variant: string; source: string | null; treeHash: string; notes: string[] }
+  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string }
+  | { id: string; kind: 'component'; component: string; variant: string; source: string | null; treeHash: string }
 
 export type CanvasReport = {
   components: number
@@ -91,9 +94,9 @@ export type CanvasReport = {
   sheets: string[]
   /** What the writer left out or set, and why. */
   notes: string[]
-  /** The asset CDN's images copied into the system (one file per content), and those drawn as picture slots, with why. */
+  /** The asset CDN's images copied into the system (one file per content), and those not copied, with why. */
   cdn: { files: number; bytes: number; missing: CdnMissing[] }
-  /** The screen states whose frame is still to draw by a model, each with a brief (brief.ts). */
+  /** The states whose frame is still to draw by a model, screens and components, each with a brief (brief.ts). */
   toDraw: string[]
 }
 

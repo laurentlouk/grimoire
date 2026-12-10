@@ -168,3 +168,34 @@ test('readDeclaredTokens reads nothing from a file the config leaves out (null) 
     [none, none],
   )
 })
+
+test('readDeclaredTokens finds the fonts a config maps from a static list, in the file or imported, and those a module the root layout imports loads', { skip: NEEDS_DEPS }, () => {
+  const root = appWith({
+    'app.config.ts': [
+      'import { FACES } from "./config/fonts";',
+      'const LOCAL = ["Brand-Regular", "Brand-BoldItalic"] as const;',
+      'export default { plugins: [["expo-font", {',
+      '  ios: { fonts: FACES.map((face) => `./assets/fonts/${face}.ttf`) },',
+      '  android: { fonts: LOCAL.map(function (name) { return "./assets/fonts/" + name + ".otf"; }) },',
+      '}]] };',
+    ].join('\n'),
+    'config/fonts.ts': 'export const FACES = ["Inter-Regular", "Inter-SemiBold"];',
+    'app/_layout.tsx': 'import { useAppFonts } from "@/hooks/use-app-fonts";\n\nexport default function Root() {\n  useAppFonts();\n  return null;\n}\n',
+    'hooks/use-app-fonts.ts': 'import { useFonts } from "expo-font";\n\nexport const useAppFonts = () => useFonts({ InterSemi: require("../assets/fonts/Inter-SemiBold.ttf"), Mono: require("../assets/fonts/Mono-Regular.ttf") });\n',
+    'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }\n',
+  })
+  const files = { ...FIXTURE_LAYOUT.tokens, textStyles: null, appConfig: 'app.config.ts', rootLayout: 'app/_layout.tsx', tailwindConfig: null, constantsDir: null }
+  assert.deepEqual(sigma.readDeclaredTokens(root, files).fonts, [
+    { file: 'assets/fonts/Brand-BoldItalic.otf', family: 'Brand', weight: 700, italic: true, registeredAs: [] },
+    { file: 'assets/fonts/Brand-Regular.otf', family: 'Brand', weight: 400, italic: false, registeredAs: [] },
+    { file: 'assets/fonts/Inter-Regular.ttf', family: 'Inter', weight: 400, italic: false, registeredAs: [] },
+    { file: 'assets/fonts/Inter-SemiBold.ttf', family: 'Inter', weight: 600, italic: false, registeredAs: ['InterSemi'] },
+    { file: 'assets/fonts/Mono-Regular.ttf', family: 'Mono', weight: 400, italic: false, registeredAs: ['Mono'] },
+  ])
+  // A list Sigma cannot read statically, or a module outside the app, adds nothing and fails nothing.
+  const unread = appWith({
+    'app.config.ts': 'export default { plugins: [["expo-font", { fonts: names().map((face) => `./assets/fonts/${face}.ttf`) }]] };\n',
+    'app/_layout.tsx': 'import { x } from "../../elsewhere";\nimport { y } from "expo-font";\n',
+  })
+  assert.deepEqual(sigma.readDeclaredTokens(unread, files).fonts, [])
+})

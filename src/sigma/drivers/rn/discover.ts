@@ -1,16 +1,20 @@
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · React Native · the pinned simulator and emulator, found by name
+//  sigma · React Native · the pinned simulator (by name or UDID) and emulator (by AVD)
 // ════════════════════════════════════════════════════════════════════════════
 
 type SimctlDevice = { name: string; udid: string; state: string }
 
-/** UDID of the booted simulator called `name` (from `simctl list devices -j`). */
-export const findBootedSimulator = (simctlJson: string, name: string): string => {
+/**
+ * UDID of the booted simulator the capture config pins (from `simctl list devices -j`): by its UDID,
+ * which tells apart two simulators of one name, else by its name.
+ */
+export const findBootedSimulator = (simctlJson: string, nameOrUdid: string): string => {
   const { devices } = JSON.parse(simctlJson) as { devices: Record<string, SimctlDevice[]> }
-  const match = Object.values(devices)
+  const booted = Object.values(devices)
     .flat()
-    .find((device) => device.name === name && device.state === 'Booted')
-  if (!match) throw new Error(`No booted simulator named '${name}'`)
+    .filter((device) => device.state === 'Booted')
+  const match = booted.find((device) => device.udid === nameOrUdid) ?? booted.find((device) => device.name === nameOrUdid)
+  if (!match) throw new Error(`No booted simulator named '${nameOrUdid}', nor with that UDID`)
   return match.udid
 }
 

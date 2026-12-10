@@ -37,10 +37,12 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the plan; nothing is captured or written
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--resume] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--only <state>[,<state>…]] [--resume] [--lock-wait <seconds>]
 ```
 
-Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin. Then run the model pass (below): init leaves each screen to draw.
+Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin. Then run the model pass (below): init leaves each screen and each component story to draw.
+
+- **`--only <state>…`** captures just those states, for a demo or one redraw. Every other state this code's capture took stays as the capture folder's journal holds it. On code no capture took before, the canvas holds only those states.
 
 - **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
 - **It captures each React Native app whole once,** under the gate's lock. A web app is skipped for now.
@@ -48,14 +50,18 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
   - `system/project/`: the Design System. Tokens from the app's look, one component per catalog component, its stories as variants, grouped by level then folder. It is synced from code: its page is read-only.
   - `screens/project/`: the screens canvas. One artboard per screen state, a page per route folder, the system installed.
     - Each screen's frame is "to draw": a dashed box of the window's size, valid and safe to commit. The model pass draws it.
+    - Each component's preview holds a frame per story, "to draw" too: the size of the box the story shows the component in, else the story's window.
     - A screen that wasn't captured is named in a note on its page.
     - The canvas opens on its first page that has a screen drawn.
   - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it.
-- **It writes a brief per screen to draw,** in the capture folder's `draw/` (git ignores the capture folder). A brief holds the screen's tree, each element's reference and the `file:line` that renders it, the code there, the screenshot, and the system's tokens, fonts and images.
-- **The Design System's elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system. A map, a video, a picker or a switch is a labelled placeholder of its measured size.
-- **A component's text is markup,** inside each `<x-import>`, and so is a component nested in another. A component's own boxes come from its `frame` prop.
-- **A component's default drawing,** mounted with no `frame`, is its reference story's boxes: the story named Default, else the first that draws it.
-- **Each element carries its reference** in `data-sigma-ref`: a component's variants in the Design System, and a screen's elements once the model drew them. A component's default drawing has none. See "Copy for Claude".
+- **It writes a brief per frame to draw,** in the capture folder's `draw/<state>/` (git ignores the capture folder). A brief holds the state's tree, each element's reference and the `file:line` that renders it, the code there, the screenshot, and the system's tokens, fonts and images. `skills/sigma/draw.md` says how it is read.
+  - It is split to be read a page at a time: a short `index.json` names `system.json`, `tree.json` (one element a line) and `sources.json`, in that order, with their line counts.
+  - An excerpt runs from the declaration to its end, the JSX it returns kept past 160 lines. A line that looks like a secret (a key, a token, a private key) is redacted.
+  - A state whose tree changed since a model drew it carries that drawing as `seed.html`.
+- **Sigma draws no element itself.** Every screen and every component story is the model pass's. The bundle's components render only the children they are given.
+- **The fonts are the app's own:** the `expo-font` list in the app config, as literals or a list mapped to paths, and the fonts the root layout or a module it imports loads.
+- **The images are the app's own:** each bundled image, from the assets folder, else from the `require` or `import` that loads it anywhere in the app.
+- **Each element carries its reference** in `data-sigma-ref` once the model drew it. See "Copy for Claude".
 - **The Design System flags what the code could improve,** in each component's README and in the system's:
   - **Layer:** a component whose file imports one of a higher level (an atom using a molecule). The build config's `components.levels` order is the rank, low to high: atoms first. `other`, route pages and a level the config does not name are never flagged.
   - **Look-alike:** components whose reference story renders the same tree: the same boxes and styles, with the same components and hosts in them. Text, and where the story places the component (position, margins, size), are aside, but a native control's size is what it draws. The reference story is the one named Default, else the first that draws it. A bare wrapper (no style beyond the default layout), a component that draws no box of its own, and one with no captured story are compared with nothing.
@@ -65,37 +71,47 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
   - It is a report only. Sigma changes no code: each fix is the owner's choice.
 - **Each image the app loads from its asset CDN is copied into the system,** once per content, as `assets/cdn/<hash>.<ext>`: a canvas loads no image from another host. Init fetches only the CDN host the capture config names. An image it cannot copy (another host, a failed fetch, past 8 MB) is a picture slot: the brief says why, and it is listed in the report and under `missingImages` in `sigma.json`.
 - **Past 40 pages or 512 files,** folders merge into their parent, then a page shares one artboard. The report says which.
-- **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures, but the screenshots the briefs name. Those wait for the model pass, until `sigma init --cleanup`.
+- **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures, but the screenshots the briefs name. Those wait for the model pass, until `sigma init --cleanup`: they are listed in `draw/pictures.json`, with the screenshots a recapture, `sigma canvas --pr` or a refresh brings.
 - **Files are written whole or not at all.** A capture that stops keeps its pictures: run init again with `--resume`.
 - **Commit the design folder.** Setup stops when git ignores it, naming the rule: remove the rule, or set another `design` folder.
 
-### The model pass: each screen drawn from its code and its screenshot
+### The model pass: each frame drawn from its code and its screenshot
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name>] [--json]          # the frames still to draw, each with its brief
+node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> [--app <name>] [--json]          # the frames still to draw, screens first, each with its brief
 node <plugin root>/tools/sigma/sigma.mjs compare-artboard --hub <hub> --app <name> --state <id> [--insets <top>,<bottom>[,<left>,<right>]] [--json]
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] --cleanup          # once drawn: the kept screenshots and the briefs deleted
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] --cleanup [--force]  # once drawn: the kept screenshots and the briefs deleted
 ```
 
-The session runs it, after init and after each rewrite that leaves a screen to draw. Never through `claude -p`: each drawing is a subagent of the session.
+The session runs it, after init and after each rewrite that leaves a frame to draw: a screen, or a component's story. Never through `claude -p`: each drawing is a subagent of the session.
 
 1. **List the frames to draw** with `sigma to-draw --json`. A frame with no brief cannot be drawn: run init again, or capture its state.
 2. **Dispatch one subagent per frame, all in one message,** so they run in parallel. Each gets:
-   - a header: the plugin root, the hub, the app, the state, the brief's path, and the round cap, 4;
+   - a header: the plugin root, the hub, the app, the state, its kind, the brief's `index.json`, and the round cap, 4;
    - then `skills/sigma/draw.md` from the plugin, verbatim. It is self-contained: the subagent reads the brief, the screenshot and the code, writes the artboard, then compares, looks and fixes.
-   - Two states that share one artboard (a page past the cap) go to one subagent, in turn: two writers never share a file.
-3. **Read each return:** `DONE` with its share per round, `DONE_WITH_CONCERNS` over the target after 4 rounds, or `BLOCKED`. Run the compare yourself on any you doubt.
-4. **Show the owner** what was drawn, and what is still over the target with its largest regions.
-5. **Run `sigma init --cleanup`** once the drawings are in. It deletes the screenshots init kept and the `draw/` folder, and names any frame still to draw. Then commit the design folder.
+   - Two states that share one file go to one subagent, in turn: two writers never share a file. That is a page past the cap, or a component's stories, which share its preview.
+3. **Read each return:** `DONE` when its last compare passes, `DONE_WITH_CONCERNS` when it still fails after 4 rounds, or `BLOCKED`. Run the compare yourself on any you doubt.
+4. **Show the owner** what was drawn, and what still fails, with its texts and largest regions.
+5. **Run `sigma init --cleanup`** once the drawings are in. It deletes the screenshots `draw/pictures.json` lists and the `draw/` folder, then commit the design folder.
+   - While a frame is still to draw, it deletes nothing and names those frames, exit `1`: their briefs and screenshots are what draws them.
+   - `--force` deletes them anyway and names the frames left to draw with no brief. Init or a recapture writes their briefs again.
+   - Until then, the capture folder keeps each frame's screenshot, its brief and its last overlay.
 
-`compare-artboard` draws the artboard offline in Sigma's Chromium (else the machine's Chrome), at the device's size and density:
+`compare-artboard` draws the frame offline in Sigma's Chromium (else the machine's Chrome), at the device's size and density:
 
-- It compares it with the state's screenshot, less the status bar and the home indicator. Their rows come from a safe area view that covers the window, else `--insets`.
-- A pixel differs when a channel is more than 16 of 255 apart. It prints the share that differs against the target, 1.5%, and the differing regions in points.
-- The target was measured on the fixture `tools/sigma/tests/fixtures/model-canvas/`: what is left at 0.62% is glyph edges, where Chromium and the device set one font apart. A missing button is about 5%.
-- It writes an overlay in `draw/`: the screenshot faded, what differs in magenta. The next run replaces it.
-- It refuses an artboard that reaches the network or holds an `<x-import>`.
-- Exit codes: `0` under the target, `1` over it or failed, `2` on a bad call.
+- **A screen** is compared with its screenshot, less the status bar and the home indicator. Their rows are the insets of a safe area view that covers the window: its children's edges, less their own margins and its own padding. Else `--insets`.
+- **A component's story** is compared in the box its story shows it in: the screenshot is cut to it.
+- **The share:** a pixel differs when a channel is more than 16 of 255 apart. The target is 1.5%.
+- **The texts:** each text of the tree must be live text in the drawing, in order, its glyphs within its captured box grown by 8 points. Each one missing or out of place is named by its reference.
+- **The regions** that differ, in points. One holding more than 2,000 square points of difference is a block left out, whatever the share.
+- **It passes** when the share is under the target, every text is in place and no region is past the limit. A frame still marked to draw never passes.
+- **Measured** on the fixture `tools/sigma/tests/fixtures/model-canvas/`, a sign-in screen whose screenshot CoreText drew:
+  - the model pass's drawing: 0.62%, its largest region 161 pt². What is left is glyph edges, where Chromium and the device set one font apart;
+  - a line of text left out: 0.77%, and a word: 0.79%. Both pass the share; the text check fails them;
+  - a button left out: 6.51%, a region of 17,450 pt².
+- It writes an overlay in `draw/<state>/`: the screenshot faded, what differs in magenta. The next run replaces it.
+- It refuses an artboard that reaches the network, reads a file outside the app's design folder, or holds an `<x-import>`. It provides `./support.js`, which the Claude Design viewer serves beside every artboard.
+- Exit codes: `0` passes, `1` fails or could not draw, `2` on a bad call.
 
 ## Capture a React Native app
 
@@ -109,11 +125,14 @@ node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --
   - **A route that needs a session** needs a scenario whose `prepare` the project module turns into one. Without it the app goes to sign-in, and the state fails as `redirected`.
   - **A route whose file uses the gRPC stream** stays on its stories: the stream has no seam to replay. The board says so.
   - Show the owner CONTRACT.md's route-mode section before writing a project module: it is the project's code, in the hub, never in the app.
-- **A story that never renders can leave the app hung.** Once two stories in a row do not render in time, the app is relaunched and the second is asked again. A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app. After 3 relaunches in a row that did not help, the run stops relaunching for them and says so: the end-of-run retry takes them. Once 5 stories in a row get an answer from the app, it relaunches for them again. Each launch probes a story of the run; one that does not render relaunches the app and probes the next, up to 3 times.
+- **A story that never renders can leave the app hung.** Once two stories in a row do not render in time, the app is relaunched and the second is asked again. A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app. After 3 relaunches in a row that did not help, the run stops relaunching for them and says so: the end-of-run retry takes them. Once 5 stories in a row get an answer from the app, it relaunches for them again. Each launch probes a story of the run. Until the app has shown a story once, a probe that times out means the app is not connected yet: a cold app's bundle may still be building. It is waited for, 30 tries 5 s apart, never relaunched. Once the app has shown one, a probe that does not render relaunches the app and probes the next, up to 3 times.
 - **A story with motion records a clip after its still.** Its `parameters.designCanvas.motion` is `{ duration, trigger: 'mount' }`, at most 8 s. The clip is `<capture>/clips/<hash>.mp4`, named in the manifest, and video out plays it. A web page records none.
 - **A state settles once `settle.identical` screenshots in a row match.** On a slow device the timeout also waits for 2 screenshots more than that. It stops at 6 times `settle.timeoutMs`, however few it took, even mid-screenshot: a hung `simctl` or `adb` is killed. The `did not settle` message names the time that elapsed, not `settle.timeoutMs`: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
 - **Metro's cache is cleared only when it must be.** That is when one of these changed since the last start: Sigma's generated config, the app's lockfile, its `metro.config.js` or Babel config (with the local files each requires), or the environment the bundle inlines (the capture config's `metro.env`, any `EXPO_PUBLIC_` variable). A route run's fixture server keeps its port from run to run, so its seams' URLs do not change. The run says which. `SIGMA_METRO_CLEAR=1` clears it anyway, for a cache you suspect.
 - **Never start a capture while another one uses the simulators or Metro.**
+- **The pinned simulator** is the capture config's `devices.ios`: its name, or its UDID when two simulators share a name.
+- **A fresh simulator asks whether to open the app** ("Open in …?") the first time a deep link opens it. Accept it once, by hand, before the first capture.
+- **A `STORYBOOK_WS_PORT` other than the default** makes Metro rewrite the tracked `.storybook/storybook.requires.ts`. Restore that file after the capture (`git checkout -- .storybook/storybook.requires.ts`), or set the port in the Storybook config instead.
 
 ## Capture a web app
 

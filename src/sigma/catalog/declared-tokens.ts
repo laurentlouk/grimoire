@@ -159,37 +159,161 @@ const stringLiteralsUnder = (node: TS.Node, found: TS.StringLiteral[]): void => 
   ts.forEachChild(node, (child) => stringLiteralsUnder(child, found))
 }
 
+/** A module the app imports, as the app resolves `specifier` from `fromFile` (relative to the app root); null when it is outside the app or cannot be read. */
+export type FontModuleLoader = (specifier: string, fromFile: string) => TS.SourceFile | null
+
+/** How many of the app's modules the search for loaded fonts reads at most, from the root layout. */
+const FONT_MODULES = 400
+
+/** `expr as const`, `expr satisfies T`, `(expr)`: the expression itself. */
+const fontUnwrap = (node: TS.Expression): TS.Expression =>
+  ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) ? fontUnwrap(node.expression) : node
+
+/** The string a literal is, or null. */
+const literalTextOf = (node: TS.Expression): string | null => {
+  const inner = fontUnwrap(node)
+  return ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner) ? inner.text : null
+}
+
+/** The initializer of the top-level `const name = …` in `source`, or null. */
+const constInitializerOf = (source: TS.SourceFile, name: string): TS.Expression | null => {
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue
+    for (const declaration of statement.declarationList.declarations) if (ts.isIdentifier(declaration.name) && declaration.name.text === name && declaration.initializer) return declaration.initializer
+  }
+  return null
+}
+
+/** Where `name` is imported from in `source`: the module and the name it exports, or null. */
+const importOf = (source: TS.SourceFile, name: string): { specifier: string; exported: string } | null => {
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
+    const bindings = statement.importClause?.namedBindings
+    if (bindings === undefined || !ts.isNamedImports(bindings)) continue
+    for (const element of bindings.elements) if (element.name.text === name) return { specifier: statement.moduleSpecifier.text, exported: (element.propertyName ?? element.name).text }
+  }
+  return null
+}
+
+/** The strings a list holds, read without running the code: an array of literals, or a const bound to one, in this file or the one it is imported from. */
+const staticListOf = (node: TS.Expression, source: TS.SourceFile, load: FontModuleLoader, depth = 0): string[] | null => {
+  if (depth > 4) return null
+  const inner = fontUnwrap(node)
+  if (ts.isArrayLiteralExpression(inner)) {
+    const texts = inner.elements.map((element) => literalTextOf(element))
+    return texts.every((text) => text !== null) ? (texts as string[]) : null
+  }
+  if (!ts.isIdentifier(inner)) return null
+  const local = constInitializerOf(source, inner.text)
+  if (local !== null) return staticListOf(local, source, load, depth + 1)
+  const imported = importOf(source, inner.text)
+  const module = imported === null ? null : load(imported.specifier, source.fileName)
+  const exported = module === null || imported === null ? null : constInitializerOf(module, imported.exported)
+  return module === null || exported === null ? null : staticListOf(exported, module, load, depth + 1)
+}
+
+/** What a string built from literals and `param` is, `param` being `value`: a template or a `+` chain; null when it reads anything else. */
+const builtWith = (node: TS.Expression, param: string, value: string): string | null => {
+  const inner = fontUnwrap(node)
+  const text = literalTextOf(inner)
+  if (text !== null) return text
+  if (ts.isIdentifier(inner)) return inner.text === param ? value : null
+  if (ts.isTemplateExpression(inner)) {
+    let built = inner.head.text
+    for (const span of inner.templateSpans) {
+      const part = builtWith(span.expression, param, value)
+      if (part === null) return null
+      built += part + span.literal.text
+    }
+    return built
+  }
+  if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = builtWith(inner.left, param, value)
+    const right = builtWith(inner.right, param, value)
+    return left === null || right === null ? null : left + right
+  }
+  return null
+}
+
+/** The expression a one-parameter callback returns, and its parameter's name; null for any other callback. */
+const mappedBy = (callback: TS.Expression): { param: string; body: TS.Expression } | null => {
+  const inner = fontUnwrap(callback)
+  if (!(ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) || inner.parameters.length !== 1) return null
+  const param = inner.parameters[0]?.name
+  if (param === undefined || !ts.isIdentifier(param)) return null
+  if (!ts.isBlock(inner.body)) return { param: param.text, body: inner.body }
+  const [only] = inner.body.statements
+  return inner.body.statements.length === 1 && only !== undefined && ts.isReturnStatement(only) && only.expression ? { param: param.text, body: only.expression } : null
+}
+
+/** The font files `LIST.map((face) => `./…/${face}.ttf`)` names under `node`, its list read statically. */
+const mappedFontsUnder = (node: TS.Node, source: TS.SourceFile, load: FontModuleLoader, found: string[]): void => {
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'map' && node.arguments.length >= 1) {
+    const mapped = mappedBy(node.arguments[0] as TS.Expression)
+    const list = mapped === null ? null : staticListOf(node.expression.expression, source, load)
+    if (mapped !== null && list !== null) {
+      for (const value of list) {
+        const built = builtWith(mapped.body, mapped.param, value)
+        if (built !== null && FONT_FILE.test(built)) found.push(built)
+      }
+    }
+  }
+  ts.forEachChild(node, (child) => mappedFontsUnder(child, source, load, found))
+}
+
+/** A path a module names, from the module's folder, as a path from the app root; `repoPath`'s when it leaves the app. */
+const fromModule = (source: TS.SourceFile, file: string): string => {
+  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(source.fileName), file))
+  return joined.startsWith('..') ? repoPath(file) : joined
+}
+
+/** The modules the root layout imports, itself first, and theirs in turn, as the app resolves them: at most FONT_MODULES. */
+const modulesFrom = (rootLayout: TS.SourceFile, load: FontModuleLoader): TS.SourceFile[] => {
+  const seen = new Map<string, TS.SourceFile>([[rootLayout.fileName, rootLayout]])
+  const queue = [rootLayout]
+  for (let next = queue.shift(); next !== undefined && seen.size < FONT_MODULES; next = queue.shift()) {
+    for (const statement of next.statements) {
+      const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null
+      const module = specifier === null ? null : load(specifier, next.fileName)
+      if (module === null || seen.has(module.fileName) || seen.size >= FONT_MODULES) continue
+      seen.set(module.fileName, module)
+      queue.push(module)
+    }
+  }
+  return [...seen.values()]
+}
+
 /**
- * The fonts the app embeds (the `expo-font` plugin's list in the app config)
- * and, from the root layout, the extra names `useFonts` registers them under.
+ * The fonts the app embeds: the `expo-font` plugin's list in the app config, as literals or a list
+ * mapped to paths (read statically, imported or not), and the fonts the root layout, or a module it
+ * imports, loads, with the extra names `useFonts` registers them under. `load` resolves an import as
+ * the app does; without one, only the two files are read.
  */
-export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile | null): DeclaredFontFace[] => {
+export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile | null, load: FontModuleLoader = () => null): DeclaredFontFace[] => {
   const literals: TS.StringLiteral[] = []
   stringLiteralsUnder(appConfig, literals)
-  const files = new Set(
-    literals
-      .map((literal) => literal.text)
-      .filter((text) => FONT_FILE.test(text))
-      .map(repoPath),
-  )
+  const mapped: string[] = []
+  mappedFontsUnder(appConfig, appConfig, load, mapped)
+  // A piece of a path (`".ttf"` in `name + ".ttf"`) names no file: a font file has a name before its extension.
+  const files = new Set([...literals.map((literal) => literal.text), ...mapped].filter((text) => FONT_FILE.test(text) && path.posix.basename(text).replace(FONT_FILE, '') !== '').map(repoPath))
 
   const registered = new Map<string, string[]>()
-  const visit = (node: TS.Node): void => {
+  const visit = (source: TS.SourceFile, node: TS.Node): void => {
     if (ts.isPropertyAssignment(node)) {
       const name = nameOf(node.name)
       const requires: TS.StringLiteral[] = []
       stringLiteralsUnder(node.initializer, requires)
       const font = requires.find((literal) => FONT_FILE.test(literal.text))
       if (name !== null && font) {
-        const file = repoPath(font.text)
+        const file = fromModule(source, font.text)
         files.add(file)
         registered.set(file, [...(registered.get(file) ?? []), name])
         return
       }
     }
-    ts.forEachChild(node, visit)
+    ts.forEachChild(node, (child) => visit(source, child))
   }
-  if (rootLayout) visit(rootLayout)
+  for (const module of rootLayout === null ? [] : modulesFrom(rootLayout, load)) visit(module, module)
 
   return [...files].sort().map((file) => ({
     ...faceOf(file),
@@ -278,6 +402,25 @@ const parseSource = (appRoot: string, file: string): TS.SourceFile | null => {
   return ts.createSourceFile(file, readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
 }
 
+/** Resolves an import as the app does: its tsconfig's paths (`@/…`) and relative paths, to a source file inside the app root, never a package's. */
+const fontModuleLoaderOf = (appRoot: string): FontModuleLoader => {
+  const root = path.resolve(appRoot)
+  const configFile = path.join(root, 'tsconfig.json')
+  let options: TS.CompilerOptions = {}
+  if (existsSync(configFile)) {
+    const read = ts.readConfigFile(configFile, ts.sys.readFile)
+    if (read.error === undefined) options = ts.parseJsonConfigFileContent(read.config, ts.sys, root).options
+  }
+  const resolution: TS.CompilerOptions = { ...options, allowJs: true, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler }
+  return (specifier, fromFile) => {
+    const resolved = ts.resolveModuleName(specifier, path.join(root, fromFile), resolution, ts.sys).resolvedModule
+    if (resolved === undefined || resolved.isExternalLibraryImport === true || /\.d\.[cm]?ts$/.test(resolved.resolvedFileName)) return null
+    const relative = path.relative(root, resolved.resolvedFileName)
+    if (relative.startsWith('..') || path.isAbsolute(relative) || relative.split(path.sep).includes('node_modules')) return null
+    return parseSource(root, relative.split(path.sep).join('/'))
+  }
+}
+
 /** The declared tokens of the app at `appRoot`, from the files the build config names. */
 export const readDeclaredTokens = (appRoot: string, files: TokenFiles): DeclaredTokens => {
   const text = files.textStyles ? parseSource(appRoot, files.textStyles.file) : null
@@ -297,7 +440,7 @@ export const readDeclaredTokens = (appRoot: string, files: TokenFiles): Declared
   })
   return {
     textStyles: text && files.textStyles ? textStylesOf(text, files.textStyles.file, files.textStyles.export) : [],
-    fonts: appConfig ? fontFacesOf(appConfig, files.rootLayout ? parseSource(appRoot, files.rootLayout) : null) : [],
+    fonts: appConfig ? fontFacesOf(appConfig, files.rootLayout ? parseSource(appRoot, files.rootLayout) : null, fontModuleLoaderOf(appRoot)) : [],
     tailwindColors: tailwind && files.tailwindConfig ? tailwindColorsOf(tailwind, files.tailwindConfig) : [],
     constantColors: constants.flatMap((c) => c.colors),
     ramps: constants.flatMap((c) => c.ramps),

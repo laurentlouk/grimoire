@@ -1,10 +1,12 @@
-// grimoire · tests for the model pass on the canvas (issue #283): `sigma to-draw`, the screen frames
-// a model still has to draw, each with its brief; `sigma init --cleanup`, which deletes what init kept
-// for the model pass; and `sigma compare-artboard`, one drawn artboard against its screenshot.
+// grimoire · tests for the model pass on the canvas (issue #283): `sigma to-draw`, the frames a model
+// still has to draw (screens and component stories), each with its brief; `sigma init --cleanup`,
+// which deletes what was kept for the model pass once every frame is drawn; and `sigma
+// compare-artboard`, one drawn frame against its screenshot: the share, the texts, the regions.
 //   Run:  node tools/sigma/tests/model-canvas.test.mjs
 // The capture is a fake (no device). The compare draws in Sigma's Chromium, offline. The measured
 // fixture (fixtures/model-canvas/) is a sign-in screen whose screenshot CoreText drew: its test runs
-// on macOS only, where Chromium sets the same system font.
+// on macOS only, where Chromium sets the same system font. The same fixture against a screenshot
+// Chromium drew runs everywhere Chromium does.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -12,9 +14,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, needsChromium, sigma, testPng } from './support.mjs'
 import { git } from './gate-support.mjs'
-import { WINDOW, drawHome, init, initApp, initCapture, initHub } from './canvas-support.mjs'
+import { DRAWN_PILL, TREES, WINDOW, briefIn, drawAll, drawFrameIn, drawHome, homeArtboardOf, init, initApp, initCapture, initHub, node, pillPreviewOf, text } from './canvas-support.mjs'
 
 const HOME = 'screens-home--default'
+const PILL = 'atoms-pill--time'
 const SIGN_IN = 'screens-signin--default'
 const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'model-canvas')
 
@@ -24,21 +27,21 @@ const cli = (...args) => {
   return [result.status, result.stdout, result.stderr]
 }
 
-/** The fixture app initialised: its home screen to draw, a brief for it in the capture folder. */
-async function initialised() {
+/** The fixture app initialised: its home screen and its pill's story to draw, a brief each in the capture folder. */
+async function initialised(trees) {
   const app = initApp()
   const { hub, dir } = initHub(app)
-  await init(hub, initCapture(dir, app, []))
+  await init(hub, initCapture(dir, app, [], trees === undefined ? {} : { trees }))
   const design = path.join(hub, 'sigma', 'design', 'mobile')
-  return { app, hub, dir, design, artboard: path.join(design, 'screens', 'project', `${HOME}.dc.html`), brief: path.join(dir, 'draw', `${HOME}.brief.json`) }
+  return { app, hub, dir, design, artboard: homeArtboardOf(hub), preview: pillPreviewOf(hub), brief: (state) => path.join(dir, 'draw', state, 'index.json') }
 }
 
-/** Replaces a state's frame in its artboard with `frame`: what the model pass writes. */
-function drawFrame(artboard, state, frame) {
+/** Replaces a state's frame in its artboard with `frame`, whatever it holds: what the model pass writes again. */
+function redrawFrame(artboard, state, frame) {
   const html = readFileSync(artboard, 'utf8')
-  const start = html.indexOf(`<div data-sigma-state="${state}"`)
-  assert.notEqual(start, -1)
-  writeFileSync(artboard, `${html.slice(0, start)}${frame}${html.slice(html.indexOf('\n</x-dc>'))}`)
+  const found = sigma.frameOf(html, state)
+  assert.notEqual(found, null)
+  writeFileSync(artboard, html.replace(found, () => frame))
 }
 
 /** A drawing of the home screen with no text: shapes only, so it draws alike on every machine. */
@@ -56,52 +59,89 @@ function paintedRed(png, box) {
   return testPng(raster.width, raster.height, (x, y) => (inside(x, y) ? [255, 0, 0, 255] : [...raster.rgba.subarray((y * raster.width + x) * 4, (y * raster.width + x) * 4 + 4)]))
 }
 
-test('sigma to-draw lists each screen frame still to draw with its brief, as text or JSON; once the model drew it, none', { skip: NEEDS_DEPS }, async () => {
-  const { hub, artboard, brief } = await initialised()
-  assert.deepEqual(cli('to-draw', '--hub', hub), [0, `mobile/${HOME}: ${artboard}, brief ${brief}\n`, ''])
+/** Draws an artboard offline as the compare does, in the design folder: its picture. */
+const rendered = async (design, artboard, state, window = WINDOW) => (await sigma.playwrightRender(() => {})(artboard, state, window, design)).png
+
+test('sigma to-draw lists each frame still to draw, screens first, each with its brief, as text or JSON; once the model drew them, none', { skip: NEEDS_DEPS }, async () => {
+  const { hub, artboard, preview, brief } = await initialised()
+  assert.deepEqual(cli('to-draw', '--hub', hub), [0, `mobile/${HOME} (screen): ${artboard}, brief ${brief(HOME)}\nmobile/${PILL} (component): ${preview}, brief ${brief(PILL)}\n`, ''])
   const [status, stdout] = cli('to-draw', '--hub', hub, '--app', 'mobile', '--json')
-  assert.deepEqual([status, JSON.parse(stdout)], [0, [{ app: 'mobile', state: HOME, artboard, brief }]])
-  drawHome(hub)
-  assert.deepEqual(cli('to-draw', '--hub', hub), [0, 'every screen artboard is drawn: none to draw\n', ''])
+  assert.deepEqual([status, JSON.parse(stdout)], [
+    0,
+    [
+      { app: 'mobile', state: HOME, kind: 'screen', artboard, brief: brief(HOME) },
+      { app: 'mobile', state: PILL, kind: 'component', artboard: preview, brief: brief(PILL) },
+    ],
+  ])
+  drawAll(hub)
+  assert.deepEqual(cli('to-draw', '--hub', hub), [0, 'every frame is drawn: none to draw\n', ''])
   const usage = 'usage: sigma to-draw --hub <dir> [--app <name>] [--json]\n'
   assert.deepEqual(cli('to-draw'), [2, '', usage])
   assert.deepEqual(cli('to-draw', '--hub', hub, '--state', HOME), [2, '', usage])
 })
 
-test('sigma init --cleanup deletes the screenshots init kept and the briefs, names the frames still to draw, and touches nothing else', { skip: NEEDS_DEPS }, async () => {
+test('sigma init --cleanup deletes nothing while a frame is still to draw, unless --force; then it deletes the kept screenshots and the briefs, and touches nothing else', { skip: NEEDS_DEPS }, async () => {
   const { hub, dir, design, artboard } = await initialised()
   const before = readdirSync(design, { recursive: true }).sort()
-  assert.deepEqual(readdirSync(path.join(dir, 'images')), [`${HOME}-image.png`])
-  // A picture of another feature's folder is not the init's: never named, never deleted.
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), [`${PILL}-image.png`, `${HOME}-image.png`].sort())
+  // A picture of another feature's folder is not the model pass's: never named, never deleted.
   mkdirSync(path.join(dir, 'features', 'other', 'images'), { recursive: true })
   writeFileSync(path.join(dir, 'features', 'other', 'images', 'kept.png'), 'theirs')
-  assert.deepEqual(cli('init', '--hub', hub, '--cleanup'), [0, `mobile: deleted 1 screenshot kept for the model pass, and 2 files of briefs and overlays; still to draw: ${HOME}\n`, ''])
+  const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
+  assert.deepEqual(cli('init', '--hub', hub, '--force'), [2, '', usage])
+  assert.deepEqual(cli('init', '--hub', hub, '--cleanup', '--resume'), [2, '', usage])
+
+  // Two frames still to draw: their briefs and screenshots are what draws them, so nothing goes.
+  assert.deepEqual(cli('init', '--hub', hub, '--cleanup'), [
+    1,
+    `mobile: deleted nothing: 2 frames are still to draw, and their briefs and screenshots are what draws them: ${PILL}, ${HOME}. Draw them, or run with --force to delete them anyway\n`,
+    '',
+  ])
+  assert.equal(existsSync(path.join(dir, 'draw', HOME, 'index.json')), true)
+  assert.equal(readdirSync(path.join(dir, 'images')).length, 2)
+
+  // Forced: the two screenshots, and the briefs (four files each) and the list of pictures.
+  assert.deepEqual(cli('init', '--hub', hub, '--cleanup', '--force'), [0, `mobile: deleted 2 screenshots kept for the model pass, and 9 files of briefs and overlays; still to draw, with no brief now: ${PILL}, ${HOME}\n`, ''])
   for (const gone of ['images', 'draw']) assert.equal(existsSync(path.join(dir, gone)), false, gone)
   assert.equal(readFileSync(path.join(dir, 'features', 'other', 'images', 'kept.png'), 'utf8'), 'theirs')
   assert.deepEqual(readdirSync(design, { recursive: true }).sort(), before)
   // Its brief is gone: the frame is listed without one, and the compare has no screenshot to read.
-  assert.deepEqual(cli('to-draw', '--hub', hub), [0, `mobile/${HOME}: ${artboard}, no brief: run sigma init again, or capture the state\n`, ''])
-  // Run again, or once the model drew the frame: nothing left to delete, nothing to draw.
-  drawHome(hub)
+  assert.match(cli('to-draw', '--hub', hub)[1], new RegExp(`^mobile/${HOME} \\(screen\\): ${artboard.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, no brief: run sigma init again, or capture the state\n`))
+  // Once the model drew every frame: nothing left to delete, nothing to draw, no --force needed.
+  drawAll(hub)
   assert.deepEqual(cli('init', '--hub', hub, '--app', 'mobile', '--cleanup'), [0, 'mobile: deleted 0 screenshots kept for the model pass, and 0 files of briefs and overlays\n', ''])
 })
 
-test('sigma compare-artboard: a bad call prints the usage; a state that is not a screen, or no screenshot, fails saying why', { skip: NEEDS_DEPS }, async () => {
+test('sigma compare-artboard: a bad call prints the usage; a state the canvas does not name, or no screenshot, fails saying why', { skip: NEEDS_DEPS }, async () => {
   const { hub } = await initialised()
   const usage = 'usage: sigma compare-artboard --hub <dir> --app <name> --state <id> [--insets <top>,<bottom>[,<left>,<right>]] [--json]\n'
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile'), [2, '', usage])
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--insets', '54'), [2, '', usage])
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--insets', '54,-1'), [2, '', usage])
-  assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', 'atoms-pill--time'), [1, '', "sigma compare-artboard: atoms-pill--time is not a screen of mobile's canvas: it is a component state\n"])
-  assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', 'screens-gone--default'), [1, '', "sigma compare-artboard: screens-gone--default is not a screen of mobile's canvas: its sigma.json does not name it\n"])
-  sigma.runInitCleanup({ hub, app: null })
+  assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', 'screens-gone--default'), [1, '', "sigma compare-artboard: screens-gone--default is not a state of mobile's canvas: its sigma.json does not name it\n"])
+  sigma.runInitCleanup({ hub, app: null, force: true })
   assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME), [1, '', `sigma compare-artboard: no screenshot of ${HOME} in the capture folder: sigma init --cleanup deleted it, or it was never captured. Capture the state again to compare it\n`])
+  assert.deepEqual(cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL), [1, '', `sigma compare-artboard: ${PILL} is a component's story, compared in the box its brief names, and it has no brief: run sigma init again, or capture the state\n`])
+})
+
+test('a frame still to draw never passes: against a screenshot of itself, its share is nothing and it is over the target, still to draw on a line of its own', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { hub, dir, design, artboard } = await initialised()
+  const shot = path.join(dir, 'images', `${HOME}-image.png`)
+  // The light grey frame Sigma wrote, drawn as the screenshot: every pixel the same.
+  writeFileSync(shot, await rendered(design, artboard, HOME))
+  const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME)
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.split('\n').slice(0, 2), [`mobile/${HOME}: 0.00% of the pixels differ (0 of 2962440), target 1.50%: over it`, '  still to draw: no model drew this frame yet, so it is over the target whatever it shares'])
+  assert.equal(stdout.endsWith('  fails\n'), true)
+  const [, json] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
+  const result = JSON.parse(json)
+  assert.deepEqual([result.share, result.under, result.toDraw, result.passes], [0, false, true, false])
 })
 
 test('sigma compare-artboard draws the artboard offline at the device size and compares it with the screenshot: the share, the regions in points, an overlay replaced each run and deleted by the cleanup', { skip: NEEDS_DEPS || needsChromium() }, async () => {
-  const { hub, dir, artboard } = await initialised()
+  const { hub, dir, design, artboard } = await initialised()
   const compare = (...more) => cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, ...more)
-  const overlay = path.join(dir, 'draw', `${HOME}.overlay.png`)
+  const overlay = path.join(dir, 'draw', HOME, 'overlay.png')
   const shot = path.join(dir, 'images', `${HOME}-image.png`)
 
   // The frame as init wrote it, against a screenshot of nothing like it: over the target, still to draw.
@@ -110,17 +150,21 @@ test('sigma compare-artboard draws the artboard offline at the device size and c
   const toDraw = JSON.parse(toDrawOut)
   assert.deepEqual([toDrawStatus, toDraw.toDraw, toDraw.under, toDraw.scale, toDraw.sizes], [1, true, false, 3, { drawn: { width: 1170, height: 2532 }, shot: { width: 1170, height: 2532 } }])
 
-  // The model's drawing, and a screenshot that is that same drawing: nothing differs.
-  drawFrame(artboard, HOME, SHAPES)
-  writeFileSync(shot, await sigma.playwrightRender(() => {})(artboard, HOME, WINDOW))
+  // The model's drawing, and a screenshot that is that same drawing: nothing differs. The tree's
+  // one text was never measured, so there is none to look for.
+  drawFrameIn(artboard, HOME, SHAPES)
+  writeFileSync(shot, await rendered(design, artboard, HOME))
   const same = compare()
   assert.deepEqual(same, [
     0,
     [
       `mobile/${HOME}: 0.00% of the pixels differ (0 of 2962440), target 1.50%: under it`,
+      '  texts: 0 of 0 in place',
+      '  regions past 2000 pt²: none',
       '  compared at 3 px per point, a channel apart by more than 16 of 255; nothing left out: no safe area view says where the status bar and the home indicator are (give --insets)',
       '  regions: none',
       `  overlay: ${overlay}`,
+      '  passes',
       '',
     ].join('\n'),
     '',
@@ -128,47 +172,83 @@ test('sigma compare-artboard draws the artboard offline at the device size and c
   const first = readFileSync(overlay)
   assert.deepEqual([sigma.decodePng(first).width, sigma.decodePng(first).height], [1170, 2532])
 
-  // A block of the screenshot the drawing does not draw: its region, in points, and the run over the target.
+  // A block of the screenshot the drawing does not draw: its region, in points, past the limit, and the run over the target.
   const block = { x: 24, y: 300, width: 200, height: 100 }
   writeFileSync(shot, paintedRed(readFileSync(shot), block))
   const [status, stdout] = compare('--json')
   const result = JSON.parse(stdout)
-  assert.deepEqual([status, result.under, result.toDraw, result.differing, result.regions], [1, false, false, 200 * 3 * 100 * 3, [block]])
+  assert.deepEqual([status, result.under, result.toDraw, result.passes, result.differing, result.regions, result.regionsOver], [1, false, false, false, 200 * 3 * 100 * 3, [block], [{ box: block, area: 20000 }]])
   assert.equal(result.share, Math.round((180000 / 2962440) * 1e6) / 1e6)
   // The overlay is this run's: the last one's is gone.
   assert.equal(readFileSync(overlay).equals(first), false)
 
   // The status bar and the home indicator are left out: a block in them does not count.
-  writeFileSync(shot, await sigma.playwrightRender(() => {})(artboard, HOME, WINDOW))
+  writeFileSync(shot, await rendered(design, artboard, HOME))
   writeFileSync(shot, paintedRed(readFileSync(shot), { x: 0, y: 0, width: 390, height: 54 }))
   const [bandStatus, bandOut] = compare('--insets', '54,34')
   assert.equal(bandStatus, 0)
-  assert.deepEqual(bandOut.split('\n').slice(0, 2), [
+  assert.deepEqual(bandOut.split('\n').filter((line) => /differ|compared at/.test(line)), [
     `mobile/${HOME}: 0.00% of the pixels differ (0 of 2653560), target 1.50%: under it`,
     '  compared at 3 px per point, a channel apart by more than 16 of 255; left out: 54 pt at the top, 34 pt at the bottom (given)',
   ])
 
   // The cleanup deletes the overlay with the briefs.
-  sigma.runInitCleanup({ hub, app: null })
+  sigma.runInitCleanup({ hub, app: null, force: true })
   assert.equal(existsSync(overlay), false)
 })
 
-test('sigma compare-artboard refuses an artboard that reaches the network or mounts a component it cannot draw offline', { skip: NEEDS_DEPS || needsChromium() }, async () => {
-  const { hub, artboard } = await initialised()
+test("a component's story is compared in the box its story shows it in: the screenshot cut to it, its text looked for there", { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { hub, dir, design, preview } = await initialised()
+  // The pill's story shows it at 0,0, 60 × 20: its preview's frame is that size, and its brief says where.
+  const { index } = briefIn(dir, PILL)
+  assert.deepEqual([index.kind, index.artboard, index.frame, index.leftOut], ['component', preview, { x: 0, y: 0, width: 60, height: 20, scale: 3 }, null])
+  assert.equal(readFileSync(preview, 'utf8').includes(`<div data-sigma-state="${PILL}" data-sigma-draw="to draw" style="width: 60px; height: 20px;`), true)
+  drawFrameIn(preview, PILL, DRAWN_PILL)
+  // The screenshot: the window, the pill drawn where the story shows it, and something else below it.
+  const page = path.join(design, 'story.html')
+  writeFileSync(page, `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin: 0"><div style="width: 390px; height: 844px; background: #ffffff">${DRAWN_PILL.replace(` data-sigma-state="${PILL}"`, '')}<div style="margin-top: 100px; height: 40px; background: #0a141e"></div></div></body></html>`)
+  writeFileSync(path.join(dir, 'images', `${PILL}-image.png`), await rendered(design, page, 'none'))
+  const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL, '--json')
+  const result = JSON.parse(stdout)
+  assert.deepEqual([status, result.kind, result.frame, result.sizes, result.differing, result.texts, result.passes], [0, 'component', { x: 0, y: 0, width: 60, height: 20 }, { drawn: { width: 180, height: 60 }, shot: { width: 180, height: 60 } }, 0, { checked: 1, missing: [], misplaced: [] }, true])
+  // Its text left out: the share may pass, the text check does not.
+  redrawFrame(preview, PILL, DRAWN_PILL.replace('>18:00 14<', '>&nbsp;<'))
+  const [lostStatus, lostOut] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', PILL, '--json')
+  const lost = JSON.parse(lostOut)
+  assert.deepEqual([lostStatus, lost.passes, lost.texts.missing], [1, false, [{ ref: `sigma://mobile/ios/${PILL}#RCTView/Pill:RCTView/Text:RCTText`, text: '18:00 14', box: { x: 8, y: 0, width: 44, height: 20 } }]])
+})
+
+test('sigma compare-artboard refuses an artboard that reaches the network, reads a file outside the design folder, or mounts a component it cannot draw offline, and provides the viewer’s support.js', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { hub, app, artboard } = await initialised()
   const compare = () => cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME)
   // Assembled at runtime: no test file names an address it would reach.
   const address = ['https:', '', 'cdn.example.com', 'remote.png'].join('/')
-  drawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><img src="${address}" alt=""></div>`)
+  drawFrameIn(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><img src="${address}" alt=""></div>`)
   const [status, stdout, stderr] = compare()
   assert.deepEqual([status, stdout], [1, ''])
   assert.match(stderr, /the artboard reached the network, which a canvas blocks: https:\/\/cdn\.example\.com\/remote\.png/)
-  drawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><x-import component-from-global-scope="Mobile.Pill"></x-import></div>`)
+  // A file of the machine outside the app's design folder: the app's own texture, by its full path.
+  const outside = new URL(`file://${path.join(app, 'assets', 'noise.png')}`).href
+  redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><img src="${outside}" alt=""></div>`)
+  const [fileStatus, , fileErr] = compare()
+  assert.equal(fileStatus, 1)
+  assert.match(fileErr, new RegExp(`the artboard read a file outside the app's design folder, which a canvas cannot: ${outside.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+  // The system's own copy, inside the design folder, reads.
+  redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><img src="ds/mobile/assets/Images/noise.png" alt=""></div>`)
+  assert.doesNotMatch(compare()[2], /outside|network/)
+  // `./support.js`, which every artboard loads, is the viewer's: Sigma writes none, and the compare provides it, so it loads.
+  assert.equal(existsSync(path.join(path.dirname(artboard), 'support.js')), false)
+  redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px; background: #ffffff"><div id="flag" style="width: 10px; height: 10px"></div><script src="./support.js" onerror="document.getElementById('flag').style.background = '#ff0000'"></script></div>`)
+  const flagged = sigma.decodePng(await rendered(path.dirname(path.dirname(path.dirname(artboard))), artboard, HOME))
+  assert.deepEqual([...flagged.rgba.subarray((15 * flagged.width + 15) * 4, (15 * flagged.width + 15) * 4 + 4)], [255, 255, 255, 255])
+  redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><x-import component-from-global-scope="Mobile.Pill"></x-import></div>`)
   const [importStatus, , importErr] = compare()
   assert.equal(importStatus, 1)
   assert.match(importErr, /an x-import cannot be drawn offline: write its elements in the artboard/)
 })
 
-test('the measured fixture: the sign-in screen the model pass drew is under the target against its CoreText screenshot', { skip: NEEDS_DEPS || needsChromium() || (process.platform === 'darwin' ? false : 'CoreText drew the screenshot: Chromium sets the same system font on macOS only') }, async () => {
+/** The sign-in fixture captured and initialised: its artboard holding the drawing the model pass made. */
+async function signInHub() {
   const app = initApp()
   for (const [from, to] of [['sign-in.tsx', 'app/sign-in.tsx'], ['sign-in.stories.tsx', '.storybook/stories/screens/sign-in.stories.tsx']]) {
     mkdirSync(path.dirname(path.join(app, to)), { recursive: true })
@@ -179,16 +259,143 @@ test('the measured fixture: the sign-in screen the model pass drew is under the 
   const { hub, dir } = initHub(app)
   const tree = JSON.parse(readFileSync(path.join(FIXTURE, 'tree.json'), 'utf8'))
   await init(hub, initCapture(dir, app, [], { trees: { [SIGN_IN]: tree.root }, titles: { [SIGN_IN]: ['Screens/SignIn', 'Default'] }, failed: [] }))
-  copyFileSync(path.join(FIXTURE, 'screenshot.png'), path.join(dir, 'images', `${SIGN_IN}-image.png`))
-  copyFileSync(path.join(FIXTURE, `${SIGN_IN}.dc.html`), path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', `${SIGN_IN}.dc.html`))
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const artboard = path.join(design, 'screens', 'project', `${SIGN_IN}.dc.html`)
+  copyFileSync(path.join(FIXTURE, `${SIGN_IN}.dc.html`), artboard)
+  return { hub, dir, design, artboard, tree, shot: path.join(dir, 'images', `${SIGN_IN}-image.png`) }
+}
+
+const SUBTITLE = 'Sign in to keep your lists in sync.'
+/** The measured drawing with one element left out, its place kept: what the share alone does not catch. */
+const LEFT_OUT = {
+  'a line of text': (html) => html.replace(`>${SUBTITLE}</div>`, '>&nbsp;</div>'),
+  'a word': (html) => html.replace('>Welcome back</div>', '>Welcome</div>'),
+  'a button': (html) => html.replace(/(#@sign-in" style="[^"]*)background-color: #4f46e5/, '$1background-color: transparent').replace('>Sign in</div>', '>&nbsp;</div>'),
+}
+const REF = (path) => `sigma://mobile/ios/${SIGN_IN}#${path}`
+
+/** The sign-in drawing compared with `change` made to it: the compare's JSON and its exit. */
+function compareSignIn(hub, artboard, change) {
+  writeFileSync(artboard, change(readFileSync(path.join(FIXTURE, `${SIGN_IN}.dc.html`), 'utf8')))
   const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', SIGN_IN, '--json')
-  const result = JSON.parse(stdout)
+  return { status, ...JSON.parse(stdout) }
+}
+
+/** What each left-out element must fail on: the texts it misses, and whether a region is past the limit. */
+function assertLeftOutFails(hub, artboard) {
+  const found = {}
+  for (const [what, change] of Object.entries(LEFT_OUT)) {
+    const result = compareSignIn(hub, artboard, change)
+    found[what] = [result.status, result.passes, result.texts.missing.map((finding) => [finding.ref, finding.text]), result.regionsOver.length > 0]
+  }
+  assert.deepEqual(found, {
+    'a line of text': [1, false, [[REF('SignIn:RNCSafeAreaView/RCTView/Text:RCTText[1]'), SUBTITLE]], false],
+    'a word': [1, false, [[REF('SignIn:RNCSafeAreaView/RCTView/Text:RCTText'), 'Welcome back']], false],
+    'a button': [1, false, [[REF('@sign-in/Text:RCTText'), 'Sign in']], true],
+  })
+}
+
+test('the measured fixture: the sign-in screen the model pass drew passes against its CoreText screenshot; with a line of text, a word or a button left out, it fails', { skip: NEEDS_DEPS || needsChromium() || (process.platform === 'darwin' ? false : 'CoreText drew the screenshot: Chromium sets the same system font on macOS only') }, async () => {
+  const { hub, dir, artboard, shot } = await signInHub()
+  copyFileSync(path.join(FIXTURE, 'screenshot.png'), shot)
+  const result = compareSignIn(hub, artboard, (html) => html)
   // The capture's safe area view says where the status bar and the home indicator are.
   assert.deepEqual(result.leftOut, { top: 54, right: 0, bottom: 34, left: 0, from: 'safe area view' })
-  assert.deepEqual([status, result.under, result.toDraw, result.target], [0, true, false, sigma.ARTBOARD_TARGET])
+  assert.deepEqual([result.status, result.passes, result.under, result.toDraw, result.target, result.texts], [0, true, true, false, sigma.ARTBOARD_TARGET, { checked: 10, missing: [], misplaced: [] }])
   // Every element of the brief keeps its reference in the drawing, and the drawing names no other.
-  const flat = (entry) => [entry, ...entry.children.flatMap(flat)]
-  const briefRefs = flat(JSON.parse(readFileSync(path.join(dir, 'draw', `${SIGN_IN}.brief.json`), 'utf8')).tree).map((entry) => entry.ref)
+  const briefRefs = briefIn(dir, SIGN_IN).tree.map((line) => line.ref)
   const html = readFileSync(path.join(FIXTURE, `${SIGN_IN}.dc.html`), 'utf8')
   assert.deepEqual([...html.matchAll(/data-sigma-ref="([^"]+)"/g)].map((match) => match[1]), briefRefs)
+  // The share alone passes a line or a word left out; the text check and the region limit do not.
+  assert.deepEqual(['a line of text', 'a word'].map((what) => compareSignIn(hub, artboard, LEFT_OUT[what]).under), [true, true])
+  assertLeftOutFails(hub, artboard)
+})
+
+test('the target guard everywhere Chromium runs: the fixture drawn by Chromium as its screenshot is the floor, a line two points off still passes, and a line, a word or a button left out fails', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { hub, design, artboard, tree, shot } = await signInHub()
+  writeFileSync(shot, await rendered(design, artboard, SIGN_IN, tree.window))
+  const floor = compareSignIn(hub, artboard, (html) => html)
+  assert.deepEqual([floor.status, floor.differing, floor.passes, floor.texts.checked], [0, 0, true, 10])
+  // The footer two points lower: its glyphs differ, under the target, no region past the limit, its text in place.
+  const nudged = compareSignIn(hub, artboard, (html) => html.replace('margin-bottom: 28px; transform: translate(0px, 0.33px)', 'margin-bottom: 26px; transform: translate(0px, 0.33px)'))
+  assert.deepEqual([nudged.status, nudged.passes, nudged.differing > 0, nudged.under, nudged.regionsOver, nudged.texts.misplaced], [0, true, true, true, [], []])
+  assertLeftOutFails(hub, artboard)
+})
+
+test('a brief is split to be read a page at a time: a short index that says what to read in order, and the tree one element a line, owners not repeated', { skip: NEEDS_DEPS }, async () => {
+  // A screen of 1,500 rows, each a label in a row in the list.
+  const rows = Array.from({ length: 1500 }, (_, index) => node('RCTView', ['Home', 'Row'], { flexDirection: 'row', height: 40 }, { box: { x: 0, y: index * 40, width: 390, height: 40 }, children: [text(['Home', 'Row', 'Text'], `row ${index}`, { x: 16, y: index * 40 + 10, width: 200, height: 20 })] }))
+  const { dir } = await initialised({ ...TREES, [HOME]: node('RCTView', ['Home'], { flex: 1 }, { box: { x: 0, y: 0, width: 390, height: 844 }, children: rows }) })
+  const { index, tree, folder } = briefIn(dir, HOME)
+  const indexBytes = readFileSync(path.join(folder, 'index.json')).length
+  const treeText = readFileSync(path.join(folder, 'tree.json'), 'utf8')
+  assert.equal(indexBytes < 3000, true, `the index is ${indexBytes} bytes`)
+  assert.equal(treeText.length > 100 * indexBytes, true)
+  assert.deepEqual(
+    index.read.map((entry) => [path.basename(entry.file), entry.lines]),
+    [
+      ['system.json', 6],
+      ['tree.json', 3003],
+      ['sources.json', readFileSync(path.join(folder, 'sources.json'), 'utf8').split('\n').length - 1],
+    ],
+  )
+  // One element a line, no line long, the owners each adds to its parent's.
+  assert.equal(treeText.split('\n').every((line) => line.length < 400), true)
+  assert.deepEqual(tree.slice(0, 3), [
+    { depth: 0, ref: `sigma://mobile/ios/${HOME}#Home:RCTView`, type: 'RCTView', owners: ['Home'], source: 'app/home.tsx:4', box: [0, 0, 390, 844], style: { flex: 1 } },
+    { depth: 1, ref: `sigma://mobile/ios/${HOME}#Home:RCTView/Row:RCTView`, type: 'RCTView', owners: ['Row'], source: 'app/home.tsx:4', box: [0, 0, 390, 40], style: { flexDirection: 'row', height: 40 } },
+    { depth: 2, ref: `sigma://mobile/ios/${HOME}#Home:RCTView/Row:RCTView/Text:RCTText`, type: 'RCTText', text: 'row 0', owners: ['Text'], source: 'components/atoms/text/text.tsx:8', box: [16, 10, 200, 20], style: { fontFamily: 'Inter', fontSize: 14, color: '#111111' } },
+  ])
+})
+
+test("a brief's sources run from each declaration to its end, the JSX it returns kept past the cap, and a line that looks like a secret redacted", { skip: NEEDS_DEPS }, () => {
+  // Built at runtime: no test file holds a literal that reads as a key.
+  const key = ['sk', 'live', 'A1b2C3d4E5f6G7h8'].join('_')
+  const armour = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ')
+  const hooks = Array.from({ length: 200 }, (_, at) => `  const value${at} = useValue(${at});`)
+  const source = [
+    'import { View } from "react-native";',
+    '',
+    'export function Panel({ title }: { title: string }) {',
+    `  const payments = "${key}";`,
+    `  const pem = \`${armour}`,
+    '  MIIBOgIBAAJBAK',
+    `  ${armour.replace('BEGIN', 'END')}\`;`,
+    "  const label = title === '' ? \"Don't\" : title;",
+    ...hooks,
+    '  return (',
+    '    <View>',
+    '      <Text>{label}</Text>',
+    '    </View>',
+    '  );',
+    '}',
+    '',
+    'export const after = 1;',
+  ].join('\n')
+  const excerpt = sigma.excerptOf(source, 3).split('\n')
+  const redacted = `: ${sigma.REDACTED_LINE}`
+  assert.deepEqual(excerpt.slice(0, 8), ['3: export function Panel({ title }: { title: string }) {', `4${redacted}`, `5${redacted}`, `6${redacted}`, `7${redacted}`, "8:   const label = title === '' ? \"Don't\" : title;", '9:   const value0 = useValue(0);', '10:   const value1 = useValue(1);'])
+  // Past the cap: its head, then from its last return to its end; nothing after it.
+  assert.equal(excerpt.length, 40 + 1 + 6)
+  assert.deepEqual(excerpt.slice(39), ['42:   const value33 = useValue(33);', '…', '209:   return (', '210:     <View>', '211:       <Text>{label}</Text>', '212:     </View>', '213:   );', '214: }'])
+  assert.equal(excerpt.join('\n').includes(key), false)
+  // A short declaration whole, to its closing line.
+  assert.deepEqual(sigma.excerptOf('const a = 1;\nexport const B = () => (\n  <View />\n);\nconst c = 2;', 2).split('\n'), ['2: export const B = () => (', '3:   <View />', '4: );'])
+})
+
+test("the status bar and home indicator a screen leaves out are the safe area view's own insets: its children's margins, and its own padding, are not the inset", () => {
+  const window = { width: 390, height: 844, scale: 3, fontScale: 1 }
+  const view = (style, box, children = []) => ({ type: 'RCTView', testID: null, className: null, style, text: null, owners: ['SignIn'], box, children })
+  const tree = (children, style = { flex: 1 }) => ({ storyId: SIGN_IN, platform: 'ios', window, root: { ...view(style, { x: 0, y: 0, width: 390, height: 844 }, children), type: 'RNCSafeAreaView' } })
+  const device = { top: 54, right: 0, bottom: 34, left: 0, from: 'safe area view' }
+  // The device's insets are 54 at the top and 34 at the bottom; the heading's 84 pt margin and the footer's 20 pt are the app's.
+  const heading = view({ marginTop: 84, marginHorizontal: 24 }, { x: 24, y: 138, width: 342, height: 34 })
+  const footer = view({ marginBottom: 20 }, { x: 0, y: 770, width: 390, height: 20 })
+  assert.deepEqual(sigma.safeAreaInsetsOf(tree([heading, footer])), device)
+  // Its own padding, which the device's insets add to, and a margin on every side.
+  const padded = view({ margin: 8 }, { x: 16, y: 70, width: 358, height: 724 })
+  assert.deepEqual(sigma.safeAreaInsetsOf(tree([padded], { flex: 1, paddingTop: 8, paddingBottom: 8, paddingHorizontal: 8 })), device)
+  // An auto or a percentage margin says nothing in points: the child's box is taken as it is.
+  const auto = view({ marginTop: 'auto', marginBottom: '5%' }, { x: 0, y: 54, width: 390, height: 756 })
+  assert.deepEqual(sigma.safeAreaInsetsOf(tree([auto])), device)
 })

@@ -5,29 +5,29 @@
 //  Pure: it reads nothing and writes nothing (`sigma init`, init.ts, does). For one app and one
 //  platform it returns, relative to the app's design folder (`sigma/design/<app>/`):
 //    system/project/…   the Design System (system.ts)
-//    screens/project/…  the Design canvas (screens.ts), with the system installed: each screen
-//                       artboard to draw by a model, from the brief returned beside the files
-//                       (brief.ts), or kept as it was when its states' trees did not change
+//    screens/project/…  the Design canvas (screens.ts), with the system installed
 //    sigma.json         per state: its artboard (a screen) or its component and variant, the hash
 //                       of its tree, and the file:line of what draws it
-//  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts).
+//  The code draws no element (issue #283). Every captured state is a frame, a screen's in its
+//  artboard, a component story's in its preview: kept as a model drew it when its tree did not
+//  change (now, or in one of the hub's last commits of the folder), else written to draw, with the
+//  brief a model draws it from returned beside the files (brief.ts). A model's drawing carries the
+//  `sigma://` reference of each tree element it draws (refs.ts).
 //  The system's READMEs carry the code-improvement report (improve.ts): flags, never a code change.
 //  A state's tree hash covers its tree and the content of each bundled image, asset CDN image and
 //  font it names: one replaced under the same name or address changes it (spec, edge cases).
 //  Each asset CDN image is copied once into the system, as `assets/cdn/<sha256-16>.<ext>`: the same
 //  content is one file, however many addresses and states show it. One not copied (init.ts says
-//  why) is drawn as a picture slot and listed under `missingImages`.
+//  why) is named in the briefs with why, and listed under `missingImages`.
 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
-import { elementRefs } from '../refs.ts'
-import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type TreeNode } from '../types.ts'
-import { codeImprovements, renderedLookOf } from './improve.ts'
-import { CanvasMarkup } from './markup.ts'
-import { drawTree, frameWithoutRefs, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
-import { TO_DRAW_MARK, briefOf, type DrawBrief } from './brief.ts'
+import { PLATFORMS, byCodePoint, type Box, type CollectedTree, type ManifestStory, type TreeNode } from '../types.ts'
+import { briefOf, type DrawBrief } from './brief.ts'
+import { frameOf, frameToDraw, toDrawFrame } from './frames.ts'
+import { codeImprovements, instancesIn, renderedLookOf, styledBoxOf, type LookContext } from './improve.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
 import { canvasFaceOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
@@ -115,6 +115,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     if (!byName.has(entry.name)) byName.set(entry.name, entry)
     if (entry.exportName !== 'default' && !byName.has(entry.exportName)) byName.set(entry.exportName, entry)
   }
+  const lookContext: LookContext = { componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null, designName }
 
   // Fonts and bundled images, copied once each.
   const fonts: CanvasFontFace[] = catalog.tokens.fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
@@ -132,7 +133,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
   })
   const images = [...input.assets].flatMap(([name, held]) => (held === null ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
-  // The asset CDN's images: one file per content, named by its hash; the rest, picture slots.
+  // The asset CDN's images: one file per content, named by its hash; the rest are named with why.
   const cdnFiles = new Map<string, Buffer>()
   const cdnPaths = new Map<string, string>()
   const cdnWhy = new Map<string, string>()
@@ -146,63 +147,92 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     cdnPaths.set(address, `assets/cdn/${name}`)
   }
   const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
-  const context: DrawContext = {
-    fonts,
-    componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null,
-    designName,
-    asset: (file) => {
-      const held = input.assets.get(file)
-      return held === null || held === undefined ? null : { src: `assets/Images/${file}`, width: held.width, height: held.height }
-    },
-    image: (address) => cdnPaths.get(address) ?? null,
-    notes,
-  }
-  // Each tree drawn with its elements' references: what a copy from the canvas resolves (refs.ts).
-  const contextOf = (storyId: string, tree: CollectedTree): DrawContext => {
-    const refs = elementRefs(input.app, platform, storyId, tree)
-    return { ...context, refOf: (node) => refs.get(node) }
-  }
   const storyOf = (id: string): ManifestStory | undefined => input.stories.find((story) => story.id === id)
   const states: CanvasState[] = []
-  const hashOf = (tree: CollectedTree): string => treeHashOf(tree, input, fonts)
+  const hashes = new Map<string, string>()
+  const hashOf = (id: string): string => {
+    const known = hashes.get(id)
+    if (known !== undefined) return known
+    const hash = treeHashOf(input.trees.get(id) as CollectedTree, input, fonts)
+    hashes.set(id, hash)
+    return hash
+  }
 
-  // The system's components: each story a variant, drawn from the instances its tree shows.
+  // What a model drew, frame by frame: the folder as it is now, then the hub's history, read once
+  // and only when the folder cannot keep a frame.
+  let history: CanvasDrawing[] | null = null
+  const drawings = function* (): Generator<CanvasDrawing> {
+    if (input.previous !== undefined) yield input.previous
+    if (input.earlier === undefined) return
+    history ??= [...input.earlier()]
+    yield* history
+  }
+  const texts = new Map<CanvasDrawing, Map<string, string | null>>()
+  const fileOf = (drawing: CanvasDrawing, file: string): string | null => {
+    const read = texts.get(drawing) ?? new Map<string, string | null>()
+    texts.set(drawing, read)
+    if (!read.has(file)) read.set(file, drawing.file(file)?.toString('utf8') ?? null)
+    return read.get(file) ?? null
+  }
+  /** The frame a drawing holds of a state, when a model drew it; with `same`, only from the same tree. */
+  const drawnIn = (drawing: CanvasDrawing, id: string, same: boolean): string | null => {
+    const was = drawing.states.get(id)
+    if (was === undefined || (same && was.treeHash !== hashOf(id))) return null
+    const html = fileOf(drawing, was.artboard)
+    const frame = html === null ? null : frameOf(html, id)
+    return frame === null || frameToDraw(frame, id) ? null : frame
+  }
+  /** A state's frame as a model drew it from this same tree, now or in the hub's history; null when none did. */
+  const keptFrame = (id: string): string | null => {
+    for (const drawing of drawings()) {
+      const frame = drawnIn(drawing, id, true)
+      if (frame !== null) return frame
+    }
+    return null
+  }
+  /** The last frame a model drew of a state whose tree has since changed: the seed of its brief. */
+  const seedOf = (id: string): string | null => {
+    for (const drawing of drawings()) {
+      const frame = drawnIn(drawing, id, false)
+      if (frame !== null) return frame
+    }
+    return null
+  }
+
+  // The system's components: each captured story a frame of its preview, the size the story shows it at.
+  type Framed = { id: string; title: string; artboard: string; tree: CollectedTree; box: Box; base: string }
+  const componentFrames: Framed[] = []
   const components: SystemComponent[] = ordered.map((entry) => {
     const name = designName(entry.id)
+    const artboard = `system/project/components/${name}/preview.html`
     const variants: SystemComponent['variants'] = []
     const missing: SystemComponent['missing'] = []
-    const before = notes.length
-    let frame: FrameItem[] | null = null
+    let styled = false
     let look: string | null = null
     let fromDefault = false
     for (const variant of entry.variants) {
-      const own = notes.length
       const tree = input.trees.get(variant.storyId)
       if (tree === undefined) {
         missing.push({ name: variant.name, why: dcWhyMissing(storyOf(variant.storyId), platform) })
         continue
       }
-      const drawn = drawTree(tree.root, contextOf(variant.storyId, tree))
       // The story mounts the component as an artboard would; a story that never shows it is drawn whole.
-      const found = instancesOf(drawn, entry.id)
-      const markup = new CanvasMarkup(namespace, designName, '../../')
-      if (found.length === 0) markup.element(drawn, 0)
-      for (const { node, at } of found) markup.instance(node, at, 0)
-      const mounted = markup.mounted.find((mount) => mount.component === entry.id)?.frame
-      // Its reference story gives its default boxes, and what the report compares: the story named
-      // Default, else the first that mounts it.
+      const found = instancesIn(tree.root, entry.id, lookContext)
+      const box = dcFrameBox(found.flatMap((instance) => (instance.node.box === null ? [] : [instance.node.box])), tree)
+      // Its reference story gives what the report compares: the story named Default, else the first that shows it.
       const isDefault = variant.exportName === 'Default' || variant.name.toLowerCase() === 'default'
-      if ((frame === null || (isDefault && !fromDefault)) && mounted !== undefined && found[0] !== undefined) {
-        frame = frameWithoutRefs(mounted)
-        look = renderedLookOf(found[0], designName)
+      const [first] = found
+      if (first !== undefined && (look === null || (isDefault && !fromDefault))) {
+        styled = styledBoxOf(first, lookContext)
+        look = renderedLookOf(first, lookContext)
         fromDefault = isDefault
       }
-      const height = found.length === 0 ? (drawn.measured?.height ?? 0) : found.reduce((sum, { node }) => sum + (node.measured?.height ?? 0), 0)
-      variants.push({ name: variant.name, storyId: variant.storyId, lines: markup.lines, values: markup.values, assetRules: markup.assetRules, height })
-      states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(tree), notes: [...new Set(notes.slice(own))] })
+      const frame = keptFrame(variant.storyId) ?? toDrawFrame(variant.storyId, `${name} · ${variant.name}`, box.width, box.height)
+      variants.push({ name: variant.name, storyId: variant.storyId, frame, width: box.width, height: box.height })
+      states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(variant.storyId) })
+      componentFrames.push({ id: variant.storyId, title: `${name} · ${variant.name}`, artboard, tree, box, base: '../../' })
     }
-    const own = [...new Set(notes.slice(before).filter((note) => note.startsWith(`${name}: `)).map((note) => note.slice(name.length + 2)))]
-    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, look, missing, source: input.sources.get(entry.id) ?? null, notes: own }
+    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, styled, look, missing, source: input.sources.get(entry.id) ?? null }
   })
 
   // The screens: one state per captured screen story or route state.
@@ -229,65 +259,73 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   if (bundle !== undefined && bundle.bytes.length > 6 * 1024 * 1024) throw new Error(`the system's bundle would be ${bundle.bytes.length} bytes, past the 6 MB a bundle holds`)
   const installed = new Set(['tokens.json', 'tokens.css', 'components/bundle.js'])
   const install = system.filter((file) => installed.has(file.path) || file.path.startsWith('fonts/') || ((file.path.startsWith('assets/Images/') || file.path.startsWith('assets/cdn/')) && !file.path.endsWith('.md')))
-  // An artboard keeps what it holds when it draws the same states as before, none of whose trees
-  // changed; failing that, it gets back what a model drew of those same trees in the hub's history.
-  const screenHashes = new Map(screenStates.map((state) => [state.id, hashOf(input.trees.get(state.id) as CollectedTree)]))
-  const drawnAs = (drawing: CanvasDrawing, file: string, ids: readonly string[]): Buffer | null => {
-    const same = ids.every((id) => {
-      const was = drawing.states.get(id)
-      return was !== undefined && was.treeHash === screenHashes.get(id) && was.artboard === `screens/project/${file}`
-    })
-    const sharing = [...drawing.states].filter(([, was]) => was.artboard === `screens/project/${file}`).length
-    return same && sharing === ids.length ? drawing.artboard(file) : null
+  // An artboard keeps its bytes when it draws the same states as when they were written, none of
+  // whose trees changed: from the folder now, or one the hub's history holds drawn whole. Failing
+  // that, it is written again, each frame kept as a model drew it or to draw.
+  const wholeFrom = (drawing: CanvasDrawing, file: string, ids: readonly string[]): string | null => {
+    const at = `screens/project/${file}`
+    const same = ids.every((id) => drawing.states.get(id)?.treeHash === hashOf(id) && drawing.states.get(id)?.artboard === at)
+    const sharing = [...drawing.states.values()].filter((was) => was.artboard === at).length
+    const html = same && sharing === ids.length ? fileOf(drawing, at) : null
+    return html !== null && ids.every((id) => frameOf(html, id) !== null) ? html : null
   }
   const keep = (file: string, ids: readonly string[]): Buffer | null => {
-    const now = input.previous === undefined ? null : drawnAs(input.previous, file, ids)
-    if (now !== null || input.earlier === undefined) return now
-    for (const drawing of input.earlier()) {
-      const bytes = drawnAs(drawing, file, ids)
-      if (bytes !== null && !bytes.includes(TO_DRAW_MARK)) return bytes
+    for (const drawing of drawings()) {
+      const html = wholeFrom(drawing, file, ids)
+      // From the history, only a drawing with no frame left to draw.
+      if (html !== null && (drawing === input.previous || ids.every((id) => !frameToDraw(html, id)))) return Buffer.from(html)
     }
     return null
   }
-  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep })
+  const screens = screensFiles({ title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits, keep, frame: keptFrame })
+  const screenFrames: Framed[] = []
   for (const state of screenStates) {
     const screen = catalog.screens.screens.find((entry) => entry.variants.some((variant) => variant.storyId === state.id))
-    states.push({ id: state.id, kind: 'screen', artboard: `screens/project/${screens.artboards.get(state.id) ?? ''}`, source: screen === undefined ? null : input.sources.get(screen.file) ?? null, treeHash: screenHashes.get(state.id) ?? '', notes: [] })
+    const artboard = `screens/project/${screens.artboards.get(state.id) ?? ''}`
+    states.push({ id: state.id, kind: 'screen', artboard, source: screen === undefined ? null : input.sources.get(screen.file) ?? null, treeHash: hashOf(state.id) })
+    const tree = input.trees.get(state.id) as CollectedTree
+    screenFrames.push({ id: state.id, title: state.title, artboard, tree, box: { x: 0, y: 0, width: tree.window.width, height: tree.window.height }, base: `ds/${folder}/` })
   }
-  // A brief for each frame to draw: its tree with references and sources, and the system as the artboard links it.
-  const base = `ds/${folder}/`
-  const briefFonts = systemFonts.map((font) => ({ family: font.family, weight: font.weight, italic: font.italic, file: `${base}${font.file}` }))
-  const briefImages = [...images.map((image) => `${base}assets/Images/${image.name}`), ...cdn.map((image) => `${base}assets/cdn/${image.name}`)]
-  const briefs: DrawBrief[] = screens.toDraw.map((id) => {
-    const state = screenStates.find((entry) => entry.id === id) as ScreenState
-    return briefOf({
-      app: input.app,
-      platform,
-      state: id,
-      title: state.title,
-      artboard: `screens/project/${screens.artboards.get(id) ?? ''}`,
-      tree: input.trees.get(id) as CollectedTree,
-      base,
-      fonts: briefFonts,
-      images: briefImages,
-      declared: input.declared,
-      excerpts: input.excerpts,
-      cdn: (address) => {
-        const file = cdnPaths.get(address)
-        return file === undefined ? { why: cdnWhy.get(address) ?? 'not read' } : { file }
-      },
-      asset: (name) => {
-        const held = input.assets.get(name)
-        return held === null || held === undefined ? null : `assets/Images/${name}`
-      },
-    })
-  })
+
+  // A brief for each frame to draw: its tree with references and sources, and the system as its artboard links it.
+  const toDrawComponents = components.flatMap((component) => component.variants.filter((variant) => frameToDraw(variant.frame, variant.storyId)).map((variant) => variant.storyId))
+  const toDraw = new Set([...screens.toDraw, ...toDrawComponents])
+  const briefs: DrawBrief[] = [...screenFrames, ...componentFrames]
+    .filter((framed) => toDraw.has(framed.id))
+    .map((framed) =>
+      briefOf({
+        app: input.app,
+        platform,
+        state: framed.id,
+        kind: framed.base === '../../' ? 'component' : 'screen',
+        title: framed.title,
+        artboard: framed.artboard,
+        tree: framed.tree,
+        frame: framed.box,
+        base: framed.base,
+        fonts: systemFonts.map((font) => ({ family: font.family, weight: font.weight, italic: font.italic, file: `${framed.base}${font.file}` })),
+        images: [...images.map((image) => `${framed.base}assets/Images/${image.name}`), ...cdn.map((image) => `${framed.base}assets/cdn/${image.name}`)],
+        declared: input.declared,
+        excerpts: input.excerpts,
+        cdn: (address) => {
+          const file = cdnPaths.get(address)
+          return file === undefined ? { why: cdnWhy.get(address) ?? 'not read' } : { file }
+        },
+        asset: (name) => {
+          const held = input.assets.get(name)
+          return held === null || held === undefined ? null : `assets/Images/${name}`
+        },
+        seed: seedOf(framed.id),
+      }),
+    )
 
   // A captured state neither a component's nor a screen's is drawn nowhere: said so.
   const drawnIds = new Set(states.map((state) => state.id))
   const unplaced = input.stories.filter((story) => story.status === 'captured' && input.trees.has(story.id) && !drawnIds.has(story.id)).map((story) => story.id)
   if (unplaced.length > 0) notes.push(`captured, but tied to no component or screen, so drawn nowhere: ${unplaced.join(', ')}`)
   const uncaptured = input.stories.filter((story) => story.status !== 'captured').map((story) => ({ id: story.id, why: dcWhyMissing(story, platform) }))
+  // A bundled image the app does not hold: the briefs name it with no file.
+  for (const [name, held] of [...input.assets].sort(([a], [b]) => byCodePoint(a, b))) if (held === null) notes.push(`${name}: a bundled image the app does not hold: no copy in the system`)
 
   states.sort((a, b) => byCodePoint(a.id, b.id))
   // Each image not copied: why, and the drawn states that show it.
@@ -328,10 +366,26 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       sheets: screens.sheets,
       notes: [...new Set([...screens.notes, ...notes])],
       cdn: { files: cdn.length, bytes: cdn.reduce((sum, image) => sum + image.bytes.length, 0), missing: missingImages },
-      toDraw: screens.toDraw,
+      toDraw: [...toDraw].sort(byCodePoint),
     },
     briefs,
   }
+}
+
+/**
+ * The frame of a component's story: the box its instances fill in the window, out to whole points,
+ * else the story's whole window. A model draws the component at that size; the compare crops the
+ * screenshot to it.
+ */
+function dcFrameBox(boxes: readonly Box[], tree: CollectedTree): Box {
+  const { width, height } = tree.window
+  const drawn = boxes.filter((box) => box.width > 0 && box.height > 0)
+  if (drawn.length === 0) return { x: 0, y: 0, width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) }
+  const x0 = Math.max(0, Math.floor(Math.min(...drawn.map((box) => box.x))))
+  const y0 = Math.max(0, Math.floor(Math.min(...drawn.map((box) => box.y))))
+  const x1 = Math.min(Math.ceil(width), Math.ceil(Math.max(...drawn.map((box) => box.x + box.width))))
+  const y1 = Math.min(Math.ceil(height), Math.ceil(Math.max(...drawn.map((box) => box.y + box.height))))
+  return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) }
 }
 
 /** The platform a canvas draws: the first native one the capture took a state on. */

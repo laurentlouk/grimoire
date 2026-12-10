@@ -63,30 +63,33 @@
 //        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]
 //      → after setup, per React Native app on main with a clean tree: one whole capture under the
 //        gate's lock, then the app's Design System and screens canvas written as Claude Design files
 //        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
 //        sigma/design), whole or not at all, and the size report: the files and bytes written against
-//        the pictures no longer kept, which are deleted. Each screen artboard is written "to draw",
-//        unless the canvas already drew it from the same trees, with a brief for the model pass in
-//        <capture>/draw/; the screenshots the briefs name are kept until --cleanup. --dry-run prints
-//        the plan and writes nothing. Exit 0 when written, 1 when an app was skipped or the run
-//        failed, 2 on a bad call.
+//        the pictures no longer kept, which are deleted. Each frame (a screen's artboard, a
+//        component story's preview) is written "to draw", unless a model drew it from the same
+//        tree, with a brief for the model pass in <capture>/draw/<state>/; the screenshots the
+//        briefs name are kept until --cleanup. --dry-run prints the plan and writes nothing. Exit 0
+//        when written, 1 when an app was skipped or the run failed, 2 on a bad call.
 //
-//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] --cleanup
-//      → after the model pass: the screenshots init kept, the briefs and the overlays deleted; the
-//        frames still to draw named. Exit 0, 2 on a bad call.
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] --cleanup [--force]
+//      → after the model pass: the screenshots kept for it (draw/pictures.json), the briefs and the
+//        overlays deleted. While a frame is still to draw it deletes nothing and names the frames,
+//        exit 1, unless --force. Exit 0, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs to-draw --hub <dir> [--app <name>] [--json]
-//      → each screen state whose artboard frame is still to draw, with its artboard and its brief.
-//        Exit 0, 2 on a bad call.
+//      → each state whose frame is still to draw, screens and components, with its artboard and
+//        its brief. Exit 0, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs compare-artboard --hub <dir> --app <name> --state <id> [--insets <top>,<bottom>] [--json]
-//      → the state's artboard drawn offline in Chromium at the device's scale, against its
-//        screenshot, the status bar and home indicator left out: the share of differing pixels
-//        against the target, the regions in points, and an overlay in <capture>/draw/. Exit 0 under
-//        the target, 1 over it or when it cannot compare, 2 on a bad call.
+//      → the state's frame drawn offline in Chromium at the device's scale, against its screenshot
+//        (a component's cut to its story's box), the status bar and home indicator left out: the
+//        share of differing pixels against the target, every text of the tree looked for in place,
+//        the regions in points, and an overlay in the brief's folder. Exit 0 when it passes (drawn,
+//        under the target, every text in place, no region past the limit), 1 when it fails or
+//        cannot compare, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]
 //      → recapture's selection alone, as JSON: per app, the changed files, the states they reach, the
@@ -161,12 +164,13 @@ import { findDeclarations } from './sources.ts'
 import { buildImportGraph, dependentsOf, narrowToPlatform, onlyPattern, previewSelection, recaptureSelection, renderingUnreached } from './reach.ts'
 import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
-import { formatInitCleanup, formatInitReport, runInit, runInitCleanup } from './canvas/init.ts'
-import { ARTBOARD_ROUNDS, ARTBOARD_TARGET, compareArtboard, diffArtboard, formatArtboardCompare, parseInsets, playwrightRender, type ArtboardRender } from './canvas/artboard-compare.ts'
-import { briefFileOf, frameToDraw, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
+import { formatInitCleanup, formatInitReport, framesToDraw, runInit, runInitCleanup } from './canvas/init.ts'
+import { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, checkTexts, compareArtboard, diffArtboard, formatArtboardCompare, parseInsets, playwrightRender, type ArtboardRender } from './canvas/artboard-compare.ts'
+import { EXCERPT_LINES, REDACTED_LINE, briefFileOf, excerptOf, readBrief, safeAreaInsetsOf } from './canvas/brief.ts'
+import { artboardOfState, frameOf, frameToDraw } from './canvas/frames.ts'
 import { readCanvasRecord } from './canvas/rewrite.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
-import { codeImprovements, renderedLookOf } from './canvas/improve.ts'
+import { codeImprovements, renderedLookOf, styledBoxOf } from './canvas/improve.ts'
 import { CANVAS_LIMITS } from './canvas/types.ts'
 import { capturesWeb, changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
@@ -404,9 +408,9 @@ export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, shared
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
 // The code-improvement report (spec D9): what the Design System flags.
-export { codeImprovements, renderedLookOf }
-// A model draws each screen artboard (issue #283): its brief, the frames still to draw, the compare.
-export { ARTBOARD_ROUNDS, ARTBOARD_TARGET, compareArtboard, diffArtboard, formatArtboardCompare, formatInitCleanup, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
+export { codeImprovements, renderedLookOf, styledBoxOf }
+// A model draws every frame (issue #283): its brief, the frames still to draw, the compare.
+export { ARTBOARD_REGION_LIMIT, ARTBOARD_ROUNDS, ARTBOARD_TARGET, EXCERPT_LINES, REDACTED_LINE, checkTexts, compareArtboard, diffArtboard, excerptOf, formatArtboardCompare, formatInitCleanup, frameOf, frameToDraw, framesToDraw, parseInsets, playwrightRender, readBrief, runInitCleanup, safeAreaInsetsOf, toDrawOf }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
@@ -1027,24 +1031,33 @@ async function canvasMain(args: string[]): Promise<number> {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args: string[]): Promise<number> {
   const given = new Map<string, string>()
   const switches = new Set<string>()
+  // `--only a,b --only c`: the states, in order, each once.
+  const only: string[] = []
   for (let at = 0; at < args.length; at++) {
     const flag = args[at] ?? ''
-    if (flag === '--resume' || flag === '--dry-run' || flag === '--cleanup') {
+    if (flag === '--resume' || flag === '--dry-run' || flag === '--cleanup' || flag === '--force') {
       switches.add(flag)
       continue
     }
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--only'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
-    given.set(flag, value)
+    if (flag === '--only') {
+      const ids = value.split(',').map((id) => id.trim())
+      if (ids.some((id) => id === '')) {
+        process.stderr.write(INIT_USAGE)
+        return 2
+      }
+      for (const id of ids) if (!only.includes(id)) only.push(id)
+    } else given.set(flag, value)
     at += 1
   }
   const hub = given.get('--hub')
@@ -1053,14 +1066,19 @@ async function initMain(args: string[]): Promise<number> {
     process.stderr.write(INIT_USAGE)
     return 2
   }
+  if (switches.has('--force') && !switches.has('--cleanup')) {
+    process.stderr.write(INIT_USAGE)
+    return 2
+  }
   if (switches.has('--cleanup')) {
-    if (switches.size > 1 || given.has('--lock-wait')) {
+    if ([...switches].some((flag) => flag !== '--cleanup' && flag !== '--force') || given.has('--lock-wait') || only.length > 0) {
       process.stderr.write(INIT_USAGE)
       return 2
     }
     try {
-      process.stdout.write(formatInitCleanup(runInitCleanup({ hub, app: given.get('--app') ?? null })))
-      return 0
+      const apps = runInitCleanup({ hub, app: given.get('--app') ?? null, force: switches.has('--force') })
+      process.stdout.write(formatInitCleanup(apps))
+      return apps.some((app) => 'refused' in app && app.refused) ? 1 : 0
     } catch (error) {
       process.stderr.write(`sigma init: ${error instanceof Error ? error.message : String(error)}\n`)
       return 1
@@ -1072,6 +1090,7 @@ async function initMain(args: string[]): Promise<number> {
       app: given.get('--app') ?? null,
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
+      only: only.length === 0 ? null : only,
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
@@ -1109,32 +1128,29 @@ function commandFlags(args: readonly string[], valued: readonly string[], bare: 
   return { given, switches }
 }
 
-/** A screen frame still to draw: its app and state, its artboard and its brief (null when none is written). */
-export type ToDraw = { app: string; state: string; artboard: string; brief: string | null }
+/** A frame still to draw: its app, state and kind, its artboard (or preview) and its brief's index (null when none is written). */
+export type ToDraw = { app: string; state: string; kind: 'screen' | 'component'; artboard: string; brief: string | null }
 
-/** Each screen state of the hub's canvases (or one app's) whose frame is still to draw. */
+/** Each state of the hub's canvases (or one app's) whose frame is still to draw, screens first. */
 function toDrawOf(hubDir: string, only: string | null): ToDraw[] {
   const hub = readHub(hubDir)
   const apps = only === null ? hub.apps : [hubApp(hub, only)]
-  return apps.flatMap((app) =>
-    (readCanvasRecord(hub.design, app.name)?.states ?? []).flatMap((state): ToDraw[] => {
-      if (state.kind !== 'screen') return []
-      const artboard = join(hub.design, app.name, state.artboard)
-      let html: string
-      try {
-        html = readFileSync(artboard, 'utf8')
-      } catch {
-        return []
-      }
-      if (!frameToDraw(html, state.id)) return []
-      return [{ app: app.name, state: state.id, artboard, brief: readBrief(app.captureDir, state.id) === null ? null : briefFileOf(app.captureDir, state.id) }]
-    }),
-  )
+  return apps.flatMap((app) => {
+    const waiting = new Set(framesToDraw(hub.design, app.name))
+    const states = (readCanvasRecord(hub.design, app.name)?.states ?? []).filter((state) => waiting.has(state.id))
+    return [...states.filter((state) => state.kind === 'screen'), ...states.filter((state) => state.kind === 'component')].map((state) => ({
+      app: app.name,
+      state: state.id,
+      kind: state.kind,
+      artboard: join(hub.design, app.name, artboardOfState(state)),
+      brief: readBrief(app.captureDir, state.id) === null ? null : briefFileOf(app.captureDir, state.id),
+    }))
+  })
 }
 
 const TO_DRAW_USAGE = 'usage: sigma to-draw --hub <dir> [--app <name>] [--json]\n'
 
-/** `sigma to-draw`: the screen frames a model still has to draw, each with its brief. */
+/** `sigma to-draw`: the frames a model still has to draw, each with its brief. */
 function toDrawMain(args: string[]): number {
   const flags = commandFlags(args, ['--hub', '--app'], ['--json'])
   const hub = flags?.given.get('--hub')
@@ -1145,8 +1161,8 @@ function toDrawMain(args: string[]): number {
   try {
     const list = toDrawOf(hub, flags.given.get('--app') ?? null)
     if (flags.switches.has('--json')) process.stdout.write(`${JSON.stringify(list, null, 2)}\n`)
-    else if (list.length === 0) process.stdout.write('every screen artboard is drawn: none to draw\n')
-    else for (const entry of list) process.stdout.write(`${entry.app}/${entry.state}: ${entry.artboard}, ${entry.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${entry.brief}`}\n`)
+    else if (list.length === 0) process.stdout.write('every frame is drawn: none to draw\n')
+    else for (const entry of list) process.stdout.write(`${entry.app}/${entry.state} (${entry.kind}): ${entry.artboard}, ${entry.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${entry.brief}`}\n`)
     return 0
   } catch (error) {
     process.stderr.write(`sigma to-draw: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -1156,7 +1172,7 @@ function toDrawMain(args: string[]): number {
 
 const COMPARE_ARTBOARD_USAGE = 'usage: sigma compare-artboard --hub <dir> --app <name> --state <id> [--insets <top>,<bottom>[,<left>,<right>]] [--json]\n'
 
-/** `sigma compare-artboard`: one screen artboard drawn offline against its screenshot. `render` is for the tests. */
+/** `sigma compare-artboard`: one frame drawn offline against its screenshot. `render` is for the tests. */
 export async function compareArtboardMain(args: string[], render?: ArtboardRender): Promise<number> {
   const flags = commandFlags(args, ['--hub', '--app', '--state', '--insets'], ['--json'])
   const hub = flags?.given.get('--hub')
@@ -1171,7 +1187,7 @@ export async function compareArtboardMain(args: string[], render?: ArtboardRende
   try {
     const result = await compareArtboard({ hub, app, state, insets, render: render ?? playwrightRender((line) => process.stderr.write(`sigma compare-artboard: ${line}\n`)) })
     process.stdout.write(flags.switches.has('--json') ? `${JSON.stringify(result, null, 2)}\n` : formatArtboardCompare(result))
-    return result.under ? 0 : 1
+    return result.passes ? 0 : 1
   } catch (error) {
     process.stderr.write(`sigma compare-artboard: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -1198,7 +1214,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one screen artboard drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the screen artboards a model still has to draw, each with its brief\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  compare-artboard one frame drawn offline against its screenshot: what differs, and where\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n  to-draw          the frames a model still has to draw, each with its brief\n`,
   )
   return 2
 }

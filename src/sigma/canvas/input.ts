@@ -57,14 +57,13 @@ export async function canvasInputOf(app: HubApp, input: { platform: NativePlatfo
     const file = path.join(app.root, screen.file)
     sources.set(screen.file, `${screen.file}:${existsSync(file) ? initDefaultLine(readFileSync(file, 'utf8')) : 1}`)
   }
-  // The briefs' sources: where the app declares each owner a screen's tree names, and the code there.
-  const screenIds = new Set(catalog.screens.screens.flatMap((screen) => screen.variants.map((variant) => variant.storyId)))
+  // The briefs' sources: where the app declares each owner a captured tree names, and the code there.
   const owners = new Set<string>()
   const visit = (node: TreeNode): void => {
     for (const owner of node.owners) owners.add(owner)
     node.children.forEach(visit)
   }
-  for (const [id, tree] of trees) if (screenIds.has(id)) visit(tree.root)
+  for (const tree of trees.values()) visit(tree.root)
   const found = findDeclarations(app.root, owners, { prefer: new Map(catalog.components.map((entry) => [entry.name, entry.file])), skipAtRoot: config.skipAtRoot })
   const declaredAt = new Map<string, string | null>()
   const excerpts = new Map<string, string>()

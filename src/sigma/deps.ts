@@ -81,7 +81,7 @@ export type PlaywrightBrowser = {
   close(): Promise<void>
 }
 
-export type PlaywrightRoute = { request(): { url(): string }; continue(): Promise<void>; abort(): Promise<void> }
+export type PlaywrightRoute = { request(): { url(): string }; continue(): Promise<void>; abort(): Promise<void>; fulfill(response: { status: number; contentType: string; body: string }): Promise<void> }
 
 export type PlaywrightContext = {
   addInitScript(script: { content: string }): Promise<void>

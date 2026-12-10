@@ -3,7 +3,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 //
 //  From what the catalog knows of each component (its level, what its file imports, who imports it)
-//  and what the canvas draws for it, three kinds of flag (spec D9):
+//  and what its stories' trees render, three kinds of flag (spec D9):
 //    layer        its file imports a component of a higher level (an atom using a molecule). The
 //                 config's level order is the rank, low to high: atoms first. `other`, `routes` and
 //                 a level the config does not name have no rank: never flagged, nor a reason to flag
@@ -29,8 +29,8 @@
 import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
 import { byCodePoint } from '../types.ts'
-import type { FrameItem, PlacedNode } from './nodes.ts'
-import { OUTER_PROPERTIES } from './style.ts'
+import type { TreeNode } from '../types.ts'
+import { isNativeOnly } from './style.ts'
 
 export type ImprovementKind = 'layer' | 'look-alike' | 'unused'
 
@@ -38,10 +38,11 @@ export type ImprovementKind = 'layer' | 'look-alike' | 'unused'
 export type Improvement = { kind: ImprovementKind; components: string[]; text: string }
 
 /**
- * What the report reads of a component: its design name, its catalog entry, the boxes it draws with
- * no frame, and what its reference story renders (`renderedLookOf`), null when no story draws it.
+ * What the report reads of a component: its design name, its catalog entry, whether its reference
+ * story shows a box of its own with a style (`styledBoxOf`), and what that story renders
+ * (`renderedLookOf`), null when no story shows it.
  */
-export type ImprovementInput = { name: string; entry: ComponentEntry; frame: FrameItem[] | null; look: string | null }
+export type ImprovementInput = { name: string; entry: ComponentEntry; styled: boolean; look: string | null }
 
 /** How a flag is labelled in a README. */
 export const IMPROVEMENT_LABEL: Record<ImprovementKind, string> = { layer: 'Layer', 'look-alike': 'Look-alike', unused: 'Unused' }
@@ -55,34 +56,119 @@ export const IMPROVEMENTS_NOTE = "Sigma flags what the code's arrangement could 
 /** The level the web catalog gives a route's page: the framework loads it, nothing imports it. */
 const ROUTE_PAGE_LEVEL = 'routes'
 
-/** The layout every box of a frame gets (canvas/nodes.ts): a box with only these is a bare wrapper. */
-const LAYOUT_DEFAULTS: Record<string, string> = { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', position: 'relative', flexGrow: '1', flexShrink: '0' }
+/** The style keys that place an element in its parent: where a story puts a component, not what it draws. */
+const OUTER_KEYS = new Set([
+  'position',
+  'top',
+  'right',
+  'bottom',
+  'left',
+  'start',
+  'end',
+  'zIndex',
+  'flex',
+  'flexGrow',
+  'flexShrink',
+  'flexBasis',
+  'alignSelf',
+  'margin',
+  'marginTop',
+  'marginRight',
+  'marginBottom',
+  'marginLeft',
+  'marginHorizontal',
+  'marginVertical',
+  'marginStart',
+  'marginEnd',
+  'width',
+  'height',
+  'minWidth',
+  'maxWidth',
+  'minHeight',
+  'maxHeight',
+  'aspectRatio',
+])
 
-/** True when a frame holds a box of the component's own with a style beyond the layout every box gets. */
-const stylesABox = (frame: readonly FrameItem[]): boolean =>
-  frame.some((item) => typeof item !== 'number' && (Object.entries(item.s).some(([key, value]) => LAYOUT_DEFAULTS[key] !== value) || item.a !== undefined || stylesABox(item.c ?? [])))
+/** How the report tells the catalog components of a tree: by owner name, and their design names. */
+export type LookContext = {
+  /** The catalog component an owner name stands for (`Memo(Pill)` → Pill's entry), or null. */
+  componentNamed: (owner: string) => { id: string } | null
+  designName: (componentId: string) => string
+}
+
+/** A component's instance in a story's tree: the node it starts at, where in the node's started components, and the components its parent is inside. */
+export type LookInstance = { node: TreeNode; at: number; parentKeys: ReadonlySet<string> }
+
+/** The catalog components a node is inside (keyed by its owner chain up to each), and those that start at it, outermost first. */
+function startedAt(node: TreeNode, parentKeys: ReadonlySet<string>, context: LookContext): { keys: Set<string>; started: string[] } {
+  const keys = new Set<string>()
+  const started: string[] = []
+  node.owners.forEach((owner, index) => {
+    const component = context.componentNamed(owner)
+    if (component === null) return
+    const key = node.owners.slice(0, index + 1).join('\u0001')
+    keys.add(key)
+    if (!parentKeys.has(key)) started.push(component.id)
+  })
+  return { keys, started }
+}
+
+/** A text element: its paragraph is one block of text. */
+const isTextHost = (node: TreeNode): boolean => node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)
+
+/** The topmost nodes of a tree where an instance of `componentId` starts, in document order. */
+export function instancesIn(root: TreeNode, componentId: string, context: LookContext, parentKeys: ReadonlySet<string> = new Set()): LookInstance[] {
+  const { keys, started } = startedAt(root, parentKeys, context)
+  const at = started.indexOf(componentId)
+  if (at >= 0) return [{ node: root, at, parentKeys }]
+  return isTextHost(root) ? [] : root.children.flatMap((child) => instancesIn(child, componentId, context, keys))
+}
 
 /**
- * What a placed node renders, its words and references aside: its styles, hosts, images and the
- * components it starts. At the instance's root (`root`), what places it in the story is aside too,
- * except a native host's size, which is what it draws (markup.ts keeps it too).
+ * What a node renders, its words and references aside: its styles, hosts, images and the components
+ * it starts. At the instance's root (`root`), what places it in the story is aside too, except a
+ * native host's size, which is what it draws.
  */
-const shapeOf = (node: PlacedNode, startsAfter: number, designName: (id: string) => string, root = false): unknown => ({
-  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css,
-  instances: (node.instances ?? []).slice(startsAfter).map(designName),
-  text: node.text !== undefined,
-  native: node.native ?? null,
-  asset: node.asset?.src ?? null,
-  images: (node.images ?? []).map((image) => image.src),
-  children: (node.children ?? []).map((child) => shapeOf(child, 0, designName)),
-})
+const shapeOf = (node: TreeNode, parentKeys: ReadonlySet<string>, startsAfter: number, context: LookContext, root = false): unknown => {
+  const { keys, started } = startedAt(node, parentKeys, context)
+  const native = isNativeOnly(node.type)
+  const style = Object.fromEntries(Object.entries(node.style).filter(([key]) => !root || !OUTER_KEYS.has(key) || (native && (key === 'width' || key === 'height'))))
+  const text = isTextHost(node)
+  return {
+    style,
+    instances: started.slice(startsAfter).map(context.designName),
+    text,
+    native: native ? node.type : null,
+    asset: node.asset?.file ?? null,
+    images: node.images ?? [],
+    children: text ? [] : node.children.map((child) => shapeOf(child, keys, 0, context)),
+  }
+}
 
 /**
  * What one instance of a component renders, as a key two look-alikes share: the instance's whole tree
- * (`at`: where the component starts in its node's `instances`; the components started inside it on the
- * same node count, the ones around it do not).
+ * (`at`: where the component starts in its node's started components; the components started inside
+ * it on the same node count, the ones around it do not).
  */
-export const renderedLookOf = (instance: { node: PlacedNode; at: number }, designName: (id: string) => string): string => canonicalJson(shapeOf(instance.node, instance.at + 1, designName, true))
+export const renderedLookOf = (instance: { node: TreeNode; at: number; parentKeys?: ReadonlySet<string> }, context: LookContext): string =>
+  canonicalJson(shapeOf(instance.node, instance.parentKeys ?? new Set(), instance.at + 1, context, true))
+
+/**
+ * Whether an instance shows a box of the component's own with a style: a box no component inside it
+ * starts, not a text, with a style key past where the story places it (at the root), a bundled image,
+ * or a native host. A bare wrapper, or a component that only passes on to another, shows none.
+ */
+export function styledBoxOf(instance: { node: TreeNode; at: number; parentKeys?: ReadonlySet<string> }, context: LookContext): boolean {
+  const visit = (node: TreeNode, parentKeys: ReadonlySet<string>, startsAfter: number, root: boolean): boolean => {
+    const { keys, started } = startedAt(node, parentKeys, context)
+    // A component started inside it here draws this box and what it holds.
+    if (started.length > startsAfter || isTextHost(node)) return false
+    if (isNativeOnly(node.type) || node.asset !== undefined) return true
+    if (Object.keys(node.style).some((key) => !root || !OUTER_KEYS.has(key))) return true
+    return node.children.some((child) => visit(child, keys, 0, false))
+  }
+  return visit(instance.node, instance.parentKeys ?? new Set(), instance.at + 1, true)
+}
 
 /** `A`, `A and B`, `A, B and C`. */
 const listed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
@@ -113,7 +199,7 @@ export function codeImprovements(components: readonly ImprovementInput[], layout
 
   const alike = new Map<string, string[]>()
   for (const component of components) {
-    if (component.look === null || component.frame === null || !stylesABox(component.frame)) continue
+    if (component.look === null || !component.styled) continue
     alike.set(component.look, [...(alike.get(component.look) ?? []), component.name])
   }
   const lookAlikes: Improvement[] = [...alike.values()].filter((names) => names.length > 1).map((names) => ({ kind: 'look-alike' as const, components: names, text: `${listed(names)} draw the same tree: likely duplicates.` }))

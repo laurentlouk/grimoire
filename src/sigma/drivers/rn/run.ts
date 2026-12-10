@@ -113,8 +113,8 @@ const APP_WAIT_MS = 5000
 const CONFIGURE_TRIES = 6
 
 /**
- * Launches after a probe story did not render before the launch fails. The app answered, but it is
- * hung on that story: waiting does not help, a relaunch and another story may.
+ * Launches after a probe story did not render before the launch fails. The app showed a story
+ * before, so it is hung on this one: waiting does not help, a relaunch and another story may.
  */
 const PROBE_RELAUNCHES = 3
 
@@ -122,8 +122,10 @@ const PROBE_RELAUNCHES = 3
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
  * app that was not running, is no error), then a select of a probe story until the app shows it
  * (it connects to the control server a while after it launches), then the project's values sent
- * and applied. A probe that does not render in time (the control server's 408) left the app hung:
- * it is launched again and the next probe story asked, up to PROBE_RELAUNCHES times. A relaunched
+ * and applied. Until the app first shows a story, the control server's 408 says only that no app
+ * answered in its second: a cold app's bundle is still building, so it is waited for like any other
+ * answer, never relaunched. Once it showed one, a probe that does not render in time left the app
+ * hung: it is launched again and the next probe story asked, up to PROBE_RELAUNCHES times. A relaunched
  * app starts with no values, so every launch sends them again, until it takes them. An app that
  * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
  * launch is still loading or stuck, and the error says that instead.
@@ -139,6 +141,8 @@ export const createLauncher = (deps: {
   sleep: (ms: number) => Promise<void>
 }): (() => Promise<void>) => {
   let configuredBefore = false
+  // Whether the app showed a story since this launcher was made: before, a 408 is no app yet.
+  let connected = false
   const launchCommands = async (): Promise<void> => {
     for (const [cmd, ...args] of deps.commands) await deps.run(cmd as string, args).catch(() => undefined)
   }
@@ -156,17 +160,23 @@ export const createLauncher = (deps: {
       const probe = deps.probeIds[relaunches % deps.probeIds.length] as string
       try {
         await deps.control.selectStory(probe)
+        connected = true
         break
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        if (isRenderTimeout(message)) {
+        if (isRenderTimeout(message) && connected) {
           if (relaunches >= PROBE_RELAUNCHES) throw new Error(`The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`)
           relaunches += 1
           attempt = 0
           await launchCommands()
           continue
         }
-        if (attempt >= APP_WAIT_TRIES) throw error
+        if (attempt >= APP_WAIT_TRIES) {
+          if (!isRenderTimeout(message)) throw error
+          throw new Error(
+            `The app showed no story in ${APP_WAIT_TRIES} tries, ${APP_WAIT_MS / 1000} s apart: it never connected to Storybook's control server, so its bundle may still be building or the app did not open (last: ${message})`,
+          )
+        }
         await deps.sleep(APP_WAIT_MS)
       }
     }

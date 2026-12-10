@@ -170,7 +170,7 @@ export function readBuildConfig(file: string): SigmaBuildConfig {
 
 /** The project's values a capture run reads (`sigma capture --config`). */
 export type SigmaCaptureConfig = {
-  /** The reference devices, pinned by name so a capture says what it was taken on: the iPhone simulator, the Android emulator's AVD. */
+  /** The reference devices, pinned so a capture says what it was taken on: the iPhone simulator, by name or UDID, and the Android emulator's AVD. */
   devices: { ios: string; android: string }
   /** The app as the devices know it: its bundle id (iOS) or application id (Android), and the scheme its dev client opens. */
   app: { bundleId: string; scheme: string }
