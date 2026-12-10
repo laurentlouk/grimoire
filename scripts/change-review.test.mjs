@@ -12,7 +12,7 @@
 //      (who, when, the change's hash) and the report's ack.json; `list` shows what is left
 //    • the change drawn: `before` writes the flow, the tables (with their foreign key neighbours) and
 //      the architecture as SVGs beside the report, and its page opens on them
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, utimesSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -285,6 +285,249 @@ console.log('\n4 · on a real repository: the change drawn, and the page opening
       ok(pg.find((n) => n.tagName === 'DETAILS') && /The plan, batch by batch/.test(pg.textOf(pg.find((n) => n.tagName === 'DETAILS'))), 'the batch-by-batch list folded under the drawings')
     } finally { rmSync(P, { recursive: true, force: true }) }
   }
+}
+
+console.log('\n5 · a repository\'s branch read from the checkout it lives in (--checkout <repo>=<dir>)')
+{
+  const { findDeps } = await import('../tools/graph/lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    // a hub whose config names one checkout of `shop`, on main; the branch is built in a worktree beside it
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-hub-')))
+    const W = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt-')))
+    const SCRIPT = path.join(HERE, 'change-review.mjs')
+    const GRAPH = path.join(HERE, '..', 'tools', 'graph', 'graph.mjs')
+    const env = { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+    const git = (dir, ...a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim() }
+    const put = (p, s) => { mkdirSync(path.dirname(p), { recursive: true }); writeFileSync(p, typeof s === 'string' ? s : JSON.stringify(s, null, 2) + '\n') }
+    const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a, '--root', P], { encoding: 'utf8', env })
+    const SHOP = path.join(P, 'shop')
+    try {
+      put(path.join(P, 'grimoire.config.json'), { repos: [{ name: 'shop', path: 'shop' }], graph: {} })
+      put(path.join(SHOP, 'src/app.js'), 'export function app() { return 1 }\n')
+      put(path.join(SHOP, 'db/migrations/0001_init.sql'), 'CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, total INTEGER NOT NULL);\n')
+      git(SHOP, 'init', '-q', '-b', 'main'); git(SHOP, 'add', '-A'); git(SHOP, 'commit', '-qm', 'base')
+      git(SHOP, 'worktree', 'add', '-q', '-b', 'feat', W)
+      put(path.join(W, 'db/migrations/0002_note.sql'), 'ALTER TABLE orders ADD COLUMN note TEXT;\n')
+      git(W, 'add', '-A'); git(W, 'commit', '-qm', 'note')
+      const featHead = git(W, 'rev-parse', '--short', 'HEAD')
+      put(path.join(P, 'docs/specs/2026-12-02-note-design.md'), '# A note on each order\n')
+      const DELTA = 'docs/specs/2026-12-02-note.delta.json'
+      put(path.join(P, DELTA), { schema: 1, spec: 'docs/specs/2026-12-02-note-design.md', architecture: [],
+        data: [{ id: 'd-note', op: 'add', target: 'shop:db/migrations/orders.note', after: { type: 'TEXT', nullable: true }, why: 'a note on the order', slice: 1, origin: 'planned' }] })
+      const ix = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'index', '--root', P], { encoding: 'utf8', env })
+      ok(ix.status === 0, `the hub indexes (${ix.stderr.trim().slice(-160)})`)
+      const hubDb = path.join(P, '.grimoire/graph/graph.db')
+      const hubBytes = readFileSync(hubDb)
+
+      // the configured checkout holds main: the column is not there
+      const plain = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'plain')
+      ok(plain.status === 0, `recap on the configured checkout runs (${(plain.stdout + plain.stderr).trim().slice(0, 300)})`)
+      const p = JSON.parse(readFileSync(path.join(P, '.grimoire/changes/plain/recap.json'), 'utf8'))
+      eq([p.items.map((i) => [i.id, i.state]), (p.checkouts || []).map((c) => [c.repo, c.path, c.branch, c.given])], [[['d-note', 'pending']], [['shop', SHOP, 'main', false]]], 'the configured checkout: the column still pending, and the report names the checkout it read, on main')
+
+      // the same recap pointed at the worktree reads the branch
+      const moved = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'moved', '--checkout', `shop=${W}`)
+      ok(moved.status === 0, `recap with --checkout runs (${(moved.stdout + moved.stderr).trim().slice(0, 300)})`)
+      const m = JSON.parse(readFileSync(path.join(P, '.grimoire/changes/moved/recap.json'), 'utf8'))
+      eq([m.items.map((i) => [i.id, i.state]), (m.checkouts || []).map((c) => [c.repo, c.path, c.branch, c.head, c.given])], [[['d-note', 'planned-built']], [['shop', W, 'feat', featHead, true]]], 'with --checkout shop=<worktree>: the column built as planned, read from the worktree on feat at its head')
+      ok(moved.stdout.includes(`checkout: shop ${W} (feat @ ${featHead}, given with --checkout)`), `the command names the checkout it read (${moved.stdout.trim().slice(0, 300)})`)
+      const md = readFileSync(path.join(P, '.grimoire/changes/moved/recap.md'), 'utf8')
+      ok(md.includes(`Checkouts read: \`shop\` at \`${W}\` (feat @ ${featHead}, given with --checkout)`), `recap.md names it under the title (${md.slice(0, 300)})`)
+      const { dataOf } = await import('../tools/graph/tests/data-kit.mjs')
+      const html = readFileSync(path.join(P, '.grimoire/changes/moved/recap.html'), 'utf8')
+      eq([dataOf(html).view.review.checkouts, html.includes(W)], [[{ repo: 'shop', branch: 'feat', head: featHead, given: true }], false], 'the page, which may be shared, names the checkout by repository, branch and head, never its local path')
+      ok(Buffer.compare(readFileSync(hubDb), hubBytes) === 0, "the hub's own index is left as it was: the worktree's is kept apart")
+      const again = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'again')
+      ok(again.status === 0 && JSON.parse(readFileSync(path.join(P, '.grimoire/changes/again/recap.json'), 'utf8')).items[0].state === 'pending', 'and a recap without --checkout still reads the configured checkout')
+
+      // refused: a repository the config does not name, a directory that is not there, a pair without =
+      const unknown = run('recap', '--delta', DELTA, '--checkout', `api=${W}`)
+      ok(unknown.status === 2 && /no repository "api" in grimoire\.config\.json \(repos: shop\)/.test(unknown.stderr), `an unknown repository is refused, with the ones there are (${unknown.stderr.trim()})`)
+      const gone = run('recap', '--delta', DELTA, '--checkout', `shop=${path.join(W, 'nowhere')}`)
+      ok(gone.status === 2 && /the checkout of shop is not a directory/.test(gone.stderr), `a directory that is not there is refused (${gone.stderr.trim()})`)
+      const bare = run('recap', '--delta', DELTA, '--checkout', W)
+      ok(bare.status === 2 && /--checkout <repo>=<dir>/.test(bare.stderr), `a value without <repo>= is refused as a usage error (${bare.stderr.trim()})`)
+      const twice = run('recap', '--delta', DELTA, '--checkout', `shop=${W}`, '--checkout', `shop=${SHOP}`)
+      ok(twice.status === 2 && /--checkout names shop twice/.test(twice.stderr), `a repository given twice is refused, not the last one kept (${twice.stderr.trim()})`)
+
+      // the graph itself: graph.mjs changes --checkout, and the graph_changes tool's `checkout`
+      const gc = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--delta', DELTA, '--base', 'main', '--checkout', `shop=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(gc.status === 0 && /planned and built {2}d-note/.test(gc.stdout) && gc.stdout.includes(`Checkout: shop read from ${W} (feat @ ${featHead}), in place of the configured one`), `graph.mjs changes --checkout reads the worktree and says so (${(gc.stdout + gc.stderr).trim().slice(0, 300)})`)
+      const gcBad = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--checkout', `api=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(gcBad.status === 2 && /no repository "api"/.test(gcBad.stderr), `graph.mjs changes: an unknown repository is a usage error (${gcBad.stderr.trim()})`)
+      const { call, TOOLS } = await import('../tools/graph/lib/commands.mjs')
+      const param = TOOLS.find((t) => t.name === 'graph_changes').params.checkout
+      eq([param && param.type, param && param.items && param.items.type], ['array', 'string'], 'the graph_changes tool takes checkout: a list of <repo>=<dir>')
+      const viaTool = await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W}`] }, { root: P })
+      ok(/planned and built {2}d-note/.test(viaTool) && viaTool.includes(`Checkout: shop read from ${W}`), `graph_changes with checkout, as the MCP server calls it, reads the worktree (${viaTool.slice(0, 300)})`)
+      const toolBad = await call('graph_changes', { delta: DELTA, checkout: [`shop=${W}`, `shop=${SHOP}`] }, { root: P }).then(() => null, (e) => e)
+      ok(toolBad && toolBad.code === 'EBADCHECKOUT' && /--checkout names shop twice/.test(toolBad.message), `graph_changes refuses a repository given twice (${toolBad && toolBad.message})`)
+      const both = await call('graph_changes', { delta: DELTA, checkout: [`shop=${W}`] }, { root: P, checkouts: { shop: W } }).then(() => null, (e) => e)
+      ok(both && both.code === 'EBADCHECKOUT' && /checkout given twice/.test(both.message), `a checkout from the caller and one as the argument is refused, not one silently kept (${both && both.message})`)
+      const notTaken = await call('graph_status', { checkout: [`shop=${W}`] }, { root: P }).then(() => null, (e) => e)
+      ok(notTaken && notTaken.code === 'EBADCHECKOUT' && /graph_status takes no checkout/.test(notTaken.message), `a tool without checkout refuses it (${notTaken && notTaken.message})`)
+      const cliNotTaken = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'status', '--checkout', `shop=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(cliNotTaken.status === 2 && /status takes no --checkout/.test(cliNotTaken.stderr), `graph.mjs status --checkout is a usage error (${cliNotTaken.stderr.trim()})`)
+      const cliBare = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--root', P, '--checkout'], { encoding: 'utf8', env })
+      ok(cliBare.status === 2 && /--checkout needs <repo>=<dir>/.test(cliBare.stderr), `a trailing --checkout says what it needs (${cliBare.stderr.trim()})`)
+
+      // a stale checkout index is refreshed before the answer, and the answer still names the checkout
+      writeFileSync(path.join(W, 'src', 'extra.js'), 'export function extraThing() { return 1 }\n')
+      const gcStale = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--delta', DELTA, '--base', 'main', '--checkout', `shop=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(gcStale.status === 0 && gcStale.stdout.includes(`Checkout: shop read from ${W} (feat @ ${featHead})`), `after a refresh, the answer still opens with the checkout (${(gcStale.stdout + gcStale.stderr).trim().slice(0, 300)})`)
+
+      // one process (a long-lived MCP server): a checkout call does not spare the hub its staleness probe
+      writeFileSync(path.join(SHOP, 'src', 'later.js'), 'export function laterThing() { return 2 }\n')
+      await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W}`] }, { root: P })
+      const hubAfter = await call('graph_search', { query: 'laterThing' }, { root: P })
+      ok(/later\.js/.test(hubAfter), `the hub's own call right after probes its own index and sees the new file (${hubAfter.slice(0, 200)})`)
+
+      // a new checkouts index prunes those unused for 14 days; one used since, and its own, stay
+      const CK = path.join(P, '.grimoire/graph/checkouts')
+      const inUse = readdirSync(CK).filter((d) => /^[0-9a-f]{12}$/.test(d))
+      ok(inUse.length === 1 && existsSync(path.join(CK, inUse[0], 'used')), `the worktree's index is the one under checkouts/, marked as used (${inUse.join(', ')})`)
+      const day = 86_400_000, t = Date.now()
+      for (const [name, age] of [['aaaaaaaaaaaa', 15 * day], ['bbbbbbbbbbbb', 13 * day]]) {
+        mkdirSync(path.join(CK, name), { recursive: true })
+        writeFileSync(path.join(CK, name, 'graph.db'), '')
+        writeFileSync(path.join(CK, name, 'used'), '')
+        for (const f of ['graph.db', 'used', '.']) utimesSync(path.join(CK, name, f), new Date(t - age), new Date(t - age))
+      }
+      mkdirSync(path.join(CK, 'notes'), { recursive: true })
+      utimesSync(path.join(CK, 'notes'), new Date(t - 30 * day), new Date(t - 30 * day))
+      const W2 = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt2-')))
+      try {
+        git(SHOP, 'worktree', 'add', '-q', '-b', 'feat2', W2)
+        const second = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'second', '--checkout', `shop=${W2}`)
+        ok(second.status === 0, `a recap on a second worktree runs (${(second.stdout + second.stderr).trim().slice(0, 200)})`)
+        const left = readdirSync(CK).sort()
+        eq([left.includes('aaaaaaaaaaaa'), left.includes('bbbbbbbbbbbb'), left.includes(inUse[0]), left.includes('notes'), left.filter((d) => /^[0-9a-f]{12}$/.test(d)).length], [false, true, true, true, 3],
+          'writing a new one removes the index unused for 15 days, keeps the one used 13 days ago and the first worktree\'s, and leaves what is not an index alone')
+      } finally { rmSync(W2, { recursive: true, force: true }) }
+
+      // one process: a hub call, then within seconds a checkout the hub's index was just seeded into
+      const W3 = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt3-')))
+      try {
+        rmSync(W3, { recursive: true, force: true })
+        git(SHOP, 'worktree', 'add', '-q', '-b', 'feat3', W3, 'feat')
+        const hubFirst = await call('graph_changes', { delta: DELTA, base: 'main' }, { root: P })
+        ok(/pending {2}d-note/.test(hubFirst), `the hub's call answers from main (${hubFirst.slice(0, 200)})`)
+        const third = await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W3}`] }, { root: P })
+        ok(/planned and built {2}d-note/.test(third) && third.includes(`Checkout: shop read from ${W3} (feat3 @ ${featHead})`), `a new checkout index is probed and refreshed, never answered from the hub's seed, and names the checkout (${third.slice(0, 300)})`)
+
+        // the set's index removed between the seed and the read (a concurrent prune): built again
+        const { loadProject } = await import('../tools/graph/lib/project.mjs')
+        const { openIndex } = await import('../tools/graph/lib/commands.mjs')
+        const { runIndex } = await import('../tools/graph/lib/run.mjs')
+        const pj = loadProject(P, { checkouts: { shop: W3 } })
+        rmSync(path.dirname(pj.dbPath), { recursive: true, force: true })
+        const { _probedIndexes } = await import('../tools/graph/lib/commands.mjs')
+        ok(_probedIndexes().includes(pj.dbPath), 'the set was just probed: the next answer would skip its probe')
+        const db = await openIndex(pj, () => {})
+        ok(db && existsSync(pj.dbPath), 'an index removed under the reader is seeded and indexed again, then opened')
+        if (db) db.close()
+        const rebuilt = await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W3}`] }, { root: P })
+        ok(/planned and built {2}d-note/.test(rebuilt), `the rebuilt index is the feat3 checkout's, refreshed, never the hub's seed answered within the probe window (${rebuilt.slice(0, 300)})`)
+
+        // another process indexing the set while it is rebuilt: wait for its lock, bounded
+        const setDir = path.dirname(pj.dbPath), lock = path.join(setDir, 'index.lock')
+        // the lock is held until the waiter is seen polling, then released: the wait is exercised, never raced
+        const busyAgain = () => { rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid)) }
+        const opened = (d) => d && typeof d.close === 'function' && (d.close(), true)
+        busyAgain()
+        let polls = 0
+        const waited = await openIndex(pj, () => {}, { waitMs: 20_000, onWait: () => { polls++; rmSync(lock, { force: true }) } }).then((d) => d, (e) => e)
+        ok(opened(waited) && polls === 1, `a rebuild that finds the set's index busy waits for the lock, seen polling once, then builds and opens it (${polls} poll(s) ${waited && waited.message || ''})`)
+
+        // a holder killed mid-index leaves its lock: a dead pid is a released lock, never a wait to the end
+        const dead = spawnSync(process.execPath, ['-e', '0']).pid
+        busyAgain()
+        let deadPolls = 0
+        const t0 = Date.now()
+        const reaped = await openIndex(pj, () => {}, { waitMs: 20_000, onWait: () => { deadPolls++; writeFileSync(lock, String(dead)) } }).then((d) => d, (e) => e)
+        ok(opened(reaped) && deadPolls === 1 && Date.now() - t0 < 15_000, `a lock whose holder died is released at the next poll (${deadPolls} poll(s), ${Date.now() - t0} ms ${reaped && reaped.message || ''})`)
+
+        // the holder re-ran for the busy run's pending mark and left the index fresh: no second index
+        busyAgain()
+        const lines = []
+        const built = await openIndex(pj, (l) => lines.push(l), { waitMs: 20_000, onWait: async () => {
+          rmSync(lock, { force: true })
+          const r = await runIndex(P, { checkouts: { shop: W3 } }) // the other holder: clears the pending mark, indexes the set
+          if (r.error || r.busy) throw new Error(`the stand-in holder failed: ${r.error || 'busy'}`)
+        } }).then((d) => d, (e) => e)
+        ok(opened(built) && lines.includes('the other index built it meanwhile'), `a fresh index the holder built is opened without indexing it twice (${lines.slice(-3).join(' | ')} ${built && built.message || ''})`)
+        rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid))
+        const held = await openIndex(pj, () => {}, { waitMs: 300 }).then(() => null, (e) => e)
+        ok(held && /another index of these checkouts is running/.test(held.message), `a lock still held past the wait is said, never "could not be built" (${held && held.message})`)
+        rmSync(setDir, { recursive: true, force: true })
+
+        // a tool without checkout takes null or an empty list as none
+        const noneNull = await call('graph_status', { checkout: null }, { root: P }).then((t) => t, (e) => e)
+        const noneEmpty = await call('graph_status', { checkout: [] }, { root: P }).then((t) => t, (e) => e)
+        ok(typeof noneNull === 'string' && typeof noneEmpty === 'string', `checkout: null and checkout: [] on graph_status are no checkout (${noneNull.message || ''} ${noneEmpty.message || ''})`)
+
+        // a prune that removes a set forgets when it was probed
+        const wSet = loadProject(P, { checkouts: { shop: W } })
+        ok(_probedIndexes().includes(wSet.dbPath), 'the first worktree\'s set was probed in this process')
+        const ago = new Date(Date.now() - 20 * 86_400_000)
+        for (const f of readdirSync(path.dirname(wSet.dbPath))) utimesSync(path.join(path.dirname(wSet.dbPath), f), ago, ago)
+        utimesSync(path.dirname(wSet.dbPath), ago, ago)
+        const W4 = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt4-')))
+        try {
+          rmSync(W4, { recursive: true, force: true })
+          git(SHOP, 'worktree', 'add', '-q', '-b', 'feat4', W4, 'feat')
+          await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W4}`] }, { root: P })
+          eq([existsSync(path.dirname(wSet.dbPath)), _probedIndexes().includes(wSet.dbPath)], [false, false], 'the set a prune removed is no longer remembered as probed')
+        } finally { rmSync(W4, { recursive: true, force: true }) }
+      } finally { rmSync(W3, { recursive: true, force: true }) }
+
+      // a set nothing seeds (no index anywhere): "not built", and its folder is not left behind
+      const Q = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-hubq-')))
+      const QW = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wtq-')))
+      try {
+        put(path.join(Q, 'grimoire.config.json'), { repos: [{ name: 'app', path: 'app' }], graph: {} })
+        put(path.join(Q, 'app/src/a.js'), 'export function a() { return 1 }\n')
+        git(path.join(Q, 'app'), 'init', '-q', '-b', 'main'); git(path.join(Q, 'app'), 'add', '-A'); git(path.join(Q, 'app'), 'commit', '-qm', 'base')
+        rmSync(QW, { recursive: true, force: true })
+        git(path.join(Q, 'app'), 'worktree', 'add', '-q', '-b', 'side', QW)
+        const nb = await call('graph_changes', { checkout: [`app=${QW}`] }, { root: Q })
+        const qck = path.join(Q, '.grimoire/graph/checkouts')
+        eq([/has not been built/.test(nb), existsSync(qck) ? readdirSync(qck) : []], [true, []], `nothing seeds the set: not built, and no folder holding only \`used\` is left (${nb.slice(0, 120)})`)
+      } finally { rmSync(Q, { recursive: true, force: true }); rmSync(QW, { recursive: true, force: true }) }
+    } finally {
+      rmSync(P, { recursive: true, force: true })
+      rmSync(W, { recursive: true, force: true })
+    }
+  }
+}
+
+console.log('\n5b · pruning never takes an index being written')
+{
+  const { pruneCheckouts } = await import('../tools/graph/lib/freshness.mjs')
+  const CK = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-ck-')))
+  try {
+    const day = 86_400_000, t = Date.now(), old = new Date(t - 20 * day)
+    const mk = (name, files, { dirAge = null, fileAge = null } = {}) => {
+      const d = path.join(CK, name); mkdirSync(d, { recursive: true })
+      for (const f of files) { writeFileSync(path.join(d, f), ''); if (fileAge) utimesSync(path.join(d, f), fileAge, fileAge) }
+      if (dirAge) utimesSync(d, dirAge, dirAge)
+    }
+    mk('111111111111', ['graph.db.seed.1.x.tmp'])
+    mk('222222222222', ['graph.db.seed.2.y.tmp'], { dirAge: old })
+    mk('333333333333', ['graph.db', 'used'], { dirAge: old, fileAge: old })
+    mk('444444444444', ['graph.db', 'used', 'index.lock'], { dirAge: old, fileAge: old })
+    mk('555555555555', [], { dirAge: old })
+    const removed = pruneCheckouts({ checkouts: [{ name: 'shop', abs: CK }], dbPath: path.join(CK, 'ffffffffffff', 'graph.db') }, { now: t })
+    eq([removed.sort(), readdirSync(CK).sort()], [['333333333333', '555555555555'], ['111111111111', '222222222222', '444444444444']],
+      'a fresh folder holding only a seed\'s .tmp is kept, so is an old folder whose .tmp is fresh and one an indexer holds; an old index and an old empty folder go')
+    // a set nothing seeded holds only `used`: removed, unless a seeder has started there since
+    const { dropUnbuilt } = await import('../tools/graph/lib/freshness.mjs')
+    const setOf = (name) => ({ checkouts: [{ name: 'shop', abs: CK }], dbPath: path.join(CK, name, 'graph.db') })
+    mk('666666666666', ['used']); mk('777777777777', ['used', 'graph.db.seed.7.z.tmp']); mk('888888888888', ['used', 'index.lock'])
+    for (const n of ['666666666666', '777777777777', '888888888888']) dropUnbuilt(setOf(n))
+    eq(['666666666666', '777777777777', '888888888888'].map((n) => existsSync(path.join(CK, n))), [false, true, true], 'dropUnbuilt removes a folder holding only `used`, never one with a seed\'s .tmp or a lock')
+  } finally { rmSync(CK, { recursive: true, force: true }) }
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

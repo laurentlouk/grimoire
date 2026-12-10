@@ -4,9 +4,9 @@
 // and its result, implement before and after); grimoire-live pops them up in a pane.
 //
 //   node scripts/change-review.mjs before --root <project> [--delta <docs/specs/x.delta.json>] [--base <ref>]
-//                                         [--tasks <file.json>] [--id <id>] [--title <t>]
+//                                         [--tasks <file.json>] [--id <id>] [--title <t>] [--checkout <repo>=<dir>]…
 //   node scripts/change-review.mjs recap  --root <project> [--delta …] [--base <ref>] [--result <file.json>]
-//                                         [--tasks <file.json>] [--id <id>] [--title <t>]
+//                                         [--tasks <file.json>] [--id <id>] [--title <t>] [--checkout <repo>=<dir>]…
 //   node scripts/change-review.mjs ack    --root <project> --id <id> [--change <delta id>]… [--all] [--by <name>]
 //   node scripts/change-review.mjs list   --root <project> [--json]
 //
@@ -30,6 +30,11 @@
 // and User flows tabs with the delta drawn over them; and its drawings as standalone SVG files
 // (review-svg.mjs: <kind>.flows-<map>.svg, <kind>.tables.svg, <kind>.arch.svg) that grimoire-live's
 // pane draws where no page runs.
+// --checkout <repo>=<dir> (repeatable) reads that repository from the checkout its branch lives in (a
+// worktree beside the hub's configured checkout), with an index of its own (graph project.mjs), so
+// the hub's index and its configured checkouts are left alone. Every report names each checkout it
+// read, its branch and head (`checkouts`), so a recap of the wrong branch shows. A malformed value, a
+// repository given twice, one the config does not have, or a directory that is not there exits 2.
 // Reports live in <root>/.grimoire/changes/<id>/{before,recap}.{json,md,html} (and ack.json); `list`
 // prints them newest first, with what is still to acknowledge (what grimoire-live reads).
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs'
@@ -155,6 +160,7 @@ export function counts(items, drift) {
 }
 export function markdown(r) {
   const out = [`# ${r.kind === 'before' ? 'Before it runs' : 'What drifted'}: ${r.title}`, '', `${r.at} · against ${r.base || 'no base'}${r.delta ? ` · delta \`${r.delta.shown}\` (design \`${r.delta.spec}\`)` : ' · no delta'}`, '']
+  if ((r.checkouts || []).length) out.push(`Checkouts read: ${r.checkouts.map((c) => `\`${c.repo}\` at \`${c.path}\` (${checkoutText(c)})`).join(' · ')}`, '')
   if (r.kind === 'recap') {
     out.push(`## Drift from the plan (${r.drift.length})`, '')
     if (!r.drift.length) out.push('None: everything planned was built as planned, and nothing else changed.', '')
@@ -195,34 +201,44 @@ export function markdown(r) {
 }
 
 // ── the project's side: the graph, the delta, the maps ─────────────────────────────────────────
-async function gather(root, { delta: deltaArg, base }) {
-  const { loadProject } = await import(path.join(GRAPH, 'project.mjs'))
+async function gather(root, { delta: deltaArg, base, checkouts = null }) {
+  const { loadProject, checkoutState } = await import(path.join(GRAPH, 'project.mjs'))
   const { scanDeltas, confinedDelta } = await import(path.join(GRAPH, 'docs.mjs'))
   const { parseDelta, changeHash } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
   const { call } = await import(path.join(GRAPH, 'commands.mjs'))
   const { readFlows, analyze, loadFlowIndex } = await import(path.join(GRAPH, 'flows.mjs'))
   const { docRoots } = await import(path.join(GRAPH, 'docs.mjs'))
-  const project = loadProject(root)
+  const project = loadProject(root, { checkouts })
   let file = null
   if (deltaArg) file = confinedDelta(project, deltaArg)
   else { const all = project.root ? scanDeltas(project) : []; file = all[0] || null }
   const parsed = file ? parseDelta(file.text) : { delta: null, errors: [] }
   if (file && !parsed.delta) throw new Error(`the delta ${file.shown} does not validate: ${parsed.errors.slice(0, 3).join('; ')}`)
-  const answer = await call('graph_changes', { ...(file ? { delta: file.shown } : {}), ...(base ? { base } : {}) }, { root: project.root }).catch((e) => `graph_changes failed: ${e.message}`)
+  const answer = await call('graph_changes', { ...(file ? { delta: file.shown } : {}), ...(base ? { base } : {}) }, { root: project.root, checkouts }).catch((e) => `graph_changes failed: ${e.message}`)
   const read = readAnswer(answer)
   const items = parsed.delta ? deltaItems(parsed.delta, read, changeHash) : []
   // the rules of every map, on the working tree
   let rules = []
-  if (project.root && existsSync(project.dbPath)) {
-    const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
-    const db = await openStore(project.dbPath, { readOnly: true })
+  // a set's index gone since graph_changes is built again by openIndex; a hub with no index has no rules
+  if (project.root && (existsSync(project.dbPath) || (project.checkouts.length && existsSync(project.hubDbPath)))) {
+    const { openIndex } = await import(path.join(GRAPH, 'commands.mjs'))
+    const db = await openIndex(project)
     const idx = loadFlowIndex(db)
     db.close()
     rules = readFlows(project.architectureDir).filter((d) => d.doc).flatMap((d) => (analyze(d.doc, idx, docRoots(project)).rules || []).map((x) => ({ map: d.file, ...x })))
   }
   const baseLine = /against the model and the branch against ([^:]+):/.exec(answer) || /against (\S+ @ \S+)/.exec(answer)
-  return { project, file, delta: parsed.delta, answer, read, items, rules, base: base || (baseLine ? baseLine[1] : null) }
+  return { project, file, delta: parsed.delta, answer, read, items, rules, base: base || (baseLine ? baseLine[1] : null), checkouts: checkoutsRead(project, checkoutState) }
 }
+
+// Each repository's checkout as this report read it: [{ repo, path, branch, head, given }], `given`
+// when --checkout named it in place of the configured one; branch null when detached.
+function checkoutsRead(project, checkoutState) {
+  const given = new Set((project.checkouts || []).map((c) => c.name))
+  return project.repos.map((r) => ({ repo: r.name, path: r.abs, ...checkoutState(r.abs), given: given.has(r.name) }))
+}
+// One checkout in words: `<branch> @ <head>`, and whether --checkout gave it.
+export const checkoutText = (c) => `${c.branch || 'detached'} @ ${c.head || 'no commit'}${c.given ? ', given with --checkout' : ''}`
 
 // ── the review's diagrams (review-svg.mjs): standalone SVG files beside the report ─────────────
 // The change as pictures, in D1's order (spec 2026-12-09): the user flows maps with the plan (before)
@@ -342,10 +358,10 @@ async function diagramsOf(kind, g, { base, dir }) {
   // the tables the review touches, and one hop of foreign key neighbours in gray
   try {
     if (g.items.some((i) => i.part === 'data') || (kind === 'recap' && g.read.unplanned.some((u) => u.part === 'data'))) {
-      const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
+      const { openIndex } = await import(path.join(GRAPH, 'commands.mjs'))
       const { Graph } = await import(path.join(GRAPH, 'query.mjs'))
       const { parseTarget } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
-      const db = await openStore(g.project.dbPath, { readOnly: true })
+      const db = await openIndex(g.project)
       let model
       try { model = new Graph(db).currentModel(db.prepare('SELECT name FROM repos').all().map((r) => r.name)) } finally { db.close() }
       let baseModel = null
@@ -382,8 +398,8 @@ const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').re
 function writeAtomic(file, text) { const tmp = `${file}.tmp-${process.pid}`; writeFileSync(tmp, text); renameSync(tmp, file) }
 export function reportsDir(root) { return path.join(root, '.grimoire', 'changes') }
 
-export async function makeReport(kind, { root, delta = null, base = null, tasksFile = null, resultFile = null, id = null, title = null, now = new Date() }) {
-  const g = await gather(root, { delta, base })
+export async function makeReport(kind, { root, delta = null, base = null, tasksFile = null, resultFile = null, id = null, title = null, checkouts = null, now = new Date() }) {
+  const g = await gather(root, { delta, base, checkouts })
   const tasks = readTasks(tasksFile)
   const result = resultFile ? JSON.parse(readFileSync(resultFile, 'utf8')) : null
   const unplanned = kind === 'recap' ? g.read.unplanned : []
@@ -392,7 +408,7 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   const rid = id || `${stamp(now)}-${slug(t) || 'run'}`
   if (!ID.test(rid)) throw new Error(`id ${JSON.stringify(rid)}: letters, digits, . _ - only`)
   const r = {
-    schema: SCHEMA, kind, id: rid, title: t, at: now.toISOString(), base: g.base,
+    schema: SCHEMA, kind, id: rid, title: t, at: now.toISOString(), base: g.base, checkouts: g.checkouts,
     delta: g.file ? { shown: g.file.shown, spec: g.delta.spec } : null,
     tasks, items: g.items, unplanned, rules: g.rules, drift,
     counts: counts(g.items, drift), answer: g.answer,
@@ -406,11 +422,12 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   writeAtomic(path.join(dir, `${kind}.json`), JSON.stringify(r, null, 2) + '\n')
   writeAtomic(path.join(dir, `${kind}.md`), markdown(r))
   // the page of its own: the before page (the plan, batch by batch, drawn over the models) or the after
-  // page (what was built, what drifted and why), from the graph page's renderer (render.mjs VIEWS)
+  // page (what was built, what drifted and why), from the graph page's renderer (render.mjs VIEWS). A page
+  // may be shared: it carries each checkout's repository, branch and head, never its local path.
   let page = null, pageWhy = null
   try {
     const { renderGraph } = await import(path.join(GRAPH, 'render.mjs'))
-    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: { ...r, drawings: drawn.map((d) => ({ kind: d.kind, title: d.title, alt: d.alt, svg: d.svg })) }, delta: g.file ? g.file.shown : null, base: base || null })
+    const html = await renderGraph(g.project, { view: kind === 'before' ? 'before' : 'after', review: { ...r, checkouts: r.checkouts.map(({ path: _local, ...c }) => c), drawings: drawn.map((d) => ({ kind: d.kind, title: d.title, alt: d.alt, svg: d.svg })) }, delta: g.file ? g.file.shown : null, base: base || null })
     page = path.join(dir, `${kind}.html`)
     writeAtomic(page, html)
   } catch (e) { pageWhy = e.message }
@@ -501,9 +518,25 @@ async function main() {
   const root = path.resolve(opt('root') || '.')
   for (const k of ['base', 'delta']) if (opt(k) && opt(k).startsWith('-')) { console.error(`change-review: --${k} never starts with -`); process.exit(2) }
   if (cmd === 'before' || cmd === 'recap') {
-    const { report, dir, page, pageWhy } = await makeReport(cmd, { root, delta: opt('delta'), base: opt('base'), tasksFile: opt('tasks'), resultFile: opt('result'), id: opt('id'), title: opt('title') })
+    // --checkout <repo>=<dir>, repeatable, one per repository. Every way it can be wrong is a usage
+    // error (exit 2), checked here before any work: no <repo>=, a repository named twice, one the
+    // config does not have, a directory that is not there (project.mjs parseCheckouts, loadProject).
+    let checkouts = null
+    try {
+      const { parseCheckouts, loadProject } = await import(path.join(GRAPH, 'project.mjs'))
+      const given = many('checkout')
+      if (a.some((x, i) => x === '--checkout' && (!a[i + 1] || a[i + 1].startsWith('--')))) given.push('')
+      checkouts = parseCheckouts(given)
+      if (checkouts) loadProject(root, { checkouts })
+    } catch (e) {
+      if (e.code !== 'EBADCHECKOUT') throw e
+      console.error(`change-review: ${e.message}`)
+      process.exit(2)
+    }
+    const { report, dir, page, pageWhy } = await makeReport(cmd, { root, delta: opt('delta'), base: opt('base'), tasksFile: opt('tasks'), resultFile: opt('result'), id: opt('id'), title: opt('title'), checkouts })
     const k = report.counts
     console.log(`${cmd} ${report.id}: ${k.changes} planned change(s)${cmd === 'recap' ? ` · ${k['planned-built']} built as planned · ${k.pending} pending · ${k['built-differently']} built differently · ${report.drift.length} drift item(s)` : ''} · ${k.unacked} to acknowledge`)
+    for (const c of report.checkouts || []) console.log(`  checkout: ${c.repo} ${c.path} (${checkoutText(c)})`)
     for (const d of report.drift.slice(0, 12)) console.log(`  drift: ${d.kind}: ${d.text}`)
     console.log(path.join(dir, `${cmd}.md`))
     console.log(page || `no page: ${pageWhy}`)

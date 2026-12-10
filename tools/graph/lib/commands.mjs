@@ -9,10 +9,10 @@
 // onto it when that saves parsing, so a worktree only re-parses what its branch changed.
 import { existsSync, statSync, lstatSync } from 'node:fs'
 import path from 'node:path'
-import { loadProject, scanRepo, listPaths, resolveInputPaths } from './project.mjs'
+import { loadProject, scanRepo, listPaths, resolveInputPaths, parseCheckouts, badCheckout, checkoutState } from './project.mjs'
 import { openStore, SCHEMA_VERSION } from './store.mjs'
 import { runIndex } from './run.mjs'
-import { seed } from './freshness.mjs'
+import { seed, markUsed, dropUnbuilt, pruneCheckouts, lockHeld } from './freshness.mjs'
 import { candidates, inspect, asideOf, MAX_BYTES, SOURCE } from './data/registry.mjs'
 import { resolveBase, modelAt, treeAt, blobs } from './data/base.mjs'
 import { extractAside } from './data/readers/code-aside.mjs'
@@ -32,7 +32,72 @@ import { currentFlows, flowsAt, diffFlows, flowsDeltaStates, flowsDeltaLines } f
 import { branchReach, reachDeltaStates, reachDeltaLines } from './reach-change.mjs'
 
 const FRESH_MS = Number(process.env.GRIMOIRE_GRAPH_FRESH_MS ?? 15_000)
-let lastFresh = 0
+// The repositories graph_changes read from another checkout, one line each, ahead of its answer.
+// Called once per answer that prints them, never on the way.
+function checkoutLines(project) {
+  return project.checkouts.map((c) => { const s = checkoutState(c.abs); return `Checkout: ${c.name} read from ${c.abs} (${s.branch || 'detached'} @ ${s.head || 'no commit'}), in place of the configured one\n` }).join('')
+}
+// When each index was last probed for staleness, by its path: one process (the MCP server) serves the
+// hub's index and every set of checkouts' apart, so a probe of one never spares another its own. An
+// entry goes when its set does (a prune, an index found gone), so the map holds the sets alive.
+const lastFresh = new Map()
+// test-only: the index paths this process remembers probing (scripts/change-review.test.mjs)
+export const _probedIndexes = () => [...lastFresh.keys()]
+
+// How long a rebuild waits for another process indexing the same set (its index.lock) before it says
+// so: under the usual MCP client timeout (about 60 s). GRIMOIRE_GRAPH_LOCK_WAIT_MS overrides it.
+const LOCK_WAIT_MS = Number(process.env.GRIMOIRE_GRAPH_LOCK_WAIT_MS ?? 45_000)
+const movedOf = (project) => Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs]))
+// Waits until no live indexer holds the set's lock: gone, or left by a holder that died (withLock's
+// own stale check, so a killed holder never hangs the call). onWait runs on each poll: a test's seam.
+async function lockReleased(project, waitMs, onWait) {
+  const dir = path.dirname(project.dbPath)
+  for (const end = Date.now() + waitMs; lockHeld(dir);) {
+    if (Date.now() >= end) return false
+    if (onWait) await onWait()
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  return true
+}
+
+const pendingOf = (project) => path.join(path.dirname(project.dbPath), 'index.pending')
+async function isFresh(project) {
+  if (!existsSync(project.dbPath)) return false
+  let db = null
+  try { db = await openStore(project.dbPath, { readOnly: true }); return !Object.keys(staleness(project, db)).length } catch { return false } finally { if (db) db.close() }
+}
+
+// The set's index, opened to read. A concurrent prune may remove a set between its seed and this
+// read. It is then seeded again and indexed against its checkouts before anything is read, since a
+// seed is the hub's code: never answered from. Another process indexing it is waited for, bounded.
+// Throws with the reason when it still cannot be read.
+export async function openIndex(project, log = () => {}, { waitMs = LOCK_WAIT_MS, onWait = null } = {}) {
+  if (project.checkouts.length && !existsSync(project.dbPath)) {
+    lastFresh.delete(project.dbPath)
+    const names = project.checkouts.map((c) => c.name).join(', ')
+    log('the index of these checkouts was removed while in use: building it again')
+    markUsed(project)
+    await seed(project).catch((e) => log(`could not seed from the base checkout: ${e.message}`))
+    let r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
+    if (r.busy) {
+      log(`waiting for another index of these checkouts (${names})`)
+      if (!(await lockReleased(project, waitMs, onWait))) throw new Error(`another index of these checkouts is running (${names}), and it did not finish within ${Math.round(waitMs / 1000)}s: ask again once it has`)
+      // The holder re-runs for the pending mark the busy run left (withLock), then clears it: when it
+      // did and the index is fresh, it already built what this rebuild asked for.
+      if (!existsSync(pendingOf(project)) && (await isFresh(project))) {
+        log('the other index built it meanwhile')
+        r = {}
+      } else {
+        r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
+        if (r.busy) throw new Error(`another index of these checkouts is running (${names}): ask again once it has finished`)
+      }
+    }
+    if (r.error) throw new Error(`the index of the checkouts ${names} was removed, and building it again failed: ${r.error}`)
+    if (!existsSync(project.dbPath)) throw new Error(`the index of the checkouts ${names} was removed and could not be built again: call graph_index, then ask again`)
+    lastFresh.set(project.dbPath, Date.now())
+  }
+  return openStore(project.dbPath, { readOnly: true })
+}
 
 const symbolParam = { type: 'string', description: 'A name (`area`), a qualified name (`Circle.area`, `Circle::area`), `path/to/file.ext:line`, or `#id` from an earlier answer.' }
 const repoParam = { type: 'string', description: 'Limit to one repository of the project (its name in grimoire.config.json).' }
@@ -155,7 +220,7 @@ export const TOOLS = [
   {
     name: 'graph_changes',
     description: 'The data model of this branch against its base, element by element: stores, tables, columns, keys, indexes and foreign keys added, removed or modified (before → after), each with the path:line that declares it on its side, a key-value table\'s item fields too (`<table>.<field path>`, what each bound type stores there), and possible renames (a removed and an added element of the same shape), flagged and never decided. The base is read through git at its commit, nothing checked out: `base` when given, else baseBranch in grimoire.config.json, else the branch the index is based on, else main, compared at its merge base with HEAD. The branch side is the working tree as indexed. With `delta` (a design\'s docs/specs/<date>-<topic>.delta.json): each change it proposes with its state against the code (planned and built, pending, built differently: planned → built), its acknowledgement (acknowledged, stale once edited since, or not), then the branch\'s changes no change of the delta covers (unplanned), and a summary. The architecture follows, when the project saves diagrams (docs/architecture/*.architecture.json) or the delta proposes architecture changes: the diagrams against the base (components, connections, boundaries added, removed or modified), the check\'s findings on this index and not on the base checkout\'s (a new link no line draws, a module no component covers, a new external service by import, a drawn line the code no longer shows; with no base checkout index, only the diagram files are compared and it says so), and with `delta` each architecture change\'s state against the diagrams and the impact no change covers (unplanned). `repo` leaves the architecture out.',
-    params: { base: { type: 'string', description: 'A branch, tag or commit to compare against (default: baseBranch, else the base branch, else main).' }, delta: { type: 'string', description: 'A design\'s delta beside the specs, as a path relative to the project root: docs/specs/<date>-<topic>.delta.json (or <repo folder>/docs/specs/… for a repository\'s own). Only such a file is read.' }, repo: repoParam },
+    params: { base: { type: 'string', description: 'A branch, tag or commit to compare against (default: baseBranch, else the base branch, else main).' }, delta: { type: 'string', description: 'A design\'s delta beside the specs, as a path relative to the project root: docs/specs/<date>-<topic>.delta.json (or <repo folder>/docs/specs/… for a repository\'s own). Only such a file is read.' }, repo: repoParam, checkout: { type: 'array', items: { type: 'string' }, description: 'Read a repository from another checkout than grimoire.config.json names, such as the worktree its branch lives in: `<repo>=<dir>`, one per repository. Its index is kept apart from the hub\'s, and the answer opens with each checkout read, its branch and head.' } },
     run: async (g, a, ctx) => {
       const base = resolveBase(ctx.project, { explicit: a.base || null, repo: a.repo || null })
       // the refine files' equivalences group both sides alike (a diff compares the code), and their
@@ -317,34 +382,59 @@ export function staleness(project, db) {
   return out
 }
 
-export async function call(name, args = {}, { root, log = () => {} } = {}) {
+// checkouts: { <repo name>: <dir> }, repositories read from another checkout than the config names
+// (project.mjs), with an index of their own: change-review --checkout passes it here. graph_changes
+// also takes them as its own `checkout` argument (graph.mjs changes --checkout, the MCP tool); its
+// answer then opens with the checkouts it read. A malformed or unknown one throws (code EBADCHECKOUT).
+export async function call(name, args = {}, { root, checkouts = null, log = () => {} } = {}) {
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) throw new Error(`unknown tool ${name}`)
-  const project = loadProject(root)
+  const given = args.checkout !== undefined && args.checkout !== null && !(Array.isArray(args.checkout) && !args.checkout.length) // null or [] is none
+  if (given && !tool.params.checkout) throw badCheckout(`${name} takes no checkout: only graph_changes reads a repository from another checkout`)
+  const own = tool.params.checkout ? parseCheckouts(args.checkout) : null
+  if (own && checkouts) throw badCheckout('checkout given twice, by the caller and as the tool\'s argument: give it once')
+  const project = loadProject(root, { checkouts: checkouts || own })
   if (!project.enabled) return 'The code graph is disabled for this project (grimoire.config.json: graph.enabled = false). Use Grep/Glob/Read.'
+  const moved = project.checkouts.length > 0
+  const isNew = moved && !existsSync(project.dbPath)
+  checkouts = moved ? Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs])) : null
+  markUsed(project)
   await seed(project).catch((e) => log(`could not seed from the base checkout: ${e.message}`))
 
   if (tool.index) {
-    const r = await runIndex(project.root, { full: !!args.full, repo: args.repo || null, onLog: log })
-    lastFresh = Date.now()
+    const r = await runIndex(project.root, { full: !!args.full, repo: args.repo || null, checkouts, onLog: log })
+    lastFresh.set(project.dbPath, Date.now())
     if (r.error) return `Index failed: ${r.error}`
     if (r.busy) return 'Another index of this project is running; it will pick up the current changes before it finishes.'
     return [`Indexed in ${(r.ms / 1000).toFixed(1)}s.`, ...r.repos.map((x) => `  ${x.repo}: ${x.files} files, ${x.parsed} parsed, ${x.removed} removed${x.failed.length ? `, ${x.failed.length} failed to parse (${x.failed.slice(0, 3).join('; ')})` : ''}${x.data?.failed.length ? `, ${x.data.failed.length} data extractor failure(s) (${x.data.failed.slice(0, 3).join('; ')})` : ''}`)].join('\n')
   }
 
-  if (!existsSync(project.dbPath)) return 'The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).'
-  let note = ''
-  if (Date.now() - lastFresh >= FRESH_MS) {
-    const probe = await openStore(project.dbPath, { readOnly: true })
-    const stale = staleness(project, probe)
-    probe.close()
-    lastFresh = Date.now()
-    if (Object.keys(stale).length) {
-      const r = await runIndex(project.root, { onLog: log })
-      note = r.error ? `(refresh failed, answering from the previous index: ${r.error})\n` : r.busy ? '(another index is running; answering from the previous index)\n' : ''
+  // a set's index missing here was never built (its seed found nothing); one that was there and is gone is openIndex's
+  if (!existsSync(project.dbPath) && (!moved || isNew)) {
+    dropUnbuilt(project) // the folder markUsed made for a set nothing seeded
+    return 'The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).'
+  }
+  if (moved) {
+    markUsed(project)
+    if (isNew) for (const n of pruneCheckouts(project)) {
+      lastFresh.delete(path.join(path.dirname(path.dirname(project.dbPath)), n, 'graph.db'))
+      log(`removed the index of checkouts unused for 14 days: ${n}`)
     }
   }
-  const db = await openStore(project.dbPath, { readOnly: true })
+  let note = ''
+  // A set's new index was just seeded from the hub's: always probe it, or it answers with the hub's code.
+  if (isNew || Date.now() - (lastFresh.get(project.dbPath) || 0) >= FRESH_MS) {
+    const probe = await openIndex(project, log)
+    const stale = staleness(project, probe)
+    probe.close()
+    lastFresh.set(project.dbPath, Date.now())
+    if (Object.keys(stale).length) {
+      const r = await runIndex(project.root, { checkouts, onLog: log })
+      if (r.error) note += `(refresh failed, answering from the previous index: ${r.error})\n`
+      else if (r.busy) note += '(another index is running; answering from the previous index)\n'
+    }
+  }
+  const db = await openIndex(project, log)
   try {
     if (tool.raw) return sql(db, args.sql)
     const g = new Graph(db)
@@ -352,6 +442,6 @@ export async function call(name, args = {}, { root, log = () => {} } = {}) {
     const ctx = { fresh, project, arch: false }
     const text = await tool.run(g, args, ctx)
     const footer = name === 'graph_changes' ? (args.delta ? (ctx.arch ? ARCH_DELTA_FOOTER : DELTA_FOOTER) : ctx.arch ? ARCH_CHANGES_FOOTER : CHANGES_FOOTER) : tool.footer || FOOTER
-    return `${note}${text}\n\n${footer}`
+    return `${own && moved ? checkoutLines(project) : ''}${note}${text}\n\n${footer}`
   } finally { db.close() }
 }

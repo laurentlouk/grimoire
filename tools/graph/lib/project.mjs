@@ -12,8 +12,13 @@
 //   graph.data.migrations  [{ path, dialect }]: a migration folder's dialect, stated (path is
 //                  repo-relative, `repo:path` to name one repository of several)
 //   baseBranch     the branch a worktree's index is based on first (freshness.mjs)
+// loadProject(root, { checkouts }) reads a repository from another checkout than the config names:
+// checkouts { <repo name>: <dir> }, a branch built in its own worktree beside the hub's checkout
+// (change-review --checkout). Its index is kept apart, <graph dir>/checkouts/<key>/graph.db, so the
+// hub's index stays the configured checkouts'; seed() starts it from the hub's (freshness.mjs).
 import { readdirSync, statSync, existsSync, realpathSync, openSync, fstatSync, readSync, closeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { langOf, isContract } from './langs.mjs'
 import { CONFIG as JS_CONFIG } from './js-modules.mjs'
@@ -23,7 +28,7 @@ export function projectRoot(explicit) {
   return path.resolve(explicit || process.env.GRIMOIRE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
 }
 
-export function loadProject(rootArg) {
+export function loadProject(rootArg, { checkouts = null } = {}) {
   const root = projectRoot(rootArg)
   // A linked worktree with no config of its own reads the main checkout's, layered (project-config.mjs).
   const loaded = loadConfig(root)
@@ -35,15 +40,19 @@ export function loadProject(rootArg) {
   // No repos[]: the root is one repository, named after the main checkout in every linked worktree,
   // so a worktree's rows match the index it was seeded from (a name per folder re-parsed it all).
   if (!repos.length) repos = [{ name: path.basename(mainCheckout(root) || root), path: '.' }]
-  repos = repos.map((r) => ({ ...r, abs: path.resolve(root, r.path) })).filter((r) => existsSync(r.abs))
+  const moved = movedCheckouts(repos, checkouts)
+  repos = repos.map((r) => ({ ...r, abs: moved.get(r.name) || path.resolve(root, r.path) })).filter((r) => existsSync(r.abs))
   const names = new Set(repos.map((r) => r.name))
+  const graphDir = path.join(root, g.dir || '.grimoire/graph')
   return {
     root,
     enabled: g.enabled !== false,
     configured: !!config.graph, // a `graph` block: refresh may build the first index
     baseBranch: typeof config.baseBranch === 'string' && config.baseBranch.trim() ? config.baseBranch.trim() : null,
     repos,
-    dbPath: path.join(root, g.dir || '.grimoire/graph', 'graph.db'),
+    dbPath: moved.size ? path.join(graphDir, 'checkouts', checkoutsKey(moved), 'graph.db') : path.join(graphDir, 'graph.db'),
+    hubDbPath: path.join(graphDir, 'graph.db'), // the configured checkouts' index, whatever dbPath is
+    checkouts: [...moved].map(([name, abs]) => ({ name, abs })), // the repositories read from another checkout
     exclude: compileGlobs(g.exclude || []),
     maxBytes: (Number(g.maxFileKB) || 512) * 1024,
     maxContractBytes: (Number(g.maxContractKB) || 4096) * 1024,
@@ -58,6 +67,40 @@ export function loadProject(rootArg) {
       }),
   }
 }
+
+// A usage error about a checkout (code EBADCHECKOUT): the CLIs answer it with exit 2, as a malformed flag.
+export const badCheckout = (message) => Object.assign(new Error(message), { code: 'EBADCHECKOUT' })
+
+// --checkout values (<repo>=<dir>, split at the first =), as the CLIs and the graph_changes tool take
+// them → { <repo>: <dir> }, or null for none. A value without <repo>=, or a repository named twice,
+// is a usage error: never the last one silently kept.
+export function parseCheckouts(values) {
+  const list = values === undefined || values === null ? [] : Array.isArray(values) ? values : [values]
+  const out = Object.create(null)
+  for (const v of list) {
+    const m = typeof v === 'string' ? /^([^=]+)=([\s\S]+)$/.exec(v) : null
+    if (!m) throw badCheckout(`--checkout <repo>=<dir>, the repository's name as grimoire.config.json has it (got ${JSON.stringify(v ?? '')})`)
+    if (m[1] in out) throw badCheckout(`--checkout names ${m[1]} twice: give each repository one checkout`)
+    out[m[1]] = m[2]
+  }
+  return list.length ? out : null
+}
+
+// The checkouts given in place of the configured ones: Map(name → real path). A name the config does
+// not have, or a path that is no directory, is a usage error rather than read from the configured checkout.
+function movedCheckouts(repos, checkouts) {
+  const out = new Map()
+  for (const [name, dir] of Object.entries(checkouts || {})) {
+    if (!repos.some((r) => r.name === name)) throw badCheckout(`no repository ${JSON.stringify(name)} in grimoire.config.json (repos: ${repos.map((r) => r.name).join(', ')})`)
+    let real = null
+    try { real = typeof dir === 'string' && dir && statSync(dir).isDirectory() ? realpathSync(dir) : null } catch {}
+    if (!real) throw badCheckout(`the checkout of ${name} is not a directory: ${dir}`)
+    out.set(name, real)
+  }
+  return out
+}
+// One index per set of moved checkouts: the first 12 hex digits of the SHA-256 of `name=path` lines.
+const checkoutsKey = (moved) => createHash('sha256').update([...moved].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([n, p]) => `${n}=${p}`).join('\n')).digest('hex').slice(0, 12)
 
 // Files that may hold credentials: never searched (excluded from git grep, skipped before a read by
 // the walk: reach.mjs), never opened by a reader of the repository's own configuration (readRepoText),
@@ -156,4 +199,11 @@ export function scanRepo(repo, project, rels = listPaths(repo.abs), over = null)
 export function gitHead(repo) {
   const r = spawnSync('git', ['-C', repo.abs, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
   return r.status === 0 ? r.stdout.trim() : null
+}
+
+// A checkout's branch and short head, as a report names it: { branch, head }, branch null when
+// detached, head null before the first commit (graph_changes' checkout lines, change-review).
+export function checkoutState(dir) {
+  const git = (args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() || null : null }
+  return { branch: git(['symbolic-ref', '-q', '--short', 'HEAD']), head: git(['rev-parse', '--short', 'HEAD']) }
 }
