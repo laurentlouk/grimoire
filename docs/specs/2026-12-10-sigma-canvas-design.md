@@ -94,6 +94,13 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - **The owner can ask for it:** "give me the changes you made during this run". The session then publishes that folder to Claude Design and gives the link. It publishes nothing unasked (old spec D3).
 - **Nothing is added to orchestrate's per-task chain.** Today the loop calls Sigma once per run, at video out, for the last run only (`skills/orchestrate/SKILL.md:454-455`). This design keeps it so. No step may add time to the chain.
 - Rejected: **a changes canvas after every build.** It would lengthen every task of an unattended run.
+- **Amended by issue #254 after #283: the changes canvas shows the model's drawings.** *(2026-12-11, the rework of PR #280)* Sigma draws no element any more (D2 as amended). So:
+  - **before:** main's frame of the screen, as a model drew it, read from the app's canvas in git. A frame main never drew is no before, and the page's note says so.
+  - **after:** the branch's frame. The recapture leaves each changed screen "to draw", with its brief.
+  - Facts out names each frame to draw (`reel: to draw:`). The session runs the model pass on those frames, one subagent per frame, then `facts out --drawn`. That writes the canvas again from the drawings, and captures nothing.
+  - A frame still to draw is shown as its dashed box, never outlined, and its brief is named. In the video it is a row, not a scene.
+  - **what changed** is the two drawings compared, element by element: each element's tag, style and own text, its reference left aside. It is no longer exact to the tree: a model drew both sides.
+  - A frame that shares its artboard with others, on a page past the file cap, is taken out alone.
 
 **D6. The canvas is committed before the merge, offered like "launch the implementation?".** *(owner)*
 - When a PR is ready, before the owner merges it, `land` asks with buttons: "The app's canvas changes on 3 screens. Commit it to the hub now?"

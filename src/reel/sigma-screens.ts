@@ -1,5 +1,5 @@
-// reel · video out's screens, from Sigma (spec D12, video out's half; D13 of the seeing-a-change spec):
-// `reel facts out --sigma <hub>`.
+// reel · video out's screens, from Sigma (spec D12, video out's half; D13 of the seeing-a-change spec;
+// D5 of the sigma-canvas spec): `reel facts out --sigma <hub> --design <folder>`.
 //
 // For each app of the hub's sigma block, on the run branch's checkout:
 //   1. the app's repository is checked: on the run branch landed.jsonl names, with no uncommitted
@@ -10,32 +10,45 @@
 //   3. when some do, the engine waits on the machine (REEL_WAIT_LOCKS), then takes Sigma's gate lock
 //      as Sigma's own gate does (one gate at a time on a machine: /tmp/grimoire-sigma-gate.lock, or
 //      SIGMA_GATE_LOCK_DIR). It runs `sigma recapture --since <base> --preview`, and lets the lock go
-//      at the end. A preview takes minutes where a whole recapture of a shared component takes hours;
-//   4. the record, <capture>/recaptures/latest.json, gives each state's before and after, taken in the
-//      preview's order. Each changed state is a side-by-side scene (stills). A React Native story's
-//      motion clip plays after it. What the preview reached and did not capture is one row: the gate
-//      captures it before merge.
-// The pictures and clips are copied beside the reel, under screens/; a picture over 16 MB is never
-// shown. Sigma runs through its CLI (tools/sigma/sigma.mjs, or REEL_SIGMA), its files are read, never
-// its code. Each call leads its own process group, held (held.ts) with the gate lock while this process
-// owns it: a SIGINT or SIGTERM kills the group and removes the lock. With no hub, no sigma block, an
-// app of kind none, or a step that cannot run, the chapter says why. Nothing is guessed.
+//      at the end. A preview takes minutes where a whole recapture of a shared component takes hours.
+//      The recapture draws the app's canvas again from the run's trees;
+//   4. the record, <capture>/recaptures/latest.json, says which states changed (their tree hash), in
+//      the preview's order. Each changed screen is shown on the changes canvas (changes-canvas.ts):
+//      main's frame from git, the branch's from the hub, what changed outlined. The recapture leaves
+//      a changed frame "to draw", with its brief: `sigma to-draw` names it, and it is printed
+//      (`reel: to draw:`) for the session's model pass. The canvas goes into the feature's design
+//      folder under changes/. Each screen whose frame a model drew is a side-by-side scene, its
+//      frames drawn from those artboards while the video renders, then deleted: no picture is kept.
+//      A React Native story's motion clip plays after it. A frame still to draw is a row. What the
+//      preview reached and did not capture is one row: the gate captures it before merge;
+//   5. what the recapture found is kept beside the reel (sigma-pass.json). Once the model pass drew
+//      the frames, `--drawn` writes the changes canvas and the chapter again from it and from the
+//      frames as drawn, and captures nothing: a second recapture would find no tree changed.
+// The clips are copied beside the reel, under screens/. Sigma runs through its CLI (tools/sigma/sigma.mjs,
+// or REEL_SIGMA), its files are read, never its code. Each call leads its own process group, held
+// (held.ts) with the gate lock while this process owns it: a SIGINT or SIGTERM kills the group and
+// removes the lock. With no hub, no design folder, no sigma block, an app of kind none, or a step
+// that cannot run, the chapter says why. Nothing is guessed.
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { RUN_FILES, readJsonObject, shownPath } from './run-folder.ts'
 import type { Json, RunFolder } from './run-folder.ts'
 import { dropPath, holdChild, holdPath, stopping } from './held.ts'
-import { STILLS_MAX_BYTES, STILLS_PAN_RATIO } from './scenes.ts'
+import { STILLS_PAN_RATIO } from './scenes.ts'
+import { CHANGES_DIR } from '../design/changes-dir.ts'
+import { changesCanvas, cvFromGit, cvRecover, cvFromTree, cvSyncedOf, cvWriteFolder } from './changes-canvas.ts'
+import type { CvAppInput, CvPick } from './changes-canvas.ts'
 import type { Scene } from './types.ts'
 
 /**
- * A changed state as video out shows it: its pictures and clip beside the reel (screens/<hash>; before
- * is null when there is no earlier picture), whether it is a new state (the board held none before),
- * whether a picture is a full-length page, and the scene that shows it (null: past SIGMA_SHOTS, a row).
+ * A changed screen as video out shows it: its artboards on the changes canvas, from the reel's folder
+ * (before is null when main's canvas has none), the element paths outlined in the after, whether it
+ * is a new state (the board held none before), its clip beside the reel (screens/<hash>.mp4), whether
+ * it is a full-length page, and the scene that shows it (null: past SIGMA_SHOTS, a row).
  */
-export type SigmaShot = { app: string; platform: string; state: string; title: string; before: string | null; after: string; isNew: boolean; clip: string | null; tall: boolean; scene: string | null }
+export type SigmaShot = { app: string; platform: string; state: string; title: string; before: string | null; after: string; outlined: string[]; isNew: boolean; clip: string | null; tall: boolean; scene: string | null }
 
 /** One fact of the screens chapter, before facts out gives it its group and its id. */
 export type SigmaItem = { kind: string; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; screen?: SigmaShot }
@@ -57,6 +70,12 @@ export const SIGMA_NO_HUB = 'no Sigma hub was given: facts out reads the screens
 export const SIGMA_KIND_NONE = 'its kind is none: Sigma captures React Native, Next and Vite apps only'
 const SIGMA_NO_BASE = "the run's base is not recorded: run the recap (change-review.mjs recap --base <baseBranch>) first"
 const SIGMA_BUSY = 'the machine stayed busy: a lock REEL_WAIT_LOCKS names was still held, so nothing was captured again'
+export const SIGMA_NO_DESIGN = "no design folder was given: facts out writes the changes canvas into the feature's, with --design <folder>"
+/** Where the hub's apps' canvases live when the sigma block names no folder (sigma's DEFAULT_DESIGN). */
+const SIGMA_DESIGN_DEFAULT = 'sigma/design'
+/** What the recapture found, kept beside the reel for `--drawn`. */
+export const SIGMA_PASS_FILE = 'sigma-pass.json'
+export const SIGMA_NO_PASS = 'no facts out with --sigma and --design recorded what its recapture found here: run it without --drawn first'
 
 export const sigmaObject = (v: unknown): Json | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Json) : null)
 export const sigmaString = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
@@ -286,7 +305,7 @@ function sigmaWaitMs(env: NodeJS.ProcessEnv): number | string {
 
 // ── the record ──
 
-/** A file's size in bytes; -1 when it cannot be read (the copy then names why). */
+/** A file's size in bytes; -1 when it cannot be read (the copy then names why). Video in's pictures. */
 export const sigmaBytes = (file: string): number => {
   try {
     return statSync(file).size
@@ -297,19 +316,69 @@ export const sigmaBytes = (file: string): number => {
 
 type SigmaImage = { hash: string; width: number; height: number }
 export const sigmaHashOf = (v: unknown): string | null => (typeof v === 'string' && SIGMA_HASH.test(v) ? v : null)
+/** A picture a board keeps: its hash and size. Video in shows each variant's; video out draws from the canvas. */
 export const sigmaImageOf = (v: unknown): SigmaImage | null => {
   const o = sigmaObject(v)
   const hash = sigmaHashOf(o?.hash)
   return o && hash && typeof o.width === 'number' && typeof o.height === 'number' ? { hash, width: o.width, height: o.height } : null
 }
 
+/** A path from the reel's folder, with `/`. */
+const sigmaFromReel = (reelDir: string, file: string): string => relative(reelDir, file).split(sep).join('/')
+
+/** A screen waiting for the changes canvas: its item, its pick, its clip and the app its canvas is read for. */
+type SigmaWaiting = { item: SigmaItem; key: string; pick: CvPick; clip: string | null }
+
+/** An app whose screens the changes canvas shows: where its canvas lives in the hub, its picks, the states whose capture failed. */
+type SigmaPassApp = { app: string; rel: string; picks: CvPick[]; failed: CvAppInput['failed'] }
+
+/**
+ * What a recapture found, kept beside the reel (SIGMA_PASS_FILE) for `--drawn`: the hub and design
+ * folder it was for, the chapter's items as they stood before the canvas, the screens waiting for it
+ * (each by its item's place), and the apps they belong to.
+ */
+type SigmaPass = { version: 1; hub: string; design: string; items: SigmaItem[]; waiting: { at: number; key: string; pick: CvPick; clip: string | null }[]; apps: SigmaPassApp[] }
+
+/** The pass kept beside the reel, for this hub and design folder; null when there is none, or another's. */
+function sigmaPassOf(reelDir: string, hub: string, design: string): SigmaPass | null {
+  const raw = readJsonObject(join(reelDir, SIGMA_PASS_FILE))
+  if (raw === null || raw.version !== 1 || raw.hub !== hub || raw.design !== design || !Array.isArray(raw.items) || !Array.isArray(raw.waiting) || !Array.isArray(raw.apps)) return null
+  return raw as unknown as SigmaPass
+}
+
+/**
+ * The brief of each frame of `app` still to draw, by state, as `sigma to-draw` names it (null: none
+ * written); or why it could not say.
+ */
+async function sigmaBriefs(cli: string, hub: string, app: string, env: NodeJS.ProcessEnv): Promise<Map<string, string | null> | string> {
+  const run = await sigmaCall(cli, ['to-draw', '--hub', hub, '--app', app, '--json'], hub, env)
+  if (run.code !== 0) return `sigma to-draw failed (exit ${run.code ?? 'none'}): ${sigmaSaid(run)}`
+  try {
+    const list: unknown = JSON.parse(run.stdout)
+    if (!Array.isArray(list)) return 'sigma to-draw gave no list'
+    const briefs = new Map<string, string | null>()
+    for (const raw of list) {
+      const entry = sigmaObject(raw)
+      const state = sigmaString(entry?.state)
+      if (state !== null && sigmaString(entry?.app) === app) briefs.set(state, sigmaString(entry?.brief))
+    }
+    return briefs
+  } catch {
+    return 'sigma to-draw gave no JSON'
+  }
+}
+
 /**
  * The screens chapter's facts, from Sigma: what changed on screen, per app of the hub's sigma block,
- * each with the file it came from. Copies the pictures and clips the scenes show into
- * `<reelDir>/screens/`. `wait`: the wait on the machine's locks, before the gate lock (null: free).
+ * each with the file it came from. Writes the changes canvas into `<design>/changes/`, and copies the
+ * clips the scenes play into `<reelDir>/screens/`. `wait`: the wait on the machine's locks, before
+ * the gate lock (null: free). `drawn`: no recapture; the pass an earlier call kept, with the frames
+ * as the model pass drew them since.
  */
 export async function sigmaScreens({
   hub: hubArg,
+  design = null,
+  drawn = false,
   folder,
   root,
   reelDir,
@@ -318,6 +387,8 @@ export async function sigmaScreens({
   wait = async () => null,
 }: {
   hub: string | null
+  design?: string | null
+  drawn?: boolean
   folder: RunFolder
   root: string
   reelDir: string
@@ -329,6 +400,16 @@ export async function sigmaScreens({
   const item = (kind: string, text: string, fields: { cause?: string | null; detail?: string | null; missing?: string | null; from: string | null; screen?: SigmaShot }): SigmaItem => ({ kind, text, cause: null, detail: null, missing: null, ...fields })
   const unread = (missing: string, from: string | null) => [item('not-read', 'No before and after', { missing, from })]
   const hub = resolve(hubArg)
+  const cli = sigmaString(env.REEL_SIGMA) ?? SIGMA_CLI
+  const screens = join(reelDir, 'screens')
+  // --drawn: what the last recapture found, and the frames as the model pass drew them since
+  if (drawn && design !== null) {
+    const pass = sigmaPassOf(reelDir, hub, design)
+    if (pass === null) return unread(SIGMA_NO_PASS, null)
+    const items = pass.items
+    const waiting = pass.waiting.flatMap((w): SigmaWaiting[] => (items[w.at] ? [{ item: items[w.at]!, key: w.key, pick: w.pick, clip: w.clip }] : []))
+    return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out: items, waiting, apps: pass.apps })
+  }
   const configFile = join(hub, 'grimoire.config.json')
   const shownConfig = existsSync(configFile) ? shownPath(configFile, root) : null
   const loaded = await sigmaConfigOf(hub)
@@ -337,19 +418,20 @@ export async function sigmaScreens({
   if (block === null) return unread(`Sigma is not set up in ${hub}: its grimoire.config.json has no sigma block (sigma setup --hub ${hub})`, shownConfig)
   const hubApps = sigmaAppsOf(hub, loaded.config, block)
   if (typeof hubApps === 'string') return unread(`the sigma block of ${shownConfig ?? configFile} is not valid: ${hubApps}`, shownConfig)
+  // where the apps' canvases live in the hub, as Sigma reads it (src/sigma/hub.ts)
+  const designRel = (sigmaString(block.design) ?? SIGMA_DESIGN_DEFAULT).replace(/\/+$/, '')
 
   const base = sigmaBaseOf(folder.recap)
-  const cli = sigmaString(env.REEL_SIGMA) ?? SIGMA_CLI
-  const screens = join(reelDir, 'screens')
   try {
     rmSync(screens, { recursive: true, force: true })
   } catch {
-    // an old copy left in place is never shown: the storyboard names only this run's pictures
+    // an old copy left in place is never shown: the storyboard names only this run's clips
   }
   const out: SigmaItem[] = []
+  const passApps: SigmaPassApp[] = []
+  const waiting: SigmaWaiting[] = []
   let gate: { release: () => void } | null = null
   let blocked: string | null = null // why no recapture can run in this call, once one could not
-  let shots = 0
   try {
     for (const app of hubApps.apps) {
       const none = (why: string, from: string | null = shownConfig) => out.push(item('not-read', `${app.name}: no before and after`, { missing: why, from }))
@@ -420,6 +502,11 @@ export async function sigmaScreens({
         renders()
         continue
       }
+      // the changes canvas has a place to go before anything is captured again
+      if (design === null) {
+        none(SIGMA_NO_DESIGN, null)
+        continue
+      }
 
       // the machine, then Sigma's gate, once for every app
       if (gate === null && blocked === null) {
@@ -438,7 +525,7 @@ export async function sigmaScreens({
         continue
       }
 
-      // the recapture, and its record; the board as it stood before tells a new state from one with no earlier picture
+      // the recapture, and its record; the board as it stood before tells a new state from one with no earlier tree
       const earlier = readJsonObject(join(app.captureDir, 'manifest.json'))
       const earlierStories = Array.isArray(earlier?.stories) ? earlier.stories.map(sigmaObject).filter((x): x is Json => x !== null) : null
       const started = Date.now()
@@ -462,14 +549,9 @@ export async function sigmaScreens({
       const manifest = readJsonObject(join(app.captureDir, 'manifest.json'))
       const stories = (Array.isArray(manifest?.stories) ? manifest.stories : []).map(sigmaObject).filter((s): s is Json => s !== null)
       const storyOf = (id: string, platform: string): Json | null => stories.find((s) => s.id === id && s.platform === platform) ?? null
-      const sourceOf = (folderName: string, hash: string, ext: string): string => join(app.captureDir, folderName, `${hash}.${ext}`)
-      /** Copies a picture or a clip beside the reel; throws on a file error, which the caller names. */
-      const copy = (folderName: string, hash: string, ext: string): string => {
-        mkdirSync(screens, { recursive: true })
-        copyFileSync(sourceOf(folderName, hash, ext), join(screens, `${hash}.${ext}`))
-        return `screens/${hash}.${ext}`
-      }
       const unchanged: string[] = []
+      const picks: CvPick[] = []
+      const failed: CvAppInput['failed'] = []
       // the record's states in the preview's order: what shows the change first is the first scene
       const order = answer.states.map((x) => sigmaString(sigmaObject(x)?.id))
       const rank = (s: Json): number => {
@@ -485,49 +567,32 @@ export async function sigmaScreens({
         const via = sigmaStrings(s.via)
         const reached = via.length ? `, reached by ${via.join(', ')}` : ''
         const status = sigmaString(s.status)
-        const before = sigmaImageOf(s.before)
-        const after = sigmaImageOf(s.after)
-        if (status !== 'captured' || after === null) {
+        const trees = sigmaObject(s.trees)
+        const treeBefore = sigmaString(trees?.before)
+        const treeAfter = sigmaString(trees?.after)
+        if (status !== 'captured' || treeAfter === null) {
           const failure = sigmaObject(storyOf(id, platform)?.failure)
           const reason = sigmaString(failure?.reason)
-          const cause = reason ? `${sigmaString(failure?.class) ? `${sigmaString(failure?.class)}: ` : ''}${reason}` : status === 'captured' ? 'Sigma recorded no picture after it' : `its capture is ${status ?? 'not known'}`
+          const cause = reason ? `${sigmaString(failure?.class) ? `${sigmaString(failure?.class)}: ` : ''}${reason}` : status === 'captured' ? 'Sigma recorded no tree after it' : `its capture is ${status ?? 'not known'}`
           out.push(item('capture-failed', text, { cause, from }))
+          failed.push({ title, platform, why: cause })
           continue
         }
-        if (s.changed === false || before?.hash === after.hash) {
+        if (s.changed === false) {
           unchanged.push(`${title} (${platform})`)
           continue
         }
-        // no earlier picture: a new state only when the board before the recapture held no such state
+        // no earlier tree: a new state only when the board before the recapture held no such state
         const was = earlierStories?.find((x) => x.id === id && x.platform === platform)
-        const isNew = before === null && earlierStories !== null && was === undefined
-        const kind = isNew ? 'new' : 'changed'
-        const detail = before !== null ? `changed${reached}` : isNew ? `a new state${reached}` : `no earlier picture${was ? ` (its last capture: ${sigmaString(was.status) ?? 'no status'})` : ''}${reached}`
-        const pictures = [after, ...(before === null ? [] : [before])]
-        if (pictures.some((p) => !existsSync(sourceOf('images', p.hash, 'png')))) {
-          out.push(item(kind, text, { detail, missing: `its pictures are not all in ${shownPath(join(app.captureDir, 'images'), root)}`, from }))
-          continue
-        }
-        const huge = pictures.map((p) => ({ hash: p.hash, bytes: sigmaBytes(sourceOf('images', p.hash, 'png')) })).find((p) => p.bytes > STILLS_MAX_BYTES)
-        if (huge) {
-          out.push(item(kind, text, { detail, missing: `its picture ${huge.hash}.png is over ${STILLS_MAX_BYTES / 1024 / 1024} MB (${huge.bytes} bytes): too large to show in a scene`, from }))
-          continue
-        }
+        const isNew = treeBefore === null && earlierStories !== null && was === undefined
+        const detail = treeBefore !== null ? `changed${reached}` : isNew ? `a new state${reached}` : `no earlier tree${was ? ` (its last capture: ${sigmaString(was.status) ?? 'no status'})` : ''}${reached}`
+        const pick: CvPick = { id, platform, title, treeBefore, isNew }
+        picks.push(pick)
         const clipHash = sigmaHashOf(sigmaObject(storyOf(id, platform)?.clip)?.hash)
-        let afterFile: string
-        let beforeFile: string | null
-        let clip: string | null
-        try {
-          afterFile = copy('images', after.hash, 'png')
-          beforeFile = before === null ? null : copy('images', before.hash, 'png')
-          clip = clipHash !== null && existsSync(sourceOf('clips', clipHash, 'mp4')) ? copy('clips', clipHash, 'mp4') : null
-        } catch (error) {
-          out.push(item(kind, text, { detail, missing: `its pictures could not be copied beside the reel: ${(error as Error).message}`, from }))
-          continue
-        }
-        const tall = pictures.some((p) => p.height > p.width * STILLS_PAN_RATIO)
-        shots += 1
-        out.push(item(kind, text, { detail, from, screen: { app: app.name, platform, state: id, title, before: beforeFile, after: afterFile, isNew, clip, tall, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null } }))
+        const clipFile = clipHash === null ? null : join(app.captureDir, 'clips', `${clipHash}.mp4`)
+        const waitingItem = item(isNew ? 'new' : 'changed', text, { detail, from })
+        out.push(waitingItem)
+        waiting.push({ item: waitingItem, key: `${app.name}/${platform}/${id}`, pick, clip: clipFile !== null && existsSync(clipFile) ? clipFile : null })
       }
       if (unchanged.length) out.push(item('unchanged', `${app.name}: ${sigmaCount(unchanged.length, 'state')} captured again, unchanged`, { detail: unchanged.join(', '), from }))
       const left = sigmaLeftOf(record)
@@ -539,10 +604,101 @@ export async function sigmaScreens({
         out.push(item('preview-left', `${app.name}: ${sigmaCount(left.length, 'more state')} reached, not captured again`, { detail: `the gate captures them before merge: a preview takes ${cap}${on === null ? '' : `, on ${on}`}. Left: ${named}`, from }))
       }
       renders()
+      if (picks.length > 0) passApps.push({ app: app.name, rel: `${designRel}/${app.name}`, picks, failed })
     }
   } finally {
     gate?.release()
   }
+  if (design === null) return out
+  // what the recapture found, kept for --drawn once the model pass drew the frames it left to draw
+  const pass: SigmaPass = { version: 1, hub, design, items: out, waiting: waiting.map((w) => ({ at: out.indexOf(w.item), key: w.key, pick: w.pick, clip: w.clip })), apps: passApps }
+  try {
+    mkdirSync(reelDir, { recursive: true })
+    writeFileSync(join(reelDir, SIGMA_PASS_FILE), `${JSON.stringify(pass, null, 2)}\n`)
+  } catch (error) {
+    log(`reel: what the recapture found could not be kept beside the reel, so --drawn cannot read it: ${(error as Error).message}`)
+  }
+  return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out, waiting, apps: passApps })
+}
+
+/**
+ * The changes canvas for the screens a recapture found, from main's canvas in git and the hub's as it
+ * stands (each frame drawn, or still to draw with its brief), written into `<design>/changes/`; each
+ * screen it shows drawn is a scene, its clip copied beside the reel. Returns the chapter's items.
+ */
+async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out, waiting, apps }: { hub: string; design: string; root: string; reelDir: string; screens: string; cli: string; env: NodeJS.ProcessEnv; log: (line: string) => void; out: SigmaItem[]; waiting: SigmaWaiting[]; apps: SigmaPassApp[] }): Promise<SigmaItem[]> {
+  try {
+    rmSync(screens, { recursive: true, force: true })
+  } catch {
+    // an old copy left in place is never shown: the storyboard names only this run's clips
+  }
+  // main's canvas from git, the branch's as the recapture left it, and the briefs of its frames still to draw
+  const canvasApps: CvAppInput[] = []
+  for (const app of apps) {
+    const main = cvFromGit(hub, app.rel)
+    // each brief as the chapter names a file: from the root when it lies inside it
+    const listed = await sigmaBriefs(cli, hub, app.app, env)
+    const briefs = typeof listed === 'string' ? listed : new Map([...listed].map(([state, brief]) => [state, brief === null ? null : shownPath(brief, root)]))
+    canvasApps.push({ ...app, main: typeof main === 'string' ? main : main.files, mainFrom: typeof main === 'string' ? null : main.from, branch: cvFromTree(join(hub, ...app.rel.split('/'))), briefs })
+  }
+  const dir = join(design, CHANGES_DIR)
+  // a run killed mid-write left the canvas beside its place: put right first, so its publish record is read
+  try {
+    cvRecover(dir)
+  } catch (error) {
+    log(`reel: the changes canvas's leftovers beside ${shownPath(dir, root)} could not be put right: ${(error as Error).message}`)
+  }
+  // an older changes canvas is never left to stand for this video out: with nothing to draw, it keeps its note only
+  if (canvasApps.length === 0 && !existsSync(dir)) return out
+
+  // the changes canvas, written once; each screen it draws is a scene
+  const canvas = changesCanvas(canvasApps, { at: new Date().toISOString(), synced: cvSyncedOf(dir) })
+  let wrote: string | null = null
+  try {
+    cvWriteFolder(dir, canvas.files, { warn: log })
+  } catch (error) {
+    wrote = `the changes canvas could not be written to ${shownPath(dir, root)}: ${(error as Error).message}`
+    log(`reel: ${wrote}`)
+  }
+  let shots = 0
+  const toDraw: string[] = []
+  for (const w of waiting) {
+    const outcome = canvas.outcomes.get(w.key)
+    if (outcome === undefined) continue
+    if (!outcome.shown) {
+      if (outcome.kind === 'component') w.item.kind = 'component'
+      w.item.missing = outcome.why
+      continue
+    }
+    if (wrote !== null) {
+      w.item.missing = wrote
+      continue
+    }
+    // a frame still to draw shows nothing of the change: a row, until the model pass draws it
+    if (outcome.toDraw) {
+      const brief = outcome.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${outcome.brief}`
+      w.item.missing = `its frame is still to draw (${brief}): run the model pass on it, then facts out again with --drawn`
+      toDraw.push(`reel: to draw: ${w.key.slice(0, w.key.indexOf('/'))}/${w.pick.id} (${w.pick.platform}): ${brief}`)
+      continue
+    }
+    let clip: string | null = null
+    if (w.clip !== null) {
+      try {
+        mkdirSync(screens, { recursive: true })
+        copyFileSync(w.clip, join(screens, basename(w.clip)))
+        clip = `screens/${basename(w.clip)}`
+      } catch (error) {
+        log(`reel: the clip of ${w.item.text} could not be copied beside the reel: ${(error as Error).message}`)
+      }
+    }
+    const outlined = outcome.outlined.length
+    if (outlined > 0) w.item.detail = `${w.item.detail ?? ''}; ${sigmaCount(outlined, 'element')} outlined`
+    shots += 1
+    const fromReel = (file: string): string => sigmaFromReel(reelDir, join(design, ...file.split('/')))
+    w.item.screen = { app: w.key.slice(0, w.key.indexOf('/')), platform: w.pick.platform, state: w.pick.id, title: w.pick.title, before: outcome.before === null ? null : fromReel(outcome.before), after: fromReel(outcome.after), outlined: outcome.outlined, isNew: w.pick.isNew, clip, tall: outcome.h > outcome.w * STILLS_PAN_RATIO, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null }
+  }
+  // the frames the session's model pass draws, then --drawn shows
+  if (toDraw.length > 0) for (const line of [...toDraw, `reel: draw ${toDraw.length === 1 ? 'it' : 'them'} with the sigma skill's model pass, then run facts out again with --drawn: it captures nothing, and shows the frames as drawn`]) log(line)
   return out
 }
 
@@ -556,8 +712,8 @@ export function sigmaScenes(items: readonly { id: string; screen?: SigmaShot }[]
     const s = i.screen
     if (!s || s.scene === null) return []
     placed[i.id] = s.scene
-    const empty = s.isNew ? 'Before: none, a new state' : 'Before: no earlier picture'
-    const stills: Scene = { kind: 'stills', id: s.scene, ...words, a: s.before ? { label: 'Before', image: s.before } : { label: empty }, b: { label: 'After', image: s.after }, ...(s.tall ? { hold: SIGMA_PAN_HOLD } : {}) }
+    const empty = s.isNew ? 'Before: none, a new screen' : "Before: not on main's canvas"
+    const stills: Scene = { kind: 'stills', id: s.scene, ...words, a: s.before ? { label: 'Before', canvas: s.before } : { label: empty }, b: { label: 'After', canvas: s.after }, ...(s.tall ? { hold: SIGMA_PAN_HOLD } : {}) }
     return s.clip ? [stills, { kind: 'clip', id: s.scene.replace('-shot-', '-motion-'), ...words, clip: s.clip }] : [stills]
   })
 }

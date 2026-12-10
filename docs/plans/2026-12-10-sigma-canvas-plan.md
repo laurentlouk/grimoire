@@ -71,6 +71,7 @@ Smallest first. Each slice's delta reach entries are listed by id.
 - Before and after per changed screen, the changed elements outlined from the tree diff, in `changes/`. "Show me the changes" publishes it, in a session only.
 - Blocked by S2 and S4.
 - **Done:** video out on the fake Sigma writes `changes/` with one before and after per changed screen. The video's screens come from it, and orchestrate's per-task chain is unchanged.
+- **After #283:** the before and the after are the model's drawings. The frames the recapture leaves to draw go through the model pass, then `facts out --drawn` (D5 as amended).
 - Delta: R17 to R20.
 
 ### S6. The board's picture pages retire; references come from the canvas

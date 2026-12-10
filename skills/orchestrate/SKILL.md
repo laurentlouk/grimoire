@@ -459,11 +459,16 @@ Video out tells the run as a video, made from its files after the recap. Make it
    - It prints a `reel: film:` line for each user flow the run reaches that has a UI test or a walk file, and no clip yet. Run each command as printed, one at a time, in the background. A native iOS film boots its simulator when it is shut down.
    - A clip older than the run's last landing is stale: it shows the app before the run's last change. Its flow stays a row, and its command is printed again. The files' times decide, so a run folder copied without them may ask for its films again.
    - Then run step 1 again: each filmed flow becomes a clip scene in "See it run". A film that fails names its error: report it, and its flow stays a row.
-   - When the workspace's `grimoire.config.json` has a `sigma` block, add `--sigma <workspace>`: the hub is the project root. "What changed on screen" then shows each changed state before and after, from Sigma's recapture on the run branch.
+   - When the workspace's `grimoire.config.json` has a `sigma` block, add `--sigma <workspace> --design <folder>`: the hub is the project root. "What changed on screen" then shows each changed screen before and after, from Sigma's recapture on the run branch.
+     - `<folder>` is the feature's design folder: the picked variant's `docs/prototypes/<id>/<variant>.design/` for a factory run, else the spec's `.design/` folder beside it. When the feature has none, give `<workspace>/.grimoire/reels/<runId>-out/design`.
+     - Facts out writes the changes canvas there, under `changes/`: main's drawing of each changed screen, from git, beside the branch's, with what changed outlined. The video's frames are drawn from it while it renders, then deleted.
+     - The recapture leaves each changed screen's frame "to draw". Facts out prints a `reel: to draw:` line for each, with its brief, and shows it as a row.
+     - When it prints them, run the sigma skill's model pass on those frames: steps 2 and 3 of "The model pass", one subagent per frame, all in one message. Each gets the header and `skills/sigma/draw.md`, verbatim.
+     - Then run step 1 once more with `--drawn` added. It captures nothing: it reads what the recapture found, and shows each frame as drawn. A frame still to draw stays a row.
      - The recapture is a preview (`--preview`): at most a dozen states on one device, in minutes. The scenes follow its order.
      - What the preview reached and did not capture is one row. The gate captures it before merge.
      - Each run with `--sigma` recaptures, so give it to one run only: the last one, whose facts go to the narrator.
-     - So the first run goes without it. Then run step 1 once more with it: after the films when there are any, else right away.
+     - So the first run goes without it. Then run step 1 once more with it: after the films when there are any, else right away. Then the model pass and `--drawn`, when it printed frames to draw.
 2. Dispatch the narrator once, as one Agent call:
    - `subagent_type: "general-purpose"`, `model: "sonnet"`;
    - the prompt: a header naming the plugin root, `<dir>/skeleton.json`, `<dir>/facts.json` and `<dir>/reel.json`, then `<plugin root>/skills/orchestrate/narrate.md`, verbatim.

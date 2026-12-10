@@ -33,6 +33,8 @@ test('a storyboard that breaks the schema is refused, with the field\'s path', (
     [(r) => (r.chapters = []), 'chapters: must hold at least 1 item'],
     [(r) => (r.chapters[1].scenes[5].a.image = 3), 'chapters[1].scenes[5].a.image: must be a non-empty string'],
     [(r) => delete r.chapters[1].scenes[5].b.label, 'chapters[1].scenes[5].b.label: is missing'],
+    [(r) => (r.chapters[1].scenes[5].a.canvas = 'changes/shop.home.before.dc.html'), 'chapters[1].scenes[5].a: has an image or a canvas, not both'],
+    [(r) => (r.chapters[1].scenes[5].b = { label: 'After', canvas: 'changes/home.png' }), 'chapters[1].scenes[5].b.canvas: must name an artboard, a .dc.html file'],
   ]
   for (const [breakIt, problem] of cases) {
     const raw = fixture()
@@ -89,6 +91,32 @@ test('a clip or a picture outside the storyboard\'s folder is refused, as writte
   assert.match(r.stderr, /chapters\[1\]\.scenes\[4\]\.clip: clips\/linked\.mp4 lies outside the storyboard's folder/)
   assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.image: \.\.\/shot\.png lies outside the storyboard's folder/)
   assert.equal(existsSync(path.join(dir, 'out')), false)
+})
+
+test('an artboard outside the storyboard\'s project, or missing, is refused; one in its project beside the reel holds', async () => {
+  // the storyboard is a reel's, <project>/.grimoire/reels/<id>/: its project holds the design folder
+  const project = temp('project')
+  const dir = path.join(project, '.grimoire', 'reels', 'run-out')
+  mkdirSync(dir, { recursive: true })
+  const changes = path.join(project, 'docs', 'specs', 'shop.design', 'changes')
+  mkdirSync(changes, { recursive: true })
+  writeFileSync(path.join(changes, 'shop.home.after.dc.html'), '<x-dc><div></div></x-dc>')
+  const outside = temp('outside')
+  writeFileSync(path.join(outside, 'board.dc.html'), '<x-dc><div></div></x-dc>')
+  const raw = fixture()
+  raw.chapters[1].scenes[5].a = { label: 'Before', canvas: path.join(outside, 'board.dc.html') }
+  raw.chapters[1].scenes[5].b = { label: 'After', canvas: '../../../docs/specs/shop.design/changes/missing.dc.html' }
+  writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(raw))
+  const r = await runCli(['render', path.join(dir, 'reel.json'), path.join(dir, 'out', 'reel.mp4')], renderEnv({ REEL_CHROME: path.join(dir, 'no-chrome') }))
+  assert.equal(r.code, 2)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.a\.canvas: \/\S+\/board\.dc\.html lies outside the storyboard's project/)
+  assert.match(r.stderr, /chapters\[1\]\.scenes\[5\]\.b\.canvas: no such file \S+missing\.dc\.html/)
+  assert.equal(existsSync(path.join(dir, 'out')), false)
+  // the reel's own artboard, from its project's design folder, is planned as a side to draw
+  raw.chapters[1].scenes[5].a = { label: 'Before: none, a new screen' }
+  raw.chapters[1].scenes[5].b = { label: 'After', canvas: '../../../docs/specs/shop.design/changes/shop.home.after.dc.html' }
+  const planned = reel.planScenes(reel.checkReel(raw).reel, dir).find((t) => t.path === 'chapters[1].scenes[5]')
+  assert.deepEqual(planned.stills, [{ slot: 'b', file: '', canvas: path.join(changes, 'shop.home.after.dc.html') }])
 })
 
 test('a title scene\'s prompt is data: a non-empty string, typed live; a storyboard without one still holds', () => {

@@ -2,14 +2,17 @@
 // script, never a model), skeleton.json (the storyboard with every data field filled and the words
 // empty, for the narrator) and cards.json (every item under its chapter, for the review page).
 //
-//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]
+//   reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]
 //      → <root>/.grimoire/reels/<runId>-out/{facts,skeleton,cards}.json (root: the cwd by default; the
 //        recap: <root>/.grimoire/changes/<runId>/recap.json when it exists). Each item keeps its cause
 //        and the file it came from. What the run folder lacks (result.json, preview.json, the recap,
 //        the transcripts, the journal's causes) is said where it is missing. With --sigma, "What
-//        changed on screen" comes from Sigma's recapture on the run branch (sigma-screens.ts), its
-//        pictures and clips copied under screens/. Exit 0 when written, 2 on a bad call or a folder
-//        that is no run.
+//        changed on screen" comes from Sigma's recapture on the run branch (sigma-screens.ts): the
+//        changes canvas, written into the feature's design folder (--design, inside the root) under
+//        changes/, its clips copied under screens/. A changed screen whose frame is still to draw is
+//        printed (`reel: to draw:`): once the model pass drew it, --drawn writes the canvas and the
+//        facts again from the frames as drawn, and captures nothing. Exit 0 when written, 2 on a bad
+//        call or a folder that is no run.
 //
 // The classification (spec D10) is outFacts, one pure function of the folder as read. Each task's
 // start and end are its implementer's first and last message (its impl and fix dispatches, from the
@@ -21,7 +24,7 @@
 // plan, as html scenes with the drawing inline; a run with no delta has none.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { flowClipScenes, flowRead, flowSeeItRun, flowShell } from './flows.ts'
+import { flowClipScenes, flowOutside, flowRead, flowSeeItRun, flowShell } from './flows.ts'
 import type { FlowFacts } from './flows.ts'
 import { RUN_FILES, readJsonObject, readRunFolder, shownPath } from './run-folder.ts'
 import type { Json, LandedRecord, RunFolder } from './run-folder.ts'
@@ -806,7 +809,7 @@ const OUT_MARK: Record<string, Mark> = {
   'kept-unplanned': 'extra', unplanned: 'extra', 'outside-declared': 'extra',
   'built-differently': 'other', 'not-built': 'missing', 'task-not-done': 'missing', replanned: 'other',
   'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other', 'polish-fixed': 'done',
-  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other',
+  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other', component: 'other',
   film: 'done', 'not-reached': 'other',
   drawing: 'other', 'no-drawing': 'missing',
 }
@@ -1026,15 +1029,26 @@ const writeJsonAtomic = (file: string, value: unknown): void => {
   renameSync(`${file}.part`, file)
 }
 
-export const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]'
+export const FACTS_USAGE = 'reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]'
 
 /** `reel facts out …` (argv after `facts out`). `wait`: the wait on the machine before a recapture. Resolves to the exit code. */
 export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(), log = (line: string) => process.stderr.write(`${line}\n`), wait }: { cwd?: string; log?: (line: string) => void; wait?: () => Promise<number | null> } = {}): Promise<number> {
   const opts: Record<string, string> = {}
+  let drawn = false
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]!
     const value = argv[i + 1]
-    if (!['--run', '--recap', '--root', '--sigma'].includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
+    // --drawn is a switch: the frames the model pass drew since the last facts out with --sigma
+    if (flag === '--drawn') {
+      if (drawn) {
+        log(`reel: --drawn is given twice\nusage: ${FACTS_USAGE}`)
+        return 2
+      }
+      drawn = true
+      i -= 1
+      continue
+    }
+    if (!['--run', '--recap', '--root', '--sigma', '--design'].includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
       log(`reel: ${value === undefined || value.startsWith('--') ? `${flag} needs a value` : opts[flag] !== undefined ? `${flag} is given twice` : `${flag} is not an option of facts out`}\nusage: ${FACTS_USAGE}`)
       return 2
     }
@@ -1055,6 +1069,19 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
     log(`reel: --sigma ${opts['--sigma']}: no such folder`)
     return 2
   }
+  const design = opts['--design'] ? resolve(cwd, opts['--design']) : null
+  if (design && !hub) {
+    log(`reel: --design is read with --sigma: the changes canvas comes from Sigma's recapture\nusage: ${FACTS_USAGE}`)
+    return 2
+  }
+  if (drawn && !design) {
+    log(`reel: --drawn is read with --sigma and --design: it draws the changes canvas again from the frames the model pass drew\nusage: ${FACTS_USAGE}`)
+    return 2
+  }
+  if (design && (flowOutside(design, root) || (existsSync(design) && !statSync(design).isDirectory()))) {
+    log(`reel: --design ${opts['--design']}: a folder inside the root (${root}), where the render can read its artboards`)
+    return 2
+  }
   let folder: RunFolder
   try {
     folder = await readRunFolder(resolve(cwd, opts['--run']), { root, recap })
@@ -1072,7 +1099,7 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
     }
   })()
   const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))), since: landedAt })
-  const screens = await sigmaScreens({ hub, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
+  const screens = await sigmaScreens({ hub, design, drawn, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
   // the recap's drawings, beside it (where run-folder.ts reads the recap), kept in the reel's own folder
   rmSync(join(dir, DRAWINGS_DIR), { recursive: true, force: true })
   const drawings = folder.recap ? readDrawings(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, what: 'the recap' }) : []

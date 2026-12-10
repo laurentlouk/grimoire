@@ -9,7 +9,8 @@
 // plays in its beat's time only, its screen fitted above the strip and its corners rounded; its
 // first frame waits in the screen before it plays, and its last stays after. A stills scene rings what
 // changed, and its report says where, or why there is no ring. A clip right after its stills plays
-// in the after's frame. It drives a browser and an
+// in the after's frame. An artboard side is drawn as the render starts: a tall one under Chrome's
+// texture limit, one that cannot be drawn an empty frame, one that reaches the network a failure. It drives a browser and an
 // encoder: it runs alone, after the other test files (scripts/run-tests.mjs, SERIAL).
 //   Run:  node tools/reel/tests/render.test.mjs
 import { test } from 'node:test'
@@ -412,6 +413,64 @@ test('a stills scene rings what changed: the page compares the two pictures and 
   assert.ok(accentIn(out, end(first), [640, 360], [262, 112, 66, 46]) > 40, 'the ring is drawn around what changed')
   assert.equal(accentIn(out, end(first), [640, 360], [275, 125, 40, 20]), 0, 'the ring leaves what changed in view')
   for (const s of rest) assert.equal(accentIn(out, end(s), [640, 360], [14, 36, 612, 266]), 0, `scene ${s.n} has no ring`)
+})
+
+test("an artboard a model drew: its helmet's styles go to the head, its frame is measured, and nothing is mounted or run", { skip: needs(CHROME !== null, 'a Chrome (or REEL_CHROME)'), timeout: 120000 }, async () => {
+  const dir = temp('artboard-frame')
+  const frame = '<div data-sigma-state="home" style="width: 300px; height: 500px"><p data-sigma-ref="sigma://shop/ios/home#0.0" data-sigma-changed="changed">Total</p></div>'
+  writeFileSync(
+    path.join(dir, 'board.dc.html'),
+    `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>A</title>\n</head>\n<body>\n<x-dc>\n<helmet>\n<style>\nbody{margin:0}\n${reel.CV_OUTLINE_CSS}\n</style>\n</helmet>\n${frame}\n</x-dc>\n<script type="text/x-dc" data-dc-script>class Component extends DCLogic { renderVals() { document.title = 'ran'; return {} } }</script>\n</body>\n</html>\n`,
+  )
+  const browser = await reel.Browser.launch(CHROME, { offline: true })
+  try {
+    const page = await browser.newPage(320, 180)
+    await page.goto(pathToFileURL(path.join(dir, 'board.dc.html')).href)
+    assert.deepEqual(await page.eval(reel.ARTBOARD_SCRIPT), { w: 300, h: 500 })
+    const drawn = await page.eval(`({ title: document.title, helmets: document.querySelectorAll('helmet').length, head: [...document.head.querySelectorAll('style')].map((s) => s.textContent.trim()), outline: getComputedStyle(document.querySelector('p')).outlineStyle })`)
+    assert.deepEqual(drawn, { title: 'A', helmets: 0, head: [`body{margin:0}\n${reel.CV_OUTLINE_CSS}`], outline: 'solid' })
+  } finally {
+    await browser.close()
+  }
+})
+
+test('an artboard is drawn as the render starts: a tall one under Chrome\'s limit, one that cannot be drawn an empty frame, one that reaches the network fails the render', { skip, timeout: 240000 }, async () => {
+  // twice its size, less for an artboard whose double would pass 16,000 px
+  assert.deepEqual([reel.artboardScale(844), reel.artboardScale(8000), reel.artboardScale(9000)], [2, 2, 16000 / 9000])
+  const dir = temp('artboards')
+  const artboard = (name, body) => writeFileSync(path.join(dir, name), `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>A</title>\n</head>\n<body>\n<x-dc>\n${body}\n</x-dc>\n</body>\n</html>\n`)
+  artboard('tall.dc.html', '<div style="width: 100px; height: 9000px; background-color: #d9e8f5"></div>')
+  artboard('bad.dc.html', '')
+  artboard('net.dc.html', '<div style="width: 100px; height: 100px"><img src="https://example.invalid/x.png" alt=""></div>')
+  const write = (a, b) => writeFileSync(path.join(dir, 'reel.json'), JSON.stringify({ title: 'Artboards', fps: 10, width: 640, height: 360, chapters: [{ id: 'screens', title: 'What changed', scenes: [{ kind: 'stills', heading: 'Changed', a: { label: 'Before', canvas: a }, b: { label: 'After', canvas: b } }] }] }))
+
+  write('tall.dc.html', 'bad.dc.html')
+  const out = path.join(dir, 'artboards.mp4')
+  const r = await runCli(['render', path.join(dir, 'reel.json'), out], renderEnv({ REEL_KEEP_WORK: '1' }))
+  assert.equal(r.code, 0, r.stderr)
+  const work = /the work folder is kept: (\S+)/.exec(r.stderr)?.[1]
+  assert.ok(work, r.stderr)
+  try {
+    // the tall artboard's picture: 9,000 px drawn at 16000/9000, so 16,000 px tall at most
+    const png = readFileSync(path.join(work, 'canvas', '00-a.png'))
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [178, 16000])
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+  // the bad one: an empty frame that says why, logged, a fallback in the report, and no ring
+  assert.match(r.stderr, /reel: chapters\[0\]\.scenes\[0\]\.b\.canvas \(\S+bad\.dc\.html\) could not be drawn, an empty frame instead: .*not an artboard/)
+  const report = JSON.parse(readFileSync(`${out}.report.json`, 'utf8'))
+  assert.deepEqual(report.fallbacks.map((f) => [f.what, f.used]), [['chapters[0].scenes[0].b.canvas', 'an empty frame']])
+  assert.match(report.fallbacks[0].why, /not an artboard/)
+  assert.deepEqual(report.scenes[0].ring, { why: 'an artboard could not be drawn' })
+
+  // one that reaches the network stops the render, and writes no video
+  write('net.dc.html', 'tall.dc.html')
+  const blocked = path.join(dir, 'blocked.mp4')
+  const n = await runCli(['render', path.join(dir, 'reel.json'), blocked], renderEnv())
+  assert.notEqual(n.code, 0)
+  assert.match(n.stderr, /chapters\[0\]\.scenes\[0\]\.a\.canvas \(\S+net\.dc\.html\) tried to reach the network, and was blocked: https:\/\/example\.invalid\/x\.png/)
+  assert.ok(!existsSync(blocked))
 })
 
 /** The box around the pixels `is` picks in a frame, [x, y, w, h]; null when there are none. */

@@ -15,6 +15,7 @@
 // and its cursor rings what changed. Its clips start once the push is done. A clip right after a
 // stills scene of its chapter plays in the after's place: no move and no lead-in. Two different
 // screens in one stills scene (`ring: false`) wipe the same way, with no cursor, and no clip takes their place.
+import { stillShown } from './types.ts'
 import type { Part, Scene, Timed } from './types.ts'
 
 export const FPS = 30
@@ -219,7 +220,7 @@ function headingOf(scene: Scene): string | null {
  * beat (layout). Never after two different screens (`ring: false`): the clip need not be the second's.
  */
 const followsStills = (t: Pick<Timed, 'scene' | 'chapter'>, prev: Pick<Timed, 'scene' | 'chapter'> | undefined): boolean =>
-  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && prev.scene.b.image !== undefined && prev.scene.ring !== false
+  t.scene.kind === 'clip' && prev !== undefined && prev.chapter === t.chapter && prev.scene.kind === 'stills' && stillShown(prev.scene.b) && prev.scene.ring !== false
 /** A clip in its still's place, once laid out: a clip with no move into its beat. */
 export const inPlace = (t: Pick<Timed, 'scene' | 'moves'>): boolean => t.scene.kind === 'clip' && !t.moves
 
@@ -238,8 +239,8 @@ function screenReveals(t: Pick<Timed, 'scene' | 'moves'>, heading: string): Reve
   const lastWord = words.at(-1)
   const push = lastWord === undefined ? 0 : round3(lastWord + WORD_RISE + LEAD_HOLD)
   const headingIn = round3(push + PUSH_IN)
-  const wipe = s.kind === 'stills' && s.a.image !== undefined ? round3(headingIn + BEFORE_HOLD) : null
-  const cursor = wipe !== null && s.kind === 'stills' && s.b.image !== undefined && s.ring !== false ? round3(wipe + WIPE + CURSOR_AFTER) : null
+  const wipe = s.kind === 'stills' && stillShown(s.a) ? round3(headingIn + BEFORE_HOLD) : null
+  const cursor = wipe !== null && s.kind === 'stills' && stillShown(s.b) && s.ring !== false ? round3(wipe + WIPE + CURSOR_AFTER) : null
   const done = cursor !== null ? round3(cursor + CURSOR_MOVE + RING_IN) : wipe !== null ? round3(wipe + WIPE) : headingIn
   return { ...none, words, headingIn, done, push, wipe, cursor }
 }

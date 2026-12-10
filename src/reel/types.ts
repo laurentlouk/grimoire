@@ -38,8 +38,15 @@ export type FlowScene = Base & { kind: 'flow'; label?: string; heading: string; 
 export type Clip = { label: string; clip: string }
 export type CompareScene = Base & { kind: 'compare'; label?: string; heading: string; a: Clip; b: Clip }
 export type ClipScene = Base & { kind: 'clip'; label?: string; heading: string; clip: string; notes?: string[] }
-/** One side of a stills scene: its label, and its picture (a PNG, from the storyboard's folder). No image: an empty frame, its label saying why. */
-export type Still = { label: string; image?: string }
+/**
+ * One side of a stills scene: its label, and its picture: a PNG from the storyboard's folder, or an
+ * artboard of a Claude Design canvas (`.dc.html`, from the storyboard's folder, inside its project),
+ * drawn into a picture while the video renders, then deleted. Neither: an empty frame, its label saying why.
+ */
+export type Still = { label: string; image?: string; canvas?: string }
+
+/** Whether a stills side shows a picture: a PNG, or an artboard drawn into one. */
+export const stillShown = (still: Still): boolean => still.image !== undefined || still.canvas !== undefined
 /**
  * Two pictures: a screen before and after a change, or one state in A and in B. `ring: false`: two
  * different screens, one after the other: nothing is compared or ringed, and a clip after them gets its own beat.
@@ -81,7 +88,7 @@ export type Timed = {
   voiceSec: number // how long the line lasts: its wav, or its reading time when silent
   parts: Part[] // when each sentence is spoken
   clips: { slot: string; file: string; sec: number; w?: number; h?: number; first?: string; last?: string }[] // w, h: the clip's picture, once probed; first, last: its first and last frames, as JPEG files, once the render has made them
-  stills?: { slot: string; file: string }[] // a stills scene's pictures, from the storyboard's folder: the page carries them
+  stills?: { slot: string; file: string; canvas?: string; why?: string }[] // a stills scene's pictures, from the storyboard's folder: the page carries them; canvas: the artboard its picture is drawn from, as the render starts; why: why it could not be
   frames: number // the scene's length in frames, its chapter's title beat included when it opens the chapter
   start: number // its first frame in the reel
   lead: number // the frames of its chapter's title beat, before its own beat: its chapter's first scene only, else 0
@@ -165,7 +172,12 @@ const voiceId: Field = (value, at, out) => {
 }
 const personaField = shape({ id: text, name: text, role: text, voice: voiceId, color: text }, { speed: numberIn(0.5, 2) })
 const clipField = shape({ label: text, clip: text })
-const stillField = shape({ label: text }, { image: text })
+const stillShape = shape({ label: text }, { image: text, canvas: text })
+const stillField: Field = (value, at, out) => {
+  stillShape(value, at, out)
+  if (isRecord(value) && value.image !== undefined && value.canvas !== undefined) out.push(`${at}: has an image or a canvas, not both`)
+  if (isRecord(value) && typeof value.canvas === 'string' && !value.canvas.endsWith('.dc.html')) out.push(`${at}.canvas: must name an artboard, a .dc.html file`)
+}
 const sceneBase = { id: text, persona: text, say: text, hold: numberIn(0, 600) }
 
 /** Each scene kind's fields: required, then optional (the base's `id`, `persona`, `say` and `hold` are optional everywhere). */

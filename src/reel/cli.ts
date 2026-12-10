@@ -33,10 +33,12 @@
 //  node tools/reel/reel.mjs film ios --project <path> --scheme <name> --test <flow test> --device <name> --out <clip.mp4>
 //      → a native iOS app's user flow, filmed on the simulator while its UI test replays it (film.ts).
 //
-//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]
+//  node tools/reel/reel.mjs facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder>]
 //      → video out's facts.json, skeleton.json and cards.json, from a finished run (facts-out.ts). With
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
-//        the wait on the machine and on Sigma's gate lock.
+//        the wait on the machine and on Sigma's gate lock: the changes canvas, written into the design
+//        folder under changes/ (changes-canvas.ts). A stills side that names an artboard (`canvas`) is
+//        drawn into a picture as the render starts, and deleted with its work folder.
 //
 //  node tools/reel/reel.mjs facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]
 //      → video in's facts.json, skeleton.json and cards.json, from a prototype folder (facts-in.ts). With
@@ -79,14 +81,16 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkBeforeRender, checkCommand, checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine } from './check.ts'
 import { Browser, findChrome, sigmaBrowsersDir } from './chrome.ts'
+import type { Page } from './chrome.ts'
 import { dropPath, holdChild, holdPath, killNow, stopAll, stopOnSignals, stopping } from './held.ts'
 import { FACES_SCRIPT, LOOK_USAGE, contrastOf, faceFallbacks, lchOf, lookMain, lookOfCatalog, lookReport, noteFaces, readLook, setOf } from './look.ts'
 import type { WornLook } from './look.ts'
-import { GRIMOIRE_LOOK, NO_RING, RING_CELL, RING_NOISE, RING_THRESHOLD, RING_WHOLE, SCREEN_RADIUS, chapterHtml, lookCss } from './scenes.ts'
+import { ARTBOARD_NOT_DRAWN, ARTBOARD_SCRIPT, GRIMOIRE_LOOK, NO_RING, RING_CELL, RING_NOISE, RING_THRESHOLD, RING_WHOLE, SCREEN_RADIUS, chapterHtml, lookCss } from './scenes.ts'
 import type { Ring } from './scenes.ts'
 import { stage } from './stage.ts'
 import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, inPlace, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
+import { CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, changesCanvas, cvOutline, cvPidAlive, cvRecover, cvWriteFolder } from './changes-canvas.ts'
 import { factsInMain } from './facts-in.ts'
 import { DRAWING_CSS, OUT_DRAWINGS, factsOutMain, lightForm, rowLine } from './facts-out.ts'
 import { flowOutside } from './flows.ts'
@@ -183,8 +187,10 @@ export {
   wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
+// the changes canvas's parts, for their tests
+export { ARTBOARD_SCRIPT, CV_NOTHING, CV_OUTLINE_CSS, CV_PAIR_CAP, changesCanvas, cvOutline, cvPidAlive, cvRecover, cvWriteFolder }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub> --design <folder> [--drawn]]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void
@@ -363,7 +369,8 @@ export function planScenes(reel: Reel, base: string): Timed[] {
       const clips: Timed['clips'] = []
       if (scene.kind === 'compare') clips.push({ slot: 'a', file: resolve(base, scene.a.clip), sec: 0 }, { slot: 'b', file: resolve(base, scene.b.clip), sec: 0 })
       if (scene.kind === 'clip') clips.push({ slot: 'clip', file: resolve(base, scene.clip), sec: 0 })
-      const stills = scene.kind === 'stills' ? [{ slot: 'a', image: scene.a.image }, { slot: 'b', image: scene.b.image }].flatMap(({ slot, image }) => (image === undefined ? [] : [{ slot, file: resolve(base, image) }])) : []
+      // an artboard's picture is drawn into the render's work folder as the render starts (drawArtboards)
+      const stills = scene.kind === 'stills' ? [{ slot: 'a', side: scene.a }, { slot: 'b', side: scene.b }].flatMap(({ slot, side }) => (side.image !== undefined ? [{ slot, file: resolve(base, side.image) }] : side.canvas !== undefined ? [{ slot, file: '', canvas: resolve(base, side.canvas) }] : [])) : []
       const persona = personas.find((p) => p.id === scene.persona)
       out.push({ n: out.length, chapter: c, path: `chapters[${c}].scenes[${s}]`, scene, ...(persona ? { persona } : {}), voiceSec: 0, parts: [], clips, ...(stills.length ? { stills } : {}), frames: 0, start: 0, lead: 0, moves: false, settled: 0 })
     }),
@@ -376,6 +383,60 @@ const clipPath = (t: Timed, slot: string): string => `${t.path}.${t.scene.kind =
 /** A clip's and a picture's path as the storyboard writes it. */
 const clipOf = (t: Timed, slot: string): string => (t.scene.kind === 'compare' ? t.scene[slot === 'a' ? 'a' : 'b'].clip : t.scene.kind === 'clip' ? t.scene.clip : '')
 const imageOf = (t: Timed, slot: string): string => (t.scene.kind === 'stills' ? (t.scene[slot === 'a' ? 'a' : 'b'].image ?? '') : '')
+const canvasOf = (t: Timed, slot: string): string => (t.scene.kind === 'stills' ? (t.scene[slot === 'a' ? 'a' : 'b'].canvas ?? '') : '')
+
+/**
+ * The project a storyboard belongs to: the folder that holds its `.grimoire/reels/<id>/`, else the
+ * storyboard's own folder. An artboard is read from inside it: the changes canvas lives in the
+ * feature's design folder, beside the reel's.
+ */
+export function projectOf(base: string): string {
+  const reels = dirname(base)
+  return basename(reels) === 'reels' && basename(dirname(reels)) === '.grimoire' ? dirname(dirname(reels)) : base
+}
+
+/** The tallest picture an artboard is drawn into, in pixels: under Chrome's texture limit (about 16,384). */
+export const ARTBOARD_MAX_PX = 16000
+/** The scale an artboard `h` px tall is drawn at: twice its size, less when that would pass ARTBOARD_MAX_PX. */
+export const artboardScale = (h: number): number => Math.min(2, ARTBOARD_MAX_PX / h)
+
+/** An artboard's picture: drawn in `page` from its file, as the canvas draws it (ARTBOARD_SCRIPT), at artboardScale. */
+async function drawArtboard(page: Page, file: string): Promise<Buffer> {
+  await page.send('Emulation.setDeviceMetricsOverride', { width: PAGE_WIDTH, height: PAGE_HEIGHT, deviceScaleFactor: 2, mobile: false })
+  await page.goto(pathToFileURL(file).href)
+  const size = await page.eval<{ w: number; h: number }>(ARTBOARD_SCRIPT)
+  if (!(size.w > 0 && size.h > 0)) throw new Error('its artboard has no size')
+  await page.send('Emulation.setDeviceMetricsOverride', { width: size.w, height: size.h, deviceScaleFactor: artboardScale(size.h), mobile: false })
+  const { data } = await page.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: size.w, height: size.h, scale: 1 } })
+  return Buffer.from(String(data), 'base64')
+}
+
+/**
+ * Draws each stills side's artboard into a picture under `<work>/canvas/` (spec D5 of the sigma-canvas
+ * design): the frames come from the canvas while the video renders, and go with the work folder.
+ * One that cannot be drawn is an empty frame that says why, logged and reported as a fallback. An
+ * artboard that reaches the network fails the render, as a scene would.
+ */
+async function drawArtboards(browser: Browser, scenes: readonly Timed[], work: string, log: Log, fallbacks: Fallback[]): Promise<void> {
+  const sides = scenes.flatMap((t) => (t.stills ?? []).filter((k) => k.canvas !== undefined).map((k) => ({ t, k })))
+  if (sides.length === 0) return
+  mkdirSync(join(work, 'canvas'), { recursive: true })
+  const page = await browser.newPage(PAGE_WIDTH, PAGE_HEIGHT)
+  for (const { t, k } of sides) {
+    const file = join(work, 'canvas', `${pad2(t.n)}-${k.slot}.png`)
+    try {
+      writeFileSync(file, await drawArtboard(page, k.canvas ?? ''))
+      k.file = file
+    } catch (error) {
+      const why = (error as Error).message.split('\n')[0] ?? ''
+      k.why = `${ARTBOARD_NOT_DRAWN}: ${why}`
+      log(`reel: ${t.path}.${k.slot}.canvas (${k.canvas}) could not be drawn, an empty frame instead: ${why}`)
+      fallbacks.push({ what: `${t.path}.${k.slot}.canvas`, used: 'an empty frame', why })
+    }
+    if (browser.network.length > 0) throw new Error(`${t.path}.${k.slot}.canvas (${k.canvas}) tried to reach the network, and was blocked: ${browser.network.join(', ')}. An artboard loads nothing from the network.`)
+  }
+  await page.send('Page.close').catch(() => {})
+}
 
 type Slot = { name: string; x: number; y: number; w: number; h: number }
 
@@ -415,7 +476,13 @@ export async function render(reelFile: string, outArg: string, { env = process.e
   const scenes = planScenes(reel, base)
   // a clip or a picture is read from the storyboard's folder, never from outside it, as written or through a link
   const fileProblem = (field: string, raw: string, file: string): string[] => (flowOutside(file, base) ? [`${field}: ${raw} lies outside the storyboard's folder`] : existsSync(file) ? [] : [`${field}: no such file ${file}`])
-  const refused = scenes.flatMap((t) => [...t.clips.flatMap((k) => fileProblem(clipPath(t, k.slot), clipOf(t, k.slot), k.file)), ...(t.stills ?? []).flatMap((k) => fileProblem(`${t.path}.${k.slot}.image`, imageOf(t, k.slot), k.file))])
+  // an artboard is read from the storyboard's project (projectOf), never outside it
+  const project = projectOf(base)
+  const canvasProblem = (field: string, raw: string, file: string): string[] => (flowOutside(file, project) ? [`${field}: ${raw} lies outside the storyboard's project (${project})`] : existsSync(file) ? [] : [`${field}: no such file ${file}`])
+  const refused = scenes.flatMap((t) => [
+    ...t.clips.flatMap((k) => fileProblem(clipPath(t, k.slot), clipOf(t, k.slot), k.file)),
+    ...(t.stills ?? []).flatMap((k) => (k.canvas !== undefined ? canvasProblem(`${t.path}.${k.slot}.canvas`, canvasOf(t, k.slot), k.canvas) : fileProblem(`${t.path}.${k.slot}.image`, imageOf(t, k.slot), k.file))),
+  ])
   if (refused.length > 0) {
     log(`reel: ${reelFile} is refused:\n  ${refused.join('\n  ')}`)
     return 2
@@ -473,6 +540,7 @@ export async function render(reelFile: string, outArg: string, { env = process.e
     let chromeVersion = ''
     try {
       chromeVersion = await browser.version()
+      await drawArtboards(browser, scenes, work, log, fallbacks)
       const page = await browser.newPage(PAGE_WIDTH, PAGE_HEIGHT)
       for (const [c, own] of chapters.entries()) {
         const id = pad2(c)
