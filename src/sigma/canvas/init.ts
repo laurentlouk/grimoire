@@ -30,7 +30,7 @@ import path from 'node:path'
 import { createFsStore } from '../capture/store.ts'
 import type { StoryResult } from '../capture/types.ts'
 import { readCaptureManifest } from '../generator/site.ts'
-import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
+import { lockBlockedMessage, processAlive, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
@@ -131,15 +131,20 @@ function initSizeOf(dir: string): { files: number; bytes: number } {
 /**
  * What a run stopped mid-write left beside `target`: a half-written `.<name>.writing-*` folder is
  * removed; when `target` is gone and a `.<name>.old-*` folder holds it, it is put back first (the
- * first by name), and any other old copy removed.
+ * first by name), and any other old copy removed. A leftover named after a process that still runs
+ * (`isAlive`) is another run's write in progress: it is left alone, never put back or removed.
  */
-function initRecover(target: string): void {
+function initRecover(target: string, isAlive: (pid: number) => boolean): void {
   const parent = path.dirname(target)
   const name = path.basename(target)
   if (!existsSync(parent)) return
+  const dead = (entry: string, prefix: string): boolean => {
+    const pid = Number(entry.slice(prefix.length).split('-')[0])
+    return !(Number.isInteger(pid) && pid > 0 && isAlive(pid))
+  }
   const left = readdirSync(parent).sort()
-  for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
-  const olds = left.filter((entry) => entry.startsWith(`.${name}.old-`))
+  for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`) && dead(entry, `.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
+  const olds = left.filter((entry) => entry.startsWith(`.${name}.old-`) && dead(entry, `.${name}.old-`))
   const [first] = olds
   if (!existsSync(target) && first !== undefined) renameSync(path.join(parent, first), target)
   for (const entry of olds) rmSync(path.join(parent, entry), { recursive: true, force: true })
@@ -216,7 +221,7 @@ function carriedThrough(app: HubApp, design: string, only: readonly string[]): {
 async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
   const { capture, log, now } = options
   // A run that stopped while it swapped the folder in left it beside its place: put right first.
-  initRecover(path.join(hub.design, app.name))
+  initRecover(path.join(hub.design, app.name), options.isAlive ?? processAlive)
   const version = await codeVersionOf(app, hub.hub)
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
