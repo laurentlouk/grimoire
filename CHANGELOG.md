@@ -7,10 +7,13 @@ Roast's closing sweep looked at what a design changes. A design that puts a new 
 - **`skills/roast/SKILL.md`,** "Sweep what the design reaches": the sweep also covers each existing path the design gives a new caller, and that is a third kind of hit that needs more than "it still runs". The new "A new caller reaches the path it calls":
   1. read the path end to end, with the cascades it triggers;
   2. list what the old caller's flow guarantees that the path never checks (call order, values never reused, fields always sent, filters, client-side limits);
-  3. record each as a `reach` hit, `unaffected` only when the new caller keeps it too, otherwise `change` with the check in the path itself;
+  3. record each as its own `reach` entry, the guarantee in its `guarantee` field, `unaffected` only when the new caller keeps it too, otherwise `change` with the check in the path itself;
   4. put the stored data a check needs (an index) in the delta at design time.
+- **A reach entry's `guarantee`** (`tools/graph/lib/reach-change.mjs`): optional, a non-empty string, validated with the delta and printed in `graph_changes`'s Reach part before the entry's `why`. The delta's header comment and `tools/graph/README.md` name it.
 
-**Evals:** `roast` 12 (a bulk tool on existing create and delete endpoints: the endpoints are read end to end, the web app's guarantees listed, each a `change` reach hit with the check in the server, and the index it needs in the delta's data).
+**Tests:** `tools/graph/tests/reach-change.test.mjs`: an entry with a guarantee validates, an empty or non-string one is refused, the unknown-key message lists it, and the Reach part prints it.
+
+**Evals:** `roast` 12 (a bulk tool on existing create and delete endpoints: the endpoints are read end to end, the web app's guarantees listed, each its own `change` reach entry with its `guarantee` and the check in the server, and the index it needs in the delta's data).
 
 ## 0.102.0 — delta: an attribute that fails its check says what it takes
 
