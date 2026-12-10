@@ -142,6 +142,9 @@ export function cvFrame(html: string, state: string): { html: string; toDraw: bo
 /** How many frames an artboard holds: more than one on a sheet, a page past the canvas's file cap. */
 const cvFrameCount = (html: string): number => (html.match(/<div\s[^>]*\bdata-sigma-state="/gi) ?? []).length
 
+/** Whether an artboard holds a frame still to draw: the mark in a frame's opening tag, never in text that reads like one. */
+export const cvWaits = (html: string): boolean => /<div\s[^>]*\bdata-sigma-state="[^"]*"[^>]*\bdata-sigma-draw="to draw"|<div\s[^>]*\bdata-sigma-draw="to draw"[^>]*\bdata-sigma-state="/i.test(html)
+
 /** A frame's size from its opening tag's style, in CSS pixels; null when it does not say both. */
 function cvFrameSize(frame: string): { w: number; h: number } | null {
   const tag = frame.slice(0, frame.indexOf('>') + 1)

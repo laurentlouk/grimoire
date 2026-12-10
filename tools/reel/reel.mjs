@@ -3316,6 +3316,9 @@ function cvFrame(html, state) {
 /** How many frames an artboard holds: more than one on a sheet, a page past the canvas's file cap. */
 const cvFrameCount = (html) => (html.match(/<div\s[^>]*\bdata-sigma-state="/gi) ?? []).length
 
+/** Whether an artboard holds a frame still to draw: the mark in a frame's opening tag, never in text that reads like one. */
+const cvWaits = (html) => /<div\s[^>]*\bdata-sigma-state="[^"]*"[^>]*\bdata-sigma-draw="to draw"|<div\s[^>]*\bdata-sigma-draw="to draw"[^>]*\bdata-sigma-state="/i.test(html)
+
 /** A frame's size from its opening tag's style, in CSS pixels; null when it does not say both. */
 function cvFrameSize(frame) {
   const tag = frame.slice(0, frame.indexOf('>') + 1)
@@ -4927,7 +4930,7 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
     const branch = cvFromTree(join(hub, ...app.rel.split('/')))
     // Sigma lists the briefs only when a frame is still to draw; each as the chapter names a file:
     // from the root when it lies inside it
-    const waits = [...branch].some(([file, bytes]) => file.endsWith('.dc.html') && bytes.includes(CV_TO_DRAW))
+    const waits = [...branch].some(([file, bytes]) => file.endsWith('.dc.html') && cvWaits(bytes.toString('utf8')))
     const listed = waits ? await sigmaBriefs(cli, hub, app.app, env) : new Map()
     if (typeof listed === 'string') unlisted.set(app.app, listed)
     const briefs = typeof listed === 'string' ? listed : new Map([...listed].map(([state, brief]) => [state, brief === null ? null : shownPath(brief, root)]))
@@ -9120,4 +9123,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 1b2ed2d16c408e08585e9e274103c6ec36083abf68ea075a071d513e105156fa · body f81c2eff7e7b8d0d19c4425ce4e7d922229d6542102b911d4a4303c56286cbdc · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 b2dc785d95bd5b7a8878f073668be1686d4eed23f37c0cc4dfaf223d99117e4a · body 02a3d0649925728a8b9fb91b9cf649235b0c74e8dc39c41ffa39f6a78834da1f · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

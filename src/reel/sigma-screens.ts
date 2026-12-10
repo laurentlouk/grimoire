@@ -38,7 +38,7 @@ import type { Json, RunFolder } from './run-folder.ts'
 import { dropPath, holdChild, holdPath, stopping } from './held.ts'
 import { STILLS_PAN_RATIO } from './scenes.ts'
 import { CHANGES_DIR } from '../design/changes-dir.ts'
-import { CV_TO_DRAW, changesCanvas, cvFromGit, cvRecover, cvFromTree, cvSyncedOf, cvWriteFolder } from './changes-canvas.ts'
+import { changesCanvas, cvFromGit, cvRecover, cvFromTree, cvSyncedOf, cvWaits, cvWriteFolder } from './changes-canvas.ts'
 import type { CvAppInput, CvPick } from './changes-canvas.ts'
 import type { Scene } from './types.ts'
 
@@ -655,7 +655,7 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
     const branch = cvFromTree(join(hub, ...app.rel.split('/')))
     // Sigma lists the briefs only when a frame is still to draw; each as the chapter names a file:
     // from the root when it lies inside it
-    const waits = [...branch].some(([file, bytes]) => file.endsWith('.dc.html') && bytes.includes(CV_TO_DRAW))
+    const waits = [...branch].some(([file, bytes]) => file.endsWith('.dc.html') && cvWaits(bytes.toString('utf8')))
     const listed = waits ? await sigmaBriefs(cli, hub, app.app, env) : new Map<string, string | null>()
     if (typeof listed === 'string') unlisted.set(app.app, listed)
     const briefs = typeof listed === 'string' ? listed : new Map([...listed].map(([state, brief]) => [state, brief === null ? null : shownPath(brief, root)]))
