@@ -2,7 +2,7 @@
 
 ## 0.111.0 — Metro's cache is cleared only when what it depends on changed, so a capture after a code change no longer waits on a cold Metro
 
-Every capture started `expo start --clear`, which cost a cold start of about a minute on each run, a preview included (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D14; issue #238, slice 8 of #230).
+Every capture started Metro with `--clear`, which cost a cold start of about a minute on each run, a preview included (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D14; issue #238, slice 8 of #230).
 
 - **`startMetro` passes `--clear` only when one of its inputs changed since the last start** (`src/sigma/drivers/rn/metro.ts`). The inputs:
   - Sigma's generated Metro config (it names the runtime's folder, so a new plugin version clears);
