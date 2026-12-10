@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.92.0 — sigma init: each app's components and screens written as Claude Design files in git, no picture kept
+
+Sigma kept a picture of every state, and the owner wants none kept. `sigma init` writes each app as files instead: a Design System and a screens canvas, with real elements and live text (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D2 and D3; issue #250, slice 1 of 7).
+
+- **`sigma init --hub <hub>`** runs after setup. Per React Native app on main with a clean tree, it captures the app whole once, under the gate's lock, through the capture path the gate uses. `--resume` resumes a capture that stopped, and one that stops is resumed once. `--dry-run` prints the plan and writes nothing. A web app is skipped for now.
+- **The Design System** (`<design>/<app>/system/project/`): tokens from the catalog's look as Claude Design's token lists, `tokens.css` compiled from them, one component per catalog component with its stories as variants, grouped by level then folder, a cover, and `"editing": "code"`. The app's embedded fonts (8 MB each at most) and bundled images are copied once.
+- **The screens canvas** (`<design>/<app>/screens/project/`): one artboard per screen state, a page per route folder, the system installed. Past 40 pages, folders merge into their parent. Past 512 files, a page shares one artboard. The report names both.
+- **Real elements:** flexbox from the flattened style, React Native's column default written out. Live text in the app's fonts. Each catalog component an instance imported from the system, never copied. A map, a video, a picker or a switch is a labelled placeholder of its measured size. A size the code sets as a number is fixed and noted. A CDN image is referenced by its address.
+- **`sigma.json`**: per state, its artboard or its component and variant, its tree hash and the `file:line` of what draws it. The hash covers the content of each bundled image and font the tree names, so one replaced under the same name changes it.
+- **The size report:** the files and bytes written, against the pictures the capture took, which are then deleted. Files are written whole or not at all: a folder written beside the old one, then swapped in.
+- **The design folder** is the `sigma` block's `design`, `sigma/design` by default, read by the hub. Setup records it in a new block and stops when git ignores it, naming the rule.
+- **The writer** is pure TypeScript under `src/sigma/canvas/`: the style, the nodes, the system, the screens, the writer and init.
+
+**Tests:** `tools/sigma/tests/init.test.mjs` (new) runs init on the fixture app with the capture faked. It checks every file byte for byte against `fixtures/init-expected`, each tree hash computed in the test, and the size report. It also covers a texture and a font replaced under the same name, the page and file caps, native-only placeholders, `--dry-run` and the skips, a stopped capture resumed, and the lock: 7 in all. `setup.test.mjs` gains an ignored design folder, and `hub.test.mjs` the folder's default and refusals.
+
 ## 0.88.1 — unslop's scan stops guessing: a block comment that code leaves open is listed as unsure, for the reader to judge
 
 0.86.1 and 0.86.2 taught the scan to guess whether a `/*` that code opens and leaves open starts a block comment. Each guess fixed one input and broke another. A regex, a multi-line string or a stray `*/` could still make lines count as comments. A rule meant to stop that also hid real comments after a path, in every language with a block syntax. One line cannot tell these apart, so the scan no longer tries.

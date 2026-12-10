@@ -182,8 +182,12 @@ export type SigmaAppEntry = {
   creative?: Record<string, 'include' | 'exclude'>
 }
 
-/** `preview`: a preview's cap and platform (hub.ts `PreviewSettings`), written by hand; setup keeps it. */
-export type SigmaBlock = { apps: SigmaAppEntry[]; out: string; publish: PublishTarget; preview?: { max?: number; platform?: 'ios' | 'android' } }
+/**
+ * `design`: the folder `sigma init` writes each app's Design System and screens canvas in, tracked by
+ * git (`sigma/design`; setup stops when git ignores it). `preview`: a preview's cap and platform
+ * (hub.ts `PreviewSettings`), written by hand; setup keeps it.
+ */
+export type SigmaBlock = { apps: SigmaAppEntry[]; out: string; design?: string; publish: PublishTarget; preview?: { max?: number; platform?: 'ios' | 'android' } }
 
 /** A file setup would write: written when absent, otherwise compared. */
 export type FileOutcome = { file: string; outcome: 'written' | 'same' | 'would-change'; differences: string[] }

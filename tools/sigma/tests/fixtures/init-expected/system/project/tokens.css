@@ -1,0 +1,16 @@
+/* mobile components — generated from tokens.json */
+:root, [data-theme="light"] {
+  --color-ffcc00: #ffcc00;
+  --color-111111: #111111;
+  --white: #ffffff;
+  --color-ffc5ed: #ffc5ed;
+}
+:root {
+  --space-8: 8px;
+  --space-12: 12px;
+  --radius-9999: 9999px;
+  --font-system: system-ui, sans-serif;
+  --font-inter: 'Inter', system-ui, sans-serif;
+}
+.text-14-400 { font-family: var(--font-inter); font-size: 14px; font-weight: 400; }
+@font-face { font-family: 'Inter'; src: url('fonts/Inter-Regular.ttf'); font-weight: 400; font-style: normal; }

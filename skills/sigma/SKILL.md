@@ -1,6 +1,6 @@
 ---
 name: sigma
-description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, and gates a UI PR (main's baseline, a stamp, other open PRs). Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
+description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, writes each app's components and screens as Claude Design files in git (sigma init), captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, and gates a UI PR (main's baseline, a stamp, other open PRs). Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "sigma init", "write the canvas", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
 ---
 
 # Sigma: the design board, built from the code
@@ -10,6 +10,7 @@ Sigma replaces Figma in the long run: a read-only board of what each app really 
 What it does, each in a section below:
 
 - **Set up** a hub, and run setup again to update it.
+- **Init**: each app's components and screens written as Claude Design files in git, with no picture kept.
 - **Capture** each app: a React Native app's Storybook stories and its own routes on its pinned devices, a web app's pages in Chromium.
 - **Data**, recorded once with the owner's yes, then replayed at every capture.
 - **One board for every app**, with a "copy for Claude" reference on every element.
@@ -31,6 +32,27 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 - **Run setup again to update.** It asks only what is new: a new app, a data source with no decision, a creative-development candidate not decided yet. A candidate the owner kept is recorded in the app's `creative` as `include`, an excluded one as `exclude`, so neither is asked again.
 - **Setup never edits an app.** It writes only in the hub: the `sigma` block of `grimoire.config.json`, and each app's `sigma/<name>/` configs.
 - **A React Native app needs Sigma's hook** (`tools/sigma/app/CONTRACT.md`). The optional `require("@grimoire/sigma-runtime")` may sit in `.storybook/preview` or in a module it imports, such as `utils/sigma.ts`. Setup names what is missing: the require inside a `try`, the preview's import of it, or its decorator. Show the owner the lines it prints.
+
+## Init: the app's design files in git
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the plan; nothing is captured or written
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--resume] [--lock-wait <seconds>]
+```
+
+Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin.
+
+- **It needs main with a clean tree.** An app on another branch, or with uncommitted changes, is skipped with why.
+- **It captures each React Native app whole once,** under the gate's lock. A web app is skipped for now.
+- **It writes `<design>/<app>/`** in the hub: the `design` folder of the `sigma` block, `sigma/design` by default.
+  - `system/project/`: the Design System. Tokens from the app's look, one component per catalog component, its stories as variants, grouped by level then folder. It is synced from code: its page is read-only.
+  - `screens/project/`: the screens canvas. One artboard per screen state, a page per route folder, the system installed.
+  - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it.
+- **The elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system. A map, a video, a picker or a switch is a labelled placeholder of its measured size.
+- **Past 40 pages or 512 files,** folders merge into their parent, then a page shares one artboard. The report says which.
+- **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures.
+- **Files are written whole or not at all.** A capture that stops keeps its pictures: run init again with `--resume`.
+- **Commit the design folder.** Setup stops when git ignores it, naming the rule: remove the rule, or set another `design` folder.
 
 ## Capture a React Native app
 

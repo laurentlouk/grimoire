@@ -1,0 +1,46 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-10T10:00:00.000Z"
+  },
+  "title": "mobile components",
+  "namespace": "Mobile",
+  "libraries": [
+    {
+      "name": "react",
+      "version": "18"
+    },
+    {
+      "name": "react-dom",
+      "version": "18"
+    }
+  ],
+  "sections": {},
+  "groups": [
+    "Images"
+  ],
+  "assetGroups": {
+    "Images": {
+      "name": "Images",
+      "tile": "m",
+      "order": [
+        "noise.png"
+      ],
+      "files": {}
+    }
+  },
+  "blobs": {},
+  "docs": {
+    "readme": "project/README.md",
+    "sections": []
+  },
+  "editing": "code",
+  "lastChange": {
+    "by": "Sigma",
+    "at": "2026-12-10T10:00:00.000Z",
+    "via": "sigma init · mobile@@SHORT@",
+    "note": "Generated from the code of mobile at @SHORT@."
+  }
+}

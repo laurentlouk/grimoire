@@ -1,0 +1,326 @@
+// grimoire · tests for `sigma init`: one whole capture of main, written as the app's Design System
+// and screens canvas in Claude Design's files, the size report, and the run's pictures deleted.
+//   Run:  node tools/sigma/tests/init.test.mjs
+// The capture is faked (no device): it writes the trees a React Native capture writes. The files
+// are compared byte for byte with fixtures/init-expected, each tree hash computed here on its own.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
+import { appRepo, git, hubOver } from './gate-support.mjs'
+
+const EXPECTED = path.join(FIXTURES, 'init-expected')
+const AT = '2026-12-10T10:00:00.000Z'
+const FONT = 'assets/fonts/Inter-Regular.ttf'
+
+const json = (file, value) => {
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, `${JSON.stringify(value)}\n`)
+}
+/** Every file under `dir`, relative to it, sorted. */
+const filesUnder = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name))).sort()
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/** Keys sorted at every depth, as a state's tree is hashed. */
+const sortedJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(',')}]`
+  if (value !== null && typeof value === 'object') return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${sortedJson(value[key])}`).join(',')}}`
+  return JSON.stringify(value)
+}
+/** A state's tree hash: its tree, then a line per bundled image and font it names, with the hash of its bytes. */
+const treeHash = (tree, named) => sha256(`${sortedJson(tree)}${named.map((line) => `\n${line}`).join('')}`)
+
+/** The fixture app on main, with an embedded font and a bundled texture. */
+function initApp({ font = 'inter v1', noise = [10, 20, 30, 255] } = {}) {
+  const app = appRepo()
+  writeFileSync(path.join(app, 'app.config.js'), `module.exports = { expo: { plugins: [['expo-font', { fonts: ['./${FONT}'] }]] } }\n`)
+  mkdirSync(path.join(app, 'assets', 'fonts'), { recursive: true })
+  writeFileSync(path.join(app, FONT), font)
+  writeFileSync(path.join(app, 'assets', 'noise.png'), testPng(8, 4, () => noise))
+  git(app, 'add', '.')
+  git(app, 'commit', '-qm', 'font and texture')
+  return app
+}
+
+const node = (type, owners, style, extra = {}) => ({ type, testID: null, className: null, style, text: null, owners, box: null, children: [], ...extra })
+const WINDOW = { width: 390, height: 844, scale: 3, fontScale: 1 }
+const text = (owners, value, box = null) => node('RCTText', owners, { fontFamily: 'Inter', fontSize: 14, color: '#111111' }, { text: value, box })
+
+/** The trees a capture of the fixture app takes: the pill alone, and the home screen with a feed, a native switch and a pill. */
+const TREES = {
+  'atoms-pill--time': node('RCTView', [], {}, {
+    box: { x: 0, y: 0, width: 390, height: 40 },
+    children: [node('RCTView', ['Pill'], { flexDirection: 'row', borderRadius: 9999, backgroundColor: '#ffcc00', paddingHorizontal: 8 }, { box: { x: 0, y: 0, width: 60, height: 20 }, children: [text(['Pill', 'Text'], '18:00 14', { x: 8, y: 0, width: 44, height: 20 })] })],
+  }),
+  'screens-home--default': node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, {
+    box: { x: 0, y: 0, width: 390, height: 844 },
+    children: [
+      node('RCTView', ['Home', 'Feed'], { height: 200 }, {
+        asset: { file: 'noise.png', resizeMode: 'repeat' },
+        box: { x: 0, y: 0, width: 390, height: 200 },
+        children: [node('RCTImageView', ['Home', 'Feed'], { width: 100, height: 100 }, { images: ['https://cdn.example.com/a.png'], box: { x: 0, y: 0, width: 100, height: 100 } })],
+      }),
+      node('RCTSwitch', ['Home'], { marginTop: 12 }, { box: { x: 0, y: 212, width: 51, height: 31 } }),
+      node('RCTView', ['Home', 'Pill'], { flexDirection: 'row', borderRadius: 9999, backgroundColor: '#ffcc00' }, { box: { x: 0, y: 250, width: 60, height: 20 }, children: [text(['Home', 'Pill', 'Text'], 'home 12')] }),
+    ],
+  }),
+}
+const TITLES = { 'atoms-pill--time': ['Atoms/Pill', 'Time'], 'atoms-pill--xp': ['Atoms/Pill', 'Experience'], 'screens-home--default': ['Screens/Home', 'Default'] }
+
+/**
+ * A whole capture as `sigma capture` writes it on iOS: each of `trees` captured (its image named
+ * after it), each of `failed` failed. With `stops`, its first runs exit 1 having written nothing more.
+ */
+const initCapture = (dir, app, calls, { trees = TREES, titles = TITLES, failed = ['atoms-pill--xp'], stops = 0 } = {}) => async (args) => {
+  calls.push(args)
+  if (calls.length <= stops) return 1
+  const stories = []
+  for (const [id, root] of Object.entries(trees)) {
+    const [title, name] = titles[id]
+    const entry = story(id, title, name, 'ios', { status: 'captured', hash: `${id}-image` })
+    stories.push(entry)
+    json(path.join(dir, entry.tree), { storyId: id, platform: 'ios', window: WINDOW, root })
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${id}-image.png`), testPng(4, 4, () => [0, 0, 255, 255]))
+  }
+  for (const id of failed) stories.push(story(id, titles[id][0], titles[id][1], 'ios', { status: 'failed' }))
+  mkdirSync(path.join(dir, 'clips'), { recursive: true })
+  writeFileSync(path.join(dir, 'clips', 'moving.mp4'), 'a clip')
+  const counts = { captured: Object.keys(trees).length, failed: failed.length, quarantined: 0, rendersNothing: 0, clips: 1, clipFailures: 0 }
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  return 0
+}
+
+/** `sigma init` in process, as `sigma init --hub <hub>` runs it, with the capture faked and the lock in the hub. */
+const init = (hub, capture, options = {}) => {
+  const logs = []
+  const run = sigma.runInit({ hub, app: null, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), ...options })
+  return run.then((report) => ({ report, logs, text: sigma.formatInitReport(report) }))
+}
+
+const captureArgs = (hub, app) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]
+
+test('sigma init writes the Design System, the screens canvas and sigma.json byte for byte, prints the size report and deletes the run’s pictures', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  const calls = []
+  const { report, logs, text } = await init(hub, initCapture(dir, app, calls))
+  assert.deepEqual(calls, [captureArgs(hub, app)])
+  assert.deepEqual(logs, ['mobile: capturing it whole'])
+  const commit = git(app, 'rev-parse', 'HEAD')
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+
+  // Each state's tree hash: its tree, the texture and the font it names, hashed here.
+  const noise = readFileSync(path.join(app, 'assets', 'noise.png'))
+  const font = `font ${FONT} ${sha256('inter v1')}`
+  const pillTree = { storyId: 'atoms-pill--time', platform: 'ios', window: WINDOW, root: TREES['atoms-pill--time'] }
+  const homeTree = { storyId: 'screens-home--default', platform: 'ios', window: WINDOW, root: TREES['screens-home--default'] }
+  const values = {
+    '@COMMIT@': commit,
+    '@SHORT@': commit.slice(0, 7),
+    '@PILL_HASH@': treeHash(pillTree, [font]),
+    '@HOME_HASH@': treeHash(homeTree, [`asset noise.png ${sha256(noise)}`, font]),
+  }
+  const expectedFiles = filesUnder(EXPECTED)
+  assert.deepEqual(filesUnder(design), expectedFiles)
+  for (const file of expectedFiles) {
+    let expected = readFileSync(path.join(EXPECTED, file))
+    if (!/\.(png|ttf)$/.test(file)) expected = Buffer.from(Object.entries(values).reduce((content, [key, value]) => content.replaceAll(key, value), expected.toString('utf8')))
+    assert.equal(readFileSync(path.join(design, file)).equals(expected), true, `${file} differs:\n${readFileSync(path.join(design, file), 'utf8')}`)
+  }
+  // The copied font and texture are the app's own bytes.
+  assert.deepEqual(readFileSync(path.join(design, 'system/project/fonts/Inter-Regular.ttf')), Buffer.from('inter v1'))
+  assert.deepEqual(readFileSync(path.join(design, 'system/project/assets/Images/noise.png')), noise)
+
+  const bytes = expectedFiles.reduce((sum, file) => sum + readFileSync(path.join(design, file)).length, 0)
+  assert.equal(report.status, 'done')
+  assert.equal(
+    text,
+    [
+      `mobile: wrote ${design} from ${commit.slice(0, 7)} on ios: 8 components, 1 artboard on 1 page`,
+      `mobile: size: ${expectedFiles.length} files, ${(bytes / 1024).toFixed(1)} KB (${bytes} bytes) written, against 3 pictures, 178 B (178 bytes), no longer kept: deleted`,
+      'mobile: note: Feed: size set by code (width 100, height 100)',
+      'mobile: note: Feed: size set by code (height 200)',
+      '',
+    ].join('\n'),
+  )
+  // The pictures are gone; the trees and the manifest stay, and so does nothing else of the run.
+  assert.equal(existsSync(path.join(dir, 'images')), false)
+  assert.equal(existsSync(path.join(dir, 'clips')), false)
+  assert.equal(existsSync(path.join(dir, 'trees', 'ios', 'screens-home--default.json')), true)
+  assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
+  assert.deepEqual(readdirSync(path.join(hub, 'sigma', 'design')), ['mobile'])
+})
+
+test('a state’s tree hash covers the bundled images and fonts it names: a texture replaced under the same name changes it, and only the states that draw it', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  const sidecar = () => JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json'), 'utf8'))
+  const hashes = () => Object.fromEntries(sidecar().states.map((state) => [state.id, state.treeHash]))
+  await init(hub, initCapture(dir, app, []))
+  const before = hashes()
+  writeFileSync(path.join(app, 'assets', 'noise.png'), testPng(8, 4, () => [200, 20, 30, 255]))
+  git(app, 'commit', '-qam', 'a warmer noise')
+  await init(hub, initCapture(dir, app, []))
+  const after = hashes()
+  const homeTree = { storyId: 'screens-home--default', platform: 'ios', window: WINDOW, root: TREES['screens-home--default'] }
+  const font = `font ${FONT} ${sha256('inter v1')}`
+  // The trees are the same; the texture's bytes are not.
+  assert.equal(after['screens-home--default'], treeHash(homeTree, [`asset noise.png ${sha256(readFileSync(path.join(app, 'assets', 'noise.png')))}`, font]))
+  assert.notEqual(after['screens-home--default'], before['screens-home--default'])
+  assert.equal(after['atoms-pill--time'], before['atoms-pill--time'])
+  // A font replaced under the same name changes every state that sets text in it.
+  writeFileSync(path.join(app, FONT), 'inter v2')
+  git(app, 'commit', '-qam', 'a newer font')
+  await init(hub, initCapture(dir, app, []))
+  const pillTree = { storyId: 'atoms-pill--time', platform: 'ios', window: WINDOW, root: TREES['atoms-pill--time'] }
+  assert.equal(hashes()['atoms-pill--time'], treeHash(pillTree, [`font ${FONT} ${sha256('inter v2')}`]))
+})
+
+/** Five route files in four folders, each with a screen story, and one more whose capture failed. */
+function sectionedApp() {
+  const app = appRepo()
+  const routes = { 'app/settings/profile.tsx': 'Profile', 'app/settings/account.tsx': 'Account', 'app/shop/cart.tsx': 'Cart', 'app/shop/items/detail.tsx': 'Detail', 'app/shop/items/review.tsx': 'Review' }
+  for (const [file, name] of Object.entries(routes)) {
+    mkdirSync(path.join(app, path.dirname(file)), { recursive: true })
+    writeFileSync(path.join(app, file), `export default function ${name}() {\n  return <div />;\n}\n`)
+    const stories = path.join(app, '.storybook', 'stories', 'screens', `${name.toLowerCase()}.stories.tsx`)
+    writeFileSync(stories, `import ${name} from "../../../${file.replace(/\.tsx$/, '')}";\n\nexport default { title: "Screens/${name}", component: ${name} };\nexport const Default = { args: {} };\n`)
+  }
+  git(app, 'add', '.')
+  git(app, 'commit', '-qm', 'sections')
+  const trees = {}
+  const titles = {}
+  for (const name of ['Home', 'Profile', 'Account', 'Cart', 'Detail']) {
+    const id = `screens-${name.toLowerCase()}--default`
+    trees[id] = node('RCTView', [name], { flex: 1 }, { box: { x: 0, y: 0, width: 390, height: 844 }, children: [text([name], name)] })
+    titles[id] = [`Screens/${name}`, 'Default']
+  }
+  titles['screens-review--default'] = ['Screens/Review', 'Default']
+  return { app, trees, titles, failed: ['screens-review--default'] }
+}
+
+test('past the page cap, sections merge into their parent folder; past the file cap, a page shares one artboard; both reported', { skip: NEEDS_DEPS }, async () => {
+  const { app, trees, titles, failed } = sectionedApp()
+  const { hub, dir } = hubOver(app)
+  // 4 sections (app, app/settings, app/shop, app/shop/items) for 3 pages; 1 index, 3 installed files and 5 artboards for 8 files.
+  const { text } = await init(hub, initCapture(dir, app, [], { trees, titles, failed }), { limits: { pages: 3, canvasFiles: 8, systemFiles: 4080 } })
+  const screens = path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project')
+  assert.deepEqual(filesUnder(screens), [
+    'canvas.json',
+    'ds/mobile/components/bundle.js',
+    'ds/mobile/tokens.css',
+    'ds/mobile/tokens.json',
+    'screens-cart--default.dc.html',
+    'screens-detail--default.dc.html',
+    'screens-home--default.dc.html',
+    'sheet-app-settings.dc.html',
+  ])
+  const canvas = JSON.parse(readFileSync(path.join(screens, 'canvas.json'), 'utf8'))
+  assert.deepEqual(canvas.pages, [
+    { id: 'app', name: 'app' },
+    { id: 'app-settings', name: 'app/settings' },
+    { id: 'app-shop', name: 'app/shop' },
+  ])
+  assert.deepEqual(canvas.order, ['screens-home--default.dc.html', 'sheet-app-settings.dc.html', 'screens-cart--default.dc.html', 'screens-detail--default.dc.html'])
+  assert.deepEqual(canvas.boards, {
+    'screens-home--default.dc.html': { x: 0, y: 0, w: 390, h: 844, title: '/home · Default', page: 'app' },
+    // The two settings screens side by side, 80 apart.
+    'sheet-app-settings.dc.html': { x: 0, y: 0, w: 860, h: 844, title: 'app/settings', page: 'app-settings' },
+    'screens-cart--default.dc.html': { x: 0, y: 0, w: 390, h: 844, title: '/shop/cart · Default', page: 'app-shop' },
+    'screens-detail--default.dc.html': { x: 470, y: 0, w: 390, h: 844, title: '/shop/items/detail · Default', page: 'app-shop' },
+  })
+  // The failed screen is said on its page, under its artboards.
+  assert.deepEqual(canvas.notes, { 'uncaptured-app-shop': { x: 0, y: 964, w: 360, text: 'Not captured, so not drawn:\n- /shop/items/review · Default: failed on ios (timeout: never settled)', page: 'app-shop' } })
+  const sidecar = JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json'), 'utf8'))
+  assert.deepEqual(sidecar.merged, [{ into: 'app/shop', from: ['app/shop/items'] }])
+  assert.deepEqual(sidecar.sheets, ['app/settings'])
+  assert.deepEqual(
+    sidecar.states.filter((state) => state.kind === 'screen').map((state) => [state.id, state.artboard, state.source]),
+    [
+      ['screens-account--default', 'screens/project/sheet-app-settings.dc.html', 'app/settings/account.tsx:1'],
+      ['screens-cart--default', 'screens/project/screens-cart--default.dc.html', 'app/shop/cart.tsx:1'],
+      ['screens-detail--default', 'screens/project/screens-detail--default.dc.html', 'app/shop/items/detail.tsx:1'],
+      ['screens-home--default', 'screens/project/screens-home--default.dc.html', 'app/home.tsx:4'],
+      ['screens-profile--default', 'screens/project/sheet-app-settings.dc.html', 'app/settings/profile.tsx:1'],
+    ],
+  )
+  const lines = text.split('\n')
+  assert.deepEqual(lines.slice(2), ['mobile: past the page cap, app/shop/items merged into app/shop', 'mobile: past the file cap, the page app/settings drawn on one artboard', ''])
+})
+
+test('a native-only host is a labelled placeholder of its measured size, placed as its style places it; one never measured is drawn at a default size and noted', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = hubOver(app)
+  const trees = {
+    'screens-home--default': node('RCTView', ['Home'], {}, {
+      box: { x: 0, y: 0, width: 390, height: 844 },
+      children: [node('AIRMap', ['Home'], { position: 'absolute', top: 10, left: 20, width: 999 }, { box: { x: 20, y: 10, width: 300, height: 150 } }), node('RNCPicker', ['Home'], { alignSelf: 'center' })],
+    }),
+  }
+  const { report } = await init(hub, initCapture(dir, app, [], { trees, titles: TITLES, failed: [] }))
+  const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
+  const placeholders = html.split('\n').filter((line) => line.includes('data-native'))
+  assert.deepEqual(placeholders, [
+    '    <div data-native="AIRMap" style="display: flex; align-items: center; justify-content: center; position: absolute; flex-shrink: 0; top: 10px; left: 20px; box-sizing: border-box; width: 300px; height: 150px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Map · native</div>',
+    '    <div data-native="RNCPicker" style="display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0; align-self: center; box-sizing: border-box; width: 44px; height: 44px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Picker · native</div>',
+  ])
+  assert.deepEqual(report.apps[0].canvas.notes, ['RNCPicker: not measured, drawn at 44 × 44'])
+})
+
+test('--dry-run prints the plan and writes, captures and locks nothing; an app not on main’s clean code is skipped with why', () => {
+  const app = appRepo()
+  const { hub } = hubOver(app)
+  const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(hub, '.gate-lock') } })
+  const dry = run('--dry-run')
+  assert.deepEqual([dry.status, dry.stderr, dry.stdout], [0, '', "mobile: would capture it whole, then write sigma/design/mobile/: system/, screens/ and sigma.json; then delete the capture's pictures\n"])
+  assert.deepEqual(readdirSync(hub).sort(), ['grimoire.config.json', 'sigma'])
+  assert.deepEqual(readdirSync(path.join(hub, 'sigma')), ['mobile'])
+  writeFileSync(path.join(app, 'app', 'home.tsx'), '// changed\n', { flag: 'a' })
+  const dirty = run('--dry-run', '--resume')
+  assert.deepEqual([dirty.status, dirty.stdout], [1, "mobile: skipped: its repo has uncommitted changes: the design files are main's committed code, so commit them or set them aside first\n"])
+  git(app, 'checkout', '-q', '-b', 'feature')
+  const branch = run('--dry-run')
+  assert.deepEqual([branch.status, branch.stdout], [1, 'mobile: skipped: its repo is on feature, not main: check out main, then run sigma init\n'])
+  const bad = run('--dry-run', '--lock-wait')
+  assert.deepEqual([bad.status, bad.stderr], [2, 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]\n'])
+})
+
+test('a capture that stops is resumed once; one that stops again writes nothing and keeps its pictures, and --resume picks it up', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  const calls = []
+  const capture = initCapture(dir, app, calls, { stops: 2 })
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
+  writeFileSync(path.join(dir, 'images', 'taken.png'), testPng(4, 4, () => [0, 255, 0, 255]))
+  const stopped = await init(hub, capture)
+  assert.deepEqual(calls, [captureArgs(hub, app), [...captureArgs(hub, app), '--resume']])
+  assert.equal(stopped.report.status, 'failed')
+  assert.equal(stopped.text, 'mobile: the capture failed (exit 1): nothing written; its pictures are kept for sigma init --resume\n')
+  assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
+  assert.equal(existsSync(path.join(dir, 'images', 'taken.png')), true)
+  assert.equal(existsSync(path.join(hub, '.gate-lock')), false)
+  const resumed = await init(hub, capture, { resume: true })
+  assert.deepEqual(calls.slice(2), [[...captureArgs(hub, app), '--resume']])
+  assert.deepEqual(resumed.logs, ['mobile: capturing it whole, resuming the capture of this code that stopped'])
+  assert.equal(resumed.report.status, 'done')
+  assert.equal(existsSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json')), true)
+  assert.equal(existsSync(path.join(dir, 'images')), false)
+})
+
+test('the gate lock held by a live process blocks sigma init, which writes nothing', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  const lockDir = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-init-lock-')), 'lock')
+  mkdirSync(lockDir)
+  writeFileSync(path.join(lockDir, 'owner'), `${JSON.stringify({ pid: 4242, hub: '/elsewhere', since: AT })}\n`)
+  const calls = []
+  const { report } = await init(hub, initCapture(dir, app, calls), { lockDir, isAlive: () => true })
+  assert.equal(report.status, 'blocked')
+  assert.deepEqual(calls, [])
+  assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
+})

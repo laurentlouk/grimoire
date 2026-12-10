@@ -18,6 +18,8 @@
 //
 //  Without answers (and without --yes) setup returns its questions and writes nothing: the skill
 //  asks the owner, then calls setup again with `--answers`.
+//  The design folder (`design`, where `sigma init` writes each app's Design System and screens) is
+//  kept in git: setup stops, before it asks or writes anything, when git ignores it, naming the rule.
 
 import { metroOverrideHonoured } from '../drivers/rn/metro.ts'
 import { execFileSync } from 'node:child_process'
@@ -26,6 +28,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { dataBlockProblems, dataSourceId, isDataSource, noSeamAdvice, redirectSeamOf, type SigmaDataEntry } from '../data/data-config.ts'
 import { recordingRefusal } from '../data/record.ts'
+import { DEFAULT_DESIGN } from '../hub.ts'
 import { GRIMOIRE_ROOT, readHubConfig } from './discover.ts'
 import type { DataSource, DiscoveredApp, FileOutcome, LaterItem, PublishTarget, SetupAnswers, SetupQuestion, SetupReport, SigmaAppEntry, SigmaBlock, SigmaDiscovery } from './types.ts'
 
@@ -520,6 +523,23 @@ function mergeBlock(hub: string, block: SigmaBlock, approveApps: boolean): NonNu
   }
 }
 
+// ── the design folder ──
+
+/**
+ * Why git would not track the hub's design folder: the ignoring rule, as `file:line:pattern`, or null
+ * when git tracks it or the hub is not in a git repository.
+ */
+export function designIgnoredBy(hub: string, design: string): string | null {
+  try {
+    const out = execFileSync('git', ['check-ignore', '-v', '--no-index', `${design.replace(/\/+$/, '')}/`], { cwd: hub, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const rule = out.split('\t')[0]?.trim() ?? ''
+    return rule === '' ? 'a rule git does not name' : rule
+  } catch {
+    // Exit 1: not ignored. Exit 128: not a repository, nothing to keep it out of.
+    return null
+  }
+}
+
 // ── the run ──
 
 export type SetupOptions = {
@@ -535,6 +555,12 @@ export type SetupOptions = {
 
 export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): SetupReport {
   const existing = existingBlockOf(readHubConfig(hub)['sigma'])
+  // A block written before the design folder existed keeps its shape: the hub reads the default.
+  const design = existing === null ? DEFAULT_DESIGN : typeof existing.raw['design'] === 'string' ? existing.raw['design'] : null
+  const ignoredBy = designIgnoredBy(hub, design ?? DEFAULT_DESIGN)
+  if (ignoredBy !== null) {
+    throw new Error(`git ignores the design folder ${design ?? DEFAULT_DESIGN}/ (${ignoredBy}): sigma init writes each app's design files there, for git to keep. Remove the rule, or name a tracked folder as the sigma block's "design".`)
+  }
   const draftable = discovery.apps.filter(isDraftable)
   if (only !== null && !draftable.some((app) => app.name === only)) {
     throw new SetupAnswerError(`no app ${only} in the hub (its apps: ${draftable.map((app) => app.name).join(', ') || 'none'})`)
@@ -604,7 +630,7 @@ export function runSetup({ hub, discovery, only, answers, yes }: SetupOptions): 
   }
   const existingPublish = existing?.raw['publish']
   const publish: PublishTarget = isRecord(existingPublish) ? (existingPublish as PublishTarget) : publishOf(values)
-  const block = { apps: entries, out, publish } as SigmaBlock
+  const block = { apps: entries, out, ...(design === null ? {} : { design }), publish } as SigmaBlock
   const config = mergeBlock(hub, block, existing !== null)
   return { ...base, dryRun: false, files, block, config }
 }

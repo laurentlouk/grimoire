@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "app": "mobile",
+  "platform": "ios",
+  "commit": "@COMMIT@",
+  "at": "2026-12-10T10:00:00.000Z",
+  "system": "system/project",
+  "screens": "screens/project",
+  "pages": [
+    {
+      "id": "app",
+      "name": "app",
+      "folders": [
+        "app"
+      ]
+    }
+  ],
+  "states": [
+    {
+      "id": "atoms-pill--time",
+      "kind": "component",
+      "component": "Pill",
+      "variant": "Time",
+      "source": "components/atoms/pill/pill.tsx:14",
+      "treeHash": "@PILL_HASH@",
+      "notes": []
+    },
+    {
+      "id": "screens-home--default",
+      "kind": "screen",
+      "artboard": "screens/project/screens-home--default.dc.html",
+      "source": "app/home.tsx:4",
+      "treeHash": "@HOME_HASH@",
+      "notes": [
+        "Feed: size set by code (width 100, height 100)",
+        "Feed: size set by code (height 200)"
+      ]
+    }
+  ],
+  "uncaptured": [
+    {
+      "id": "atoms-pill--xp",
+      "why": "failed on ios (timeout: never settled)"
+    }
+  ]
+}
