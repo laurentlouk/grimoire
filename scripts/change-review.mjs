@@ -220,8 +220,8 @@ async function gather(root, { delta: deltaArg, base, checkouts = null }) {
   // the rules of every map, on the working tree
   let rules = []
   if (project.root && existsSync(project.dbPath)) {
-    const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
-    const db = await openStore(project.dbPath, { readOnly: true })
+    const { openIndex } = await import(path.join(GRAPH, 'commands.mjs'))
+    const db = await openIndex(project)
     const idx = loadFlowIndex(db)
     db.close()
     rules = readFlows(project.architectureDir).filter((d) => d.doc).flatMap((d) => (analyze(d.doc, idx, docRoots(project)).rules || []).map((x) => ({ map: d.file, ...x })))
@@ -357,10 +357,10 @@ async function diagramsOf(kind, g, { base, dir }) {
   // the tables the review touches, and one hop of foreign key neighbours in gray
   try {
     if (g.items.some((i) => i.part === 'data') || (kind === 'recap' && g.read.unplanned.some((u) => u.part === 'data'))) {
-      const { openStore } = await import(path.join(GRAPH, 'store.mjs'))
+      const { openIndex } = await import(path.join(GRAPH, 'commands.mjs'))
       const { Graph } = await import(path.join(GRAPH, 'query.mjs'))
       const { parseTarget } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
-      const db = await openStore(g.project.dbPath, { readOnly: true })
+      const db = await openIndex(g.project)
       let model
       try { model = new Graph(db).currentModel(db.prepare('SELECT name FROM repos').all().map((r) => r.name)) } finally { db.close() }
       let baseModel = null

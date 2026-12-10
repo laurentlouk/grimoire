@@ -421,10 +421,59 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
         const { openIndex } = await import('../tools/graph/lib/commands.mjs')
         const pj = loadProject(P, { checkouts: { shop: W3 } })
         rmSync(path.dirname(pj.dbPath), { recursive: true, force: true })
+        const { probedIndexes } = await import('../tools/graph/lib/commands.mjs')
+        ok(probedIndexes().includes(pj.dbPath), 'the set was just probed: the next answer would skip its probe')
         const db = await openIndex(pj, () => {})
         ok(db && existsSync(pj.dbPath), 'an index removed under the reader is seeded and indexed again, then opened')
         if (db) db.close()
+        const rebuilt = await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W3}`] }, { root: P })
+        ok(/planned and built {2}d-note/.test(rebuilt), `the rebuilt index is the feat3 checkout's, refreshed, never the hub's seed answered within the probe window (${rebuilt.slice(0, 300)})`)
+
+        // another process indexing the set while it is rebuilt: wait for its lock, bounded
+        const setDir = path.dirname(pj.dbPath), lock = path.join(setDir, 'index.lock')
+        rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid))
+        setTimeout(() => rmSync(lock, { force: true }), 400)
+        const waited = await openIndex(pj, () => {}, { waitMs: 20_000 }).then((d) => d, (e) => e)
+        ok(waited && typeof waited.close === 'function', `a rebuild that finds the set's index busy waits for the lock, then builds and opens it (${waited && waited.message})`)
+        if (waited && typeof waited.close === 'function') waited.close()
+        rmSync(setDir, { recursive: true, force: true }); mkdirSync(setDir, { recursive: true }); writeFileSync(lock, String(process.pid))
+        const held = await openIndex(pj, () => {}, { waitMs: 300 }).then(() => null, (e) => e)
+        ok(held && /another index of these checkouts is running/.test(held.message), `a lock still held past the wait is said, never "could not be built" (${held && held.message})`)
+        rmSync(setDir, { recursive: true, force: true })
+
+        // a tool without checkout takes null or an empty list as none
+        const noneNull = await call('graph_status', { checkout: null }, { root: P }).then((t) => t, (e) => e)
+        const noneEmpty = await call('graph_status', { checkout: [] }, { root: P }).then((t) => t, (e) => e)
+        ok(typeof noneNull === 'string' && typeof noneEmpty === 'string', `checkout: null and checkout: [] on graph_status are no checkout (${noneNull.message || ''} ${noneEmpty.message || ''})`)
+
+        // a prune that removes a set forgets when it was probed
+        const wSet = loadProject(P, { checkouts: { shop: W } })
+        ok(probedIndexes().includes(wSet.dbPath), 'the first worktree\'s set was probed in this process')
+        const ago = new Date(Date.now() - 20 * 86_400_000)
+        for (const f of readdirSync(path.dirname(wSet.dbPath))) utimesSync(path.join(path.dirname(wSet.dbPath), f), ago, ago)
+        utimesSync(path.dirname(wSet.dbPath), ago, ago)
+        const W4 = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt4-')))
+        try {
+          rmSync(W4, { recursive: true, force: true })
+          git(SHOP, 'worktree', 'add', '-q', '-b', 'feat4', W4, 'feat')
+          await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W4}`] }, { root: P })
+          eq([existsSync(path.dirname(wSet.dbPath)), probedIndexes().includes(wSet.dbPath)], [false, false], 'the set a prune removed is no longer remembered as probed')
+        } finally { rmSync(W4, { recursive: true, force: true }) }
       } finally { rmSync(W3, { recursive: true, force: true }) }
+
+      // a set nothing seeds (no index anywhere): "not built", and its folder is not left behind
+      const Q = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-hubq-')))
+      const QW = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wtq-')))
+      try {
+        put(path.join(Q, 'grimoire.config.json'), { repos: [{ name: 'app', path: 'app' }], graph: {} })
+        put(path.join(Q, 'app/src/a.js'), 'export function a() { return 1 }\n')
+        git(path.join(Q, 'app'), 'init', '-q', '-b', 'main'); git(path.join(Q, 'app'), 'add', '-A'); git(path.join(Q, 'app'), 'commit', '-qm', 'base')
+        rmSync(QW, { recursive: true, force: true })
+        git(path.join(Q, 'app'), 'worktree', 'add', '-q', '-b', 'side', QW)
+        const nb = await call('graph_changes', { checkout: [`app=${QW}`] }, { root: Q })
+        const qck = path.join(Q, '.grimoire/graph/checkouts')
+        eq([/has not been built/.test(nb), existsSync(qck) ? readdirSync(qck) : []], [true, []], `nothing seeds the set: not built, and no folder holding only \`used\` is left (${nb.slice(0, 120)})`)
+      } finally { rmSync(Q, { recursive: true, force: true }); rmSync(QW, { recursive: true, force: true }) }
     } finally {
       rmSync(P, { recursive: true, force: true })
       rmSync(W, { recursive: true, force: true })

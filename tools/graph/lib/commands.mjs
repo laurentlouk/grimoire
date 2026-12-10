@@ -12,7 +12,7 @@ import path from 'node:path'
 import { loadProject, scanRepo, listPaths, resolveInputPaths, parseCheckouts, badCheckout, checkoutState } from './project.mjs'
 import { openStore, SCHEMA_VERSION } from './store.mjs'
 import { runIndex } from './run.mjs'
-import { seed, markUsed, pruneCheckouts } from './freshness.mjs'
+import { seed, markUsed, dropUnbuilt, pruneCheckouts } from './freshness.mjs'
 import { candidates, inspect, asideOf, MAX_BYTES, SOURCE } from './data/registry.mjs'
 import { resolveBase, modelAt, treeAt, blobs } from './data/base.mjs'
 import { extractAside } from './data/readers/code-aside.mjs'
@@ -38,18 +38,43 @@ function checkoutLines(project) {
   return project.checkouts.map((c) => { const s = checkoutState(c.abs); return `Checkout: ${c.name} read from ${c.abs} (${s.branch || 'detached'} @ ${s.head || 'no commit'}), in place of the configured one\n` }).join('')
 }
 // When each index was last probed for staleness, by its path: one process (the MCP server) serves the
-// hub's index and every set of checkouts' apart, so a probe of one never spares another its own.
+// hub's index and every set of checkouts' apart, so a probe of one never spares another its own. An
+// entry goes when its set does (a prune, an index found gone), so the map holds the sets alive.
 const lastFresh = new Map()
+export const probedIndexes = () => [...lastFresh.keys()]
+
+// How long a rebuild waits for another process indexing the same set (its index.lock) before it says so.
+const LOCK_WAIT_MS = Number(process.env.GRIMOIRE_GRAPH_LOCK_WAIT_MS ?? 120_000)
+const movedOf = (project) => Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs]))
+async function lockReleased(project, waitMs) {
+  const lock = path.join(path.dirname(project.dbPath), 'index.lock')
+  for (const end = Date.now() + waitMs; existsSync(lock);) {
+    if (Date.now() >= end) return false
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  return true
+}
 
 // The set's index, opened to read. A concurrent prune may remove a set between its seed and this
-// read; it is then seeded and indexed again, and a clear error says so when it still is not there.
-export async function openIndex(project, log = () => {}) {
+// read. It is then seeded again and indexed against its checkouts before anything is read, since a
+// seed is the hub's code: never answered from. Another process indexing it is waited for, bounded.
+// Throws with the reason when it still cannot be read.
+export async function openIndex(project, log = () => {}, { waitMs = LOCK_WAIT_MS } = {}) {
   if (project.checkouts.length && !existsSync(project.dbPath)) {
+    lastFresh.delete(project.dbPath)
+    const names = project.checkouts.map((c) => c.name).join(', ')
     log('the index of these checkouts was removed while in use: building it again')
     markUsed(project)
     await seed(project).catch((e) => log(`could not seed from the base checkout: ${e.message}`))
-    if (!existsSync(project.dbPath)) await runIndex(project.root, { checkouts: Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs])), onLog: log })
-    if (!existsSync(project.dbPath)) throw new Error(`the index of the checkouts ${project.checkouts.map((c) => c.name).join(', ')} was removed and could not be built again: call graph_index, then ask again`)
+    let r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
+    if (r.busy) {
+      if (!(await lockReleased(project, waitMs))) throw new Error(`another index of these checkouts is running (${names}), and it did not finish within ${Math.round(waitMs / 1000)}s: ask again once it has`)
+      r = await runIndex(project.root, { checkouts: movedOf(project), onLog: log })
+      if (r.busy) throw new Error(`another index of these checkouts is running (${names}): ask again once it has finished`)
+    }
+    if (r.error) throw new Error(`the index of the checkouts ${names} was removed, and building it again failed: ${r.error}`)
+    if (!existsSync(project.dbPath)) throw new Error(`the index of the checkouts ${names} was removed and could not be built again: call graph_index, then ask again`)
+    lastFresh.set(project.dbPath, Date.now())
   }
   return openStore(project.dbPath, { readOnly: true })
 }
@@ -344,7 +369,8 @@ export function staleness(project, db) {
 export async function call(name, args = {}, { root, checkouts = null, log = () => {} } = {}) {
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) throw new Error(`unknown tool ${name}`)
-  if (args.checkout !== undefined && !tool.params.checkout) throw badCheckout(`${name} takes no checkout: only graph_changes reads a repository from another checkout`)
+  const given = args.checkout !== undefined && args.checkout !== null && !(Array.isArray(args.checkout) && !args.checkout.length) // null or [] is none
+  if (given && !tool.params.checkout) throw badCheckout(`${name} takes no checkout: only graph_changes reads a repository from another checkout`)
   const own = tool.params.checkout ? parseCheckouts(args.checkout) : null
   if (own && checkouts) throw badCheckout('checkout given twice, by the caller and as the tool\'s argument: give it once')
   const project = loadProject(root, { checkouts: checkouts || own })
@@ -364,10 +390,16 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
   }
 
   // a set's index missing here was never built (its seed found nothing); one that was there and is gone is openIndex's
-  if (!existsSync(project.dbPath) && (!moved || isNew)) return 'The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).'
+  if (!existsSync(project.dbPath) && (!moved || isNew)) {
+    dropUnbuilt(project) // the folder markUsed made for a set nothing seeded
+    return 'The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).'
+  }
   if (moved) {
     markUsed(project)
-    if (isNew) for (const n of pruneCheckouts(project)) log(`removed the index of checkouts unused for 14 days: ${n}`)
+    if (isNew) for (const n of pruneCheckouts(project)) {
+      lastFresh.delete(path.join(path.dirname(path.dirname(project.dbPath)), n, 'graph.db'))
+      log(`removed the index of checkouts unused for 14 days: ${n}`)
+    }
   }
   let note = ''
   // A set's new index was just seeded from the hub's: always probe it, or it answers with the hub's code.

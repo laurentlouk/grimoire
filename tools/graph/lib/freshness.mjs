@@ -160,6 +160,12 @@ export function markUsed(project) {
   const dir = path.dirname(project.dbPath)
   try { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'used'), '') } catch {}
 }
+// The set's folder, removed when it holds nothing but the `used` markUsed wrote: a set nothing seeded.
+export function dropUnbuilt(project) {
+  if (!(project.checkouts && project.checkouts.length)) return
+  const dir = path.dirname(project.dbPath)
+  try { const f = readdirSync(dir); if (f.length === 1 && f[0] === 'used') rmSync(dir, { recursive: true, force: true }) } catch {}
+}
 const mtime = (p) => { try { return statSync(p).mtimeMs } catch { return 0 } }
 function lastAlive(d) {
   let files = []
