@@ -2356,8 +2356,9 @@ ${[...(ROOT ? [rootCd()] : []), ...H, withShipLock(SHIP_LOCK_PARTS, L.join('\n')
 }
 
 function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
-  const jqView = '"\\(.state) \\(.isDraft) \\(.headRefName) \\(.headRefOid) \\(.baseRefName)"'
-  const jqRules = '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0'
+  const jqView = '"\\(.state) \\(.isDraft) \\(.headRefName) \\(.headRefOid) \\(.mergeStateStatus) \\(.baseRefName)"'
+  const jqRules = '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // [])[] | .context] | unique | length'
+  const jqPassed = '[.[] | select(.bucket == "pass" or .bucket == "skipping") | .name] | unique | length'
   const jqClassic = '((.contexts // []) + [(.checks // [])[] | .context]) | unique | length'
   const jqAfter = '"\\(.state) \\(.autoMergeRequest != null)"'
   const L = [
@@ -2368,12 +2369,15 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     LOCK_NOW_FN,
     SHIP_HELPERS,
     `T0=$(now); P=${shq(repoPath(repo))}; U=${shq(str(prUrl))}; B=${shq(runBranchFor(repo))}; H=${shq(str(head))}; D=${shq(str(deltaHead))}; M=${shq(method)}; O=$(mktemp); V=; HO=`,
-    `# 1 · the PR as GitHub has it: open, out of draft, the run branch's, at the certified head`,
+    `# a certified head, whole: a 40-hex sha as it is, a shorter one resolved in the checkout (an ambiguous one resolves to nothing)`,
+    `am_full() { case "$1" in '') return 0 ;; esac; if printf '%s' "$1" | grep -Eq '^[0-9a-f]{40}$'; then printf '%s' "$1"; else (cdir "$P" && git rev-parse -q --verify "$1^{commit}") 2>/dev/null; fi; }`,
+    `# 1 · the PR as GitHub has it: open, out of draft, the run branch's, at the certified head exactly`,
     'if ! command -v gh >/dev/null 2>&1; then echo "AUTOMERGE ok=0 url=$U step=gh"',
-    `elif ! V=$( (cdir "$P" && to 30 gh pr view "$U" --json state,isDraft,headRefName,headRefOid,baseRefName --jq ${shq(jqView)}) 2>"$O"); then echo "AUTOMERGE ok=0 url=$U step=view"; tail -n 5 "$O"`,
+    `elif ! V=$( (cdir "$P" && to 30 gh pr view "$U" --json state,isDraft,headRefName,headRefOid,mergeStateStatus,baseRefName --jq ${shq(jqView)}) 2>"$O"); then echo "AUTOMERGE ok=0 url=$U step=view"; tail -n 5 "$O"`,
     'else',
-    '  ST=${V%% *}; V=${V#* }; DR=${V%% *}; V=${V#* }; HR=${V%% *}; V=${V#* }; HO=${V%% *}; BR=${V#* }',
-    '  HOK=0; [ -n "$H" ] && case "$HO" in "$H"*) HOK=1 ;; esac; [ -n "$D" ] && case "$HO" in "$D"*) HOK=1 ;; esac',
+    '  ST=${V%% *}; V=${V#* }; DR=${V%% *}; V=${V#* }; HR=${V%% *}; V=${V#* }; HO=${V%% *}; V=${V#* }; MS=${V%% *}; BR=${V#* }',
+    '  HF=$(am_full "$H"); DF=$(am_full "$D"); HOK=0',
+    '  [ -n "$HF" ] && [ "$HO" = "$HF" ] && HOK=1; [ -n "$DF" ] && [ "$HO" = "$DF" ] && HOK=1',
     '  if [ "$ST" != OPEN ]; then echo "AUTOMERGE ok=0 url=$U step=state"',
     '  elif [ "$DR" != false ]; then echo "AUTOMERGE ok=0 url=$U step=draft"',
     '  elif [ "$HR" != "$B" ]; then echo "AUTOMERGE ok=0 url=$U step=foreign"',
@@ -2383,8 +2387,14 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     `    RC=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/rules/branches/$BR" --jq ${shq(jqRules)}) 2>/dev/null) || RC=0`,
     "    case \"$RC\" in ''|*[!0-9]*) RC=0 ;; esac",
     `    if [ "$RC" = 0 ]; then RC=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/branches/$BR/protection/required_status_checks" --jq ${shq(jqClassic)}) 2>/dev/null) || RC=0; case "$RC" in ''|*[!0-9]*) RC=0 ;; esac; fi`,
+    `    # 3 · gh merges at once a PR GitHub calls mergeable now (CLEAN, HAS_HOOKS, UNSTABLE). Before every required check`,
+    `    #     passed, only an account that bypasses the rules sees that: refuse rather than merge past CI`,
+    `    NP=$( (cdir "$P" && to 30 gh pr checks "$U" --required --json name,bucket --jq ${shq(jqPassed)}) 2>/dev/null) || :`,
+    "    case \"$NP\" in ''|*[!0-9]*) NP=0 ;; esac",
+    '    BY=0; case "$MS" in CLEAN|HAS_HOOKS|UNSTABLE) [ "$NP" -lt "$RC" ] && BY=1 ;; esac',
     '    if [ "$RC" = 0 ]; then echo "AUTOMERGE ok=0 url=$U step=checks"',
-    `    # 3 · queue it, pinned to the head checked above; then read what GitHub did`,
+    '    elif [ "$BY" = 1 ]; then echo "AUTOMERGE ok=0 url=$U step=bypass"',
+    `    # 4 · queue it, pinned to the head checked above; then read what GitHub did`,
     '    elif ! (cdir "$P" && to 60 gh pr merge "$U" --auto "--$M" --match-head-commit "$HO") >"$O" 2>&1; then echo "AUTOMERGE ok=0 url=$U step=merge"; tail -n 5 "$O"',
     '    else',
     `      A=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || A=`,
@@ -2399,7 +2409,7 @@ function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
     'rm -f "$O"',
   ]
   return `${brief('automerge')}- Repo \`${repo}\` · checkout \`${repoPath(repo)}\` · run branch \`${runBranchFor(repo)}\` · merge method \`${method}\`
-- Mode: **auto-merge** — the repository opted in (\`autoMerge: "all"\`). The script queues the merge of its ready PR with \`gh pr merge --auto\`, so GitHub merges it once the base branch's required checks pass, never before. It refuses on its own when the base branch requires no check, when the PR is a draft or another branch's, or when its head is not the commit the gate certified.
+- Mode: **auto-merge** — the repository opted in (\`autoMerge: "all"\`). The script queues the merge of its ready PR with \`gh pr merge --auto\`, so GitHub merges it once the base branch's required checks pass, never before. It refuses on its own when the base branch requires no check, when GitHub would merge it before its required checks passed (an account that bypasses the rules), when the PR is a draft or another branch's, or when its head is not exactly the commit the gate certified.
 
 The script — run it ONCE, VERBATIM, in one Bash call ${fromRoot()}, with the Bash tool's timeout at its maximum (600000 ms): it stops itself within ${Math.round(SHIP_DEADLINE_SEC / 60)} minutes. ${PRINTED_REPLY}
 
@@ -7080,6 +7090,7 @@ const AUTO_MERGE_REFUSED = {
   foreign: "the PR is not the run branch's",
   head: "the PR's head is not the commit the gate certified",
   checks: 'the base branch requires no CI check, so GitHub would merge it before CI ran: require the checks, or merge it by hand',
+  bypass: 'GitHub would merge it now, before its required checks passed, because the account that merges can bypass the rules: merge it by hand once CI is green',
 }
 async function queueAutoMerge(repo) {
   const st = shipState[repo]
@@ -7408,4 +7419,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 eba5522379b8e54511d7fd7419c4244128da8819eca1e5f03bb727b896e3b2d8 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 9293631aac91ea49d20c9b7659c206f10f430033dae20ad28614d94851a04970 · do not edit: scripts/build-engine.mjs

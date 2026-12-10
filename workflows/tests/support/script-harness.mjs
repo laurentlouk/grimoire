@@ -121,7 +121,7 @@ if (op === 'pr edit') { wr('body', fs.readFileSync(opt('--body-file'), 'utf8'));
 if (op === 'pr comment') { fs.appendFileSync(path.join(S, 'comments'), fs.readFileSync(opt('--body-file'), 'utf8') + '\\n<<<END>>>\\n'); log('comment'); process.exit(0) }
 if (op === 'pr ready') { wr('draft', 'false'); log('ready'); process.exit(0) }
 if (op === 'pr view') {
-  const all = { headRefName: rd('head').trim() || null, isDraft: rd('draft', 'true').trim() === 'true', body: rd('body'), state: rd('state', 'OPEN').trim(), headRefOid: rd('headoid').trim() || null, baseRefName: rd('base', 'main').trim(), autoMergeRequest: rd('automerge') ? { mergeMethod: rd('automerge').trim() } : null }
+  const all = { headRefName: rd('head').trim() || null, isDraft: rd('draft', 'true').trim() === 'true', body: rd('body'), state: rd('state', 'OPEN').trim(), headRefOid: rd('headoid').trim() || null, baseRefName: rd('base', 'main').trim(), autoMergeRequest: rd('automerge') ? { mergeMethod: rd('automerge').trim() } : null, mergeStateStatus: rd('mergestate', 'BLOCKED').trim() }
   const json = {}; for (const f of (opt('--json') || '').split(',')) json[f] = all[f]
   const jq = opt('--jq')
   const r = spawnSync('jq', ['-r', jq], { input: JSON.stringify(json), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)
@@ -132,6 +132,12 @@ if (op === 'pr merge') {
   log('merge ' + a.slice(2).join(' '))
   if (rd('clean')) wr('state', 'MERGED'); else wr('automerge', (a.find((x) => /^--(merge|squash|rebase)$/.test(x)) || '').slice(2).toUpperCase())
   process.exit(0)
+}
+// the PR's required checks (\`checks\`, JSON of {bucket}, default none; \`failchecks\`: gh found none to report)
+if (op === 'pr checks') {
+  log('checks ' + a.slice(2).join(' '))
+  if (rd('failchecks')) { process.stderr.write(rd('failchecks')); process.exit(1) }
+  const r = spawnSync('jq', ['-r', opt('--jq') || '.'], { input: rd('checks', '[]'), encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status || 0)
 }
 // the base branch's rules (\`rules\`, JSON, default none) and classic protection (\`protection\`, JSON, or a 404)
 if (a[0] === 'api') {

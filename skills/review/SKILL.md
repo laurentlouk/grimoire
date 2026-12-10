@@ -158,6 +158,7 @@ Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's
 GitHub then merges once those checks pass, and never before.
 
 - Never merge without `--auto`.
+- Never queue it when `gh pr view <url> --json mergeStateStatus` reads `CLEAN`, `HAS_HOOKS` or `UNSTABLE` while a required check has not passed (`gh pr checks <url> --required`). `--auto` then merges at once: your account can bypass the rules. Leave it for a person.
 - Never merge on a forge or repository without required checks. Say so instead, and leave it for a person.
 - Report in the PR and to the user that the merge was queued.
 

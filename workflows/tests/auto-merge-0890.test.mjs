@@ -113,8 +113,18 @@ if (HAS_JQ) {
     'automerge:api': (p) => { script = scriptOf(p); return { output: 'AUTOMERGE ok=0 step=gh' } },
   }), { args: { ...QUIET, repos: realRepo(X.W, { autoMerge: 'all', mergeMethod: 'merge' }), builtinEnvChecks: false } })
   ok(script.length > 0, 'captured')
+  // the same step when the gate reported its head short: the script resolves it in the checkout
+  let scriptShort = ''
+  await run('(capture the automerge script, short certified head)', [T('PROJ-1')], by({
+    'impl:PROJ-1': impl(c1.slice(0, 7)),
+    'gate:api': { status: 'DONE', summary: 'green', prUrl: PR_URL, headSha: c1.slice(0, 12) },
+    'automerge:api': (p) => { scriptShort = scriptOf(p); return { output: 'AUTOMERGE ok=0 step=gh' } },
+  }), { args: { ...QUIET, repos: realRepo(X.W, { autoMerge: 'all', mergeMethod: 'merge' }), builtinEnvChecks: false } })
+  ok(scriptShort.includes(`H='${c1.slice(0, 12)}'`), 'captured, with the short head')
+  const RULES2 = JSON.stringify([{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }, { context: 'lint' }] } }, { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'test' }] } }])
+  const lookalike = c1.slice(0, 12) + (c1[12] === 'f' ? 'e' : 'f').repeat(28)
   const fresh = (set = {}) => {
-    for (const f of ['log', 'state', 'automerge', 'clean', 'failmerge', 'rules', 'protection', 'headoid', 'draft', 'head', 'url']) X.sh(`rm -f gh-state/${f}`)
+    for (const f of ['log', 'state', 'automerge', 'clean', 'failmerge', 'rules', 'protection', 'headoid', 'draft', 'head', 'url', 'mergestate', 'checks', 'failchecks']) X.sh(`rm -f gh-state/${f}`)
     const base = { url: PR_URL, head: RUN_BRANCH, draft: 'false', headoid: c1, rules: RULES, ...set }
     for (const [k, v] of Object.entries(base)) if (v !== null) X.pr.set(k, v)
   }
@@ -145,6 +155,36 @@ if (HAS_JQ) {
       o = X.exec(SHELL, script).out
       ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=${step}$`, 'm').test(o) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: ${why} → step=${step}, no gh pr merge (${JSON.stringify(o.split('\n').filter((l) => /^AUTOMERGE/.test(l)))})`)
     }
+    // a head the gate certified short: resolved in the checkout, then compared whole
+    fresh()
+    o = X.exec(SHELL, scriptShort).out
+    ok(new RegExp(`^AUTOMERGE ok=1 url=${PR_URL} head=${c1} queued=1$`, 'm').test(o) && X.pr.ops().includes(`merge ${PR_URL} --auto --merge --match-head-commit ${c1}`), `${SHELL}: a short certified head is resolved, the merge pinned to the whole sha`)
+    fresh({ headoid: lookalike })
+    o = X.exec(SHELL, scriptShort).out
+    ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=head$`, 'm').test(o) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: a head that only shares the certified prefix → step=head, no gh pr merge (${JSON.stringify(o.split('\n').filter((l) => /^AUTOMERGE/.test(l)))})`)
+    // GitHub would merge it at once (CLEAN, HAS_HOOKS, UNSTABLE: gh merges directly) while required checks have not passed:
+    // only an account that bypasses the rules sees that, so the script refuses
+    for (const [why, set] of [
+      ['CLEAN, one of two required checks passed', { rules: RULES2, mergestate: 'CLEAN', checks: JSON.stringify([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pending' }]) }],
+      ['HAS_HOOKS, a required check failed', { rules: RULES2, mergestate: 'HAS_HOOKS', checks: JSON.stringify([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'fail' }]) }],
+      ['CLEAN, no required check reported yet', { rules: RULES2, mergestate: 'CLEAN', failchecks: "no required checks reported on the 'run' branch\n" }],
+      ['UNSTABLE, the same check passed twice', { rules: RULES2, mergestate: 'UNSTABLE', checks: JSON.stringify([{ name: 'test', bucket: 'pass' }, { name: 'test', bucket: 'pass' }]) }],
+    ]) {
+      fresh(set)
+      o = X.exec(SHELL, script).out
+      ok(new RegExp(`^AUTOMERGE ok=0 url=${PR_URL} step=bypass$`, 'm').test(o) && !X.pr.ops().some((l) => l.startsWith('merge')), `${SHELL}: ${why} → step=bypass, no gh pr merge (${JSON.stringify(o.split('\n').filter((l) => /^AUTOMERGE/.test(l)))})`)
+    }
+    for (const [why, set] of [
+      ['CLEAN, every required check passed', { rules: RULES2, mergestate: 'CLEAN', clean: '1', checks: JSON.stringify([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'pass' }]) }],
+      ['UNSTABLE, the required checks passed or were skipped', { rules: RULES2, mergestate: 'UNSTABLE', clean: '1', checks: JSON.stringify([{ name: 'test', bucket: 'pass' }, { name: 'lint', bucket: 'skipping' }]) }],
+    ]) {
+      fresh(set)
+      o = X.exec(SHELL, script).out
+      ok(new RegExp(`^AUTOMERGE ok=1 url=${PR_URL} head=${c1} merged=1$`, 'm').test(o) && X.pr.ops().includes(`merge ${PR_URL} --auto --merge --match-head-commit ${c1}`), `${SHELL}: ${why} → merged now (${JSON.stringify(o.split('\n').filter((l) => /^AUTOMERGE/.test(l)))})`)
+    }
+    fresh({ rules: RULES2 })
+    o = X.exec(SHELL, script).out
+    ok(/^AUTOMERGE ok=1 .* queued=1$/m.test(o), `${SHELL}: BLOCKED with checks pending → queued, GitHub waits for them`)
     fresh({ failmerge: 'GraphQL: Auto merge is not allowed for this repository\n' })
     o = X.exec(SHELL, script).out
     ok(/^AUTOMERGE ok=0 url=\S+ step=merge$/m.test(o) && o.includes('Auto merge is not allowed for this repository'), `${SHELL}: a refused merge is step=merge, with gh's words under it`)
@@ -153,6 +193,7 @@ if (HAS_JQ) {
   for (const [out, want] of [
     [`AUTOMERGE ok=1 url=${PR_URL} head=${c1} merged=1`, { status: 'merged', url: PR_URL, method: 'merge', head: c1 }],
     [`AUTOMERGE ok=0 url=${PR_URL} step=checks`, { status: 'refused', url: PR_URL, method: 'merge', step: 'checks', reason: 'the base branch requires no CI check, so GitHub would merge it before CI ran: require the checks, or merge it by hand' }],
+    [`AUTOMERGE ok=0 url=${PR_URL} step=bypass`, { status: 'refused', url: PR_URL, method: 'merge', step: 'bypass', reason: 'GitHub would merge it now, before its required checks passed, because the account that merges can bypass the rules: merge it by hand once CI is green' }],
     [`AUTOMERGE ok=0 url=${PR_URL} step=head`, { status: 'refused', url: PR_URL, method: 'merge', step: 'head', reason: "the PR's head is not the commit the gate certified" }],
     [`AUTOMERGE ok=0 url=${PR_URL} step=merge\nGraphQL: Auto merge is not allowed for this repository`, { status: 'failed', url: PR_URL, method: 'merge', step: 'merge', reason: 'GraphQL: Auto merge is not allowed for this repository' }],
   ]) {

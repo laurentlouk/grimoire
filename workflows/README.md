@@ -189,8 +189,11 @@ More on some fields:
   checks pass, never before. Held, with why, while the repo has open work, when the cross-repo
   check that names it did not pass, or without a ready PR. The script itself refuses when the base
   branch requires no CI check (a ruleset's or classic protection's), when the PR is a draft or
-  another branch's, or when its head is not the commit the gate certified. It pins the merge to
-  that commit (`--match-head-commit`). PRs then merge in the order their CI finishes: a merge-order
+  another branch's, or when its head is not exactly the commit the gate certified (a short sha is
+  resolved in the checkout first). It also refuses when GitHub would merge the PR at once although
+  a required check has not passed: `gh pr merge --auto` merges directly a PR GitHub calls
+  mergeable, and an account that can bypass the rules sees it so. It pins the merge to that commit
+  (`--match-head-commit`). PRs then merge in the order their CI finishes: a merge-order
   constraint between repos (a service before its client) must be a required check, or the repo
   stays off. An unknown value is logged and read as off; an unknown `mergeMethod` as `squash`.
 - **`laneSetup`**: `<lane>` is substituted with the worktree path (e.g. giving the lane its
