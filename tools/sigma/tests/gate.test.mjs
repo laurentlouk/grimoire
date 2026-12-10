@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
-import { appRepo, fakeCapture, fakeGh, featureFolderOf, git, hubOver, readJson, stateTree, stoppingCapture, writeCapture } from './gate-support.mjs'
+import { appRepo, failingCapture, fakeCapture, fakeGh, featureFolderOf, git, hubOver, readJson, stateTree, stoppingCapture, webCapture, webHubOver, writeCapture } from './gate-support.mjs'
 
 const MAIN_AT = new Date('2026-12-03T09:30:00.000Z')
 const AT = new Date('2026-12-04T10:00:00.000Z')
@@ -28,8 +28,8 @@ const NEVER_CAPTURED = "mobile: the PR reaches atoms-pill--xp, screens-home--def
 /** The PR's change by default: a new colour for the Pill. */
 const pillColour = (root) => appendFileSync(path.join(root, PILL), '\n// a new colour\n')
 
-/** main captured, built and baselined; then a branch that makes `change` (the Pill's colour by default), committed. */
-async function prOnBaseline({ onMain = null, change = pillColour } = {}) {
+/** main captured (each state `mainFailed` names failed, with its reason), built and baselined; then a branch that makes `change` (the Pill's colour by default), committed. */
+async function prOnBaseline({ onMain = null, change = pillColour, mainFailed = {}, mainAndroid = [] } = {}) {
   const app = appRepo()
   if (onMain !== null) {
     onMain(app)
@@ -37,7 +37,8 @@ async function prOnBaseline({ onMain = null, change = pillColour } = {}) {
     git(app, 'commit', '-qm', 'more on main')
   }
   const { hub, dir, out } = hubOver(app)
-  writeCapture(dir, app)
+  writeCapture(dir, app, { android: mainAndroid })
+  await failingCapture(dir, async () => 0, mainFailed)([])
   await sigma.runHubBuild({ hub })
   await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => MAIN_AT })
   const mainCommit = git(app, 'rev-parse', 'HEAD')
@@ -52,6 +53,10 @@ const ONLY_PILL_AND_TABS = '^(?:atoms-pill--time|molecules-toggletabs--first-act
 const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
 /** Which code drew a tree hash of the fixture's: `<id>@main` or `<id>@pr` (gate-support.mjs `stateTree`), else the hash itself. */
 const drawnBy = (id, hash) => (hash === null ? null : (['main', 'pr'].map((side) => `${id}@${side}`).find((label) => stateTreeHash(stateTree(id, label.slice(id.length + 1))) === hash) ?? hash))
+/** The states on `platform`: a whole capture takes iOS and Android, and main's baseline here holds iOS alone. */
+const on = (platform, states) => states.filter((state) => state.platform === platform)
+const onIos = (states) => on('ios', states)
+
 /** A recorded state as the tests compare it: id, which code drew its tree before and after, status, changed, and the files that reached it. */
 const recorded = (state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.status, state.changed, state.via]
 
@@ -179,6 +184,105 @@ test('a failed capture fails the gate: no stamp', { skip: NEEDS_DEPS }, async ()
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
 })
 
+const TABS_ID = 'molecules-toggletabs--first-active'
+const NEVER_SETTLED = 'the screen never settled'
+
+test('a state the PR reaches that ends failed fails the gate, naming it and why: no stamp, and the state is not passed off as reviewed', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: failingCapture(dir, fakeCapture(dir, app, []), { [TABS_ID]: NEVER_SETTLED }) }) })
+  assert.deepEqual([report.status, report.message], [
+    'failed',
+    'mobile: 1 state the gate captured ended failed, so nobody reviews it: no stamp\n  ios/molecules-toggletabs--first-active: timeout: the screen never settled\nFix its capture, or pass --allow-failed <id> for a state known to be flaky.',
+  ])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
+})
+
+test('every failed state the gate captured is named, one line each, by id', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: failingCapture(dir, fakeCapture(dir, app, []), { [TABS_ID]: NEVER_SETTLED, 'atoms-pill--time': 'the app did not answer' }) }) })
+  assert.deepEqual([report.status, report.message.split('\n')], [
+    'failed',
+    [
+      'mobile: 2 states the gate captured ended failed, so nobody reviews them: no stamp',
+      '  ios/atoms-pill--time: timeout: the app did not answer',
+      '  ios/molecules-toggletabs--first-active: timeout: the screen never settled',
+      'Fix their capture, or pass --allow-failed <id> for a state known to be flaky.',
+    ],
+  ])
+})
+
+test('--allow-failed lets a state known to be flaky end failed: the gate stamps, and notes it; an id that did not fail is noted too', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const report = await sigma.runGate({ hub, ...gateOptions({ allowFailed: [TABS_ID, 'atoms-badge--default'], capture: failingCapture(dir, fakeCapture(dir, app, []), { [TABS_ID]: NEVER_SETTLED }) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.notes, [
+    NEVER_CAPTURED,
+    'mobile: ios/molecules-toggletabs--first-active ended failed: timeout: the screen never settled; allowed by --allow-failed: the board shows it failed, and nobody reviews it',
+    '--allow-failed atoms-badge--default: no state the gate captured with that id ended failed',
+  ])
+  // The record of before and after shows it failed, never main's tree as the PR's.
+  assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states.map((state) => [state.id, state.status, state.trees.after]), [
+    ['atoms-pill--time', 'captured', stateTreeHash(stateTree('atoms-pill--time', 'pr'))],
+    [TABS_ID, 'failed', null],
+  ])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), true)
+})
+
+test('a PR captured whole fails the gate on any state that ends failed', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = hubOver(app)
+  git(app, 'checkout', '-qb', 'first')
+  appendFileSync(path.join(app, PILL), '\n// first\n')
+  git(app, 'commit', '-qam', 'first')
+  // Captured whole, the capture takes both platforms: the state fails on each.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: failingCapture(dir, fakeCapture(dir, app, []), { 'atoms-pill--time': NEVER_SETTLED }) }) })
+  assert.deepEqual([report.status, report.message.split('\n').slice(0, 3)], ['failed', [
+    'mobile: 2 states the gate captured ended failed, so nobody reviews them: no stamp',
+    '  ios/atoms-pill--time: timeout: the screen never settled',
+    '  android/atoms-pill--time: timeout: the screen never settled',
+  ]])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
+})
+
+test('a state failed on main that the PR does not reach does not fail the gate: the gate did not capture it', { skip: NEEDS_DEPS }, async () => {
+  const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
+  const { app, hub, dir } = await prOnBaseline({ mainFailed: { 'atoms-pill--time': NEVER_SETTLED }, change: (root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n') })
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, []) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.status]), [
+    ['atoms-pill--time', 'failed'],
+    [TABS_ID, 'captured'],
+  ])
+})
+
+test('a state the PR reaches that main\'s baseline holds failed is noted: the PR\'s capture of it has no before to compare with', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline({ mainFailed: { [TABS_ID]: NEVER_SETTLED } })
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, []) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.notes, [
+    NEVER_CAPTURED,
+    "mobile: main's baseline holds ios/molecules-toggletabs--first-active failed (timeout: the screen never settled): the PR's capture of it has no before to compare with",
+  ])
+})
+
+test('a state the PR reaches that failed on main and fails again is named in the failure alone: no "no before" note on top of it', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline({ mainFailed: { [TABS_ID]: NEVER_SETTLED } })
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: failingCapture(dir, fakeCapture(dir, app, []), { [TABS_ID]: NEVER_SETTLED }) }) })
+  assert.deepEqual([report.status, report.message.split('\n')[1]], ['failed', '  ios/molecules-toggletabs--first-active: timeout: the screen never settled'])
+  assert.deepEqual(report.notes, [NEVER_CAPTURED])
+})
+
+test('a PR captured whole notes "no before" only for the states its files reach: a state failed on main that fails again blocks, and one no file reaches is not noted', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline({
+    mainFailed: { 'atoms-pill--time': NEVER_SETTLED, [TABS_ID]: NEVER_SETTLED },
+    // package.json reaches no state, and may change what renders: captured whole.
+    change: (root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app", "private": true }\n'),
+  })
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: failingCapture(dir, fakeCapture(dir, app, []), { 'atoms-pill--time': NEVER_SETTLED }) }) })
+  assert.deepEqual([report.status, report.message.split('\n').slice(0, 3)], ['failed', ['mobile: 2 states the gate captured ended failed, so nobody reviews them: no stamp', '  ios/atoms-pill--time: timeout: the screen never settled', '  android/atoms-pill--time: timeout: the screen never settled']])
+  assert.deepEqual(report.notes, ['mobile: the PR changes package.json, which no captured state is known to reach and which may still change what renders: captured whole'])
+})
+
 test('without a baseline the PR is captured whole, with no before and after, and it is stamped', { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
   const { hub, dir, out } = hubOver(app)
@@ -249,7 +353,7 @@ test('a component the PR adds, with its story: the states that reach it are capt
   ])
 })
 
-test('a new story the capture does not take (it found no such story) leaves the board as main\'s, with nothing new on it', { skip: NEEDS_DEPS }, async () => {
+test('a new story the capture does not take (it found no such story) fails the gate as missing, and leaves the board as main\'s, with nothing new on it', { skip: NEEDS_DEPS }, async () => {
   const BADGE = 'components/atoms/badge/badge.tsx'
   const BADGE_STORIES = '.storybook/stories/atoms/badge.stories.tsx'
   const { app, hub, dir } = await prOnBaseline({
@@ -260,9 +364,16 @@ test('a new story the capture does not take (it found no such story) leaves the 
     },
   })
   const calls = []
-  // The capture knows only main's two stories: asked for the Badge's, it takes nothing.
+  // The capture knows only main's two stories: asked for the Badge's, it takes nothing. Nobody can review the new screen.
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls) }) })
-  assert.equal(report.status, 'stamped', report.message)
+  // The capture took no state at all: the failure names both causes, the story index among them.
+  assert.deepEqual([report.status, report.message.split('\n')], ['failed', [
+    'mobile: the capture took no state on ios, which the gate asked for: it was not run there, or none of its selected stories is in the capture\'s story index: no stamp',
+    'mobile: 1 state the gate captured ended missing, so nobody reviews it: no stamp',
+    '  ios/atoms-badge--default: missing: the capture took no state on ios',
+    'Fix its capture, or pass --allow-failed <id> for a state known to be flaky.',
+  ]])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
   assert.deepEqual(calls, [captureArgs(hub, app, '^(?:atoms-badge--default)$')])
   assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states, [])
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [
@@ -271,12 +382,13 @@ test('a new story the capture does not take (it found no such story) leaves the 
   ])
 })
 
-test('a state the PR reaches that the capture does not take is shown missing and left off the board: never main\'s image as the PR\'s', { skip: NEEDS_DEPS }, async () => {
+test('a state the PR reaches that the capture does not take fails the gate as missing, is shown missing and left off the board: never main\'s image as the PR\'s', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir } = await prOnBaseline()
   const calls = []
   // The capture's story index holds no tabs: it takes the Pill alone.
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls, 'pr', ['atoms-pill--time']) }) })
-  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual([report.status, report.message], ['failed', 'mobile: 1 state the gate captured ended missing, so nobody reviews it: no stamp\n  ios/molecules-toggletabs--first-active: missing: not in the capture\'s story index or not taken\nFix its capture, or pass --allow-failed <id> for a state known to be flaky.'])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
   assert.deepEqual(calls, [captureArgs(hub, app, ONLY_PILL_AND_TABS)])
   assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states.map(recorded), [
     ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
@@ -284,6 +396,125 @@ test('a state the PR reaches that the capture does not take is shown missing and
   ])
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [['atoms-pill--time', 'atoms-pill--time@pr']])
   assert.deepEqual(readdirSync(path.join(dir, 'results', 'ios')), ['atoms-pill--time.json'])
+})
+
+test('a state failed and one missing are named together: the failure says "failed or missing"', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  // The Pill is taken and never settles; the tabs are not in the capture's story index.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: failingCapture(dir, fakeCapture(dir, app, [], 'pr', ['atoms-pill--time']), { 'atoms-pill--time': NEVER_SETTLED }) }) })
+  assert.deepEqual([report.status, report.message.split('\n')], ['failed', [
+    'mobile: 2 states the gate captured ended failed or missing, so nobody reviews them: no stamp',
+    '  ios/atoms-pill--time: timeout: the screen never settled',
+    "  ios/molecules-toggletabs--first-active: missing: not in the capture\'s story index or not taken",
+    'Fix their capture, or pass --allow-failed <id> for a state known to be flaky.',
+  ]])
+})
+
+test('a story the capture\'s story index lacks fails as missing, saying it is not in the index or not taken', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  // The tabs' story is declared in the code, but the capture's story index lacks it.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, [], 'pr', ['atoms-pill--time']) }) })
+  assert.equal(report.status, 'failed')
+  assert.match(report.message, /ios\/molecules-toggletabs--first-active: missing: not in the capture's story index or not taken/)
+})
+
+test('a platform the gate asked for that the capture did not take fails the gate: each reached state on it is missing, and the failure names the platform', { skip: NEEDS_DEPS }, async () => {
+  // main's capture holds the tabs on iOS and Android; asked for both, the PR's capture takes iOS alone, and exits 0.
+  const { app, hub, dir } = await prOnBaseline({ mainAndroid: [TABS_ID] })
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, calls, 'pr', undefined, ['ios']) }) })
+  assert.deepEqual(calls.map((args) => args.includes('--platform')), [false])
+  assert.deepEqual([report.status, report.message.split('\n')], ['failed', [
+    'mobile: the capture took no state on android, which the gate asked for: it was not run there, or none of its selected stories is in the capture\'s story index: no stamp',
+    'mobile: 1 state the gate captured ended missing, so nobody reviews it: no stamp',
+    '  android/molecules-toggletabs--first-active: missing: the capture took no state on android',
+    'Fix its capture, or pass --allow-failed <id> for a state known to be flaky.',
+  ]])
+})
+
+test('a whole capture that takes no state on a platform the gate asked for fails the gate, though no state is selected (no baseline): --allow-failed does not let it through', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = hubOver(app)
+  git(app, 'checkout', '-qb', 'first')
+  appendFileSync(path.join(app, PILL), '\n// first\n')
+  git(app, 'commit', '-qam', 'first')
+  // Captured whole, the capture is asked for iOS and Android; it takes iOS alone, and exits 0.
+  const report = await sigma.runGate({ hub, ...gateOptions({ allowFailed: [TABS_ID], capture: fakeCapture(dir, app, [], 'pr', undefined, ['ios']) }) })
+  assert.deepEqual([report.status, report.message.split('\n')], ['failed', [
+    'mobile: the capture took no state on android, which the gate asked for: it was not run there, or the capture\'s story index has no story for it: no stamp',
+    'Run the capture on every platform the gate asks for.',
+  ]])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
+})
+
+test('a state declared as a route\'s (or a page) the capture does not take is missing as not taken, whatever its id: no story index is involved', () => {
+  const after = { version: 1, commit: 'c', treeHash: 't', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts: {} } }, stories: [] }
+  // A story titled Route/Card has an id that starts as a route state's: its declared kind decides.
+  const selected = [{ id: 'route-card--default', platforms: ['ios'], via: [] }, { id: 'settings-profile', platforms: ['ios'], via: [] }]
+  const kind = (id) => (id === 'settings-profile' ? 'route' : 'story')
+  const { missing } = sigma.checkSelected({ after, selected, asked: ['ios'], took: ['ios'], kind })
+  assert.deepEqual(missing.map((state) => [state.key, state.why]), [
+    ['ios/route-card--default', "not in the capture's story index or not taken"],
+    ['ios/settings-profile', 'not taken'],
+  ])
+})
+
+test('each asked platform the capture took no state on is not taken, though no selected state is on it', () => {
+  const after = { version: 1, commit: 'c', treeHash: 't', dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts: {} } }, stories: [{ id: TABS_ID, platform: 'ios', status: 'captured' }] }
+  const selected = [{ id: TABS_ID, platforms: ['ios'], via: [] }]
+  assert.deepEqual(sigma.checkSelected({ after, selected, asked: ['ios', 'android'], took: ['ios'], kind: () => 'story' }), { missing: [], notTaken: ['android'] })
+})
+
+test('a web app\'s gate asks the capture for web: a capture that took a page on it is stamped', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webHubOver()
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: webCapture(dir, app) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.equal(existsSync(path.join(app, '.sigma-green')), true)
+})
+
+test('a web app\'s gate fails when the capture took no state on web, though it exits 0', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = webHubOver()
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: webCapture(dir, app, []) }) })
+  assert.deepEqual([report.status, report.message.split('\n')], ['failed', [
+    "site: the capture took no state on web, which the gate asked for: it was not run there, or the capture's story index has no story for it: no stamp",
+    'Run the capture on every platform the gate asks for.',
+  ]])
+  assert.equal(existsSync(path.join(app, '.sigma-green')), false)
+})
+
+test('a capture config the gate cannot read fails the gate, naming it: the gate still gives a verdict', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub } = hubOver(app)
+  const config = path.join(hub, 'sigma', 'mobile', 'capture.json')
+  writeFileSync(config, '{ not json')
+  const calls = []
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(path.join(hub, 'sigma', 'captures', 'mobile'), app, calls) }) })
+  assert.equal(report.status, 'failed')
+  assert.match(report.message, new RegExp(`^mobile: cannot read the capture config at ${config.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: .+: no stamp$`))
+  assert.deepEqual(calls, [])
+})
+
+test('the capture config the gate cannot read is named in the error, not taken for a native one', () => {
+  assert.throws(() => sigma.capturesWeb('/nonexistent/sigma/capture.json'), { message: /^cannot read the capture config at \/nonexistent\/sigma\/capture\.json: / })
+})
+
+test('--allow-failed lets a reached state the capture does not find through: the gate stamps, and notes it', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await prOnBaseline()
+  const report = await sigma.runGate({ hub, ...gateOptions({ allowFailed: [TABS_ID], capture: fakeCapture(dir, app, [], 'pr', ['atoms-pill--time']) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(report.notes, [NEVER_CAPTURED, 'mobile: ios/molecules-toggletabs--first-active ended missing: not in the capture\'s story index or not taken; allowed by --allow-failed: the board shows it missing, and nobody reviews it'])
+})
+
+test('a state the capture would not find that the PR does not reach passes the gate: it is not asked for, and keeps main\'s capture', { skip: NEEDS_DEPS }, async () => {
+  const TABS = 'components/molecules/toggle-tabs/toggle-tabs.tsx'
+  const { app, hub, dir } = await prOnBaseline({ change: (root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n') })
+  // The capture's story index holds no Pill; the PR reaches the tabs alone.
+  const report = await sigma.runGate({ hub, ...gateOptions({ capture: fakeCapture(dir, app, [], 'pr', [TABS_ID]) }) })
+  assert.equal(report.status, 'stamped', report.message)
+  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [
+    ['atoms-pill--time', 'atoms-pill--time@main'],
+    [TABS_ID, `${TABS_ID}@pr`],
+  ])
 })
 
 const PILL_AT_PR = ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]]
@@ -382,7 +613,7 @@ test('without a baseline, a gate whose capture stopped is resumed by the next ru
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, second) }) })
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(second, [[...args, '--resume'], 'took molecules-toggletabs--first-active'])
-  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+  for (const platform of ['ios', 'android']) assert.deepEqual(on(platform, readJson(path.join(dir, 'manifest.json')).stories).map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
 })
 
 /**
@@ -445,7 +676,7 @@ test('a capture that ended is not resumed: the next run of the same code takes e
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, calls) }) })
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(calls, [captureArgs(hub, app), 'took atoms-pill--time', 'took molecules-toggletabs--first-active'])
-  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+  for (const platform of ['ios', 'android']) assert.deepEqual(on(platform, readJson(path.join(dir, 'manifest.json')).stories).map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
 })
 
 test('a whole capture that starts over and stops is resumed with only what it took: a state carried into its code version earlier is taken again', { skip: NEEDS_DEPS }, async () => {
@@ -456,7 +687,7 @@ test('a whole capture that starts over and stops is resumed with only what it to
   assert.equal(report.status, 'stamped', report.message)
   const args = captureArgs(hub, app)
   assert.deepEqual(calls, [args, [...args, '--resume'], 'took atoms-pill--time', 'took molecules-toggletabs--first-active'])
-  assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+  for (const platform of ['ios', 'android']) assert.deepEqual(on(platform, readJson(path.join(dir, 'manifest.json')).stories).map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
 })
 
 test('changesSince names each change against a commit with git\'s status, a rename with the name it had; textAt reads a file as it was at a commit', () => {
@@ -558,9 +789,14 @@ test('a file the PR adds that no state reaches and that may still change what re
   // Its record still compares every state with main's baseline.
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual([record.baseline.commit, record.files], [mainCommit, ['babel.config.js', PILL]])
-  assert.deepEqual(record.states.map(recorded), [
+  assert.deepEqual(onIos(record.states).map(recorded), [
     ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
     ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
+  ])
+  // On Android, which main's baseline never captured, each state has no before.
+  assert.deepEqual(on('android', record.states).map(recorded), [
+    ['atoms-pill--time', null, 'atoms-pill--time@pr', 'captured', true, [PILL]],
+    ['molecules-toggletabs--first-active', null, 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
   ])
   // main's pictures are set aside under its feature (the refresh never deletes main's); the PR's are the ones in place.
   assert.deepEqual(readdirSync(path.join(dir, 'features', featureFolderOf('main'), 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main.png'])
@@ -598,9 +834,13 @@ test('a PR that modifies a file no captured state is known to reach (package.jso
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(record.baseline, { ref: 'main', commit: mainCommit, at: '2026-12-03T09:30:00.000Z' })
   assert.deepEqual(record.files, ['.gitignore', 'README.md', PILL, 'package.json'])
-  assert.deepEqual(record.states.map((state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.changed]), [
+  assert.deepEqual(onIos(record.states).map((state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.changed]), [
     ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', true],
     ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', true],
+  ])
+  assert.deepEqual(on('android', record.states).map((state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.changed]), [
+    ['atoms-pill--time', null, 'atoms-pill--time@pr', true],
+    ['molecules-toggletabs--first-active', null, 'molecules-toggletabs--first-active@pr', true],
   ])
 })
 
@@ -621,7 +861,12 @@ test('`sigma gate` prints what it did and the stamp; a bad call prints its usage
   const result = spawnSync(process.execPath, [SIGMA, 'gate', '--hub', hub], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: lockDir, SIGMA_GH: '/nonexistent/gh' } })
   assert.deepEqual([result.status, result.stderr], [1, 'sigma gate: mobile has no capture config in the sigma block: nothing to gate\n'])
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
-  const usage = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>]\n'
-  const bad = spawnSync(process.execPath, [SIGMA, 'gate', '--hub'], { encoding: 'utf8' })
-  assert.deepEqual([bad.status, bad.stderr], [2, usage])
+  // --allow-failed is taken, as many times as given, before anything runs.
+  const allowed = spawnSync(process.execPath, [SIGMA, 'gate', '--hub', hub, '--allow-failed', 'atoms-pill--time', '--allow-failed', 'atoms-pill--xp'], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: lockDir, SIGMA_GH: '/nonexistent/gh' } })
+  assert.deepEqual([allowed.status, allowed.stderr], [1, 'sigma gate: mobile has no capture config in the sigma block: nothing to gate\n'])
+  const usage = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...\n'
+  for (const args of [['--hub'], ['--hub', hub, '--allow-failed']]) {
+    const bad = spawnSync(process.execPath, [SIGMA, 'gate', ...args], { encoding: 'utf8' })
+    assert.deepEqual([bad.status, bad.stderr], [2, usage])
+  }
 })

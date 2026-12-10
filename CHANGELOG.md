@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.110.0 — Sigma: a state the gate captured that ends failed or missing fails the gate; the refresh notes each failed one
+
+A state the gate selects could end its capture `failed` (it timed out, rendered blank, or threw), and the gate still stamped the PR: nobody reviewed that screen (issue #226). The capture exits 1 only when the app looks stuck, so one story's failure never reached the gate.
+
+- **`sigma gate` fails on a failed state.** After the capture's end-of-run retry, each state the gate captured that ends `failed` is named, one line each, with its class and reason, and no stamp is written. Against the baseline, those are the states the PR reaches; captured whole, every state.
+- **A state the PR reaches that the capture does not find fails the gate the same way,** named `missing`: a state main's board held, and a new story the capture does not take. The board shows it missing, as before. A story is named "not in the capture's story index or not taken"; a state the code declares as a route's or a page, "not taken", whatever its id. The failure's first line says "failed", "missing" or "failed or missing", by the states it names.
+- **A platform the gate asked the capture for that it took no state on fails the gate,** even when the capture exits 0, captured whole or not, and whether or not a selected state is on it. The gate asks for the one native platform it passes with `--platform`, else every platform of the capture config (`BOTH_NATIVE` for a native app, shared with `sigma capture`). The failure says "the capture took no state on <platform>, which the gate asked for", then why: "it was not run there, or none of its selected stories is in the capture's story index" in recapture, and "it was not run there, or the capture's story index has no story for it" captured whole. Each reached state on it is `missing`, and `--allow-failed` never lets the platform through.
+- **A capture config the gate cannot read fails the gate, naming it:** "cannot read the capture config at <path>: …". It is not taken for a native app, and the gate still gives a verdict.
+- **`--allow-failed <id>`** (repeatable) lets a state known to be flaky end failed or missing. The gate notes it, and the board shows it so. An id that did not fail is noted too.
+- **A state the PR reaches that main's baseline holds failed is noted:** the PR's capture of it has no before to compare with. Captured whole, only the states the PR's files reach are noted, and a state that blocks the gate is named in the failure alone.
+- **`sigma baseline --refresh` notes each state it captured that ends failed.** The baseline records it failed, with no tree, so the next gate has no before for it.
+- **The app canvas never keeps a stale artboard for a failed state.** The refresh draws the canvas from the baseline, where the state is failed: its artboard is removed, and its page notes "Not captured, so not drawn" with the failure. This was already so; a test now holds it.
+- `failedStates` (`src/sigma/capture/manifest.ts`) lists a manifest's failed states, for the gate and the refresh.
+
+**Tests:**
+
+- `gate.test.mjs`:
+  - a reached state that ends failed fails the gate with its reason, and two are named one line each;
+  - `--allow-failed` stamps with notes;
+  - a whole capture fails on a failed state;
+  - a state failed on main the PR does not reach does not fail it;
+  - a reached state main's baseline holds failed is noted, and one that fails again is named in the failure alone, also captured whole;
+  - a reached state the capture does not find fails as missing, a new story too; `--allow-failed` lets one through, and an unreached one passes;
+  - a failed and a missing state are named together;
+  - a platform the gate asked for that the capture took no state on fails the gate, in recapture, captured whole with no selection, and when `--only` matched no story; `checkSelected` names it though no selected state is on it;
+  - a state declared as a route's is named "not taken", and a story whose id starts as a route state's is still a story;
+  - a web app's gate asks for web: a capture that took a page on it is stamped, one that took none fails;
+  - a capture config the gate cannot read fails the gate, named in its reason;
+  - the CLI takes `--allow-failed` repeated and refuses it without a value.
+- `gate-baseline.test.mjs`: the refresh notes a failed state against the baseline and captured whole.
+- The fake captures (`gate-support.mjs`) take the platforms `--platform` names, else iOS and Android, as `sigma capture` does; whole-capture tests check both platforms.
+- `canvas-commit.test.mjs`: a refresh whose capture fails a screen removes its artboard and notes the failure; the PR it gates whose capture fails the fixture's known failed story again now passes `--allow-failed`.
+- `capture-manifest.test.mjs`: `failedStates`.
+
 ## 0.109.0 — Reviews fix every finding, minors and nits included
 
 A review's minor and nit findings were recorded for a person and never fixed, so they piled up in PR descriptions and advisory notes. Now every finding goes back to the implementer, in sessions and in the loop alike. Severity no longer decides whether a finding is fixed. It decides how the fix is checked.

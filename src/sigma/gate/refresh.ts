@@ -19,7 +19,9 @@
 //     the change reaches that the capture does not find is left off the board, with a note; so is a
 //     state the baseline never captured, and one no file is tied to keeps its capture, with a note
 //     (against.ts, selectionNotes). A capture of this code that stopped is resumed, and one that
-//     stops is resumed once (resume.ts).
+//     stops is resumed once (resume.ts). A state it captured that ends failed is recorded failed,
+//     with no tree, and noted: the next gate has no before for it, and the canvas notes it in place
+//     of its artboard (canvas/screens.ts).
 //  4. The board is built (without a recapture's record or other PRs: it is main's) and recorded as the
 //     baseline (baseline.ts), which refuses it unless it is the ref's HEAD, clean.
 //  5. The safety net of "commit the canvas?" (spec D6), for each app refreshed or already current:
@@ -34,16 +36,18 @@
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
 //  it out too). After one, capture the app whole on main and record the baseline again.
 
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { runHubBuild } from '../build.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { commitCanvas, type DrawnApp, type HubCommit } from '../canvas/commit.ts'
 import { canvasChanges, designDirOf, readCanvasRecord, type CanvasRewrite } from '../canvas/rewrite.ts'
+import { failedStates } from '../capture/manifest.ts'
 import { deleteDonePictures } from '../capture/pictures.ts'
 import type { GhRunner } from './others.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { someFiles } from '../reach.ts'
+import type { Manifest } from '../types.ts'
 import { captureResumingOnce, captureSelection, recaptureRecordFile, restampCapture, untaken } from '../recapture.ts'
 import { selectAgainstBaseline, selectionNotes } from './against.ts'
 import { readBaseline, recordBaseline } from './baseline.ts'
@@ -91,6 +95,14 @@ export type RefreshOptions = {
 
 type Baseline = NonNullable<ReturnType<typeof readBaseline>>
 
+/**
+ * The notes on the states a refresh captured that ended failed (after the capture's end-of-run
+ * retry): the baseline records each with no tree, so a gate has no before for it, and the canvas
+ * draws a note in place of its artboard (canvas/screens.ts).
+ */
+const endedFailed = (app: string, manifest: Manifest, keys?: ReadonlySet<string>): string[] =>
+  failedStates(manifest, keys).map((state) => `${app}: ${state.key} ended failed (${state.why}): the baseline records it failed, with no tree. A PR that reaches it has no before to compare with, and the canvas draws a note saying why, not an artboard.`)
+
 /** Why an app cannot be refreshed, else its baseline and the ref's HEAD commit. */
 function checkApp(app: HubApp, out: string, hubDir: string, ref: string): { skipped: string } | { baseline: Baseline; head: string } {
   if (app.captureConfig === null) return { skipped: 'it has no capture config in the sigma block: nothing captures it' }
@@ -128,6 +140,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
     notes.push(...selectionNotes(app.name, against.selection, { who: ref, code: `${ref}'s code`, board: 'the baseline', kept: "the baseline's capture", on: 'it' }))
     const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
+    notes.push(...endedFailed(app.name, done.after, new Set(against.selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))))
     entry = {
       name: app.name,
       refreshed: baseline.dir,
@@ -149,6 +162,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
+    notes.push(...endedFailed(app.name, JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest))
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })

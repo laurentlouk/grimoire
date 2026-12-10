@@ -536,3 +536,28 @@ describe('repeatedImageRuns', () => {
       ]), [])
   })
 })
+
+describe('failedStates', () => {
+  const manifestOf = (stories) => ({ version: 1, commit: 'c', treeHash: 't', dirty: false, platforms: {}, stories })
+  const failedOne = (id, platform, failure) => ({ ...result({ id, platform }), status: 'failed', image: null, tree: null, failure })
+
+  it('names each state that ended failed, by id then platform, with its class and reason; captured and quarantined ones are not failures', () => {
+    const stories = [
+      failedOne('molecules-tabs--first', 'android', { class: 'empty', reason: 'the story rendered no visible element' }),
+      failedOne('atoms-pill--time', 'android', null),
+      result({ id: 'atoms-badge--default' }),
+      { ...result({ id: 'atoms-pill--xp' }), status: 'quarantined' },
+      failedOne('atoms-pill--time', 'ios', { class: 'timeout', reason: 'never settled' }),
+    ]
+    assert.deepEqual(sigma.failedStates(manifestOf(stories)), [
+      { key: 'ios/atoms-pill--time', id: 'atoms-pill--time', why: 'timeout: never settled' },
+      { key: 'android/atoms-pill--time', id: 'atoms-pill--time', why: 'no reason recorded' },
+      { key: 'android/molecules-tabs--first', id: 'molecules-tabs--first', why: 'empty: the story rendered no visible element' },
+    ])
+  })
+
+  it('keeps only the states the keys name', () => {
+    const stories = [failedOne('atoms-pill--time', 'ios', null), failedOne('atoms-pill--time', 'android', null)]
+    assert.deepEqual(sigma.failedStates(manifestOf(stories), new Set(['android/atoms-pill--time'])).map((state) => state.key), ['android/atoms-pill--time'])
+  })
+})

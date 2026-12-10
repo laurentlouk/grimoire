@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { fakeGh, git, hubOver, readJson } from './gate-support.mjs'
+import { failingCapture, fakeGh, git, hubOver, readJson } from './gate-support.mjs'
 import { AT, TREES, bytesUnder, init, initApp, initCapture, redraw } from './canvas-support.mjs'
 
 const HOME = 'app/home.tsx'
@@ -81,9 +81,9 @@ const refreshOptions = (overrides) => ({
   ...overrides,
 })
 
-/** The gate run on the PR's branch, with a capture that draws `trees`. */
-async function gated({ app, hub, dir }, trees = WARMER) {
-  const report = await sigma.runGate({ hub, ...refreshOptions({ capture: captureAtHead(dir, app, trees), gh: fakeGh([]), exec: async () => ({ code: 0, stdout: '', stderr: '' }), now: () => new Date('2026-12-11T09:00:00.000Z') }) })
+/** The gate run on the PR's branch, with a capture that draws `trees`; `allowFailed` as `--allow-failed` gives it. */
+async function gated({ app, hub, dir }, trees = WARMER, allowFailed = []) {
+  const report = await sigma.runGate({ hub, ...refreshOptions({ allowFailed, capture: captureAtHead(dir, app, trees), gh: fakeGh([]), exec: async () => ({ code: 0, stdout: '', stderr: '' }), now: () => new Date('2026-12-11T09:00:00.000Z') }) })
   assert.equal(report.status, 'stamped', report.message)
 }
 
@@ -126,6 +126,27 @@ test('a refresh after a merge rewrites exactly the artboards whose tree changed,
   assert.equal(commitCount(hub), before + 1)
   assert.deepEqual(lastCommit(hub), { subject: message, files: inHub(HOME_FILES) })
   assert.equal(git(hub, 'status', '--porcelain'), '')
+})
+
+test('a refresh whose capture leaves a screen failed never keeps its stale artboard: the canvas drops it and notes the failure in its place, and the refresh says so', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design } = await canvasHub()
+  warmHome(app, 'merged: warmer home')
+  const capture = failingCapture(dir, captureAtHead(dir, app, WARMER), { 'screens-home--default': 'the screen never settled' })
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture }) })
+  assert.equal(report.status, 'done', report.message)
+  assert.deepEqual(report.notes, [
+    'mobile: ios/screens-home--default ended failed (timeout: the screen never settled): the baseline records it failed, with no tree. A PR that reaches it has no before to compare with, and the canvas draws a note saying why, not an artboard.',
+  ])
+  // The home screen alone showed the texture, so the system drops it too: what matters here is the artboard.
+  const [drawn] = report.canvas
+  assert.deepEqual([drawn.changed, drawn.removed.includes(ARTBOARD), ['screens/project/canvas.json', 'sigma.json'].every((file) => drawn.written.includes(file))], [['screens-home--default'], true, true])
+  // main's old artboard is gone; the page says why in its place.
+  assert.equal(existsSync(path.join(design, ARTBOARD)), false)
+  const canvas = readJson(path.join(design, 'screens', 'project', 'canvas.json'))
+  assert.deepEqual(Object.keys(canvas.boards), [])
+  assert.deepEqual(Object.values(canvas.notes).map((note) => note.text), ['Not captured, so not drawn:\n- /home · Default: failed on ios (timeout: the screen never settled)'])
+  const record = readJson(path.join(design, 'sigma.json'))
+  assert.deepEqual([record.states.some((state) => state.id === 'screens-home--default'), record.uncaptured.find((state) => state.id === 'screens-home--default')], [false, { id: 'screens-home--default', why: 'failed on ios (timeout: the screen never settled)' }])
 })
 
 test('a refresh that changes no tree writes nothing and makes no commit: main already current, or a merge that reaches no screen', { skip: NEEDS_DEPS }, async () => {
@@ -286,7 +307,8 @@ test('sigma canvas --pr counts screens and components apart', { skip: NEEDS_DEPS
   // The pill turns red on its own story; the home screen's pill reads `home 13`.
   const trees = structuredClone(WARMER)
   trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
-  await gated({ app, hub, dir }, trees)
+  // The pill's other story fails on main and again here (initCapture): known, so allowed.
+  await gated({ app, hub, dir }, trees, ['atoms-pill--xp'])
   const head = git(app, 'rev-parse', 'HEAD').slice(0, 7)
   assert.deepEqual(canvasCli(hub, '--pr', 'pill-red'), [0, `mobile: pill-red at ${head}, as the gate captured it: the canvas changes on 1 screen and 1 component: atoms-pill--time, screens-home--default\n`, ''])
 })

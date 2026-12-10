@@ -21,6 +21,10 @@
 //     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
 //     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
 //     its feature's capture folder (capture/pictures.ts), and "before" points at main's canvas.
+//     A state the run captured that ends failed, after the capture's end-of-run retry (capture/loop.ts),
+//     fails the gate, each named with why: nobody could review it. So does one the PR reaches that
+//     the capture never found (missing). `--allow-failed <id>` lets a state known to be flaky through,
+//     with a note. One the PR reaches that main's baseline holds failed is noted: no before.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -34,9 +38,10 @@ import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { readCanvasRecord } from '../canvas/rewrite.ts'
-import { captureResumingOnce, captureSelection, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
-import { someFiles, type RecaptureSelection } from '../reach.ts'
-import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
+import { failedStates, type FailedState } from '../capture/manifest.ts'
+import { askedPlatforms, captureResumingOnce, captureSelection, capturesWeb, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
+import { someFiles, type DeclaredState, type RecaptureSelection } from '../reach.ts'
+import { PLATFORMS, byCodePoint, type Manifest, type Platform } from '../types.ts'
 import { selectAgainstBaseline, selectionNotes } from './against.ts'
 import { readBaseline, recaptureBaselineOf, stateKey } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
@@ -75,6 +80,8 @@ export type GateOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Reads the asset CDN's images a tree hash covers; Node's own by default. */
   fetch?: CdnFetch
+  /** The ids of states known to be flaky: one the capture leaves failed is noted, and does not fail the gate. */
+  allowFailed?: readonly string[]
 }
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
@@ -95,6 +102,93 @@ function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecor
       return changed ? [{ id: key.id, platform: key.platform, title: is?.title ?? was?.title ?? key.id, name: is?.name ?? was?.name ?? '', via: via.get(key.id) ?? [], ...sides, status: is?.status ?? 'missing', changed }] : []
     })
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
+}
+
+/** A state the gate captured that nobody can review: it ended `failed` (`why`: its class and reason), or the capture never found it (`missing`). */
+export type Unreviewed = FailedState & { ended: 'failed' | 'missing' }
+
+/** Why the capture did not find a story on a platform it took: the story index lacks it, or the capture skipped it. */
+const STORY_NOT_FOUND = "not in the capture's story index or not taken"
+/** Why the capture did not find a route or page state on a platform it took. */
+const NOT_TAKEN = 'not taken'
+/**
+ * Why the capture took no state on a platform it was asked for, by how the gate captured: `sigma
+ * capture` runs each platform on the stories of one story index, those `--only` matches in recapture.
+ */
+const NO_STATE_ON = {
+  recapture: "it was not run there, or none of its selected stories is in the capture's story index",
+  whole: "it was not run there, or the capture's story index has no story for it",
+} as const
+
+/**
+ * What the gate checks of a capture: each platform it asked the capture for (`asked`) that the
+ * capture's manifest does not list (`took`: a platform is listed once it has a result) is not taken,
+ * whether or not a selected state is on it; each selected state the capture lacks is missing.
+ * `kind`: whether a state is a story, or a route's (a web app's pages are routes').
+ */
+export function checkSelected(input: { after: Manifest; selected: RecaptureSelection['states']; asked: readonly Platform[]; took: readonly Platform[]; kind: (id: string) => DeclaredState['kind'] }): { missing: Unreviewed[]; notTaken: Platform[] } {
+  const { after, took } = input
+  const missing: Unreviewed[] = []
+  for (const state of input.selected) {
+    for (const platform of state.platforms) {
+      if (after.stories.some((story) => story.id === state.id && story.platform === platform)) continue
+      const why = !took.includes(platform) ? `the capture took no state on ${platform}` : input.kind(state.id) === 'story' ? STORY_NOT_FOUND : NOT_TAKEN
+      missing.push({ key: `${platform}/${state.id}`, id: state.id, why, ended: 'missing' })
+    }
+  }
+  return { missing, notTaken: input.asked.filter((platform) => !took.includes(platform)) }
+}
+
+/** Each declared state's kind, by id; one the code does not declare is a web app's page, or a native app's story. */
+const kindsOf = (declared: readonly DeclaredState[], web: boolean) => {
+  const kinds = new Map(declared.map((state) => [state.id, state.kind]))
+  return (id: string): DeclaredState['kind'] => kinds.get(id) ?? (web ? 'route' : 'story')
+}
+
+/** The `<platform>/<id>` keys of the selected states. */
+const keysOfStates = (states: RecaptureSelection['states']): Set<string> => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+
+/** The `<platform>/<id>` keys of the states the PR reaches: the selection's, or every state captured when reach could not tell (whole mode only). */
+const reachedKeys = (selection: RecaptureSelection | null, captured: Manifest): Set<string> => (selection === null ? new Set(captured.stories.map(stateKey)) : keysOfStates(selection.states))
+
+/** What nobody can review, by id, then platform: the states `after` holds failed among `keys`, and the missing ones; the asked platforms the capture did not take. */
+function unreviewedOf(after: Manifest, keys: ReadonlySet<string> | undefined, missing: readonly Unreviewed[]): Unreviewed[] {
+  const failed = failedStates(after, keys).map((state): Unreviewed => ({ ...state, ended: 'failed' }))
+  const order = (key: string): number => PLATFORMS.indexOf(key.slice(0, key.indexOf('/')) as Platform)
+  return [...failed, ...missing].sort((a, b) => byCodePoint(a.id, b.id) || order(a.key) - order(b.key))
+}
+
+/**
+ * Why the gate fails: each platform it asked the capture for that the capture took no state on
+ * (`notTaken`), and the states nobody can review (failed after the capture's end-of-run retry, or
+ * missing). Null when there is none of either, or each state is allowed: those are noted, and their
+ * ids added to `used`. No `--allow-failed` lets a platform not taken through.
+ */
+function unreviewedVerdict(app: string, mode: keyof typeof NO_STATE_ON, unreviewed: readonly Unreviewed[], notTaken: readonly Platform[], allowed: { ids: ReadonlySet<string>; used: Set<string> }, notes: string[]): string | null {
+  for (const state of unreviewed.filter((entry) => allowed.ids.has(entry.id))) {
+    allowed.used.add(state.id)
+    notes.push(`${app}: ${state.key} ended ${state.ended}: ${state.why}; allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
+  }
+  const blocking = unreviewed.filter((entry) => !allowed.ids.has(entry.id))
+  const untaken = notTaken.map((platform) => `${app}: the capture took no state on ${platform}, which the gate asked for: ${NO_STATE_ON[mode]}: no stamp`)
+  if (blocking.length === 0) return untaken.length === 0 ? null : [...untaken, 'Run the capture on every platform the gate asks for.'].join('\n')
+  const one = blocking.length === 1
+  const kinds = (['failed', 'missing'] as const).filter((kind) => blocking.some((state) => state.ended === kind)).join(' or ')
+  return [
+    ...untaken,
+    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended ${kinds}, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    ...blocking.map((state) => `  ${state.key}: ${state.ended === 'missing' ? `missing: ${state.why}` : state.why}`),
+    `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
+  ].join('\n')
+}
+
+/**
+ * The notes on the states the PR reaches that main's baseline holds failed, so they have no before
+ * to compare with; those that block the gate say so in its failure instead.
+ */
+function failedOnMain(app: string, baseline: Manifest, reached: ReadonlySet<string>, unreviewed: readonly Unreviewed[], allowed: ReadonlySet<string>): string[] {
+  const blocking = new Set(unreviewed.filter((state) => !allowed.has(state.id)).map((state) => state.key))
+  return failedStates(baseline, new Set([...reached].filter((key) => !blocking.has(key)))).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
 }
 
 /** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
@@ -137,11 +231,13 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
   if (!lock.taken) return end('blocked', lockBlockedMessage(options.lockDir, lock.holder))
   try {
     const others: HubBuildOthers = { gh, now }
-    // 3–4. Each app captured and built.
+    const allowed = { ids: new Set(options.allowFailed ?? []), used: new Set<string>() }
+    // 3–4. Each app captured and built; a state its capture left failed fails the gate, unless allowed.
     for (const app of apps) {
-      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report)
+      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report, allowed)
       if (failure !== null) return end('failed', failure)
     }
+    for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
     // 5. Published.
     const branch = [...repos.values()][0]?.start.branch ?? 'board'
     log(`publishing the board (${hub.publish.target})`)
@@ -173,10 +269,17 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
-async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport): Promise<string | null> {
+async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport, allowed: { ids: ReadonlySet<string>; used: Set<string> }): Promise<string | null> {
   const { capture, now, log } = options
   const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
+  // A capture config the gate cannot read fails the app, naming it: the gate still gives a verdict.
+  let web: boolean
+  try {
+    web = app.captureConfig !== null && capturesWeb(app.captureConfig)
+  } catch (error) {
+    return `${app.name}: ${error instanceof Error ? error.message : String(error)}: no stamp`
+  }
   const baseline = readBaseline(out, app.name)
   // Each state as the baseline holds it: the tree hash it recorded with main's bytes (else its tree's, hashed now), a picture only where this feature's folder keeps one.
   const canvas = canvasOf(readCanvasRecord(design, app.name), { design, hub: hubDir })
@@ -189,6 +292,12 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
+  // The states this run captured that nobody can review (failed, or missing): checked once the board is built, so it shows them.
+  let unreviewed: Unreviewed[]
+  // The platforms the gate asked the capture for that it did not take.
+  let notTaken: Platform[] = []
+  // How the gate captured: again where the PR reaches, or whole.
+  const mode = baseline !== null && against?.mode === 'recapture' ? 'recapture' : 'whole'
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -199,6 +308,12 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    // against.selection is set in recapture mode: reachedKeys takes its keys.
+    const reached = reachedKeys(against.selection, done.after)
+    const checked = checkSelected({ after: done.after, selected: against.selection.states, asked: done.asked, took: done.took, kind: kindsOf(against.declared, web) })
+    notTaken = checked.notTaken
+    unreviewed = unreviewedOf(done.after, reached, checked.missing)
+    report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
     const looks = { before: await baselineLooks(keys), after: await currentLooks(done.after, keys) }
@@ -216,14 +331,22 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     endCapture(app)
+    const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+    // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
+    const selection = against?.selection ?? null
+    const checked = checkSelected({ after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), kind: kindsOf(against?.declared ?? [], web) })
+    notTaken = checked.notTaken
+    unreviewed = unreviewedOf(current, undefined, checked.missing)
+    if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
-      const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
       const looks = { before: await baselineLooks(keys), after: await currentLooks(current, keys) }
       writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, looks, selection: against.selection, files: against.files, at }))
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
+  const verdict = unreviewedVerdict(app.name, mode, unreviewed, notTaken, allowed, report.notes)
+  if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')
   if (!existsSync(othersFile)) return null

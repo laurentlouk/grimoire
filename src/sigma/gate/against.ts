@@ -25,15 +25,16 @@ import path from 'node:path'
 import { readBuildConfig } from '../config.ts'
 import { declaredStates } from '../declared.ts'
 import type { HubApp } from '../hub.ts'
-import { recaptureSelection, renderingUnreached, someFiles, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
+import { recaptureSelection, renderingUnreached, someFiles, type DeclaredState, type ReachCatalog, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { changesSince, textAt, type FileChange } from './repo.ts'
 
 /** What to capture for the change: again where it reaches (the selection), or whole, and why. */
 export type AgainstBaseline =
-  | { mode: 'recapture'; files: string[]; selection: RecaptureSelection }
-  /** `files` and `selection` are null when git cannot compare with the baseline's commit; `unaccounted` names the files reach cannot decide. */
-  | { mode: 'whole'; files: string[] | null; selection: RecaptureSelection | null; unaccounted: string[] }
+  /** `declared`: the states the code at HEAD declares, each a story or a route's (a web app's pages are routes'). */
+  | { mode: 'recapture'; files: string[]; selection: RecaptureSelection; declared: DeclaredState[] }
+  /** `files` and `selection` are null when git cannot compare with the baseline's commit (and `declared` is then empty); `unaccounted` names the files reach cannot decide. */
+  | { mode: 'whole'; files: string[] | null; selection: RecaptureSelection | null; unaccounted: string[]; declared: DeclaredState[] }
 
 /** The source files whose imports the graph reads (reach.ts). */
 const IMPORTABLE = /\.(tsx?|jsx?|mjs|cjs)$/
@@ -65,13 +66,14 @@ const pathBefore = (change: FileChange): string | null => (change.status === 'A'
 /** What the app's code at HEAD changes against its baseline, recorded at `commit` with `manifest` and `catalog.json` in `dir`. */
 export async function selectAgainstBaseline(app: HubApp, hubDir: string, baseline: { dir: string; commit: string; manifest: Manifest }): Promise<AgainstBaseline> {
   const changes = changesSince(app.root, baseline.commit)
-  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [] }
+  if (changes === null) return { mode: 'whole', files: null, selection: null, unaccounted: [], declared: [] }
   const files = [...new Set(changes.flatMap((change) => (change.from === undefined || change.status !== 'R' ? [change.file] : [change.from, change.file])))].sort(byCodePoint)
   const before = new Map<string, string>()
   for (const change of changes) {
     const was = pathBefore(change)
     if (was !== null) before.set(was, IMPORTABLE.test(was) ? (textAt(app.root, baseline.commit, was) ?? '') : '')
   }
+  const declared = await declaredStates(app, hubDir)
   const selection = recaptureSelection({
     root: app.root,
     layout: readBuildConfig(app.buildConfig),
@@ -79,8 +81,8 @@ export async function selectAgainstBaseline(app: HubApp, hubDir: string, baselin
     manifest: baseline.manifest,
     changed: files,
     before,
-    current: { declared: await declaredStates(app, hubDir), platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
+    current: { declared, platforms: PLATFORMS.filter((platform) => baseline.manifest.platforms[platform] !== undefined) },
   })
   const unaccounted = renderingUnreached(selection.unreached)
-  return unaccounted.length === 0 ? { mode: 'recapture', files, selection } : { mode: 'whole', files, selection, unaccounted }
+  return unaccounted.length === 0 ? { mode: 'recapture', files, selection, declared } : { mode: 'whole', files, selection, unaccounted, declared }
 }

@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, mkdtempSync, readdirSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
-import { appRepo, fakeCapture, git, hubOver, readJson, stateTree, stoppingCapture, versionKeyOf, writeCapture } from './gate-support.mjs'
+import { appRepo, failingCapture, fakeCapture, git, hubOver, readJson, stateTree, stoppingCapture, versionKeyOf, writeCapture } from './gate-support.mjs'
 
 const AT = new Date('2026-12-03T09:30:00.000Z')
 const REFRESH_AT = new Date('2026-12-05T08:00:00.000Z')
@@ -113,7 +113,8 @@ const refreshOptions = (overrides) => ({
 })
 
 const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
-const imagesOf = (dir) => readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash])
+/** The pictures of the states on `platform`: a whole capture takes iOS and Android. */
+const imagesOf = (dir, platform = 'ios') => readJson(path.join(dir, 'manifest.json')).stories.filter((story) => story.platform === platform).map((story) => [story.id, story.image.hash])
 const versionKeysOf = (dir) => readdirSync(path.join(dir, 'results', 'ios')).sort().map((file) => [file, readJson(path.join(dir, 'results', 'ios', file)).versionKey])
 
 test('--refresh after a merge captures again only what main changed, and records main\'s HEAD as the baseline: no whole capture', { skip: NEEDS_DEPS }, async () => {
@@ -186,6 +187,39 @@ test('--refresh whose capture does not find a state main changed leaves it off t
   assert.deepEqual(imagesOf(base), [['atoms-pill--time', 'atoms-pill--time@main']])
   const versionKey = createHash('sha256').update(`${git(app, 'ls-tree', '-r', 'HEAD')}\n`).digest('hex').slice(0, 16)
   assert.deepEqual(versionKeysOf(base), [['atoms-pill--time.json', versionKey]])
+})
+
+/** The note a refresh gets for a state it captured that ended failed. */
+const endedFailed = (key, reason) => `mobile: ${key} ended failed (timeout: ${reason}): the baseline records it failed, with no tree. A PR that reaches it has no before to compare with, and the canvas draws a note saying why, not an artboard.`
+
+test('--refresh whose capture leaves a state main changed failed records the baseline, noting the state and why: the next gate is not left to compare with nothing unsaid', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, base, from, to } = await mergedOnMain((root) => appendFileSync(path.join(root, TABS), '\n// tabs, rounder\n'))
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: failingCapture(dir, fakeCapture(dir, app, [], 'main2'), { 'molecules-toggletabs--first-active': 'the screen never settled' }) }) })
+  assert.deepEqual(report, {
+    status: 'done',
+    message: '',
+    apps: [{ name: 'mobile', refreshed: base, from, to, mode: 'recapture', captured: ['molecules-toggletabs--first-active'], gone: [] }],
+    notes: [neverCaptured('screens-home--default'), endedFailed('ios/molecules-toggletabs--first-active', 'the screen never settled')],
+    canvas: [],
+    pictures: [],
+    commit: null,
+  })
+  assert.deepEqual(readJson(path.join(base, 'manifest.json')).stories.map((story) => [story.id, story.status]), [
+    ['atoms-pill--time', 'captured'],
+    ['molecules-toggletabs--first-active', 'failed'],
+  ])
+  assert.deepEqual(Object.keys(readJson(path.join(base, 'tree-hashes.json'))), ['ios/atoms-pill--time'])
+})
+
+test('--refresh that captures the app whole notes each state that ended failed', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, from } = await mergedOnMain((root) => writeFileSync(path.join(root, 'package.json'), '{ "name": "app" }\n'))
+  const report = await sigma.runBaselineRefresh({ hub, ...refreshOptions({ capture: failingCapture(dir, fakeCapture(dir, app, [], 'main2'), { 'atoms-pill--time': 'the app did not answer' }) }) })
+  assert.equal(report.status, 'done', report.message)
+  assert.deepEqual(report.notes, [
+    `mobile: main changed package.json since the baseline at ${from.slice(0, 7)}, which no captured state is known to reach and which may still change what renders: captured whole`,
+    endedFailed('ios/atoms-pill--time', 'the app did not answer'),
+    endedFailed('android/atoms-pill--time', 'the app did not answer'),
+  ])
 })
 
 test('--refresh resumes a capture that stops once before it fails, and the next refresh resumes one that stopped twice', { skip: NEEDS_DEPS }, async () => {
@@ -295,10 +329,11 @@ test('--refresh after a merge reach cannot decide (package.json) captures the ap
     commit: null,
   })
   assert.deepEqual(calls, [captureArgs(hub, app)])
-  assert.deepEqual(imagesOf(base), [
-    ['atoms-pill--time', 'atoms-pill--time@main2'],
-    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
-  ])
+  for (const platform of ['ios', 'android'])
+    assert.deepEqual(imagesOf(base, platform), [
+      ['atoms-pill--time', 'atoms-pill--time@main2'],
+      ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
+    ])
   assert.equal(readJson(path.join(base, 'baseline.json')).commit, to)
 })
 
