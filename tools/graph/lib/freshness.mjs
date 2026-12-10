@@ -12,7 +12,9 @@
 //   seed(project)      a checkout with no index starts from a snapshot of its base's index
 //                      (VACUUM INTO: consistent even while it is being written). Repo roots are
 //                      stored project-relative, so the copy is valid as is; the next incremental
-//                      index re-hashes and re-parses only what differs on this branch.
+//                      index re-hashes and re-parses only what differs on this branch. A project
+//                      that reads a repository from another checkout (loadProject's checkouts)
+//                      starts from the hub's own index instead.
 //   rebase(project)    run by every index run, under its lock, before indexing: when this checkout's
 //                      HEAD moved since its last index (a pull, a rebase, a merge of the base), the
 //                      index is re-based onto the base's when that leaves clearly fewer files to
@@ -81,7 +83,9 @@ export function baseCandidates(project, branch) {
 // The checkout this one's index is based on: { root, branch, dbPath }, or null (no other checkout
 // has an index at the same place, or graph.dir lies outside the project and is shared already).
 export function baseOf(project) {
-  const rel = path.relative(project.root, project.dbPath)
+  // a project reading a repository from another checkout (project.checkouts) keeps its index apart;
+  // its base is still another checkout's index at the configured place
+  const rel = path.relative(project.root, project.hubDbPath || project.dbPath)
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null
   const self = real(project.root)
   const branch = git(project.root, ['symbolic-ref', '-q', '--short', 'HEAD'])
@@ -116,9 +120,12 @@ export async function baseIndex(project) {
 
 export async function seed(project) {
   if (existsSync(project.dbPath)) return false
-  const base = baseOf(project)
-  if (!base) return false
-  const src = base.dbPath
+  // A repository read from another checkout (project.checkouts) starts from the hub's own index: the
+  // other repositories' files are the same files, and the moved one's are re-hashed by the next index.
+  const own = project.checkouts && project.checkouts.length && project.hubDbPath && project.hubDbPath !== project.dbPath && existsSync(project.hubDbPath) ? project.hubDbPath : null
+  const base = own ? null : baseOf(project)
+  if (!own && !base) return false
+  const src = own || base.dbPath
   mkdirSync(path.dirname(project.dbPath), { recursive: true })
   // Snapshot into a private file, then link it into place: a reader never opens a half-written
   // copy, and when two processes seed at once the second one simply finds it done.

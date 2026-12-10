@@ -157,6 +157,9 @@ The delta's `flows` changes take the same states and the same unplanned rule as 
 
 Once the PR is open, run `node <plugin root>/scripts/change-review.mjs recap --root <workspace> --base <the PR's base> --tasks <the tasks file> --id <issue slug>` (with the same `--delta`).
 
+- **A branch built in another checkout.** The repository's branch may live in a worktree beside the checkout `grimoire.config.json` names, because another task held that one. Then add `--checkout <repo>=<that worktree>`. The recap reads the repository from there, with an index of its own, and leaves the configured checkout alone.
+- **Check what it read.** The recap names each checkout it read, with its branch and head (its `checkout:` lines, and "Checkouts read" in `recap.md`). If one is not the PR's branch, run it again on the right checkout.
+
 Put its drift (`recap.md`'s first section; its page is `recap.html`) at the top of the PR's **Data model and architecture changes** section:
 
 - planned and not built;

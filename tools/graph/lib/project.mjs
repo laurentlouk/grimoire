@@ -12,8 +12,13 @@
 //   graph.data.migrations  [{ path, dialect }]: a migration folder's dialect, stated (path is
 //                  repo-relative, `repo:path` to name one repository of several)
 //   baseBranch     the branch a worktree's index is based on first (freshness.mjs)
+// loadProject(root, { checkouts }) reads a repository from another checkout than the config names:
+// checkouts { <repo name>: <dir> }, a branch built in its own worktree beside the hub's checkout
+// (change-review --checkout). Its index is kept apart, <graph dir>/checkouts/<key>/graph.db, so the
+// hub's index stays the configured checkouts'; seed() starts it from the hub's (freshness.mjs).
 import { readdirSync, statSync, existsSync, realpathSync, openSync, fstatSync, readSync, closeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { langOf, isContract } from './langs.mjs'
 import { CONFIG as JS_CONFIG } from './js-modules.mjs'
@@ -23,7 +28,7 @@ export function projectRoot(explicit) {
   return path.resolve(explicit || process.env.GRIMOIRE_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.cwd())
 }
 
-export function loadProject(rootArg) {
+export function loadProject(rootArg, { checkouts = null } = {}) {
   const root = projectRoot(rootArg)
   // A linked worktree with no config of its own reads the main checkout's, layered (project-config.mjs).
   const loaded = loadConfig(root)
@@ -35,15 +40,19 @@ export function loadProject(rootArg) {
   // No repos[]: the root is one repository, named after the main checkout in every linked worktree,
   // so a worktree's rows match the index it was seeded from (a name per folder re-parsed it all).
   if (!repos.length) repos = [{ name: path.basename(mainCheckout(root) || root), path: '.' }]
-  repos = repos.map((r) => ({ ...r, abs: path.resolve(root, r.path) })).filter((r) => existsSync(r.abs))
+  const moved = movedCheckouts(repos, checkouts)
+  repos = repos.map((r) => ({ ...r, abs: moved.get(r.name) || path.resolve(root, r.path) })).filter((r) => existsSync(r.abs))
   const names = new Set(repos.map((r) => r.name))
+  const graphDir = path.join(root, g.dir || '.grimoire/graph')
   return {
     root,
     enabled: g.enabled !== false,
     configured: !!config.graph, // a `graph` block: refresh may build the first index
     baseBranch: typeof config.baseBranch === 'string' && config.baseBranch.trim() ? config.baseBranch.trim() : null,
     repos,
-    dbPath: path.join(root, g.dir || '.grimoire/graph', 'graph.db'),
+    dbPath: moved.size ? path.join(graphDir, 'checkouts', checkoutsKey(moved), 'graph.db') : path.join(graphDir, 'graph.db'),
+    hubDbPath: path.join(graphDir, 'graph.db'), // the configured checkouts' index, whatever dbPath is
+    checkouts: [...moved].map(([name, abs]) => ({ name, abs })), // the repositories read from another checkout
     exclude: compileGlobs(g.exclude || []),
     maxBytes: (Number(g.maxFileKB) || 512) * 1024,
     maxContractBytes: (Number(g.maxContractKB) || 4096) * 1024,
@@ -58,6 +67,22 @@ export function loadProject(rootArg) {
       }),
   }
 }
+
+// The checkouts given in place of the configured ones: Map(name → real path). A name the config does
+// not have, or a path that is no directory, is refused rather than read from the configured checkout.
+function movedCheckouts(repos, checkouts) {
+  const out = new Map()
+  for (const [name, dir] of Object.entries(checkouts || {})) {
+    if (!repos.some((r) => r.name === name)) throw new Error(`no repository ${JSON.stringify(name)} in grimoire.config.json (repos: ${repos.map((r) => r.name).join(', ')})`)
+    let real = null
+    try { real = typeof dir === 'string' && dir && statSync(dir).isDirectory() ? realpathSync(dir) : null } catch {}
+    if (!real) throw new Error(`the checkout of ${name} is not a directory: ${dir}`)
+    out.set(name, real)
+  }
+  return out
+}
+// One index per set of moved checkouts: the first 12 hex digits of the SHA-256 of `name=path` lines.
+const checkoutsKey = (moved) => createHash('sha256').update([...moved].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([n, p]) => `${n}=${p}`).join('\n')).digest('hex').slice(0, 12)
 
 // Files that may hold credentials: never searched (excluded from git grep, skipped before a read by
 // the walk: reach.mjs), never opened by a reader of the repository's own configuration (readRepoText),

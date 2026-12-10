@@ -287,5 +287,73 @@ console.log('\n4 · on a real repository: the change drawn, and the page opening
   }
 }
 
+console.log('\n5 · a repository\'s branch read from the checkout it lives in (--checkout <repo>=<dir>)')
+{
+  const { findDeps } = await import('../tools/graph/lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    // a hub whose config names one checkout of `shop`, on main; the branch is built in a worktree beside it
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-hub-')))
+    const W = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt-')))
+    const SCRIPT = path.join(HERE, 'change-review.mjs')
+    const GRAPH = path.join(HERE, '..', 'tools', 'graph', 'graph.mjs')
+    const env = { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+    const git = (dir, ...a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', env }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim() }
+    const put = (p, s) => { mkdirSync(path.dirname(p), { recursive: true }); writeFileSync(p, typeof s === 'string' ? s : JSON.stringify(s, null, 2) + '\n') }
+    const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a, '--root', P], { encoding: 'utf8', env })
+    const SHOP = path.join(P, 'shop')
+    try {
+      put(path.join(P, 'grimoire.config.json'), { repos: [{ name: 'shop', path: 'shop' }], graph: {} })
+      put(path.join(SHOP, 'src/app.js'), 'export function app() { return 1 }\n')
+      put(path.join(SHOP, 'db/migrations/0001_init.sql'), 'CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, total INTEGER NOT NULL);\n')
+      git(SHOP, 'init', '-q', '-b', 'main'); git(SHOP, 'add', '-A'); git(SHOP, 'commit', '-qm', 'base')
+      git(SHOP, 'worktree', 'add', '-q', '-b', 'feat', W)
+      put(path.join(W, 'db/migrations/0002_note.sql'), 'ALTER TABLE orders ADD COLUMN note TEXT;\n')
+      git(W, 'add', '-A'); git(W, 'commit', '-qm', 'note')
+      const featHead = git(W, 'rev-parse', '--short', 'HEAD')
+      put(path.join(P, 'docs/specs/2026-12-02-note-design.md'), '# A note on each order\n')
+      const DELTA = 'docs/specs/2026-12-02-note.delta.json'
+      put(path.join(P, DELTA), { schema: 1, spec: 'docs/specs/2026-12-02-note-design.md', architecture: [],
+        data: [{ id: 'd-note', op: 'add', target: 'shop:db/migrations/orders.note', after: { type: 'TEXT', nullable: true }, why: 'a note on the order', slice: 1, origin: 'planned' }] })
+      const ix = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'index', '--root', P], { encoding: 'utf8', env })
+      ok(ix.status === 0, `the hub indexes (${ix.stderr.trim().slice(-160)})`)
+      const hubDb = path.join(P, '.grimoire/graph/graph.db')
+      const hubBytes = readFileSync(hubDb)
+
+      // the configured checkout holds main: the column is not there
+      const plain = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'plain')
+      ok(plain.status === 0, `recap on the configured checkout runs (${(plain.stdout + plain.stderr).trim().slice(0, 300)})`)
+      const p = JSON.parse(readFileSync(path.join(P, '.grimoire/changes/plain/recap.json'), 'utf8'))
+      eq([p.items.map((i) => [i.id, i.state]), (p.checkouts || []).map((c) => [c.repo, c.path, c.branch, c.given])], [[['d-note', 'pending']], [['shop', SHOP, 'main', false]]], 'the configured checkout: the column still pending, and the report names the checkout it read, on main')
+
+      // the same recap pointed at the worktree reads the branch
+      const moved = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'moved', '--checkout', `shop=${W}`)
+      ok(moved.status === 0, `recap with --checkout runs (${(moved.stdout + moved.stderr).trim().slice(0, 300)})`)
+      const m = JSON.parse(readFileSync(path.join(P, '.grimoire/changes/moved/recap.json'), 'utf8'))
+      eq([m.items.map((i) => [i.id, i.state]), (m.checkouts || []).map((c) => [c.repo, c.path, c.branch, c.head, c.given])], [[['d-note', 'planned-built']], [['shop', W, 'feat', featHead, true]]], 'with --checkout shop=<worktree>: the column built as planned, read from the worktree on feat at its head')
+      ok(moved.stdout.includes(`checkout: shop ${W} (feat @ ${featHead}, given with --checkout)`), `the command names the checkout it read (${moved.stdout.trim().slice(0, 300)})`)
+      const md = readFileSync(path.join(P, '.grimoire/changes/moved/recap.md'), 'utf8')
+      ok(md.includes(`Checkouts read: \`shop\` at \`${W}\` (feat @ ${featHead}, given with --checkout)`), `recap.md names it under the title (${md.slice(0, 300)})`)
+      const { dataOf } = await import('../tools/graph/tests/data-kit.mjs')
+      const html = readFileSync(path.join(P, '.grimoire/changes/moved/recap.html'), 'utf8')
+      eq([dataOf(html).view.review.checkouts, html.includes(W)], [[{ repo: 'shop', branch: 'feat', head: featHead, given: true }], false], 'the page, which may be shared, names the checkout by repository, branch and head, never its local path')
+      ok(Buffer.compare(readFileSync(hubDb), hubBytes) === 0, "the hub's own index is left as it was: the worktree's is kept apart")
+      const again = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'again')
+      ok(again.status === 0 && JSON.parse(readFileSync(path.join(P, '.grimoire/changes/again/recap.json'), 'utf8')).items[0].state === 'pending', 'and a recap without --checkout still reads the configured checkout')
+
+      // refused: a repository the config does not name, a directory that is not there, a pair without =
+      const unknown = run('recap', '--delta', DELTA, '--checkout', `api=${W}`)
+      ok(unknown.status === 1 && /no repository "api" in grimoire\.config\.json \(repos: shop\)/.test(unknown.stderr), `an unknown repository is refused, with the ones there are (${unknown.stderr.trim()})`)
+      const gone = run('recap', '--delta', DELTA, '--checkout', `shop=${path.join(W, 'nowhere')}`)
+      ok(gone.status === 1 && /the checkout of shop is not a directory/.test(gone.stderr), `a directory that is not there is refused (${gone.stderr.trim()})`)
+      const bare = run('recap', '--delta', DELTA, '--checkout', W)
+      ok(bare.status === 2 && /--checkout <repo>=<dir>/.test(bare.stderr), `a value without <repo>= is refused as a usage error (${bare.stderr.trim()})`)
+    } finally {
+      rmSync(P, { recursive: true, force: true })
+      rmSync(W, { recursive: true, force: true })
+    }
+  }
+}
+
 console.log(`\n${PASS} passed, ${FAIL} failed`)
 process.exit(FAIL ? 1 : 0)

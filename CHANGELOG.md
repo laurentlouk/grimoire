@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.105.0 — change-review: read a repository's branch from the checkout it lives in
+
+A slice built in a worktree beside the hub's configured checkout could not get its `change-review recap`: `--root` takes the hub, and the hub's config names one path per repository, which held another branch (issue #223).
+
+- **`scripts/change-review.mjs before|recap --checkout <repo>=<dir>`** (repeatable) reads that repository from the checkout its branch lives in. An unknown repository, a directory that is not there, or a value without `<repo>=` is refused.
+- **Every report names the checkouts it read**: each repository's path, branch and head, and whether `--checkout` gave it. The command prints a `checkout:` line per repository, `recap.md` and `before.md` a "Checkouts read" line, and the report JSON a `checkouts` list. Its page, which may be shared, carries the repository, branch and head, never the local path.
+- **The graph under it:** `loadProject(root, { checkouts })` (`tools/graph/lib/project.mjs`) reads a moved repository from its directory, with an index of its own at `<graph dir>/checkouts/<key>/graph.db`, so the hub's index stays the configured checkouts'. `seed()` starts that index from the hub's, so only the moved repository's differing files are parsed again. `call()`, `runIndex()` and the indexing worker pass the checkouts through.
+- **`skills/implement/SKILL.md`:** a branch built in another checkout gets `--checkout` on its recap, and the checkouts the recap names are checked against the PR's branch.
+
+**Tests:** `scripts/change-review.test.mjs` §5, on a hub whose configured checkout holds main and a worktree beside it holds the branch: the recap on the configured checkout finds the planned column pending and names that checkout on main; with `--checkout` it finds it built as planned and names the worktree, its branch and head, in the command's output, `recap.md` and the page (no local path there); the hub's own index is byte for byte unchanged, and a recap without `--checkout` still reads the configured checkout; the three refusals. The `implement` eval 10: a branch in its own worktree gets `--checkout` and the named checkout is checked.
+
 ## 0.104.0 — Sigma: a story that never renders no longer fails every story after it; a probe that does not render relaunches the app
 
 A React Native story that never renders could leave the app hung, and every story after it then failed with a 408 in the same hung app (issue #227). A timeout was not a silent result, so the loop never relaunched, and the end-of-run retry stopped after five failures in a row. A 408 on the launch's probe story ended the run.

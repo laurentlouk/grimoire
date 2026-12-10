@@ -317,15 +317,17 @@ export function staleness(project, db) {
   return out
 }
 
-export async function call(name, args = {}, { root, log = () => {} } = {}) {
+// checkouts: { <repo name>: <dir> }, repositories read from another checkout than the config names
+// (project.mjs), with an index of their own; the callers that pass it: change-review --checkout
+export async function call(name, args = {}, { root, checkouts = null, log = () => {} } = {}) {
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) throw new Error(`unknown tool ${name}`)
-  const project = loadProject(root)
+  const project = loadProject(root, { checkouts })
   if (!project.enabled) return 'The code graph is disabled for this project (grimoire.config.json: graph.enabled = false). Use Grep/Glob/Read.'
   await seed(project).catch((e) => log(`could not seed from the base checkout: ${e.message}`))
 
   if (tool.index) {
-    const r = await runIndex(project.root, { full: !!args.full, repo: args.repo || null, onLog: log })
+    const r = await runIndex(project.root, { full: !!args.full, repo: args.repo || null, checkouts, onLog: log })
     lastFresh = Date.now()
     if (r.error) return `Index failed: ${r.error}`
     if (r.busy) return 'Another index of this project is running; it will pick up the current changes before it finishes.'
@@ -340,7 +342,7 @@ export async function call(name, args = {}, { root, log = () => {} } = {}) {
     probe.close()
     lastFresh = Date.now()
     if (Object.keys(stale).length) {
-      const r = await runIndex(project.root, { onLog: log })
+      const r = await runIndex(project.root, { checkouts, onLog: log })
       note = r.error ? `(refresh failed, answering from the previous index: ${r.error})\n` : r.busy ? '(another index is running; answering from the previous index)\n' : ''
     }
   }

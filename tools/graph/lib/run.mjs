@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url'
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'worker.mjs')
 
-export function runIndex(root, { full = false, repo = null, timeoutMs = 20 * 60_000, onLog = () => {} } = {}) {
+// checkouts: { <repo name>: <dir> }, the repositories read from another checkout (project.mjs)
+export function runIndex(root, { full = false, repo = null, checkouts = null, timeoutMs = 20 * 60_000, onLog = () => {} } = {}) {
   return new Promise((resolve) => {
-    const args = ['--no-warnings', '--liftoff-only', '--stack-size=4000', WORKER, root, ...(full ? ['--full'] : []), ...(repo ? ['--repo', repo] : [])]
+    const moved = Object.entries(checkouts || {}).flatMap(([name, dir]) => ['--checkout', `${name}=${dir}`])
+    const args = ['--no-warnings', '--liftoff-only', '--stack-size=4000', WORKER, root, ...(full ? ['--full'] : []), ...(repo ? ['--repo', repo] : []), ...moved]
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     let out = '', err = ''
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
