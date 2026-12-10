@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.99.3 — Sigma: the screens canvas opens on a page with a screen drawn
+
+`sigma init` names a page per route folder, in alphabetical order. When the first page drew nothing, the canvas opened on a page holding only the note of what wasn't captured.
+
+- `canvas.json`'s `launch` now names the first page that has an artboard, when that isn't the first page: `{ "view": "canvas", "page": "<id>" }`.
+- `design.mjs check` refuses a `launch.page` that isn't in `pages`.
+
 ## 0.99.2 — grimoire-voice: the band no longer stays an empty box when the desktop app drops its meter
 
 grimoire-voice 0.5.2. The desktop app tears a mod's Client down when its frame does not load within 10 seconds, or does not answer a draw within 2 seconds. Its log showed the band's meter torn down this way, on several days. The engine draws the band once more, and draws nothing again for a meter that fails a second time. So the band stayed an empty box until something new asked for it, such as resizing the window.

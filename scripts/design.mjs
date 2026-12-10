@@ -123,6 +123,7 @@ function readIndex(raw) {
   if (launch !== undefined) {
     const view = isRecord(launch) ? launch['view'] : undefined
     if (!isRecord(launch) || (view !== 'canvas' && view !== 'focused')) faults.push(fault('launch must be { "view": "canvas" } or { "view": "focused", "file": <an artboard> }'))
+    else if (view === 'canvas' && launch['page'] !== undefined && !(typeof launch['page'] === 'string' && pageIds.has(launch['page']))) faults.push(fault(`launch.page ${JSON.stringify(launch['page'])} is not in pages`))
     else if (view === 'focused' && !(typeof launch['file'] === 'string' && isRecord(boards) && launch['file'] in boards)) faults.push(fault(`launch.file ${JSON.stringify(launch['file'])} is not an artboard`))
   }
   return { index: faults.length === 0 ? (raw) : null, faults }
@@ -1021,4 +1022,4 @@ export function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
-// grimoire build · sha256 157dd7395defacd27370c38c96e03ef7903cd3af3f02f3fce2d53b11df82cada · body 1f482fbd831edf796463c63c5b240966cbfcc39f749e11ac29e4e0afd627a61b · from src/design/canvas.ts src/design/hub.ts src/design/check.ts src/design/pack.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 ce0a55e3c4f6f7aa0fe3cb8baa4ba01bdcc8bc73fa32df7d08141d5d5170260e · body 75849fac3a65c41f77188ffc1a736f9eed1d4c57580f8b4c3b7dce6377bd42d0 · from src/design/canvas.ts src/design/hub.ts src/design/check.ts src/design/pack.ts src/design/today.ts src/design/cli.ts · do not edit: npm run build

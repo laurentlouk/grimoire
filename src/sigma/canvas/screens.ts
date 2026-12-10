@@ -230,11 +230,13 @@ export function screensFiles(input: ScreensInput, designName: (componentId: stri
       notesOut[`uncaptured-${id}`] = { x: 0, y: drawn.length === 0 ? 0 : y + rowHeight + GAP_Y, w: 360, text: ['Not captured, so not drawn:', ...missing.map((entry) => `- ${entry.title}: ${entry.why}`)].join('\n'), page: id }
     }
   }
+  // A canvas opens on its first page. When that page drew nothing (only a note of what wasn't captured), it opens on the first page that did.
+  const firstDrawn = order[0] === undefined ? undefined : boards[order[0]]?.page
   const index = {
     v: 3,
     createdOnFiles: { v: 1, at: input.at },
     title: input.title,
-    launch: { view: 'canvas' },
+    launch: firstDrawn === undefined || firstDrawn === pageIds.get(pageNames[0] ?? '') ? { view: 'canvas' } : { view: 'canvas', page: firstDrawn },
     pages: pageNames.map((name) => ({ id: pageIds.get(name) ?? '', name })),
     boards,
     order,

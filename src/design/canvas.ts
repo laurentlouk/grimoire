@@ -136,6 +136,7 @@ export function readIndex(raw: unknown): { index: CanvasIndex | null; faults: st
   if (launch !== undefined) {
     const view = isRecord(launch) ? launch['view'] : undefined
     if (!isRecord(launch) || (view !== 'canvas' && view !== 'focused')) faults.push(fault('launch must be { "view": "canvas" } or { "view": "focused", "file": <an artboard> }'))
+    else if (view === 'canvas' && launch['page'] !== undefined && !(typeof launch['page'] === 'string' && pageIds.has(launch['page']))) faults.push(fault(`launch.page ${JSON.stringify(launch['page'])} is not in pages`))
     else if (view === 'focused' && !(typeof launch['file'] === 'string' && isRecord(boards) && launch['file'] in boards)) faults.push(fault(`launch.file ${JSON.stringify(launch['file'])} is not an artboard`))
   }
   return { index: faults.length === 0 ? (raw as CanvasIndex) : null, faults }

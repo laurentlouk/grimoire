@@ -47,6 +47,8 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 - **It writes `<design>/<app>/`** in the hub: the `design` folder of the `sigma` block, `sigma/design` by default.
   - `system/project/`: the Design System. Tokens from the app's look, one component per catalog component, its stories as variants, grouped by level then folder. It is synced from code: its page is read-only.
   - `screens/project/`: the screens canvas. One artboard per screen state, a page per route folder, the system installed.
+    - A screen that wasn't captured is named in a note on its page.
+    - The canvas opens on its first page that has a screen drawn.
   - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it.
 - **The elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system. A map, a video, a picker or a switch is a labelled placeholder of its measured size.
 - **A screen's text is markup,** inside each `<x-import>`, and so is a component nested in another. Editing a text on the canvas edits markup. A component's own boxes come from its `frame` prop.

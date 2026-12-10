@@ -270,6 +270,8 @@ test('past the page cap, sections merge into their parent folder; past the file 
     'screens-cart--default.dc.html': { x: 0, y: 0, w: 390, h: 844, title: '/shop/cart · Default', page: 'app-shop' },
     'screens-detail--default.dc.html': { x: 470, y: 0, w: 390, h: 844, title: '/shop/items/detail · Default', page: 'app-shop' },
   })
+  // Its first page has a screen drawn, so it opens there, as a canvas does with no page named.
+  assert.deepEqual(canvas.launch, { view: 'canvas' })
   // The failed screen is said on its page, under its artboards.
   assert.deepEqual(canvas.notes, { 'uncaptured-app-shop': { x: 0, y: 964, w: 360, text: 'Not captured, so not drawn:\n- /shop/items/review · Default: failed on ios (timeout: never settled)', page: 'app-shop' } })
   const sidecar = JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json'), 'utf8'))
@@ -288,6 +290,18 @@ test('past the page cap, sections merge into their parent folder; past the file 
   const lines = text.split('\n')
   assert.equal(lines[2], 'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 0 not copied, drawn as picture slots')
   assert.deepEqual(lines.slice(3), ['mobile: past the page cap, app/shop/items merged into app/shop', 'mobile: past the file cap, the page app/settings drawn on one artboard', ''])
+})
+
+test('a canvas whose first page drew nothing opens on the first page that did', { skip: NEEDS_DEPS }, async () => {
+  const { app, trees, titles } = sectionedApp()
+  delete trees['screens-home--default']
+  const { hub, dir } = initHub(app)
+  // Home is the only screen of the first page, app: it fails, so that page holds only its note.
+  await init(hub, initCapture(dir, app, [], { trees, titles, failed: ['screens-home--default', 'screens-review--default'] }), { limits: { pages: 3, canvasFiles: 8, systemFiles: 4080 } })
+  const canvas = JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'canvas.json'), 'utf8'))
+  assert.deepEqual(canvas.pages.map((page) => page.id), ['app', 'app-settings', 'app-shop'])
+  assert.deepEqual(Object.keys(canvas.notes), ['uncaptured-app', 'uncaptured-app-shop'])
+  assert.deepEqual(canvas.launch, { view: 'canvas', page: 'app-settings' })
 })
 
 test('a native-only host is a labelled placeholder of its measured size, placed as its style places it; one never measured is drawn at a default size and noted', { skip: NEEDS_DEPS }, async () => {

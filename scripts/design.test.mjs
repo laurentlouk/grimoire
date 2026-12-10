@@ -60,6 +60,7 @@ console.log('check')
     ['a frame too small', (d) => editJson(d, 'canvas.json', (c) => { c.boards['Main.dc.html'].w = 20 }), ['canvas.json: boards["Main.dc.html"]: w and h must be numbers from 40 to 8000']],
     ['order and boards disagree', (d) => editJson(d, 'canvas.json', (c) => { c.order = ['Main.dc.html', 'Gone.dc.html'] }), ['canvas.json: order and boards must list the same artboards: only in boards: Today.dc.html; only in order: Gone.dc.html']],
     ['a page not listed', (d) => editJson(d, 'canvas.json', (c) => { c.boards['Main.dc.html'].page = 'later' }), ['canvas.json: boards["Main.dc.html"]: page "later" is not in pages']],
+    ['a launch page not listed', (d) => editJson(d, 'canvas.json', (c) => { c.launch = { view: 'canvas', page: 'later' } }), ['canvas.json: launch.page "later" is not in pages']],
     ['a path with a space', (d) => editJson(d, 'canvas.json', (c) => { c.boards['My Board.dc.html'] = { x: 0, y: 900, w: 390, h: 844 }; c.order.push('My Board.dc.html') }), [
       'canvas.json: boards["My Board.dc.html"]: not an artboard path: it ends .dc.html, and each folder and the name start with a letter, a digit or _, then only those, "." and "-"',
     ]],
