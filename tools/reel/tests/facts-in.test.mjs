@@ -8,12 +8,14 @@
 //   • no B, a variant stopped by its cap or a failure, no journal, no Sigma hub: each says so;
 //   • with --sigma, each variant's screens from its own worktree, read through a fake `sigma`
 //     (fixtures/sigma/fake-sigma.mjs, as REEL_SIGMA): `sigma states` only, never a capture;
+//   • the shared chapter opens on the drawings of the change review (change-review.mjs before) both
+//     variants share, today then with the change; --review names another; no review, no drawing;
 //   • a bad call exits 2.
 //   Run:  node tools/reel/tests/facts-in.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, reel, runCli, temp } from './support.mjs'
 
@@ -214,6 +216,72 @@ test('facts in: a prototype that records no intent has no prompt to type, and it
   assert.deepEqual(reel.checkReel(withWords(skeleton)).problems, [])
 })
 
+const REVIEW = path.join(FIXTURES, 'prototypes', 'changes', '2026-12-06-export') // the spec's change review, its drawings beside it
+const lightOf = (file) => readFileSync(path.join(REVIEW, file), 'utf8').replace(/@media \(prefers-color-scheme: dark\)\{svg\{[^}]*\}\}/, '')
+const drawnBeat = (id, title, file, alt) => ({ kind: 'html', id, persona: 'arch', say: '', html: `<figure class="drawing"><figcaption>${title}</figcaption><img src="data:image/svg+xml;base64,${Buffer.from(lightOf(file)).toString('base64')}" alt="${alt}"></figure>`, css: reel.DRAWING_CSS })
+
+test("facts in: the shared chapter opens on the spec's drawings, each today then with the change, before the sourced decisions", async () => {
+  const { root, dir, env } = workspace()
+  cpSync(REVIEW, path.join(root, '.grimoire', 'changes', '2026-12-06-export'), { recursive: true })
+  const r = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(r.code, 0, r.stderr)
+  assert.doesNotMatch(r.stdout, /reel: drawings:/)
+  const out = outOf(root, '2026-12-06-export')
+  const facts = readJson(path.join(out, 'facts.json'))
+  const skeleton = readJson(path.join(out, 'skeleton.json'))
+  const cards = readJson(path.join(out, 'cards.json'))
+  const from = (file) => `.grimoire/changes/2026-12-06-export/${file}`
+  assert.equal(facts.read.review, from('before.json'))
+  const FLOWS = 'shop: what this plan changes'
+  assert.deepEqual(facts.items.filter((i) => i.group === 'shared' && !i.decision), [
+    {
+      id: 'shared-1', group: 'shared', kind: 'drawing', decision: null, text: FLOWS, cause: null, detail: 'shop, user flows: 1 added', missing: null, from: from('before.flows-shop.svg'),
+      drawing: { kind: 'flows', today: { title: 'shop: today', alt: 'shop, user flows, with no change marked', image: 'drawings/before.flows-shop.today.svg' }, change: { title: FLOWS, alt: 'shop, user flows: 1 added', image: 'drawings/before.flows-shop.svg' }, empty: false },
+    },
+    {
+      id: 'shared-2', group: 'shared', kind: 'drawing', decision: null, text: 'The table this plan adds', cause: null, detail: 'exports: 1 added', missing: null, from: from('before.tables.svg'),
+      drawing: { kind: 'tables', today: null, change: { title: 'The table this plan adds', alt: 'exports: 1 added', image: 'drawings/before.tables.svg' }, empty: true },
+    },
+  ])
+  assert.deepEqual(facts.items.filter((i) => i.group === 'shared' && i.decision).map((i) => [i.id, i.decision]), [['shared-3', 'd1'], ['shared-4', 'd2'], ['shared-5', 'd3']])
+  const shared = scenesOf(skeleton, 'shared')
+  assert.deepEqual(shared.slice(0, 4), [
+    drawnBeat('shared-draw-1-today', 'shop: today', 'before.flows-shop.today.svg', 'shop, user flows, with no change marked'),
+    drawnBeat('shared-draw-1-change', FLOWS, 'before.flows-shop.svg', 'shop, user flows: 1 added'),
+    { kind: 'html', id: 'shared-draw-2-today', persona: 'arch', say: '', html: '<figure class="drawing none"><figcaption>The tables: today</figcaption><p>None of it is there today: the change adds all of it.</p></figure>', css: reel.DRAWING_CSS },
+    drawnBeat('shared-draw-2-change', 'The table this plan adds', 'before.tables.svg', 'exports: 1 added'),
+  ])
+  assert.deepEqual(shared.slice(4).map((s) => [s.kind, s.id, s.rows.map((row) => row.mark)]), [['status', 'shared-1', ['done', 'done', 'done']]])
+  assert.deepEqual(readdirSync(path.join(out, 'drawings')).sort(), ['before.flows-shop.svg', 'before.flows-shop.today.svg', 'before.tables.svg'])
+  for (const f of readdirSync(path.join(out, 'drawings'))) assert.equal(readFileSync(path.join(out, 'drawings', f), 'utf8'), lightOf(f), f)
+  assert.deepEqual(cards.chapters.find((c) => c.id === 'shared').cards.map((c) => [c.id, c.scene, c.path]), [
+    ['shared-1', 'shared-draw-1-today', 'chapters[2].scenes[0]'],
+    ['shared-2', 'shared-draw-2-today', 'chapters[2].scenes[2]'],
+    ['shared-3', 'shared-1', 'chapters[2].scenes[4]'],
+    ['shared-4', 'shared-1', 'chapters[2].scenes[4]'],
+    ['shared-5', 'shared-1', 'chapters[2].scenes[4]'],
+  ])
+  assert.deepEqual(reel.checkReel(withWords(skeleton)).problems, [])
+
+  // --review names another one: a review whose drawing cannot be read is a row that says why; no review, no drawing
+  const other = temp('review')
+  cpSync(REVIEW, other, { recursive: true })
+  rmSync(path.join(other, 'before.tables.svg'))
+  const given = await runCli(['facts', 'in', '--prototype', dir, '--review', path.join(other, 'before.json')], env)
+  assert.equal(given.code, 0, given.stderr)
+  const again = readJson(path.join(out, 'facts.json'))
+  assert.deepEqual(again.items.filter((i) => i.group === 'shared' && !i.decision).map((i) => [i.kind, i.missing]), [['drawing', null], ['no-drawing', 'before.tables.svg, its change, is not beside the review']])
+  assert.deepEqual(readdirSync(path.join(out, 'drawings')).sort(), ['before.flows-shop.svg', 'before.flows-shop.today.svg'])
+  assert.match(given.stdout, /reel: drawings: The table this plan adds: before\.tables\.svg, its change, is not beside the review/)
+  rmSync(path.join(root, '.grimoire', 'changes'), { recursive: true })
+  const none = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(none.code, 0, none.stderr)
+  const bare = readJson(path.join(out, 'facts.json'))
+  assert.equal(bare.read.review, null)
+  assert.deepEqual(bare.items.filter((i) => i.group === 'shared').map((i) => i.decision), ['d1', 'd2', 'd3'])
+  assert.equal(existsSync(path.join(out, 'drawings')), false)
+})
+
 test('facts in: a bad call exits 2 and says why', async () => {
   const { dir, env } = workspace(SOLO, { journals: false })
   const noFlag = await runCli(['facts', 'in'], env)
@@ -236,6 +304,9 @@ test('facts in: a bad call exits 2 and says why', async () => {
   const hub = await runCli(['facts', 'in', '--prototype', EXPORT, '--root', temp('r'), '--sigma', path.join(dir, 'no-hub')], env)
   assert.equal(hub.code, 2)
   assert.match(hub.stderr, /--sigma .*: no such folder/)
+  const review = await runCli(['facts', 'in', '--prototype', EXPORT, '--root', temp('r'), '--review', path.join(dir, 'nope.json')], env)
+  assert.equal(review.code, 2)
+  assert.match(review.stderr, /--review .*nope\.json: no such file/)
 })
 
 function git(cwd, ...args) {

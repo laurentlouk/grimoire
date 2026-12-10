@@ -1,0 +1,1 @@
+{"attempt":1,"at":"2026-12-11T09:12:00Z","id":"#22","repo":"ledger","status":"DONE_PENDING_GATE","ticket":"22","title":"Tag each entry (src/tags.js)","files":["src/tags.js","db/0002_tags.sql"],"declared":["src/tags.js","db/0002_tags.sql"]}

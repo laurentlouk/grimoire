@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "kind": "recap",
+  "id": "20261211-090000-ledger-drawn",
+  "title": "Ledger tags",
+  "drift": [],
+  "counts": {},
+  "diagrams": [
+    { "kind": "flows", "title": "ledger: what was built against the plan", "file": "recap.flows-ledger.svg", "alt": "ledger, user flows: 1 planned and built", "today": { "title": "ledger: before the run", "file": "recap.flows-ledger.today.svg", "alt": "ledger, user flows, with no change marked" } },
+    { "kind": "tables", "title": "The table this run changed: as built, against the plan", "file": "recap.tables.svg", "alt": "entries: 1 planned and built; 1 neighbour in gray", "today": { "title": "The table this run changed: before the run", "file": "recap.tables.today.svg", "alt": "entries, with no change marked; 1 neighbour in gray" } },
+    { "kind": "arch", "title": "ledger: what was built against the plan", "file": "recap.arch.svg", "alt": "ledger, architecture: 1 planned and built", "today": null }
+  ]
+}

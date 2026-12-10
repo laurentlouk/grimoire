@@ -147,4 +147,12 @@ button:disabled { cursor: default; }
 .choice:hover { border-color: var(--mute); }
 .choice[data-choice="keep"][aria-pressed="true"] { border-color: var(--green); background: var(--green); color: var(--deep); font-weight: 600; }
 .choice[data-choice="remove"][aria-pressed="true"] { border-color: var(--red); background: var(--red); color: var(--deep); font-weight: 600; }
+/* a card's pictures: a screen on the page's own ground, a drawing on its white card */
+.pictures { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 0 44px; }
+.pic { flex: 1 1 160px; max-width: 320px; margin: 0; }
+.pic-drawing { flex-basis: 260px; max-width: 100%; }
+.pic img { display: block; width: 100%; height: auto; max-height: 280px; object-fit: contain; border: 1px solid var(--rule); border-radius: 8px; background: var(--deep); }
+.pic-drawing img { padding: 8px; background: #fff; }
+.pic figcaption { margin-top: 4px; color: var(--mute); font-size: 12px; }
+.card .pic-missing { display: grid; place-items: center; min-height: 80px; margin: 0; padding: 8px; border: 1px dashed var(--amber); border-radius: 8px; color: var(--amber); font-style: italic; }
 .card.chosen-remove .card-seek .text { text-decoration: line-through; text-decoration-color: var(--red); }

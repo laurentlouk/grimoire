@@ -1,6 +1,7 @@
 // grimoire · tests for `reel narrated` (src/reel/narrated.ts): the narrator's storyboard holds when only
 // its words changed (an optional word may be left out), and is refused, with each path, when a number
-// was edited, a scene dropped or repeated, a chapter moved, or a word left empty. A bad call exits 2.
+// was edited, a scene dropped or repeated, a chapter moved, or a word left empty. The brief's word
+// limits hold in code: a line of 36 words, a heading of 9 and a label of 4 are refused. A bad call exits 2.
 //   Run:  node tools/reel/tests/narrated.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -19,12 +20,15 @@ async function skeletonFile() {
   return { root, skeleton: path.join(root, '.grimoire', 'reels', `${RUN}-out`, 'skeleton.json') }
 }
 
-/** The skeleton with every empty word filled, as a narrator would. */
+/** The skeleton with every empty word filled, as a narrator would, each word within the brief's limit. */
 function placeholderWords(skeleton) {
   const reel = structuredClone(skeleton)
-  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of WORDS) if (scene[key] === '') scene[key] = `Placeholder ${key} for ${scene.id}.`
+  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of WORDS) if (scene[key] === '') scene[key] = key === 'label' ? `Tag ${scene.id}` : `Placeholder ${key} for ${scene.id}.`
   return reel
 }
+
+/** `n` words, the first one marked for the accent and a dash between two of them: neither counts as a word more. */
+const words = (n) => ['*Ten*', ...Array.from({ length: n - 1 }, (_, i) => `word${i + 1}`)].join(' ').replace(' word1 ', ' word1 — ')
 
 async function narrated(skeleton, reel) {
   const file = path.join(path.dirname(skeleton), 'reel.json')
@@ -65,6 +69,28 @@ test('a change outside the words is refused with its path', async () => {
     assert.match(r.stderr, /reel\.json is refused: \d+ changes? outside the words, or a storyboard that does not hold:/, what)
     const listed = r.stderr.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim())
     assert.deepEqual(listed, paths, what)
+  }
+})
+
+test("the brief's word limits, in code: a line of 35 words, a heading of 8 and a label of 3 hold; one word more is refused", async () => {
+  const { skeleton } = await skeletonFile()
+  const filled = placeholderWords(JSON.parse(readFileSync(skeleton, 'utf8')))
+  const at = (r) => r.chapters[3].scenes[0]
+  const kept = structuredClone(filled)
+  Object.assign(at(kept), { say: words(35), heading: words(8), label: words(3) })
+  const ok = await narrated(skeleton, kept)
+  assert.equal(ok.code, 0, ok.stderr)
+  const cases = [
+    ['say', 36, 'chapters[3].scenes[0].say: 36 words, over the 35 a line holds'],
+    ['heading', 9, 'chapters[3].scenes[0].heading: 9 words, over the 8 a heading holds'],
+    ['label', 4, 'chapters[3].scenes[0].label: 4 words, over the 3 a label holds'],
+  ]
+  for (const [key, n, line] of cases) {
+    const reel = structuredClone(kept)
+    at(reel)[key] = words(n)
+    const r = await narrated(skeleton, reel)
+    assert.equal(r.code, 1, key)
+    assert.deepEqual(r.stderr.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim()), [line], key)
   }
 })
 

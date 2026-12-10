@@ -25,7 +25,7 @@ test('the skeleton with placeholder words renders, with video out\'s ten chapter
 
   // the narrator's part, as placeholders: every empty word filled
   const reel = structuredClone(skeleton)
-  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of ['say', 'heading', 'sub', 'label']) if (scene[key] === '') scene[key] = `Placeholder ${key} for ${scene.id}.`
+  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of ['say', 'heading', 'sub', 'label']) if (scene[key] === '') scene[key] = key === 'label' ? `Tag ${scene.id}` : `Placeholder ${key} for ${scene.id}.`
   writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(reel))
   const held = await runCli(['narrated', path.join(dir, 'skeleton.json'), path.join(dir, 'reel.json')], process.env)
   assert.equal(held.code, 0, held.stderr)
@@ -118,7 +118,7 @@ test('video out\'s screens chapter, from the fixture Sigma recapture: full frame
   const dir = path.join(root, '.grimoire', 'reels', `${CLEAN}-out`)
   const skeleton = JSON.parse(readFileSync(path.join(dir, 'skeleton.json'), 'utf8'))
   const reel = structuredClone(skeleton)
-  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of ['say', 'heading', 'sub', 'label']) if (scene[key] === '') scene[key] = `Placeholder ${key} for ${scene.id}.`
+  for (const chapter of reel.chapters) for (const scene of chapter.scenes) for (const key of ['say', 'heading', 'sub', 'label']) if (scene[key] === '') scene[key] = key === 'label' ? `Tag ${scene.id}` : `Placeholder ${key} for ${scene.id}.`
   writeFileSync(path.join(dir, 'reel.json'), JSON.stringify(reel))
   const held = await runCli(['narrated', path.join(dir, 'skeleton.json'), path.join(dir, 'reel.json')], process.env)
   assert.equal(held.code, 0, held.stderr)

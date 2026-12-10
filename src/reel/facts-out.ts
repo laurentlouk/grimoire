@@ -16,12 +16,14 @@
 // transcripts: D11). The chapters follow D10; a scene shows at most four rows and a chapter's group
 // at most eight items, the ask scene at most six calls, the rest on the review page with how many;
 // the cards hold them all. "See it run" shows the user flows the run reaches (flows.ts): each filmed
-// flow's clip, and a row for the rest.
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+// flow's clip, and a row for the rest. "How it's built" opens on the recap's drawings (spec 2026-12-09
+// D8): the user flows, the tables and the architecture, each before the run, then as built against the
+// plan, as html scenes with the drawing inline; a run with no delta has none.
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { flowClipScenes, flowRead, flowSeeItRun, flowShell } from './flows.ts'
 import type { FlowFacts } from './flows.ts'
-import { RUN_FILES, readRunFolder } from './run-folder.ts'
+import { RUN_FILES, readJsonObject, readRunFolder, shownPath } from './run-folder.ts'
 import type { Json, LandedRecord, RunFolder } from './run-folder.ts'
 import { sigmaNotGiven, sigmaScenes, sigmaScreens } from './sigma-screens.ts'
 import type { SigmaItem, SigmaShot } from './sigma-screens.ts'
@@ -36,7 +38,147 @@ export type OutGroup = 'got' | 'run' | 'screens' | 'built' | 'plan' | 'well' | '
  * `from`: the file it came from (relative to the run folder, or the recap's path), with the event's
  * `seq` when it is a journal event.
  */
-export type OutItem = { id: string; group: OutGroup; kind: string; task: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; seq: number | null; screen?: SigmaShot }
+export type OutItem = { id: string; group: OutGroup; kind: string; task: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; seq: number | null; screen?: SigmaShot; drawing?: Drawing }
+
+// ── the drawings: a change review's (scripts/change-review.mjs), today then the change (spec 2026-12-09 D8) ──
+
+/** A drawing's picture as the reel keeps it: its title, its words, and its file in the reel's folder (drawings/<file>). */
+export type DrawnPicture = { title: string; alt: string; image: string }
+/**
+ * One drawing of a change review, in its two forms: `today` first, then `change`. `today` null with
+ * `empty`: nothing of it is there today (the change adds all of it); null without it: the review
+ * lacks it, and the item's `missing` says why.
+ */
+export type Drawing = { kind: string; today: DrawnPicture | null; change: DrawnPicture; empty: boolean }
+/** A drawing as read from its review: what the facts keep, and the SVGs the scenes carry. Without `drawing`, its change could not be read, and `missing` says why. */
+export type DrawingRead = { text: string; detail: string | null; missing: string | null; from: string; drawing: Drawing | null; svgs: { today: string | null; change: string | null } }
+
+/** The most an SVG of a review holds (review-svg.mjs MAX_SVG: Claude Code's limit for one Svg). */
+const DRAWING_MAX = 131072
+/** A drawing's file beside its review: a plain file name, as change-review.mjs writes it. */
+const DRAWING_FILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.svg$/
+const DRAWINGS_DIR = 'drawings'
+
+/** Each drawing's place in the facts, by its kind: what a caption calls it. */
+const DRAWING_WORD: Record<string, string> = { flows: 'The user flow', tables: 'The tables', arch: 'The architecture' }
+
+/**
+ * An SVG in its light colours: each `@media (prefers-color-scheme: dark){…}` block of its style is
+ * dropped. A video and the review page show a drawing on its own white card, whatever their look.
+ */
+export function lightForm(svg: string): string {
+  let out = ''
+  let i = 0
+  for (;;) {
+    const at = svg.indexOf('@media (prefers-color-scheme: dark)', i)
+    const open = at < 0 ? -1 : svg.indexOf('{', at)
+    let end = -1
+    for (let j = open, depth = 0; open >= 0 && j < svg.length; j++) {
+      if (svg[j] === '{') depth++
+      else if (svg[j] === '}' && --depth === 0) {
+        end = j
+        break
+      }
+    }
+    if (end < 0) return out + svg.slice(i)
+    out += svg.slice(i, at)
+    i = end + 1
+  }
+}
+
+/**
+ * The drawings of a change review (before.json or recap.json): each one's change and today forms, read
+ * beside the review, put in their light form under <reelDir>/drawings/. Pure but for the reads and the
+ * copies. A review with no `diagrams` (no delta, or one older than the drawings) has none. A file that
+ * is missing, empty, no SVG, too large, not a plain name, or leaves the review's folder is said in
+ * `missing`, never drawn. `root`: what the paths are shown against.
+ */
+export function readDrawings(review: string, { reelDir, root, what }: { reelDir: string; root: string; what: string }): DrawingRead[] {
+  const raw = readJsonObject(review)
+  const list = raw && Array.isArray(raw.diagrams) ? raw.diagrams.filter(isObjectish) : []
+  const dir = dirname(review)
+  let real: string
+  try {
+    real = realpathSync(dir)
+  } catch {
+    return []
+  }
+  const out: DrawingRead[] = []
+  const svgOf = (name: unknown, form: string): { svg: string } | { why: string } => {
+    const file = strOf(name)
+    if (file === null || !DRAWING_FILE.test(file)) return { why: `its ${form} file ${JSON.stringify(name ?? null)} is no file name beside ${what}` }
+    const at = join(dir, file)
+    if (!existsSync(at)) return { why: `${file}, its ${form}, is not beside ${what}` }
+    let text: string
+    try {
+      if (dirname(realpathSync(at)) !== real) return { why: `${file}, its ${form}, leaves the folder of ${what}: it is not read` }
+      if (!statSync(at).isFile()) return { why: `${file}, its ${form}, is no file` }
+      if (statSync(at).size > DRAWING_MAX) return { why: `${file}, its ${form}, is over ${DRAWING_MAX / 1024} KB: too large to show` }
+      text = readFileSync(at, 'utf8')
+    } catch (error) {
+      return { why: `${file}, its ${form}, could not be read: ${(error as Error).message}` }
+    }
+    if (!text.trim()) return { why: `${file}, its ${form}, is empty` }
+    if (!/^<svg[\s>]/.test(text.trimStart())) return { why: `${file}, its ${form}, is no SVG` }
+    return { svg: lightForm(text) }
+  }
+  const keep = (file: string, svg: string): string => {
+    mkdirSync(join(reelDir, DRAWINGS_DIR), { recursive: true })
+    writeFileSync(join(reelDir, DRAWINGS_DIR, file), svg)
+    return `${DRAWINGS_DIR}/${file}`
+  }
+  for (const d of list) {
+    const kind = strOf(d.kind) ?? 'drawing'
+    const title = strOf(d.title) ?? DRAWING_WORD[kind] ?? 'A drawing'
+    const alt = strOf(d.alt) ?? title
+    const file = strOf(d.file)
+    const from = shownPath(file !== null && DRAWING_FILE.test(file) ? join(dir, file) : review, root)
+    const change = svgOf(d.file, 'change')
+    if ('why' in change) {
+      out.push({ text: title, detail: null, missing: change.why, from, drawing: null, svgs: { today: null, change: null } })
+      continue
+    }
+    const t = isObjectish(d.today) ? d.today : null
+    const today = d.today === undefined ? { why: `${what} is older than 0.114.0: it holds no today form (run change-review.mjs again)` } : t === null ? null : svgOf(t.file, 'today form')
+    const todayPic = today !== null && 'svg' in today ? { title: strOf(t?.title) ?? title, alt: strOf(t?.alt) ?? alt, image: keep(strOf(t?.file)!, today.svg) } : null
+    out.push({
+      text: title,
+      detail: alt,
+      missing: today !== null && 'why' in today ? `${today.why}: the change is shown alone` : null,
+      from,
+      drawing: { kind, today: todayPic, change: { title, alt, image: keep(file!, change.svg) }, empty: today === null },
+      svgs: { today: today !== null && 'svg' in today ? today.svg : null, change: change.svg },
+    })
+  }
+  return out
+}
+
+/** A drawing scene's own style: the drawing on a white card, filling the stage under its caption. */
+export const DRAWING_CSS = '.drawing{flex:1;min-height:0;margin:0;display:flex;flex-direction:column;gap:22px}.drawing figcaption{font:600 34px/1.2 var(--sans);color:var(--ink)}.drawing img{flex:1;min-height:0;width:100%;object-fit:contain;padding:24px;border-radius:18px;background:#fff}.drawing p{margin:auto 0;font:500 40px/1.3 var(--sans);color:var(--ink);text-align:center}'
+
+const escHtml = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c)
+
+/**
+ * A drawing's two beats, as `html` scenes (types.ts HtmlScene): today, then the change, each its
+ * drawing inline (an <img> of a data: URL, so its own styles and ids stay its own) under its title.
+ * Today with nothing in it says so in words (`none`); today missing from the review is left out.
+ * The narrator writes each beat's `say` only.
+ */
+export function drawingScenes(d: Drawing, svgOf: (image: string) => string | null, { id, persona, none }: { id: string; persona: string; none: { caption: string; text: string } }): Scene[] {
+  const beat = (form: 'today' | 'change', html: string): Scene => ({ kind: 'html', id: `${id}-${form}`, persona, say: '', html, css: DRAWING_CSS })
+  const picture = (p: DrawnPicture, svg: string) => `<figure class="drawing"><figcaption>${escHtml(p.title)}</figcaption><img src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}" alt="${escHtml(p.alt)}"></figure>`
+  const scenes: Scene[] = []
+  const today = d.today ? svgOf(d.today.image) : null
+  if (d.today && today !== null) scenes.push(beat('today', picture(d.today, today)))
+  else if (d.empty) scenes.push(beat('today', `<figure class="drawing none"><figcaption>${escHtml(`${DRAWING_WORD[d.kind] ?? 'The drawing'}: ${none.caption}`)}</figcaption><p>${escHtml(none.text)}</p></figure>`))
+  const change = svgOf(d.change.image)
+  if (change !== null) scenes.push(beat('change', picture(d.change, change)))
+  return scenes
+}
+
+/** The SVGs of read drawings, by their picture's path in the reel's folder: what the scenes carry inline. */
+export const drawingSvgs = (reads: readonly DrawingRead[]): Map<string, string> =>
+  new Map(reads.flatMap((r): [string, string][] => [...(r.drawing?.today && r.svgs.today !== null ? [[r.drawing.today.image, r.svgs.today] as [string, string]] : []), ...(r.drawing && r.svgs.change !== null ? [[r.drawing.change.image, r.svgs.change] as [string, string]] : [])]))
 
 /** One task of the run. `start` and `end`: its implementer's first and last message (impl and fix dispatches). */
 export type OutTask = {
@@ -98,6 +240,10 @@ export const OUT_ROWS = 4
 export const OUT_SHOWN = 8
 /** The ask scene shows at most this many calls; past it, one fewer and how many more are on the review page. */
 export const OUT_ASKED = 6
+/** "How it's built" shows at most this many drawings, two beats each; the rest are rows. */
+export const OUT_DRAWINGS = 4
+/** What video out's today beat says when nothing of a drawing was there before the run. */
+const OUT_NONE = { caption: 'before the run', text: 'None of it was there before the run: the run added all of it.' }
 
 const OUT_LANDED = new Set(['DONE', 'DONE_WITH_CONCERNS', 'DONE_PENDING_GATE'])
 const STATUS_WORDS: Record<string, string> = {
@@ -338,7 +484,7 @@ function tasksOf(f: RunFolder): OutTask[] {
  */
 export function outFacts(
   f: RunFolder,
-  { flows = null, screens = sigmaNotGiven() }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[] } = {},
+  { flows = null, screens = sigmaNotGiven(), drawings = [] }: { flows?: FlowFacts | null; screens?: readonly SigmaItem[]; drawings?: readonly DrawingRead[] } = {},
 ): OutFacts {
   const items: OutItem[] = []
   // each item's id is given once its group is in order, at the end
@@ -388,7 +534,8 @@ export function outFacts(
   for (const x of seen.items) push('run', x.kind, x)
   for (const s of screens) items.push({ id: '', group: 'screens', kind: s.kind, task: null, text: s.text, cause: s.cause, detail: s.detail, missing: s.missing, from: s.from, seq: null, ...(s.screen ? { screen: s.screen } : {}) })
 
-  // ── how it's built: each landed task, its files and its time ──
+  // ── how it's built: the recap's drawings first (readDrawings), then each landed task, its files and its time ──
+  for (const d of drawings) items.push({ id: '', group: 'built', kind: d.drawing ? 'drawing' : 'no-drawing', task: null, text: d.text, cause: null, detail: d.detail, missing: d.missing, from: d.from, seq: null, ...(d.drawing ? { drawing: d.drawing } : {}) })
   // landed.jsonl's files are the declared ones and those the implementer reported changed, in one
   // list (orchestrate-loop.js, doneTasks): a declared file may be untouched, so the row says both.
   for (const t of tasks.filter((x) => x.landed)) {
@@ -641,6 +788,7 @@ const OUT_MARK: Record<string, Mark> = {
   'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other', 'polish-fixed': 'done',
   changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other',
   film: 'done', 'not-reached': 'other',
+  drawing: 'other', 'no-drawing': 'missing',
 }
 const markOfItem = (i: OutItem): Mark => (i.group === 'hard' && i.kind === 'replan' ? 'hard' : (OUT_MARK[i.kind] ?? 'missing'))
 
@@ -720,7 +868,7 @@ const rowOf = (i: OutItem): StatusScene['rows'][number] => {
 }
 
 /** The storyboard of video out, and where each item shows (its scene's id); the rest of a group is on the review page only. */
-export function outStoryboard(facts: OutFacts): { skeleton: Reel; placed: Record<string, string> } {
+export function outStoryboard(facts: OutFacts, svgs: ReadonlyMap<string, string> = new Map()): { skeleton: Reel; placed: Record<string, string> } {
   const placed: Record<string, string> = {}
   const of = (g: OutGroup) => facts.items.filter((i) => i.group === g)
   const words = { say: '' }
@@ -802,6 +950,18 @@ export function outStoryboard(facts: OutFacts): { skeleton: Reel; placed: Record
         const shots = sigmaScenes(of('screens'), OUT_PERSONA.screens, placed)
         const rest = of('screens').filter((i) => !placed[i.id])
         return [...shots, ...(rest.length || !shots.length ? status('screens', rest) : [])]
+      }
+      case 'built': {
+        // each drawing before the run, then as built against the plan; then the tasks (and the drawings past OUT_DRAWINGS) as rows
+        const drawn = of('built')
+          .filter((i) => i.drawing)
+          .slice(0, OUT_DRAWINGS)
+          .flatMap((i, n) => {
+            const beats = drawingScenes(i.drawing!, (image) => svgs.get(image) ?? null, { id: `built-draw-${n + 1}`, persona: OUT_PERSONA.built, none: OUT_NONE })
+            if (beats[0]?.id) placed[i.id] = beats[0].id
+            return beats
+          })
+        return [...drawn, ...status('built')]
       }
       case 'quality':
         return [{ kind: 'stats', id: 'quality-stats', ...persona('quality'), ...words, label: '', heading: '', items: qualityStats }, ...status('quality')]
@@ -893,8 +1053,11 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   })()
   const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))), since: landedAt })
   const screens = await sigmaScreens({ hub, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
-  const facts = outFacts(folder, { flows, screens })
-  const { skeleton, placed } = outStoryboard(facts)
+  // the recap's drawings, beside it (where run-folder.ts reads the recap), kept in the reel's own folder
+  rmSync(join(dir, DRAWINGS_DIR), { recursive: true, force: true })
+  const drawings = folder.recap ? readDrawings(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, what: 'the recap' }) : []
+  const facts = outFacts(folder, { flows, screens, drawings })
+  const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
   mkdirSync(dir, { recursive: true })
   writeJsonAtomic(join(dir, 'facts.json'), facts)
@@ -905,6 +1068,7 @@ export async function factsOutMain(argv: readonly string[], { cwd = process.cwd(
   for (const m of facts.missing) console.log(`reel: missing: ${m.what}: ${m.why}`)
   for (const p of flows.flows) if (p.command && !p.filmed) console.log(`reel: film: ${flowShell(p.command)}`)
   for (const i of facts.items.filter((x) => x.group === 'screens' && x.missing)) console.log(`reel: screens: ${i.text}: ${i.missing}`)
+  for (const i of facts.items.filter((x) => (x.kind === 'drawing' || x.kind === 'no-drawing') && x.missing)) console.log(`reel: drawings: ${i.text}: ${i.missing}`)
   return 0
 }
 

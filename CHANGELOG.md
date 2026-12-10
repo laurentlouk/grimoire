@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.114.0 — The videos show the drawings, today then the change, and the review page shows each card's picture
+
+The data, flow and architecture drawings of a change review reached the plan page and the recap only. The videos now show them as two still beats each, and the review page shows each card's picture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D8 and D10; issue #234, slice 4 of #230).
+
+- **Each drawing has a today form** (`scripts/change-review.mjs`). Beside each drawing, the report writes the same drawing with no change marked (`<kind>.<name>.today.svg`) and names it in `diagrams[].today`. A drawing the change adds whole has nothing today: its `today` is null.
+- **Video out's "How it's built"** (`src/reel/facts-out.ts`) opens on the recap's drawings, at most four. Each is two `html` scenes: before the run, then as built against the plan. The drawing is inline, as an image of its SVG, so its own styles stay its own. A drawing with nothing before the run says so in words. A run with no delta has none.
+  - **Each SVG is kept in its light form** under the reel's `drawings/`: the dark block of its style is dropped, and it sits on a white card.
+  - **A drawing it cannot show is a row that says why:** a file missing, empty, no SVG, badly named, or outside the recap's folder. A recap older than the today forms shows the change alone, and says so.
+- **Video in's "What A and B share"** (`src/reel/facts-in.ts`) opens the same way on the spec's change review: `.grimoire/changes/<id>/before.json`, or the one `--review` names. A `--review` that is not there exits 2.
+- **`reel narrated` holds the brief's word limits** (`src/reel/narrated.ts`): `say` at most 35 words, `heading` at most 8, `label` at most 3. Over the limit exits 1, with the path and the count.
+- **The review page shows each card's picture** (`src/reel/serve.ts`, `tools/reel/site/review.js`). A card's `pictures` come from its screen (before and after), its pair (A and B) or its drawing (today and with the change). The cards with a picture come first in their chapter.
+  - **`GET /api/reels/<id>/pictures/<file…>`** serves a reel's PNGs, JPEGs and SVGs, from its own folder only. Anything else, or a file that leaves it, is a 404; a `..` is refused (403) as on every route. An SVG goes out under a policy that runs nothing and loads nothing.
+- **Docs:** both narrator briefs say an `html` scene is a drawing whose only slot is `say`, and to copy the skeleton with `cp`. The factory's and orchestrate's skills name the drawings and the word limits.
+
+**Tests:** `facts-out.test.mjs` runs a fixture run with a delta (`fixtures/runs/20261211-090000-ledger-drawn`): its pairs, their light forms, the cap of four, a run with no delta, and each drawing it cannot show. `facts-in.test.mjs` checks the shared drawings, `--review`, and no review. `narrated.test.mjs` checks 35, 8 and 3 kept, and 36, 9 and 4 refused. `serve.test.mjs` checks each card's pictures, the picture route (200, its type and policy; 404 outside the reel, through a link, for another reel or no picture; 403 on `..`), and the page's markup. `scripts/change-review.test.mjs` checks the today forms.
+
 ## 0.112.0 — The factory and video out take Sigma's preview: a one-component change costs minutes on the devices, not an hour
 
 The factory captured each prototype whole, A then B, on both platforms, and video out recaptured every state the run reached. Both now take the preview 0.87.0 added (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D13; issue #232, slice 2 of #230).

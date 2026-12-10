@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 60" width="240" height="60" role="img" aria-label="ledger: what was built against the plan"><style>svg{--ink:#1d1d1f;--ok:#15803d}
+@media (prefers-color-scheme: dark){svg{--ink:#ececf1;--ok:#4ade80}}
+text{fill:var(--ink)}.m-built rect{stroke:var(--ok)}</style><g data-id="list"><rect x="4" y="20" width="90" height="30" rx="6"/><text x="12" y="40">List</text></g><g class="m-built" data-id="tag"><rect x="130" y="20" width="90" height="30" rx="6"/><text x="138" y="40">Tag</text></g></svg>

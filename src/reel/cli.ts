@@ -38,13 +38,14 @@
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
 //        the wait on the machine and on Sigma's gate lock.
 //
-//  node tools/reel/reel.mjs facts in --prototype <dir> [--sigma <hub>] [--root <dir>]
+//  node tools/reel/reel.mjs facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]
 //      → video in's facts.json, skeleton.json and cards.json, from a prototype folder (facts-in.ts). With
 //        --sigma, each variant's screens come from its own worktree: `sigma states` and the board its
 //        capture left there, never a capture of its own.
 //
 //  node tools/reel/reel.mjs narrated <skeleton.json> <reel.json>
-//      → the narrator's storyboard checked against its skeleton: only the words may change (narrated.ts).
+//      → the narrator's storyboard checked against its skeleton: only the words may change, each within
+//        the brief's length (narrated.ts).
 //
 //  node tools/reel/reel.mjs look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]
 //      → an app's look from its Sigma catalog (spec D14, look.ts): the scene tokens, the contrast floor
@@ -87,7 +88,7 @@ import { stage } from './stage.ts'
 import { AFTER_ITEMS, BEFORE_HOLD, CLIP_AFTER, CURSOR_AFTER, CURSOR_MOVE, FPS, HEADING_AT, IN_PLACE_AT, LEAD_HOLD, PUSH_IN, RING_IN, WIPE, ITEM_IN, ITEM_STEP, LIFT, LIFT_AFTER, MOVE, PAGE_HEIGHT, PAGE_WIDTH, PULL, STRIKE, TITLE_BEAT, TITLE_IN_LIFT, TYPE_AT, TYPE_CAP, TYPE_STEP, VOICE_AT, WORD_RISE, chapterSpans, clipAt, clipTimes, ffmetadata, inPlace, isScreen, framePlan, frameName, holdList, layout, revealsOf, sceneSeconds, sentences, silentParts, typedTimes, wordTimes } from './timing.ts'
 import { DEFAULT_PERSONAS, SCENE_KINDS, checkReel, checkWalk, personasOf } from './types.ts'
 import { factsInMain } from './facts-in.ts'
-import { factsOutMain, rowLine } from './facts-out.ts'
+import { DRAWING_CSS, OUT_DRAWINGS, factsOutMain, lightForm, rowLine } from './facts-out.ts'
 import { flowOutside } from './flows.ts'
 import { FILM_USAGE, filmMain } from './film.ts'
 import { narratedMain } from './narrated.ts'
@@ -104,6 +105,8 @@ export {
   CURSOR_AFTER,
   CURSOR_MOVE,
   DEFAULT_PERSONAS,
+  DRAWING_CSS,
+  OUT_DRAWINGS,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,
@@ -152,6 +155,7 @@ export {
   inPlace,
   killNow,
   layout,
+  lightForm,
   lchOf,
   lineKey,
   lookCss,
@@ -179,7 +183,7 @@ export {
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 type Log = (line: string) => void

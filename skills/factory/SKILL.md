@@ -77,12 +77,13 @@ For each variant that built something:
 1. Make the facts:
 
    ```
-   node <plugin root>/tools/reel/reel.mjs facts in --prototype docs/prototypes/<id> [--sigma <workspace>]
+   node <plugin root>/tools/reel/reel.mjs facts in --prototype docs/prototypes/<id> [--sigma <workspace>] [--review <before.json>]
    ```
 
    - Give `--sigma` when step 2 ran. It reads each variant's preview from its worktree (`sigma states --preview`), and never captures.
    - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<id>-in/`. Call that folder `<dir>`.
    - The chapters follow D8: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call.
+   - What A and B share opens on the drawings of the spec's change review: `.grimoire/changes/<id>/before.json`, or the one `--review` names. Each is two beats: today, then with the change. With no review, it has none.
    - The bill is the median task of this machine's run journals, times each variant's slices. It prints what it lacks.
 2. Dispatch the narrator once, as one Agent call:
    - `subagent_type: "general-purpose"`, `model: "sonnet"`;
@@ -92,7 +93,7 @@ For each variant that built something:
    | Exit | Next |
    | --- | --- |
    | 0 | Go on. |
-   | 1 | The narration changed more than the words. Send the narrator again, once, with the paths it printed. |
+   | 1 | The narration changed more than the words, or a slot is over its length. Send the narrator again, once, with the paths it printed. |
    | 2 | `reel.json` is missing or not JSON. Send the narrator again, once, with the message. |
 
    A second exit 1 or 2 stops video in. Report why, and ask the pick question all the same: the owner can read `cards.json` on the review page.
