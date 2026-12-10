@@ -874,6 +874,12 @@ function client(score) {
           : `FAILED${e.recheck ? ' again on the re-check' : ''}: ${list(e.failed)}`}`,
     // after a green gate: the state marker is the ready PR body's last line, exactly, or it is put back
     seal: (e) => `${s(e.repo)} → ${e.ok ? (e.already ? 'the state marker the gate kept is exact: nothing edited' : "the state marker was put back as the last line of the PR body (the gate's copy differed)") : `the state marker could not be checked${e.step ? ` (step ${s(e.step)})` : ''}${e.round != null ? `, try ${s(e.round)}` : ''}`}`,
+    // at the run's end, for a repo with autoMerge 'all' (from 0.96.0): the merge queued (GitHub merges once
+    // the required checks pass), merged at once, refused or failed with the step, or held with why
+    automerge: (e) => `${s(e.repo)} → ${e.status === 'queued' ? `queued: GitHub merges ${s(e.url)} once its required checks pass (${s(e.method)})`
+      : e.status === 'merged' ? `merged: ${s(e.url)}'s required checks had already passed (${s(e.method)})`
+        : e.status === 'held' ? `held: ${s(e.reason)}; its PR waits for a person`
+          : `not queued (${s(e.status)}, step ${s(e.step)}): ${s(e.reason)}`}`,
     // before the gate (from 0.42.0), in the repo that holds the design's delta: the remote's delta commits
     // brought into the checkout's run branch, or why not; `then` says what followed (the gate as before,
     // the SYNC once more, or the gate without its push)

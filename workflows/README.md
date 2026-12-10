@@ -163,6 +163,8 @@ point of requiring the artifacts.
 | `strictPaths` | — | floor globs for this repo only, added to `policies.strictPaths` (below) |
 | `check` | — | a quick command (`npm test -- --changed`) the FAST guard runs (below) |
 | `laneSetup` | — | a shell line run when a parallel lane's worktree is created (below) |
+| `autoMerge` | `false` | `'all'`: at the run's end, queue `gh pr merge --auto` on this repo's ready PR (below). `'explore'` is the `review` skill's: the loop queues nothing for it |
+| `mergeMethod` | `'squash'` | `merge \| squash \| rebase`: the method the auto-merge queues |
 
 More on some fields:
 
@@ -182,6 +184,18 @@ More on some fields:
   matching one makes the task strict.
 - **`check`**: the FAST guard runs it in its own worktree, after a FAST task's one fix.
   Non-zero is RE_REVIEW. It is trusted like `gate.run`.
+- **`autoMerge: 'all'`**: the loop queues the merge at the run's end, in one scripted step per
+  repo (`briefs/automerge.md`), after its seal. GitHub then merges once the base branch's required
+  checks pass, never before. Held, with why, while the repo has open work, when the cross-repo
+  check that names it did not pass, or without a ready PR. The script itself refuses when the base
+  branch requires no CI check (a ruleset's or classic protection's), when the PR is a draft or
+  another branch's, or when its head is not exactly the commit the gate certified (a short sha is
+  resolved in the checkout first). It also refuses when GitHub would merge the PR at once although
+  a required check has not passed: `gh pr merge --auto` merges directly a PR GitHub calls
+  mergeable, and an account that can bypass the rules sees it so. It pins the merge to that commit
+  (`--match-head-commit`). PRs then merge in the order their CI finishes: a merge-order
+  constraint between repos (a service before its client) must be a required check, or the repo
+  stays off. An unknown value is logged and read as off; an unknown `mergeMethod` as `squash`.
 - **`laneSetup`**: `<lane>` is substituted with the worktree path (e.g. giving the lane its
   dependencies). Some bundlers refuse a symlinked `node_modules` that points outside the
   project root (Next.js 16's Turbopack does). Clone it instead (`cp -cR`, copy-on-write on
@@ -2287,6 +2301,9 @@ The result holds these fields.
   failed, or the ship lock stayed busy). Never replanned: push it by hand.
 - `prs`: ready PRs only, one per repo, from its latest gate. Crystallize runs over these.
 - `draftPrs`: repo → the draft PR the loop opened as tasks landed.
+- `autoMerge`: repo → what the opt-in auto-merge did with its ready PR: `{status: 'queued' |
+  'merged', url, method, head}`, `{status: 'refused' | 'failed', url, method, step, reason}`, or
+  `{status: 'held', reason}`. Empty when no repo opted in.
 - `shipped`: repo → `{pushedHead, prUrl, draft, disabled}`: what reached the remote, and whether
   incremental pushes or PR updates were turned off.
 
@@ -2341,7 +2358,8 @@ A start-up refusal returns `{error, …}`, with one of these errors:
 - `environment_unavailable` (`problems: [{name, exit, output, fix}]`);
 - `agents_unavailable`.
 
-The run stops at PRs. Merging and deploying stay yours.
+The run stops at PRs. Merging and deploying stay yours, except for a repo with `autoMerge: 'all'`:
+its ready PR is queued with `gh pr merge --auto` at the run's end (`autoMerge` in the result).
 
 ## Tests
 

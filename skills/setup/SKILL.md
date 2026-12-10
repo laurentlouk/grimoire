@@ -197,7 +197,9 @@ Also propose:
   - Propose `maxCost`, keep `maxOutputTokens` if the config has one, and say both are the user's call.
 - **`autoMerge`** on a repo (`repos[].autoMerge`: `"explore"` or `"all"`).
   - Only when the user asks for it, and only on a GitHub repository whose branch protection requires its CI checks.
-  - `review` then queues the merge of a PR that passed (`gh pr merge --auto`: GitHub merges once the checks pass).
+  - `review` then queues the merge of a PR that passed (`gh pr merge --auto`: GitHub merges once the checks pass). Under `"all"`, the build loop also queues the merge of each run's ready PR.
+  - **`mergeMethod`** (`merge`, `squash` or `rebase`; `squash` by default): use the repository's own convention.
+  - The PRs then merge in the order their CI finishes. A merge-order rule between repositories (a service before its client) needs a required check that enforces it, or the repo stays off.
   - `"explore"` limits it to the fix PRs of issues the `explore` skill filed.
   - Off unless the user says yes. Never for `crystallize` PRs.
 - **`claim.identity`**: only when the tracker has an account the loop can act as. The loop writes to the tracker, so it is off unless the user says yes.

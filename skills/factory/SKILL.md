@@ -150,6 +150,7 @@ For "video out for run `<runId>`", run that section on the run's folder, `<telem
 
    - Show the issues you would file, and file them on the owner's yes.
    - A note that fits no row is the owner's call: ask.
+   - In a repo with `autoMerge: "all"`, the run queued its PR's merge (orchestrate's `autoMerge` result). It may have merged before the owner watches. The notes are then follow-up issues on what shipped; say which PRs merged.
 
 ## Rules
 

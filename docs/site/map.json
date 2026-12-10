@@ -196,6 +196,7 @@
           { "id": "sync", "tagline": "bring the design's delta into the run branch", "brief": "ship", "agents": ["scribe"] },
           { "id": "gate", "tagline": "run the gate once, mark the PR ready", "brief": "gate", "agents": ["<repo>-engineer"] },
           { "id": "seal", "tagline": "put the PR's state marker back, nothing else", "brief": "ship", "agents": ["scribe"] },
+          { "id": "automerge", "tagline": "opt-in: queue the PR's merge, GitHub merges once CI passes", "brief": "automerge", "agents": ["scribe"] },
           { "id": "ledger", "tagline": "one file per run, read by the next one", "brief": "ledger", "agents": ["scribe"] },
           { "id": "learn", "tagline": "turn the run's PRs into skills, memory and docs", "brief": "crystallize", "skill": "crystallize" }
         ]

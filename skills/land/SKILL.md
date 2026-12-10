@@ -49,7 +49,7 @@ A stack is PRs that each target the branch of the one below: #3 into #2's branch
 
 ## Guardrails
 
-- **Never merge.** A person merges every PR, even when they tell you to merge: give them the exact command (`gh pr merge <number> -R <owner>/<repo>` with the repository's method), one per PR, in order. The host may refuse an agent's merge anyway. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto --squash`, only under the rules that section sets, and never for a `crystallize` PR.
+- **Never merge.** A person merges every PR, even when they tell you to merge: give them the exact command (`gh pr merge <number> -R <owner>/<repo>` with the repository's method), one per PR, in order. The host may refuse an agent's merge anyway. The one exception is `review`'s "Auto-merge, opt-in per repository": `gh pr merge <url> --auto` with the repo's `mergeMethod`, only under the rules that section sets, and never for a `crystallize` PR. The build loop queues it the same way for a repo with `"all"`.
 - **Push only to the PR's own branch.** Never to its base. Never force-push a branch someone else works on, unless the user says so.
 - **Never hide a failure.** No skipped, disabled or loosened check, no weakened test, no retry-until-green.
 - **Show before you post.** A reply, a description rewrite, a comment or a label is shown to the user first, unless they asked for that exact post in their own words.
