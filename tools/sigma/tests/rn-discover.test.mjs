@@ -23,7 +23,12 @@ describe('findBootedSimulator', () => {
   })
 
   it('refuses a simulator that is not booted', () => {
-    assert.throws(() => findBootedSimulator(SIMCTL, 'iPhone 17'), { message: "No booted simulator named 'iPhone 17'" })
+    assert.throws(() => findBootedSimulator(SIMCTL, 'iPhone 17'), { message: "No booted simulator named 'iPhone 17', nor with that UDID" })
+  })
+
+  it('takes a UDID as well as a name: the one booted simulator with that UDID, whatever it is called', () => {
+    assert.equal(findBootedSimulator(SIMCTL, 'AAAA1111'), 'AAAA1111')
+    assert.throws(() => findBootedSimulator(SIMCTL, 'BBBB2222'), { message: "No booted simulator named 'BBBB2222', nor with that UDID" })
   })
 })
 

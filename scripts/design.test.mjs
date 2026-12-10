@@ -366,10 +366,32 @@ function mobileHub() {
   return hub
 }
 const filesOf = (dir) => Object.keys(snapshot(dir)).sort()
+/** What the model pass writes in place of a frame sigma init left to draw: real elements, each with its reference, the text live. */
+const DRAWN_HOME = [
+  '<div data-sigma-state="screens-home--default" data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView" style="width: 390px; height: 844px; position: relative; background-color: #ffffff">',
+  '<div data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView/Text:RCTText" style="position: absolute; left: 24px; top: 120px; font: 14px/20px Inter, system-ui, sans-serif; color: #111111">home 12</div>',
+  '</div>',
+].join('')
+/** The model pass on the home screen's frame of the app canvas at `src`. */
+function drawHome(src) {
+  const file = join(src, 'screens-home--default.dc.html')
+  const html = readFileSync(file, 'utf8')
+  const frame = /<div data-sigma-state="screens-home--default" data-sigma-draw="to draw"[^>]*>[^<]*<\/div>/
+  if (!frame.test(html)) throw new Error('the home frame is not to draw')
+  writeFileSync(file, html.replace(frame, DRAWN_HOME))
+}
+{
+  // a frame the model pass has not drawn yet: today says so by name, and copies no empty box
+  const hub = mobileHub()
+  const dir = join(TMP, 'feature', 'too-soon.design')
+  const r = cli('today', dir, '--hub', hub, '--app', 'mobile', '--state', 'screens-home--default')
+  eq([r.code, r.out, r.err, existsSync(dir)], [1, '', 'design today: screens-home--default is still to draw on the app canvas of mobile: run the model pass on it first (sigma to-draw lists it), then today: nothing written\n', false], 'a frame still to draw: named, nothing written')
+}
 {
   // a new design of a change to the home screen: today from the app canvas, and the changed artboard to edit
   const hub = mobileHub()
   const src = join(hub, 'sigma', 'design', 'mobile', 'screens', 'project')
+  drawHome(src)
   const dir = join(TMP, 'feature', 'home-pill.design')
   const r = cli('today', dir, '--hub', hub, '--app', 'mobile', '--state', 'screens-home--default', '--changed', 'Main.dc.html')
   const state = 'sigma://mobile/ios/screens-home--default'
@@ -396,7 +418,7 @@ const filesOf = (dir) => Object.keys(snapshot(dir)).sort()
   const artboard = read(src, 'screens-home--default.dc.html')
   eq([read(dir, 'screens-home--default.dc.html') === artboard, read(dir, 'Main.dc.html') === artboard], [true, true], 'today and the changed copy are the app canvas\'s artboard, byte for byte')
   eq(install.map((f) => readFileSync(join(dir, f)).equals(readFileSync(join(src, f)))), install.map(() => true), 'the app canvas\'s install of its system, byte for byte')
-  eq([artboard.includes('<x-import component-from-global-scope="Mobile.Pill"'), artboard.includes('home 12')], [true, true], 'today mounts the system\'s real components, its text live')
+  eq([artboard.includes('data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView/Text:RCTText"'), artboard.includes('home 12'), artboard.includes('<x-import'), artboard.includes('data-sigma-draw')], [true, true, false, false], 'today is the model\'s drawing: real elements with their references, its text live, no import, nothing left to draw')
   const checked = cli('check', dir, '--hub', hub, '--json')
   eq([checked.code, json(checked)], [0, { folder: dir, faults: [], warnings: [] }], 'the design passes check: the install\'s links and a frame\'s picture resolve, the state is on the app canvas')
 

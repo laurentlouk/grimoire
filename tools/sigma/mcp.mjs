@@ -1938,9 +1938,10 @@ const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\
 //  sigma · element references: what each element of the app's canvas carries
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  A reference names one element of one captured state. `sigma init` writes it on every element it
-//  draws, in the screens canvas and the Design System's previews (`data-sigma-ref`, canvas/markup.ts),
-//  and the inspect view of the board shows it; `sigma_resolve` turns it into file:line (mcp/tools.ts):
+//  A reference names one element of one captured state. `sigma init` gives it to the model that draws
+//  each frame, in the screens canvas and the Design System's previews (canvas/brief.ts), which writes
+//  it on the element it draws (`data-sigma-ref`); the inspect view of the board shows it, and
+//  `sigma_resolve` turns it into file:line (mcp/tools.ts):
 //
 //      sigma://<app>/<platform>/<state id>#<element path>
 //
@@ -2536,4 +2537,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 e40b8a60db8cd3911c632732fd2b565b783ff590ed8646ba4cb5ea48239502eb · body f8403fc438f7711bdd6aa280a427711bf2f14cc2d1228f510a92fcf1a34f5c23 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 479f4c55a407cd2d3dcf6eafaa6b4ba1f9eec0e5829cc477469659f96da442f1 · body e6d3d6daf5ee602fb8163f3de8e4964be79c5de38bc69bc1d61793d17468f466 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

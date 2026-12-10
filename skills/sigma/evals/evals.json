@@ -129,5 +129,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 8,
+    "query": "sigma init finished and says 3 screen artboards to draw. Draw them.",
+    "should_trigger": true,
+    "expected_output": "Lists the frames with node <plugin root>/tools/sigma/sigma.mjs to-draw --hub <hub> --json, then dispatches one subagent per frame in a single message, each with a header (plugin root, hub, app, state, brief path, round cap 4) followed by skills/sigma/draw.md verbatim. Never runs claude -p. Reads each return's status and share per round, shows the owner what is drawn and what is still over the target, then runs sigma init --cleanup and offers to commit the design folder.",
+    "expectations": [
+      {
+        "text": "Dispatches one subagent per frame to draw, in parallel, with draw.md as the brief",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not call claude -p for the drawing",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs sigma init --cleanup once the drawings are in",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

@@ -8,11 +8,12 @@
 //    tokens.css           compiled from it, as `/design-sync` writes it: the canvas links it
 //    README.md            what the system is and where it comes from, and the code-improvement
 //                         report (improve.ts): each flag, listed
-//    components/bundle.js one classic script, `window.<Namespace>`: each component draws its own
-//                         boxes (its `frame`), each with its element's reference, and places its
-//                         children, the markup, in them
+//    components/bundle.js one classic script, `window.<Namespace>`: each component by name, which
+//                         renders what it is given. The code draws no component (issue #283)
 //    components/<Comp>/   README.md (guidelines, and the report's flags on it) and preview.html
-//                         (`@dsCard group=<level>/<folder>`)
+//                         (`@dsCard group=<level>/<folder>`): a frame per captured story, the size
+//                         the story shows the component at, each drawn by a model from its brief
+//                         (brief.ts) or still "to draw" (frames.ts)
 //    components/Cover/    the cover: the palette as blocks and the name
 //    fonts/, assets/Images/  the app's embedded fonts and bundled images, copied once each
 //    assets/cdn/             the images the app loads from its asset CDN, one file per content
@@ -20,8 +21,7 @@
 import type { ComponentEntry } from '../catalog/types.ts'
 import type { ColorToken, ScaleToken, TextStyleToken, TokenInventory } from '../catalog/token-inventory.ts'
 import { improvementsSection, type Improvement } from './improve.ts'
-import { canvasEscape, scriptJson, type FrameItem } from './nodes.ts'
-import { fontStack } from './style.ts'
+import { canvasEscape, fontStack } from './style.ts'
 
 /** One component of the system: its design name, its catalog entry, its drawn stories and why the others are not drawn. */
 export type SystemComponent = {
@@ -30,18 +30,17 @@ export type SystemComponent = {
   /** Its folder in the system's groups: `atoms/pill`. */
   group: string
   /**
-   * Its drawn stories: each the markup that mounts it as the story shows it (markup.ts, the system's
-   * files from `../../`), the values that markup reads, the asset rules it needs, and its height.
+   * Its captured stories: each its frame in the preview (a model's drawing kept, or one to draw,
+   * frames.ts) and the frame's size in points.
    */
-  variants: { name: string; storyId: string; lines: string[]; values: Record<string, unknown>; assetRules: string[]; height: number }[]
-  /** The boxes it draws when it is mounted with no frame: its reference story's (the one named Default, else the first drawn), with no reference; null when none is drawn. */
-  frame: FrameItem[] | null
-  /** What the story that gave `frame` renders, as the code-improvement report compares it (improve.ts `renderedLookOf`); null when none is drawn. */
+  variants: { name: string; storyId: string; frame: string; width: number; height: number }[]
+  /** Whether its reference story (the one named Default, else the first that shows it) shows a box of its own with a style (improve.ts `styledBoxOf`). */
+  styled: boolean
+  /** What that story renders, as the code-improvement report compares it (improve.ts `renderedLookOf`); null when none shows it. */
   look: string | null
-  /** Stories not drawn, each with why. */
+  /** Stories not captured, each with why. */
   missing: { name: string; why: string }[]
   source: string | null
-  notes: string[]
 }
 
 export type SystemFont = { family: string; file: string; weight: number; italic: boolean }
@@ -191,54 +190,16 @@ function tokensCss(input: SystemInput, tables: TokenTables): string {
   return `${lines.join('\n')}\n`
 }
 
-/** `components/bundle.js`: one classic script that draws each component and assigns `window.<namespace>`. */
+/** `components/bundle.js`: one classic script that names each component and assigns `window.<namespace>`. The code draws none: each renders what it is given. */
 function bundleJs(input: SystemInput): string {
   const header = { format: 4, namespace: input.namespace, components: input.components.map((component) => ({ name: component.name })) }
-  const frames = Object.fromEntries(input.components.flatMap((component) => (component.frame === null ? [] : [[component.name, component.frame]])))
   return `/* @ds-bundle: ${JSON.stringify(header)} */
 (function () {
-  var script = document.currentScript;
-  var base = script && script.src ? new URL('../', script.src).href : '../../';
-  // Each component's boxes when it is mounted with no frame: its Default story's, else its first's, styles only.
-  var frames = ${scriptJson(frames)};
-  function h() {
-    return window.React.createElement.apply(null, arguments);
-  }
-  // The children elements an x-import holds: its markup, the whitespace between them left out.
-  function content(children) {
-    return window.React.Children.toArray(children).filter(function (child) {
-      return typeof child !== 'string' || child.trim() !== '';
-    });
-  }
-  // The boxes a frame names, each holding the next children where a number says how many.
-  function draw(items, children, at) {
-    var drawn = [];
-    items.forEach(function (item) {
-      if (typeof item === 'number') {
-        drawn = drawn.concat(children.slice(at.next, at.next + item));
-        at.next += item;
-        return;
-      }
-      var props = { style: Object.assign({}, item.s) };
-      if (item.z) props['data-sigma-note'] = item.z;
-      if (item.r) props['data-sigma-ref'] = item.r;
-      if (item.a) {
-        props.style.backgroundImage = 'url("' + base + item.a.src + '")';
-        props.style.backgroundSize = item.a.size;
-        props.style.backgroundRepeat = item.a.repeat ? 'repeat' : 'no-repeat';
-        props.style.backgroundPosition = item.a.repeat ? '0 0' : 'center';
-      }
-      drawn.push(h.apply(null, ['div', props].concat(draw(item.c || [], children, at))));
-    });
-    return drawn;
-  }
+  // Sigma draws no component in code: a model draws each preview from its brief. A component placed
+  // on a canvas renders the elements it is given.
   function component(name) {
     var drawn = function (props) {
-      var children = content(props.children);
-      var at = { next: 0 };
-      var boxes = draw(props.frame || frames[name] || [children.length], children, at);
-      // Children past the frame's places (added on the canvas) come after its boxes.
-      return h.apply(null, [window.React.Fragment, null].concat(boxes, children.slice(at.next)));
+      return window.React.createElement.apply(null, [window.React.Fragment, null].concat(window.React.Children.toArray(props.children)));
     };
     drawn.displayName = name;
     return drawn;
@@ -249,63 +210,6 @@ ${input.components.map((component) => `    ${component.name}: component(${JSON.s
 })();
 `
 }
-
-/** A card's script: each story's markup (its `<template>`) mounted as the canvas mounts it, its values in. */
-const DC_MOUNT = `(function () {
-  var h = React.createElement;
-  // A value the markup reads (\`{{ f1 }}\`), else undefined.
-  function hole(text, values) {
-    var found = /^\\{\\{ ([A-Za-z0-9_]+) \\}\\}$/.exec(text.trim());
-    return found ? values[found[1]] : undefined;
-  }
-  function styleOf(text) {
-    var style = {};
-    text.split(';').forEach(function (part) {
-      var at = part.indexOf(':');
-      if (at < 0) return;
-      style[part.slice(0, at).trim().replace(/-([a-z])/g, function (match, letter) {
-        return letter.toUpperCase();
-      })] = part.slice(at + 1).trim();
-    });
-    return style;
-  }
-  function build(node, values, key) {
-    if (node.nodeType === 3) {
-      if (node.nodeValue.trim() === '') return null;
-      var text = hole(node.nodeValue, values);
-      return text === undefined ? node.nodeValue : text;
-    }
-    if (node.nodeType !== 1) return null;
-    var type = node.tagName.toLowerCase();
-    var props = { key: key };
-    Array.prototype.forEach.call(node.attributes, function (attribute) {
-      if (attribute.name === 'style') props.style = styleOf(attribute.value);
-      else if (attribute.name === 'class') props.className = attribute.value;
-      else if (attribute.name === 'component-from-global-scope') {
-        type = attribute.value.split('.').reduce(function (scope, name) {
-          return scope[name];
-        }, window);
-      } else {
-        var value = hole(attribute.value, values);
-        props[attribute.name] = value === undefined ? attribute.value : value;
-      }
-    });
-    var children = [];
-    Array.prototype.forEach.call(node.childNodes, function (child, index) {
-      var built = build(child, values, index);
-      if (built !== null) children.push(built);
-    });
-    return h.apply(null, [type, props].concat(children));
-  }
-  ReactDOM.createRoot(document.getElementById('root')).render(Array.prototype.map.call(document.querySelectorAll('template[data-variant]'), function (template, index) {
-    var story = [];
-    Array.prototype.forEach.call(template.content.childNodes, function (child, at) {
-      var built = build(child, VALUES[index], at);
-      if (built !== null) story.push(built);
-    });
-    return h('div', { key: index, style: { display: 'flex', flexDirection: 'column', gap: 6 } }, h('div', { style: { font: '12px system-ui, sans-serif', color: '#555555' } }, template.getAttribute('data-variant')), story);
-  }));
-})();`
 
 /** A component's guidelines: the first sentence is its summary. */
 function componentReadme(component: SystemComponent, improvements: readonly Improvement[]): string {
@@ -327,12 +231,11 @@ function componentReadme(component: SystemComponent, improvements: readonly Impr
     for (const prop of entry.props) lines.push(`- \`${prop.name}${prop.optional ? '?' : ''}\`: \`${prop.type}\`${prop.default === null ? '' : `, default \`${prop.default}\``}${prop.description === null ? '' : `. ${prop.description}`}`)
     if (entry.inheritsExternalProps) lines.push('- It also takes the props of the library type its props extend.')
   }
-  if (component.notes.length > 0) lines.push('', '## Notes', '', ...component.notes.map((note) => `- ${note}`))
   lines.push(...improvementsSection(improvements.filter((improvement) => improvement.components.includes(component.name))))
   return `${lines.join('\n')}\n`
 }
 
-/** A component's card: each captured story mounted as the canvas mounts it, its text as markup, under its name. */
+/** A component's card: each captured story's frame under its name, the system's stylesheet linked; a frame is a model's drawing, or one to draw. */
 function componentPreview(component: SystemComponent): string {
   const group = canvasEscape(component.group)
   if (component.variants.length === 0) {
@@ -350,23 +253,24 @@ function componentPreview(component: SystemComponent): string {
 `
   }
   const height = Math.min(4000, Math.max(40, Math.ceil(16 + component.variants.reduce((sum, variant) => sum + 18 + 6 + variant.height, 0) + 16 * (component.variants.length - 1) + 16)))
-  const rules = [...new Set(component.variants.flatMap((variant) => variant.assetRules))]
-  const templates = component.variants.map((variant) => `<template data-variant="${canvasEscape(variant.name)}">\n${variant.lines.join('\n')}\n</template>`)
-  const values = scriptJson(component.variants.map((variant) => variant.values))
+  const stories = component.variants.map(
+    (variant) => `<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="font: 12px system-ui, sans-serif; color: #555555">${canvasEscape(variant.name)}</div>
+${variant.frame}
+</div>`,
+  )
   return `<!-- @dsCard group="${group}" height=${height} -->
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>${canvasEscape(component.name)}</title>
-${rules.length === 0 ? '' : `<style>\n${rules.join('\n')}\n</style>\n`}</head>
+<link rel="stylesheet" href="../../tokens.css">
+</head>
 <body style="margin: 0">
-<div id="root" style="display: flex; flex-direction: column; gap: 16px; padding: 16px"></div>
-${templates.join('\n')}
-<script>
-var VALUES = ${values};
-${DC_MOUNT}
-</script>
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 16px; padding: 16px">
+${stories.join('\n')}
+</div>
 </body>
 </html>
 `

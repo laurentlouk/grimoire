@@ -16,19 +16,33 @@
 //  6. The files land in `<design>/<app>/`, whole or not at all: written in a folder beside it,
 //     then put in its place, as the capture store writes a file. What a run that stopped mid-swap
 //     left there is put right before the capture: the old folder back, the half-written one gone.
-//  7. The size report: the files and bytes written against the pictures the capture took, which
-//     are then deleted. A failed capture keeps them, for `--resume`.
+//  7. Each frame, a screen's in its artboard and a component story's in its preview, is written "to
+//     draw", unless a model already drew it from the same tree (writer.ts), and its brief goes to the
+//     capture folder's `draw/` (brief.ts). The session's model pass draws each one from its brief
+//     and the screenshot (skills/sigma/draw.md).
+//  8. The size report: the files and bytes written against the pictures the capture took. Those are
+//     deleted, but the screenshots the briefs name, kept for the model pass and listed in
+//     `draw/pictures.json`: `sigma init --cleanup` deletes them, with the briefs and the overlays,
+//     once every frame is drawn. A failed capture keeps every picture, for `--resume`.
 
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { createFsStore } from '../capture/store.ts'
+import type { StoryResult } from '../capture/types.ts'
 import { readCaptureManifest } from '../generator/site.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
+import type { NativePlatform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
+import { onlyPattern } from '../reach.ts'
 import type { CdnFetch } from './cdn.ts'
-import { canvasInputOf } from './input.ts'
+import { canvasInputOf, screenshotsOf } from './input.ts'
+import { baselineDirOf } from '../gate/baseline.ts'
+import { drawDirOf, keptPicturesFileOf, writeBriefs } from './brief.ts'
+import { artboardOfState, frameToDraw } from './frames.ts'
+import { designDirOf, earlierCanvasesOf, previousCanvasOf, readCanvasRecord } from './rewrite.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
 
@@ -41,8 +55,12 @@ export type InitApp =
       commit: string
       files: number
       bytes: number
-      /** The pictures the capture took, deleted: images and clips. */
+      /** The pictures the capture took: images and clips, deleted but for those `kept` for the model pass. */
       pictures: { files: number; bytes: number }
+      /** The screenshots the briefs name, kept until `sigma init --cleanup`. */
+      kept: { files: number; bytes: number }
+      /** The folder of the briefs, one per frame to draw (`canvas.toDraw`). */
+      briefs: string
       canvas: CanvasReport
     }
   | { name: string; planned: string }
@@ -61,6 +79,11 @@ export type InitOptions = {
   app: string | null
   resume: boolean
   dryRun: boolean
+  /**
+   * The states to capture, the rest of the app left as this code's capture took it (its journal); null:
+   * the app whole. Of code no capture took before, the canvas holds only these.
+   */
+  only?: readonly string[] | null
   lockWait: number
   lockDir: string
   pid: number
@@ -146,7 +169,50 @@ function initWriteWhole(target: string, files: readonly { path: string; bytes: B
   rmSync(old, { recursive: true, force: true })
 }
 
-/** Captures one app whole and writes its design files; its entry, else why it failed. */
+/** Deletes every file under `dirs` but those `keep` names, and the folders left empty; the files kept, sorted. */
+function initDeleteBut(dirs: readonly string[], keep: ReadonlySet<string>): string[] {
+  const kept: string[] = []
+  const visit = (dir: string): void => {
+    if (!existsSync(dir)) return
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, entry.name)
+      if (entry.isDirectory()) visit(at)
+      else if (keep.has(at)) kept.push(at)
+      else rmSync(at, { force: true })
+    }
+    if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true, force: true })
+  }
+  for (const dir of dirs) visit(dir)
+  return kept.sort()
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+const initListed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
+
+/** What the capture is asked for: the app whole, or only `only`, every other state of the canvas kept. */
+const captureWhat = (only: readonly string[] | null): string => (only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`)
+
+/**
+ * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
+ * with its tree, as `sigma canvas` carries them through; and the states it cannot carry (no captured
+ * result, or its tree gone), which `--only` would drop.
+ */
+function carriedThrough(app: HubApp, design: string, only: readonly string[]): { platform: NativePlatform | null; carried: StoryResult[]; dropped: string[] } {
+  const record = readCanvasRecord(design, app.name)
+  if (record === null) return { platform: null, carried: [], dropped: [] }
+  const journal = new Map(createFsStore(app.captureDir).list(record.platform).map((result) => [result.id, result]))
+  const carried: StoryResult[] = []
+  const dropped: string[] = []
+  for (const state of record.states) {
+    if (only.includes(state.id)) continue
+    const result = journal.get(state.id)
+    if (result !== undefined && result.status === 'captured' && typeof result.tree === 'string' && existsSync(path.join(app.captureDir, result.tree))) carried.push(result)
+    else dropped.push(state.id)
+  }
+  return { platform: record.platform, carried, dropped }
+}
+
+/** Captures one app, whole or the states `only` names, and writes its design files; its entry, else why it failed. */
 async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
   const { capture, log, now } = options
   // A run that stopped while it swapped the folder in left it beside its place: put right first.
@@ -154,24 +220,61 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const version = await codeVersionOf(app, hub.hub)
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
-  log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
-  prepareWholeCapture(app, version.versionKey, resume)
+  const only = options.only ?? null
+  // A capture of some states keeps every other state the canvas holds, from the capture folder's
+  // journal; one it no longer holds would be dropped, so the run stops before it captures.
+  if (only !== null) {
+    const { dropped } = carriedThrough(app, hub.design, only)
+    if (dropped.length > 0) {
+      return {
+        name: app.name,
+        failed: `${app.name}: --only would drop ${initListed(dropped)} from the canvas: the capture folder holds no captured tree of ${dropped.length === 1 ? 'it' : 'them'} to carry through. Capture ${dropped.length === 1 ? 'it' : 'them'} too (--only ${[...only, ...dropped].join(',')}), or run sigma init whole: nothing written`,
+      }
+    }
+  }
+  log(`${app.name}: capturing ${captureWhat(only)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
+  if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
-  const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
+  const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)])]
+  const exit = await captureResumingOnce({ capture, args, resume, log, name: app.name })
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init --resume` }
   endCapture(app)
 
   const manifest = readCaptureManifest(app.captureDir)
   const platform = canvasPlatformOf(manifest.stories)
   if (platform === null) return { name: app.name, failed: `${app.name}: the capture took no state on a device: nothing to draw` }
-  const output = writeCanvas(await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS }))
+  // The states `--only` left out, as the journal holds them: those this capture did not take again.
+  const onBoard = new Set(manifest.stories.filter((story) => story.platform === platform).map((story) => story.id))
+  const carried = only === null ? null : carriedThrough(app, hub.design, only)
+  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never
+  // dropped unsaid. Checked here, after the capture, not before: init asks the capture for both
+  // platforms (its default), and the canvas is written from the first in `PLATFORMS` that captured a
+  // state (`canvasPlatformOf`). Neither the capture config, which pins a device for each, nor the
+  // journal says which that will be until the capture ran. Nothing is written before this check.
+  const stranded = carried === null || carried.platform === null || carried.platform === platform ? [] : carried.carried.map((result) => result.id)
+  if (stranded.length > 0) {
+    return {
+      name: app.name,
+      failed: `${app.name}: the canvas was drawn from ${carried?.platform}, and this capture took ${platform}: --only cannot carry ${initListed(stranded)} through. Capture on ${carried?.platform}, or run sigma init whole: nothing written`,
+    }
+  }
+  const also = carried === null ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
+  const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also })
+  // What a model already drew from these same trees stays drawn, or comes back from the hub's history.
+  const previous = previousCanvasOf(hub.design, app.name, platform)
+  const earlier = earlierCanvasesOf(hub.design, app.name, platform)
+  const output = writeCanvas(previous === null ? { ...input, earlier } : { ...input, previous, earlier })
   const target = path.join(hub.design, app.name)
   initWriteWhole(target, output.files, options.pid)
+  const briefs = writeBriefs(app, target, output.briefs, screenshotsOf(app.captureDir, input.stories))
 
-  // The pictures the capture took: measured, then deleted (spec D1).
+  // The pictures the capture took: measured, then deleted (spec D1), but the screenshots the briefs name.
+  const keep = new Set(briefs.flatMap((brief) => (brief.screenshot === null ? [] : [brief.screenshot])))
   const pictures = [path.join(app.captureDir, 'images'), path.join(app.captureDir, 'clips')]
   const measured = pictures.map(initSizeOf).reduce((sum, size) => ({ files: sum.files + size.files, bytes: sum.bytes + size.bytes }), { files: 0, bytes: 0 })
-  for (const dir of pictures) rmSync(dir, { recursive: true, force: true })
+  const kept = initDeleteBut(pictures, keep)
+  if (kept.length > 0) writeFileSync(keptPicturesFileOf(app.captureDir), `${JSON.stringify({ version: 1, pictures: kept }, null, 2)}\n`)
+  else rmSync(keptPicturesFileOf(app.captureDir), { force: true })
   return {
     name: app.name,
     written: target,
@@ -180,6 +283,8 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
     files: output.files.length,
     bytes: output.files.reduce((sum, file) => sum + file.bytes.length, 0),
     pictures: measured,
+    kept: { files: kept.length, bytes: kept.reduce((sum, file) => sum + statSync(file).size, 0) },
+    briefs: drawDirOf(app.captureDir),
     canvas: output.report,
   }
 }
@@ -198,7 +303,7 @@ export async function runInit(options: InitOptions): Promise<InitReport> {
       work.push({ at: entries.length, app })
       entries.push(
         options.dryRun
-          ? { name: app.name, planned: `capture it whole${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json; then delete the capture's pictures` }
+          ? { name: app.name, planned: `capture ${captureWhat(options.only ?? null)}${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name` }
           : { name: app.name, skipped: 'not written: the run stopped before it' },
       )
     }
@@ -251,9 +356,12 @@ export function formatInitReport(report: InitReport): string {
       const { canvas } = app
       lines.push(
         `${app.name}: wrote ${app.written} from ${app.commit.slice(0, 7)} on ${app.platform}: ${canvas.components} ${canvas.components === 1 ? 'component' : 'components'}, ${canvas.artboards} ${canvas.artboards === 1 ? 'artboard' : 'artboards'} on ${canvas.pages} ${canvas.pages === 1 ? 'page' : 'pages'}`,
-        `${app.name}: size: ${app.files} files, ${initBytes(app.bytes)} (${app.bytes} bytes) written, against ${app.pictures.files} pictures, ${initBytes(app.pictures.bytes)} (${app.pictures.bytes} bytes), no longer kept: deleted`,
+        `${app.name}: size: ${app.files} files, ${initBytes(app.bytes)} (${app.bytes} bytes) written, against ${app.pictures.files} pictures, ${initBytes(app.pictures.bytes)} (${app.pictures.bytes} bytes), no longer kept: ${app.kept.files === 0 ? 'deleted' : `${app.pictures.files - app.kept.files} deleted, ${app.kept.files} kept for the model pass until sigma init --cleanup`}`,
+        canvas.toDraw.length === 0
+          ? `${app.name}: every frame is drawn: none to draw`
+          : `${app.name}: ${canvas.toDraw.length} ${canvas.toDraw.length === 1 ? 'frame' : 'frames'} to draw, a brief each in ${app.briefs}: ${canvas.toDraw.join(', ')}`,
       )
-      lines.push(`${app.name}: CDN images: ${canvas.cdn.files} ${canvas.cdn.files === 1 ? 'file' : 'files'}, ${initBytes(canvas.cdn.bytes)} (${canvas.cdn.bytes} bytes), copied into system/project/assets/cdn/; ${canvas.cdn.missing.length} not copied, drawn as picture slots`)
+      lines.push(`${app.name}: CDN images: ${canvas.cdn.files} ${canvas.cdn.files === 1 ? 'file' : 'files'}, ${initBytes(canvas.cdn.bytes)} (${canvas.cdn.bytes} bytes), copied into system/project/assets/cdn/; ${canvas.cdn.missing.length} not copied, named in the briefs as picture slots`)
       for (const missing of canvas.cdn.missing) lines.push(`${app.name}: picture slot for ${missing.address}: ${missing.why}`)
       for (const merge of canvas.merged) lines.push(`${app.name}: past the page cap, ${merge.from.join(', ')} merged into ${merge.into}`)
       for (const sheet of canvas.sheets) lines.push(`${app.name}: past the file cap, the page ${sheet} drawn on one artboard`)
@@ -261,4 +369,72 @@ export function formatInitReport(report: InitReport): string {
     }
   }
   return lines.length === 0 ? '' : `${lines.join('\n')}\n`
+}
+
+/**
+ * What `sigma init --cleanup` did for one app: what it deleted; or that it deleted nothing, as frames
+ * are still to draw (`refused`); or why it skipped the app.
+ */
+export type CleanupApp = { name: string; pictures: number; files: number; toDraw: string[]; refused: boolean } | { name: string; skipped: string }
+
+/** The frames of an app's canvas still to draw: each state whose frame's opening tag carries the mark. */
+export function framesToDraw(design: string, app: string): string[] {
+  return (readCanvasRecord(design, app)?.states ?? []).flatMap((state) => {
+    try {
+      return frameToDraw(readFileSync(path.join(designDirOf(design, app), artboardOfState(state)), 'utf8'), state.id) ? [state.id] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+/**
+ * `sigma init --cleanup`: once the model pass drew every frame, each app's screenshots kept for it
+ * (listed in its capture folder's `draw/pictures.json`: `sigma init`'s, a recapture's and `sigma
+ * canvas --pr`'s) are deleted, and its `draw/` folder: the briefs and the overlays (spec D1: no
+ * picture is kept). The baseline's `draw/` goes too, its pictures kept: they are the gate's. While a
+ * frame is still to draw it deletes nothing and names the frames, unless `force`: then a frame
+ * still to draw keeps no brief, and the next `sigma init` or canvas rewrite with its screenshot
+ * writes one again.
+ */
+export function runInitCleanup(options: { hub: string; app: string | null; force?: boolean }): CleanupApp[] {
+  const hub = readHub(options.hub)
+  const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
+  return apps.map((app): CleanupApp => {
+    if (app.kind !== 'react-native') return { name: app.name, skipped: `a ${app.kind} app: sigma init draws React Native apps for now` }
+    const toDraw = framesToDraw(hub.design, app.name)
+    if (toDraw.length > 0 && options.force !== true) return { name: app.name, pictures: 0, files: 0, toDraw, refused: true }
+    const dir = drawDirOf(app.captureDir)
+    let pictures = 0
+    try {
+      const listed = JSON.parse(readFileSync(keptPicturesFileOf(app.captureDir), 'utf8')) as { pictures?: unknown }
+      // Only files of the capture folder's images/: the list is read, never trusted past it.
+      const images = path.join(path.resolve(app.captureDir), 'images') + path.sep
+      for (const file of Array.isArray(listed.pictures) ? listed.pictures : []) {
+        if (typeof file !== 'string' || !path.resolve(file).startsWith(images) || !existsSync(file)) continue
+        rmSync(file, { force: true })
+        pictures += 1
+      }
+      // An images/ folder left empty goes too: no feature's pictures are in it.
+      if (existsSync(images) && readdirSync(images).length === 0) rmSync(images, { recursive: true, force: true })
+    } catch {
+      // No list: nothing kept a picture.
+    }
+    const baselineDraw = drawDirOf(baselineDirOf(hub.out, app.name))
+    const files = initSizeOf(dir).files + initSizeOf(baselineDraw).files
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(baselineDraw, { recursive: true, force: true })
+    return { name: app.name, pictures, files, toDraw, refused: false }
+  })
+}
+
+/** What `sigma init --cleanup` prints. */
+export function formatInitCleanup(apps: readonly CleanupApp[]): string {
+  return apps
+    .map((app) => {
+      if ('skipped' in app) return `${app.name}: skipped: ${app.skipped}\n`
+      if (app.refused) return `${app.name}: deleted nothing: ${app.toDraw.length} ${app.toDraw.length === 1 ? 'frame is' : 'frames are'} still to draw, and their briefs and screenshots are what draws them: ${app.toDraw.join(', ')}. Draw them, or run with --force to delete them anyway\n`
+      return `${app.name}: deleted ${app.pictures} ${app.pictures === 1 ? 'screenshot' : 'screenshots'} kept for the model pass, and ${app.files} ${app.files === 1 ? 'file' : 'files'} of briefs and overlays${app.toDraw.length === 0 ? '' : `; still to draw, with no brief now: ${app.toDraw.join(', ')}`}\n`
+    })
+    .join('')
 }

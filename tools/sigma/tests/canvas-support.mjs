@@ -1,6 +1,7 @@
 // grimoire · what the canvas tests share (init, the recapture's rewrite, the refresh and "commit the
 // canvas?"): the fixture app with a font and a texture, the trees a fake capture takes of it, `sigma
-// init` run in process, a fake asset CDN, and a fake recapture that redraws what `--only` matches.
+// init` run in process, a fake asset CDN, a fake recapture that redraws what `--only` matches, and
+// the model pass on the home screen.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -159,4 +160,50 @@ export const redraw = (dir, calls, trees) => async (args) => {
   const counts = { captured: redrawn.length, failed: failedAgain.length, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json(path.join(dir, 'manifest.json'), { ...manifest, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories: [...redrawn, ...failedAgain] })
   return 0
+}
+
+/** What a model draws for the home screen: its frame, no longer to draw. */
+export const DRAWN_HOME = '<div data-sigma-state="screens-home--default" data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView" style="width: 390px; height: 844px; background-color: #ffffff">home 12</div>'
+
+/** What a model draws for the pill's story, in its preview: the box the story shows it in, 60 × 20. */
+export const DRAWN_PILL = '<div data-sigma-state="atoms-pill--time" data-sigma-ref="sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView" style="width: 60px; height: 20px; border-radius: 9999px; background-color: #ffcc00; padding: 0 8px; box-sizing: border-box; white-space: nowrap; font: 14px/20px system-ui, sans-serif; color: #111111">18:00 14</div>'
+
+/** Replaces the frame of `state` in `file` (to draw, as Sigma wrote it) with `drawing`: what the model pass writes. */
+export function drawFrameIn(file, state, drawing) {
+  const html = readFileSync(file, 'utf8')
+  const open = `<div data-sigma-state="${state}" data-sigma-draw="to draw"`
+  const at = html.indexOf(open)
+  assert.notEqual(at, -1, `${state} is not to draw in ${file}`)
+  writeFileSync(file, `${html.slice(0, at)}${drawing}${html.slice(html.indexOf('</div>', at) + '</div>'.length)}`)
+}
+
+/** The home screen's artboard, and the pill's preview, in the hub's design folder. */
+export const homeArtboardOf = (hub) => path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html')
+export const pillPreviewOf = (hub) => path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components', 'Pill', 'preview.html')
+
+/** The model pass on the home screen: its artboard's frame replaced by a drawing. */
+export function drawHome(hub) {
+  drawFrameIn(homeArtboardOf(hub), 'screens-home--default', DRAWN_HOME)
+}
+
+/** The model pass on every frame the fixture capture takes: the home screen, and the pill's story. */
+export function drawAll(hub) {
+  drawHome(hub)
+  drawFrameIn(pillPreviewOf(hub), 'atoms-pill--time', DRAWN_PILL)
+}
+
+/**
+ * A state's brief as written in the capture folder's `draw/<state>/`: its index, the system, the
+ * tree's lines, and each source's lines joined again (`file:line` → its excerpt).
+ */
+export function briefIn(dir, state) {
+  const folder = path.join(dir, 'draw', state)
+  const read = (name) => JSON.parse(readFileSync(path.join(folder, name), 'utf8'))
+  const sources = {}
+  let at = null
+  for (const line of read('sources.json')) {
+    if (typeof line === 'string') sources[at] = sources[at] === undefined ? line : `${sources[at]}\n${line}`
+    else at = line.source
+  }
+  return { index: read('index.json'), system: read('system.json'), tree: read('tree.json'), sources, folder }
 }

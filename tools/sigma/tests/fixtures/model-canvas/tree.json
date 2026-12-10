@@ -1,0 +1,74 @@
+{
+  "storyId": "screens-signin--default",
+  "platform": "ios",
+  "window": { "width": 390, "height": 844, "scale": 3, "fontScale": 1 },
+  "root": {
+    "type": "RNCSafeAreaView", "testID": null, "className": null, "style": { "flex": 1, "backgroundColor": "#ffffff" }, "text": null, "owners": ["SignIn"],
+    "box": { "x": 0, "y": 0, "width": 390, "height": 844 },
+    "children": [
+      {
+        "type": "RCTView", "testID": null, "className": null, "style": { "flex": 1, "paddingHorizontal": 24, "paddingTop": 32 }, "text": null, "owners": ["SignIn"],
+        "box": { "x": 0, "y": 54, "width": 390, "height": 756 },
+        "children": [
+          {
+            "type": "RCTView", "testID": "mark", "className": null, "style": { "width": 56, "height": 56, "borderRadius": 16, "backgroundColor": "#4f46e5", "alignItems": "center", "justifyContent": "center" }, "text": null, "owners": ["SignIn", "Mark"],
+            "box": { "x": 24, "y": 86, "width": 56, "height": 56 },
+            "children": [
+              { "type": "RCTView", "testID": null, "className": null, "style": { "width": 20, "height": 20, "borderRadius": 6, "backgroundColor": "#ffffff" }, "text": null, "owners": ["SignIn", "Mark"], "box": { "x": 42, "y": 104, "width": 20, "height": 20 }, "children": [] }
+            ]
+          },
+          { "type": "RCTText", "testID": null, "className": null, "style": { "marginTop": 24, "fontSize": 28, "fontWeight": "700", "lineHeight": 34, "color": "#111827" }, "text": "Welcome back", "owners": ["SignIn", "Text"], "box": { "x": 24, "y": 166, "width": 342, "height": 34 }, "children": [] },
+          { "type": "RCTText", "testID": null, "className": null, "style": { "marginTop": 6, "fontSize": 15, "lineHeight": 20, "color": "#6b7280" }, "text": "Sign in to keep your lists in sync.", "owners": ["SignIn", "Text"], "box": { "x": 24, "y": 206, "width": 342, "height": 20 }, "children": [] },
+          {
+            "type": "RCTView", "testID": null, "className": null, "style": { "marginTop": 28 }, "text": null, "owners": ["SignIn", "Field"],
+            "box": { "x": 24, "y": 254, "width": 342, "height": 74 },
+            "children": [
+              { "type": "RCTText", "testID": null, "className": null, "style": { "fontSize": 13, "fontWeight": "600", "lineHeight": 16, "color": "#374151" }, "text": "Email", "owners": ["SignIn", "Field", "Text"], "box": { "x": 24, "y": 254, "width": 342, "height": 16 }, "children": [] },
+              { "type": "RCTSinglelineTextInputView", "testID": "email", "className": null, "style": { "marginTop": 6, "height": 52, "borderRadius": 12, "borderWidth": 1, "borderColor": "#d1d5db", "backgroundColor": "#f9fafb", "paddingHorizontal": 16, "fontSize": 16 }, "text": "you@example.com", "owners": ["SignIn", "Field"], "box": { "x": 24, "y": 276, "width": 342, "height": 52 }, "children": [] }
+            ]
+          },
+          {
+            "type": "RCTView", "testID": null, "className": null, "style": { "marginTop": 16 }, "text": null, "owners": ["SignIn", "Field"],
+            "box": { "x": 24, "y": 344, "width": 342, "height": 74 },
+            "children": [
+              { "type": "RCTText", "testID": null, "className": null, "style": { "fontSize": 13, "fontWeight": "600", "lineHeight": 16, "color": "#374151" }, "text": "Password", "owners": ["SignIn", "Field", "Text"], "box": { "x": 24, "y": 344, "width": 342, "height": 16 }, "children": [] },
+              { "type": "RCTSinglelineTextInputView", "testID": "password", "className": null, "style": { "marginTop": 6, "height": 52, "borderRadius": 12, "borderWidth": 1, "borderColor": "#d1d5db", "backgroundColor": "#f9fafb", "paddingHorizontal": 16, "fontSize": 16 }, "text": "At least 8 characters", "owners": ["SignIn", "Field"], "box": { "x": 24, "y": 366, "width": 342, "height": 52 }, "children": [] }
+            ]
+          },
+          { "type": "RCTText", "testID": null, "className": null, "style": { "marginTop": 12, "alignSelf": "flex-end", "fontSize": 14, "fontWeight": "500", "lineHeight": 18, "color": "#4f46e5" }, "text": "Forgot password?", "owners": ["SignIn", "Text"], "box": { "x": 251, "y": 430, "width": 115, "height": 18 }, "children": [] },
+          {
+            "type": "RCTView", "testID": "sign-in", "className": null, "style": { "marginTop": 24, "height": 52, "borderRadius": 12, "backgroundColor": "#4f46e5", "alignItems": "center", "justifyContent": "center" }, "text": null, "owners": ["SignIn", "Button"],
+            "box": { "x": 24, "y": 472, "width": 342, "height": 52 },
+            "children": [
+              { "type": "RCTText", "testID": null, "className": null, "style": { "fontSize": 17, "fontWeight": "600", "lineHeight": 20, "color": "#ffffff" }, "text": "Sign in", "owners": ["SignIn", "Button", "Text"], "box": { "x": 165, "y": 488, "width": 60, "height": 20 }, "children": [] }
+            ]
+          },
+          {
+            "type": "RCTView", "testID": null, "className": null, "style": { "marginTop": 24, "flexDirection": "row", "alignItems": "center" }, "text": null, "owners": ["SignIn", "Divider"],
+            "box": { "x": 24, "y": 548, "width": 342, "height": 16 },
+            "children": [
+              { "type": "RCTView", "testID": null, "className": null, "style": { "flex": 1, "height": 1, "backgroundColor": "#e5e7eb" }, "text": null, "owners": ["SignIn", "Divider"], "box": { "x": 24, "y": 556, "width": 151, "height": 1 }, "children": [] },
+              { "type": "RCTText", "testID": null, "className": null, "style": { "width": 40, "textAlign": "center", "fontSize": 13, "lineHeight": 16, "color": "#9ca3af" }, "text": "or", "owners": ["SignIn", "Divider", "Text"], "box": { "x": 175, "y": 548, "width": 40, "height": 16 }, "children": [] },
+              { "type": "RCTView", "testID": null, "className": null, "style": { "flex": 1, "height": 1, "backgroundColor": "#e5e7eb" }, "text": null, "owners": ["SignIn", "Divider"], "box": { "x": 215, "y": 556, "width": 151, "height": 1 }, "children": [] }
+            ]
+          },
+          {
+            "type": "RCTView", "testID": "email-link", "className": null, "style": { "marginTop": 20, "height": 52, "borderRadius": 12, "borderWidth": 1, "borderColor": "#d1d5db", "backgroundColor": "#ffffff", "alignItems": "center", "justifyContent": "center" }, "text": null, "owners": ["SignIn", "Button"],
+            "box": { "x": 24, "y": 584, "width": 342, "height": 52 },
+            "children": [
+              { "type": "RCTText", "testID": null, "className": null, "style": { "fontSize": 16, "fontWeight": "600", "lineHeight": 20, "color": "#111827" }, "text": "Email me a sign-in link", "owners": ["SignIn", "Button", "Text"], "box": { "x": 105, "y": 600, "width": 180, "height": 20 }, "children": [] }
+            ]
+          },
+          {
+            "type": "RCTText", "testID": null, "className": null, "style": { "marginTop": "auto", "marginBottom": 28, "textAlign": "center", "fontSize": 14, "lineHeight": 18, "color": "#6b7280" }, "text": null, "owners": ["SignIn", "Text"],
+            "box": { "x": 24, "y": 764, "width": 342, "height": 18 },
+            "children": [
+              { "type": "RCTVirtualText", "testID": null, "className": null, "style": {}, "text": "New here? ", "owners": ["SignIn", "Text"], "box": null, "children": [] },
+              { "type": "RCTVirtualText", "testID": null, "className": null, "style": { "fontWeight": "600", "color": "#4f46e5" }, "text": "Create an account", "owners": ["SignIn", "Text"], "box": null, "children": [] }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

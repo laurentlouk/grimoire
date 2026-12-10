@@ -9,6 +9,9 @@
 //    - a design system on a canvas "is a copy in the canvas's own files": its files under
 //      `project/ds/<folder>/` and one record in the index's `designSystems` (design-system-components.md,
 //      "Installing a design system on the canvas"). The artboard links its install as `ds/<folder>/…`.
+//  Since the model pass (issue #283), sigma init writes each screen's frame "to draw" and a model
+//  draws it as real elements with live text, each with its `sigma://` reference: today copies that
+//  drawing, and refuses, by name, a frame still to draw rather than copy an empty box.
 //  So today is a copy: the state's artboard file, byte for byte, at the design's root, and the app
 //  canvas's install of its system under the design's own `ds/<folder>/`, with its record. design.json
 //  records where the copy came from and the state's tree hash then, so `check --hub` says when it is
@@ -58,6 +61,14 @@ const readJsonFile = (file: string): unknown => {
 
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 
+/** Whether the frame of `state` in an artboard is still the box sigma init wrote to draw (`data-sigma-draw="to draw"`). */
+function stillToDraw(html: string, state: string): boolean {
+  for (const tag of html.match(/<[a-z][^>]*\bdata-sigma-state="[^"]*"[^>]*>/gi) ?? []) {
+    if (tag.includes(`data-sigma-state="${state}"`) && /\bdata-sigma-draw="to draw"/.test(tag)) return true
+  }
+  return false
+}
+
 /**
  * Fill a design's today artboard from the app canvas: the state's artboard and the app's system
  * install, each source recorded. Creates the design folder when it has no canvas.json and no design.json.
@@ -84,6 +95,10 @@ export function today(folderArg: string, options: TodayOptions): TodayResult {
   const screensDir = join(canvas.dir, ...screens.split('/'))
   const sourceFile = join(screensDir, boardKey)
   if (!existsSync(sourceFile)) throw new DesignError(`${canvas.rel}/${state.artboard}: listed in sigma.json and missing: run sigma init again`)
+  // A frame sigma init left to draw is an empty box until the model pass draws it: nothing to copy yet.
+  if (stillToDraw(readFileSync(sourceFile, 'utf8'), id)) {
+    throw new DesignError(`${id} is still to draw on the app canvas of ${canvas.app}: run the model pass on it first (sigma to-draw lists it), then today: nothing written`)
+  }
   const sourceIndex = readJsonFile(join(screensDir, INDEX_FILE))
   const sourceBoard = isRecord(sourceIndex) && isRecord(sourceIndex['boards']) ? sourceIndex['boards'][boardKey] : undefined
   if (!isRecord(sourceIndex) || !isRecord(sourceBoard) || typeof sourceBoard['w'] !== 'number' || typeof sourceBoard['h'] !== 'number') {

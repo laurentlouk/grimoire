@@ -13,7 +13,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { textureSizeIn, texturePathIn } from '../catalog/texture-size.ts'
+import { bundledImagesIn, textureSizeIn } from '../catalog/texture-size.ts'
 import type { FontToken } from '../catalog/token-inventory.ts'
 import type { HubApp } from '../hub.ts'
 import type { CollectedTree, TreeNode } from '../types.ts'
@@ -46,17 +46,18 @@ function cdnHostsOf(file: string | null): string[] {
 
 /**
  * The bytes the tree hashes of `trees` read: the bundled images they name (from `assetsDir` in the
- * app), the fonts the catalog declares (`fonts`), and the asset CDN images they load, fetched once each.
+ * app, else where its code loads them from), the fonts the catalog declares (`fonts`), and the asset CDN images they load, fetched once each.
  */
 export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fonts: readonly FontToken[]; trees: Iterable<CollectedTree>; fetch: CdnFetch }): Promise<TreeHashInputs> {
   const trees = [...input.trees]
   const sizeOf = textureSizeIn(app.root, input.assetsDir)
-  const assets = new Map<string, { bytes: Buffer; width: number; height: number } | null>()
+  const imageOf = bundledImagesIn(app.root, input.assetsDir)
+  const assets = new Map<string, { bytes: Buffer; width: number; height: number; among?: string[] } | null>()
   for (const tree of trees) {
     for (const node of hashNodes(tree.root)) {
       if (node.asset === undefined || assets.has(node.asset.file)) continue
-      const file = texturePathIn(app.root, input.assetsDir, node.asset.file)
-      assets.set(node.asset.file, file === null ? null : { bytes: readFileSync(file), ...sizeOf(node.asset.file) })
+      const found = imageOf(node.asset.file)
+      assets.set(node.asset.file, found === null ? null : { bytes: readFileSync(found.file), ...sizeOf(node.asset.file), ...(found.among === undefined ? {} : { among: found.among }) })
     }
   }
   const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? []))

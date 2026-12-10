@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.114.0 — Sigma writes the canvas with a model: each screen and each component story drawn from the code and the screenshot, measured against it
+
+`sigma init` no longer draws a screen or a component from its tree alone: the result was far from the device. It keeps the structure, and a model draws each frame (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D2 amended; issue #283).
+
+- **Each frame is written "to draw"** (`src/sigma/canvas/frames.ts`, `screens.ts`, `system.ts`): a dashed box, a valid artboard that needs no model and is safe to commit. A screen's frame is the window, in its artboard. A component's preview holds a frame per story, the size of the box the story shows it in. `data-sigma-draw="to draw"` marks it.
+- **A brief per frame to draw,** in the capture folder's `draw/<state>/` (`src/sigma/canvas/brief.ts`). It is split to be read a page at a time:
+  - `index.json`: the artboard, the screenshot, the frame's box, the rows left out, the seed, and `read`, the files to read with their line counts;
+  - `system.json`: the tokens, fonts and images, each as the artboard links it;
+  - `tree.json`: one element a line, with its `sigma://` reference, its `file:line`, its box, style and text;
+  - `sources.json`: each excerpt, from the declaration to its end, the returned JSX kept past 160 lines. A line that looks like a secret is redacted: a key or a token by its shape, a PEM block, an `Authorization: Bearer …` header, a URL with a password, or a long literal given to a name holding a secret word (secret(s), password, pw, passphrase, token, API key, private, signing or master key, auth, authorization, credential) as a word (`JWT_SECRET`, `dbPassword`). It may follow a type, be a `??`/`||` default, sit in a list or be a destructured state's first value; a key and value inside one string count, an `Authorization` value on the next line, and any `"Bearer …"`, `"Basic …"` or `"Token …"` literal. The patterns read a line in linear time;
+  - `seed.html`: the last drawing, when the state's tree changed since a model drew it.
+- **The fonts and images are the app's own:** the app config's font list as literals or mapped to paths, the fonts the root layout or a module it imports loads, and each image the code loads by `require` or `import`, anywhere in the app (`src/sigma/catalog/declared-tokens.ts`, `texture-size.ts`).
+  - The module search reads each module once, up to 2,000, and says so when it stops there. It reads the tsconfig's options only, never its file globs.
+  - A file is the app's by where its links lead. A source file that cannot be read is skipped. The code is scanned once a run, and again when a source file changed.
+  - Two images of one name: the one the code loads by its exact path. When that does not settle it, the canvas notes the files it could be.
+- **The model pass is the session's,** never `claude -p`: one subagent per frame, in parallel, each with `skills/sigma/draw.md`. It pages through each brief file, writes real elements and live text keeping every reference, then compares, looks at the overlay and fixes, 4 rounds at most.
+- **`sigma compare-artboard --hub --app --state [--insets] [--json]`** (`src/sigma/canvas/artboard-compare.ts`) draws the frame offline in Sigma's Chromium (else the machine's Chrome) at the device's size and density, the network blocked. A screen is compared with its screenshot less the status bar and the home indicator; a component, cut to its box.
+  - A frame passes when under 1.5% of its pixels differ, each text of its tree is live text within its box grown by 8 points, and no region holds more than 2,000 square points of difference.
+  - And no element that paints (a fill, an image, an asset, a gradient, over 16 pt²) has more than 25% of its own box differing: an icon left out is caught by its reference. A pixel counts only when the drawing holds its colour nowhere within 1 pt, so a hairline or a divider a point off passes, and left out fails.
+  - A pixel is explained only by the element itself or its background, never a neighbour or a child: a hairline left out on a divider of its grey is caught.
+  - A text in place in another colour than the tree's is named by its reference, with both colours, and fails the frame.
+  - When only the share fails, it says so, as a hedge: probably glyph drift, unless a text's colour, weight or size or a border is wrong. The model checks those, then stops and returns `DONE_WITH_CONCERNS` with the share. The frame still fails.
+  - A text no one sees (transparent, hidden, an opacity near 0) is missing. Runs with no space between them are one word. The glyphs of each text in place, and the image slots left grey, grow no region.
+  - It writes an overlay in `draw/<state>/`, replaced on the next run.
+  - It refuses an artboard that reaches the network (a socket or an event stream too), reads a file outside the app's design folder by where its links lead, or holds an `<x-import>`. It provides `./support.js`, as the viewer does.
+  - Exit `0` passes, `1` fails (a frame still to draw always does), `2` on a bad call.
+- **Measured on a new fixture** (`tools/sigma/tests/fixtures/model-canvas/`), an invented sign-in screen whose screenshot CoreText drew:
+  - the model pass's drawing: 0.62%, its largest region 161 pt²;
+  - a line left out: 0.77%, a word: 0.79%. Under the share: the text check fails them;
+  - a button left out: 6.51%, a region of 17,450 pt², 98% of its box;
+  - five 24 × 24 icons left out: under 0.9%, 576 pt² each, over 90% of each box;
+  - a hairline (1 pt) and a divider (2 pt) drawn 0.5 or 1 pt off pass; left out, each fails on its own box, over 90%;
+  - the element check's largest share on a faithful or nudged drawing: 0.37% (CoreText), 0.33% (Chromium);
+  - a dense paragraph (14 lines of 15 pt type, 18 pt apart) drawn as captured: every text in place, no region, but 2.33%. Chromium's glyph advances drift from the device's along a long line; no spacing setting fixed it. Not fixed: the share keeps counting glyph pixels, so a wrong colour is still caught.
+- **`sigma to-draw --hub [--app] [--json]`** lists the frames still to draw, each with its brief. **`sigma init --cleanup [--force]`** deletes the screenshots `draw/pictures.json` lists, the briefs and the overlays. While a frame is still to draw it refuses and names it, unless `--force`.
+- **`sigma init --only <state>[,<state>…]`** captures just those states, for a demo or one redraw. Every other state of the canvas is carried through as drawn, from the journal's tree of it, on any code. One the journal holds no tree of is named, and init refuses before it captures. A capture on another platform than the canvas's is refused too.
+- **`design.mjs today` copies the model's drawing** (`src/design/today.ts`): a screen's frame is real elements and live text once the model pass drew it. A frame still to draw is refused by name, and nothing is written. The roast skill says to run the model pass first.
+- **A rewrite keeps what a model drew** (`src/sigma/canvas/rewrite.ts`, `writer.ts`): a frame whose state's tree did not change keeps its drawing, and so does each sibling in a file another frame changes. A frame whose tree changed is to draw again, with a new brief, a seed and the recapture's screenshot; the recapture, `sigma canvas --pr` and `baseline --refresh` name it.
+- **An addition, not asked for in #283:** a tree that comes back to one the hub's last 20 commits of the design folder drew gets that drawing back. A PR closed unmerged returns to main's drawing. The history is read once a run.
+- **The capture, from a real app's run:**
+  - until the app shows its first story, each launch waits 60 s, then relaunches it and asks another probe story, up to 3 times: a cold app's bundle has time to build, and an app hung on its first story is relaunched (`src/sigma/drivers/rn/run.ts`). Any other answer is waited for 30 tries, then ends the launch as it came;
+  - the left-out top inset is the safe area view's own, less its children's margins and its padding;
+  - the capture config's `devices.ios` takes a UDID as well as a name.
+- **Deleted:** Sigma's own drawing of elements: the tree drawn as markup (`nodes.ts`, `markup.ts`), each component's drawing code in the bundle, a state's `notes`, and the screen notes in `writer.ts`. The bundle's components render only the children they are given.
+- **`skills/sigma/SKILL.md`** says how the session runs the model pass, what is kept until cleanup, `--only`, and two capture notes: a fresh simulator's "Open in" prompt, and the `.storybook/storybook.requires.ts` a non-default `STORYBOOK_WS_PORT` rewrites.
+
+**Tests:** `tools/sigma/tests/model-canvas.test.mjs`:
+- `to-draw` as text and JSON, and none once drawn; `init --cleanup` refuses while a frame is to draw, `--force` deletes, and only what init kept;
+- `compare-artboard`'s bad calls, a frame still to draw (exit 1), a component story cut to its box, and a missing screenshot;
+- with Chromium (Linux too): an artboard against a screenshot of itself, a block of 200 × 100 pt painted over it, a block in the left-out rows, a two-point nudge, a line, a word and a button left out, five icons left out, the network, a socket, a file outside the folder or linked out of it, and an `<x-import>` refused, `support.js` provided;
+- texts transparent, hidden or at opacity 0 counted missing, a `color()` with no alpha kept, and runs with no space between them read as one word;
+- a hairline and a divider drawn 0.5 and 1 pt off passing, and left out failing by reference, beside a neighbour of their grey too;
+- a text in another colour named, with both colours;
+- on macOS, the CoreText fixture's drawing passing with every reference of its brief, its line, word and button removals failing, and a dense paragraph's texts all in place with no region, its share alone said to fail;
+- a large tree's brief paged by its index, an excerpt with a secret redacted and its JSX kept, fifteen forms of a secret redacted and eight look-alikes kept, then 21 more (typed, defaults, in a string, URLs, more words, headers of any scheme or on the next line) and 12 more kept, then 7 more (a destructured state, lists, scheme literals) and 3 more kept, and a line of 5,000 spaces read in under 50 ms, a safe area view's insets with a margin.
+
+`init.test.mjs`: the preview frames and the bundle, sheet siblings keeping their drawings, `--only`, on code no capture took too, and its refusals (a state with no tree, another platform), an image imported from a component folder, the recapture's seed and screenshot. `rn-run.test.mjs`: a cold app waited for, an app hung on its first story relaunched. `declared-tokens.test.mjs`: fonts mapped from a list in another module, each module read once, the cap said, an app reached through a link. `scripts/design.test.mjs`: `today` refuses a frame still to draw and copies the drawn one. `texture-size.test.mjs`: an image the code loads, an unreadable source skipped, a link out of the app, two images of one name, a scan redone when the code changed. `rn-discover.test.mjs`: a simulator by UDID. `canvas-commit.test.mjs`: the refresh writes a changed screen to draw again, and a PR closed unmerged gets main's drawing back from the hub's history.
+
 ## 0.113.0 — The videos show the drawings, today then the change, and the review page shows each card's picture
 
 The data, flow and architecture drawings of a change review reached the plan page and the recap only. The videos now show them as two still beats each, and the review page shows each card's picture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D8 and D10; issue #234, slice 4 of #230).

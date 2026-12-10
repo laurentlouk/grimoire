@@ -1,0 +1,99 @@
+{
+  "storyId": "screens-article--default",
+  "platform": "ios",
+  "window": {
+    "width": 390,
+    "height": 844,
+    "scale": 3,
+    "fontScale": 1
+  },
+  "root": {
+    "type": "RNCSafeAreaView",
+    "testID": null,
+    "className": null,
+    "style": {
+      "flex": 1,
+      "backgroundColor": "#ffffff"
+    },
+    "text": null,
+    "owners": [
+      "Article"
+    ],
+    "box": {
+      "x": 0,
+      "y": 0,
+      "width": 390,
+      "height": 844
+    },
+    "children": [
+      {
+        "type": "RCTView",
+        "testID": null,
+        "className": null,
+        "style": {
+          "flex": 1,
+          "paddingHorizontal": 24,
+          "paddingTop": 32
+        },
+        "text": null,
+        "owners": [
+          "Article"
+        ],
+        "box": {
+          "x": 0,
+          "y": 54,
+          "width": 390,
+          "height": 756
+        },
+        "children": [
+          {
+            "type": "RCTText",
+            "testID": null,
+            "className": null,
+            "style": {
+              "fontSize": 28,
+              "fontWeight": "700",
+              "lineHeight": 34,
+              "color": "#111827"
+            },
+            "text": "Notes from the market",
+            "owners": [
+              "Article",
+              "Text"
+            ],
+            "box": {
+              "x": 24,
+              "y": 86,
+              "width": 342,
+              "height": 34
+            },
+            "children": []
+          },
+          {
+            "type": "RCTText",
+            "testID": null,
+            "className": null,
+            "style": {
+              "marginTop": 16,
+              "fontSize": 15,
+              "lineHeight": 18,
+              "color": "#374151"
+            },
+            "text": "Every morning the square fills with stalls before the first bus arrives. The baker sets out loaves in long rows, the florist sorts tulips by colour, and the cheese seller cuts small pieces for anyone who stops to ask. By nine the crowd is thick enough that you move with it rather than through it, past crates of apples, jars of honey and a table of old maps that nobody seems to buy. The musician on the corner plays the same three songs each week, and children know them by heart. At noon the stalls fold up as quickly as they appeared, and the square is swept clean before the afternoon light comes in.",
+            "owners": [
+              "Article",
+              "Text"
+            ],
+            "box": {
+              "x": 24,
+              "y": 136,
+              "width": 342,
+              "height": 252
+            },
+            "children": []
+          }
+        ]
+      }
+    ]
+  }
+}

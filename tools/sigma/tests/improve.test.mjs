@@ -161,10 +161,6 @@ test('look-alikes render the same tree, from the Default story, wherever it is p
   await init(hub, initCapture(dir, app, [], { trees, titles: titlesOf(trees), failed: [] }))
   assert.deepEqual(improvementsOf(readmeOf(hub, null)), [NOTE, LAYER, '- **Look-alike:** Chip, Pip and Tag draw the same tree: likely duplicates.', UNUSED])
   for (const name of ['Nub', 'Plain', 'Simple', 'Ring', 'Halo', 'Dot']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
-  // The Default story also gives Tag's default drawing (mounted with no frame), not its first story, Disabled.
-  const bundle = readFileSync(path.join(systemOf(hub), 'components', 'bundle.js'), 'utf8')
-  const frames = JSON.parse(bundle.slice(bundle.indexOf('var frames = ') + 'var frames = '.length, bundle.indexOf(';\n', bundle.indexOf('var frames = '))))
-  assert.deepEqual([frames.Tag[0].s.borderRadius, frames.Tag[0].s.backgroundColor], ['4px', undefined])
 })
 
 test('a use is an import read: through a barrel, the alias, a namespace, `import()` or `require()` of a literal, or inside a default export; a file that only exports an import again uses nothing, and a component only unused ones import is unused too', { skip: NEEDS_DEPS }, async () => {
@@ -214,7 +210,7 @@ test('a use is an import read: through a barrel, the alias, a namespace, `import
 
 /** A catalog entry as the report reads it. */
 const entry = (name, level, { file = `components/${level}/${name.toLowerCase()}.tsx`, composes = [], usedBy = [] } = {}) => ({ id: `${file}#${name}`, name, level, file, composes, usedBy })
-const COMPONENT = (e) => ({ name: e.name, entry: e, frame: null, look: null })
+const COMPONENT = (e) => ({ name: e.name, entry: e, styled: false, look: null })
 const LAYOUT = { levels: ['atoms', 'molecules', 'organisms'], routesDir: 'src/app' }
 const used = [{ file: 'src/screens/home.tsx', componentIds: [] }]
 
@@ -298,11 +294,12 @@ test('a type wrapper around the default export is still a pass-on: `as`, `satisf
 })
 
 test('what a component renders sets its place in the story aside, but a native host drawn at its root keeps its size', { skip: NEEDS_DEPS }, () => {
-  const placed = (css, native) => ({ node: { css, ...(native === undefined ? {} : { native }), instances: ['components/atoms/knob.tsx#Knob'] }, at: 0 })
-  const look = (css, native) => sigma.renderedLookOf(placed(css, native), (id) => id)
+  const context = { componentNamed: (owner) => (owner === 'Knob' ? { id: 'components/atoms/knob.tsx#Knob' } : null), designName: (id) => id.split('#')[1] }
+  const look = (style, type = 'RCTView') => sigma.renderedLookOf({ node: node(type, ['Knob'], style), at: 0 }, context)
   // A box: where it sits and how wide the story makes it are aside.
-  assert.equal(look([['padding', '4px'], ['margin-top', '12px'], ['width', '60px']]), look([['padding', '4px']]))
+  assert.equal(look({ padding: 4, marginTop: 12, width: 60 }), look({ padding: 4 }))
+  assert.notEqual(look({ padding: 4 }), look({ padding: 8 }))
   // A native control: its size is what it draws.
-  assert.notEqual(look([['width', '40px'], ['height', '20px'], ['margin-top', '12px']], 'RCTSwitch'), look([['width', '60px'], ['height', '30px']], 'RCTSwitch'))
-  assert.equal(look([['width', '40px'], ['height', '20px'], ['margin-top', '12px']], 'RCTSwitch'), look([['width', '40px'], ['height', '20px']], 'RCTSwitch'))
+  assert.notEqual(look({ width: 40, height: 20, marginTop: 12 }, 'RCTSwitch'), look({ width: 60, height: 30 }, 'RCTSwitch'))
+  assert.equal(look({ width: 40, height: 20, marginTop: 12 }, 'RCTSwitch'), look({ width: 40, height: 20 }, 'RCTSwitch'))
 })

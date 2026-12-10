@@ -74,8 +74,12 @@ describe('quarantineExclusion', () => {
 
 const CHANNEL = { assetHosts: ['asset.example.com'], screenTitles: ['Screens/'], edgeToEdgeTitles: ['Templates/'] }
 
-/** A launcher over fakes that log every step: `selectFails` selects fail before the app answers. */
-const launcherWith = ({ selectFails = 0, configure = async () => undefined, launchFails = false, unrendered = [], connectAfter = 0 } = {}) => {
+/**
+ * A launcher over fakes that log every step: `selectFails` selects fail before the app answers;
+ * `coldFor` selects time out (408) as the control server answers before the app first connects, its
+ * bundle still building.
+ */
+const launcherWith = ({ selectFails = 0, configure = async () => undefined, launchFails = false, unrendered = [], connectAfter = 0, coldFor = 0 } = {}) => {
   const steps = []
   let selects = 0
   // Selects since the app was last launched: the first `connectAfter` find no app connected yet.
@@ -100,6 +104,7 @@ const launcherWith = ({ selectFails = 0, configure = async () => undefined, laun
         steps.push(`select ${id}`)
         sinceLaunch += 1
         if (selects <= selectFails || sinceLaunch <= connectAfter) throw new Error('select-story-sync failed (503): no app connected')
+        if (selects <= coldFor) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
         // A story that never renders leaves the app hung until it is launched again.
         if (unrendered.includes(id)) hung = true
         if (hung) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
@@ -156,8 +161,13 @@ describe('createLauncher', () => {
     )
   })
 
-  it('relaunches the app and probes the next story when the probe story does not render (408): the run is not ended by it', async () => {
-    const { launch, steps } = launcherWith({ unrendered: ['atoms-pill--time'] })
+  it('relaunches an app that showed a story before and probes the next story when the probe story does not render (408): the run is not ended by it', async () => {
+    const unrendered = []
+    const { launch, steps } = launcherWith({ unrendered })
+    // The first launch: the app shows its probe story, so it is connected.
+    await launch()
+    steps.length = 0
+    unrendered.push('atoms-pill--time')
     await launch()
     assert.deepEqual(steps, [
       'run xcrun simctl terminate UDID com.example.app',
@@ -171,7 +181,11 @@ describe('createLauncher', () => {
   })
 
   it('gives up after 3 relaunches when no probe story renders, saying so', async () => {
-    const { launch, steps } = launcherWith({ unrendered: ['atoms-pill--time', 'atoms-badge--default'] })
+    const unrendered = []
+    const { launch, steps } = launcherWith({ unrendered })
+    await launch()
+    steps.length = 0
+    unrendered.push('atoms-pill--time', 'atoms-badge--default')
     await assert.rejects(launch(), {
       message: `The app rendered no story after 3 relaunches: each probe story timed out (last: select-story-sync 'atoms-badge--default' failed (408): Story "atoms-badge--default" did not render in time)`,
     })
@@ -179,9 +193,44 @@ describe('createLauncher', () => {
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 4)
   })
 
+  it('waits for a cold app: before the app first showed a story, a time-out (408) is waited for, 60 s a launch, never a relaunch within them', async () => {
+    // The bundle builds for 10 tries: each select times out, as the control server answers with no app.
+    const { launch, steps } = launcherWith({ coldFor: 10 })
+    await launch()
+    assert.equal(steps.filter((step) => step.includes('terminate')).length, 1)
+    assert.equal(steps.filter((step) => step === 'sleep 5000').length, 10)
+    assert.deepEqual(steps.slice(-2), ['select atoms-pill--time', `configure ${JSON.stringify(CHANNEL)}`])
+    // A bundle that builds for 100 s: the launch waits 60 s, then the app is launched again and asked the next probe.
+    const slow = launcherWith({ coldFor: 20 })
+    await slow.launch()
+    assert.equal(slow.steps.filter((step) => step.includes('terminate')).length, 2)
+    assert.equal(slow.steps.filter((step) => step === 'sleep 5000').length, 11 + 8)
+    assert.deepEqual(slow.steps.slice(-2), ['select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
+  })
+
+  it('relaunches an app hung on its first story: the control server answers a hung app as it answers none, so after 60 s the app is launched again and asked the next probe', async () => {
+    // The app connects at once, but the first probe story never renders: its 408s look like a cold app's.
+    const { launch, steps } = launcherWith({ unrendered: ['atoms-pill--time'] })
+    await launch()
+    assert.equal(steps.filter((step) => step.includes('terminate')).length, 2)
+    assert.equal(steps.filter((step) => step === 'select atoms-pill--time').length, 12)
+    assert.deepEqual(steps.slice(-2), ['select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
+    // One that shows no story on any launch fails after 3 relaunches, each launch waited 60 s, the probes rotated.
+    const never = launcherWith({ coldFor: 1000 })
+    await assert.rejects(never.launch(), {
+      message: `The app showed no story on 4 launches, each waited 60 s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: select-story-sync 'atoms-badge--default' failed (408): Story "atoms-badge--default" did not render in time)`,
+    })
+    assert.equal(never.steps.filter((step) => step.includes('terminate')).length, 4)
+    assert.deepEqual([...new Set(never.steps.filter((step) => step.startsWith('select')))], ['select atoms-pill--time', 'select atoms-badge--default'])
+  })
+
   it('gives a relaunched app all 30 tries to connect: the tries before a probe timed out are not counted against it', async () => {
-    // 29 tries before the app connects, on each launch; the first probe then does not render.
-    const { launch, steps } = launcherWith({ connectAfter: 29, unrendered: ['atoms-pill--time'] })
+    // 29 tries before the app connects, on each launch. Once it showed a story, the first probe of a relaunch does not render.
+    const unrendered = []
+    const { launch, steps } = launcherWith({ connectAfter: 29, unrendered })
+    await launch()
+    steps.length = 0
+    unrendered.push('atoms-pill--time')
     await launch()
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 2)
     assert.equal(steps.filter((step) => step === 'sleep 5000').length, 58)

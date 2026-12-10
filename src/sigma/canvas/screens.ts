@@ -7,20 +7,24 @@
 //                     and launch: it names the first page that drew a screen when the first
 //                     page drew none (only its note of what wasn't captured)
 //    <state>.dc.html  one artboard per captured screen state: the skeleton the type gives, the
-//                     window's size, the tree's elements and text as markup, each catalog
-//                     component's instance imported from the system (`<x-import>`, markup.ts)
+//                     system's stylesheet linked, and one frame of the window's size per state
+//                     (`data-sigma-state`). The code draws no screen (issue #283): a new or changed
+//                     frame is written "to draw" (`data-sigma-draw`, frames.ts), labelled, and a
+//                     model draws it from its brief (brief.ts). An artboard whose states' trees did
+//                     not change keeps its bytes (`keep`); failing that, each frame whose tree did
+//                     not change keeps its drawing (`frame`), so a drawing survives every rewrite
+//                     that leaves its state, and a sheet's siblings survive a change to one of them.
 //    ds/<folder>/     the system installed: its tokens, stylesheet, bundle, fonts and images
 //  A page is a section of the app: its route files' folder. Past 40 pages, sections merge into
 //  their parent folder, the most at once first, until they fit. Past 512 files, a page's states
 //  share one artboard, side by side, the largest page first, until they fit.
 
-import { CanvasMarkup } from './markup.ts'
-import { canvasEscape, scriptJson, type PlacedNode } from './nodes.ts'
-import { inlineCss } from './style.ts'
+import { frameToDraw, toDrawFrame } from './frames.ts'
+import { canvasEscape, inlineCss } from './style.ts'
 import type { CanvasLimits } from './types.ts'
 
-/** A captured screen state: its title, its section (the route file's folder), its drawn tree and window. */
-export type ScreenState = { id: string; title: string; folder: string; node: PlacedNode; width: number; height: number }
+/** A captured screen state: its title, its section (the route file's folder) and its window. */
+export type ScreenState = { id: string; title: string; folder: string; width: number; height: number }
 
 export type ScreensInput = {
   title: string
@@ -37,6 +41,10 @@ export type ScreensInput = {
   /** The system's files the canvas installs, their paths under `ds/<folder>/`. */
   install: { path: string; bytes: Buffer }[]
   limits: CanvasLimits
+  /** The bytes an artboard keeps, when its states' trees did not change since it was written; null to write it again. */
+  keep: (file: string, states: readonly string[]) => Buffer | null
+  /** The drawing a state's frame keeps, when its tree did not change since a model drew it; null to write it to draw. */
+  frame: (state: string) => string | null
 }
 
 export type ScreensOutput = {
@@ -47,6 +55,8 @@ export type ScreensOutput = {
   merged: { into: string; from: string[] }[]
   sheets: string[]
   notes: string[]
+  /** The states whose frame is still to draw: written so, or kept so. */
+  toDraw: string[]
 }
 
 const GAP_X = 80
@@ -111,37 +121,24 @@ export function pagesOf(folders: readonly string[], limit: number, routesDir: st
   return { pageOf, merged }
 }
 
-/** A frame: the window the state was captured in, its tree inside. */
-const dcFrameCss = (width: number, height: number): string =>
-  inlineCss([
-    ['width', `${width}px`],
-    ['height', `${height}px`],
-    ['position', 'relative'],
-    ['overflow', 'hidden'],
-    ['display', 'flex'],
-    ['flex-direction', 'column'],
-    ['box-sizing', 'border-box'],
-    ['flex-shrink', '0'],
-    ['background-color', '#ffffff'],
-    ['color', '#000000'],
-    ['font-family', 'system-ui, sans-serif'],
-  ])
+/** An artboard's size: its frames side by side, a gap between. */
+function artboardSize(states: readonly ScreenState[]): { width: number; height: number } {
+  const widths = states.map((state) => dcFrameSize(state.width))
+  return { width: widths.reduce((sum, width) => sum + width, 0) + GAP_X * (states.length - 1), height: Math.max(...states.map((state) => dcFrameSize(state.height))) }
+}
 
-/** An artboard: the type's skeleton, the system linked, `states` side by side (one, unless a page shares it). */
-function artboardHtml(input: ScreensInput, title: string, states: readonly ScreenState[], designName: (componentId: string) => string): { html: string; width: number; height: number } {
-  const markup = new CanvasMarkup(input.namespace, designName, `ds/${input.folder}/`)
+/** An artboard: the type's skeleton, the system's stylesheet linked, a frame per state (one, unless a page shares it), each kept or to draw. */
+function artboardHtml(input: ScreensInput, title: string, states: readonly ScreenState[]): string {
   const sized = states.map((state) => ({ state, width: dcFrameSize(state.width), height: dcFrameSize(state.height) }))
   const sheet = sized.length > 1
-  const width = sized.reduce((sum, entry) => sum + entry.width, 0) + GAP_X * (sized.length - 1)
-  const height = Math.max(...sized.map((entry) => entry.height))
-  if (sheet) markup.lines.push(`<div style="${canvasEscape(inlineCss([['width', `${width}px`], ['height', `${height}px`], ['display', 'flex'], ['flex-direction', 'row'], ['align-items', 'flex-start'], ['gap', `${GAP_X}px`]]))}">`)
+  const { width, height } = artboardSize(states)
+  const lines: string[] = []
+  if (sheet) lines.push(`<div style="${canvasEscape(inlineCss([['width', `${width}px`], ['height', `${height}px`], ['display', 'flex'], ['flex-direction', 'row'], ['align-items', 'flex-start'], ['gap', `${GAP_X}px`]]))}">`)
   for (const entry of sized) {
-    const depth = sheet ? 1 : 0
-    markup.lines.push(`${'  '.repeat(depth)}<div style="${canvasEscape(dcFrameCss(entry.width, entry.height))}">`)
-    markup.element(entry.state.node, depth + 1)
-    markup.lines.push(`${'  '.repeat(depth)}</div>`)
+    const pad = sheet ? '  ' : ''
+    lines.push(`${pad}${input.frame(entry.state.id) ?? toDrawFrame(entry.state.id, entry.state.title, entry.width, entry.height)}`)
   }
-  if (sheet) markup.lines.push('</div>')
+  if (sheet) lines.push('</div>')
   const props = JSON.stringify({ $preview: { width, height } }).replace(/&/g, '&amp;').replace(/'/g, '&#39;')
   const html = `<!doctype html>
 <html lang="en">
@@ -150,32 +147,31 @@ function artboardHtml(input: ScreensInput, title: string, states: readonly Scree
 <title>${canvasEscape(title)}</title>
 <script src="./support.js"></script>
 <link rel="stylesheet" href="ds/${input.folder}/tokens.css">
-<script src="ds/${input.folder}/components/bundle.js"></script>
 </head>
 <body>
 <x-dc>
 <helmet>
 <style>
 body{margin:0}
-${markup.assetRules.map((rule) => `${rule}\n`).join('')}</style>
+</style>
 </helmet>
-${markup.lines.join('\n')}
+${lines.join('\n')}
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='${props}'>
 class Component extends DCLogic {
 renderVals() {
-return ${scriptJson(markup.values)};
+return {};
 }
 }
 </script>
 </body>
 </html>
 `
-  return { html, width, height }
+  return html
 }
 
 /** Every file of the canvas, its path under `screens/project/`. */
-export function screensFiles(input: ScreensInput, designName: (componentId: string) => string): ScreensOutput {
+export function screensFiles(input: ScreensInput): ScreensOutput {
   const notes: string[] = []
   const folders = [...new Set([...input.states.map((state) => state.folder), ...input.missing.map((missing) => missing.folder)])].sort()
   const { pageOf, merged } = pagesOf(folders, input.limits.pages, input.routesDir)
@@ -204,6 +200,7 @@ export function screensFiles(input: ScreensInput, designName: (componentId: stri
   const order: string[] = []
   const notesOut: Record<string, { x: number; y: number; w: number; text: string; page: string }> = {}
   const stem = dcUnique(dcStem)
+  const toDraw: string[] = []
   for (const page of pageNames) {
     const id = pageIds.get(page) ?? ''
     const states = statesOf(page)
@@ -219,8 +216,13 @@ export function screensFiles(input: ScreensInput, designName: (componentId: stri
         y += rowHeight + GAP_Y
         rowHeight = 0
       }
-      const { html, width, height } = artboardHtml(input, board.title, board.states, designName)
-      files.push({ path: board.file, bytes: Buffer.from(html) })
+      const ids = board.states.map((state) => state.id)
+      // The size of the frames it holds, whatever is kept; the frames written again only when it is not kept whole.
+      const { width, height } = artboardSize(board.states)
+      const bytes = input.keep(board.file, ids) ?? Buffer.from(artboardHtml(input, board.title, board.states))
+      files.push({ path: board.file, bytes })
+      const written = bytes.toString('utf8')
+      toDraw.push(...ids.filter((state) => frameToDraw(written, state)))
       boards[board.file] = { x, y, w: width, h: height, title: board.title, page: id }
       order.push(board.file)
       for (const state of board.states) artboards.set(state.id, board.file)
@@ -254,5 +256,6 @@ export function screensFiles(input: ScreensInput, designName: (componentId: stri
     merged,
     sheets: [...sheets].sort(),
     notes,
+    toDraw: toDraw.sort(),
   }
 }

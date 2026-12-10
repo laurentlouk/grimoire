@@ -29,7 +29,7 @@ import type { CanvasState } from './types.ts'
 export type CanvasPrApp =
   | { name: string; skipped: string }
   | { name: string; ungated: string }
-  | { name: string; head: string; changed: { id: string; kind: CanvasState['kind'] }[]; written: string[]; removed: string[]; wrote: boolean }
+  | { name: string; head: string; changed: { id: string; kind: CanvasState['kind'] }[]; written: string[]; removed: string[]; toDraw: string[]; wrote: boolean }
 
 export type CanvasPrReport = {
   /** `refused`: the hub has other staged changes, and nothing was written. */
@@ -101,7 +101,7 @@ export async function runCanvasPr(options: CanvasPrOptions): Promise<CanvasPrRep
       report.push({ name: app.name, skipped: rewrite.skipped })
       continue
     }
-    report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, wrote: options.write })
+    report.push({ name: app.name, head, changed: rewrite.changed.map((id) => ({ id, kind: kinds.get(id) ?? 'screen' })), written: rewrite.written, removed: rewrite.removed, toDraw: rewrite.toDraw, wrote: options.write })
     drawn.push({ name: app.name, dir: designDirOf(hub.design, app.name), commit: head })
   }
   const changed = report.some((entry) => 'wrote' in entry && entry.wrote && entry.written.length + entry.removed.length > 0)
