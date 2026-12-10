@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { FIXTURE_APP, FIXTURE_MANIFEST, NEEDS_DEPS, SITE_DIR, SITE_SETTINGS, catalogOf, openSite, sigma } from './support.mjs'
+import { FIXTURE_APP, FIXTURE_MANIFEST, NEEDS_DEPS, SCREENS_APP, SCREENS_MANIFEST, SITE_DIR, SITE_SETTINGS, catalogOf, openSite, sigma } from './support.mjs'
 
 const PILL = 'components/atoms/pill/pill.tsx#Pill'
 const OTHERS = {
@@ -106,6 +106,53 @@ test('a PR that adds and removes states: a new one shows only its after, badged 
       ['Molecules/ToggleTabs / First Active · iOS', null, 'removed', ['../images/t1.png'], ['Before', 'Removed by this change: no longer on the board.']],
     ],
   )
+})
+
+test('main keeps no picture: where a before picture was, the Changed view says so and points at the state on the app canvas; new is told by its tree', { skip: NEEDS_DEPS }, () => {
+  const PILL_FILE = 'components/atoms/pill/pill.tsx'
+  const record = {
+    ...BASELINE_RECORD,
+    states: [
+      { id: 'atoms-pill--time', platform: 'ios', title: 'Atoms/Pill', name: 'Time', via: [PILL_FILE], before: null, after: { hash: 'a1', width: 4, height: 4 }, trees: { before: 'h1', after: 'h2' }, canvas: 'sigma/design/mobile/system/project/components/Pill/preview.html', status: 'captured', changed: true },
+      { id: 'molecules-toggletabs--first-active', platform: 'ios', title: 'Molecules/ToggleTabs', name: 'First Active', via: [PILL_FILE], before: null, after: { hash: 't2', width: 4, height: 4 }, trees: { before: 't', after: 't' }, status: 'captured', changed: false },
+      { id: 'atoms-badge--default', platform: 'ios', title: 'Atoms/Badge', name: 'Default', via: [PILL_FILE], before: null, after: { hash: 'n1', width: 4, height: 4 }, trees: { before: null, after: 'n' }, status: 'captured', changed: true },
+      { id: 'atoms-pill--xp', platform: 'ios', title: 'Atoms/Pill', name: 'Experience', via: [PILL_FILE], before: null, after: null, trees: { before: 'x', after: null }, canvas: 'sigma/design/mobile/system/project/components/Pill/preview.html', status: 'gone', changed: true },
+    ],
+  }
+  const doc = openSite(catalog(), FIXTURE_MANIFEST, '#/changed', SITE_SETTINGS, record)
+  assert.deepEqual(
+    [...doc.querySelectorAll('.changed-state')].map((card) => [
+      card.querySelector('.changed-badge').textContent,
+      [...card.querySelectorAll('img')].map((img) => img.getAttribute('src')),
+      [...card.querySelectorAll('figcaption, .changed-shots p')].map((node) => node.textContent),
+    ]),
+    [
+      ['changed', ['../images/a1.png'], ['No picture kept: see the app canvas, sigma/design/mobile/system/project/components/Pill/preview.html.', 'After']],
+      ['unchanged', ['../images/t2.png'], ['No picture kept: see the app canvas.', 'After']],
+      ['new', ['../images/n1.png'], ['Not captured before.', 'After']],
+      ['removed', [], ['No picture kept: see the app canvas, sigma/design/mobile/system/project/components/Pill/preview.html.', 'Removed by this change: no longer on the board.']],
+    ],
+  )
+})
+
+test('a story or a screen whose picture the capture folder does not keep says so, not a broken image', { skip: NEEDS_DEPS }, async () => {
+  // The browser fires error on an image whose file is not there: jsdom loads none, so it is fired here.
+  const story = openSite(catalog(), FIXTURE_MANIFEST, '#/story/ios/atoms-pill--time', SITE_SETTINGS)
+  const window = { width: 4, height: 4, scale: 1, fontScale: 1 }
+  const root = { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] }
+  story.defaultView.CANVAS_STORY('ios/atoms-pill--time', { id: 'atoms-pill--time', title: 'Atoms/Pill', name: 'Time', platform: 'ios', device: 'iPhone 18 Pro', image: { url: '../images/gone.png', width: 4, height: 4 }, window, nodes: sigma.flattenTree({ storyId: 'atoms-pill--time', platform: 'ios', window, root }), sources: {} })
+  await new Promise((resolve) => setImmediate(resolve))
+  const img = story.querySelector('#frame img')
+  img.dispatchEvent(new story.defaultView.Event('error'))
+  assert.equal(story.querySelector('#frame img'), null)
+  assert.equal(story.querySelector('#frame .no-picture').textContent, 'No picture kept: see the app canvas')
+  const screensTree = { storyId: 's', platform: 'ios', window: { width: 402, height: 874, scale: 3, fontScale: 1 }, root: { ...root, box: { x: 0, y: 0, width: 402, height: 874 } } }
+  const screens = openSite(catalogOf({ root: SCREENS_APP, manifest: SCREENS_MANIFEST, treeOf: () => screensTree }), SCREENS_MANIFEST, '#/screens', SITE_SETTINGS)
+  const shots = [...screens.querySelectorAll('.sc-frame img')]
+  assert.notEqual(shots.length, 0)
+  for (const shot of shots) shot.dispatchEvent(new screens.defaultView.Event('error'))
+  assert.equal(screens.querySelectorAll('.sc-frame img').length, 0)
+  assert.equal(screens.querySelectorAll('.sc-frame .no-picture').length, shots.length)
 })
 
 test('the site carries the other open PRs when the capture holds others.json, and opens on the Changed view when it was gated', { skip: NEEDS_DEPS }, () => {

@@ -1,5 +1,5 @@
 // grimoire · tests for `sigma baseline`: the board built from main recorded under the hub's captures
-// (its manifest, catalog, journal, trees and images, and which commit it is, and when), refused when
+// (its manifest, catalog, journal, trees and tree hashes, no picture, and which commit it is, and when), refused when
 // the repo is not on main or the board is not of main's commit; and `--refresh`, which brings the
 // baseline up to main's HEAD capturing again only what main changed since it.
 //   Run:  node tools/sigma/tests/gate-baseline.test.mjs
@@ -11,8 +11,8 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { appRepo, fakeCapture, git, hubOver, readJson, stoppingCapture, versionKeyOf, writeCapture } from './gate-support.mjs'
+import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
+import { appRepo, fakeCapture, git, hubOver, readJson, stateTree, stoppingCapture, versionKeyOf, writeCapture } from './gate-support.mjs'
 
 const AT = new Date('2026-12-03T09:30:00.000Z')
 const REFRESH_AT = new Date('2026-12-05T08:00:00.000Z')
@@ -35,7 +35,7 @@ async function builtOnMain() {
 
 test("main's board is recorded as the baseline: what the Changed view and a recapture need, and which commit it is", { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, out } = await builtOnMain()
-  const report = sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  const report = await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   const base = path.join(out, 'baseline', 'mobile')
   assert.deepEqual(report, { apps: [{ name: 'mobile', recorded: base }] })
   assert.deepEqual(readJson(path.join(base, 'baseline.json')), { version: 1, app: 'mobile', ref: 'main', commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), at: '2026-12-03T09:30:00.000Z' })
@@ -43,31 +43,36 @@ test("main's board is recorded as the baseline: what the Changed view and a reca
   assert.deepEqual(readJson(path.join(base, 'catalog.json')), readJson(path.join(dir, 'site', 'data', 'catalog.json')))
   assert.deepEqual(readdirSync(path.join(base, 'results', 'ios')).sort(), ['atoms-pill--time.json', 'molecules-toggletabs--first-active.json'])
   assert.deepEqual(readdirSync(path.join(base, 'trees', 'ios')).sort(), ['atoms-pill--time.json', 'molecules-toggletabs--first-active.json'])
-  assert.deepEqual(readdirSync(path.join(base, 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main.png'])
+  // Each state's tree hash, read with main's bytes; and no picture or clip: main keeps none (spec D1).
+  assert.deepEqual(readJson(path.join(base, 'tree-hashes.json')), {
+    'ios/atoms-pill--time': stateTreeHash(stateTree('atoms-pill--time', 'main')),
+    'ios/molecules-toggletabs--first-active': stateTreeHash(stateTree('molecules-toggletabs--first-active', 'main')),
+  })
+  assert.deepEqual(readdirSync(base).sort(), ['baseline.json', 'catalog.json', 'manifest.json', 'results', 'tree-hashes.json', 'trees'])
   // Recorded again, it replaces the last one whole.
-  writeFileSync(path.join(base, 'images', 'stale.png'), '')
-  sigma.runBaseline({ hub, app: 'mobile', ref: 'main', now: () => AT })
-  assert.equal(existsSync(path.join(base, 'images', 'stale.png')), false)
+  writeFileSync(path.join(base, 'stale.json'), '')
+  await sigma.runBaseline({ hub, app: 'mobile', ref: 'main', now: () => AT })
+  assert.equal(existsSync(path.join(base, 'stale.json')), false)
 })
 
 test('a repo not on main, or a board not captured from its commit, is refused with why, and nothing is recorded', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, out } = await builtOnMain()
   git(app, 'checkout', '-qb', 'feature')
-  const branch = sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  const branch = await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   assert.deepEqual(branch, { apps: [{ name: 'mobile', skipped: `its repo is on feature, not main: check out main, capture and build its board, then record the baseline` }] })
   git(app, 'checkout', '-q', 'main')
   writeFileSync(path.join(app, 'new.ts'), 'export const x = 1\n')
   git(app, 'add', '.')
   git(app, 'commit', '-qm', 'later')
-  const stale = sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  const stale = await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   assert.deepEqual(stale, { apps: [{ name: 'mobile', skipped: `its board was captured from ${git(app, 'rev-parse', 'HEAD~1').slice(0, 7)}, not main's ${git(app, 'rev-parse', 'HEAD').slice(0, 7)}: capture and build it again on main first` }] })
   assert.equal(existsSync(path.join(out, 'baseline')), false)
 })
 
-test('an app with no board yet is skipped, saying so', () => {
+test('an app with no board yet is skipped, saying so', async () => {
   const app = appRepo()
   const { hub } = hubOver(app)
-  assert.deepEqual(sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT }), { apps: [{ name: 'mobile', skipped: `its board is not built: run sigma build --hub ${hub} on main first` }] })
+  assert.deepEqual(await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT }), { apps: [{ name: 'mobile', skipped: `its board is not built: run sigma build --hub ${hub} on main first` }] })
 })
 
 test('`sigma baseline --hub` prints where each baseline went; a bad call prints the usage', { skip: NEEDS_DEPS }, async () => {
@@ -85,7 +90,7 @@ const USAGE = 'usage: sigma baseline --hub <dir> [--app <name>] [--ref <branch>]
 /** main captured, built and baselined, then `change` committed on main (a merge, as the refresh sees it). */
 async function mergedOnMain(change) {
   const { app, hub, dir, out } = await builtOnMain()
-  sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   const from = git(app, 'rev-parse', 'HEAD')
   change(app)
   git(app, 'add', '-A')
@@ -129,7 +134,12 @@ test('--refresh after a merge captures again only what main changed, and records
     ['atoms-pill--time.json', 'v-main2'],
     ['molecules-toggletabs--first-active.json', 'v-main2'],
   ])
-  assert.deepEqual(readdirSync(path.join(base, 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main2.png'])
+  // The tree hashes are main's HEAD's; no picture lands in the baseline.
+  assert.deepEqual(readJson(path.join(base, 'tree-hashes.json')), {
+    'ios/atoms-pill--time': stateTreeHash(stateTree('atoms-pill--time', 'main')),
+    'ios/molecules-toggletabs--first-active': stateTreeHash(stateTree('molecules-toggletabs--first-active', 'main2')),
+  })
+  assert.equal(existsSync(path.join(base, 'images')), false)
   // main's board has no Changed view: it is compared with nothing.
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
   assert.equal(existsSync(path.join(dir, 'site', 'data', 'changed.js')), false)
@@ -254,7 +264,7 @@ test('--refresh that waits on the lock while its holder brings the baseline to m
     if (!existsSync(options.lockDir)) return
     writeCapture(dir, app, { suffix: 'main2', versionKey: versionKeyOf(app) })
     await sigma.runHubBuild({ hub })
-    sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+    await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
     held.release()
   }
   const report = await sigma.runBaselineRefresh({ hub, ...options, sleep })
@@ -289,7 +299,7 @@ test('--refresh with the baseline already at main\'s HEAD does nothing; one with
     apps: [{ name: 'mobile', skipped: `no baseline to refresh: capture main whole, build its board and record it with sigma baseline --hub ${hub} first` }],
     notes: [],
   })
-  sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   const recorded = readJson(path.join(base, 'baseline.json'))
   assert.deepEqual(await sigma.runBaselineRefresh({ hub, ...refreshOptions({}) }), { status: 'done', message: '', apps: [{ name: 'mobile', current: base, commit: git(app, 'rev-parse', 'HEAD') }], notes: [] })
   assert.deepEqual(readJson(path.join(base, 'baseline.json')), recorded)
@@ -317,7 +327,7 @@ test('--refresh with the baseline already at main\'s HEAD does nothing; one with
 
 test('`sigma baseline --hub --refresh` says what it did per app; --lock-wait without --refresh prints the usage', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, out } = await builtOnMain()
-  sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   const env = { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(mkdtempSync(path.join(tmpdir(), 'sigma-refresh-lock-')), 'gate.lock') }
   const current = spawnSync(process.execPath, [SIGMA, 'baseline', '--hub', hub, '--refresh', '--lock-wait', '60'], { encoding: 'utf8', env })
   assert.deepEqual([current.status, current.stdout, current.stderr], [0, `mobile: baseline already at main's ${git(app, 'rev-parse', 'HEAD').slice(0, 7)}: nothing to refresh\n`, ''])

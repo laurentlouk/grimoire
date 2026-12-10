@@ -21,6 +21,18 @@
     return iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
   }
 
+  /* Where a before picture used to be: main keeps none (spec D1), its canvas draws the state. */
+  function noPicture(el, state) {
+    return el("p", { class: "muted no-picture", text: "No picture kept: see the app canvas" + (state.canvas ? ", " + state.canvas : "") + "." });
+  }
+
+  /* Before as the record has it: its picture, else a pointer to the canvas when it had a tree. */
+  function beforeShot(el, state, label) {
+    if (state.before) return figure(el, "Before", state.before, label);
+    if (state.trees && state.trees.before !== null) return noPicture(el, state);
+    return null;
+  }
+
   function figure(el, caption, image, alt) {
     return el("figure", { class: "changed-shot" }, [
       el("img", { src: "../images/" + image.hash + ".png", alt: alt + " (" + caption.toLowerCase() + ")", loading: "lazy" }),
@@ -67,13 +79,16 @@
     states.forEach(function (state) {
       var label = state.title + " / " + state.name;
       var gone = state.status === "gone";
-      var badge = gone ? "removed" : state.status !== "captured" ? state.status : !state.before ? "new" : state.changed ? "changed" : "unchanged";
+      // A record in tree hashes says new by its before tree; an older one by its before picture.
+      var isNew = state.trees ? state.trees.before === null : !state.before;
+      var badge = gone ? "removed" : state.status !== "captured" ? state.status : isNew ? "new" : state.changed ? "changed" : "unchanged";
+      var before = beforeShot(el, state, label);
       var shots = el("div", { class: "changed-shots" });
       if (gone) {
-        if (state.before) shots.appendChild(figure(el, "Before", state.before, label));
+        if (before) shots.appendChild(before);
         shots.appendChild(el("p", { class: "muted", text: "Removed by this change: no longer on the board." }));
       } else if (state.status === "captured") {
-        if (state.before) shots.appendChild(figure(el, "Before", state.before, label));
+        if (before) shots.appendChild(before);
         else shots.appendChild(el("p", { class: "muted", text: "Not captured before." }));
         if (state.after) shots.appendChild(figure(el, "After", state.after, label));
       } else {

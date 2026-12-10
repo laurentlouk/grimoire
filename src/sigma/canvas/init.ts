@@ -19,21 +19,17 @@
 //  7. The size report: the files and bytes written against the pictures the capture took, which
 //     are then deleted. A failed capture keeps them, for `--resume`.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { catalogFromCode } from '../build.ts'
-import { textureSizeIn, texturePathIn } from '../catalog/texture-size.ts'
-import { readBuildConfig, readCaptureConfig } from '../config.ts'
-import { readCaptureManifest, readTreeOf } from '../generator/site.ts'
+import { readCaptureManifest } from '../generator/site.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { captureResumingOnce } from '../recapture.ts'
-import { findDeclarations } from '../sources.ts'
-import type { CollectedTree, TreeNode } from '../types.ts'
-import { readCdnImages, type CdnFetch } from './cdn.ts'
-import { CANVAS_LIMITS, MAX_FONT_BYTES, type CanvasLimits, type CanvasReport } from './types.ts'
+import type { CdnFetch } from './cdn.ts'
+import { canvasInputOf } from './input.ts'
+import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
 
 /** What `sigma init` did for one app: written, with its size report; skipped, with why; or failed. */
@@ -90,9 +86,6 @@ function initSkip(app: HubApp): string | null {
   return null
 }
 
-/** Every node of a tree. */
-const initNodes = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(initNodes)]
-
 /** Files and bytes under a folder, recursively; nothing when it is absent. */
 function initSizeOf(dir: string): { files: number; bytes: number } {
   if (!existsSync(dir)) return { files: 0, bytes: 0 }
@@ -110,12 +103,6 @@ function initSizeOf(dir: string): { files: number; bytes: number } {
     }
   }
   return { files, bytes }
-}
-
-/** The 1-based line of a route file's `export default`, else 1. */
-const initDefaultLine = (text: string): number => {
-  const at = text.split('\n').findIndex((line) => /^\s*export\s+default\b/.test(line))
-  return at < 0 ? 1 : at + 1
 }
 
 /**
@@ -174,72 +161,10 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init --resume` }
   endCapture(app)
 
-  const config = readBuildConfig(app.buildConfig)
   const manifest = readCaptureManifest(app.captureDir)
   const platform = canvasPlatformOf(manifest.stories)
   if (platform === null) return { name: app.name, failed: `${app.name}: the capture took no state on a device: nothing to draw` }
-  const catalog = await catalogFromCode(app, config)
-  const stories = manifest.stories.filter((story) => story.platform === platform)
-  const treeOf = readTreeOf(app.captureDir)
-  const trees = new Map<string, CollectedTree>()
-  for (const story of stories) {
-    if (story.status !== 'captured') continue
-    const tree = treeOf(story)
-    if (tree !== null) trees.set(story.id, tree)
-  }
-
-  // The bundled images the trees name, and the fonts the code declares: their bytes.
-  const sizeOf = textureSizeIn(app.root, config.tokens.assetsDir)
-  const assets = new Map<string, { bytes: Buffer; width: number; height: number } | null>()
-  for (const tree of trees.values()) {
-    for (const node of initNodes(tree.root)) {
-      if (node.asset === undefined || assets.has(node.asset.file)) continue
-      const file = texturePathIn(app.root, config.tokens.assetsDir, node.asset.file)
-      assets.set(node.asset.file, file === null ? null : { bytes: readFileSync(file), ...sizeOf(node.asset.file) })
-    }
-  }
-  // The images the trees load from the asset CDN, on the hosts the capture config names: fetched once each.
-  const captureConfig = readCaptureConfig(app.captureConfig ?? '', hub.hub)
-  const hosts = [...new Set([...captureConfig.channel.assetHosts, ...(captureConfig.assets === null ? [] : [captureConfig.assets.host])])]
-  const addresses = [...trees.values()].flatMap((tree) => initNodes(tree.root).flatMap((node) => node.images ?? []))
-  const cdnImages = await readCdnImages(addresses, hosts, options.fetch ?? ((url, init) => fetch(url, init)))
-  // A font's path is the app config's, from the app root, as the board copies it (generator/site.ts).
-  const fonts = new Map<string, Buffer | string>()
-  for (const font of catalog.tokens.fonts) {
-    const file = path.join(app.root, font.file)
-    if (!existsSync(file)) fonts.set(font.file, 'not found in the app')
-    else if (statSync(file).size > MAX_FONT_BYTES) fonts.set(font.file, `${statSync(file).size} bytes, past the ${MAX_FONT_BYTES} a font may be`)
-    else fonts.set(font.file, readFileSync(file))
-  }
-
-  // Where each component and each screen is declared.
-  const sources = new Map<string, string>()
-  const declared = findDeclarations(app.root, catalog.components.map((entry) => entry.name), { prefer: new Map(catalog.components.map((entry) => [entry.name, entry.file])), skipAtRoot: config.skipAtRoot })
-  for (const entry of catalog.components) {
-    const found = declared.get(entry.name)
-    sources.set(entry.id, found === null || found === undefined || found.file !== entry.file ? `${entry.file}:1` : `${found.file}:${found.line}`)
-  }
-  for (const screen of catalog.screens.screens) {
-    const file = path.join(app.root, screen.file)
-    sources.set(screen.file, `${screen.file}:${existsSync(file) ? initDefaultLine(readFileSync(file, 'utf8')) : 1}`)
-  }
-
-  const output = writeCanvas({
-    app: app.name,
-    platform,
-    commit: manifest.commit,
-    at,
-    catalog,
-    stories,
-    trees,
-    routesDir: config.routes.dir.replace(/\/+$/, ''),
-    levels: config.components.levels,
-    assets,
-    fonts,
-    cdnImages,
-    sources,
-    limits: options.limits ?? CANVAS_LIMITS,
-  })
+  const output = writeCanvas(await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS }))
   const target = path.join(hub.design, app.name)
   initWriteWhole(target, output.files, options.pid)
 

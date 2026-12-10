@@ -7,7 +7,10 @@
 //  took, with the code version it took it from, and `sigma capture --resume` skips the ones of the
 //  same version. So the gate and `sigma baseline --refresh`:
 //   • mark the capture they start in an app's capture folder (`capture-run.json`): the code version,
-//     the capture config's hash. The mark is taken off once the capture ends, so only one that
+//     the capture config's hash. Marking it also puts the feature's pictures in place (the app
+//     repo's branch, capture/pictures.ts): a stopped capture's pictures and clips sit in its
+//     feature's folder, never the baseline, and the same feature finds them there when it resumes.
+//     The mark is taken off once the capture ends, so only one that
 //     stopped is resumed: the next run of the same code with the same config resumes it. Captured
 //     whole, with `--resume`; against the baseline, the folder is reset to the baseline all the
 //     same, then the states of the selection the stopped capture took from this code are put back,
@@ -24,6 +27,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { readGitInfo, type GitInfo } from '../capture/git.ts'
+import { featureOf, usePicturesOf } from '../capture/pictures.ts'
 import type { RunFn, StoryResult } from '../capture/types.ts'
 import { readAnyCaptureConfig } from '../config.ts'
 import { quarantineExclusion } from '../drivers/rn/run.ts'
@@ -61,9 +65,11 @@ export function resumes(app: HubApp, versionKey: string): boolean {
   }
 }
 
-/** Marks the capture about to start in the app's folder: of the code `versionKey`, with its capture config. */
+/** Marks the capture about to start in the app's folder: of the code `versionKey`, with its capture config; its feature's pictures put in place first. */
 export function markCapture(app: HubApp, versionKey: string, at: string): void {
   if (app.captureConfig === null) return
+  const feature = featureOf(app.root)
+  if (feature !== null) usePicturesOf(app.captureDir, feature)
   const mark: CaptureMark = { version: 1, versionKey, config: configHash(app.captureConfig), at }
   mkdirSync(app.captureDir, { recursive: true })
   writeFileSync(markFile(app.captureDir), `${JSON.stringify(mark, null, 2)}\n`)
@@ -106,8 +112,8 @@ export function prepareWholeCapture(app: HubApp, versionKey: string, resume: boo
 /**
  * Resets the app's capture folder to the baseline for a capture of `selection`. Resuming, the states
  * of the selection that the stopped capture took from the code `versionKey` are put back in the
- * journal (their results and trees; their images were left in place), for `--resume` to skip.
- * Returns how many were.
+ * journal (their results and trees; their pictures stay in the feature's folder, which the reset
+ * leaves), for `--resume` to skip. Returns how many were.
  */
 export function resetForSelection(app: HubApp, baselineDir: string, selection: RecaptureSelection, versionKey: string, resume: boolean): number {
   const kept: { key: string; result: string; tree: string | null }[] = []

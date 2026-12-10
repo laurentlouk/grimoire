@@ -10,13 +10,16 @@
 //   - When a turn of the main agent ends without being interrupted, that paragraph is spoken; a reply
 //     without one has its start spoken instead. A subagent's turn is never spoken. A prompt typed in
 //     the composer stops the voice: the person has moved on.
-//   - What speaks is Kokoro, the natural voice, once it is installed in the user's voice folder, and
-//     the Mac's own voice ($.audio.speak) before, and for any reply Kokoro cannot make (spec D4). The
-//     first time voice turns on, the person is asked before the download (about 430 MB); a no is kept
-//     and never asked again, and `/talk setup` asks on demand. The install (engine/setup.mjs) runs as
-//     a child of the session, its progress on the status line, while the Mac voice speaks.
+//   - What speaks is the natural voice once it is installed in the user's voice folder: Kitten
+//     (KittenTTS 2 Mini, as Grace until another is picked), or Kokoro (`/talk setup kokoro`). The
+//     Mac's own voice ($.audio.speak) reads before, and any reply the natural voice cannot make (spec
+//     D4). The first time voice turns on, the person is asked before Kitten's download (about 300 MB);
+//     someone Kokoro reads to is asked once whether to switch. A no is kept and never asked again,
+//     and `/talk setup` asks on demand. The install (engine/setup.mjs) runs as a child of the
+//     session, its progress on the status line, while the Mac voice speaks.
 //   - `/talk voices` lists the voices and `/talk use <name>` picks one for every session and plays a
-//     sample (spec D11). Claude reaches the same two through a tool when asked for a voice in words.
+//     sample (spec D11), switching to the other natural voice when the name is one of its voices.
+//     Claude reaches the same two through a tool when asked for a voice in words.
 //   - Listening (spec D3, D9, D6): after each reply, one listener (listen/listen.swift, built from
 //     its source on this Mac the first time, into the voice folder) hears one answer, on this Mac
 //     only, and the mod submits it as the person's own words once they pause: 2.5 s, or 5 s when
@@ -58,7 +61,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Mic, Speaker, VoiceEngine, VoiceMode } from '../types'
-import type { Heard, ListenerEvent, Pauses } from './voice'
+import type { Heard, ListenerEvent, Natural, Pauses } from './voice'
 import {
   ALIVE_MS,
   ALWAYS_NOTE,
@@ -66,6 +69,8 @@ import {
   argument,
   ASK_NO,
   ASK_YES,
+  ASK_KEEP_KOKORO,
+  askKitten,
   askKokoro,
   BAND_FAST_MS,
   BAND_OFF,
@@ -73,25 +78,25 @@ import {
   bandLine,
   bandOf,
   bandText,
+  askParakeet,
   buildArgv,
   COMMAND,
+  DEFAULT_KITTEN,
   DEFAULT_VOICE,
+  EARS_NO,
+  EARS_YES,
   ENTRY_MAX_MS,
   entryOf,
-  findKokoro,
+  findNatural,
   findMac,
   heard,
-  installedMarker,
   isListening,
   isSentence,
-  kokoroArgv,
-  KOKORO_ENV,
-  kokoroFolder,
+  kittenKind,
   kokoroKind,
-  kokoroQueueArgv,
-  kokoroVoices,
   lastLine,
   listenerLines,
+  listKitten,
   listKokoro,
   listMac,
   liveFile,
@@ -102,11 +107,22 @@ import {
   micBlocker,
   micFile,
   micOf,
+  NATURAL_NAME,
+  naturalArgv,
+  naturalFolder,
+  naturalMarker,
+  naturalQueueArgv,
+  naturalVoices,
+  naturalVoicesFile,
   NO_TOOLS,
   OFF_NOTE,
   pauseArgs,
   pausesOf,
+  PYTHON_ENV,
   pauseText,
+  parakeetFolder,
+  parakeetMarker,
+  parakeetSetupArgv,
   plainLine,
   playArgv,
   playFolder,
@@ -145,7 +161,6 @@ import {
   usage,
   voiceEntry,
   voiceHome,
-  voicesFile,
   voicesFolder,
   WAIT_MS,
   whyNot,
@@ -196,6 +211,8 @@ function endVoice(voice: Voice) {
 // The install under way in this session, so a second yes does not start another. Its child dies with
 // the module: a reload or the session's end stops it, and /talk setup starts it again.
 let installing: Promise<void> | null = null
+// The ears' install (Parakeet), apart from the natural voice's: either may run while the other does.
+let installingEars: Promise<void> | null = null
 
 // Failures already explained in this session: each is said once, then the Mac voice just speaks.
 const told = new Set<string>()
@@ -203,15 +220,17 @@ const told = new Set<string>()
 const message = (err: unknown) => String((err as Error)?.message ?? err).slice(0, 160)
 
 // The settings every session shares ($.store), and where the voice folder is.
-type Settings = { engine: VoiceEngine; voice: string; macVoice: string | undefined; pauses: Pauses; home: string; vh: string }
+// `voice` is Kokoro's, `kittenVoice` Kitten's: each natural voice keeps its own.
+type Settings = { engine: VoiceEngine; voice: string; kittenVoice: string; macVoice: string | undefined; pauses: Pauses; home: string; vh: string }
 
 async function settings($: EngineInterface): Promise<Settings> {
-  const [engine, voice, macVoice, pause, openPause, home] = await Promise.all(
-    [$.store.get('engine'), $.store.get('voice'), $.store.get('macVoice'), $.store.get('pause'), $.store.get('openPause'), $.env.get('HOME')],
+  const [engine, voice, kittenVoice, macVoice, pause, openPause, home] = await Promise.all(
+    [$.store.get('engine'), $.store.get('voice'), $.store.get('kittenVoice'), $.store.get('macVoice'), $.store.get('pause'), $.store.get('openPause'), $.env.get('HOME')],
   )
   return {
-    engine: engine === 'kokoro' ? 'kokoro' : 'say',
+    engine: engine === 'kitten' || engine === 'kokoro' ? engine : 'say',
     voice: typeof voice === 'string' ? voice : DEFAULT_VOICE,
+    kittenVoice: typeof kittenVoice === 'string' ? kittenVoice : DEFAULT_KITTEN,
     macVoice: typeof macVoice === 'string' ? macVoice : undefined,
     pauses: pausesOf(pause, openPause),
     home: home ?? '',
@@ -243,10 +262,14 @@ async function runChild($: EngineInterface, argv: string[], signal: AbortSignal,
   }
 }
 
-function kokoroFailed($: EngineInterface, s: Settings, why: string) {
-  if (told.has('kokoro')) return
-  told.add('kokoro')
-  $.ui.toast(`grimoire-voice: Kokoro could not read a reply (${why.slice(0, 160)}), so the Mac voice does. Its log: ${tilde(`${s.vh}/state/kokoro.log`, s.home)}.`, { timeoutMs: 12000 })
+// The natural voice that speaks now, and its voice; null when the Mac voice does.
+const natural = (s: Settings): { engine: Natural; voice: string } | null =>
+  s.engine === 'kitten' ? { engine: 'kitten', voice: s.kittenVoice } : s.engine === 'kokoro' ? { engine: 'kokoro', voice: s.voice } : null
+
+function naturalFailed($: EngineInterface, s: Settings, engine: Natural, why: string) {
+  if (told.has(engine)) return
+  told.add(engine)
+  $.ui.toast(`grimoire-voice: ${NATURAL_NAME[engine]} could not read a reply (${why.slice(0, 160)}), so the Mac voice does. Its log: ${tilde(`${s.vh}/state/${engine}.log`, s.home)}.`, { timeoutMs: 12000 })
 }
 
 // One voice at a time: a newer reply cuts the one still being spoken. With several sessions, it
@@ -278,13 +301,15 @@ async function speak($: EngineInterface, text: string, isAnswer = false) {
   }
 }
 
-// Played here: Kokoro plays the reply itself, sentence by sentence (afplay), and the Mac voice
-// ($.audio.speak) reads it before Kokoro, and any reply Kokoro cannot make, the reason said once.
+// Played here: the natural voice plays the reply itself, a sentence or a line at a time (afplay),
+// and the Mac voice ($.audio.speak) reads it before the natural voice is installed, and any reply it
+// cannot make, the reason said once.
 async function aloud($: EngineInterface, s: Settings, text: string, signal: AbortSignal) {
-  if (s.engine === 'kokoro') {
-    const failed = await runChild($, kokoroArgv($.plugin.root, s.vh, s.voice), signal, text, KOKORO_ENV)
+  const n = natural(s)
+  if (n) {
+    const failed = await runChild($, naturalArgv(n.engine, $.plugin.root, s.vh, n.voice), signal, text, PYTHON_ENV)
     if (failed === null || signal.aborted) return
-    kokoroFailed($, s, failed)
+    naturalFailed($, s, n.engine, failed)
   }
   await $.audio.speak(text, { voice: s.macVoice, signal })
 }
@@ -314,17 +339,19 @@ async function queue($: EngineInterface, s: Settings, text: string, voice: Voice
   return true
 }
 
-// The voice into the queue: Kokoro, a wav a sentence, or the Mac voice, the whole reply in one file.
-// A reply Kokoro cannot make is written by the Mac voice, and why is said once. A writer that fails
-// because the voice was cut (its folder removed, by the mod or by the listener) has not failed.
+// The voice into the queue: the natural voice, a wav a sentence or a line, or the Mac voice, the whole
+// reply in one file. A reply the natural voice cannot make is written by the Mac voice, and why is
+// said once. A writer that fails because the voice was cut (its folder removed, by the mod or by the
+// listener) has not failed.
 async function write($: EngineInterface, s: Settings, text: string, voice: Voice, q: Queue) {
   const signal = voice.stop.signal
   const isCut = async () => signal.aborted || !(await $.fs.exists(q.dir).catch(() => false))
   try {
-    if (s.engine === 'kokoro') {
-      const failed = await runChild($, kokoroQueueArgv($.plugin.root, s.vh, s.voice, q.dir), signal, text, KOKORO_ENV)
+    const n = natural(s)
+    if (n) {
+      const failed = await runChild($, naturalQueueArgv(n.engine, $.plugin.root, s.vh, n.voice, q.dir), signal, text, PYTHON_ENV)
       if (failed === null || (await isCut())) return
-      kokoroFailed($, s, failed)
+      naturalFailed($, s, n.engine, failed)
     }
     const failed = await runChild($, sayIntoArgv(q.dir, s.macVoice), signal)
     if (failed !== null && !(await isCut())) $.ui.toast(`grimoire-voice: the Mac voice could not speak (${failed.slice(0, 160)})`)
@@ -395,14 +422,103 @@ async function takeOver($: EngineInterface, voice: Voice) {
   }
 }
 
-// The install, as a child of the session: each progress line on the status line, the outcome in the
-// transcript (a download takes minutes, and a toast would be missed). Kokoro speaks from the first
-// reply after it succeeds; until then, and after a failure, the Mac voice does.
-function install($: EngineInterface, s: Settings): Promise<void> {
+// A natural voice's install (Kitten unless Kokoro is asked for), as a child of the session: each
+// progress line on the status line, the outcome in the transcript (a download takes minutes, and a
+// toast would be missed). It speaks from the first reply after it succeeds; until then, and after a
+// failure, the voice before it does.
+function install($: EngineInterface, s: Settings, engine: Natural = 'kitten'): Promise<void> {
   installing ??= (async () => {
     let failed = ''
     try {
-      const child = $.process.spawn({ argv: setupArgv($.plugin.root, s.vh) })
+      const child = $.process.spawn({ argv: setupArgv($.plugin.root, s.vh, engine) })
+      let out = ''
+      let errors = ''
+      for await (const piece of child) {
+        if (piece.stream === 'stderr') {
+          errors += piece.text
+          continue
+        }
+        const lines = (out + piece.text).split('\n')
+        out = lines.pop() ?? ''
+        const last = lines.map((l) => l.trim()).filter(Boolean).at(-1)
+        if (last) $.ui.status(`grimoire-voice: ${last}`)
+      }
+      const end = await child.result
+      if (end.code !== 0) failed = lastLine(errors) || `The setup ended with ${end.signal ?? `exit code ${end.code}`}.`
+    } catch (err) {
+      failed = `The setup could not start (${message(err)}).`
+    }
+    $.ui.status(undefined)
+    const what = engine === 'kitten' ? 'the natural voice' : 'Kokoro'
+    if (failed) {
+      const reads = s.engine === 'say' ? 'The Mac voice reads replies' : `${NATURAL_NAME[s.engine]} still reads replies`
+      $.ui.log(`grimoire-voice: ${what} was not installed. ${failed} ${reads}; /${COMMAND} setup${engine === 'kokoro' ? ' kokoro' : ''} tries again.`)
+      return
+    }
+    await $.store.set('engine', engine)
+    $.ui.log(`grimoire-voice: ${what} is installed and reads replies from now on, as ${engine === 'kitten' ? s.kittenVoice : s.voice}. /${COMMAND} voices lists the others.`)
+  })().finally(() => {
+    installing = null
+  })
+  return installing
+}
+
+// The question before a natural voice's download, and what follows the answer: a yes starts the
+// install; a no to Kitten is kept for every session. Asked of someone Kokoro reads to, it offers the
+// switch, and its no keeps Kokoro. A dialog closed without an answer keeps nothing.
+async function offer($: EngineInterface, s: Settings, engine: Natural = 'kitten'): Promise<string> {
+  const isOnKokoro = engine === 'kitten' && s.engine === 'kokoro'
+  const folder = tilde(naturalFolder(s.vh, engine), s.home)
+  let answer: string
+  try {
+    answer = await $.ui.ask(engine === 'kitten' ? askKitten(folder, isOnKokoro) : askKokoro(folder), { options: [ASK_YES, isOnKokoro ? ASK_KEEP_KOKORO : ASK_NO], header: 'Voice' })
+  } catch {
+    return 'Nothing was downloaded.'
+  }
+  if (answer !== ASK_YES) {
+    if (engine === 'kokoro') return `Nothing was downloaded; /${COMMAND} setup kokoro asks again.`
+    await $.store.set('kittenAnswer', 'no')
+    return isOnKokoro ? `Kokoro reads replies; /${COMMAND} setup offers Grace again.` : `The Mac voice reads replies; /${COMMAND} setup offers the natural voice again.`
+  }
+  if (engine === 'kitten') await $.store.set('kittenAnswer', 'yes')
+  void install($, s, engine).catch(() => {})
+  const reads = s.engine === 'say' ? 'the Mac voice reads' : `${NATURAL_NAME[s.engine]} reads`
+  return `${engine === 'kitten' ? 'The natural voice (Grace, from Kitten)' : 'Kokoro'} is downloading; ${reads} replies until it is ready.`
+}
+
+// The first time voice turns on: asked unless Kitten reads replies, an install runs, or the question
+// was answered: Kitten's, or Kokoro's with a no before Kitten came. Someone Kokoro reads to is asked
+// once whether to switch.
+async function firstTime($: EngineInterface): Promise<string> {
+  const s = await settings($)
+  if (s.engine === 'kitten' || installing) return ''
+  const [kitten, kokoro] = await Promise.all([$.store.get('kittenAnswer'), $.store.get('kokoroAnswer')])
+  if (kitten !== undefined || kokoro === 'no') return ''
+  return ` ${await offer($, s)}`
+}
+
+// `/talk setup` (Kitten) and `/talk setup kokoro`: asks again, whatever was answered before. A natural
+// voice already installed is not downloaded again: it reads replies from now on.
+async function setupOnDemand($: EngineInterface, engine: Natural = 'kitten'): Promise<string> {
+  const s = await settings($)
+  if (installing) return 'The natural voice is being installed; the status line shows how far.'
+  if (await $.fs.exists(naturalMarker(s.vh, engine))) {
+    const what = engine === 'kitten' ? 'The natural voice' : 'Kokoro'
+    const voice = engine === 'kitten' ? s.kittenVoice : s.voice
+    if (s.engine === engine) return `${what} is installed, reading as ${voice}. /${COMMAND} voices lists the others.`
+    await $.store.set('engine', engine)
+    return `${what} is installed, and reads replies from now on, as ${voice}. /${COMMAND} voices lists the others.`
+  }
+  return offer($, s, engine)
+}
+
+// The ears' install (Parakeet), as the natural voice's: its progress on the status line, the outcome
+// in the transcript. Every listener started after it is done writes down your answers with it.
+function installEars($: EngineInterface, s: Settings): Promise<void> {
+  installingEars ??= (async () => {
+    let failed = ''
+    try {
+      const child = $.process.spawn({ argv: parakeetSetupArgv($.plugin.root, s.vh) })
       let out = ''
       let errors = ''
       for await (const piece of child) {
@@ -422,70 +538,68 @@ function install($: EngineInterface, s: Settings): Promise<void> {
     }
     $.ui.status(undefined)
     if (failed) {
-      $.ui.log(`grimoire-voice: the natural voice was not installed. ${failed} The Mac voice reads replies; /${COMMAND} setup tries again.`)
+      $.ui.log(`grimoire-voice: Parakeet was not installed. ${failed} Apple's recognizer writes down your answers; /${COMMAND} setup parakeet tries again.`)
       return
     }
-    await $.store.set('engine', 'kokoro')
-    $.ui.log(`grimoire-voice: the natural voice is installed and reads replies from now on, as ${s.voice}. /${COMMAND} voices lists the others.`)
+    $.ui.log(`grimoire-voice: Parakeet is installed: from your next answer on, it writes down what you say, on this Mac.`)
   })().finally(() => {
-    installing = null
+    installingEars = null
   })
-  return installing
+  return installingEars
 }
 
-// The question before the download, and what follows the answer: a yes starts the install, a no is
-// kept for every session. A dialog closed without an answer keeps nothing.
-async function offer($: EngineInterface, s: Settings): Promise<string> {
+// `/talk setup parakeet`: asks before the download, whatever was answered before; nothing is kept
+// of a no.
+async function setupEars($: EngineInterface): Promise<string> {
+  const s = await settings($)
+  if (installingEars) return 'Parakeet is being installed; the status line shows how far.'
+  if (await $.fs.exists(parakeetMarker(s.vh))) return `Parakeet is installed, in ${tilde(parakeetFolder(s.vh), s.home)}: it writes down your answers. Removing that folder goes back to Apple's words.`
   let answer: string
   try {
-    answer = await $.ui.ask(askKokoro(tilde(kokoroFolder(s.vh), s.home)), { options: [ASK_YES, ASK_NO], header: 'Voice' })
+    answer = await $.ui.ask(askParakeet(tilde(parakeetFolder(s.vh), s.home)), { options: [EARS_YES, EARS_NO], header: 'Voice' })
   } catch {
     return 'Nothing was downloaded.'
   }
-  if (answer !== ASK_YES) {
-    await $.store.set('kokoroAnswer', 'no')
-    return `The Mac voice reads replies; /${COMMAND} setup offers the natural voice again.`
+  if (answer !== EARS_YES) return `Apple's recognizer writes down your answers; /${COMMAND} setup parakeet asks again.`
+  void installEars($, s).catch(() => {})
+  return "Parakeet is downloading; Apple's recognizer writes down your answers until it is ready."
+}
+
+// A natural voice's voices, from the file its install wrote; none when it is not installed.
+async function naturalList($: EngineInterface, s: Settings, engine: Natural): Promise<string[]> {
+  try {
+    return naturalVoices(engine, String(await $.fs.read(naturalVoicesFile(s.vh, engine))))
+  } catch {
+    return []
   }
-  await $.store.set('kokoroAnswer', 'yes')
-  void install($, s).catch(() => {})
-  return 'The natural voice (Kokoro) is downloading; the Mac voice reads replies until it is ready.'
-}
-
-// The first time voice turns on: asked unless Kokoro is installed, being installed, or already
-// answered.
-async function firstTime($: EngineInterface): Promise<string> {
-  const s = await settings($)
-  if (s.engine === 'kokoro' || installing || (await $.store.get('kokoroAnswer')) !== undefined) return ''
-  return ` ${await offer($, s)}`
-}
-
-// `/talk setup`: asks again, whatever was answered before.
-async function setupOnDemand($: EngineInterface): Promise<string> {
-  const s = await settings($)
-  if (installing) return 'The natural voice is being installed; the status line shows how far.'
-  if (s.engine === 'kokoro' && (await $.fs.exists(installedMarker(s.vh)))) return `The natural voice is installed, reading as ${s.voice}. /${COMMAND} voices lists the others.`
-  return offer($, s)
 }
 
 // `/talk voices` and `/talk use <name>`, for the engine that speaks now. A picked voice is kept for
-// every session and says a line at once.
+// every session and says a line at once. A name the other natural voice has, installed, switches to it.
 async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string): Promise<string> {
   if (sub === 'use' && !wanted) return `Which voice? /${COMMAND} voices lists them, and /${COMMAND} use <name> picks one.`
   const s = await settings($)
-  if (s.engine === 'kokoro') {
-    let list: string[] = []
-    try {
-      list = kokoroVoices(String(await $.fs.read(voicesFile(s.vh))))
-    } catch {
-      // read as no list
+  const n = natural(s)
+  if (n) {
+    const name = NATURAL_NAME[n.engine]
+    const list = await naturalList($, s, n.engine)
+    if (list.length === 0) return `${name}'s list of voices is missing (${tilde(naturalVoicesFile(s.vh, n.engine), s.home)}); /${COMMAND} setup${n.engine === 'kokoro' ? ' kokoro' : ''} installs it again.`
+    const other: Natural = n.engine === 'kitten' ? 'kokoro' : 'kitten'
+    const others = await naturalList($, s, other)
+    if (sub === 'voices') {
+      const listed = n.engine === 'kitten' ? listKitten(list, n.voice) : listKokoro(list, n.voice)
+      const also = others.length > 0 ? `\n${NATURAL_NAME[other]} is installed too: /${COMMAND} use ${other === 'kitten' ? DEFAULT_KITTEN : DEFAULT_VOICE}, or another of its ${others.length} voices, switches to it.` : ''
+      return `${name}'s ${list.length} voices; /${COMMAND} use <name> picks one for every session.\n${listed}${also}`
     }
-    if (list.length === 0) return `Kokoro's list of voices is missing (${tilde(voicesFile(s.vh), s.home)}); /${COMMAND} setup installs it again.`
-    if (sub === 'voices') return `Kokoro's ${list.length} voices; /${COMMAND} use <name> picks one for every session.\n${listKokoro(list, s.voice)}`
-    const voice = findKokoro(list, wanted)
-    if (!voice) return `No Kokoro voice is called ${wanted}. /${COMMAND} voices lists them.`
-    await $.store.set('voice', voice)
-    void speak($, sampleLine(voice)).catch(() => {})
-    return `Voice: ${voice} (${kokoroKind(voice)}), for every session.`
+    for (const [engine, voicesOf] of [[n.engine, list], [other, others]] as const) {
+      const voice = findNatural(engine, voicesOf, wanted)
+      if (!voice) continue
+      await $.store.set(engine === 'kitten' ? 'kittenVoice' : 'voice', voice)
+      if (engine !== n.engine) await $.store.set('engine', engine)
+      void speak($, sampleLine(voice)).catch(() => {})
+      return `Voice: ${voice} (${engine === 'kitten' ? kittenKind(voice) : kokoroKind(voice)})${engine === n.engine ? '' : `, ${NATURAL_NAME[engine]} reading from now on`}, for every session.`
+    }
+    return `No ${name} voice is called ${wanted}. /${COMMAND} voices lists them.`
   }
   const list = macVoices((await $.process.run(['/usr/bin/say', '-v', '?'])).stdout)
   if (sub === 'voices') return `The Mac's voices; /${COMMAND} use <name> picks one for every session, and /${COMMAND} setup installs the natural voice.\n${listMac(list, s.macVoice)}`
@@ -641,7 +755,8 @@ async function listen($: EngineInterface) {
       pausedForVoice = true
       return
     }
-    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null, w.key) })
+    const hasEars = await $.fs.exists(parakeetMarker(s.vh)).catch(() => false)
+    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null, w.key, hasEars ? $.plugin.root : undefined) })
     const me = { relay, since, work, isPlain: false }
     listener = me
     opened()
@@ -1270,8 +1385,12 @@ export const register: Register = (on) => {
   // The names are spelled here, not read from COMMAND and TOOL, so `claude plugin validate` checks
   // them against the names Claude Code ships; the tests hold them to the constants. A tool refused
   // here (a policy, a host without tools) leaves the command as it is: only asking in words is lost.
+  // `immediate`: `/talk` typed while Claude works runs at once and leaves the turn running. Left out,
+  // the command waited for the turn's end, and a client could stop the turn to run it: `/talk off`
+  // stopped Claude's work along with the voice. Every subcommand is safe mid-turn (turnOn listens for
+  // interruption words when a turn runs).
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | always [off] | voices | use <name> | setup | pause <seconds> | band on|off | ask-on-roast' })
+    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | always [off] | voices | use <name> | setup [kokoro | parakeet] | pause <seconds> | band on|off | ask-on-roast', immediate: true })
     try {
       await $.tool.register({
         name: 'talk',
@@ -1280,7 +1399,7 @@ export const register: Register = (on) => {
           type: 'object',
           properties: {
             command: { type: 'string', enum: ['voices', 'use'], description: '"voices" lists them; "use" switches to the voice named in "name".' },
-            name: { type: 'string', description: 'For "use": the voice, as "voices" lists it (bf_emma, or Emma).' },
+            name: { type: 'string', description: 'For "use": the voice, as "voices" lists it (grace, bf_emma, or Emma).' },
           },
           required: ['command'],
         },
@@ -1333,7 +1452,10 @@ export const register: Register = (on) => {
     }
     const why = whyNot(await $.session.info())
     if (why) return { text: why, isTextDisplayOnly: true }
-    if (sub === 'setup') return { text: await setupOnDemand($), isTextDisplayOnly: true }
+    if (sub === 'setup') {
+      const what = argument(e.args).toLowerCase()
+      return { text: what === 'parakeet' ? await setupEars($) : await setupOnDemand($, what === 'kokoro' ? 'kokoro' : 'kitten'), isTextDisplayOnly: true }
+    }
     if (sub === 'voices' || sub === 'use') return { text: await voices($, sub, argument(e.args)), isTextDisplayOnly: true }
     if (sub === 'pause') return { text: await pauseCommand($, e.args), isTextDisplayOnly: true }
     if (sub === 'band') return { text: await bandCommand($, e.args), isTextDisplayOnly: true }

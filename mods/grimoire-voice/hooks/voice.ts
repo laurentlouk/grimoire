@@ -13,8 +13,8 @@ export const TOOL = 'talk'
 export const TOOL_NAME = 'mcp__grimoire-voice__talk'
 export const TOOL_DESCRIPTION =
   `The voices grimoire-voice can read your replies in, and switching between them, as the user's /${COMMAND} voices and /${COMMAND} use do. ` +
-  `Call it when the user asks for another voice (a British voice, a man's voice, Emma): "voices" lists them, grouped by accent and gender; ` +
-  `"use" with a name from that list switches to it for every session and plays a sample line. Its answer is for you: tell the user what changed.`
+  `Call it when the user asks for another voice (a man's voice, a British voice, Grace): "voices" lists them, grouped by kind; ` +
+  `"use" with a name from that list switches to it for every session and plays a sample line, from another installed voice engine too. Its answer is for you: tell the user what changed.`
 
 // The mark that opens the paragraph written to be heard.
 export const MARK = '🔊'
@@ -134,7 +134,7 @@ export function usage(mode: VoiceMode, isAlwaysOn = false): string {
   return (
     `Voice is ${now} in this session. Always on is ${isAlwaysOn ? 'on' : 'off'}. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
     `/${COMMAND} always turns voice on by itself in every new session, and /${COMMAND} always off stops that. ` +
-    `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
+    `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice, /${COMMAND} setup kokoro Kokoro's voices beside it, and /${COMMAND} setup parakeet the ears that write down your answers. ` +
     `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
     `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "${ROAST_NEVER}".`
   )
@@ -166,37 +166,62 @@ export const MIC_ELSEWHERE = `Another session has the microphone now: it comes h
 
 // ── the natural voice and picking one (spec D4, D11) ──
 
-// Kokoro's voice until the user picks another.
+// The natural voices: Kitten (KittenTTS 2 Mini), the default, and Kokoro, installed on demand. Each
+// keeps its own voice until the user picks another: Grace for Kitten, af_heart for Kokoro.
+export type Natural = 'kitten' | 'kokoro'
+export const DEFAULT_KITTEN = 'grace'
 export const DEFAULT_VOICE = 'af_heart'
+export const NATURAL_NAME: Readonly<Record<Natural, string>> = { kitten: 'Kitten', kokoro: 'Kokoro' }
 
-// The first-time question, and its two answers. Any other answer (the dialog's own text) is a no.
+// The first-time question, and its answers. Any other answer (the dialog's own text) is a no. Asked
+// of someone Kokoro already reads to, it offers the switch, and the no keeps Kokoro.
 export const ASK_YES = 'Download it'
 export const ASK_NO = 'No, keep the Mac voice'
-export const askKokoro = (folder: string) => `Download the natural voice (Kokoro), about 430 MB, into ${folder}?`
+export const ASK_KEEP_KOKORO = 'No, keep Kokoro'
+export const askKitten = (folder: string, isOnKokoro = false) =>
+  isOnKokoro
+    ? `The natural voice is now Grace, from KittenTTS 2 Mini (Apache 2.0), a smaller model than Kokoro. Download it, about 300 MB, into ${folder}? Kokoro stays installed: /${COMMAND} use af_heart goes back to it.`
+    : `Download the natural voice (Grace, from KittenTTS 2 Mini, Apache 2.0), about 300 MB, into ${folder}?`
+// `/talk setup kokoro`: Kokoro's 54 voices, and the one grimoire's videos speak with.
+export const askKokoro = (folder: string) => `Download Kokoro's voices (Apache 2.0), about 430 MB, into ${folder}? It reads replies once installed, and grimoire's videos speak with it.`
+// The ears' question (`/talk setup parakeet`), and its answers.
+export const EARS_YES = 'Download it'
+export const EARS_NO = "No, keep Apple's words"
+export const askParakeet = (folder: string) =>
+  `Download Parakeet (NVIDIA, CC BY 4.0), about 640 MB, into ${folder}? It writes down each answer again once you pause, on this Mac, more accurately than Apple's recognizer, in English, French and 23 other European languages.`
 
 // The voice folder (spec: never the plugin's own folder, which an update replaces) and what is in it.
 export const voiceHome = (home: string) => `${home.replace(/\/+$/, '')}/.claude/grimoire-voice`
-export const kokoroFolder = (vh: string) => `${vh}/kokoro`
-export const installedMarker = (vh: string) => `${vh}/kokoro/installed.json`
-export const voicesFile = (vh: string) => `${vh}/kokoro/voices.txt`
+export const naturalFolder = (vh: string, engine: Natural) => `${vh}/${engine}`
+export const naturalMarker = (vh: string, engine: Natural) => `${vh}/${engine}/installed.json`
+export const naturalVoicesFile = (vh: string, engine: Natural) => `${vh}/${engine}/voices.txt`
+export const kokoroFolder = (vh: string) => naturalFolder(vh, 'kokoro')
+export const installedMarker = (vh: string) => naturalMarker(vh, 'kokoro')
+export const voicesFile = (vh: string) => naturalVoicesFile(vh, 'kokoro')
+// The ears (Parakeet): installed beside Kokoro, and used by every listener once its install is done.
+export const parakeetFolder = (vh: string) => `${vh}/parakeet`
+export const parakeetMarker = (vh: string) => `${vh}/parakeet/installed.json`
+export const parakeetSetupArgv = (root: string, vh: string) => setupArgv(root, vh, 'parakeet')
 
 // `~/x` for a path in the home folder, as the person reads it.
 export const tilde = (path: string, home: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
 
-// The install, run by Node (the setup uses Node built-ins only), into the voice folder.
-export const setupArgv = (root: string, vh: string) => ['node', `${root}/engine/setup.mjs`, '--home', vh]
+// An engine's install, run by Node (the setup uses Node built-ins only), into the voice folder.
+export const setupArgv = (root: string, vh: string, engine: Natural | 'parakeet' = 'kitten') => ['node', `${root}/engine/setup.mjs`, '--engine', engine, '--home', vh]
 
-// Kokoro for one reply: the environment's Python, the reply on standard input. The script's file
+// A natural voice for one reply: the environment's Python, the reply on standard input. The script's file
 // comes right after the interpreter, so Claude Code's security mod reads what follows as the
 // script's data. With a flag there (`-I`), it took every argument and the reply for text handed
 // to Python to run, and refused Kokoro whenever one repeated a word of the model's own calls: the
 // voice of a `talk use af_heart` call, so its sample was read by the Mac voice.
 export const kokoroArgv = (root: string, vh: string, voice: string) => [`${vh}/kokoro/.venv/bin/python`, `${root}/engine/kokoro-say.py`, '--home', vh, '--voice', voice]
+export const kittenArgv = (root: string, vh: string, voice: string) => [`${vh}/kitten/.venv/bin/python`, `${root}/engine/kitten-say.py`, '--home', vh, '--voice', voice]
+export const naturalArgv = (engine: Natural, root: string, vh: string, voice: string) => (engine === 'kitten' ? kittenArgv : kokoroArgv)(root, vh, voice)
 
-// What `-I` did, set in Kokoro's environment: nothing on Python's path but its own (not the
+// What `-I` did, set in a natural voice's environment: nothing on Python's path but its own (not the
 // script's folder, not the user's site, not the host's PYTHONPATH or PYTHONHOME; Python reads an
 // empty variable as unset).
-export const KOKORO_ENV: Readonly<Record<string, string>> = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
+export const PYTHON_ENV: Readonly<Record<string, string>> = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
 
 // The last line a process wrote, to say why it failed.
 export const lastLine = (text: string) => String(text ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? ''
@@ -228,6 +253,42 @@ export function findKokoro(voices: readonly string[], wanted: string): string | 
   const w = wanted.trim().toLowerCase()
   return voices.find((v) => v === w) ?? voices.find((v) => v.split('_')[1] === w)
 }
+
+// Kitten's English voices, as its model card describes them: who they sound like, by gender.
+const KITTEN_KINDS: Readonly<Record<string, readonly [string, string]>> = {
+  eleanor: ['Female', 'somber historian'], martha: ['Female', 'weathered radio journalist'], serena: ['Female', 'gentle yoga instructor'],
+  iris: ['Female', 'hushed museum guide'], grace: ['Female', 'soothing nurse'], edith: ['Female', 'soft grandmother'],
+  diana: ['Female', 'stern military officer'], otis: ['Male', 'rumbling blues musician'], vincent: ['Male', 'hushed museum guide'],
+  max: ['Male', 'energetic sports announcer'], danny: ['Male', 'cheerful podcast host'],
+}
+
+// Kitten's voices, one per line of the voices file setup.mjs writes: lowercase names.
+export function kittenVoices(file: string): string[] {
+  return String(file ?? '').split('\n').map((v) => v.trim()).filter((v) => /^[a-z]+$/.test(v))
+}
+
+// Kitten's voices by gender, each with what it sounds like, in the model's order.
+export function listKitten(voices: readonly string[], current: string): string {
+  const named = (v: string) => `${v} (${KITTEN_KINDS[v]?.[1] ?? 'a voice'}${v === current ? ', current' : ''})`
+  return ['Female', 'Male', 'Other']
+    .map((g) => [g, voices.filter((v) => (KITTEN_KINDS[v]?.[0] ?? 'Other') === g)] as const)
+    .filter(([, vs]) => vs.length > 0)
+    .map(([g, vs]) => `${g}: ${vs.map(named).join(', ')}`)
+    .join('\n')
+}
+
+// What a Kitten voice is, in words: 'grace' → 'female, soothing nurse'.
+export const kittenKind = (voice: string) => (KITTEN_KINDS[voice] ? `${KITTEN_KINDS[voice]![0].toLowerCase()}, ${KITTEN_KINDS[voice]![1]}` : 'a voice')
+
+// A Kitten voice by its name, in any case: 'Grace' is grace.
+export function findKitten(voices: readonly string[], wanted: string): string | undefined {
+  const w = wanted.trim().toLowerCase()
+  return voices.find((v) => v === w)
+}
+
+// A natural voice's list, and finding a name in it.
+export const naturalVoices = (engine: Natural, file: string) => (engine === 'kitten' ? kittenVoices(file) : kokoroVoices(file))
+export const findNatural = (engine: Natural, voices: readonly string[], wanted: string) => (engine === 'kitten' ? findKitten(voices, wanted) : findKokoro(voices, wanted))
 
 // A Mac voice as `say -v ?` lists it: its name (spaces allowed) and its locale.
 export type MacVoice = { name: string; locale: string }
@@ -265,7 +326,7 @@ export function findMac(voices: readonly MacVoice[], wanted: string): MacVoice |
   return voices.find((v) => v.name.toLowerCase() === w) ?? voices.find((v) => short(v) === w && v.locale.startsWith('en_')) ?? voices.find((v) => short(v) === w)
 }
 
-// The line a newly picked voice says: 'bf_emma' → Emma, 'Eddy (English (US))' → Eddy.
+// The line a newly picked voice says: 'bf_emma' → Emma, 'grace' → Grace, 'Eddy (English (US))' → Eddy.
 export function sampleLine(voice: string): string {
   const name = voice.split(' (')[0]!.replace(/^[a-z]{2}_/, '')
   return `Hi, this is ${name.charAt(0).toUpperCase()}${name.slice(1)}. I'll read my replies to you from now on.`
@@ -358,13 +419,15 @@ export const RELAY = [
 
 // One listener, for one answer (--once), or while Claude works, for interruption words only and
 // the answer they open (--interrupt-only, spec D8): the relay, the app, the pauses, the state
-// folder, the session's own play folder (it plays this session's voice, never another's), and the
+// folder, the session's own play folder (it plays this session's voice, never another's), the
 // processes it follows besides the relay (Claude Code's, so a session that dies never leaves the
-// microphone on).
-export const relayArgv = (vh: string, p: Pauses, owner?: string, isWork = false, key?: string) => [
+// microphone on), and, once Parakeet is installed, the ears (`earsRoot`, the plugin's folder, which
+// holds the transcriber).
+export const relayArgv = (vh: string, p: Pauses, owner?: string, isWork = false, key?: string, earsRoot?: string) => [
   '/bin/sh', '-c', RELAY, 'grimoire-voice-listen', stateFolder(vh), listenApp(vh),
   '--once', ...(isWork ? ['--interrupt-only'] : []), '--pause', String(p.pause), '--open-pause', String(p.openPause), '--state', stateFolder(vh),
   ...(key ? ['--play', sessionPlay(vh, key)] : []), ...(owner ? ['--owner', owner] : []),
+  ...(earsRoot ? ['--parakeet', parakeetFolder(vh), '--parakeet-script', `${earsRoot}/engine/parakeet-hear.py`] : []),
 ]
 
 // ── the voice through the listener (spec D5) ──
@@ -374,8 +437,8 @@ export const relayArgv = (vh: string, p: Pauses, owner?: string, isWork = false,
 // reaches the recognizer as words. Each session has a play folder of its own, state/play/<session>/
 // (its listener plays from it alone, --play), and each reply a folder in it, its id the time it was
 // asked, so the newest sorts last: its words in `text` (what the listener takes for their echo), its
-// sentences as the voice makes them, played in name order, then `end`. Kokoro writes a wav a
-// sentence (--queue), the Mac voice one aiff for the whole reply (`say -o`), each under a dot name
+// sentences as the voice makes them, played in name order, then `end`. A natural voice writes a wav
+// a sentence or a line (--queue), the Mac voice one aiff for the whole reply (`say -o`), each under a dot name
 // first, so the listener never reads half a file.
 export const sessionPlay = (vh: string, key: string) => `${stateFolder(vh)}/play/${key}`
 export const playFolder = (vh: string, key: string, id: string) => `${sessionPlay(vh, key)}/${id}`
@@ -406,6 +469,7 @@ export const SAY_INTO = [
 ].join('\n')
 export const sayIntoArgv = (dir: string, voice?: string) => ['/bin/sh', '-c', SAY_INTO, 'grimoire-voice-say', dir, voice ?? '']
 export const kokoroQueueArgv = (root: string, vh: string, voice: string, dir: string) => [...kokoroArgv(root, vh, voice), '--queue', dir]
+export const naturalQueueArgv = (engine: Natural, root: string, vh: string, voice: string, dir: string) => [...naturalArgv(engine, root, vh, voice), '--queue', dir]
 
 // A sentence file, as the writers name them: never a dot name (one still being written).
 export const isSentence = (name: string) => !name.startsWith('.') && /\.(wav|aiff?|caf)$/i.test(name)

@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { FIXTURE_APP, NEEDS_DEPS, SIGMA, fixtureConfig, openSite, catalogOf, FIXTURE_MANIFEST, sigma, story, testPng, texts } from './support.mjs'
+import { FIXTURE_APP, NEEDS_DEPS, SIGMA, fixtureConfig, openSite, catalogOf, FIXTURE_MANIFEST, sigma, stateTreeHash, story, testPng, texts } from './support.mjs'
 
 const run = (args) => spawnSync(process.execPath, [SIGMA, ...args], { encoding: 'utf8' })
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } })
@@ -44,6 +44,9 @@ test('the changed files are those that differ from the ref, committed or not, an
   assert.throws(() => sigma.changedFiles(app, 'nope'), /^Error: git cannot compare with nope: /)
 })
 
+/** A state's tree as the code `side` draws it: the text says which, so a redrawn state's tree hash differs (spec D1). */
+const stateTree = (id, side) => ({ storyId: id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTText', testID: null, className: null, style: {}, text: `${id}@${side}`, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+
 /** A hub over the fixture app, captured once on iOS (both Pill stories and the tabs), its board built. `preview`: the sigma block's preview settings. */
 function writeHub(preview) {
   const hub = mkdtempSync(path.join(tmpdir(), 'sigma-recapture-'))
@@ -69,7 +72,7 @@ function writeHub(preview) {
   for (const entry of stories) {
     // The capture's journal: one result per story, stamped with the code version it was made from.
     json(`sigma/captures/mobile/results/ios/${entry.id}.json`, { ...entry, versionKey: 'v1' })
-    json(`sigma/captures/mobile/${entry.tree}`, { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+    json(`sigma/captures/mobile/${entry.tree}`, stateTree(entry.id, 'before'))
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
   }
@@ -90,7 +93,7 @@ const fakeCapture = (dir, calls) => async (args) => {
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
     writeFileSync(path.join(dir, 'results', 'ios', `${entry.id}.json`), JSON.stringify({ ...entry, versionKey: 'v2' }))
     mkdirSync(path.join(dir, 'trees', 'ios'), { recursive: true })
-    writeFileSync(path.join(dir, entry.tree), JSON.stringify({ storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } }))
+    writeFileSync(path.join(dir, entry.tree), JSON.stringify(stateTree(entry.id, 'after')))
   }
   const counts = { captured: redrawn.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...manifest, commit: 'beef', treeHash: 'tree2', dirty: true, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories: redrawn }))
@@ -147,8 +150,10 @@ test('a recapture captures only the states reached, keeps the others, records ea
         title: 'Molecules/ToggleTabs',
         name: 'First Active',
         via: ['components/molecules/toggle-tabs/toggle-tabs.tsx'],
+        // Both pictures are this feature's, kept in its capture folder; changed is the tree's say.
         before: { hash: 'tabs1', width: 4, height: 4 },
         after: { hash: 'tabs1-after', width: 4, height: 4 },
+        trees: { before: stateTreeHash(stateTree('molecules-toggletabs--first-active', 'before')), after: stateTreeHash(stateTree('molecules-toggletabs--first-active', 'after')) },
         status: 'captured',
         changed: true,
       },

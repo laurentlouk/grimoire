@@ -829,7 +829,7 @@ function findKokoro(env, script = KOKORO_SCRIPT) {
   const home = voiceHome(env)
   const marker = join(home, 'kokoro', 'installed.json')
   const python = join(home, 'kokoro', '.venv', 'bin', 'python')
-  if (!existsSync(marker) || !existsSync(python)) return { why: `Kokoro is not installed (no ${marker}): run /talk setup for the natural voices` }
+  if (!existsSync(marker) || !existsSync(python)) return { why: `Kokoro is not installed (no ${marker}): run /talk setup kokoro for its voices` }
   if (!existsSync(script)) return { why: `${script} is missing beside the engine` }
   let version = 'kokoro'
   let model = 'unreadable installed.json'
@@ -7411,4 +7411,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 34d01bdf0973666d6524bd4abac48a280995118d7eb1889f5a33b4815563e4ee · body 70bc3e500f81adf4b325890c3910678158bdad0367682625a7af790a011e979b · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d19b3be43151982481259cf62bcc65e2e334a15999c1629bc597f0b00b635077 · body 80a4aad5a00238547c51d3e6644d2ffe4ab897dc15b396737ab90d4dba9185c2 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

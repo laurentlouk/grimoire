@@ -39,7 +39,7 @@ export function findKokoro(env: NodeJS.ProcessEnv, script = KOKORO_SCRIPT): Koko
   const home = voiceHome(env)
   const marker = join(home, 'kokoro', 'installed.json')
   const python = join(home, 'kokoro', '.venv', 'bin', 'python')
-  if (!existsSync(marker) || !existsSync(python)) return { why: `Kokoro is not installed (no ${marker}): run /talk setup for the natural voices` }
+  if (!existsSync(marker) || !existsSync(python)) return { why: `Kokoro is not installed (no ${marker}): run /talk setup kokoro for its voices` }
   if (!existsSync(script)) return { why: `${script} is missing beside the engine` }
   let version = 'kokoro'
   let model = 'unreadable installed.json'

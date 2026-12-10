@@ -9,8 +9,8 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { NEEDS_DEPS, SIGMA, sigma } from './support.mjs'
-import { appRepo, fakeCapture, fakeGh, git, hubOver, readJson, stoppingCapture, writeCapture } from './gate-support.mjs'
+import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
+import { appRepo, fakeCapture, fakeGh, git, hubOver, readJson, stateTree, stoppingCapture, writeCapture } from './gate-support.mjs'
 
 const MAIN_AT = new Date('2026-12-03T09:30:00.000Z')
 const AT = new Date('2026-12-04T10:00:00.000Z')
@@ -39,7 +39,7 @@ async function prOnBaseline({ onMain = null, change = pillColour } = {}) {
   const { hub, dir, out } = hubOver(app)
   writeCapture(dir, app)
   await sigma.runHubBuild({ hub })
-  sigma.runBaseline({ hub, app: null, ref: 'main', now: () => MAIN_AT })
+  await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => MAIN_AT })
   const mainCommit = git(app, 'rev-parse', 'HEAD')
   git(app, 'checkout', '-qb', 'pill-colour')
   change(app)
@@ -50,8 +50,10 @@ async function prOnBaseline({ onMain = null, change = pillColour } = {}) {
 
 const ONLY_PILL_AND_TABS = '^(?:atoms-pill--time|molecules-toggletabs--first-active)$'
 const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
-/** A recorded state as the tests compare it: id, before, after, status, changed, and the files that reached it. */
-const recorded = (state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, state.status, state.changed, state.via]
+/** Which code drew a tree hash of the fixture's: `<id>@main` or `<id>@pr` (gate-support.mjs `stateTree`), else the hash itself. */
+const drawnBy = (id, hash) => (hash === null ? null : (['main', 'pr'].map((side) => `${id}@${side}`).find((label) => stateTreeHash(stateTree(id, label.slice(id.length + 1))) === hash) ?? hash))
+/** A recorded state as the tests compare it: id, which code drew its tree before and after, status, changed, and the files that reached it. */
+const recorded = (state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.status, state.changed, state.via]
 
 const gateOptions = (overrides) => ({
   app: null,
@@ -75,10 +77,18 @@ test('a PR on a baseline: only what it reaches is captured again, the board show
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), '--only', '^(?:atoms-pill--time|molecules-toggletabs--first-active)$', '--platform', 'ios']])
   assert.deepEqual(ghCalls.map((call) => call.cwd), [git(app, 'rev-parse', '--show-toplevel')])
-  // The Changed view: against main's baseline, before main's images, after the PR's.
+  // The Changed view: against main's baseline, changed by tree hash; main's pictures are not this
+  // feature's, so before has none, and after is the PR's picture.
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(
-    { at: record.at, since: record.since, baseline: record.baseline, files: record.files, states: record.states.map((state) => [state.id, state.before.hash, state.after.hash, state.changed]) },
+    record.states.map((state) => [state.id, state.before, state.after?.hash ?? null, 'canvas' in state]),
+    [
+      ['atoms-pill--time', null, 'atoms-pill--time@pr', false],
+      ['molecules-toggletabs--first-active', null, 'molecules-toggletabs--first-active@pr', false],
+    ],
+  )
+  assert.deepEqual(
+    { at: record.at, since: record.since, baseline: record.baseline, files: record.files, states: record.states.map((state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.changed]) },
     {
       at: '2026-12-04T10:00:00.000Z',
       since: mainCommit,
@@ -294,19 +304,55 @@ test('a capture that stops is resumed once in the same run, keeping what it took
 })
 
 test('a gate whose capture stops twice fails; the next run of the same code resumes it against the baseline: what it took is kept, not captured again', { skip: NEEDS_DEPS }, async () => {
-  const { app, hub, dir } = await prOnBaseline()
+  const { app, hub, dir, out } = await prOnBaseline()
   const args = captureArgs(hub, app, ONLY_PILL_AND_TABS)
   const first = []
   const failed = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, first, { stops: [1, 0] }) }) })
   assert.deepEqual([failed.status, failed.message], ['failed', 'mobile: the capture failed (exit 1): no stamp'])
   assert.deepEqual(first, [args, 'took atoms-pill--time', [...args, '--resume']])
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
+  // What the stopped capture took is in its feature's capture folder, never the baseline.
+  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 1, feature: 'pill-colour' })
+  assert.deepEqual(readdirSync(path.join(dir, 'images')), ['atoms-pill--time@pr.png'])
+  assert.equal(existsSync(path.join(out, 'baseline', 'mobile', 'images')), false)
   const second = []
   const report = await sigma.runGate({ hub, ...gateOptions({ capture: stoppingCapture(dir, app, second) }) })
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(second, [[...args, '--resume'], 'took molecules-toggletabs--first-active'])
   assert.deepEqual(readJson(path.join(dir, 'recaptures', 'latest.json')).states.map(recorded), [PILL_AT_PR, TABS_AT_PR])
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), BOTH_AT_PR)
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time@pr.png', 'molecules-toggletabs--first-active@pr.png'])
+})
+
+/** Every file under `dir` whose name ends in one of `extensions`, relative to it. */
+const filesEndingIn = (dir, extensions) => readdirSync(dir, { recursive: true }).map(String).filter((file) => extensions.some((extension) => file.endsWith(extension))).sort()
+
+test('after a gate run and a baseline refresh, the baseline holds no picture and no clip: trees and tree hashes only', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, out } = await prOnBaseline()
+  // The PR's capture takes pictures and a clip.
+  const withClip = (capture) => async (args) => {
+    const exit = await capture(args)
+    mkdirSync(path.join(dir, 'clips'), { recursive: true })
+    writeFileSync(path.join(dir, 'clips', 'atoms-pill--time@pr.mp4'), 'a clip')
+    return exit
+  }
+  const gate = await sigma.runGate({ hub, ...gateOptions({ capture: withClip(fakeCapture(dir, app, [])) }) })
+  assert.equal(gate.status, 'stamped', gate.message)
+  const base = path.join(out, 'baseline', 'mobile')
+  assert.deepEqual(filesEndingIn(base, ['.png', '.mp4']), [])
+  assert.deepEqual(filesEndingIn(dir, ['.mp4']), ['clips/atoms-pill--time@pr.mp4'])
+  // The PR merges; the refresh brings the baseline up to main.
+  git(app, 'checkout', '-q', 'main')
+  git(app, 'merge', '-q', '--no-ff', '-m', 'merge the change', 'pill-colour')
+  const refresh = await sigma.runBaselineRefresh({ hub, app: null, ref: 'main', lockWait: 0, lockDir: path.join(mkdtempSync(path.join(tmpdir(), 'sigma-refresh-lock-')), 'gate.lock'), pid: process.pid, capture: withClip(fakeCapture(dir, app, [], 'main2')), now: () => AT, log: () => {} })
+  assert.equal(refresh.status, 'done', refresh.message)
+  assert.deepEqual(filesEndingIn(base, ['.png', '.mp4']), [])
+  assert.deepEqual(readdirSync(base).sort(), ['baseline.json', 'catalog.json', 'manifest.json', 'results', 'tree-hashes.json', 'trees'])
+  // The tree hashes are main's after the merge.
+  assert.deepEqual(readJson(path.join(base, 'tree-hashes.json')), {
+    'ios/atoms-pill--time': stateTreeHash(stateTree('atoms-pill--time', 'main2')),
+    'ios/molecules-toggletabs--first-active': stateTreeHash(stateTree('molecules-toggletabs--first-active', 'main2')),
+  })
 })
 
 test('a stopped capture is started over, not resumed, once the capture config changed: the journal does not say which config took a state', { skip: NEEDS_DEPS }, async () => {
@@ -514,8 +560,10 @@ test('a file the PR adds that no state reaches and that may still change what re
     ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
     ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
   ])
-  // Before is main's image, there for the board to show.
-  assert.ok(existsSync(path.join(dir, 'images', 'atoms-pill--time@main.png')))
+  // main's pictures are set aside under its feature, for the refresh to delete; the PR's are the ones in place.
+  assert.deepEqual(readdirSync(path.join(dir, 'features', 'main', 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main.png'])
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time@pr.png', 'molecules-toggletabs--first-active@pr.png'])
+  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 1, feature: 'pill-colour' })
 })
 
 test('a PR that modifies a file no captured state is known to reach (package.json) is captured whole, saying why; docs and repo meta never force it', { skip: NEEDS_DEPS }, async () => {
@@ -548,7 +596,7 @@ test('a PR that modifies a file no captured state is known to reach (package.jso
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(record.baseline, { ref: 'main', commit: mainCommit, at: '2026-12-03T09:30:00.000Z' })
   assert.deepEqual(record.files, ['.gitignore', 'README.md', PILL, 'package.json'])
-  assert.deepEqual(record.states.map((state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, state.changed]), [
+  assert.deepEqual(record.states.map((state) => [state.id, drawnBy(state.id, state.trees.before), drawnBy(state.id, state.trees.after), state.changed]), [
     ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', true],
     ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', true],
   ])

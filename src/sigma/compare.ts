@@ -4,9 +4,10 @@
 //
 //  A capture folder holds `manifest.json` (one record per story and platform), the tree each
 //  record names, and the catalog at `site/data/catalog.json` (or `catalog.json`). Two captures
-//  are equal when they show the same stories, images, trees, platforms and catalog. What a run
-//  stamps on its output is not content and is ignored: the commit, the tree hash, the dirty
-//  flag, the version key, timings, and where a tree file sits.
+//  are equal when they show the same stories, trees, platforms and catalog. "Changed" means a
+//  tree changed, never its pixels (spec D1): a story's picture is not compared, and a baseline
+//  keeps none. What a run stamps on its output is not content and is ignored: the commit, the tree
+//  hash, the dirty flag, the version key, timings, the picture, and where a tree file sits.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -23,7 +24,7 @@ export type Explanation = { section: string; key: string; reason: string }
 type Story = JsonObject & { id: string; platform: string; image: Json; tree: string | null }
 type Manifest = { stories: Story[]; platforms: JsonObject }
 
-/** Story fields a run stamps, never content: compared elsewhere (image, tree) or not at all. */
+/** Story fields a run stamps, never content: compared elsewhere (tree) or not at all (image: pixels never decide). */
 const STORY_SKIP = new Set(['image', 'tree', 'durationMs', 'versionKey', 'capturedAt'])
 /** Platform fields that measure the run, not what it captured. */
 const PLATFORM_SKIP = new Set(['seconds', 'clipSeconds'])
@@ -147,7 +148,6 @@ export function compareCaptures(referenceDir: string, captureDir: string): Diffe
     const other = capture.stories.find((candidate) => storyKey(candidate) === storyKey(story))
     return other === undefined ? [] : [[story, other] as const]
   })
-  const images = shared.flatMap(([a, b]) => changes('images', storyKey(a), a.image, b.image))
   const trees = shared.flatMap(([a, b]): Difference[] => {
     if (a.tree === null || b.tree === null) return []
     const ours = readTree(referenceDir, a)
@@ -171,7 +171,7 @@ export function compareCaptures(referenceDir: string, captureDir: string): Diffe
   } else if (theirCatalog !== null) {
     catalog = [{ section: 'catalog', kind: 'extra', key: 'catalog.json' }]
   }
-  return [...stories, ...images, ...trees, ...platforms, ...catalog]
+  return [...stories, ...trees, ...platforms, ...catalog]
 }
 
 /** The reason a difference is explained by, or null. */

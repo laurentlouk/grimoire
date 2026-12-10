@@ -304,7 +304,7 @@ try {
     { type: 'seal', repo: 'app', ok: false, already: false, step: 'view', round: 1 },
     { type: 'seal', repo: 'app', ok: true, already: false, step: null, round: 2 },
     { type: 'seal', repo: 'web', ok: true, already: true, step: null, round: 1 },
-    // the opt-in auto-merge at the run's end (0.93.0): queued, merged at once, refused, held
+    // the opt-in auto-merge at the run's end (0.96.0): queued, merged at once, refused, held
     { type: 'automerge', repo: 'site', status: 'queued', url: 'https://example.invalid/pr/7', method: 'merge', head: 'b'.repeat(40) },
     { type: 'automerge', repo: 'web', status: 'merged', url: 'https://example.invalid/pr/9', method: 'squash', head: 'c'.repeat(40) },
     { type: 'automerge', repo: 'app', status: 'refused', url: 'https://example.invalid/pr/8', method: 'merge', step: 'checks', reason: 'the base branch requires no CI check' },

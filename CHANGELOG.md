@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.93.0 — the loop queues the merge of a repo that opted in: GitHub merges its PR once the required checks pass
+## 0.96.0 — the loop queues the merge of a repo that opted in: GitHub merges its PR once the required checks pass
 
 `repos[].autoMerge: "all"` was read by the `review` skill only. The loop stopped at a ready PR, so an unattended factory waited on a person for every merge. Now, at the end of a run, the loop queues `gh pr merge --auto` on the ready PR of each repository that opted in. GitHub merges it once the base branch's required checks pass, and never before.
 
@@ -12,7 +12,80 @@
 - **Unchanged:** off by default. `"explore"` is still the `review` skill's alone. A person merges every `crystallize` PR.
 - **Docs:** the loop's README (the repo fields, the result, the end of a run), `orchestrate`, `review`, `setup`, `land`, `factory` and the hydrate brief. PRs now merge in the order their CI finishes, so a merge-order rule between repositories needs a required check that enforces it.
 
-**Tests:** `workflows/tests/auto-merge-0930.test.mjs` (new, 92 checks) runs the engine and the real script in a git sandbox with a fake `gh`, under bash, zsh and dash. It covers the step and its order, the method, no step when off or `"explore"`, the holds (the cross-repo check, a halt, open work after a replan), a missing receipt, and each refusal: no required check, an empty required list, a draft, another branch's PR, an uncertified head, a head that only shares the certified commit's prefix, a closed PR, a merge GitHub would make before the required checks passed, and a refused merge. It also covers classic protection and a PR that merges at once. The fake `gh` in `support/script-harness.mjs` learns `pr merge`, `pr checks` and the branch rules API. `scripts/render-logs.test.mjs` gains the four kinds of `automerge` line. Each check fails on 0.88.1.
+**Tests:** `workflows/tests/auto-merge-0960.test.mjs` (new, 92 checks) runs the engine and the real script in a git sandbox with a fake `gh`, under bash, zsh and dash. It covers the step and its order, the method, no step when off or `"explore"`, the holds (the cross-repo check, a halt, open work after a replan), a missing receipt, and each refusal: no required check, an empty required list, a draft, another branch's PR, an uncertified head, a head that only shares the certified commit's prefix, a closed PR, a merge GitHub would make before the required checks passed, and a refused merge. It also covers classic protection and a PR that merges at once. The fake `gh` in `support/script-harness.mjs` learns `pr merge`, `pr checks` and the branch rules API. `scripts/render-logs.test.mjs` gains the four kinds of `automerge` line. Each check fails on 0.88.1.
+
+## 0.95.0 — Sigma: changed means the tree changed; pictures are kept only during a feature, never in main's baseline
+
+A state counted as changed when its picture's bytes differed, and main's baseline kept every picture and clip. Now "changed" is the tree hash `sigma init` records, and main keeps no picture (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D1; issue #251, slice 2 of 7).
+
+- **Changed means the tree hash changed**, in the gate, `sigma compare`, a recapture and a preview. The hash is slice 1's: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts as changed. One function reads those bytes for every caller (`canvas/hash.ts`). `sigma init` now uses it too, through the writer's input (`canvas/input.ts`).
+- **The baseline keeps trees and tree hashes, no picture and no clip.** `sigma baseline` and `--refresh` write `tree-hashes.json`, read with main's bytes. They no longer copy `images/` or `clips/`, and restoring a baseline leaves the feature's pictures alone.
+- **The Changed record** gains `trees: { before, after }` per state. `before` and `after` are pictures only where the capture folder keeps one. When there is no before picture, `canvas` names the state's file in the app's canvas. The gate's before is the baseline's recorded hash. A recapture's before is the hash `sigma.json` holds, else its tree's before the capture.
+- **A recapture or a preview rewrites the app's canvas only where its trees changed** (`canvas/rewrite.ts`). The writer draws the app again, with the commit and time `sigma.json` names. Only the files whose bytes differ are written, a file no longer drawn is removed, and `sigma.json` goes last. The report gains `canvas`: the changed states and the files written and removed. An app with no `sigma.json` is left as it is.
+- **Pictures belong to the feature that took them** (`capture/pictures.ts`). A feature is the app repo's branch, the name the gate already publishes a PR's board under; a detached HEAD is `detached-<commit>`. While a feature captures, its pictures and clips are in the capture folder's `images/` and `clips/`, and `pictures.json` names it. When another feature captures, they move to `features/<branch>/`, ready for slice 3's refresh to delete. A stopped capture's pictures stay with its feature, so `--resume` works as before.
+- **The board shows "No picture kept: see the app canvas"** where a before picture was, with the state's canvas path. The badge "new" now means the state had no tree before. The screens and story views show the same note in place of a broken image. Crops, the web catalog, the MCP element crop and `align` skip a picture that is not there.
+- **`sigma compare`** no longer has an `images` section: trees decide.
+
+**Tests:** 
+- `init.test.mjs` gains three tests:
+  - a one-component change after init: exactly the files whose bytes differ are written, `sigma.json` changes by that state's hash alone, a home screen with the same tree is untouched, and a second run writes nothing;
+  - a texture replaced under the same name, with the same tree, counts as changed and rewrites its copy;
+  - a feature's pictures moved aside by name when another branch captures, then put back.
+- `gate.test.mjs` gains a gate run and a refresh after which the baseline holds no `.png` and no `.mp4`. Its stopped-capture test now also checks that the stopped capture's pictures stay in the feature's folder.
+- `gate-board.test.mjs` gains the Changed view with no before picture, and the story and screens views when a picture is gone.
+- The gate, baseline, recapture and compare tests are now written in tree hashes. Their fakes draw a tree per code (`<id>@main`, `<id>@pr`), and the expected hashes are computed in the tests themselves.
+
+## 0.94.0 — grimoire-voice's natural voice is Grace, from KittenTTS 2 Mini; Kokoro stays one command away
+
+The natural voice that reads replies is now Grace, one of the 11 English voices of KittenTTS 2 Mini (KittenML, Apache 2.0). It is a smaller model than Kokoro: about 300 MB installed against 430, and an 80 MB model against 310. grimoire-voice 0.4.0 runs it with code of its own.
+
+- **`/talk setup`** offers Kitten, into `~/.claude/grimoire-voice/kitten`. Someone Kokoro already reads to is asked once whether to switch; "No, keep Kokoro" keeps it, and is not asked again. A no from before this release asks nothing.
+- **`/talk setup kokoro`** installs Kokoro beside it, its 54 voices, and makes it read. grimoire's video engine still speaks with Kokoro, and its hint now names this command.
+- **`/talk use`** switches between the two once both are installed: `/talk use bf_emma` (or `emma`) to Kokoro, `/talk use grace` back to Kitten. `/talk voices` lists the voices of the one that reads, Kitten's by gender with what each sounds like (grace, a soothing nurse), and says when the other is installed too. Each engine keeps its own voice (`voice`, `kittenVoice`).
+- **`engine/setup.mjs --engine kitten`**, the default now: `uv`, Python 3.13 with numpy, onnxruntime, misaki 0.9.4, num2words and spaCy 3.8.21, and spaCy's small English model from its wheel, pinned by SHA-256. Then six files from the model's repository at one pinned commit, each checked against its size and SHA-256; two are renamed on the way in (`from`). The install is proved by the runner itself (`--check`): it says a word, spells a word no dictionary has, and lists the voices.
+- **`engine/kitten-say.py`** is grimoire's own runner:
+  - it writes links, emails, times ("9 a.m.", "10:30 pm"), versions, units, decimals and a few symbols out in words, and splits sentences without stopping after a title (Mr., Dr.);
+  - the English lexicon turns each sentence into phonemes; a word it lacks goes to a pronouncing dictionary, then to a tiny speller model, one encoder and one decoder layer run in numpy from its weights;
+  - the phonemes are folded onto the model's alphabet;
+  - the first sentence is made alone, so the voice starts soon; the rest is read as one flow, in lines of up to 350 phonemes, as the model was trained;
+  - each line's silence is trimmed by the model's own timing of its phonemes.
+
+  It plays with `afplay`, or writes the lines for the listener to play (`--queue`), as Kokoro's runner does. `--out` writes a wav, and `--phonemes` prints what the model would be given.
+- **Checked against the model's own pipeline**: the speller gave the same phonemes on 23 hard words, the phonemes matched on 9 of 10 test sentences (the tenth reads "1,234" in words), and one sentence's sound matched (correlation 0.992). On an M1 Max the model loads in about 2.5 s, a first sentence takes 0.7 s, and the rest of a short reply 1.1 s.
+- **Tests**:
+  - `hooks/register.test.tsx` (119): Kitten installed on a yes, with its argv and runner; the switch question for a Kokoro user, and its no; `/talk voices` and `/talk use` across the two engines; `/talk setup kokoro` asked, installed, refused and failed; `/talk setup` switching back without a download; the voice list's helpers.
+  - `engine/setup.test.mjs` (15): Kitten's install in a faked world, its files fetched from their paths and renamed, its check failing it, and its pins.
+  - `engine/kitten-say.test.mjs` (4, with `GRIMOIRE_VOICE_TEST_KITTEN`): the text rules, the phonemes, a reply made into a wav, and an unknown voice, against a real install.
+
+## 0.93.0 — grimoire-voice writes down your answers with Parakeet, on your Mac; and `/talk off` no longer stops Claude's work
+
+Apple's on-device recognizer wrote answers down with mistakes: names, technical words, a swallowed word. grimoire-voice 0.3.0 adds a second pass, opt-in. Once you pause, the answer's sound goes to NVIDIA's Parakeet TDT 0.6B v3 (CC BY 4.0), run on the Mac, and its text is sent in place of Apple's.
+
+| Said | Apple heard | Parakeet wrote |
+| --- | --- | --- |
+| …and open a pull request on GitHub. | …and open a pool request on GitHub | …and open a pull request on GitHub. |
+| Run npm test, then rebase the branch on main… | …then replace the branch on Main… | Run NPM test, then rebase the branch on main… |
+| Ask the reviewer scout to check the diff, and crystallize the lessons after the PR merges. | Ask the review of scout to check the deaf and crystallize the lessons to the PR merges | the sentence, word for word |
+| …then we can ship the listener. | …then we can ship the listener. | …then we can chip the listener. |
+
+On an M1 Max, the models load in about 0.7 s, and each answer is written down in 0.4 to 1.2 s. Parakeet misses too ("chip", "Paragate" for Parakeet), but less often, and it punctuates.
+
+- **`/talk setup parakeet`** asks before it downloads the model, an 8-bit ONNX conversion of about 640 MB, into `~/.claude/grimoire-voice/parakeet`. A no keeps nothing. Once installed, it says where.
+- **`engine/setup.mjs --engine parakeet`** installs it as it installs Kokoro: `uv`, Python 3.13 with numpy 2.5.5 and onnxruntime 1.32.0, and four files from one pinned commit, each checked against a pinned size and SHA-256. It then loads the models and writes down a second of silence before it marks the install done. The engines are a table (`ENGINES`). Kokoro's install is unchanged.
+- **`engine/parakeet-hear.py`** is grimoire's own transcriber: the model's three graphs (features, encoder, decoder and joint) on onnxruntime, decoded greedily as a token-and-duration transducer in numpy. `--serve` answers one wav a line, with when the last word ends (`end`, from its last piece with a letter or digit). `--check` proves an install, and it logs only timings.
+- **The listener** (`--parakeet DIR --parakeet-script PATH`) keeps each answer's sound from 4 s before its first words. At the pause it hands that sound to the transcriber, and it sends Parakeet's text under the same rules as Apple's (`refined`):
+  - the echo of Claude's voice is taken out (`stripEcho`, moved out of `withoutEcho`);
+  - an interruption's words are kept from the interruption word on;
+  - fillers alone send nothing.
+- **Apple's words are the fallback**: Parakeet missing, failing, over its time (4 s plus half the answer, 15 s at most), or writing nothing. Answers are still sent in the order they were heard. While Claude works, the transcriber starts only at an interruption. A late answer to a request that timed out is dropped: only a failure of the transcriber itself turns the ears off. A write to a transcriber that ended no longer ends the listener (SIGPIPE ignored).
+- **The plugin** passes the ears to every listener once `parakeet/installed.json` exists.
+- **The pause follows Parakeet's words too** (`pauseReached`, `holdFor`). Apple's recognizer runs in American English, and in French its words stop changing while you still speak, so its pause cut French answers. Now Parakeet writes the answer down at that pause. If its last word is less than the pause old, minus a second, the answer waits until it is, and is checked again. New words from Apple end the wait. The text of the last check is the one sent, so an answer is written down once. Two minutes of answer always send.
+- **`/talk` runs at once mid-turn** (`immediate: true`). It used to wait for the turn's end, and a client could stop the turn to run it, so `/talk off` stopped Claude's work along with the voice. Now `/talk off` turns the voice and the microphone off, and Claude goes on.
+- **Tests**:
+  - `hooks/register.test.tsx` (113): `/talk` registered immediate; `/talk setup parakeet` asked, installed with its progress, said once, then passed to the next listener; a no that keeps nothing; a failed install that says why and keeps Apple's words; the listener's arguments with the ears.
+  - `engine/setup.test.mjs` (12): the ears' install in a faked world, the models' load failing it, an unknown engine refused, and the pins.
+  - `voice-listen --selftest` (87): `refined` on echo, interruptions, fillers and French; the wav header; the transcriber's lines, where a late answer to a request that timed out is dropped and leaves the ears on, and the last word's end; and `holdFor`'s table.
+  - `listen/tests/run.sh` gains `ears` (never held), `ears-missing`, `ears-talkover`, `ears-work` and `ears-french` (a French sentence sent whole, after one wait), skipped without an install, except `ears-missing`.
 
 ## 0.92.0 — sigma init: each app's components and screens written as Claude Design files in git, no picture kept
 

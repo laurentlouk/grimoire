@@ -48,8 +48,8 @@ export type WebCatalogOptions = {
   toolchain: WebToolchain
   manifest: Manifest
   treeOf: (story: ManifestStory) => CollectedTree | null
-  /** The bytes of `images/<hash>.png`. */
-  imageOf: (hash: string) => Buffer
+  /** The bytes of `images/<hash>.png`; null when the capture folder keeps no such picture (main keeps none, spec D1). */
+  imageOf: (hash: string) => Buffer | null
 }
 
 /** One instance of a component on a page: the elements it drew. */
@@ -113,11 +113,12 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
   }
 
   const captured = manifest.stories.filter((story) => story.platform === 'web' && story.status === 'captured' && story.image !== null).sort((a, b) => byCodePoint(a.id, b.id))
-  const rasters = new Map<string, Raster>()
-  const rasterOf = (hash: string): Raster => {
+  const rasters = new Map<string, Raster | null>()
+  const rasterOf = (hash: string): Raster | null => {
     let raster = rasters.get(hash)
     if (raster === undefined) {
-      raster = decodePng(options.imageOf(hash))
+      const bytes = options.imageOf(hash)
+      raster = bytes === null ? null : decodePng(bytes)
       rasters.set(hash, raster)
     }
     return raster
@@ -154,8 +155,10 @@ export const buildWebCatalog = (options: WebCatalogOptions): Catalog => {
       const boxes = nodes.flatMap((node): Box[] => (node.box !== null && node.box.width > 0 && node.box.height > 0 ? [node.box] : []))
       if (boxes.length === 0 || inside.size === 0) continue
       const crop = cropAround(union(boxes), frame, tree.window.scale)
-      const pixels = cropRaster(rasterOf(story.image.hash), cropPixels(crop, rasterOf(story.image.hash)))
-      const key = `${sha(Buffer.from(pixels.rgba))}:${sha(JSON.stringify(tops.map(lookOf)))}`
+      // No picture kept: the look alone tells variants apart.
+      const raster = rasterOf(story.image.hash)
+      const pixels = raster === null ? 'no picture' : sha(Buffer.from(cropRaster(raster, cropPixels(crop, raster)).rgba))
+      const key = `${pixels}:${sha(JSON.stringify(tops.map(lookOf)))}`
       const known = looks.get(entry) ?? []
       let look = known.find((candidate) => candidate.key === key)
       if (look === undefined) {

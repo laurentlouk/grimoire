@@ -36,6 +36,12 @@ export const STORY_IDS = ['atoms-pill--time', 'molecules-toggletabs--first-activ
 /** The title and name of each story a test's app may have. */
 const TITLES = { 'atoms-pill--time': ['Atoms/Pill', 'Time'], 'molecules-toggletabs--first-active': ['Molecules/ToggleTabs', 'First Active'], 'atoms-badge--default': ['Atoms/Badge', 'Default'] }
 
+/**
+ * A state's tree as a capture of the code `suffix` draws it: its text says which, so a PR's tree
+ * differs from main's (a state changed means its tree hash did, spec D1).
+ */
+export const stateTree = (id, suffix) => ({ storyId: id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTText', testID: null, className: null, style: {}, text: `${id}@${suffix}`, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+
 /** One captured iOS story, its image named `hash`. */
 const captured = (id, hash) => {
   const [title, name] = TITLES[id]
@@ -44,14 +50,18 @@ const captured = (id, hash) => {
   return entry
 }
 
-/** Writes a capture of the two stories into `dir`, as made from the app repo's HEAD, each image `<id>@<suffix>`. */
+/**
+ * Writes a capture of the two stories into `dir`, as made from the app repo's HEAD, each image
+ * `<id>@<suffix>`, its pictures the app branch's (capture/pictures.ts), as a capture there marks them.
+ */
 export function writeCapture(dir, app, { suffix = 'main', versionKey = 'v1' } = {}) {
+  json(path.join(dir, 'pictures.json'), { version: 1, feature: git(app, 'rev-parse', '--abbrev-ref', 'HEAD') })
   const stories = STORY_IDS.map((id) => captured(id, `${id}@${suffix}`))
   const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
   for (const entry of stories) {
     json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey })
-    json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+    json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [0, 0, 255, 255]))
   }
@@ -99,7 +109,7 @@ export const fakeCapture = (dir, app, calls, suffix = 'pr', stories = STORY_IDS)
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
     json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: `v-${suffix}` })
-    json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+    json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
   }
   const counts = { captured: shot.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories: shot })
@@ -140,7 +150,7 @@ export const stoppingCapture = (dir, app, calls, { stops = [], suffix = 'pr', st
       mkdirSync(path.join(dir, 'images'), { recursive: true })
       writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
       json(file, { ...entry, versionKey })
-      json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: { width: 4, height: 4, scale: 1, fontScale: 1 }, root: { type: 'RCTView', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 4, height: 4 }, children: [] } })
+      json(path.join(dir, entry.tree), stateTree(entry.id, suffix))
       calls.push(`took ${id}`)
       taken += 1
     }

@@ -4,19 +4,24 @@
 // talk (the replies are spoken, then the Mac listens for the answer and sends it as the user's words).
 export type VoiceMode = 'off' | 'read' | 'talk'
 
-// What speaks: Kokoro, the natural voice, once it is installed; the Mac's own voice (`say`) before,
-// and for any reply Kokoro cannot make.
-export type VoiceEngine = 'kokoro' | 'say'
+// What speaks: a natural voice once it is installed, Kitten (the default) or Kokoro; the Mac's own
+// voice (`say`) before, and for any reply the natural voice cannot make.
+export type VoiceEngine = 'kitten' | 'kokoro' | 'say'
 
 // What $.store holds for every session (each key absent until it is first set).
 export type VoiceStore = {
   engine: VoiceEngine
   // Kokoro's voice (af_heart until the user picks another)
   voice: string
+  // Kitten's voice (grace until the user picks another)
+  kittenVoice: string
   // the Mac voice's exact name (the system's default voice until the user picks one)
   macVoice: string
-  // the answer to the first-time question about the Kokoro download; after a no it is never asked
-  // again, and /talk setup asks on demand
+  // the answer to the first-time question about the natural voice's download (Kitten); after a no it
+  // is never asked again, and /talk setup asks on demand
+  kittenAnswer: 'yes' | 'no'
+  // the answer to that question when it offered Kokoro (before Kitten): a no is kept, and Kitten is
+  // not asked about either
   kokoroAnswer: 'yes' | 'no'
   // seconds of pause that send an answer (2.5 until set), and when the sentence is left open (5)
   pause: number
