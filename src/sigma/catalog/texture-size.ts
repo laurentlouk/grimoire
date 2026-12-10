@@ -1,5 +1,20 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
+
+/** Whether `relative` climbs out of the folder it is relative to. */
+const climbsOut = (relative: string): boolean => relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+
+/**
+ * Whether `file` (absolute, or from `root`) is inside `root`: by its path (no `..` out of it), and,
+ * when it exists, where its links lead (a link to a file outside is outside). What the canvas copies
+ * or hashes from an app is only ever the app's own.
+ */
+export const insideApp = (root: string, file: string): boolean => {
+  const at = path.resolve(root, file)
+  if (climbsOut(path.relative(path.resolve(root), at))) return false
+  if (!existsSync(at)) return true
+  return !climbsOut(path.relative(realpathSync(root), realpathSync(at)))
+}
 
 /** Every file under `dir`, by path. */
 const filesUnder = (dir: string): string[] =>
@@ -51,8 +66,11 @@ export const textureSizeIn = (appRoot: string, assetsDir: string): ((file: strin
 /** Where a bundled image lives under `<appRoot>/<assetsDir>/`, by its file name (`texturesUnder`'s file); null when it is not there. */
 export const texturePathIn = (appRoot: string, assetsDir: string, name: string): string | null => texturesUnder(path.join(appRoot, assetsDir)).get(name)?.file ?? null
 
-/** Folders a bundled image is never looked for in: dependencies, native projects, builds, dot folders. */
-const NOT_THE_APPS = new Set(['node_modules', 'ios', 'android', 'build', 'dist', 'Pods', '.git', '.expo', '.cache', '.next', '.turbo'])
+/**
+ * Folders a bundled image or a font is never looked for in: dependencies, native projects, builds,
+ * and the dot folders of tools (`.git`, `.expo`, caches). The app's own dot folders (`.storybook`) are.
+ */
+export const NOT_THE_APPS: ReadonlySet<string> =new Set(['node_modules', 'ios', 'android', 'build', 'dist', 'Pods', '.git', '.expo', '.cache', '.next', '.turbo'])
 
 /** Every file under `dir` but in the folders `NOT_THE_APPS` names, by path. A dot folder the app keeps (`.storybook`) is looked in. */
 const appFilesUnder = (dir: string): string[] =>
@@ -90,21 +108,23 @@ export const bundledImageFinder = (appRoot: string, assetsDir: string): ((asset:
     if (header.length < 8) return { file: found.file, width: 0, height: 0 }
     return { file: found.file, width: header.readUInt32BE(0) / found.density, height: header.readUInt32BE(4) / found.density }
   }
+  const own = (files: readonly string[]): string[] => files.filter((file) => insideApp(appRoot, file))
   return (asset) => {
     const [name] = densityOf(asset.file)
     const looked: string[] = []
-    if (asset.dir !== undefined && asset.dir !== '') {
+    // A folder out of the app (`../..`) is never looked in: its address names it, the app does not hold it.
+    if (asset.dir !== undefined && asset.dir !== '' && insideApp(appRoot, asset.dir)) {
       const dir = path.resolve(appRoot, asset.dir)
       looked.push(path.relative(appRoot, dir) || '.')
-      const direct = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(dir, entry.name)) : []
-      const inDir = byRequiredName(direct).get(name)
+      const direct = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() || entry.isSymbolicLink()).map((entry) => path.join(dir, entry.name)) : []
+      const inDir = byRequiredName(own(direct)).get(name)
       if (inDir) return sized(inDir)
     }
-    assets ??= byRequiredName(filesUnder(path.join(appRoot, assetsDir)))
+    assets ??= byRequiredName(own(filesUnder(path.join(appRoot, assetsDir))))
     looked.push(assetsDir)
     const inAssets = assets.get(name)
     if (inAssets) return sized(inAssets)
-    anywhere ??= byRequiredName(appFilesUnder(appRoot))
+    anywhere ??= byRequiredName(own(appFilesUnder(appRoot)))
     const inApp = anywhere.get(name)
     if (inApp) return sized(inApp)
     return `not found in the app: looked in ${looked.join(', ')} and the app's other folders (not node_modules, ios, android, build, dist, .git)`

@@ -26,6 +26,12 @@ export const MAX_CDN_IMAGE_BYTES = 8 * 1024 * 1024
 /** An image of the asset CDN, read: its bytes and its extension by content (`png`, `jpg`, `gif`, `webp`). */
 export type CdnImage = { bytes: Buffer; ext: string }
 
+/**
+ * A bundled image's key in `CanvasInput.assets`: its folder and its file (`src/media/logo.png`), or
+ * its file alone when its address named no folder. Two images of one name in two folders stay two.
+ */
+export const bundledAssetKey = (asset: { file: string; dir?: string }): string => (asset.dir === undefined || asset.dir === '' ? asset.file : `${asset.dir}/${asset.file}`)
+
 export type CanvasInput = {
   /** The app's name in the sigma block. */
   app: string
@@ -44,7 +50,7 @@ export type CanvasInput = {
   routesDir: string
   /** The library's level folders, in order: the system's groups follow them. */
   levels: readonly string[]
-  /** Each bundled image the trees name, by its file name: its bytes and size in points, or why it is not drawn (the folders looked in). */
+  /** Each bundled image the trees name, by its folder and file (`bundledAssetKey`): its bytes and size in points, or why it is not drawn (the folders looked in). */
   assets: ReadonlyMap<string, { bytes: Buffer; width: number; height: number } | string>
   /** Each font file the catalog declares (from the app root): its bytes, or why it is not copied (missing, past `MAX_FONT_BYTES`). */
   fonts: ReadonlyMap<string, Buffer | string>

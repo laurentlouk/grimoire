@@ -57,13 +57,15 @@ export type BundledAsset = {
  */
 export type SvgAttributes = { [name: string]: string | number | GradientStop[] }
 
-/** A text input's hint and value, as its props gave them. */
+/** A text input's hint and value, as its props gave them. A secure input keeps only `length`, never its characters. */
 export type TextInputState = {
   placeholder?: string
   placeholderTextColor?: string
-  /** `value`, or the text the input holds when it has no `value`. */
+  /** `value`, or the text the input holds when it has no `value`. Never kept for a secure input. */
   value?: string
   defaultValue?: string
+  /** A secure input's number of characters: the dots it shows. */
+  length?: number
   secureTextEntry?: boolean
   multiline?: boolean
 }

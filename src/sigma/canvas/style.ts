@@ -46,6 +46,17 @@ export const fontExtentOf = (bytes: Buffer): number | null => {
   return (bytes.readInt16BE(hhea + 4) - bytes.readInt16BE(hhea + 6)) / units
 }
 
+/**
+ * The catalog's fonts as the canvas matches text to them, each with its extent read from its bytes
+ * (`fontsRead`, by file): the one list the writer draws with and the tree hash reads.
+ */
+export const canvasFacesOf = (fonts: readonly Omit<CanvasFontFace, 'extent'>[], fontsRead: ReadonlyMap<string, Buffer | string>): CanvasFontFace[] =>
+  fonts.map((font) => {
+    const bytes = fontsRead.get(font.file)
+    const extent = bytes instanceof Buffer ? fontExtentOf(bytes) : null
+    return { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs, ...(extent === null ? {} : { extent }) }
+  })
+
 /** What a node is drawn as. */
 export type DrawnNode = {
   css: CssDeclaration[]
@@ -249,10 +260,13 @@ const dcUnitGradient = (gradient: CollectedGradient & { kind: 'linear' }): strin
 
 /**
  * A fill gradient as a CSS background image. On iOS, a linear one in the element's unit square is
- * drawn stretched with it (`dcUnitGradient`); elsewhere, as a CSS angle.
+ * drawn stretched with it (`dcUnitGradient`), along one side too: CAGradientLayer blends its colours
+ * unpremultiplied, as an svg gradient does, so a stop at `transparent` darkens the way it does on the
+ * device (a CSS gradient fades it premultiplied). Elsewhere, as a CSS angle.
  */
 export const gradientCss = (gradient: CollectedGradient, platform: 'ios' | 'android' | null = null): string => {
   if (gradient.kind === 'linear' && gradient.units !== 'userSpaceOnUse' && gradient.transform === null) {
+    if (platform === 'ios') return dcUnitGradient(gradient as CollectedGradient & { kind: 'linear' })
     const [x1, y1, x2, y2] = [gradient.x1, gradient.y1, gradient.x2, gradient.y2].map(dcFraction) as [number, number, number, number]
     // Along one side, the box's stretch changes nothing: a CSS gradient, its stops where the points put them.
     if ((x1 === x2) !== (y1 === y2)) {
@@ -260,7 +274,6 @@ export const gradientCss = (gradient: CollectedGradient, platform: 'ios' | 'andr
       if (from === 0 && to === 1) return `linear-gradient(${angle}deg, ${dcStopsOf(gradient)})`
       return `linear-gradient(${angle}deg, ${dcStopsOf({ ...gradient, stops: gradient.stops.map((stop) => ({ ...stop, offset: from + stop.offset * (to - from) })) })})`
     }
-    if (platform === 'ios') return dcUnitGradient(gradient as CollectedGradient & { kind: 'linear' })
   }
   if (gradient.kind === 'linear') {
     const dx = dcFraction(gradient.x2) - dcFraction(gradient.x1)
@@ -294,10 +307,17 @@ export const textFontCss = (style: Record<string, unknown>, fonts: readonly Canv
 
 /**
  * Where iOS sets a line taller than its font: the glyphs a quarter of the leading lower than the
- * browser's half-and-half split puts them (measured against device screenshots by sigma fidelity).
- * Drawn as that much more padding at the top; only for a face whose metrics the system holds.
+ * browser's half-and-half split puts them. Drawn as that much more padding at the top; only on iOS,
+ * and only for a face whose metrics the system holds. Android sets the leading as the browser does.
+ *
+ * Where the quarter comes from: sigma fidelity on 27 screen states of one app, on the iOS
+ * simulator (iPhone 18 Pro, 3 px per point), with one embedded font family. Two sample labels'
+ * glyph rows, read off the screenshots, sat a quarter of the leading below the browser's. Over the
+ * 27 states the share of text pixels that differ went from 24.11% to 23.31%: 16 states better, 10
+ * worse by at most 0.4 of a percent, 1 unchanged. Never measured on Android, so never applied there.
  */
-export const textBaselineCss = (style: Record<string, unknown>, fonts: readonly CanvasFontFace[]): CssDeclaration[] => {
+export const textBaselineCss = (style: Record<string, unknown>, fonts: readonly CanvasFontFace[], platform: 'ios' | 'android' | null): CssDeclaration[] => {
+  if (platform !== 'ios') return []
   const lineHeight = style['lineHeight']
   const family = style['fontFamily']
   if (typeof lineHeight !== 'number' || typeof family !== 'string') return []
@@ -394,14 +414,41 @@ export const transformKind = (transform: unknown): 'none' | 'move' | 'warp' => {
   return kind
 }
 
+/** How many lines the device set a text element on: one, or more. */
+export type TextLines = 'one' | 'many'
+
 /**
- * An element's declarations at the size the device measured it: its width and height, nothing to
- * grow or shrink it. An element scaled or turned keeps its own, as its box is measured warped.
+ * Whether a text element was set on one line: no line break in it, and its measured box shorter than
+ * a line and a half. A line is its `lineHeight`, else its face's extent times its size, else 1.2 em.
  */
-export const pinnedCss = (css: readonly CssDeclaration[], box: { width: number; height: number } | null, style: Record<string, unknown>): CssDeclaration[] => {
+export const textLinesOf = (node: TreeNode, fonts: readonly CanvasFontFace[]): TextLines => {
+  const style = node.style
+  const size = typeof style['fontSize'] === 'number' ? style['fontSize'] : DC_FONT_SIZE
+  const family = style['fontFamily']
+  const face = typeof family === 'string' ? canvasFaceOf(fonts, family, Number.parseInt(String(style['fontWeight'] ?? '400'), 10) || 400, style['fontStyle'] === 'italic') : null
+  const line = typeof style['lineHeight'] === 'number' && style['lineHeight'] > 0 ? style['lineHeight'] : (face?.extent ?? 1.2) * size
+  return (node.text ?? '').includes('\n') || node.box === null || node.box.height >= 1.5 * line ? 'many' : 'one'
+}
+
+/**
+ * An element's declarations at the size the device measured it, nothing to grow or shrink it, so
+ * the artboard lays out as the screenshot shows it (the pixel bar of `sigma fidelity`). An element
+ * scaled or turned keeps its own, as its box is measured warped.
+ *
+ * A text element is never given a hard size: the browser's glyphs may run wider than the device's,
+ * and a pinned box would wrap them and clip the extra line. Set on one line, it keeps that line
+ * (`white-space: pre`) at least as wide and as tall as measured; on more, its measured width, and at
+ * least its measured height.
+ */
+export const pinnedCss = (css: readonly CssDeclaration[], box: { width: number; height: number } | null, style: Record<string, unknown>, lines: TextLines | null = null): CssDeclaration[] => {
   if (box === null || transformKind(style['transform']) === 'warp' || style['display'] === 'none') return [...css]
   const round = (value: number): number => Math.round(value * 1000) / 1000
-  return [...css.filter(([property]) => !DC_SIZED.has(property)), ['flex-shrink', '0'], ['width', `${round(box.width)}px`], ['height', `${round(box.height)}px`]]
+  const width = `${round(box.width)}px`
+  const height = `${round(box.height)}px`
+  const kept = css.filter(([property]) => !DC_SIZED.has(property))
+  if (lines === 'one') return [...kept.filter(([property]) => property !== 'white-space'), ['white-space', 'pre'], ['flex-shrink', '0'], ['min-width', width], ['min-height', height]]
+  if (lines === 'many') return [...kept, ['flex-shrink', '0'], ['width', width], ['min-height', height]]
+  return [...kept, ['flex-shrink', '0'], ['width', width], ['height', height]]
 }
 
 /** How a React Native `resizeMode` fits an image. */

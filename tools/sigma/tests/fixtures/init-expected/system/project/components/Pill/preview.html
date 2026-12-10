@@ -10,9 +10,9 @@
 <template data-variant="Time">
 <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0; width: 60px; height: 20px">
   <x-import component-from-global-scope="Mobile.Pill" frame="{{ f1 }}">
-    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0; width: 44px; height: 20px">
+    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0; min-width: 44px; min-height: 20px">
       <x-import component-from-global-scope="Mobile.Text" frame="{{ f2 }}">
-        <div style="box-sizing: border-box; white-space: pre-wrap; color: #111111; font-size: 14px; font-family: 'Inter', system-ui, sans-serif; font-weight: 400">18:00 14</div>
+        <div style="box-sizing: border-box; color: #111111; font-size: 14px; font-family: 'Inter', system-ui, sans-serif; font-weight: 400; white-space: pre">18:00 14</div>
       </x-import>
     </div>
   </x-import>

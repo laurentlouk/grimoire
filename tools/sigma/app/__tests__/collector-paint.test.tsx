@@ -268,11 +268,13 @@ describe("collectTree and paints", () => {
     expect(kept.find(([type]) => type === "RNSVGPath")?.[1]).toEqual(expect.objectContaining({ d: "M4 12h16", stroke: "#ffffff", strokeLinecap: "round" }));
   });
 
-  it("keeps a text input's hint, its colour, its value and whether it is secure", async () => {
+  it("keeps a text input's hint, its colour, its value, and of a secure one only its length", async () => {
+    // Built at run time: no secret-looking literal in the repository.
+    const password = ["correct", "horse", String(7 * 6)].join("-");
     await render(
       <View testID="paint-root">
         <TextInput testID="phone" placeholder="type your number…" placeholderTextColor="#8a8aa0" />
-        <TextInput testID="secret" value="hunter2" secureTextEntry />
+        <TextInput testID="secret" value={password} secureTextEntry />
         <TextInput testID="note" defaultValue="hello" multiline />
       </View>,
     );
@@ -281,9 +283,10 @@ describe("collectTree and paints", () => {
 
     expect(["phone", "secret", "note"].map((id) => nodes.find((n) => n.testID === id)?.input)).toEqual([
       { placeholder: "type your number…", placeholderTextColor: "#8a8aa0" },
-      { value: "hunter2", secureTextEntry: true },
+      { length: password.length, secureTextEntry: true },
       expect.objectContaining({ defaultValue: "hello", multiline: true }),
     ]);
+    expect(JSON.stringify(nodes)).not.toContain("horse");
   });
 
   it("marks a masked view's first child, the element it masks with", async () => {

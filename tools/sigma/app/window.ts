@@ -1,4 +1,5 @@
 import { Dimensions, PixelRatio } from "react-native";
+import { safeAreaContext, type SafeAreaModule } from "./safe-area";
 import type { WindowMetrics } from "./types";
 
 /**
@@ -9,14 +10,6 @@ import type { WindowMetrics } from "./types";
  */
 
 type Insets = { top: number; right: number; bottom: number; left: number };
-type SafeAreaModule = { initialWindowMetrics?: { insets?: Partial<Insets> } | null };
-
-let safeArea: SafeAreaModule | null = null;
-try {
-  safeArea = require("react-native-safe-area-context") as SafeAreaModule;
-} catch {
-  safeArea = null;
-}
 
 const insetsOf = (module: SafeAreaModule | null): Insets | null => {
   const insets = module?.initialWindowMetrics?.insets;
@@ -33,7 +26,7 @@ const insetsOf = (module: SafeAreaModule | null): Insets | null => {
 
 /** The window's metrics now; `module` stands in for react-native-safe-area-context in a test. */
 export const windowMetrics = (
-  module: SafeAreaModule | null = safeArea,
+  module: SafeAreaModule | null = safeAreaContext,
 ): WindowMetrics => {
   const window = Dimensions.get("window");
   const insets = insetsOf(module);

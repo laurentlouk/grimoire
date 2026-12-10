@@ -12,9 +12,10 @@
 //    3. the two are compared pixel by pixel, the status bar and the home indicator left out (the
 //       safe area's insets, as the capture recorded them). A pixel differs when a channel differs by
 //       more than `FIDELITY_TOLERANCE`;
-//    4. each differing pixel is put in the first category whose region holds it: native blur or
-//       shadow (the ring a native shadow casts, a blur view's box), text anti-aliasing (a text
-//       element's box), an animation sampled mid-frame (the whole frame of a state that moves). A
+//    4. each differing pixel is put in the first category whose region holds it (fidelityRegions):
+//       native blur or shadow (a shadow's ring, a blur view's box, less what is painted over them),
+//       text anti-aliasing (a text element's box, and only a glyph edge's pixel: fdAntialiased), an
+//       animation still moving (a spinner, an animated element of a state captured moving). A
 //       category holds when its differing share of its region is at most its threshold. What no
 //       category holds is unexplained, reported as boxes in points.
 //  A state matches when nothing is unexplained and every category holds.
@@ -31,11 +32,21 @@ import type { Box, CollectedTree, ManifestStory, TreeNode } from '../types.ts'
 /** A pixel differs when one of its channels differs by more than this, of 255. */
 export const FIDELITY_TOLERANCE = 2
 
-/** The categories a differing pixel may be explained by, in the order a pixel is put in one. */
+/**
+ * The categories a differing pixel may be explained by, in the order a pixel is put in one, each
+ * with the share of its region that may differ. Where each threshold comes from: sigma fidelity on
+ * 27 screen states of one app's capture, iOS simulator (iPhone 18 Pro, 3 px per point), one embedded
+ * font family and the system font.
+ *   • text 8%: the anti-aliased share of the text's pixels was 0.77% to 7.12% (median 3.93%, 24 of
+ *     the 27 at most 4.87%) over the 27 states' 12.6 million text pixels; 8% is the largest, rounded up;
+ *   • motion 40%: one sample, a native spinner, 35.28% of its 11,772 pixels; rounded up to the tens;
+ *   • shadow 50%: no sample. The 27 states hold no native shadow, and their 7 blur views are covered
+ *     whole by what is painted over them. Provisional until a capture with shadows measures one.
+ */
 export const FIDELITY_CATEGORIES = [
-  { key: 'shadow', name: 'native blur or shadow', threshold: 1 },
-  { key: 'text', name: 'text anti-aliasing (iOS CoreText vs Chrome)', threshold: 0.25 },
-  { key: 'motion', name: 'an animation sampled mid-frame', threshold: 1 },
+  { key: 'shadow', name: 'native blur or shadow', threshold: 0.5 },
+  { key: 'text', name: 'text anti-aliasing (iOS CoreText vs Chrome)', threshold: 0.08 },
+  { key: 'motion', name: 'an animation still moving', threshold: 0.4 },
 ] as const
 
 export type FidelityCategory = (typeof FIDELITY_CATEGORIES)[number]['key']
@@ -66,7 +77,11 @@ export type StateFidelity = {
 /** A state not measured, and why. */
 export type FidelitySkip = { app: string; id: string; why: string }
 
-export type FidelityReport = { states: StateFidelity[]; skipped: FidelitySkip[] }
+/**
+ * The states measured; those skipped (nothing to measure them against); and those whose artboard
+ * failed to draw (it reached the network, it has no frame for the state): each a failure of its own.
+ */
+export type FidelityReport = { states: StateFidelity[]; skipped: FidelitySkip[]; failed: FidelitySkip[] }
 
 type Region = { x0: number; y0: number; x1: number; y1: number }
 
@@ -107,31 +122,100 @@ const fdRegion = (box: Box, scale: number, grow = 0): Region => ({
 
 const fdInside = (region: Region, x: number, y: number): boolean => x >= region.x0 && x < region.x1 && y >= region.y0 && y < region.y1
 
-/** The regions of each category in a tree: where a native shadow or blur draws, where text is set, and all of a moving state. */
-export function fidelityRegions(tree: CollectedTree, moving: boolean): Record<FidelityCategory, { include: Region[]; exclude: Region[] }> {
+/** A part of a category's region: a box, less the boxes in it that are another element's own paint. */
+export type FidelityArea = { include: Region; exclude: Region[] }
+
+/** Whether an element paints something of its own: a colour, text, a picture, a gradient, a drawing, an input. */
+const fdPaints = (node: TreeNode): boolean => {
+  const background = node.style['backgroundColor']
+  return (
+    node.text !== null ||
+    node.asset !== undefined ||
+    (node.images ?? []).length > 0 ||
+    (node.gradients ?? []).length > 0 ||
+    node.svg !== undefined ||
+    node.input !== undefined ||
+    (typeof background === 'string' && background !== 'transparent' && !/^#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)$/i.test(background) && !/rgba\([^)]*,\s*0\s*\)$/.test(background)) ||
+    fdNumber(node.style['borderWidth']) > 0
+  )
+}
+
+/** Whether an Animated component renders this element first: the hosts an animation moves. */
+const fdAnimated = (node: TreeNode, parent: TreeNode | null): boolean => {
+  const animated = (owners: readonly string[]): number => owners.filter((owner) => /^Animated|^AnimatedComponent|Animated\(/.test(owner)).length
+  return animated(node.owners) > (parent === null ? 0 : animated(parent.owners))
+}
+
+/**
+ * The regions of each category in a tree, as areas:
+ *   • native blur or shadow: the ring a shadow casts round its element (not the element's own box),
+ *     and a blur view's box, each less what elements painted after it (its children, those over it)
+ *     paint of their own. A picture missing over a blur is never the blur's;
+ *   • text: a text element's box and a point round it (inputs and svg text too);
+ *   • motion: what keeps moving under the capture's reduced motion: a native spinner's box always,
+ *     and, in a state the capture recorded moving (`moving`), the boxes of the elements an Animated
+ *     component renders. Never the whole frame.
+ */
+export function fidelityRegions(tree: CollectedTree, moving: boolean): Record<FidelityCategory, FidelityArea[]> {
   const { scale } = tree.window
-  const shadow: Region[] = []
-  const solid: Region[] = []
-  const text: Region[] = []
-  for (const node of fdNodes(tree.root)) {
-    if (node.box === null) continue
+  const order: { node: TreeNode; parent: TreeNode | null }[] = []
+  const walk = (node: TreeNode, parent: TreeNode | null): void => {
+    order.push({ node, parent })
+    for (const child of node.children) walk(child, node)
+  }
+  walk(tree.root, null)
+  const painted = order.map(({ node }) => (node.box !== null && node.box.width > 0 && node.box.height > 0 && fdPaints(node) ? fdRegion(node.box, scale) : null))
+  const overlaps = (a: Region, b: Region): boolean => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+  /** What the elements after the one at `index` paint over `area`. */
+  const paintedAfter = (index: number, area: Region): Region[] => painted.slice(index + 1).flatMap((region) => (region !== null && overlaps(region, area) ? [region] : []))
+  const areas: Record<FidelityCategory, FidelityArea[]> = { shadow: [], text: [], motion: [] }
+  order.forEach(({ node, parent }, index) => {
+    if (node.box === null) return
     const style = node.style
-    if (/Blur|VisualEffect/.test(node.type)) shadow.push(fdRegion(node.box, scale))
+    const own = fdRegion(node.box, scale)
+    if (/Blur|VisualEffect/.test(node.type)) areas.shadow.push({ include: own, exclude: paintedAfter(index, own) })
     const offset = (style['shadowOffset'] ?? {}) as Record<string, unknown>
     const spread = fdNumber(style['shadowRadius']) + Math.max(Math.abs(fdNumber(offset['width'])), Math.abs(fdNumber(offset['height'])))
-    if (typeof style['shadowColor'] === 'string' && fdNumber(style['shadowOpacity']) > 0 && spread > 0) {
-      shadow.push(fdRegion(node.box, scale, spread))
-      solid.push(fdRegion(node.box, scale))
-    } else if (fdNumber(style['elevation']) > 0) {
-      shadow.push(fdRegion(node.box, scale, fdNumber(style['elevation'])))
-      solid.push(fdRegion(node.box, scale))
+    const cast = typeof style['shadowColor'] === 'string' && fdNumber(style['shadowOpacity']) > 0 && spread > 0 ? spread : fdNumber(style['elevation'])
+    if (cast > 0) {
+      const ring = fdRegion(node.box, scale, cast)
+      areas.shadow.push({ include: ring, exclude: [own, ...paintedAfter(index, ring)] })
     }
     const isText = node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)
-    if (isText || node.input !== undefined || /TextInput/.test(node.type) || node.type === 'RNSVGText') text.push(fdRegion(node.box, scale, 1))
+    if (isText || node.input !== undefined || /TextInput/.test(node.type) || node.type === 'RNSVGText') areas.text.push({ include: fdRegion(node.box, scale, 1), exclude: [] })
+    if (/ActivityIndicator/.test(node.type) || (moving && fdAnimated(node, parent) && node.box.width > 0 && node.box.height > 0)) areas.motion.push({ include: own, exclude: [] })
+  })
+  return areas
+}
+
+/**
+ * Whether a differing pixel is anti-aliasing: a glyph's edge set with another coverage, or a pixel
+ * apart. Each image's pixel lies, channel by channel, within the darkest and the lightest of the
+ * other's pixels one pixel round it. A glyph missing, or out of place by more, is not: its pixels
+ * have nothing like them in the other image.
+ */
+function fdAntialiased(drawn: Raster, shot: Raster, x: number, y: number): boolean {
+  const within = (from: Raster, to: Raster): boolean => {
+    const at = (y * from.width + x) * 4
+    for (let channel = 0; channel < 3; channel++) {
+      let low = 255
+      let high = 0
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx
+          const ny = y + dy
+          if (nx < 0 || ny < 0 || nx >= to.width || ny >= to.height) continue
+          const value = to.rgba[(ny * to.width + nx) * 4 + channel] ?? 0
+          low = Math.min(low, value)
+          high = Math.max(high, value)
+        }
+      }
+      const value = from.rgba[at + channel] ?? 0
+      if (value < low - FIDELITY_TOLERANCE || value > high + FIDELITY_TOLERANCE) return false
+    }
+    return true
   }
-  const whole: Region = { x0: 0, y0: 0, x1: Math.ceil(tree.window.width * scale), y1: Math.ceil(tree.window.height * scale) }
-  // A shadow's region is the ring it casts: the element's own box is drawn as any other.
-  return { shadow: { include: shadow, exclude: solid }, text: { include: text, exclude: [] }, motion: { include: moving ? [whole] : [], exclude: [] } }
+  return within(drawn, shot) && within(shot, drawn)
 }
 
 /** Connected cells of `cell` pixels that hold a differing pixel, as boxes in points, the largest first, at most `limit`. */
@@ -208,8 +292,7 @@ export function measureFidelity(input: { app: string; id: string; artboard: stri
       for (let channel = 0; channel < 3; channel++) if (Math.abs((drawn.rgba[a + channel] ?? 0) - (shot.rgba[b + channel] ?? 0)) > FIDELITY_TOLERANCE) differs = true
       let category: FidelityCategory | null = null
       for (const { key } of FIDELITY_CATEGORIES) {
-        const region = regions[key]
-        if (region.include.some((r) => fdInside(r, x, y)) && !region.exclude.some((r) => fdInside(r, x, y))) {
+        if (regions[key].some((area) => fdInside(area.include, x, y) && !area.exclude.some((r) => fdInside(r, x, y)))) {
           category = key
           break
         }
@@ -217,6 +300,8 @@ export function measureFidelity(input: { app: string; id: string; artboard: stri
       if (category !== null) regionCount[category] += 1
       if (!differs) continue
       differing += 1
+      // In a text box, only a glyph edge a pixel apart is anti-aliasing: a glyph out of place is not.
+      if (category === 'text' && !fdAntialiased(drawn, shot, x, y)) category = null
       if (category !== null) differingIn[category] += 1
       else {
         unexplained[y * width + x] = 1
@@ -320,7 +405,7 @@ export async function drawFrame(browser: PlaywrightBrowser, file: string, state:
     const page = await context.newPage()
     await page.goto(pathToFileURL(file).href, { waitUntil: 'load', timeout: 30_000 })
     const box = await page.evaluate<{ x: number; y: number; width: number; height: number }>(ARTBOARD_SCRIPT(state))
-    if (reached.length > 0) throw new Error(`the artboard reached the network: ${reached.join(', ')}`)
+    if (reached.length > 0) throw new Error(`the artboard reached the network: ${[...new Set(reached)].join(', ')}`)
     return await page.screenshot({ fullPage: false, animations: 'disabled', caret: 'hide', scale: 'device', type: 'png', clip: { x: box.x, y: box.y, width: box.width, height: box.height } })
   } finally {
     await context.close()
@@ -341,12 +426,13 @@ export async function measureApp(app: HubApp, design: string, options: { playwri
 
 async function measureWith(app: HubApp, design: string, only: readonly string[] | undefined, browserOf: () => Promise<PlaywrightBrowser>): Promise<FidelityReport> {
   const sidecarFile = path.join(design, 'sigma.json')
-  if (!existsSync(sidecarFile)) return { states: [], skipped: [{ app: app.name, id: '*', why: `no ${sidecarFile}: run sigma init first` }] }
+  if (!existsSync(sidecarFile)) return { states: [], skipped: [{ app: app.name, id: '*', why: `no ${sidecarFile}: run sigma init first` }], failed: [] }
   const sidecar = JSON.parse(readFileSync(sidecarFile, 'utf8')) as Sidecar
   const manifest = existsSync(path.join(app.captureDir, 'manifest.json')) ? readCaptureManifest(app.captureDir) : null
   const treeOf = readTreeOf(app.captureDir)
   const states: StateFidelity[] = []
   const skipped: FidelitySkip[] = []
+  const failed: FidelitySkip[] = []
   for (const state of sidecar.states) {
     if (state.kind !== 'screen' || state.artboard === undefined) continue
     if (only !== undefined && only.length > 0 && !only.includes(state.id)) continue
@@ -362,11 +448,18 @@ async function measureWith(app: HubApp, design: string, only: readonly string[] 
       continue
     }
     const artboard = path.join(design, state.artboard)
-    const drawn = decodePng(await drawFrame(await browserOf(), artboard, state.id, tree.window))
+    let drawn: Raster
+    try {
+      drawn = decodePng(await drawFrame(await browserOf(), artboard, state.id, tree.window))
+    } catch (error) {
+      // One artboard that reaches the network (or does not draw) fails its state: the others are still measured.
+      failed.push({ app: app.name, id: state.id, why: error instanceof Error ? error.message : String(error) })
+      continue
+    }
     const shot = decodePng(readFileSync(shotFile))
     states.push(measureFidelity({ app: app.name, id: state.id, artboard: state.artboard, tree, drawn, shot, moving: story.clip !== null }))
   }
-  return { states, skipped }
+  return { states, skipped, failed }
 }
 
 const fdPercent = (share: number): string => `${(Math.round(share * 10000) / 100).toFixed(2)}%`
@@ -383,6 +476,7 @@ export function formatFidelity(report: FidelityReport): string {
     lines.push(`  ${state.matches ? 'matches' : 'does not match'}`)
   }
   for (const skip of report.skipped) lines.push(`${skip.app}/${skip.id}: not measured: ${skip.why}`)
+  for (const failure of report.failed) lines.push(`${failure.app}/${failure.id}: failed: ${failure.why}`)
   return `${lines.join('\n')}\n`
 }
 
@@ -394,10 +488,12 @@ export async function runFidelity(options: { hub: string; app: string | null; st
   if (installedChromium(playwright) === null) throw new Error("Playwright's Chromium is not installed: run sigma install-browser first")
   const states: StateFidelity[] = []
   const skipped: FidelitySkip[] = []
+  const failed: FidelitySkip[] = []
   for (const app of apps) {
     const measured = await measureApp(app, path.join(hub.design, app.name), { playwright, only: options.states })
     states.push(...measured.states)
     skipped.push(...measured.skipped)
+    failed.push(...measured.failed)
   }
-  return { states, skipped }
+  return { states, skipped, failed }
 }

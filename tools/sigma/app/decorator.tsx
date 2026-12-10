@@ -44,6 +44,7 @@ import {
   type TreeResponse,
 } from "./protocol";
 import { fiberOfRef } from "./root-fiber";
+import { safeAreaContext } from "./safe-area";
 import type { CollectedTree, DeclaredParameters, StoryIssues } from "./types";
 
 // Packages a React Native app may not have. Each is an optional dependency
@@ -62,19 +63,13 @@ try {
   reanimated = null;
 }
 
-/** react-native-safe-area-context: a component is kept inside the safe area. */
-type SafeArea = { useSafeAreaInsets: () => { top: number; bottom: number } };
-let safeArea: SafeArea | null = null;
-try {
-  safeArea = require("react-native-safe-area-context") as SafeArea;
-} catch {
-  safeArea = null;
-}
+/** react-native-safe-area-context (safe-area.ts): a component is kept inside the safe area. */
+const useSafeAreaInsets = safeAreaContext?.useSafeAreaInsets ?? null;
 
 const NO_INSETS = { top: 0, bottom: 0 };
 /** Stable per bundle: the module is there or not, so the hook order never changes. */
 const useInsets = (): { top: number; bottom: number } =>
-  safeArea ? safeArea.useSafeAreaInsets() : NO_INSETS;
+  useSafeAreaInsets ? useSafeAreaInsets() : NO_INSETS;
 
 export const ROOT_TEST_ID = "sigma-root";
 

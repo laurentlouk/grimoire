@@ -3,6 +3,7 @@ import path from 'node:path'
 import type TS from 'typescript'
 import type { TokenFiles } from '../config.ts'
 import { ts } from '../ts-api.ts'
+import { NOT_THE_APPS, insideApp } from './texture-size.ts'
 
 /**
  * The tokens the code declares on purpose: the text component's variants, the
@@ -237,7 +238,10 @@ export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile 
   return facesOf(files, rootLayout ? [rootLayout] : [], null)
 }
 
-/** The faces of `files` and of the fonts the maps of `sources` load, each with the names it is registered under. */
+/**
+ * The faces of `files` and of the fonts the maps of `sources` load, each with the names it is
+ * registered under. A path that climbs out of the app root (`../x.ttf`) is never one of its fonts.
+ */
 const facesOf = (files: Set<string>, sources: readonly TS.SourceFile[], findInPackage: PackageFontFinder | null): DeclaredFontFace[] => {
   const registered = new Map<string, string[]>()
   for (const source of sources) {
@@ -246,7 +250,7 @@ const facesOf = (files: Set<string>, sources: readonly TS.SourceFile[], findInPa
       registered.set(file, [...new Set([...(registered.get(file) ?? []), ...names])])
     }
   }
-  return [...files].sort().map((file) => ({
+  return [...files].filter((file) => file !== '..' && !file.startsWith('../') && !path.posix.isAbsolute(file)).sort().map((file) => ({
     ...faceOf(file),
     registeredAs: registered.get(file) ?? [],
   }))
@@ -255,13 +259,17 @@ const facesOf = (files: Set<string>, sources: readonly TS.SourceFile[], findInPa
 /** Folders the app's own source and fonts are never looked for in. */
 const NOT_SOURCE = new Set(['node_modules', 'build', 'dist', 'Pods', 'DerivedData', 'coverage'])
 
-/** Every file under `dir` (relative to `root`) whose name `keep` accepts, but in `NOT_SOURCE` and dot folders. */
+/**
+ * Every file under `dir` (relative to `root`) whose name `keep` accepts, but in `skip` and the dot
+ * folders of tools (`NOT_THE_APPS`): the app's own dot folders (`.storybook`) are looked in, as for
+ * its pictures.
+ */
 const appFilesOf = (root: string, dir: string, keep: (name: string) => boolean, skip: ReadonlySet<string> = NOT_SOURCE): string[] => {
   const full = path.join(root, dir)
   if (!existsSync(full)) return []
   return readdirSync(full, { withFileTypes: true }).flatMap((entry) => {
     const at = dir === '' ? entry.name : `${dir}/${entry.name}`
-    if (entry.isDirectory()) return skip.has(entry.name) || entry.name.startsWith('.') ? [] : appFilesOf(root, at, keep, skip)
+    if (entry.isDirectory()) return skip.has(entry.name) || (entry.name.startsWith('.') && NOT_THE_APPS.has(entry.name)) ? [] : appFilesOf(root, at, keep, skip)
     return keep(entry.name) ? [at] : []
   })
 }
@@ -286,9 +294,19 @@ const appFontsOf = (appRoot: string, files: TokenFiles): DeclaredFontFace[] => {
     .flatMap((file) => parseSource(appRoot, file) ?? [])
   const layout = files.rootLayout ? parseSource(appRoot, files.rootLayout) : null
   if (layout && !loaders.some((source) => source.fileName === layout.fileName)) loaders.push(layout)
+  // Each font package's folder is walked once, its fonts indexed by name: a map of many fonts reads it once.
+  const packages = new Map<string, Map<string, string>>()
   const findInPackage: PackageFontFinder = (module, name) => {
-    const [first] = appFilesOf(appRoot, `node_modules/${module}`, (file) => FONT_FILE.test(file) && file.replace(FONT_FILE, '') === name, new Set())
-    return first ?? null
+    let fonts = packages.get(module)
+    if (fonts === undefined) {
+      fonts = new Map()
+      for (const file of appFilesOf(appRoot, `node_modules/${module}`, (file) => FONT_FILE.test(file), new Set())) {
+        const named = path.posix.basename(file).replace(FONT_FILE, '')
+        if (!fonts.has(named)) fonts.set(named, file)
+      }
+      packages.set(module, fonts)
+    }
+    return fonts.get(name) ?? null
   }
   const rnConfig = ['react-native.config.js', 'react-native.config.cjs'].map((file) => parseSource(appRoot, file)).find((source) => source !== null) ?? null
   if (rnConfig) {
@@ -305,7 +323,9 @@ const appFontsOf = (appRoot: string, files: TokenFiles): DeclaredFontFace[] => {
   const faces = facesOf(found, loaders, findInPackage)
   const loaded = new Set([...named, ...faces.map((face) => path.posix.basename(face.file))])
   const extra = native.filter((file) => !loaded.has(path.posix.basename(file)))
-  return extra.length === 0 ? faces : facesOf(new Set([...faces.map((face) => face.file), ...extra]), loaders, findInPackage)
+  const all = extra.length === 0 ? faces : facesOf(new Set([...faces.map((face) => face.file), ...extra]), loaders, findInPackage)
+  // A path out of the app (`../../x.ttf` from a loader) or a link to a file outside it is never the app's font.
+  return all.filter((face) => insideApp(appRoot, face.file))
 }
 
 /** The colours under the Tailwind config's `theme.extend.colors` (and `theme.colors`). */

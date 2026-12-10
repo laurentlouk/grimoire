@@ -2671,6 +2671,136 @@ const cropFileName = (imageHash, crop) => {
   return `crops/${imageHash}-${px.x}x${px.y}x${px.width}x${px.height}.png`
 }
 
+// ── src/sigma/catalog/texture-size.ts
+import { realpathSync } from 'node:fs'
+
+/** Whether `relative` climbs out of the folder it is relative to. */
+const climbsOut = (relative) => relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+
+/**
+ * Whether `file` (absolute, or from `root`) is inside `root`: by its path (no `..` out of it), and,
+ * when it exists, where its links lead (a link to a file outside is outside). What the canvas copies
+ * or hashes from an app is only ever the app's own.
+ */
+const insideApp = (root, file) => {
+  const at = path.resolve(root, file)
+  if (climbsOut(path.relative(path.resolve(root), at))) return false
+  if (!existsSync(at)) return true
+  return !climbsOut(path.relative(realpathSync(root), realpathSync(at)))
+}
+
+/** Every file under `dir`, by path. */
+const filesUnder = (dir) =>
+  !existsSync(dir)
+    ? []
+    : readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)],
+      )
+
+/** `noise@3x.png` → `["noise.png", 3]`. */
+const densityOf = (file) => {
+  const match = /^(.*)@([23])x(\.[a-z]+)$/i.exec(file)
+  return match ? [`${match[1]}${match[3]}`, Number(match[2])] : [file, 1]
+}
+
+/**
+ * Each bundled image under `dir` by the name the app's `require` resolves (`noise.png` also finds
+ * `noise@3x.png`): its lowest-density file, the first by path when two have that density. The
+ * same file whatever order the folder lists them in, for its size and its bytes alike.
+ */
+const texturesUnder = (dir) => {
+  const byName = new Map()
+  for (const file of filesUnder(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const [name, density] = densityOf(path.basename(file))
+    const known = byName.get(name)
+    if (!known || density < known.density) byName.set(name, { file, density })
+  }
+  return byName
+}
+
+/**
+ * A bundled image's size in points, by its file name as the app's `require`
+ * resolves it, read from the PNG header of its file (`texturesUnder`) under
+ * `<appRoot>/<assetsDir>/`. An image it cannot find measures 0 × 0.
+ */
+const textureSizeIn = (appRoot, assetsDir) => {
+  const byName = new Map([...texturesUnder(path.join(appRoot, assetsDir))].filter(([name]) => /\.png$/i.test(name)))
+  return (name) => {
+    const found = byName.get(name)
+    if (!found) return { width: 0, height: 0 }
+    const header = readFileSync(found.file).subarray(16, 24)
+    return {
+      width: header.readUInt32BE(0) / found.density,
+      height: header.readUInt32BE(4) / found.density,
+    }
+  }
+}
+
+/** Where a bundled image lives under `<appRoot>/<assetsDir>/`, by its file name (`texturesUnder`'s file); null when it is not there. */
+const texturePathIn = (appRoot, assetsDir, name) => texturesUnder(path.join(appRoot, assetsDir)).get(name)?.file ?? null
+
+/**
+ * Folders a bundled image or a font is never looked for in: dependencies, native projects, builds,
+ * and the dot folders of tools (`.git`, `.expo`, caches). The app's own dot folders (`.storybook`) are.
+ */
+const NOT_THE_APPS =new Set(['node_modules', 'ios', 'android', 'build', 'dist', 'Pods', '.git', '.expo', '.cache', '.next', '.turbo'])
+
+/** Every file under `dir` but in the folders `NOT_THE_APPS` names, by path. A dot folder the app keeps (`.storybook`) is looked in. */
+const appFilesUnder = (dir) =>
+  !existsSync(dir)
+    ? []
+    : readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? (NOT_THE_APPS.has(entry.name) ? [] : appFilesUnder(path.join(dir, entry.name))) : [path.join(dir, entry.name)],
+      )
+
+/** Each image of `files` by the name the app's `require` resolves, its lowest density first, then by path. */
+const byRequiredName = (files) => {
+  const byName = new Map()
+  for (const file of [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const [name, density] = densityOf(path.basename(file))
+    const known = byName.get(name)
+    if (!known || density < known.density) byName.set(name, { file, density })
+  }
+  return byName
+}
+
+/**
+ * Finds a bundled image wherever the app's bundler resolves it: first in the folder its address
+ * named (`dir`, relative to the app root), then under the assets folder, then anywhere in the app
+ * but its dependencies, native projects and builds. A name with a density suffix (`bg@3x.png`) is
+ * looked for as the app requires it (`bg.png`). Not found: why, with the folders looked in.
+ */
+const bundledImageFinder = (appRoot, assetsDir) => {
+  let assets = null
+  let anywhere = null
+  const sized = (found) => {
+    const header = /\.png$/i.test(found.file) ? readFileSync(found.file).subarray(16, 24) : Buffer.alloc(0)
+    if (header.length < 8) return { file: found.file, width: 0, height: 0 }
+    return { file: found.file, width: header.readUInt32BE(0) / found.density, height: header.readUInt32BE(4) / found.density }
+  }
+  const own = (files) => files.filter((file) => insideApp(appRoot, file))
+  return (asset) => {
+    const [name] = densityOf(asset.file)
+    const looked = []
+    // A folder out of the app (`../..`) is never looked in: its address names it, the app does not hold it.
+    if (asset.dir !== undefined && asset.dir !== '' && insideApp(appRoot, asset.dir)) {
+      const dir = path.resolve(appRoot, asset.dir)
+      looked.push(path.relative(appRoot, dir) || '.')
+      const direct = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile() || entry.isSymbolicLink()).map((entry) => path.join(dir, entry.name)) : []
+      const inDir = byRequiredName(own(direct)).get(name)
+      if (inDir) return sized(inDir)
+    }
+    assets ??= byRequiredName(own(filesUnder(path.join(appRoot, assetsDir))))
+    looked.push(assetsDir)
+    const inAssets = assets.get(name)
+    if (inAssets) return sized(inAssets)
+    anywhere ??= byRequiredName(own(appFilesUnder(appRoot)))
+    const inApp = anywhere.get(name)
+    if (inApp) return sized(inApp)
+    return `not found in the app: looked in ${looked.join(', ')} and the app's other folders (not node_modules, ios, android, build, dist, .git)`
+  }
+}
+
 // ── src/sigma/catalog/declared-tokens.ts
 /**
  * The tokens the code declares on purpose: the text component's variants, the
@@ -2864,7 +2994,10 @@ const fontFacesOf = (appConfig, rootLayout) => {
   return facesOf(files, rootLayout ? [rootLayout] : [], null)
 }
 
-/** The faces of `files` and of the fonts the maps of `sources` load, each with the names it is registered under. */
+/**
+ * The faces of `files` and of the fonts the maps of `sources` load, each with the names it is
+ * registered under. A path that climbs out of the app root (`../x.ttf`) is never one of its fonts.
+ */
 const facesOf = (files, sources, findInPackage) => {
   const registered = new Map()
   for (const source of sources) {
@@ -2873,7 +3006,7 @@ const facesOf = (files, sources, findInPackage) => {
       registered.set(file, [...new Set([...(registered.get(file) ?? []), ...names])])
     }
   }
-  return [...files].sort().map((file) => ({
+  return [...files].filter((file) => file !== '..' && !file.startsWith('../') && !path.posix.isAbsolute(file)).sort().map((file) => ({
     ...faceOf(file),
     registeredAs: registered.get(file) ?? [],
   }))
@@ -2882,13 +3015,17 @@ const facesOf = (files, sources, findInPackage) => {
 /** Folders the app's own source and fonts are never looked for in. */
 const NOT_SOURCE = new Set(['node_modules', 'build', 'dist', 'Pods', 'DerivedData', 'coverage'])
 
-/** Every file under `dir` (relative to `root`) whose name `keep` accepts, but in `NOT_SOURCE` and dot folders. */
+/**
+ * Every file under `dir` (relative to `root`) whose name `keep` accepts, but in `skip` and the dot
+ * folders of tools (`NOT_THE_APPS`): the app's own dot folders (`.storybook`) are looked in, as for
+ * its pictures.
+ */
 const appFilesOf = (root, dir, keep, skip = NOT_SOURCE) => {
   const full = path.join(root, dir)
   if (!existsSync(full)) return []
   return readdirSync(full, { withFileTypes: true }).flatMap((entry) => {
     const at = dir === '' ? entry.name : `${dir}/${entry.name}`
-    if (entry.isDirectory()) return skip.has(entry.name) || entry.name.startsWith('.') ? [] : appFilesOf(root, at, keep, skip)
+    if (entry.isDirectory()) return skip.has(entry.name) || (entry.name.startsWith('.') && NOT_THE_APPS.has(entry.name)) ? [] : appFilesOf(root, at, keep, skip)
     return keep(entry.name) ? [at] : []
   })
 }
@@ -2913,9 +3050,19 @@ const appFontsOf = (appRoot, files) => {
     .flatMap((file) => parseSource(appRoot, file) ?? [])
   const layout = files.rootLayout ? parseSource(appRoot, files.rootLayout) : null
   if (layout && !loaders.some((source) => source.fileName === layout.fileName)) loaders.push(layout)
+  // Each font package's folder is walked once, its fonts indexed by name: a map of many fonts reads it once.
+  const packages = new Map()
   const findInPackage = (module, name) => {
-    const [first] = appFilesOf(appRoot, `node_modules/${module}`, (file) => FONT_FILE.test(file) && file.replace(FONT_FILE, '') === name, new Set())
-    return first ?? null
+    let fonts = packages.get(module)
+    if (fonts === undefined) {
+      fonts = new Map()
+      for (const file of appFilesOf(appRoot, `node_modules/${module}`, (file) => FONT_FILE.test(file), new Set())) {
+        const named = path.posix.basename(file).replace(FONT_FILE, '')
+        if (!fonts.has(named)) fonts.set(named, file)
+      }
+      packages.set(module, fonts)
+    }
+    return fonts.get(name) ?? null
   }
   const rnConfig = ['react-native.config.js', 'react-native.config.cjs'].map((file) => parseSource(appRoot, file)).find((source) => source !== null) ?? null
   if (rnConfig) {
@@ -2932,7 +3079,9 @@ const appFontsOf = (appRoot, files) => {
   const faces = facesOf(found, loaders, findInPackage)
   const loaded = new Set([...named, ...faces.map((face) => path.posix.basename(face.file))])
   const extra = native.filter((file) => !loaded.has(path.posix.basename(file)))
-  return extra.length === 0 ? faces : facesOf(new Set([...faces.map((face) => face.file), ...extra]), loaders, findInPackage)
+  const all = extra.length === 0 ? faces : facesOf(new Set([...faces.map((face) => face.file), ...extra]), loaders, findInPackage)
+  // A path out of the app (`../../x.ttf` from a loader) or a link to a file outside it is never the app's font.
+  return all.filter((face) => insideApp(appRoot, face.file))
 }
 
 /** The colours under the Tailwind config's `theme.extend.colors` (and `theme.colors`). */
@@ -3540,114 +3689,6 @@ const findStories = (project) => {
       stories,
     }
   })
-}
-
-// ── src/sigma/catalog/texture-size.ts
-/** Every file under `dir`, by path. */
-const filesUnder = (dir) =>
-  !existsSync(dir)
-    ? []
-    : readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-        entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)],
-      )
-
-/** `noise@3x.png` → `["noise.png", 3]`. */
-const densityOf = (file) => {
-  const match = /^(.*)@([23])x(\.[a-z]+)$/i.exec(file)
-  return match ? [`${match[1]}${match[3]}`, Number(match[2])] : [file, 1]
-}
-
-/**
- * Each bundled image under `dir` by the name the app's `require` resolves (`noise.png` also finds
- * `noise@3x.png`): its lowest-density file, the first by path when two have that density. The
- * same file whatever order the folder lists them in, for its size and its bytes alike.
- */
-const texturesUnder = (dir) => {
-  const byName = new Map()
-  for (const file of filesUnder(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const [name, density] = densityOf(path.basename(file))
-    const known = byName.get(name)
-    if (!known || density < known.density) byName.set(name, { file, density })
-  }
-  return byName
-}
-
-/**
- * A bundled image's size in points, by its file name as the app's `require`
- * resolves it, read from the PNG header of its file (`texturesUnder`) under
- * `<appRoot>/<assetsDir>/`. An image it cannot find measures 0 × 0.
- */
-const textureSizeIn = (appRoot, assetsDir) => {
-  const byName = new Map([...texturesUnder(path.join(appRoot, assetsDir))].filter(([name]) => /\.png$/i.test(name)))
-  return (name) => {
-    const found = byName.get(name)
-    if (!found) return { width: 0, height: 0 }
-    const header = readFileSync(found.file).subarray(16, 24)
-    return {
-      width: header.readUInt32BE(0) / found.density,
-      height: header.readUInt32BE(4) / found.density,
-    }
-  }
-}
-
-/** Where a bundled image lives under `<appRoot>/<assetsDir>/`, by its file name (`texturesUnder`'s file); null when it is not there. */
-const texturePathIn = (appRoot, assetsDir, name) => texturesUnder(path.join(appRoot, assetsDir)).get(name)?.file ?? null
-
-/** Folders a bundled image is never looked for in: dependencies, native projects, builds, dot folders. */
-const NOT_THE_APPS = new Set(['node_modules', 'ios', 'android', 'build', 'dist', 'Pods', '.git', '.expo', '.cache', '.next', '.turbo'])
-
-/** Every file under `dir` but in the folders `NOT_THE_APPS` names, by path. A dot folder the app keeps (`.storybook`) is looked in. */
-const appFilesUnder = (dir) =>
-  !existsSync(dir)
-    ? []
-    : readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-        entry.isDirectory() ? (NOT_THE_APPS.has(entry.name) ? [] : appFilesUnder(path.join(dir, entry.name))) : [path.join(dir, entry.name)],
-      )
-
-/** Each image of `files` by the name the app's `require` resolves, its lowest density first, then by path. */
-const byRequiredName = (files) => {
-  const byName = new Map()
-  for (const file of [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const [name, density] = densityOf(path.basename(file))
-    const known = byName.get(name)
-    if (!known || density < known.density) byName.set(name, { file, density })
-  }
-  return byName
-}
-
-/**
- * Finds a bundled image wherever the app's bundler resolves it: first in the folder its address
- * named (`dir`, relative to the app root), then under the assets folder, then anywhere in the app
- * but its dependencies, native projects and builds. A name with a density suffix (`bg@3x.png`) is
- * looked for as the app requires it (`bg.png`). Not found: why, with the folders looked in.
- */
-const bundledImageFinder = (appRoot, assetsDir) => {
-  let assets = null
-  let anywhere = null
-  const sized = (found) => {
-    const header = /\.png$/i.test(found.file) ? readFileSync(found.file).subarray(16, 24) : Buffer.alloc(0)
-    if (header.length < 8) return { file: found.file, width: 0, height: 0 }
-    return { file: found.file, width: header.readUInt32BE(0) / found.density, height: header.readUInt32BE(4) / found.density }
-  }
-  return (asset) => {
-    const [name] = densityOf(asset.file)
-    const looked = []
-    if (asset.dir !== undefined && asset.dir !== '') {
-      const dir = path.resolve(appRoot, asset.dir)
-      looked.push(path.relative(appRoot, dir) || '.')
-      const direct = existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(dir, entry.name)) : []
-      const inDir = byRequiredName(direct).get(name)
-      if (inDir) return sized(inDir)
-    }
-    assets ??= byRequiredName(filesUnder(path.join(appRoot, assetsDir)))
-    looked.push(assetsDir)
-    const inAssets = assets.get(name)
-    if (inAssets) return sized(inAssets)
-    anywhere ??= byRequiredName(appFilesUnder(appRoot))
-    const inApp = anywhere.get(name)
-    if (inApp) return sized(inApp)
-    return `not found in the app: looked in ${looked.join(', ')} and the app's other folders (not node_modules, ios, android, build, dist, .git)`
-  }
 }
 
 // ── src/sigma/catalog/token-inventory.ts
@@ -6277,7 +6318,7 @@ const writeSiteFile = (file, content) => {
 const copyTokenAssets = (site, catalog, appRoot, assetsDir) => {
   for (const font of catalog.tokens.fonts) {
     const from = path.join(appRoot, font.file)
-    if (!existsSync(from)) continue
+    if (!existsSync(from) || !insideApp(appRoot, from)) continue
     mkdirSync(path.join(site, 'fonts'), { recursive: true })
     copyFileSync(from, path.join(site, 'fonts', path.basename(font.file)))
   }
@@ -12172,6 +12213,12 @@ const MAX_FONT_BYTES = 8 * 1024 * 1024
 /** An image of the asset CDN is copied into the system at most this large; a larger one is a picture slot. */
 const MAX_CDN_IMAGE_BYTES = 8 * 1024 * 1024
 
+/**
+ * A bundled image's key in `CanvasInput.assets`: its folder and its file (`src/media/logo.png`), or
+ * its file alone when its address named no folder. Two images of one name in two folders stay two.
+ */
+const bundledAssetKey = (asset) => (asset.dir === undefined || asset.dir === '' ? asset.file : `${asset.dir}/${asset.file}`)
+
 // ── src/sigma/canvas/cdn.ts
 // ════════════════════════════════════════════════════════════════════════════
 //  sigma · canvas · the asset CDN's images a capture shows, read once for the system to copy
@@ -12286,6 +12333,17 @@ const fontExtentOf = (bytes) => {
   if (units === 0) return null
   return (bytes.readInt16BE(hhea + 4) - bytes.readInt16BE(hhea + 6)) / units
 }
+
+/**
+ * The catalog's fonts as the canvas matches text to them, each with its extent read from its bytes
+ * (`fontsRead`, by file): the one list the writer draws with and the tree hash reads.
+ */
+const canvasFacesOf = (fonts, fontsRead) =>
+  fonts.map((font) => {
+    const bytes = fontsRead.get(font.file)
+    const extent = bytes instanceof Buffer ? fontExtentOf(bytes) : null
+    return { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs, ...(extent === null ? {} : { extent }) }
+  })
 
 /** Hosts with no HTML equivalent, drawn as a placeholder of their measured size. */
 const DC_NATIVE_ONLY = /Map|Video|Picker|Switch|WebView|Camera|Slider|^RNSVGSvgView/
@@ -12469,10 +12527,13 @@ const dcUnitGradient = (gradient) => {
 
 /**
  * A fill gradient as a CSS background image. On iOS, a linear one in the element's unit square is
- * drawn stretched with it (`dcUnitGradient`); elsewhere, as a CSS angle.
+ * drawn stretched with it (`dcUnitGradient`), along one side too: CAGradientLayer blends its colours
+ * unpremultiplied, as an svg gradient does, so a stop at `transparent` darkens the way it does on the
+ * device (a CSS gradient fades it premultiplied). Elsewhere, as a CSS angle.
  */
 const gradientCss = (gradient, platform = null) => {
   if (gradient.kind === 'linear' && gradient.units !== 'userSpaceOnUse' && gradient.transform === null) {
+    if (platform === 'ios') return dcUnitGradient(gradient)
     const [x1, y1, x2, y2] = [gradient.x1, gradient.y1, gradient.x2, gradient.y2].map(dcFraction)
     // Along one side, the box's stretch changes nothing: a CSS gradient, its stops where the points put them.
     if ((x1 === x2) !== (y1 === y2)) {
@@ -12480,7 +12541,6 @@ const gradientCss = (gradient, platform = null) => {
       if (from === 0 && to === 1) return `linear-gradient(${angle}deg, ${dcStopsOf(gradient)})`
       return `linear-gradient(${angle}deg, ${dcStopsOf({ ...gradient, stops: gradient.stops.map((stop) => ({ ...stop, offset: from + stop.offset * (to - from) })) })})`
     }
-    if (platform === 'ios') return dcUnitGradient(gradient)
   }
   if (gradient.kind === 'linear') {
     const dx = dcFraction(gradient.x2) - dcFraction(gradient.x1)
@@ -12514,10 +12574,17 @@ const textFontCss = (style, fonts) => {
 
 /**
  * Where iOS sets a line taller than its font: the glyphs a quarter of the leading lower than the
- * browser's half-and-half split puts them (measured against device screenshots by sigma fidelity).
- * Drawn as that much more padding at the top; only for a face whose metrics the system holds.
+ * browser's half-and-half split puts them. Drawn as that much more padding at the top; only on iOS,
+ * and only for a face whose metrics the system holds. Android sets the leading as the browser does.
+ *
+ * Where the quarter comes from: sigma fidelity on 27 screen states of one app, on the iOS
+ * simulator (iPhone 18 Pro, 3 px per point), with one embedded font family. Two sample labels'
+ * glyph rows, read off the screenshots, sat a quarter of the leading below the browser's. Over the
+ * 27 states the share of text pixels that differ went from 24.11% to 23.31%: 16 states better, 10
+ * worse by at most 0.4 of a percent, 1 unchanged. Never measured on Android, so never applied there.
  */
-const textBaselineCss = (style, fonts) => {
+const textBaselineCss = (style, fonts, platform) => {
+  if (platform !== 'ios') return []
   const lineHeight = style['lineHeight']
   const family = style['fontFamily']
   if (typeof lineHeight !== 'number' || typeof family !== 'string') return []
@@ -12615,13 +12682,37 @@ const transformKind = (transform) => {
 }
 
 /**
- * An element's declarations at the size the device measured it: its width and height, nothing to
- * grow or shrink it. An element scaled or turned keeps its own, as its box is measured warped.
+ * Whether a text element was set on one line: no line break in it, and its measured box shorter than
+ * a line and a half. A line is its `lineHeight`, else its face's extent times its size, else 1.2 em.
  */
-const pinnedCss = (css, box, style) => {
+const textLinesOf = (node, fonts) => {
+  const style = node.style
+  const size = typeof style['fontSize'] === 'number' ? style['fontSize'] : DC_FONT_SIZE
+  const family = style['fontFamily']
+  const face = typeof family === 'string' ? canvasFaceOf(fonts, family, Number.parseInt(String(style['fontWeight'] ?? '400'), 10) || 400, style['fontStyle'] === 'italic') : null
+  const line = typeof style['lineHeight'] === 'number' && style['lineHeight'] > 0 ? style['lineHeight'] : (face?.extent ?? 1.2) * size
+  return (node.text ?? '').includes('\n') || node.box === null || node.box.height >= 1.5 * line ? 'many' : 'one'
+}
+
+/**
+ * An element's declarations at the size the device measured it, nothing to grow or shrink it, so
+ * the artboard lays out as the screenshot shows it (the pixel bar of `sigma fidelity`). An element
+ * scaled or turned keeps its own, as its box is measured warped.
+ *
+ * A text element is never given a hard size: the browser's glyphs may run wider than the device's,
+ * and a pinned box would wrap them and clip the extra line. Set on one line, it keeps that line
+ * (`white-space: pre`) at least as wide and as tall as measured; on more, its measured width, and at
+ * least its measured height.
+ */
+const pinnedCss = (css, box, style, lines = null) => {
   if (box === null || transformKind(style['transform']) === 'warp' || style['display'] === 'none') return [...css]
   const round = (value) => Math.round(value * 1000) / 1000
-  return [...css.filter(([property]) => !DC_SIZED.has(property)), ['flex-shrink', '0'], ['width', `${round(box.width)}px`], ['height', `${round(box.height)}px`]]
+  const width = `${round(box.width)}px`
+  const height = `${round(box.height)}px`
+  const kept = css.filter(([property]) => !DC_SIZED.has(property))
+  if (lines === 'one') return [...kept.filter(([property]) => property !== 'white-space'), ['white-space', 'pre'], ['flex-shrink', '0'], ['min-width', width], ['min-height', height]]
+  if (lines === 'many') return [...kept, ['flex-shrink', '0'], ['width', width], ['min-height', height]]
+  return [...kept, ['flex-shrink', '0'], ['width', width], ['height', height]]
 }
 
 /** How a React Native `resizeMode` fits an image. */
@@ -12880,18 +12971,20 @@ const DC_HINT_INK = 'rgba(60, 60, 67, 0.3)'
 const dcIsTextInput = (node) => node.input !== undefined || /TextInput/.test(node.type)
 
 /**
- * A text input: its box and its value, set in its font; a secure entry's value as dots; with no
- * value, its hint in the hint's colour. A one-line input centres its line, as the device does.
+ * A text input: its box and its value, set in its font; a secure entry as its dots (the capture
+ * keeps their number; a value an older capture kept is never drawn); with no value, its hint in the
+ * hint's colour. A one-line input centres its line, as the device does.
  */
 const dcTextInput = (node, context) => {
   const input = node.input ?? {}
-  const value = input.value ?? input.defaultValue ?? ''
+  const held = input.value ?? input.defaultValue ?? ''
+  const value = input.secureTextEntry === true ? '•'.repeat(input.length ?? [...held].length) : held
   const multiline = input.multiline === true || /Multiline/.test(node.type)
   const css = cssOfStyle(node.style, false, context.fonts)
   css.push(...(typeof node.style['fontSize'] === 'number' ? [] : [['font-size', '14px']]), ...textFontCss(node.style, context.fonts))
   if (!multiline) css.push(['justify-content', 'center'])
   css.push(['white-space', multiline ? 'pre-wrap' : 'pre'], ['overflow', 'hidden'])
-  if (value !== '') return { css, text: input.secureTextEntry === true ? '\u2022'.repeat([...value].length) : value }
+  if (value !== '') return { css, text: value }
   if (input.placeholder === undefined || input.placeholder === '') return { css }
   return { css: dcSet(css, 'color', input.placeholderTextColor ?? DC_HINT_INK), text: input.placeholder }
 }
@@ -12913,7 +13006,7 @@ const dcPaintOf = (content, box, context) => {
     if (fill !== undefined && !isSvgRoot(node.type)) return { image: gradientCss(fill, context.platform ?? null) }
     if (isSvgRoot(node.type) && svgDrawable(node)) return { image: svgCssImage(svgMarkup(node, box.width, box.height)) }
     if (node.asset !== undefined) {
-      const held = context.asset(node.asset.file)
+      const held = context.asset(node.asset)
       if (typeof held !== 'string') return { asset: { ...held, repeat: node.asset.resizeMode === 'repeat', fit: fitOf(node.asset.resizeMode) } }
     }
   }
@@ -13148,13 +13241,16 @@ function dcDraw(node, context, parentKeys, scope) {
   const keys = new Set(chain.map((entry) => entry.key))
   const started = chain.filter((entry) => !parentKeys.has(entry.key)).map((entry) => entry.component.id)
   let drawn
+  // A text element: how many lines the device set it on; it is pinned so as never to clip them.
+  let lines = null
   if (isSvgRoot(node.type) && svgDrawable(node)) drawn = dcSvg(node, context)
   else if (isNativeOnly(node.type)) drawn = dcPlaceholder(node, context, scope)
   else if (dcIsTextInput(node)) drawn = dcTextInput(node, context)
   else if (/MaskedView/.test(node.type) && node.children.length > 0) drawn = dcMaskedView(node, context, keys, scope)
   else if (isTextHost(node)) {
-    const baseline = textBaselineCss(node.style, context.fonts)
+    const baseline = textBaselineCss(node.style, context.fonts, context.platform ?? null)
     drawn = { css: [...cssOfStyle(node.style, true, context.fonts).filter(([property]) => baseline.length === 0 || property !== 'padding-top'), ...baseline], text: node.text ?? '' }
+    lines = textLinesOf(node, context.fonts)
   }
   else {
     const css = cssOfStyle(node.style, false, context.fonts)
@@ -13171,11 +13267,11 @@ function dcDraw(node, context, parentKeys, scope) {
   }
   if (node.images !== undefined && node.images.length > 0 && drawn.native === undefined) drawn.images = node.images.map((address) => ({ src: context.image(address), fit: fitOf(node.style['resizeMode']), label: dcImageLabel(address) }))
   if (node.asset !== undefined && drawn.native === undefined && drawn.asset === undefined) {
-    const held = context.asset(node.asset.file)
+    const held = context.asset(node.asset)
     if (typeof held === 'string') context.notes.push(`${node.asset.file}: ${held}: left out`)
     else drawn.asset = { ...held, repeat: node.asset.resizeMode === 'repeat', fit: fitOf(node.asset.resizeMode) }
   }
-  if (drawn.native === undefined && drawn.svg === undefined) drawn.css = pinnedCss(drawn.css, dcUnmeasured(node) ? null : node.box, node.style)
+  if (drawn.native === undefined && drawn.svg === undefined) drawn.css = pinnedCss(drawn.css, dcUnmeasured(node) ? null : node.box, node.style, lines)
   const note = drawn.native === undefined ? dcSizeSetByCode(node, context) : null
   if (note !== null) drawn.note = note
   if (started.length > 0) drawn.instances = started
@@ -14065,6 +14161,22 @@ function systemFiles(input) {
 //  why) is drawn as a picture slot and listed under `missingImages`.
 
 
+/**
+ * The name each bundled image is copied under in `assets/Images/`, by its key: its file name, or,
+ * when another image of that name holds other bytes, the name with its content's hash
+ * (`logo-1a2b3c4d.png`). The same bytes under two keys are one copy.
+ */
+const dcImageNames = (assets) => {
+  const byFile = new Map()
+  const read = [...assets].flatMap(([key, held]) => (typeof held === 'string' ? [] : [{ key, file: path.posix.basename(key), sha: dcSha256(held.bytes) }]))
+  for (const image of read) byFile.set(image.file, (byFile.get(image.file) ?? new Set()).add(image.sha))
+  return new Map(read.map((image) => {
+    if ((byFile.get(image.file)?.size ?? 0) < 2) return [image.key, image.file]
+    const ext = path.posix.extname(image.file)
+    return [image.key, `${path.posix.basename(image.file, ext)}-${image.sha.slice(0, 8)}${ext}`]
+  }))
+}
+
 /** `mobile-app` → `MobileApp`: the bundle's global, a JS identifier. */
 const namespaceOf = (app) => {
   const words = app.split(/[^A-Za-z0-9]+/).filter((part) => part !== '')
@@ -14106,7 +14218,7 @@ function treeHashOf(tree, input, fonts) {
       lines.add(`image ${address} ${held === undefined || typeof held === 'string' ? 'missing' : dcSha256(held.bytes)}`)
     }
     if (node.asset !== undefined) {
-      const held = input.assets.get(node.asset.file)
+      const held = input.assets.get(bundledAssetKey(node.asset))
       lines.add(`asset ${node.asset.file} ${held === undefined || typeof held === 'string' ? 'missing' : dcSha256(held.bytes)}`)
     }
     const family = node.style['fontFamily']
@@ -14149,11 +14261,7 @@ function writeCanvas(input) {
   }
 
   // Fonts and bundled images, copied once each.
-  const fonts = catalog.tokens.fonts.map((font) => {
-    const bytes = input.fonts.get(font.file)
-    const extent = bytes instanceof Buffer ? fontExtentOf(bytes) : null
-    return { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs, ...(extent === null ? {} : { extent }) }
-  })
+  const fonts = canvasFacesOf(catalog.tokens.fonts, input.fonts)
   const fontNames = new Set()
   const systemFonts = catalog.tokens.fonts.flatMap((font) => {
     const bytes = input.fonts.get(font.file)
@@ -14167,7 +14275,8 @@ function writeCanvas(input) {
     const why = input.fonts.get(font.file)
     return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
   })
-  const images = [...input.assets].flatMap(([name, held]) => (typeof held === 'string' ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
+  const imageNames = dcImageNames(input.assets)
+  const images = [...new Map([...input.assets].flatMap(([key, held]) => (typeof held === 'string' ? [] : [[imageNames.get(key), { name: imageNames.get(key), ...held }]]))).values()].sort((a, b) => byCodePoint(a.name, b.name))
   // The asset CDN's images: one file per content, named by its hash; the rest, picture slots.
   const cdnFiles = new Map()
   const cdnPaths = new Map()
@@ -14187,10 +14296,11 @@ function writeCanvas(input) {
     fonts,
     componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null,
     designName,
-    asset: (file) => {
-      const held = input.assets.get(file)
+    asset: (asset) => {
+      const key = bundledAssetKey(asset)
+      const held = input.assets.get(key)
       if (held === undefined) return 'not read'
-      return typeof held === 'string' ? held : { src: `assets/Images/${file}`, width: held.width, height: held.height }
+      return typeof held === 'string' ? held : { src: `assets/Images/${imageNames.get(key) ?? asset.file}`, width: held.width, height: held.height }
     },
     image: (address) => cdnPaths.get(address) ?? null,
     notes,
@@ -14326,7 +14436,8 @@ const canvasPlatformOf = (stories) =>
 //  image and font the tree names, with the sha256 of its bytes. So an image or a font replaced under
 //  the same name counts as a change. This file reads those bytes, the same way for every caller:
 //    • a bundled image the trees name, wherever the app keeps it (texture-size.ts `bundledImageFinder`);
-//    • a font the catalog declares, from the app root, up to `MAX_FONT_BYTES`;
+//    • a font the catalog declares, from the app root, up to `MAX_FONT_BYTES`, never a file outside
+//      the app (a `..` path, a link out of it);
 //    • an asset CDN image the trees load, fetched once each, only from the hosts the capture config
 //      names (cdn.ts). A config that does not read names no host: no image is fetched.
 
@@ -14334,8 +14445,6 @@ const canvasPlatformOf = (stories) =>
 /** Every node of a tree. */
 const hashNodes = (node) => [node, ...node.children.flatMap(hashNodes)]
 
-/** The catalog's fonts as the canvas matches text to them. */
-const canvasFacesOf = (fonts) => fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
 
 /** The asset CDN's hosts a capture config names, read without checking the rest; none when it does not read. */
 function cdnHostsOf(file) {
@@ -14360,9 +14469,9 @@ async function treeHashInputs(app, input) {
   const assets = new Map()
   for (const tree of trees) {
     for (const node of hashNodes(tree.root)) {
-      if (node.asset === undefined || assets.has(node.asset.file)) continue
+      if (node.asset === undefined || assets.has(bundledAssetKey(node.asset))) continue
       const found = find(node.asset)
-      assets.set(node.asset.file, typeof found === 'string' ? found : { bytes: readFileSync(found.file), width: found.width, height: found.height })
+      assets.set(bundledAssetKey(node.asset), typeof found === 'string' ? found : { bytes: readFileSync(found.file), width: found.width, height: found.height })
     }
   }
   const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? []))
@@ -14372,10 +14481,11 @@ async function treeHashInputs(app, input) {
   for (const font of input.fonts) {
     const file = path.join(app.root, font.file)
     if (!existsSync(file)) fonts.set(font.file, 'not found in the app')
+    else if (!insideApp(app.root, file)) fonts.set(font.file, 'outside the app: never read')
     else if (statSync(file).size > MAX_FONT_BYTES) fonts.set(font.file, `${statSync(file).size} bytes, past the ${MAX_FONT_BYTES} a font may be`)
     else fonts.set(font.file, readFileSync(file))
   }
-  return { assets, fonts, cdnImages, faces: canvasFacesOf(input.fonts) }
+  return { assets, fonts, cdnImages, faces: canvasFacesOf(input.fonts, fonts) }
 }
 
 /** A state's tree hash, as `sigma init` records it in `sigma.json`. */
@@ -15210,9 +15320,10 @@ async function runRecapture(options
 //    3. the two are compared pixel by pixel, the status bar and the home indicator left out (the
 //       safe area's insets, as the capture recorded them). A pixel differs when a channel differs by
 //       more than `FIDELITY_TOLERANCE`;
-//    4. each differing pixel is put in the first category whose region holds it: native blur or
-//       shadow (the ring a native shadow casts, a blur view's box), text anti-aliasing (a text
-//       element's box), an animation sampled mid-frame (the whole frame of a state that moves). A
+//    4. each differing pixel is put in the first category whose region holds it (fidelityRegions):
+//       native blur or shadow (a shadow's ring, a blur view's box, less what is painted over them),
+//       text anti-aliasing (a text element's box, and only a glyph edge's pixel: fdAntialiased), an
+//       animation still moving (a spinner, an animated element of a state captured moving). A
 //       category holds when its differing share of its region is at most its threshold. What no
 //       category holds is unexplained, reported as boxes in points.
 //  A state matches when nothing is unexplained and every category holds.
@@ -15221,11 +15332,21 @@ async function runRecapture(options
 /** A pixel differs when one of its channels differs by more than this, of 255. */
 const FIDELITY_TOLERANCE = 2
 
-/** The categories a differing pixel may be explained by, in the order a pixel is put in one. */
+/**
+ * The categories a differing pixel may be explained by, in the order a pixel is put in one, each
+ * with the share of its region that may differ. Where each threshold comes from: sigma fidelity on
+ * 27 screen states of one app's capture, iOS simulator (iPhone 18 Pro, 3 px per point), one embedded
+ * font family and the system font.
+ *   • text 8%: the anti-aliased share of the text's pixels was 0.77% to 7.12% (median 3.93%, 24 of
+ *     the 27 at most 4.87%) over the 27 states' 12.6 million text pixels; 8% is the largest, rounded up;
+ *   • motion 40%: one sample, a native spinner, 35.28% of its 11,772 pixels; rounded up to the tens;
+ *   • shadow 50%: no sample. The 27 states hold no native shadow, and their 7 blur views are covered
+ *     whole by what is painted over them. Provisional until a capture with shadows measures one.
+ */
 const FIDELITY_CATEGORIES = [
-  { key: 'shadow', name: 'native blur or shadow', threshold: 1 },
-  { key: 'text', name: 'text anti-aliasing (iOS CoreText vs Chrome)', threshold: 0.25 },
-  { key: 'motion', name: 'an animation sampled mid-frame', threshold: 1 },
+  { key: 'shadow', name: 'native blur or shadow', threshold: 0.5 },
+  { key: 'text', name: 'text anti-aliasing (iOS CoreText vs Chrome)', threshold: 0.08 },
+  { key: 'motion', name: 'an animation still moving', threshold: 0.4 },
 ]
 
 /** The insets a safe area view covering the window holds its children at: a capture that recorded none still shows them. */
@@ -15263,31 +15384,97 @@ const fdRegion = (box, scale, grow = 0) => ({
 
 const fdInside = (region, x, y) => x >= region.x0 && x < region.x1 && y >= region.y0 && y < region.y1
 
-/** The regions of each category in a tree: where a native shadow or blur draws, where text is set, and all of a moving state. */
+/** Whether an element paints something of its own: a colour, text, a picture, a gradient, a drawing, an input. */
+const fdPaints = (node) => {
+  const background = node.style['backgroundColor']
+  return (
+    node.text !== null ||
+    node.asset !== undefined ||
+    (node.images ?? []).length > 0 ||
+    (node.gradients ?? []).length > 0 ||
+    node.svg !== undefined ||
+    node.input !== undefined ||
+    (typeof background === 'string' && background !== 'transparent' && !/^#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)$/i.test(background) && !/rgba\([^)]*,\s*0\s*\)$/.test(background)) ||
+    fdNumber(node.style['borderWidth']) > 0
+  )
+}
+
+/** Whether an Animated component renders this element first: the hosts an animation moves. */
+const fdAnimated = (node, parent) => {
+  const animated = (owners) => owners.filter((owner) => /^Animated|^AnimatedComponent|Animated\(/.test(owner)).length
+  return animated(node.owners) > (parent === null ? 0 : animated(parent.owners))
+}
+
+/**
+ * The regions of each category in a tree, as areas:
+ *   • native blur or shadow: the ring a shadow casts round its element (not the element's own box),
+ *     and a blur view's box, each less what elements painted after it (its children, those over it)
+ *     paint of their own. A picture missing over a blur is never the blur's;
+ *   • text: a text element's box and a point round it (inputs and svg text too);
+ *   • motion: what keeps moving under the capture's reduced motion: a native spinner's box always,
+ *     and, in a state the capture recorded moving (`moving`), the boxes of the elements an Animated
+ *     component renders. Never the whole frame.
+ */
 function fidelityRegions(tree, moving) {
   const { scale } = tree.window
-  const shadow = []
-  const solid = []
-  const text = []
-  for (const node of fdNodes(tree.root)) {
-    if (node.box === null) continue
+  const order = []
+  const walk = (node, parent) => {
+    order.push({ node, parent })
+    for (const child of node.children) walk(child, node)
+  }
+  walk(tree.root, null)
+  const painted = order.map(({ node }) => (node.box !== null && node.box.width > 0 && node.box.height > 0 && fdPaints(node) ? fdRegion(node.box, scale) : null))
+  const overlaps = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+  /** What the elements after the one at `index` paint over `area`. */
+  const paintedAfter = (index, area) => painted.slice(index + 1).flatMap((region) => (region !== null && overlaps(region, area) ? [region] : []))
+  const areas = { shadow: [], text: [], motion: [] }
+  order.forEach(({ node, parent }, index) => {
+    if (node.box === null) return
     const style = node.style
-    if (/Blur|VisualEffect/.test(node.type)) shadow.push(fdRegion(node.box, scale))
+    const own = fdRegion(node.box, scale)
+    if (/Blur|VisualEffect/.test(node.type)) areas.shadow.push({ include: own, exclude: paintedAfter(index, own) })
     const offset = (style['shadowOffset'] ?? {})
     const spread = fdNumber(style['shadowRadius']) + Math.max(Math.abs(fdNumber(offset['width'])), Math.abs(fdNumber(offset['height'])))
-    if (typeof style['shadowColor'] === 'string' && fdNumber(style['shadowOpacity']) > 0 && spread > 0) {
-      shadow.push(fdRegion(node.box, scale, spread))
-      solid.push(fdRegion(node.box, scale))
-    } else if (fdNumber(style['elevation']) > 0) {
-      shadow.push(fdRegion(node.box, scale, fdNumber(style['elevation'])))
-      solid.push(fdRegion(node.box, scale))
+    const cast = typeof style['shadowColor'] === 'string' && fdNumber(style['shadowOpacity']) > 0 && spread > 0 ? spread : fdNumber(style['elevation'])
+    if (cast > 0) {
+      const ring = fdRegion(node.box, scale, cast)
+      areas.shadow.push({ include: ring, exclude: [own, ...paintedAfter(index, ring)] })
     }
     const isText = node.text !== null && (/Text$/.test(node.type) || node.children.length === 0)
-    if (isText || node.input !== undefined || /TextInput/.test(node.type) || node.type === 'RNSVGText') text.push(fdRegion(node.box, scale, 1))
+    if (isText || node.input !== undefined || /TextInput/.test(node.type) || node.type === 'RNSVGText') areas.text.push({ include: fdRegion(node.box, scale, 1), exclude: [] })
+    if (/ActivityIndicator/.test(node.type) || (moving && fdAnimated(node, parent) && node.box.width > 0 && node.box.height > 0)) areas.motion.push({ include: own, exclude: [] })
+  })
+  return areas
+}
+
+/**
+ * Whether a differing pixel is anti-aliasing: a glyph's edge set with another coverage, or a pixel
+ * apart. Each image's pixel lies, channel by channel, within the darkest and the lightest of the
+ * other's pixels one pixel round it. A glyph missing, or out of place by more, is not: its pixels
+ * have nothing like them in the other image.
+ */
+function fdAntialiased(drawn, shot, x, y) {
+  const within = (from, to) => {
+    const at = (y * from.width + x) * 4
+    for (let channel = 0; channel < 3; channel++) {
+      let low = 255
+      let high = 0
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx
+          const ny = y + dy
+          if (nx < 0 || ny < 0 || nx >= to.width || ny >= to.height) continue
+          const value = to.rgba[(ny * to.width + nx) * 4 + channel] ?? 0
+          low = Math.min(low, value)
+          high = Math.max(high, value)
+        }
+      }
+      const value = from.rgba[at + channel] ?? 0
+      if (value < low - FIDELITY_TOLERANCE || value > high + FIDELITY_TOLERANCE) return false
+    }
+    return true
   }
-  const whole = { x0: 0, y0: 0, x1: Math.ceil(tree.window.width * scale), y1: Math.ceil(tree.window.height * scale) }
-  // A shadow's region is the ring it casts: the element's own box is drawn as any other.
-  return { shadow: { include: shadow, exclude: solid }, text: { include: text, exclude: [] }, motion: { include: moving ? [whole] : [], exclude: [] } }
+  return within(drawn, shot) && within(shot, drawn)
 }
 
 /** Connected cells of `cell` pixels that hold a differing pixel, as boxes in points, the largest first, at most `limit`. */
@@ -15364,8 +15551,7 @@ function measureFidelity(input) {
       for (let channel = 0; channel < 3; channel++) if (Math.abs((drawn.rgba[a + channel] ?? 0) - (shot.rgba[b + channel] ?? 0)) > FIDELITY_TOLERANCE) differs = true
       let category = null
       for (const { key } of FIDELITY_CATEGORIES) {
-        const region = regions[key]
-        if (region.include.some((r) => fdInside(r, x, y)) && !region.exclude.some((r) => fdInside(r, x, y))) {
+        if (regions[key].some((area) => fdInside(area.include, x, y) && !area.exclude.some((r) => fdInside(r, x, y)))) {
           category = key
           break
         }
@@ -15373,6 +15559,8 @@ function measureFidelity(input) {
       if (category !== null) regionCount[category] += 1
       if (!differs) continue
       differing += 1
+      // In a text box, only a glyph edge a pixel apart is anti-aliasing: a glyph out of place is not.
+      if (category === 'text' && !fdAntialiased(drawn, shot, x, y)) category = null
       if (category !== null) differingIn[category] += 1
       else {
         unexplained[y * width + x] = 1
@@ -15476,7 +15664,7 @@ async function drawFrame(browser, file, state, window) {
     const page = await context.newPage()
     await page.goto(pathToFileURL(file).href, { waitUntil: 'load', timeout: 30_000 })
     const box = await page.evaluate(ARTBOARD_SCRIPT(state))
-    if (reached.length > 0) throw new Error(`the artboard reached the network: ${reached.join(', ')}`)
+    if (reached.length > 0) throw new Error(`the artboard reached the network: ${[...new Set(reached)].join(', ')}`)
     return await page.screenshot({ fullPage: false, animations: 'disabled', caret: 'hide', scale: 'device', type: 'png', clip: { x: box.x, y: box.y, width: box.width, height: box.height } })
   } finally {
     await context.close()
@@ -15495,12 +15683,13 @@ async function measureApp(app, design, options) {
 
 async function measureWith(app, design, only, browserOf) {
   const sidecarFile = path.join(design, 'sigma.json')
-  if (!existsSync(sidecarFile)) return { states: [], skipped: [{ app: app.name, id: '*', why: `no ${sidecarFile}: run sigma init first` }] }
+  if (!existsSync(sidecarFile)) return { states: [], skipped: [{ app: app.name, id: '*', why: `no ${sidecarFile}: run sigma init first` }], failed: [] }
   const sidecar = JSON.parse(readFileSync(sidecarFile, 'utf8'))
   const manifest = existsSync(path.join(app.captureDir, 'manifest.json')) ? readCaptureManifest(app.captureDir) : null
   const treeOf = readTreeOf(app.captureDir)
   const states = []
   const skipped = []
+  const failed = []
   for (const state of sidecar.states) {
     if (state.kind !== 'screen' || state.artboard === undefined) continue
     if (only !== undefined && only.length > 0 && !only.includes(state.id)) continue
@@ -15516,11 +15705,18 @@ async function measureWith(app, design, only, browserOf) {
       continue
     }
     const artboard = path.join(design, state.artboard)
-    const drawn = decodePng(await drawFrame(await browserOf(), artboard, state.id, tree.window))
+    let drawn
+    try {
+      drawn = decodePng(await drawFrame(await browserOf(), artboard, state.id, tree.window))
+    } catch (error) {
+      // One artboard that reaches the network (or does not draw) fails its state: the others are still measured.
+      failed.push({ app: app.name, id: state.id, why: error instanceof Error ? error.message : String(error) })
+      continue
+    }
     const shot = decodePng(readFileSync(shotFile))
     states.push(measureFidelity({ app: app.name, id: state.id, artboard: state.artboard, tree, drawn, shot, moving: story.clip !== null }))
   }
-  return { states, skipped }
+  return { states, skipped, failed }
 }
 
 const fdPercent = (share) => `${(Math.round(share * 10000) / 100).toFixed(2)}%`
@@ -15537,6 +15733,7 @@ function formatFidelity(report) {
     lines.push(`  ${state.matches ? 'matches' : 'does not match'}`)
   }
   for (const skip of report.skipped) lines.push(`${skip.app}/${skip.id}: not measured: ${skip.why}`)
+  for (const failure of report.failed) lines.push(`${failure.app}/${failure.id}: failed: ${failure.why}`)
   return `${lines.join('\n')}\n`
 }
 
@@ -15548,12 +15745,14 @@ async function runFidelity(options) {
   if (installedChromium(playwright) === null) throw new Error("Playwright's Chromium is not installed: run sigma install-browser first")
   const states = []
   const skipped = []
+  const failed = []
   for (const app of apps) {
     const measured = await measureApp(app, path.join(hub.design, app.name), { playwright, only: options.states })
     states.push(...measured.states)
     skipped.push(...measured.skipped)
+    failed.push(...measured.failed)
   }
-  return { states, skipped }
+  return { states, skipped, failed }
 }
 
 // ── src/sigma/canvas/init.ts
@@ -16931,6 +17130,8 @@ export {
   tailwindColorsOf,
   textStylesOf,
   texturePathIn,
+  bundledImageFinder,
+  insideApp,
   textureSizeIn,
   tokensOf,
   transcodeClip,
@@ -17676,7 +17877,7 @@ async function fidelityMain(args) {
   try {
     const report = await runFidelity({ hub, app, states, log: (line) => process.stderr.write(`sigma fidelity: ${line}\n`) })
     process.stdout.write(json ? `${JSON.stringify(report, null, 2)}\n` : formatFidelity(report))
-    return report.states.length > 0 && report.states.every((state) => state.matches) && report.skipped.length === 0 ? 0 : 1
+    return report.states.length > 0 && report.states.every((state) => state.matches) && report.skipped.length === 0 && report.failed.length === 0 ? 0 : 1
   } catch (error) {
     process.stderr.write(`sigma fidelity: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
@@ -17719,4 +17920,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 6ada17ff2b5634260c42510e92d88a372df823f68f9026826e3053ec1558ff87 · body 0c9f09d9b285d76295069598300306b96fffb4fa1bb0145cf83111ac41ddb97b · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/svg.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/fidelity.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 212476e14137a943c35c7db3ddd55543a2372ed818eb4cde2add65dfa816bebd · body fa82f439c7478b0fba7b5222b0dc395a07692f99ee7d20b5fcb6eafcbcbbf5a2 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/svg.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/fidelity.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

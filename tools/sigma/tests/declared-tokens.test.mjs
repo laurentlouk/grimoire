@@ -3,7 +3,7 @@
 //   Run:  node tools/sigma/tests/declared-tokens.test.mjs   (needs npm ci --prefix tools/sigma: the compiler API)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { FIXTURE_LAYOUT, HAS_DEPS, NEEDS_DEPS, sigma } from './support.mjs'
@@ -167,4 +167,41 @@ test('readDeclaredTokens reads nothing from a file the config leaves out (null) 
     ],
     [none, none],
   )
+})
+
+/** The token files of an app whose only declared tokens are the fonts it loads. */
+const FONTS_ONLY = { ...FIXTURE_LAYOUT.tokens, textStyles: null, appConfig: null, rootLayout: null, tailwindConfig: null, constantsDir: null }
+
+test('readDeclaredTokens finds the fonts a loader in one of the app’s dot folders loads, as the pictures are found, never in a tool’s', { skip: NEEDS_DEPS }, () => {
+  const root = appWith({
+    '.storybook/fonts.ts': "import { useFonts } from 'expo-font'\nexport const useAcme = () => useFonts({ 'Acme-Bold': require('../static/type/Acme-Bold.ttf') })\n",
+    '.expo/cache.ts': "import { useFonts } from 'expo-font'\nexport const useHero = () => useFonts({ 'Hero-Bold': require('../static/type/Hero-Bold.ttf') })\n",
+    'static/type/Acme-Bold.ttf': 'font',
+    'static/type/Hero-Bold.ttf': 'font',
+  })
+  assert.deepEqual(sigma.readDeclaredTokens(root, FONTS_ONLY).fonts, [{ file: 'static/type/Acme-Bold.ttf', family: 'Acme', weight: 700, italic: false, registeredAs: ['Acme-Bold'] }])
+})
+
+test('readDeclaredTokens never takes a font outside the app: a require that climbs out of it, or a link to a file elsewhere', { skip: NEEDS_DEPS }, () => {
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'declared-outside-'))
+  writeFileSync(path.join(outside, 'Hero-Bold.ttf'), 'font')
+  const root = appWith({
+    'src/theme/fonts.ts': `import { useFonts } from 'expo-font'\nexport const useFaces = () => useFonts({ 'Hero-Bold': require('${path.relative(path.join(os.tmpdir(), 'x', 'src', 'theme'), path.join(outside, 'Hero-Bold.ttf')).split(path.sep).join('/')}'), 'Pill-Bold': require('../../static/type/Pill-Bold.ttf'), 'Acme-Bold': require('../../static/type/Acme-Bold.ttf') })\n`,
+    'static/type/Acme-Bold.ttf': 'font',
+  })
+  symlinkSync(path.join(outside, 'Hero-Bold.ttf'), path.join(root, 'static', 'type', 'Pill-Bold.ttf'))
+  assert.deepEqual(sigma.readDeclaredTokens(root, FONTS_ONLY).fonts.map((font) => font.file), ['static/type/Acme-Bold.ttf'])
+})
+
+test('readDeclaredTokens finds each font a font package exports, by the name it is imported under', { skip: NEEDS_DEPS }, () => {
+  const root = appWith({
+    'src/theme/fonts.ts': "import { useFonts } from 'expo-font'\nimport { Acme_400Regular, Acme_700Bold } from '@acme/fonts'\nexport const useAcme = () => useFonts({ Acme_400Regular, Acme_700Bold })\n",
+    'node_modules/@acme/fonts/400Regular/Acme_400Regular.ttf': 'font',
+    'node_modules/@acme/fonts/700Bold/Acme_700Bold.ttf': 'font',
+    'node_modules/@acme/fonts/index.js': 'module.exports = {}',
+  })
+  assert.deepEqual(sigma.readDeclaredTokens(root, FONTS_ONLY).fonts.map((font) => [font.file, font.registeredAs]), [
+    ['node_modules/@acme/fonts/400Regular/Acme_400Regular.ttf', ['Acme_400Regular']],
+    ['node_modules/@acme/fonts/700Bold/Acme_700Bold.ttf', ['Acme_700Bold']],
+  ])
 })

@@ -91,7 +91,7 @@ import { colorConstantsOf, fontFacesOf, readDeclaredTokens, tailwindColorsOf, te
 import { openProject } from './catalog/project.ts'
 import { areaCandidateOf, groupsOf, isRouteFile, routePathOf } from './catalog/routes.ts'
 import { storyId, storyNameFromExport } from './catalog/story-id.ts'
-import { texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
+import { bundledImageFinder, insideApp, texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
 import { buildWebCatalog } from './catalog/web-catalog.ts'
@@ -336,6 +336,8 @@ export {
   tailwindColorsOf,
   textStylesOf,
   texturePathIn,
+  bundledImageFinder,
+  insideApp,
   textureSizeIn,
   tokensOf,
   transcodeClip,
@@ -1081,7 +1083,7 @@ async function fidelityMain(args: string[]): Promise<number> {
   try {
     const report = await runFidelity({ hub, app, states, log: (line) => process.stderr.write(`sigma fidelity: ${line}\n`) })
     process.stdout.write(json ? `${JSON.stringify(report, null, 2)}\n` : formatFidelity(report))
-    return report.states.length > 0 && report.states.every((state) => state.matches) && report.skipped.length === 0 ? 0 : 1
+    return report.states.length > 0 && report.states.every((state) => state.matches) && report.skipped.length === 0 && report.failed.length === 0 ? 0 : 1
   } catch (error) {
     process.stderr.write(`sigma fidelity: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1

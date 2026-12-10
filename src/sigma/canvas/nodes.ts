@@ -16,7 +16,7 @@
 
 import type { ComponentEntry } from '../catalog/types.ts'
 import type { TreeNode } from '../types.ts'
-import { OUTER_PROPERTIES, camelCss, cssOfStyle, fitOf, gradientCss, isNativeOnly, isTextHost, nativeLabel, pinnedCss, textBaselineCss, textFontCss, transformKind, type CanvasFontFace, type CssDeclaration, type DrawnNode } from './style.ts'
+import { OUTER_PROPERTIES, camelCss, cssOfStyle, fitOf, gradientCss, isNativeOnly, isTextHost, nativeLabel, pinnedCss, textBaselineCss, textFontCss, textLinesOf, transformKind, type TextLines, type CanvasFontFace, type CssDeclaration, type DrawnNode } from './style.ts'
 import { isSvgRoot, svgCssImage, svgDrawable, svgMarkup } from './svg.ts'
 
 /** A drawn node, with the catalog components that start at it (ids, outermost first). */
@@ -33,8 +33,8 @@ export type DrawContext = {
   componentNamed: (owner: string) => ComponentEntry | null
   /** The design-system name of a catalog component, by id. */
   designName: (componentId: string) => string
-  /** A bundled image the app holds, by its file name; else why it is not drawn (the folders looked in). */
-  asset: (file: string) => SystemAsset | string
+  /** A bundled image the app holds, by its folder and file name; else why it is not drawn (the folders looked in). */
+  asset: (asset: { file: string; dir?: string }) => SystemAsset | string
   /** An asset CDN image, by address: its copy's path in the system, null when it is not copied. */
   image: (address: string) => string | null
   /** Notes on the tree, collected as it is drawn (`Pill: size set by code (width 187.5)`). */
@@ -121,18 +121,20 @@ const DC_HINT_INK = 'rgba(60, 60, 67, 0.3)'
 const dcIsTextInput = (node: TreeNode): boolean => node.input !== undefined || /TextInput/.test(node.type)
 
 /**
- * A text input: its box and its value, set in its font; a secure entry's value as dots; with no
- * value, its hint in the hint's colour. A one-line input centres its line, as the device does.
+ * A text input: its box and its value, set in its font; a secure entry as its dots (the capture
+ * keeps their number; a value an older capture kept is never drawn); with no value, its hint in the
+ * hint's colour. A one-line input centres its line, as the device does.
  */
 const dcTextInput = (node: TreeNode, context: DrawContext): PlacedNode => {
   const input = node.input ?? {}
-  const value = input.value ?? input.defaultValue ?? ''
+  const held = input.value ?? input.defaultValue ?? ''
+  const value = input.secureTextEntry === true ? '•'.repeat(input.length ?? [...held].length) : held
   const multiline = input.multiline === true || /Multiline/.test(node.type)
   const css = cssOfStyle(node.style, false, context.fonts)
   css.push(...(typeof node.style['fontSize'] === 'number' ? [] : [['font-size', '14px'] as CssDeclaration]), ...textFontCss(node.style, context.fonts))
   if (!multiline) css.push(['justify-content', 'center'])
   css.push(['white-space', multiline ? 'pre-wrap' : 'pre'], ['overflow', 'hidden'])
-  if (value !== '') return { css, text: input.secureTextEntry === true ? '\u2022'.repeat([...value].length) : value }
+  if (value !== '') return { css, text: value }
   if (input.placeholder === undefined || input.placeholder === '') return { css }
   return { css: dcSet(css, 'color', input.placeholderTextColor ?? DC_HINT_INK), text: input.placeholder }
 }
@@ -154,7 +156,7 @@ const dcPaintOf = (content: readonly TreeNode[], box: { width: number; height: n
     if (fill !== undefined && !isSvgRoot(node.type)) return { image: gradientCss(fill, context.platform ?? null) }
     if (isSvgRoot(node.type) && svgDrawable(node)) return { image: svgCssImage(svgMarkup(node, box.width, box.height)) }
     if (node.asset !== undefined) {
-      const held = context.asset(node.asset.file)
+      const held = context.asset(node.asset)
       if (typeof held !== 'string') return { asset: { ...held, repeat: node.asset.resizeMode === 'repeat', fit: fitOf(node.asset.resizeMode) } }
     }
   }
@@ -391,13 +393,16 @@ function dcDraw(node: TreeNode, context: DrawContext, parentKeys: ReadonlySet<st
   const keys = new Set(chain.map((entry) => entry.key))
   const started = chain.filter((entry) => !parentKeys.has(entry.key)).map((entry) => entry.component.id)
   let drawn: PlacedNode
+  // A text element: how many lines the device set it on; it is pinned so as never to clip them.
+  let lines: TextLines | null = null
   if (isSvgRoot(node.type) && svgDrawable(node)) drawn = dcSvg(node, context)
   else if (isNativeOnly(node.type)) drawn = dcPlaceholder(node, context, scope)
   else if (dcIsTextInput(node)) drawn = dcTextInput(node, context)
   else if (/MaskedView/.test(node.type) && node.children.length > 0) drawn = dcMaskedView(node, context, keys, scope)
   else if (isTextHost(node)) {
-    const baseline = textBaselineCss(node.style, context.fonts)
+    const baseline = textBaselineCss(node.style, context.fonts, context.platform ?? null)
     drawn = { css: [...cssOfStyle(node.style, true, context.fonts).filter(([property]) => baseline.length === 0 || property !== 'padding-top'), ...baseline], text: node.text ?? '' }
+    lines = textLinesOf(node, context.fonts)
   }
   else {
     const css = cssOfStyle(node.style, false, context.fonts)
@@ -414,11 +419,11 @@ function dcDraw(node: TreeNode, context: DrawContext, parentKeys: ReadonlySet<st
   }
   if (node.images !== undefined && node.images.length > 0 && drawn.native === undefined) drawn.images = node.images.map((address) => ({ src: context.image(address), fit: fitOf(node.style['resizeMode']), label: dcImageLabel(address) }))
   if (node.asset !== undefined && drawn.native === undefined && drawn.asset === undefined) {
-    const held = context.asset(node.asset.file)
+    const held = context.asset(node.asset)
     if (typeof held === 'string') context.notes.push(`${node.asset.file}: ${held}: left out`)
     else drawn.asset = { ...held, repeat: node.asset.resizeMode === 'repeat', fit: fitOf(node.asset.resizeMode) }
   }
-  if (drawn.native === undefined && drawn.svg === undefined) drawn.css = pinnedCss(drawn.css, dcUnmeasured(node) ? null : node.box, node.style)
+  if (drawn.native === undefined && drawn.svg === undefined) drawn.css = pinnedCss(drawn.css, dcUnmeasured(node) ? null : node.box, node.style, lines)
   const note = drawn.native === undefined ? dcSizeSetByCode(node, context) : null
   if (note !== null) drawn.note = note
   if (started.length > 0) drawn.instances = started

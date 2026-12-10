@@ -66,33 +66,33 @@ export const TREES = {
 export const TITLES = { 'atoms-pill--time': ['Atoms/Pill', 'Time'], 'atoms-pill--xp': ['Atoms/Pill', 'Experience'], 'screens-home--default': ['Screens/Home', 'Default'] }
 
 /**
- * A whole capture as `sigma capture` writes it on iOS: each of `trees` captured (its image named
- * after it), each of `failed` failed. With `stops`, its first runs exit 1 having written nothing more.
+ * A whole capture as `sigma capture` writes it on iOS (or `platform`): each of `trees` captured (its
+ * image named after it), each of `failed` failed. With `stops`, its first runs exit 1 having written nothing more.
  */
-export const initCapture = (dir, app, calls, { trees = TREES, titles = TITLES, failed = ['atoms-pill--xp'], stops = 0 } = {}) => async (args) => {
+export const initCapture = (dir, app, calls, { trees = TREES, titles = TITLES, failed = ['atoms-pill--xp'], stops = 0, platform = 'ios' } = {}) => async (args) => {
   calls.push(args)
   if (calls.length <= stops) return 1
   const stories = []
   for (const [id, root] of Object.entries(trees)) {
     const [title, name] = titles[id]
-    const entry = story(id, title, name, 'ios', { status: 'captured', hash: `${id}-image` })
+    const entry = story(id, title, name, platform, { status: 'captured', hash: `${id}-image` })
     stories.push(entry)
     // The capture's journal: one result per state, stamped with the code version it was made from.
-    json(path.join(dir, 'results', 'ios', `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
-    json(path.join(dir, entry.tree), { storyId: id, platform: 'ios', window: WINDOW, root })
+    json(path.join(dir, 'results', platform, `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
+    json(path.join(dir, entry.tree), { storyId: id, platform, window: WINDOW, root })
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${id}-image.png`), testPng(4, 4, () => [0, 0, 255, 255]))
   }
   for (const id of failed) {
-    const entry = story(id, titles[id][0], titles[id][1], 'ios', { status: 'failed' })
+    const entry = story(id, titles[id][0], titles[id][1], platform, { status: 'failed' })
     stories.push(entry)
     // A state that failed is journalled too, as the capture's store journals every state it tried.
-    json(path.join(dir, 'results', 'ios', `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
+    json(path.join(dir, 'results', platform, `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
   }
   mkdirSync(path.join(dir, 'clips'), { recursive: true })
   writeFileSync(path.join(dir, 'clips', 'moving.mp4'), 'a clip')
   const counts = { captured: Object.keys(trees).length, failed: failed.length, quarantined: 0, rendersNothing: 0, clips: 1, clipFailures: 0 }
-  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { [platform]: { device: platform === 'ios' ? 'iPhone 18 Pro' : 'Pixel 9', seconds: 1, clipSeconds: 0, counts } }, stories })
   return 0
 }
 

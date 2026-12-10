@@ -5,7 +5,7 @@
 // The capture is faked: it writes the trees a React Native capture writes, with the new fields.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { NEEDS_DEPS, testPng } from './support.mjs'
 import { appRepo, git } from './gate-support.mjs'
@@ -80,7 +80,7 @@ const DEVICE_TREE = node('RCTView', ['Home'], { flex: 1, backgroundColor: '#1010
         node('RCTSinglelineTextInputView', ['Home'], { flex: 1, paddingHorizontal: 16, fontFamily: 'Acme-Bold', fontSize: 16, color: '#ffffff' }, { input: { placeholder: 'type your number…', placeholderTextColor: '#8a8aa0' }, box: box(35, 80, 320, 48) }),
       ],
     }),
-    node('RCTSinglelineTextInputView', ['Home'], { height: 40, fontSize: 16, color: '#ffffff' }, { input: { value: 'hunter2', secureTextEntry: true }, box: box(0, 128, 390, 40) }),
+    node('RCTSinglelineTextInputView', ['Home'], { height: 40, fontSize: 16, color: '#ffffff' }, { input: { length: 7, secureTextEntry: true }, box: box(0, 128, 390, 40) }),
     node('RNCMaskedView', ['Home'], { height: 40 }, {
       box: box(0, 168, 390, 40),
       children: [
@@ -131,6 +131,50 @@ test('a screen with each of the issue’s cases is drawn with no native placehol
   assert.deepEqual(readFileSync(path.join(design, 'system/project/fonts/Acme-Bold.ttf')), fontWithMetrics())
   assert.equal(readFileSync(path.join(design, 'system/project/tokens.css'), 'utf8').includes("@font-face { font-family: 'Acme'; src: url('fonts/Acme-Bold.ttf'); font-weight: 700; font-style: normal; }"), true)
   assert.equal(bodyOf(html).replace(/s[0-9a-f]{8}-/g, 'S-'), EXPECTED_BODY)
+})
+
+test('a secure input is drawn as its dots; one an older capture kept with its value too, never its characters', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = initHub(app)
+  // Built at run time: no secret-looking literal in the repository.
+  const password = ['correct', 'horse', String(7 * 6)].join('-')
+  const input = (extra) => node('RCTSinglelineTextInputView', ['Home'], { height: 40 }, { input: { secureTextEntry: true, ...extra }, box: box(0, 0, 390, 40) })
+  const trees = { 'screens-home--default': node('RCTView', ['Home'], {}, { box: box(0, 0, 390, 844), children: [input({ length: 4 }), input({ value: password })] }) }
+  await init(hub, initCapture(dir, app, [], { trees, titles: DEVICE_TITLES, failed: [] }))
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const html = readFileSync(path.join(design, 'screens/project/screens-home--default.dc.html'), 'utf8')
+  assert.deepEqual(html.split('\n').flatMap((line) => /•+/.exec(line) ?? []), ['••••', '•'.repeat(password.length)])
+  for (const word of password.split('-')) assert.equal(html.includes(word), false)
+})
+
+test('two pictures of one name in two folders are two copies, each drawn where its own address puts it; the same bytes twice are one', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const write = (file, content) => {
+    mkdirSync(path.dirname(path.join(app, file)), { recursive: true })
+    writeFileSync(path.join(app, file), content)
+  }
+  const red = testPng(4, 4, () => [255, 0, 0, 255])
+  const blue = testPng(4, 4, () => [0, 0, 255, 255])
+  write('src/home/logo.png', red)
+  write('src/about/logo.png', blue)
+  write('src/again/logo.png', red)
+  git(app, 'add', '.')
+  git(app, 'commit', '-qm', 'two logos')
+  const { hub, dir } = initHub(app)
+  const logo = (folder, y) => node('RCTImageView', ['Home'], { width: 4, height: 4 }, { asset: { file: 'logo.png', resizeMode: 'cover', dir: `src/${folder}` }, box: box(0, y, 4, 4) })
+  const trees = { 'screens-home--default': node('RCTView', ['Home'], {}, { box: box(0, 0, 390, 844), children: [logo('home', 0), logo('about', 4), logo('again', 8)] }) }
+  await init(hub, initCapture(dir, app, [], { trees, titles: DEVICE_TITLES, failed: [] }))
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const images = readdirSync(path.join(design, 'system/project/assets/Images')).filter((file) => file.endsWith('.png')).sort()
+  assert.equal(images.length, 2)
+  const copyOf = (bytes) => images.find((file) => readFileSync(path.join(design, 'system/project/assets/Images', file)).equals(bytes))
+  assert.match(copyOf(red) ?? '', /^logo-[0-9a-f]{8}\.png$/)
+  assert.match(copyOf(blue) ?? '', /^logo-[0-9a-f]{8}\.png$/)
+  // Each element's class paints the copy of its own folder's picture.
+  const html = readFileSync(path.join(design, 'screens/project/screens-home--default.dc.html'), 'utf8')
+  const paints = Object.fromEntries([...html.matchAll(/\.(sigma-asset-\d+)\{background-image:url\('[^']*assets\/Images\/([^']+)'\)/g)].map((match) => [match[1], match[2]]))
+  const drawn = [...html.matchAll(/class="(sigma-asset-\d+)"/g)].map((match) => paints[match[1]])
+  assert.deepEqual(drawn, [copyOf(red), copyOf(blue), copyOf(red)])
 })
 
 test('a placeholder left for a native host with nothing to draw keeps its measured box, and never lays its label under another element’s text', { skip: NEEDS_DEPS }, async () => {
@@ -210,8 +254,8 @@ test('each element lands where the device measured it: a native inset as padding
     '    <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; justify-content: space-between; padding-top: 47px; padding-bottom: 34px; flex-shrink: 0; width: 390px; height: 844px">',
     '      <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; align-items: flex-start; flex-shrink: 0; width: 390px; height: 100px">',
     // A line 24 points tall in a font one em high at 16 points: 2 points of its leading above the glyphs.
-    "        <div style=\"position: relative; box-sizing: border-box; white-space: pre-wrap; color: #ffffff; font-size: 16px; line-height: 24px; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; padding-top: 2px; flex-shrink: 0; width: 20px; height: 24px; margin-left: 0px\">Hi</div>",
-    "        <div style=\"position: relative; box-sizing: border-box; white-space: pre-wrap; color: #ffffff; font-size: 16px; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; flex-shrink: 0; width: 40px; height: 19px; margin-top: 10px\">There</div>",
+    "        <div style=\"position: relative; box-sizing: border-box; color: #ffffff; font-size: 16px; line-height: 24px; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; padding-top: 2px; white-space: pre; flex-shrink: 0; min-width: 20px; min-height: 24px; margin-left: 0px\">Hi</div>",
+    "        <div style=\"position: relative; box-sizing: border-box; color: #ffffff; font-size: 16px; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; white-space: pre; flex-shrink: 0; min-width: 40px; min-height: 19px; margin-top: 10px\">There</div>",
     '        <div style="display: flex; flex-direction: column; position: absolute; box-sizing: border-box; left: 0px; flex-shrink: 0; width: 10px; height: 10px; top: 20px; bottom: auto"></div>',
     '        <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; margin-top: -70px; top: 70px; flex-shrink: 0; width: 390px; height: 0px"></div>',
     '      </div>',
@@ -219,6 +263,38 @@ test('each element lands where the device measured it: a native inset as padding
     `      <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; background-image: url(&quot;data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" preserveAspectRatio="none"><linearGradient id="g" x1="0.15" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffc5ed"/><stop offset="1" stop-color="#fbff31"/></linearGradient><rect width="1" height="1" fill="url(#g)"/></svg>').replace(/\(/g, '%28').replace(/\)/g, '%29')}&quot;); flex-shrink: 0; width: 390px; height: 30px"></div>`,
     '    </div>',
   ])
+})
+
+test('the glyphs of a line taller than its font are set lower only on iOS: Android draws them as the browser does', { skip: NEEDS_DEPS }, async () => {
+  const lineOf = async (platform) => {
+    const app = deviceApp()
+    const { hub, dir } = initHub(app)
+    const trees = {
+      'screens-home--default': node('RCTView', ['Home'], { flex: 1 }, {
+        box: box(0, 0, 390, 844),
+        children: [node('RCTText', ['Home'], { fontFamily: 'Acme-Bold', fontSize: 16, lineHeight: 24, color: '#ffffff' }, { text: 'Hi', box: box(0, 0, 20, 24) })],
+      }),
+    }
+    await init(hub, initCapture(dir, app, [], { trees, titles: DEVICE_TITLES, failed: [], platform }))
+    const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
+    return bodyOf(html).split('\n').find((line) => line.endsWith('>Hi</div>'))
+  }
+  assert.match(await lineOf('ios'), /padding-top: 2px/)
+  assert.doesNotMatch(await lineOf('android'), /padding-top/)
+})
+
+test('a fade along one side is drawn on iOS as CAGradientLayer blends it, unpremultiplied; on Android as a CSS gradient', { skip: NEEDS_DEPS }, async () => {
+  const fadeOn = async (platform) => {
+    const app = appRepo()
+    const { hub, dir } = initHub(app)
+    const fade = { kind: 'linear', paint: 'fill', units: 'objectBoundingBox', x1: '0.5', y1: '0', x2: '0.5', y2: '1', transform: null, stops: [{ offset: 0, color: 'transparent', opacity: 1 }, { offset: 1, color: '#111111', opacity: 1 }] }
+    const trees = { 'screens-home--default': node('RCTView', ['Home'], { flex: 1 }, { box: box(0, 0, 390, 844), children: [node('ViewManagerAdapter_ExpoLinearGradient', ['Home'], { height: 100 }, { box: box(0, 0, 390, 100), gradients: [fade] })] }) }
+    await init(hub, initCapture(dir, app, [], { trees, titles: DEVICE_TITLES, failed: [], platform }))
+    const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
+    return /background-image: (url\(&quot;.*?&quot;\)|[^;"]*)/.exec(bodyOf(html))?.[1]
+  }
+  assert.match(await fadeOn('ios'), /^url\(&quot;data:image\/svg\+xml,.*viewBox%3D%220%200%201%201%22.*x1%3D%220\.5%22%20y1%3D%220%22%20x2%3D%220\.5%22%20y2%3D%221%22/)
+  assert.equal(await fadeOn('android'), 'linear-gradient(180deg, transparent 0%, #111111 100%)')
 })
 
 /** The artboard of DEVICE_TREE, its svg id prefixes written S-. */
@@ -232,14 +308,15 @@ const EXPECTED_BODY = [
   "      <div style=\"display: flex; flex-direction: column; position: relative; box-sizing: border-box; padding-left: 16px; padding-right: 16px; color: #8a8aa0; font-size: 16px; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; justify-content: center; white-space: pre; overflow: hidden; flex-shrink: 0; width: 320px; height: 48px\">type your number…</div>",
   '    </div>',
   '    <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; color: #ffffff; font-size: 16px; justify-content: center; white-space: pre; overflow: hidden; flex-shrink: 0; width: 390px; height: 40px">•••••••</div>',
-  '    <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-image: linear-gradient(90deg, #ffc5ed 0%, #fbff31 100%); background-size: 100% 100%; background-repeat: no-repeat; flex-shrink: 0; width: 390px; height: 40px">',
+  // On iOS the text's gradient is drawn in its box's unit square, as CAGradientLayer blends it.
+  `    <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-image: url(&quot;data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" preserveAspectRatio="none"><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffc5ed"/><stop offset="1" stop-color="#fbff31"/></linearGradient><rect width="1" height="1" fill="url(#g)"/></svg>').replace(/\(/g, '%28').replace(/\)/g, '%29')}&quot;); background-size: 100% 100%; background-repeat: no-repeat; flex-shrink: 0; width: 390px; height: 40px">`,
   '      <div style="display: flex; flex-direction: column; position: absolute; box-sizing: border-box; top: 0px; right: 0px; bottom: 0px; left: 0px; flex-shrink: 0; width: 390px; height: 40px">',
-  "        <div style=\"position: relative; box-sizing: border-box; white-space: pre-wrap; font-size: 32px; text-align: center; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; flex-shrink: 0; width: 390px; height: 40px\">Hello</div>",
+  "        <div style=\"position: relative; box-sizing: border-box; font-size: 32px; text-align: center; font-family: 'Acme', system-ui, sans-serif; font-weight: 700; white-space: pre; flex-shrink: 0; min-width: 390px; min-height: 40px\">Hello</div>",
   '      </div>',
   '    </div>',
   '    <div style="display: flex; flex-direction: row; position: relative; box-sizing: border-box; justify-content: center; align-items: center; flex-shrink: 0; width: 390px; height: 44px">',
   '      <div style="display: flex; position: relative; box-sizing: border-box; flex-shrink: 0; width: 20px; height: 20px"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" style="display: block; overflow: hidden"><g fill="none"><path d="M4 12h16" stroke="#ffffff" stroke-width="2" stroke-linecap="round"></path></g></svg></div>',
-  '      <div style="position: relative; box-sizing: border-box; white-space: pre-wrap; color: #ffffff; font-size: 14px; flex-shrink: 0; width: 30px; height: 17px">Go</div>',
+  '      <div style="position: relative; box-sizing: border-box; color: #ffffff; font-size: 14px; white-space: pre; flex-shrink: 0; min-width: 30px; min-height: 17px">Go</div>',
   '    </div>',
   '  </div>',
   '</div>',

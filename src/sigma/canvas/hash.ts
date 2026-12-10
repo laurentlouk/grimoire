@@ -7,19 +7,20 @@
 //  image and font the tree names, with the sha256 of its bytes. So an image or a font replaced under
 //  the same name counts as a change. This file reads those bytes, the same way for every caller:
 //    • a bundled image the trees name, wherever the app keeps it (texture-size.ts `bundledImageFinder`);
-//    • a font the catalog declares, from the app root, up to `MAX_FONT_BYTES`;
+//    • a font the catalog declares, from the app root, up to `MAX_FONT_BYTES`, never a file outside
+//      the app (a `..` path, a link out of it);
 //    • an asset CDN image the trees load, fetched once each, only from the hosts the capture config
 //      names (cdn.ts). A config that does not read names no host: no image is fetched.
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { bundledImageFinder } from '../catalog/texture-size.ts'
+import { bundledImageFinder, insideApp } from '../catalog/texture-size.ts'
 import type { FontToken } from '../catalog/token-inventory.ts'
 import type { HubApp } from '../hub.ts'
 import type { CollectedTree, TreeNode } from '../types.ts'
 import { readCdnImages, type CdnFetch } from './cdn.ts'
-import type { CanvasFontFace } from './style.ts'
-import { MAX_FONT_BYTES, type CanvasInput } from './types.ts'
+import { canvasFacesOf, type CanvasFontFace } from './style.ts'
+import { MAX_FONT_BYTES, bundledAssetKey, type CanvasInput } from './types.ts'
 import { treeHashOf } from './writer.ts'
 
 /** The bytes a state's tree hash reads besides its tree, and the font faces it matches text to. */
@@ -28,8 +29,6 @@ export type TreeHashInputs = Pick<CanvasInput, 'assets' | 'fonts' | 'cdnImages'>
 /** Every node of a tree. */
 const hashNodes = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(hashNodes)]
 
-/** The catalog's fonts as the canvas matches text to them. */
-export const canvasFacesOf = (fonts: readonly FontToken[]): CanvasFontFace[] => fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
 
 /** The asset CDN's hosts a capture config names, read without checking the rest; none when it does not read. */
 function cdnHostsOf(file: string | null): string[] {
@@ -54,9 +53,9 @@ export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fo
   const assets = new Map<string, { bytes: Buffer; width: number; height: number } | string>()
   for (const tree of trees) {
     for (const node of hashNodes(tree.root)) {
-      if (node.asset === undefined || assets.has(node.asset.file)) continue
+      if (node.asset === undefined || assets.has(bundledAssetKey(node.asset))) continue
       const found = find(node.asset)
-      assets.set(node.asset.file, typeof found === 'string' ? found : { bytes: readFileSync(found.file), width: found.width, height: found.height })
+      assets.set(bundledAssetKey(node.asset), typeof found === 'string' ? found : { bytes: readFileSync(found.file), width: found.width, height: found.height })
     }
   }
   const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? []))
@@ -66,10 +65,11 @@ export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fo
   for (const font of input.fonts) {
     const file = path.join(app.root, font.file)
     if (!existsSync(file)) fonts.set(font.file, 'not found in the app')
+    else if (!insideApp(app.root, file)) fonts.set(font.file, 'outside the app: never read')
     else if (statSync(file).size > MAX_FONT_BYTES) fonts.set(font.file, `${statSync(file).size} bytes, past the ${MAX_FONT_BYTES} a font may be`)
     else fonts.set(font.file, readFileSync(file))
   }
-  return { assets, fonts, cdnImages, faces: canvasFacesOf(input.fonts) }
+  return { assets, fonts, cdnImages, faces: canvasFacesOf(input.fonts, fonts) }
 }
 
 /** A state's tree hash, as `sigma init` records it in `sigma.json`. */

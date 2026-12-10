@@ -22,9 +22,25 @@ import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type Tr
 import { CanvasMarkup } from './markup.ts'
 import { drawTree, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
-import { canvasFaceOf, fontExtentOf, type CanvasFontFace } from './style.ts'
+import { canvasFaceOf, canvasFacesOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
-import type { CanvasFile, CanvasInput, CanvasOutput, CanvasState, CdnMissing } from './types.ts'
+import { bundledAssetKey, type CanvasFile, type CanvasInput, type CanvasOutput, type CanvasState, type CdnMissing } from './types.ts'
+
+/**
+ * The name each bundled image is copied under in `assets/Images/`, by its key: its file name, or,
+ * when another image of that name holds other bytes, the name with its content's hash
+ * (`logo-1a2b3c4d.png`). The same bytes under two keys are one copy.
+ */
+const dcImageNames = (assets: CanvasInput['assets']): Map<string, string> => {
+  const byFile = new Map<string, Set<string>>()
+  const read = [...assets].flatMap(([key, held]) => (typeof held === 'string' ? [] : [{ key, file: path.posix.basename(key), sha: dcSha256(held.bytes) }]))
+  for (const image of read) byFile.set(image.file, (byFile.get(image.file) ?? new Set()).add(image.sha))
+  return new Map(read.map((image) => {
+    if ((byFile.get(image.file)?.size ?? 0) < 2) return [image.key, image.file]
+    const ext = path.posix.extname(image.file)
+    return [image.key, `${path.posix.basename(image.file, ext)}-${image.sha.slice(0, 8)}${ext}`]
+  }))
+}
 
 /** `mobile-app` → `MobileApp`: the bundle's global, a JS identifier. */
 export const namespaceOf = (app: string): string => {
@@ -67,7 +83,7 @@ export function treeHashOf(tree: CollectedTree, input: Pick<CanvasInput, 'assets
       lines.add(`image ${address} ${held === undefined || typeof held === 'string' ? 'missing' : dcSha256(held.bytes)}`)
     }
     if (node.asset !== undefined) {
-      const held = input.assets.get(node.asset.file)
+      const held = input.assets.get(bundledAssetKey(node.asset))
       lines.add(`asset ${node.asset.file} ${held === undefined || typeof held === 'string' ? 'missing' : dcSha256(held.bytes)}`)
     }
     const family = node.style['fontFamily']
@@ -110,11 +126,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   }
 
   // Fonts and bundled images, copied once each.
-  const fonts: CanvasFontFace[] = catalog.tokens.fonts.map((font) => {
-    const bytes = input.fonts.get(font.file)
-    const extent = bytes instanceof Buffer ? fontExtentOf(bytes) : null
-    return { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs, ...(extent === null ? {} : { extent }) }
-  })
+  const fonts: CanvasFontFace[] = canvasFacesOf(catalog.tokens.fonts, input.fonts)
   const fontNames = new Set<string>()
   const systemFonts = catalog.tokens.fonts.flatMap((font) => {
     const bytes = input.fonts.get(font.file)
@@ -128,7 +140,8 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     const why = input.fonts.get(font.file)
     return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
   })
-  const images = [...input.assets].flatMap(([name, held]) => (typeof held === 'string' ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
+  const imageNames = dcImageNames(input.assets)
+  const images = [...new Map([...input.assets].flatMap(([key, held]) => (typeof held === 'string' ? [] : [[imageNames.get(key) as string, { name: imageNames.get(key) as string, ...held }] as const]))).values()].sort((a, b) => byCodePoint(a.name, b.name))
   // The asset CDN's images: one file per content, named by its hash; the rest, picture slots.
   const cdnFiles = new Map<string, Buffer>()
   const cdnPaths = new Map<string, string>()
@@ -148,10 +161,11 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     fonts,
     componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null,
     designName,
-    asset: (file) => {
-      const held = input.assets.get(file)
+    asset: (asset) => {
+      const key = bundledAssetKey(asset)
+      const held = input.assets.get(key)
       if (held === undefined) return 'not read'
-      return typeof held === 'string' ? held : { src: `assets/Images/${file}`, width: held.width, height: held.height }
+      return typeof held === 'string' ? held : { src: `assets/Images/${imageNames.get(key) ?? asset.file}`, width: held.width, height: held.height }
     },
     image: (address) => cdnPaths.get(address) ?? null,
     notes,

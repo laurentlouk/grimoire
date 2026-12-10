@@ -235,10 +235,18 @@ const withoutDensity = (file: string): string =>
  * `unstable_path` (`./src/images/noise.png`), else the path after `/assets/`
  * (`http://host/assets/src/images/noise@3x.png?…`). Null for any other address.
  */
-const metroDirOf = (uri: string): string | null => {
+export const metroDirOf = (uri: string): string | null => {
   const local = metroPathOf(uri);
   const served = /^https?:\/\/[^/]+\/assets\/([^?#]*)/.exec(uri)?.[1];
-  const file = local ?? (served === undefined ? null : decodeURIComponent(served));
+  let file: string | null = local;
+  if (file === null && served !== undefined) {
+    try {
+      file = decodeURIComponent(served);
+    } catch {
+      // A malformed escape (`%E0%A4%A`): no folder, rather than a capture that throws.
+      return null;
+    }
+  }
   if (file === null) return null;
   const parts = file.replace(/^\.\//, "").split("/");
   parts.pop();
@@ -317,12 +325,16 @@ export const svgAttributesOf = (
   return attributes;
 };
 
-/** A text input's hint and value, as its props gave them. */
+/**
+ * A text input's hint and value, as its props gave them. A secure input keeps
+ * only `length`, the number of dots it shows: never its characters.
+ */
 export type TextInputState = {
   placeholder?: string;
   placeholderTextColor?: string;
   value?: string;
   defaultValue?: string;
+  length?: number;
   secureTextEntry?: boolean;
   multiline?: boolean;
 };
@@ -330,7 +342,8 @@ export type TextInputState = {
 /**
  * A text input host's hint and value: `placeholder` and its colour, `value`
  * (else the `text` the host holds), `defaultValue`, `secureTextEntry`,
- * `multiline`. Each only when the props give it.
+ * `multiline`. Each only when the props give it. A secure input (a password)
+ * keeps the length of what it holds, and nothing of the characters.
  */
 export const textInputOf = (props: Record<string, unknown>): TextInputState => {
   const text = (key: string): string | undefined =>
@@ -340,11 +353,17 @@ export const textInputOf = (props: Record<string, unknown>): TextInputState => {
   const placeholder = text("placeholder");
   const placeholderTextColor = text("placeholderTextColor");
   const defaultValue = text("defaultValue");
+  const secure = props.secureTextEntry === true;
+  const shown = value ?? defaultValue;
   return {
     ...(placeholder === undefined ? {} : { placeholder }),
     ...(placeholderTextColor === undefined ? {} : { placeholderTextColor }),
-    ...(value === undefined ? {} : { value }),
-    ...(defaultValue === undefined ? {} : { defaultValue }),
+    ...(secure
+      ? shown === undefined ? {} : { length: Array.from(shown).length }
+      : {
+          ...(value === undefined ? {} : { value }),
+          ...(defaultValue === undefined ? {} : { defaultValue }),
+        }),
     ...(typeof props.secureTextEntry === "boolean" ? { secureTextEntry: props.secureTextEntry } : {}),
     ...(typeof props.multiline === "boolean" ? { multiline: props.multiline } : {}),
   };

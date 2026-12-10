@@ -85,6 +85,7 @@ test('sigma with no command names every command', () => {
           '  capture          every story of a React Native app on its devices, or every page of a web app in Chromium',
           '  compare          two capture folders compared by content',
           '  discover         every app of a hub, read from its files',
+          "  fidelity         each screen artboard drawn offline and measured against the device's screenshot",
           "  gate             a PR's board captured against the baseline, published, and stamped on its committed tree",
           "  init             each app's Design System and screens written as Claude Design files, from one whole capture",
           "  install-browser  Playwright's Chromium, downloaded after a yes",

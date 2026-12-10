@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, readFileS
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cropPixels } from '../catalog/crop.ts'
-import { texturePathIn } from '../catalog/texture-size.ts'
+import { insideApp, texturePathIn } from '../catalog/texture-size.ts'
 import type { Catalog, Crop, Variant } from '../catalog/types.ts'
 import type { SigmaBuildConfig } from '../config.ts'
 import { flattenTree } from '../inspect.ts'
@@ -128,7 +128,7 @@ const writeSiteFile = (file: string, content: string) => {
 const copyTokenAssets = (site: string, catalog: Catalog, appRoot: string, assetsDir: string) => {
   for (const font of catalog.tokens.fonts) {
     const from = path.join(appRoot, font.file)
-    if (!existsSync(from)) continue
+    if (!existsSync(from) || !insideApp(appRoot, from)) continue
     mkdirSync(path.join(site, 'fonts'), { recursive: true })
     copyFileSync(from, path.join(site, 'fonts', path.basename(font.file)))
   }
