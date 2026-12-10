@@ -15,11 +15,11 @@
 // header), vendored or built folders (node_modules/, vendor/, dist/, build/, target/, …), and symlinks:
 // it reads only regular files, so it never leaves the repository.
 //
-// It counts by line, not by parsing. A comment that starts after code on its line is a trailing comment,
-// not a comment line, but a block comment it opens and leaves open makes the next lines comment lines.
-// Such an opener is ignored after a "/" on its line (a regex, a division), and when its block reaches the
-// end of the file unclosed: a real block comment closes. The numbers rank files; they prove nothing about
-// one comment.
+// It counts by line, not by parsing: the numbers are a heuristic that ranks where to look, and prove
+// nothing about one comment. A comment that starts after code on its line is a trailing comment, not a
+// comment line. A "/*" that code opens and leaves open may start a block comment, or sit in a regex or a
+// multi-line string: one line cannot tell. The scan never guesses: it counts the lines as code and lists
+// that line as unsure, for the reader to judge.
 //
 // Per file: code lines, comment lines (doc comments included) and doc-comment lines, and five signals:
 //   commentedOut  comment lines that read as code
@@ -41,7 +41,6 @@ export const SIGNALS = ['commentedOut', 'narration', 'markers', 'suppressions', 
 export const SIGNAL_WEIGHT = 5
 export const CHURN_DAYS = 180
 const MAX_BYTES = 2_000_000
-const MAX_FALSE_OPENS = 20
 const COUNT_KEYS = ['code', 'comment', 'doc', 'commentedOut', 'narration', 'markers', 'suppressions', 'escapes']
 
 const SLASH = { line: ['//'], block: ['/*', '*/'], doc: /^(\/\/\/(?!\/)|\/\/!|\/\*\*(?!\/))/ }
@@ -100,41 +99,24 @@ const stripToken = (s, tokens) => {
   return token ? s.slice(token.length).replace(/^[/!*-]*/, '').trim() : s
 }
 
-/**
- * A block comment opened after code and left open, as far as one line can tell: not after a line comment,
- * not inside a string, and not after a "/" (a regex such as /\/*$/, or a division). Missing a comment costs
- * less than counting the rest of a file as one.
- */
-function opensBlockAfterCode(line, syntax) {
+/** A block opener after code that its line leaves open, outside a line comment and a one-line string. */
+function leavesBlockOpenAfterCode(line, syntax) {
   if (!syntax.block || syntax.blockAtLineStart) return false
   const [open, close] = syntax.block
   const at = line.lastIndexOf(open)
   if (at <= 0 || line.includes(close, at + open.length)) return false
   const before = line.slice(0, at)
-  if (before.includes('/') || syntax.line.some((token) => before.includes(token))) return false
+  if (syntax.line.some((token) => before.includes(token))) return false
   return ['"', "'", '`'].every((quote) => before.split(quote).length % 2 === 1)
 }
 
 const emptyCounts = () => ({ code: 0, comment: 0, doc: 0, commentedOut: 0, narration: 0, markers: 0, suppressions: 0, escapes: 0 })
 
-/**
- * Counts one file's lines. `escapes` turns on the TypeScript cast checks. A block opened after code that
- * reaches the end of the file unclosed was no comment (a multi-line string holding "/*"): the file is
- * counted again with that opener ignored.
- */
+/** Counts one file's lines. `escapes` turns on the TypeScript cast checks. */
 export function scanText(text, lang, { escapes = false } = {}) {
-  const ignored = new Set()
-  for (;;) {
-    const { counts, unclosedAt } = countLines(text, lang, escapes, ignored)
-    if (unclosedAt === null || ignored.size >= MAX_FALSE_OPENS) return counts
-    ignored.add(unclosedAt)
-  }
-}
-
-function countLines(text, lang, escapes, ignored) {
   const syntax = SYNTAX[lang]
-  const counts = emptyCounts()
-  if (!syntax) return { counts, unclosedAt: null }
+  const counts = { ...emptyCounts(), unsureLines: [] }
+  if (!syntax) return counts
   const [blockOpen, blockClose] = syntax.block ?? ['', '']
   let inBlock = null
   let codeSeen = false
@@ -162,7 +144,7 @@ function countLines(text, lang, escapes, ignored) {
     if (quote && (!codeSeen || /:\s*(#.*)?$/.test(previousCode))) {
       const rest = s.slice(s.indexOf(quote) + 3)
       commentLine(rest.replace(quote, '').trim(), true)
-      if (!rest.includes(quote)) inBlock = { close: quote, doc: true, atLineStart: false, openedAfterCodeAt: null }
+      if (!rest.includes(quote)) inBlock = { close: quote, doc: true, atLineStart: false }
       continue
     }
     const atLineStart = syntax.blockAtLineStart ?? false
@@ -171,7 +153,7 @@ function countLines(text, lang, escapes, ignored) {
       const rest = s.slice(blockOpen.length)
       const end = atLineStart ? -1 : rest.indexOf(blockClose)
       commentLine((end >= 0 ? rest.slice(0, end) : rest).replace(/^\*+/, '').trim(), isDoc)
-      if (end < 0) inBlock = { close: blockClose, doc: isDoc, atLineStart, openedAfterCodeAt: null }
+      if (end < 0) inBlock = { close: blockClose, doc: isDoc, atLineStart }
       continue
     }
     if (syntax.line.some((token) => s.startsWith(token))) {
@@ -184,9 +166,9 @@ function countLines(text, lang, escapes, ignored) {
     const trailing = syntax.line.map((token) => raw.indexOf(` ${token} `)).filter((i) => i >= 0)
     if (trailing.length && MARKER.test(raw.slice(Math.min(...trailing)).replace(/^\s*\S+\s*/, ''))) counts.markers++
     if (escapes && ESCAPES.some((re) => re.test(raw))) counts.escapes++
-    if (!ignored.has(index) && opensBlockAfterCode(raw, syntax)) inBlock = { close: blockClose, doc: false, atLineStart: false, openedAfterCodeAt: index }
+    if (leavesBlockOpenAfterCode(raw, syntax)) counts.unsureLines.push(index + 1)
   }
-  return { counts, unclosedAt: inBlock?.openedAfterCodeAt ?? null }
+  return counts
 }
 
 const signalsOf = (c) => SIGNALS.reduce((sum, key) => sum + c[key], 0)
@@ -250,7 +232,8 @@ export function scan({ root, paths = [], base = null }) {
   }
   const totals = emptyCounts()
   for (const f of files) addCounts(totals, f)
-  return { root: top, base, files, skipped, totals: { files: files.length, ...totals, signals: signalsOf(totals) }, dirs: rankDirs(files, changesByFile(top)) }
+  const unsure = files.reduce((n, f) => n + f.unsureLines.length, 0)
+  return { root: top, base, files, skipped, totals: { files: files.length, ...totals, signals: signalsOf(totals), unsure }, dirs: rankDirs(files, changesByFile(top)) }
 }
 
 function render(result, topN) {
@@ -266,6 +249,10 @@ function render(result, topN) {
   out.push('', 'Files, by signals then comment share:')
   const files = [...result.files].sort((a, b) => b.signals - a.signals || share(b) - share(a) || a.path.localeCompare(b.path))
   for (const f of files.slice(0, topN)) out.push(`  ${f.path}  comments ${share(f)}% (${f.comment}/${f.code + f.comment}) · ${SIGNALS.filter((s) => f[s]).map((s) => `${s} ${f[s]}`).join(' · ') || 'no signals'}`)
+  const unsure = result.files.filter((f) => f.unsureLines.length)
+  if (!unsure.length) return out.join('\n')
+  out.push('', `Unsure, counted as code: ${t.unsure} line(s) where code opens a block comment and leaves it open, or a regex or string holds one. Read them:`)
+  for (const f of unsure.slice(0, topN)) out.push(`  ${f.path}: line ${f.unsureLines.join(', ')}`)
   return out.join('\n')
 }
 
@@ -296,4 +283,4 @@ export function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
-// grimoire build · sha256 e508271349c1b4436be70dd6dedfb7c17957be83ace9dbc0e54ed71f0a37bf43 · body 25b5a28559c73d32e5969233d80eb22d2596c6ebf536014eed5a7626e69813cd · from src/scripts/unslop-scan.ts · do not edit: npm run build
+// grimoire build · sha256 b12119ab8d033e127c4195021188f0dd7839f56d3756bbc3662be95e308844ec · body 4d4e5fbc16aab4ee079d4fd410ada5da27da8f355b81f028e77ec501ae403a4d · from src/scripts/unslop-scan.ts · do not edit: npm run build
