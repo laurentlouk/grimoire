@@ -39,7 +39,8 @@ import { hubApp, readHub, type HubApp } from '../hub.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { readCanvasRecord } from '../canvas/rewrite.ts'
 import { failedStates, type FailedState } from '../capture/manifest.ts'
-import { captureResumingOnce, captureSelection, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
+import { askedPlatforms, captureResumingOnce, captureSelection, capturesWeb, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
+import { ROUTE_STATE_PREFIX } from '../drivers/rn/route-states.ts'
 import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest, type Platform } from '../types.ts'
 import { selectAgainstBaseline, selectionNotes } from './against.ts'
@@ -105,51 +106,72 @@ function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecor
 }
 
 /** A state the gate captured that nobody can review: it ended `failed` (`why`: its class and reason), or the capture never found it (`missing`). */
-type Unreviewed = FailedState & { ended: 'failed' | 'missing' }
+export type Unreviewed = FailedState & { ended: 'failed' | 'missing' }
+
+/** Why the capture did not find a story it took the platform of: the story index lacks it, or the capture skipped it. */
+const STORY_NOT_FOUND = "not in the capture's story index or not taken"
+/** Why the capture did not find a route or page state it took the platform of. */
+const NOT_TAKEN = 'not taken'
 
 /**
- * Why the capture never found a state, as the gate names it. The code declares it (declared.ts reads
- * every story file), so the likely cause is a story file the capture's Storybook does not load.
+ * What the gate checks of the selected states, by the platforms it asked the capture for (`asked`)
+ * and those the capture's manifest lists (`took`): a state missing on a platform it took, and each
+ * state on an asked platform it did not take (`notTaken`), are missing. A platform the gate never
+ * asked for is not checked: a note names it. `story`: whether a state is a story, not a route or page.
  */
-const NOT_FOUND = "not in the capture's story index (check the Storybook stories glob) or not taken"
+export function checkSelected(input: { app: string; after: Manifest; selected: RecaptureSelection['states']; asked: readonly Platform[]; took: readonly Platform[]; story: (id: string) => boolean }): { missing: Unreviewed[]; notTaken: Platform[]; notes: string[] } {
+  const { app, after, asked, took } = input
+  const missing: Unreviewed[] = []
+  const notAsked = new Map<Platform, string[]>()
+  for (const state of input.selected) {
+    for (const platform of state.platforms) {
+      const key = `${platform}/${state.id}`
+      if (!asked.includes(platform)) notAsked.set(platform, [...(notAsked.get(platform) ?? []), state.id])
+      else if (!took.includes(platform)) missing.push({ key, id: state.id, why: `the capture did not take ${platform}`, ended: 'missing' })
+      else if (!after.stories.some((story) => story.id === state.id && story.platform === platform)) missing.push({ key, id: state.id, why: input.story(state.id) ? STORY_NOT_FOUND : NOT_TAKEN, ended: 'missing' })
+    }
+  }
+  const notTaken = asked.filter((platform) => !took.includes(platform) && missing.some((state) => state.key.startsWith(`${platform}/`)))
+  const notes = PLATFORMS.filter((platform) => notAsked.has(platform)).map(
+    (platform) => `${app}: the gate did not ask the capture for ${platform}, so the states the PR reaches on it are not checked: ${[...new Set(notAsked.get(platform))].sort(byCodePoint).join(', ')}`,
+  )
+  return { missing, notTaken, notes }
+}
 
 /** The `<platform>/<id>` keys of the selected states. */
 const keysOfStates = (states: RecaptureSelection['states']): Set<string> => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
 
-/** The `<platform>/<id>` keys of the states the PR reaches: the selection's, or every state captured when reach could not tell. */
+/** The `<platform>/<id>` keys of the states the PR reaches: the selection's, or every state captured when reach could not tell (whole mode only). */
 const reachedKeys = (selection: RecaptureSelection | null, captured: Manifest): Set<string> => (selection === null ? new Set(captured.stories.map(stateKey)) : keysOfStates(selection.states))
 
-/**
- * The states the gate captured that nobody can review, by id, then platform: those `after` holds
- * failed among `keys`, and each selected one `after` lacks on a platform the capture took (`took`).
- */
-function unreviewedOf(after: Manifest, keys: ReadonlySet<string> | undefined, selected: RecaptureSelection['states'], took: readonly Platform[]): Unreviewed[] {
+/** What nobody can review, by id, then platform: the states `after` holds failed among `keys`, and the missing ones; the asked platforms the capture did not take. */
+function unreviewedOf(after: Manifest, keys: ReadonlySet<string> | undefined, missing: readonly Unreviewed[]): Unreviewed[] {
   const failed = failedStates(after, keys).map((state): Unreviewed => ({ ...state, ended: 'failed' }))
-  const missing = selected.flatMap((state) =>
-    state.platforms
-      .filter((platform) => took.includes(platform) && !after.stories.some((story) => story.id === state.id && story.platform === platform))
-      .map((platform): Unreviewed => ({ key: `${platform}/${state.id}`, id: state.id, why: NOT_FOUND, ended: 'missing' })),
-  )
   const order = (key: string): number => PLATFORMS.indexOf(key.slice(0, key.indexOf('/')) as Platform)
   return [...failed, ...missing].sort((a, b) => byCodePoint(a.id, b.id) || order(a.key) - order(b.key))
 }
+
+/** Whether a state of the app is a story: not a native route state, and not a web page. */
+const storyOf = (web: boolean) => (id: string): boolean => !web && !id.startsWith(ROUTE_STATE_PREFIX)
 
 /**
  * Why the gate fails on the states nobody can review (failed after the capture's end-of-run retry,
  * or missing), or null when there are none, or each is allowed: those are noted, and their ids
  * added to `used`.
  */
-function unreviewedVerdict(app: string, unreviewed: readonly Unreviewed[], allowed: { ids: ReadonlySet<string>; used: Set<string> }, notes: string[]): string | null {
+function unreviewedVerdict(app: string, unreviewed: readonly Unreviewed[], notTaken: readonly Platform[], allowed: { ids: ReadonlySet<string>; used: Set<string> }, notes: string[]): string | null {
   for (const state of unreviewed.filter((entry) => allowed.ids.has(entry.id))) {
     allowed.used.add(state.id)
-    notes.push(`${app}: ${state.key} ended ${state.ended} (${state.why}), allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
+    notes.push(`${app}: ${state.key} ended ${state.ended}: ${state.why}; allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
   }
   const blocking = unreviewed.filter((entry) => !allowed.ids.has(entry.id))
   if (blocking.length === 0) return null
   const one = blocking.length === 1
   const kinds = (['failed', 'missing'] as const).filter((kind) => blocking.some((state) => state.ended === kind)).join(' or ')
+  const dropped = notTaken.filter((platform) => blocking.some((state) => state.key.startsWith(`${platform}/`)))
+  const platforms = dropped.length === 0 ? '' : `the capture did not take ${dropped.join(' or ')}, which the gate asked for. `
   return [
-    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended ${kinds}, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    `${app}: ${platforms}${blocking.length} ${one ? 'state' : 'states'} the gate captured ended ${kinds}, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
     ...blocking.map((state) => `  ${state.key}: ${state.ended === 'missing' ? `missing: ${state.why}` : state.why}`),
     `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
   ].join('\n')
@@ -260,6 +282,9 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   const resume = resumes(app, versionKey)
   // The states this run captured that nobody can review (failed, or missing): checked once the board is built, so it shows them.
   let unreviewed: Unreviewed[]
+  // The platforms the gate asked the capture for that it did not take.
+  let notTaken: Platform[] = []
+  const web = app.captureConfig !== null && capturesWeb(app.captureConfig)
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -270,8 +295,12 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    // against.selection is set in recapture mode: reachedKeys takes its keys.
     const reached = reachedKeys(against.selection, done.after)
-    unreviewed = unreviewedOf(done.after, reached, against.selection.states, done.took)
+    const checked = checkSelected({ app: app.name, after: done.after, selected: against.selection.states, asked: done.asked, took: done.took, story: storyOf(web) })
+    report.notes.push(...checked.notes)
+    notTaken = checked.notTaken
+    unreviewed = unreviewedOf(done.after, reached, checked.missing)
     report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
@@ -293,7 +322,10 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
     // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
     const selection = against?.selection ?? null
-    unreviewed = unreviewedOf(current, undefined, selection?.states ?? [], PLATFORMS.filter((platform) => current.platforms[platform] !== undefined))
+    const checked = checkSelected({ app: app.name, after: current, selected: selection?.states ?? [], asked: askedPlatforms(web, []), took: PLATFORMS.filter((platform) => current.platforms[platform] !== undefined), story: storyOf(web) })
+    report.notes.push(...checked.notes)
+    notTaken = checked.notTaken
+    unreviewed = unreviewedOf(current, undefined, checked.missing)
     if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, reachedKeys(selection, current), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
@@ -302,7 +334,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
-  const verdict = unreviewedVerdict(app.name, unreviewed, allowed, report.notes)
+  const verdict = unreviewedVerdict(app.name, unreviewed, notTaken, allowed, report.notes)
   if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')

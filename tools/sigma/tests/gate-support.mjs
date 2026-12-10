@@ -185,8 +185,12 @@ export const failingCapture = (dir, capture, failures) => async (args) => {
     const file = path.join(dir, 'results', entry.platform, `${entry.id}.json`)
     if (failures[entry.id] !== undefined && existsSync(file)) json(file, fail(JSON.parse(readFileSync(file, 'utf8'))))
   }
-  const counts = { ...manifest.platforms.ios.counts, captured: stories.filter((entry) => entry.status === 'captured').length, failed: stories.filter((entry) => entry.status === 'failed').length }
-  json(manifestFile, { ...manifest, platforms: { ...manifest.platforms, ios: { ...manifest.platforms.ios, counts } }, stories })
+  const countsOf = (platform) => {
+    const on = stories.filter((entry) => entry.platform === platform)
+    return { ...manifest.platforms[platform].counts, captured: on.filter((entry) => entry.status === 'captured').length, failed: on.filter((entry) => entry.status === 'failed').length }
+  }
+  const platforms = Object.fromEntries(Object.entries(manifest.platforms).map(([platform, entry]) => [platform, { ...entry, counts: countsOf(platform) }]))
+  json(manifestFile, { ...manifest, platforms, stories })
   return exit
 }
 

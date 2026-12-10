@@ -34,7 +34,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { catalogFromCode, runHubBuild, type HubBuildOthers } from './build.ts'
-import { readBuildConfig, type SigmaBuildConfig } from './config.ts'
+import { isWebCaptureConfig, readBuildConfig, type SigmaBuildConfig } from './config.ts'
 import { readHub, hubApp, type HubApp } from './hub.ts'
 import {
   narrowToPlatform,
@@ -300,9 +300,22 @@ export async function captureResumingOnce(input: { capture: (args: string[]) => 
 
 /**
  * What capturing a selection did: whether a capture ran, its exit code (0 when none ran), the app's
- * manifest before and after, and the platforms the capture took (none when it ran none, or failed).
+ * manifest before and after, the platforms the capture was asked for, and those its manifest lists
+ * (a platform is listed once it has a result); none when it ran none, or failed.
  */
-export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest; took: Platform[] }
+export type SelectionCapture = { ran: boolean; exit: number; before: Manifest; after: Manifest; asked: Platform[]; took: Platform[] }
+
+/** The platforms `sigma capture` is asked for: a web app's, web; a native app's, the one native platform given with --platform, else both. */
+export const askedPlatforms = (web: boolean, native: readonly Platform[]): Platform[] => (web ? ['web'] : native.length === 1 ? [...native] : ['ios', 'android'])
+
+/** Whether an app's capture config is a web one (its `platform`); one that cannot be read is not, and the capture says why. */
+export function capturesWeb(captureConfig: string): boolean {
+  try {
+    return isWebCaptureConfig(JSON.parse(readFileSync(captureConfig, 'utf8')))
+  } catch {
+    return false
+  }
+}
 
 /**
  * Captures the selected states of an app again, the new ones included (`sigma capture --only`, on
@@ -318,13 +331,14 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   const before = readManifestOf(app)
   if (selection.states.length === 0) {
     if (selection.gone.length > 0) log(`${app.name}: dropping ${selection.gone.length} states the code no longer declares: ${selection.gone.map((state) => state.id).join(', ')}`)
-    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), took: [] }
+    return { ran: false, exit: 0, before, after: dropGone(app.captureDir, before, selection.gone), asked: [], took: [] }
   }
   if (app.captureConfig === null) throw new Error(`${app.name} has no capture config in the sigma block`)
   const ids = selection.states.map((state) => state.id)
   const native = [...new Set(selection.states.flatMap((state) => state.platforms))].filter((platform) => platform !== 'web')
   const args = ['capture', '--hub', hub, '--app', app.root, '--config', app.captureConfig, '--only', onlyPattern(ids)]
   if (native.length === 1) args.push('--platform', native[0] ?? '')
+  const asked = askedPlatforms(capturesWeb(app.captureConfig), native)
   const added = selection.states.filter((state) => state.added === true).length
   log(`${app.name}: capturing ${ids.length} states again${added === 0 ? '' : ` (${added} new)`}: ${ids.join(', ')}`)
   // Starting over, what the journal holds of the selection goes first: a capture that stops is resumed
@@ -332,9 +346,9 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   if (input.resume !== true) forgetKeys(app.captureDir, keysOf(selection.states))
   const exit = await captureResumingOnce({ capture, args, resume: input.resume === true, log, name: app.name })
   // A failed run may have stopped anywhere: nothing is carried over from it.
-  if (exit !== 0) return { ran: true, exit, before, after: before, took: [] }
+  if (exit !== 0) return { ran: true, exit, before, after: before, asked, took: [] }
   const captured = readManifestOf(app)
-  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), took: PLATFORMS.filter((platform) => captured.platforms[platform] !== undefined) }
+  return { ran: true, exit, before, after: carryOver(app.captureDir, before, captured, selection), asked, took: PLATFORMS.filter((platform) => captured.platforms[platform] !== undefined) }
 }
 
 /** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */

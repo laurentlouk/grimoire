@@ -159,7 +159,7 @@ import { redactAnswers, scanForPersonalData } from './data/pii.ts'
 import { recordedFrom, recordingRefusal, startRecordingProxy } from './data/record.ts'
 import { runRecordCommand } from './data/record-command.ts'
 import { gateLockDir, lockHolderText, processAlive, takeGateLock } from './gate/lock.ts'
-import { runGate, type GateReport } from './gate/gate.ts'
+import { checkSelected, runGate, type GateReport } from './gate/gate.ts'
 import { publishBoard, urlSlug, type Exec, type ExecResult } from './gate/publish.ts'
 import { changesSince, excludeLocally, mergeBase, repoState, textAt } from './gate/repo.ts'
 import { selectAgainstBaseline } from './gate/against.ts'
@@ -187,7 +187,6 @@ export {
   buildCatalog,
   buildImportGraph,
   buildManifest,
-  failedStates,
   buildStoryIndex,
   buildTokenInventory,
   changedFiles,
@@ -226,6 +225,7 @@ export {
   elementPaths,
   encodePng,
   evaluateCssLength,
+  failedStates,
   findBootedSimulator,
   findDeclarations,
   findEmulatorForAvd,
@@ -376,7 +376,7 @@ export {
 }
 
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
-export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
+export { changesSince, checkSelected, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
 export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.

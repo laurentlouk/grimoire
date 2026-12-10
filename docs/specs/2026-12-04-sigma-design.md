@@ -190,7 +190,8 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Each launch probes a story of the run before it sends the project's values. A probe that does not render (the control server's 408) relaunches the app and probes the next story, up to three times per launch, so it does not end the run. Past them the launch fails, and so does the run. A relaunched app gets all its tries to connect.
 - **A state the gate captured that ends failed fails the gate.** *(issue #226)*
   - After the end-of-run retry, the gate names each such state and why, and writes no stamp. Nobody could review that screen.
-  - A state the PR reaches that the capture does not find fails it the same way, named `missing`, a new one included. Only the platforms the capture took are checked. The failure names the likely cause: a story outside the capture's story index.
+  - A state the PR reaches that the capture does not find fails it the same way, named `missing`, a new one included. A story is named "not in the capture's story index or not taken"; a route or page state, "not taken".
+  - A platform the gate asked the capture for (`--platform`, else every platform of the capture config) that the capture did not take fails it too: each reached state on it is missing, and the failure names the platform. A platform it never asked for is not checked, with a note.
   - `--allow-failed <id>` lets a state known to be flaky through, failed or missing. The gate notes it, and the board shows it so.
   - A state the PR reaches that main's baseline holds failed is noted: it has no before. One that blocks the gate is named in the failure alone.
   - The refresh records a state that ends failed as failed, with no tree, and notes it. The canvas draws no artboard for it, only a note saying why, never main's old artboard.
