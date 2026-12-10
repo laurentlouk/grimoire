@@ -56,6 +56,12 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - Rejected:
   - **Absolute boxes from the measurement.** Edited text would overflow, and nothing would reflow.
   - **Pixel-perfect only.** With native rendering, few screens would qualify.
+- **Amended by issue #283: a model draws each screen artboard.** *(owner, 2026-12-10)* The code alone drew screens far from the device. So:
+  - `sigma init` writes each screen's frame "to draw", and a brief beside the capture: the tree, each element's reference and `file:line`, the code there, the screenshot, and the system.
+  - The session draws each frame through a subagent (`skills/sigma/draw.md`): real elements, live text, every reference kept.
+  - `sigma compare-artboard` is the fidelity check. It draws the artboard offline in Chromium and compares it with the screenshot, less the status bar and the home indicator. The subagent iterates on its overlay, 4 rounds at most.
+  - The target, 1.5% of pixels, was measured on a fixture: a drawing with every element in place passes, one with an element missing does not.
+  - The Design System's component previews are still drawn by the code, as above.
 
 **D3. The files live in the hub, at `sigma/design/<app>/`, tracked by git.** *(owner)*
 - The hub ignores `/.grimoire/` and `sigma/captures/`. The rest of `sigma/` is tracked, including each app's `build.json` and `capture.json`. So `sigma/design/` needs no ignore rule.
@@ -149,7 +155,7 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
   - images from the project's asset CDN are copied once each into the system's `assets/`, named by their content hash. *(owner, 2026-12-10, while building S1)* A canvas blocks any image from another host: a published test showed it broken. They are the app's own design assets, a fixed set the capture's bucket snapshot lists, not Sigma's screenshots. The snapshot keeps no bytes, so `sigma init` fetches each once, from that host only. Rejected: a labelled empty picture slot, which keeps git lighter but drops every illustration from the screens. A slot remains for an image that cannot be fetched or is over 8 MB;
   - the app's bundled images and fonts are copied once each into the system's `assets/` and `fonts/` (8 MB a font at most, as the reel's look).
 - **It reports what it wrote:** files and bytes against the baseline images it no longer keeps. The goal "lighter than pictures" is measured, not assumed.
-- It deletes the run's pictures before it ends.
+- It deletes the run's pictures before it ends, but the screenshots the briefs of the frames to draw name (issue #283). `sigma init --cleanup` deletes those once the model pass drew them.
 
 ## Vertical slices
 
@@ -172,6 +178,7 @@ Smallest first, each its own PR, each with something the owner can see.
    - *Visible:* `sigma_resolve` resolves a reference copied from the canvas. The board's screens, Changed view and crops are gone.
 7. **S7. The fidelity check** (D2). It needs the offline renderer of issue #236.
    - *Visible:* approximate screens are flagged on the canvas, with their measured gap.
+   - *Replaced by issue #283:* the check is `sigma compare-artboard`, run by the model pass while it draws, not a flag on the canvas.
 8. **S8. The code-improvement report** (D9).
    - *Visible:* flags on the Design System's components: layer, look-alike, unused.
 
@@ -193,7 +200,7 @@ The draft read to the owner had five slices. D10 and D2's check, decided after i
 
 ## Questions still owned by the owner
 
-- The fidelity threshold for "approximate" (S7). It is chosen from S1's and S7's measurements and confirmed by the owner then.
+- The fidelity threshold for "approximate" (S7). It is chosen from S1's and S7's measurements and confirmed by the owner then. Issue #283 set the compare's target at 1.5% from a fixture's measurement; the owner confirms it on the app's own screens.
 - Whether a feature's pictures should go sooner than "PR merged or closed", for instance right after video out.
 
 ## Self-answered questions

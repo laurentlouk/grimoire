@@ -1,5 +1,5 @@
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · canvas · a drawn tree as Design markup: screens, layout and copy stay markup
+//  sigma · canvas · a drawn tree as Design markup: a component preview's layout and copy stay markup
 // ════════════════════════════════════════════════════════════════════════════
 //
 //  What the Design type mounts (its "Mounting a design system's components"): a catalog component
