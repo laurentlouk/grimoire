@@ -70,7 +70,9 @@ function changedAfter(kind, attrs) {
   }
   return { after, left }
 }
-const one = (c) => validateDelta({ schema: 1, spec: '-', data: [c], architecture: [] })
+// a change is checked as it will sit: in a measured delta (its block's contents do not matter here)
+const ALONE = { base: '-', repos: [], skipped: [], left: [] }
+const one = (c) => validateDelta({ schema: 1, spec: '-', measured: ALONE, data: [c], architecture: [] })
 
 // data/diff.mjs diffModels' answer → { changes, left }
 export function measuredData(diff, why = 'measured on the branch') {
@@ -120,7 +122,7 @@ export function measuredArchitecture(diagrams, why = 'measured on the branch') {
       if (change.op === 'add' && c.kind === 'connection' && !Object.keys(change.after).length) delete change.after
       const word = c.change === 'added' ? 'added' : c.change === 'removed' ? 'removed' : `modified (${Object.keys(change.after).join(', ')})`
       const full = { id: '', ...change, why: `${word} in ${f.file}: ${why}`, origin: 'measured' }
-      const errors = validateDelta({ schema: 1, spec: '-', data: [], architecture: [{ ...full, id: 'x' }] })
+      const errors = validateDelta({ schema: 1, spec: '-', measured: ALONE, data: [], architecture: [{ ...full, id: 'x' }] })
       if (errors.length) { left.push({ part: 'architecture', target: c.target, why: errors[0].replace(/^architecture\[0\] \(x\): /, '') }); continue }
       // the same element drawn in two diagrams is one change: the first diagram's
       if (changes.some((x) => x.target === full.target && x.op === full.op)) continue
@@ -159,7 +161,7 @@ export function measuredFlows(before, after, why = 'measured on the branch') {
   const out = [], left = []
   for (const c of changes) {
     const full = { id: `F${out.length + 1}`, ...c, origin: 'measured' }
-    const errors = validateDelta({ schema: 1, spec: '-', data: [], architecture: [], flows: [full] })
+    const errors = validateDelta({ schema: 1, spec: '-', measured: ALONE, data: [], architecture: [], flows: [full] })
     if (errors.length) { left.push({ part: 'flows', target: c.target, why: errors[0].replace(/^flows\[0\] \([^)]*\): /, '') }); continue }
     out.push(full)
   }

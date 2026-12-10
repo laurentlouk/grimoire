@@ -478,8 +478,8 @@ test('facts in: each variant draws what only it changes, the shared chapter what
   const side = facts.items.filter((i) => i.group === 'side' && ['drawn', 'designed-differs', 'only-a', 'only-b'].includes(i.kind))
   assert.deepEqual(side.map((i) => [i.kind, i.text, i.drawings ? [i.drawings.a?.change.image ?? null, i.drawings.b?.change.image ?? null] : i.detail]), [
     ['drawn', 'The tables: A beside B', ['drawings/a.tables.svg', 'drawings/b.tables.svg']],
-    ['drawn', 'The user flows: only A changes them', ['drawings/a.flows.svg', null]],
-    ['drawn', 'The architecture: only B changes them', [null, 'drawings/b.arch.svg']],
+    ['drawn', 'The user flows, Orders: only A changes it', ['drawings/a.flows.svg', null]],
+    ['drawn', 'The architecture, Shop: only B changes it', [null, 'drawings/b.arch.svg']],
     ['designed-differs', 'Designed: Main (changed)', `A and B design it differently · ${ROUTE}`],
   ])
 
@@ -506,10 +506,43 @@ test('facts in: each variant draws what only it changes, the shared chapter what
   assert.deepEqual(inline('a-draw-1-today'), [['The tables: today', 'None of it is there today: the change adds all of it.']])
   assert.deepEqual(inline('a-draw-1-change'), [['A: the table it changes', true]])
   assert.deepEqual(inline('side-draw-1'), [['A: the table it changes', true], ['B: the table it changes', true]])
-  assert.deepEqual(inline('side-draw-2'), [['A: Orders, as it changes', true], ['B', 'B changes none of it']])
-  assert.deepEqual(inline('side-draw-3'), [['A', 'A changes none of it'], ['B: Shop, as it changes', true]])
+  assert.deepEqual(inline('side-draw-2'), [['A: Orders, as it changes · only A changes it', true]], 'a drawing only one variant has is shown alone, captioned as such')
+  assert.deepEqual(inline('side-draw-3'), [['B: Shop, as it changes · only B changes it', true]])
   const words = withWords(skeleton)
   assert.deepEqual(reel.checkReel(words).problems, [])
+})
+
+test('facts in: side by side pairs drawings by diagram, and a table the shared chapter drew is drawn whole', async () => {
+  // A and B add the same table; A also adds a column to it, and changes the jobs diagram; B changes the shop's
+  const { root, dir, env } = measuredWorkspace()
+  writeFileSync(path.join(root, 'docs', 'architecture', 'jobs.architecture.json'), JSON.stringify({ title: 'Jobs', components: [{ id: 'worker', label: 'Worker', type: 'worker', paths: ['src/jobs'] }], connections: [] }))
+  const EXPORTS = change('D1', `${STORE}/exports`, { fields: [{ name: 'id', type: 'INTEGER', nullable: false }, { name: 'month', type: 'TEXT', nullable: false }], keys: [{ role: 'primary', parts: ['id'] }] })
+  writeFileSync(path.join(dir, 'a.delta.json'), JSON.stringify(measured('a', {
+    data: [EXPORTS, change('D2', `${STORE}/exports.note`, { type: 'TEXT', nullable: true })],
+    architecture: [{ id: 'A1', op: 'change', target: 'component:worker', after: { label: 'Exporter' }, why: 'modified (label): measured on the branch', origin: 'measured' }],
+  })))
+  writeFileSync(path.join(dir, 'b.delta.json'), JSON.stringify(measured('b', {
+    data: [EXPORTS],
+    architecture: [change('A1', 'component:queue', { label: 'Queue', type: 'worker', paths: ['src/jobs'] }), change('A2', 'connection:queue->db', { label: 'writes jobs' })],
+  })))
+  const r = await runCli(['facts', 'in', '--prototype', dir], env)
+  assert.equal(r.code, 0, r.stderr)
+  const out = outOf(root, '2026-12-06-export')
+  const facts = readJson(path.join(out, 'facts.json'))
+
+  // each diagram beside its own: A's Jobs is never set beside B's Shop
+  assert.deepEqual(facts.items.filter((i) => i.group === 'side' && i.kind === 'drawn').map((i) => [i.text, i.drawings.a?.change.image ?? null, i.drawings.b?.change.image ?? null]), [
+    ['The tables: only A changes them', 'drawings/a.tables.svg', null],
+    ['The architecture, Jobs: only A changes it', 'drawings/a.arch.svg', null],
+    ['The architecture, Shop: only B changes it', null, 'drawings/b.arch.svg'],
+  ])
+
+  // A's own card of the table A and B both add is its whole table: the shared columns and its own
+  const card = readFileSync(path.join(out, 'drawings', 'a.tables.svg'), 'utf8')
+  assert.deepEqual(['id', 'month', 'note'].map((c) => new RegExp(`>${c}<`).test(card)), [true, true, true], 'the card holds the columns both add and the one only A adds')
+  assert.deepEqual(facts.items.filter((i) => i.group === 'a' && i.kind === 'drawing' && i.drawing.kind === 'tables').map((i) => [i.text, i.detail]), [
+    ['A: the table it changes', 'exports: 1 change, drawn whole with what A and B both change'],
+  ])
 })
 
 test('facts in: a delta that is missing, invalid or empty, and a prototype with no B, each said', async () => {
@@ -525,6 +558,14 @@ test('facts in: a delta that is missing, invalid or empty, and a prototype with 
   const notMeasured = (g) => facts.items.filter((i) => i.group === g && i.kind === 'no-delta').map((i) => [i.text, i.missing])
   assert.deepEqual(notMeasured('a'), [["A: what its branch changed is not measured", "a.delta.json is missing: the prototype skill measures each variant's branch into it (graph changes --json)"]])
   assert.deepEqual(notMeasured('b'), [['B: what its branch changed is not measured', 'b.delta.json does not hold as a delta: spec: the design this delta belongs to (docs/specs/<date>-<topic>-design.md); architecture: an array of changes to the architecture ([] when none)']])
+
+  // a design's planned delta in a variant's place: refused, since it is a plan, not a measure
+  writeFileSync(path.join(w.dir, 'b.delta.json'), JSON.stringify({ schema: 1, spec: 'docs/specs/2026-12-06-export-design.md', data: [{ ...COLUMN, origin: 'planned' }], architecture: [] }))
+  r = await runCli(['facts', 'in', '--prototype', w.dir], w.env)
+  assert.equal(r.code, 0, r.stderr)
+  facts = readJson(path.join(out, 'facts.json'))
+  assert.deepEqual(notMeasured('b'), [['B: what its branch changed is not measured', "b.delta.json does not hold as a delta: it is a design's plan (no measured block), not a measure of B's branch: the prototype skill measures it with graph changes --json"]])
+  writeFileSync(path.join(w.dir, 'b.delta.json'), JSON.stringify({ schema: 1, data: [] }))
   assert.deepEqual(facts.missing.filter((m) => /delta/.test(m.what)).map((m) => m.what), ['a.delta.json', 'b.delta.json'])
   assert.deepEqual(facts.items.filter((i) => i.drawing || i.drawings), [], 'nothing measured, nothing drawn')
   assert.equal(facts.items.filter((i) => i.group === 'a' && i.kind === 'designed').length, 0, 'A has no design folder: no designed screen')

@@ -265,6 +265,8 @@ export const TOOLS = [
       if (a.json) {
         if (a.delta) throw new Error('json measures the branch against its base: it takes no delta')
         if (base.error) throw new Error(base.error)
+        const lone = base.repos.filter((r) => r.noMergeBase).map((r) => r.name)
+        if (lone.length) throw new Error(`${base.ref} and HEAD have no merge base in ${lone.join(', ')} (an orphan branch, or a shallow clone: fetch its history): a measured delta needs one`)
         const at = await modelAt(ctx.project, base, eq)
         const diff = clean(diffModels(at.model, g.currentModel(base.repos.map((r) => r.name), eq)))
         const notes = at.failed.map((f) => ({ part: 'data', target: `${f.repo}:${f.key}`, why: `at the base, ${f.extractor} failed: ${f.error}` }))
@@ -287,6 +289,7 @@ export const TOOLS = [
       const file = confinedDelta(ctx.project, String(a.delta))
       if (base.error && a.base) throw new Error(base.error)
       const { delta } = parseDelta(file.text)
+      if (delta && delta.measured !== undefined) throw new Error(`${String(a.delta)} is a measured delta (graph changes --json): it states what a branch holds, not a design to check a branch against`)
       return g.delta(file, base.error ? { why: base.error } : { base, at: await modelAt(ctx.project, base, eq) }, a.repo || null, eq) + refined() + (delta ? await arch(delta) + flows(delta) + reach(delta) : '')
     },
     footer: CHANGES_FOOTER,
@@ -453,6 +456,9 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
     lastFresh.set(project.dbPath, Date.now())
     if (Object.keys(stale).length) {
       const r = await runIndex(project.root, { checkouts, onLog: log })
+      // the JSON form is a measure: never taken from a stale index
+      if (json && r.error) throw new Error(`the index could not be refreshed (${r.error}): a measured delta is never read from a stale index`)
+      if (json && r.busy) throw new Error('another index of this project is running: measure again once it has finished, since a measured delta is never read from a stale index')
       if (r.error) note += `(refresh failed, answering from the previous index: ${r.error})\n`
       else if (r.busy) note += '(another index is running; answering from the previous index)\n'
     }

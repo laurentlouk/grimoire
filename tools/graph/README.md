@@ -2756,7 +2756,9 @@ The delta's other lists:
 
 **A measured delta** is a branch's changes against its base, with no design behind them: `graph changes --base <ref> --json` prints one (`lib/measured.mjs`). A prototype variant's delta is one (`docs/prototypes/<id>/<a|b>.delta.json`).
 
-- Each change has `origin: "measured"` and no `ack`.
+- Each change has `origin: "measured"` and no `ack`. `validateDelta` holds it to that. A measured change outside a measured delta is refused, and so is any other change inside one.
+- It is no design: `--delta` refuses it, and `delta-append.mjs` appends neither a measured change nor anything into it.
+- It is never read from a stale index. A refresh that fails, an index another run holds, or a base with no merge base (an orphan branch, a shallow clone) fails it: exit 1, why on stderr, nothing on stdout.
 - A table added carries its columns, keys, indexes and foreign keys in its `after`. A table removed keeps its `before`.
 - A possible rename stays a removal and an addition: a measure never decides one.
 - `measured` names the base, each repository's merge base and head, and `left`: what the delta's words cannot state (a foreign key's enforcement, a key-value declaration's file), each with why.

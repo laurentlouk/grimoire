@@ -5197,8 +5197,8 @@ async function drawLib() {
 async function readDelta(dir, v, built) {
   const file = `${v}.delta.json`
   const at = join(dir, file)
-  const none = (missing, problems = []) => ({ file, parts: null, base: null, missing, problems, left: 0 })
-  if (!existsSync(at)) return none(built === 0 ? `${v.toUpperCase()} built nothing, so there is nothing to measure` : `${file} is missing: the prototype skill measures each variant's branch into it (graph changes --json)`)
+  const none = (missing, problems = [], nothing = false) => ({ file, parts: null, base: null, missing, problems, left: 0, nothing })
+  if (!existsSync(at)) return built === 0 ? none(`${v.toUpperCase()} built nothing, so there is nothing to measure`, [], true) : none(`${file} is missing: the prototype skill measures each variant's branch into it (graph changes --json)`)
   let doc
   try {
     doc = JSON.parse(readFileSync(at, 'utf8'))
@@ -5214,8 +5214,10 @@ async function readDelta(dir, v, built) {
   if (errors.length) return none(null, errors)
   const d = doc
   const measured = isObj(d.measured) ? d.measured : null
+  // a design's delta validates too: only a measured one says what the branch holds
+  if (measured === null) return none(null, [`it is a design's plan (no measured block), not a measure of ${v.toUpperCase()}'s branch: the prototype skill measures it with graph changes --json`])
   const parts = Object.fromEntries(PARTS.map((p) => [p, Array.isArray(d[p]) ? (d[p]) : []]))
-  return { file, parts, base: measured && typeof measured.base === 'string' ? measured.base : null, missing: null, problems: [], left: measured && Array.isArray(measured.left) ? measured.left.length : 0 }
+  return { file, parts, base: typeof measured.base === 'string' ? measured.base : null, missing: null, problems: [], left: Array.isArray(measured.left) ? measured.left.length : 0, nothing: false }
 }
 
 /** What both deltas hold alike, and what is each one's own: { shared, a, b } (shared empty without both). */
@@ -5247,8 +5249,10 @@ const drawsNothing = (svg) => !/ data-(?:id|tbl)="/.test(svg)
  * Draws a set of changes as the change review does: the tables, then each diagram and map they change,
  * each its today form then the change (review-svg.mjs `form: 'today'`), in their light form under
  * <out>/drawings/<stem>.<kind>[-n][.today].svg. → { reads, why } (why: nothing could be drawn, and why).
+ * `around`: the data changes drawn elsewhere (the shared chapter's); a table these changes touch is
+ * drawn whole, with those of them on it, so a variant's card is never a part of its table.
  */
-async function drawDeltas(parts, { root, out, stem, who, from }) {
+async function drawDeltas(parts, { root, out, stem, who, from, around = [] }) {
   if (!parts.data.length && !parts.architecture.length && !parts.flows.length) return { reads: [], why: null }
   let lib
   try {
@@ -5262,27 +5266,35 @@ async function drawDeltas(parts, { root, out, stem, who, from }) {
     writeFileSync(join(out, 'drawings', name), svg)
     return `drawings/${name}`
   }
-  const save = (kind, n, change, today) => {
+  const save = (kind, n, what, change, today) => {
     if (!change.svg) return
     const name = `${stem}.${kind}${n ? `-${n + 1}` : ''}`
     const svgs = { change: lightForm(change.svg), today: today.svg && !drawsNothing(today.svg) ? lightForm(today.svg) : null }
     const todayPic = svgs.today === null ? null : { title: today.title, alt: today.alt, image: keep(`${name}.today.svg`, svgs.today) }
     const drawing = { kind, today: todayPic, change: { title: change.title, alt: change.alt, image: keep(`${name}.svg`, svgs.change) }, empty: todayPic === null }
-    reads.push({ text: change.title, detail: change.alt, missing: null, from, drawing, svgs })
+    reads.push({ text: change.title, detail: change.alt, missing: null, from, drawing, svgs, name: what })
   }
   // state 'measured': no plan to hold it against, so a mark follows its op and a note says it was measured
   const items = (list, part) => list.map((c) => ({ ...c, part, state: 'measured', detail: [] }))
   // the tables: each one it touches, drawn from the delta alone (a measure carries a table's whole shape)
   if (parts.data.length) {
-    const cards = lib.tableCards('before', items(parts.data, 'data'), [], { model: null, parseTarget: lib.parseTarget, neighbours: false })
+    const tableOf = (c) => {
+      const t = lib.parseTarget(c.target)
+      return t.error ? null : `${t.storeId}\0${String(t.entity).toLowerCase()}`
+    }
+    const mine = new Set(parts.data.map(tableOf).filter((t) => t !== null))
+    const whole = around.filter((c) => mine.has(tableOf(c)))
+    const all = [...whole, ...parts.data]
+    const cards = lib.tableCards('before', items(all, 'data'), [], { model: null, parseTarget: lib.parseTarget, neighbours: false })
     // with no model every card reads as a new table: only one the delta adds whole is
-    const added = new Set(parts.data.filter((c) => c.op === 'add').map((c) => lib.parseTarget(c.target)).filter((t) => !t.error && t.kind === 'entity').map((t) => `${t.storeId}\0${String(t.entity).toLowerCase()}`))
+    const added = new Set(all.filter((c) => c.op === 'add').map((c) => lib.parseTarget(c.target)).filter((t) => !t.error && t.kind === 'entity').map((t) => `${t.storeId}\0${String(t.entity).toLowerCase()}`))
     for (const c of cards) c.isNew = added.has(`${c.store}\0${c.name.toLowerCase()}`)
     const which = cards.length === 1 ? 'the table it changes' : `the ${cards.length} tables it changes`
     const title = `${who}: ${which}`
     const was = `${who}: ${which}, today`
     const old = cards.filter((c) => !c.isNew).map((c) => c.name)
-    save('tables', 0, { title, alt: `${cards.map((c) => c.name).join(', ')}: ${plural(parts.data.length, 'change')}`, svg: lib.tablesSvg(cards, { title }) }, { title: was, alt: `${old.join(', ')}, with no change marked`, svg: lib.tablesSvg(cards, { title: was, form: 'today' }) })
+    const also = whole.length ? ', drawn whole with what A and B both change' : ''
+    save('tables', 0, 'tables', { title, alt: `${cards.map((c) => c.name).join(', ')}: ${plural(parts.data.length, 'change')}${also}`, svg: lib.tablesSvg(cards, { title }) }, { title: was, alt: `${old.join(', ')}, with no change marked`, svg: lib.tablesSvg(cards, { title: was, form: 'today' }) })
   }
   let project = null
   const projectWhy = []
@@ -5301,7 +5313,7 @@ async function drawDeltas(parts, { root, out, stem, who, from }) {
       if (!marks) return
       const title = `${who}: ${name}, as it changes`
       const was = `${who}: ${name}, today`
-      save('arch', n, { title, alt: `${name}: ${plural(marks, 'element')} changed`, svg: lib.archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title }) }, { title: was, alt: `${name}, architecture, with no change marked`, svg: lib.archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title: was, form: 'today' }) })
+      save('arch', n, `arch:${o.file ?? name}`, { title, alt: `${name}: ${plural(marks, 'element')} changed`, svg: lib.archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title }) }, { title: was, alt: `${name}, architecture, with no change marked`, svg: lib.archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title: was, form: 'today' }) })
     })
   }
   // the user flows: today's maps with its changes over them, focused on the change
@@ -5313,7 +5325,7 @@ async function drawDeltas(parts, { root, out, stem, who, from }) {
       const name = o.doc.title || o.map
       const title = `${who}: ${name}, as it changes`
       const was = `${who}: ${name}, today`
-      save('flows', n, { title, alt: `${name}, user flows: ${plural(marks, 'state or step', 'states and steps')} changed`, svg: lib.flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title, focus: true }) }, { title: was, alt: `${name}, user flows, with no change marked`, svg: lib.flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title: was, focus: true, form: 'today' }) })
+      save('flows', n, `flows:${o.map}`, { title, alt: `${name}, user flows: ${plural(marks, 'state or step', 'states and steps')} changed`, svg: lib.flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title, focus: true }) }, { title: was, alt: `${name}, user flows, with no change marked`, svg: lib.flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title: was, focus: true, form: 'today' }) })
     })
   }
   return { reads, why: reads.length ? null : projectWhy[0] ?? 'none of its changes is on a table, a saved diagram or a user flows map of the project' }
@@ -5325,15 +5337,19 @@ const SIDE_CSS = `${DRAWING_CSS}.side{flex:1;min-height:0;display:flex;gap:28px}
 
 /**
  * Side by side: A's change beside B's, one `html` scene (types.ts HtmlScene), each drawing inline as
- * a data: URL. A side with no drawing of that kind says so in words. The narrator writes its `say` only.
+ * a data: URL. A drawing only one variant has is shown alone, captioned as such; one whose picture is
+ * gone says so in words. The narrator writes its `say` only.
  */
 function sideScene(pair, svgOf, { id, persona }) {
+  const alone = !pair.a || !pair.b
   const half = (v, d) => {
-    const svg = d ? svgOf(d.change.image) : null
-    if (!d || svg === null) return `<figure class="drawing none"><figcaption>${v}</figcaption><p>${escSide(`${v} changes none of it`)}</p></figure>`
-    return `<figure class="drawing"><figcaption>${escSide(d.change.title)}</figcaption><img src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}" alt="${escSide(d.change.alt)}"></figure>`
+    const svg = svgOf(d.change.image)
+    const caption = `${d.change.title}${alone ? ` · only ${v} changes it` : ''}`
+    if (svg === null) return `<figure class="drawing none"><figcaption>${escSide(caption)}</figcaption><p>${escSide(`${d.change.image} is gone`)}</p></figure>`
+    return `<figure class="drawing"><figcaption>${escSide(caption)}</figcaption><img src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}" alt="${escSide(d.change.alt)}"></figure>`
   }
-  return { kind: 'html', id, persona, say: '', html: `<div class="side">${half('A', pair.a)}${half('B', pair.b)}</div>`, css: SIDE_CSS }
+  const halves = [pair.a ? half('A', pair.a) : '', pair.b ? half('B', pair.b) : ''].join('')
+  return { kind: 'html', id, persona, say: '', html: `<div class="side">${halves}</div>`, css: SIDE_CSS }
 }
 
 /**
@@ -5371,14 +5387,15 @@ async function measureIn(dir, { root, out, built }) {
   const deltaA = await readDelta(dir, 'a', built.a)
   const deltaB = built.b === undefined ? null : await readDelta(dir, 'b', built.b)
   const split = await splitDeltas(deltaA.parts, deltaB?.parts ?? null)
-  const draw = async (parts, stem, who, from) => (parts === null ? null : { ...(await drawDeltas(parts, { root, out, stem, who, from })), changes: changesText(parts) })
+  const draw = async (parts, stem, who, from, around = []) => (parts === null ? null : { ...(await drawDeltas(parts, { root, out, stem, who, from, around })), changes: changesText(parts) })
   const both = deltaA.parts !== null && deltaB?.parts != null
   return {
     deltas: { a: deltaA, b: deltaB },
     drawn: {
       shared: both && changesText(split.shared) !== 'no change' ? await draw(split.shared, 'shared', 'A and B', 'a.delta.json, b.delta.json') : null,
-      a: await draw(split.a, 'a', 'A', 'a.delta.json'),
-      b: await draw(split.b, 'b', 'B', 'b.delta.json'),
+      // a table the shared chapter drew is drawn whole in each variant's own
+      a: await draw(split.a, 'a', 'A', 'a.delta.json', split.shared.data),
+      b: await draw(split.b, 'b', 'B', 'b.delta.json', split.shared.data),
     },
     designs: { a: readDesign(dir, 'a'), b: built.b === undefined ? null : readDesign(dir, 'b') },
   }
@@ -5735,18 +5752,20 @@ function inDrawnItems(group, drawn, what, from, item) {
   if (drawn.why) item(group, 'no-drawing', `${what[0].toUpperCase()}${what.slice(1)}: not drawn`, { missing: drawn.why, from })
 }
 
-/** Side by side: A's drawing of each kind beside B's, then the designed artboards that differ or only one has. */
+/** Side by side: A's drawing of each table set, diagram and map beside B's of the same, then the designed artboards that differ or only one has. */
 function inSideMeasured(m, item) {
-  const a = (m.drawn.a?.reads ?? []).flatMap((r) => (r.drawing ? [r.drawing] : []))
-  const b = (m.drawn.b?.reads ?? []).flatMap((r) => (r.drawing ? [r.drawing] : []))
-  const kinds = [...new Set([...a, ...b].map((d) => d.kind))]
+  const drawn = (reads) => (reads ?? []).flatMap((r) => (r.drawing ? [{ name: r.name, drawing: r.drawing }] : []))
+  const a = drawn(m.drawn.a?.reads)
+  const b = drawn(m.drawn.b?.reads)
   const word = { tables: 'The tables', arch: 'The architecture', flows: 'The user flows' }
-  for (const kind of kinds) {
-    const [xs, ys] = [a.filter((d) => d.kind === kind), b.filter((d) => d.kind === kind)]
-    for (let n = 0; n < Math.max(xs.length, ys.length); n++) {
-      const [x, y] = [xs[n] ?? null, ys[n] ?? null]
-      item('side', 'drawn', `${word[kind] ?? 'The drawing'}: ${x && y ? 'A beside B' : x ? 'only A changes them' : 'only B changes them'}`, { detail: [x ? `A: ${x.change.alt}` : null, y ? `B: ${y.change.alt}` : null].filter(Boolean).join(' · '), from: 'a.delta.json, b.delta.json', drawings: { a: x, b: y } })
-    }
+  for (const name of [...new Set([...a, ...b].map((d) => d.name))]) {
+    const x = a.find((d) => d.name === name)?.drawing ?? null
+    const y = b.find((d) => d.name === name)?.drawing ?? null
+    const kind = (x ?? y).kind
+    // a diagram or map by its title, as its drawing's caption names it
+    const title = kind === 'tables' ? '' : `, ${(x ?? y).change.title.replace(/^[AB]: /, '').replace(/, as it changes$/, '')}`
+    const them = kind === 'tables' ? 'them' : 'it'
+    item('side', 'drawn', `${word[kind] ?? 'The drawing'}${title}: ${x && y ? 'A beside B' : x ? `only A changes ${them}` : `only B changes ${them}`}`, { detail: [x ? `A: ${x.change.alt}` : null, y ? `B: ${y.change.alt}` : null].filter(Boolean).join(' · '), from: 'a.delta.json, b.delta.json', drawings: { a: x, b: y } })
   }
   const boardsA = Array.isArray(m.designs.a) ? m.designs.a : []
   const boardsB = Array.isArray(m.designs.b) ? m.designs.b : []
@@ -5833,7 +5852,7 @@ function inFacts(read
       if (delta === null) continue
       if (delta.parts === null) {
         const why = delta.missing ?? `${delta.file} does not hold as a delta: ${delta.problems.join('; ')}`
-        if (delta.missing === null || !delta.missing.includes('built nothing')) missing.push({ what: delta.file, why })
+        if (!delta.nothing) missing.push({ what: delta.file, why })
         item(v, 'no-delta', `${v.toUpperCase()}: what its branch changed is not measured`, { missing: why, from: delta.file })
       } else if (drawn && drawn.changes !== 'no change') inDrawnItems(v, drawn, `what only ${v.toUpperCase()} changes`, delta.file, item)
       else item(v, 'no-change', `${v.toUpperCase()}: ${m.drawn.shared ? 'no change of its own: what it changes, B changes too' : 'its branch changes no table, diagram or user flow'}`, { detail: delta.left ? `${inPlural(delta.left, 'change')} the delta's words cannot state` : null, from: delta.file })
@@ -8131,4 +8150,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 e46d1db36fc1b3ed14362c2fb4a6937662ea1edae26be482d15f4d2a9859e66c · body 4ad15b2164637e90a79500336a61b903cb12279f9966019c6f5e9d5f61b5f236 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 950dbd7d8283111b733293198d9e2b1267ab04ebf2ec7a541db61923a78c7a52 · body 0bb17119f3696ed2b6fa9c876b679d4b54d23995da5d28dc402408b7f2fadd7f · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

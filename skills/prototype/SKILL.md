@@ -193,8 +193,9 @@ Each variant that built a slice gets its delta, measured from its branch: `docs/
    - The same for B, with `b-design.md`, B's worktree and `b.delta.json`.
 2. It prints a delta whose every change has `origin: "measured"`: the tables, diagrams and user flows the branch changed. Its `measured` block names the base, and what the delta's words cannot state.
 3. Never edit a delta by hand, and never acknowledge its changes. A branch with no change gives an empty delta: keep it.
-4. When it fails (no index yet, a base that does not resolve), it prints why and writes no JSON.
+4. When it fails, it prints why on stderr, writes no JSON and exits 1. It fails with no index yet, a base that does not resolve, a refresh that fails, another index running, or a base with no merge base (an orphan branch, a shallow clone).
    - With no index yet, run `node <plugin root>/tools/graph/graph.mjs index --root <A's worktree>` once, then measure again.
+   - With another index running, measure again once it has finished.
    - Any other failure: delete the empty file, and say why in the report. `check` then names the missing delta.
 5. A variant that built nothing has nothing to measure.
 

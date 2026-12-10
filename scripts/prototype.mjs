@@ -185,13 +185,7 @@ export function checkDelta(doc, id, v, base) {
   if (doc.measured === undefined) bad.push(`${file}: measured: missing; it is written by graph changes --json, never by hand`)
   else if (base !== null && doc.measured.base !== base) bad.push(`${file}: measured against ${JSON.stringify(doc.measured.base)}, not prototype.json's base ${JSON.stringify(base)}: ${measureHint(id, v, base)}`)
   if (!String(doc.spec).endsWith(specPath(id, v))) bad.push(`${file}: spec ${JSON.stringify(doc.spec)} is not ${specPath(id, v)}`)
-  for (const list of ['data', 'architecture', 'flows', 'reach']) {
-    ;(doc[list] || []).forEach((c, i) => {
-      const at = `${file}: ${list}[${i}] (${c.id})`
-      if (c.origin !== 'measured') bad.push(`${at}: origin ${JSON.stringify(c.origin)}: a variant's delta is measured, every change "measured"`)
-      if (c.ack !== undefined) bad.push(`${at}: ack: a measured change is never acknowledged`)
-    })
-  }
+  // every change measured and none acknowledged: validateDelta holds a measured delta to that
   return bad
 }
 

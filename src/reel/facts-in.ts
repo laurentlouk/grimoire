@@ -37,7 +37,7 @@ import type { Json } from './run-folder.ts'
 import { SIGMA_CLI, SIGMA_KIND_NONE, sigmaAppsOf, sigmaBaseOf, sigmaBytes, sigmaCall, sigmaConfigOf, sigmaHashOf, sigmaImageOf, sigmaObject, sigmaSaid, sigmaString, sigmaStrings } from './sigma-screens.ts'
 import { STILLS_MAX_BYTES, STILLS_PAN_RATIO } from './scenes.ts'
 import { measureIn, sideScene } from './drawings-in.ts'
-import type { InBoard, InDrawn, InMeasured } from './drawings-in.ts'
+import type { InBoard, InDrawn, InMeasured, InRead } from './drawings-in.ts'
 import type { Mark, Reel, Scene, StatsScene, StatusScene, Tone } from './types.ts'
 
 /** Where an item shows: a chapter's group. */
@@ -415,18 +415,20 @@ function inDrawnItems(group: InGroup, drawn: InDrawn, what: string, from: string
   if (drawn.why) item(group, 'no-drawing', `${what[0]!.toUpperCase()}${what.slice(1)}: not drawn`, { missing: drawn.why, from })
 }
 
-/** Side by side: A's drawing of each kind beside B's, then the designed artboards that differ or only one has. */
+/** Side by side: A's drawing of each table set, diagram and map beside B's of the same, then the designed artboards that differ or only one has. */
 function inSideMeasured(m: InMeasured, item: InAdd): void {
-  const a = (m.drawn.a?.reads ?? []).flatMap((r) => (r.drawing ? [r.drawing] : []))
-  const b = (m.drawn.b?.reads ?? []).flatMap((r) => (r.drawing ? [r.drawing] : []))
-  const kinds = [...new Set([...a, ...b].map((d) => d.kind))]
+  const drawn = (reads: InRead[] | undefined) => (reads ?? []).flatMap((r) => (r.drawing ? [{ name: r.name, drawing: r.drawing }] : []))
+  const a = drawn(m.drawn.a?.reads)
+  const b = drawn(m.drawn.b?.reads)
   const word: Record<string, string> = { tables: 'The tables', arch: 'The architecture', flows: 'The user flows' }
-  for (const kind of kinds) {
-    const [xs, ys] = [a.filter((d) => d.kind === kind), b.filter((d) => d.kind === kind)]
-    for (let n = 0; n < Math.max(xs.length, ys.length); n++) {
-      const [x, y] = [xs[n] ?? null, ys[n] ?? null]
-      item('side', 'drawn', `${word[kind] ?? 'The drawing'}: ${x && y ? 'A beside B' : x ? 'only A changes them' : 'only B changes them'}`, { detail: [x ? `A: ${x.change.alt}` : null, y ? `B: ${y.change.alt}` : null].filter(Boolean).join(' · '), from: 'a.delta.json, b.delta.json', drawings: { a: x, b: y } })
-    }
+  for (const name of [...new Set([...a, ...b].map((d) => d.name))]) {
+    const x = a.find((d) => d.name === name)?.drawing ?? null
+    const y = b.find((d) => d.name === name)?.drawing ?? null
+    const kind = (x ?? y)!.kind
+    // a diagram or map by its title, as its drawing's caption names it
+    const title = kind === 'tables' ? '' : `, ${(x ?? y)!.change.title.replace(/^[AB]: /, '').replace(/, as it changes$/, '')}`
+    const them = kind === 'tables' ? 'them' : 'it'
+    item('side', 'drawn', `${word[kind] ?? 'The drawing'}${title}: ${x && y ? 'A beside B' : x ? `only A changes ${them}` : `only B changes ${them}`}`, { detail: [x ? `A: ${x.change.alt}` : null, y ? `B: ${y.change.alt}` : null].filter(Boolean).join(' · '), from: 'a.delta.json, b.delta.json', drawings: { a: x, b: y } })
   }
   const boardsA = Array.isArray(m.designs.a) ? m.designs.a : []
   const boardsB = Array.isArray(m.designs.b) ? m.designs.b : []
@@ -529,7 +531,7 @@ export function inFacts(read: {
       if (delta === null) continue
       if (delta.parts === null) {
         const why = delta.missing ?? `${delta.file} does not hold as a delta: ${delta.problems.join('; ')}`
-        if (delta.missing === null || !delta.missing.includes('built nothing')) missing.push({ what: delta.file, why })
+        if (!delta.nothing) missing.push({ what: delta.file, why })
         item(v, 'no-delta', `${v.toUpperCase()}: what its branch changed is not measured`, { missing: why, from: delta.file })
       } else if (drawn && drawn.changes !== 'no change') inDrawnItems(v, drawn, `what only ${v.toUpperCase()} changes`, delta.file, item)
       else item(v, 'no-change', `${v.toUpperCase()}: ${m.drawn.shared ? 'no change of its own: what it changes, B changes too' : 'its branch changes no table, diagram or user flow'}`, { detail: delta.left ? `${inPlural(delta.left, 'change')} the delta's words cannot state` : null, from: delta.file })

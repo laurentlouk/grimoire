@@ -212,13 +212,16 @@ const DELTAS = { 'a.delta.json': MEASURED('a'), 'b.delta.json': MEASURED('b') }
     'b.delta.json: spec: the design this delta belongs to (docs/specs/<date>-<topic>-design.md)',
     'b.delta.json: architecture: an array of changes to the architecture ([] when none)',
   ], 'a delta that does not parse, or does not validate, is refused with why')
-  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': MEASURED('a', { base: 'main', spec: 'docs/specs/x-design.md', data: [{ ...TABLE, origin: 'planned', ack: { by: 'x', at: 'y', hash: 'z' } }] }), 'b.delta.json': (({ measured, ...d }) => d)(MEASURED('b')) })).problems, [
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': MEASURED('a', { base: 'main', spec: 'docs/specs/x-design.md' }), 'b.delta.json': (({ measured, ...d }) => d)(MEASURED('b')) })).problems, [
     `a.delta.json: measured against "main", not prototype.json's base "abc1234": measure A's branch in its worktree: graph.mjs changes --base abc1234 --json --spec docs/prototypes/${ID}/a-design.md`,
     `a.delta.json: spec "docs/specs/x-design.md" is not docs/prototypes/${ID}/a-design.md`,
-    'a.delta.json: data[0] (D1): origin "planned": a variant\'s delta is measured, every change "measured"',
-    'a.delta.json: data[0] (D1): ack: a measured change is never acknowledged',
     'b.delta.json: measured: missing; it is written by graph changes --json, never by hand',
-  ], 'a delta measured against another base, for another spec, planned, acknowledged, or written by hand: each refused')
+  ], 'a delta measured against another base, for another spec, or written by hand: each refused')
+  eq(checkDir(folder(LOG, { ...SPECS, 'prototype.json': PROTO, 'a.delta.json': MEASURED('a', { data: [{ ...TABLE, origin: 'planned' }] }), 'b.delta.json': (({ measured, ...d }) => d)(MEASURED('b', { data: [{ ...TABLE, ack: { by: 'x', at: 'y', hash: 'z' } }] })) })).problems, [
+    'a.delta.json: data[0] (D1): origin "planned": a measured delta holds only measured changes',
+    'b.delta.json: data[0] (D1): ack: a measured change is never acknowledged: it states what a branch holds, not a plan',
+    'b.delta.json: data[0] (D1): origin "measured" belongs in a measured delta, which graph changes --json writes with its measured block',
+  ], 'a planned change in a measured delta, and a measured change acknowledged outside one: refused as the delta format refuses them')
   eq(checkDir(folder(SOURCED_ONLY, { 'a-design.md': SPECS['a-design.md'], 'a.delta.json': MEASURED('a'), 'b.delta.json': MEASURED('b') })).problems, ['b.delta.json: there is no B without a recommendation; remove it'], 'a delta of a B that does not exist is refused')
 }
 

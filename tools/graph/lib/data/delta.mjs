@@ -233,10 +233,20 @@ export function validateDelta(doc) {
     ;(Array.isArray(doc[list]) ? doc[list] : []).forEach((c, i) => {
       const at = `${list}[${i}]${isObj(c) && str(c.id) ? ` (${c.id})` : ''}`
       for (const e of (list === 'data' ? changeErrors : list === 'architecture' ? archChangeErrors : list === 'flows' ? flowsChangeErrors : reachEntryErrors)(c)) errors.push(`${at}: ${e}`)
+      for (const e of isObj(c) ? measuredChangeErrors(c, doc.measured !== undefined) : []) errors.push(`${at}: ${e}`)
       if (isObj(c) && str(c.id)) { if (seen.has(c.id)) errors.push(`${at}: the id ${q(c.id)} is ${seen.get(c.id)}'s too: ids are unique`); else seen.set(c.id, `${list}[${i}]`) }
     })
   }
   return errors
+}
+// A change against the measured invariants: a measured change sits only in a measured delta, which
+// holds nothing else, and is never acknowledged (it states what a branch holds, not a plan). [errors]
+function measuredChangeErrors(c, inMeasured) {
+  const out = []
+  if (c.origin === 'measured' && c.ack !== undefined) out.push('ack: a measured change is never acknowledged: it states what a branch holds, not a plan')
+  if (c.origin === 'measured' && !inMeasured) out.push('origin "measured" belongs in a measured delta, which graph changes --json writes with its measured block')
+  if (inMeasured && c.origin !== 'measured' && ORIGINS.includes(c.origin)) out.push(`origin ${q(c.origin)}: a measured delta holds only measured changes`)
+  return out
 }
 // A measured delta's `measured` block (the header above): [errors].
 function measuredErrors(m) {
@@ -629,12 +639,13 @@ export function appendChanges(text, entries) {
   const { errors } = parseDelta(text)
   if (errors.length) return { text: null, added: [], already: [], refused: [], errors }
   const doc = JSON.parse(text)
+  if (doc.measured !== undefined) return { text: null, added: [], already: [], refused: [], errors: ['a measured delta is written whole by graph changes --json: nothing is appended to it'] }
   const have = new Set(['data', 'architecture', 'flows', 'reach'].flatMap((l) => (Array.isArray(doc[l]) ? doc[l] : []).map((c) => c.id)))
   const added = [], already = [], refused = []
   for (const e of Array.isArray(entries) ? entries : []) {
     if (!isObj(e) || !str(e.id)) { refused.push({ id: isObj(e) && typeof e.id === 'string' ? e.id : null, errors: ['id: a non-empty string, unique in the file'] }); continue }
     if (have.has(e.id)) { already.push(e.id); continue }
-    const errs = e.origin !== 'unplanned' ? [`origin ${q(e.origin)}: only an unplanned change is appended`] : e.ack !== undefined ? ['ack: an appended change is not acknowledged yet'] : (isArchTarget(e.target) ? archChangeErrors : isReachTarget(e.target) ? reachEntryErrors : changeErrors)(e)
+    const errs = e.origin === 'measured' ? ['origin "measured": a measured change is never appended: graph changes --json writes a measured delta whole'] : e.origin !== 'unplanned' ? [`origin ${q(e.origin)}: only an unplanned change is appended`] : e.ack !== undefined ? ['ack: an appended change is not acknowledged yet'] : (isArchTarget(e.target) ? archChangeErrors : isReachTarget(e.target) ? reachEntryErrors : changeErrors)(e)
     if (errs.length) { refused.push({ id: e.id, errors: errs }); continue }
     have.add(e.id)
     added.push(e)

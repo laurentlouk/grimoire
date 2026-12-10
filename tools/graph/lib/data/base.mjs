@@ -63,7 +63,9 @@ export function resolveBase(project, { explicit = null, repo = null } = {}) {
     if (!hits.some((h) => h.commit)) return null
     const found = hits.filter((h) => h.commit).map(({ r, commit }) => {
       const head = commitOf(r.abs, 'HEAD')
-      return { name: r.name, abs: r.abs, commit, head, at: (head && out(r.abs, ['merge-base', commit, head])) || commit }
+      const mergeBase = head ? out(r.abs, ['merge-base', commit, head]) : null
+      // no merge base (an orphan branch, a shallow clone): the base itself, said with noMergeBase
+      return { name: r.name, abs: r.abs, commit, head, at: mergeBase || commit, ...(head && !mergeBase ? { noMergeBase: true } : {}) }
     })
     const skipped = [...repos.filter((r) => !inGit.includes(r)).map((r) => ({ name: r.name, why: 'not in a git repository' })), ...hits.filter((h) => !h.commit).map((h) => ({ name: h.r.name, why: `${ref} is not a commit there` }))]
     return { ref, from, repos: found, skipped }

@@ -11,9 +11,14 @@
 //    • the text answer is unchanged by the JSON form
 //    • a branch with no change is an empty delta; no base that resolves fails with why, never JSON
 //      that reads as an answer; --json with --delta is refused; --repo leaves the diagrams out
+//    • a measured delta is no design: --delta refuses it; a refresh that fails, a busy index and a base
+//      with no merge base fail the JSON form with why, never JSON read from a stale index
 //    • the conversions alone: a removed table keeps its `before`, a modified column states only what
 //      changed, an attribute no change takes is named in `left`
+//    • the measured invariants: validateDelta and appendChanges refuse a measured change acknowledged,
+//      outside a measured delta, or appended, and a measured delta holding another change
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -40,7 +45,8 @@ const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-measured-')))
 const put = (p, s) => { mkdirSync(path.dirname(path.join(P, p)), { recursive: true }); writeFileSync(path.join(P, p), s) }
 const git = (...a) => spawnSync('git', ['-C', P, ...a], { encoding: 'utf8' })
 const commit = (m) => { git('add', '-A'); git('-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-qm', m) }
-const cli = (...a) => spawnSync(process.execPath, ['--no-warnings', '--liftoff-only', path.join(ROOT, 'graph.mjs'), ...a, '--root', P], { encoding: 'utf8', env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0' } })
+const cliEnv = (env, ...a) => spawnSync(process.execPath, ['--no-warnings', '--liftoff-only', path.join(ROOT, 'graph.mjs'), ...a, '--root', P], { encoding: 'utf8', env: { ...process.env, GRIMOIRE_GRAPH_FRESH_MS: '0', ...env } })
+const cli = (...a) => cliEnv({}, ...a)
 const arch = (components, connections) => JSON.stringify({ title: 'Library', components, connections }, null, 2)
 const flows = (states, steps) => JSON.stringify({ title: 'Borrowing', states, steps }, null, 2)
 
@@ -108,6 +114,37 @@ try {
     eq([none.status, none.stdout], [1, ''], 'a base that does not resolve: no JSON at all')
     ok(/graph: the base "no-such-branch" does not resolve to a commit/.test(none.stderr), `… and why, on stderr (${none.stderr.trim()})`)
   }
+
+  console.log('\n3b · a measured delta is no design, and the JSON form is never read from a stale index')
+  {
+    // --delta given a measured delta: refused, since it states what a branch holds, not a design
+    put('docs/specs/2026-12-10-loans.delta.json', JSON.stringify(doc, null, 2))
+    const asDesign = cli('changes', '--base', 'main', '--delta', 'docs/specs/2026-12-10-loans.delta.json')
+    eq([asDesign.status, asDesign.stdout, asDesign.stderr.trim()], [1, '', 'graph: docs/specs/2026-12-10-loans.delta.json is a measured delta (graph changes --json): it states what a branch holds, not a design to check a branch against'], '--delta refuses a measured delta')
+    rmSync(path.join(P, 'docs/specs'), { recursive: true, force: true })
+    // a refresh that fails: no JSON from the previous index, and why on stderr
+    put('src/late.js', 'export const late = 1\n')
+    const hook = path.join(P, '..', `${path.basename(P)}-fail-worker.mjs`)
+    writeFileSync(hook, "if ((process.argv[1] || '').endsWith('worker.mjs')) { console.error('the indexer broke'); process.exit(3) }\n")
+    const failed = cliEnv({ NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` }, 'changes', '--base', 'main', '--json')
+    rmSync(hook, { force: true })
+    eq([failed.status, failed.stdout], [1, ''], 'a refresh that fails: no JSON at all')
+    ok(/^graph: the index could not be refreshed \(indexer exited 3: the indexer broke\): a measured delta is never read from a stale index$/m.test(failed.stderr), `… and why, on stderr (${failed.stderr.trim().slice(-300)})`)
+    // a busy index: the same
+    const lock = path.join(P, '.grimoire', 'graph', 'index.lock')
+    writeFileSync(lock, String(process.pid))
+    const busy = cli('changes', '--base', 'main', '--json')
+    rmSync(lock, { force: true })
+    eq([busy.status, busy.stdout], [1, ''], 'a busy index: no JSON at all')
+    ok(/^graph: another index of this project is running: measure again once it has finished, since a measured delta is never read from a stale index$/m.test(busy.stderr), `… and why, on stderr (${busy.stderr.trim().slice(-300)})`)
+    const again = cli('changes', '--base', 'main', '--json')
+    eq([again.status, JSON.parse(again.stdout || 'null')?.data.length], [0, 2], 'once the index is free, it measures as before')
+    // a base with no merge base (an orphan branch, a shallow clone): refused, never measured from the base itself
+    git('checkout', '-q', '--orphan', 'lone'); commit('lone'); git('checkout', '-q', 'feature')
+    const lone = cli('changes', '--base', 'lone', '--json')
+    eq([lone.status, lone.stdout], [1, ''], 'a base with no merge base: no JSON at all')
+    ok(/^graph: lone and HEAD have no merge base in [^ ]+ \(an orphan branch, or a shallow clone: fetch its history\): a measured delta needs one$/m.test(lone.stderr), `… and why, on stderr (${lone.stderr.trim()})`)
+  }
 } finally { rmSync(P, { recursive: true, force: true }) }
 
 console.log('\n4 · the conversions alone')
@@ -146,6 +183,20 @@ console.log('\n4 · the conversions alone')
     'measured: unknown key "extra" (it has base, repos, skipped, left)',
     'measured.repos: a list of { name, at, head }, each repository compared',
   ], 'a measured block is checked: its keys and its repositories')
+
+  // the measured invariants, as validateDelta and appendChanges hold them
+  const DELTA = (extra = {}) => ({ schema: 1, spec: 's', data: [], architecture: [], ...extra })
+  const BLOCK = { base: 'main', repos: [], skipped: [], left: [] }
+  const ch = (origin, extra = {}) => ({ id: 'D1', op: 'add', target: 'api:db/members.nickname', after: { type: 'text', nullable: true }, why: 'w', origin, ...extra })
+  const ACK = { by: 'someone', at: '2026-12-10T00:00:00Z', hash: 'x' }
+  eq(D.validateDelta(DELTA({ measured: BLOCK, data: [ch('measured', { ack: ACK })] })), ['data[0] (D1): ack: a measured change is never acknowledged: it states what a branch holds, not a plan'], 'a measured change acknowledged is refused')
+  eq(D.validateDelta(DELTA({ data: [ch('measured')] })), ['data[0] (D1): origin "measured" belongs in a measured delta, which graph changes --json writes with its measured block'], 'a measured change outside a measured delta is refused')
+  eq(D.validateDelta(DELTA({ measured: BLOCK, data: [ch('planned')] })), ['data[0] (D1): origin "planned": a measured delta holds only measured changes'], 'a measured delta holding a planned change is refused')
+  const planned = JSON.stringify(DELTA({ data: [ch('planned')] }), null, 2)
+  const r = D.appendChanges(planned, [{ ...ch('measured'), id: 'D2' }])
+  eq([r.added, r.refused], [[], [{ id: 'D2', errors: ['origin "measured": a measured change is never appended: graph changes --json writes a measured delta whole'] }]], 'delta-append refuses a measured change')
+  const into = D.appendChanges(JSON.stringify(DELTA({ measured: BLOCK })), [{ ...ch('unplanned'), id: 'D2' }])
+  eq([into.text, into.errors], [null, ['a measured delta is written whole by graph changes --json: nothing is appended to it']], 'delta-append refuses to write into a measured delta')
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)
