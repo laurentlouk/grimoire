@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.104.0 — review: spec-hawk lists the in-scope AGENTS.md rules; break-it traces a flow's own requests through the global handlers
+## 0.101.0 — review: spec-hawk lists the in-scope AGENTS.md rules; break-it traces a flow's own requests through the global handlers
 
 An outside reviewer caught what the panel had passed, twice by an `AGENTS.md` line the diff broke and once by a global response handler that reset a flow's state mid-flow (issue #224).
 
