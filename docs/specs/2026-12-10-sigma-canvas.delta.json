@@ -1,0 +1,431 @@
+{
+  "schema": 1,
+  "spec": "docs/specs/2026-12-10-sigma-canvas-design.md",
+  "data": [],
+  "architecture": [],
+  "reach": [
+    {
+      "id": "R1",
+      "target": "file:src/sigma/cli.ts",
+      "disposition": "change",
+      "why": "D11 (S1): `sigma init` writes the Design System and screens canvas.",
+      "origin": "planned",
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "77b6b90f256cbaaa"
+      }
+    },
+    {
+      "id": "R2",
+      "target": "file:src/sigma/hub.ts",
+      "disposition": "change",
+      "why": "D3 (S1): the design folder in the `sigma` block, resolved from the hub.",
+      "origin": "planned",
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "f488e5e3bf7583e9"
+      }
+    },
+    {
+      "id": "R3",
+      "target": "file:src/sigma/setup/types.ts",
+      "disposition": "change",
+      "why": "D3 (S1): the `sigma` block gains the design folder.",
+      "origin": "planned",
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "4885d2bc6fe884b2"
+      }
+    },
+    {
+      "id": "R4",
+      "target": "file:src/sigma/setup/setup.ts",
+      "disposition": "change",
+      "why": "D3 (S1): setup checks with git check-ignore that the design folder is tracked.",
+      "origin": "planned",
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "400d98ffa8379f30"
+      }
+    },
+    {
+      "id": "R5",
+      "target": "file:skills/sigma/SKILL.md",
+      "disposition": "change",
+      "why": "D11 (S1): `sigma init`, the design folder, the size report.",
+      "origin": "planned",
+      "slice": 1,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "a0ca9578cbc251f3"
+      }
+    },
+    {
+      "id": "R6",
+      "target": "file:docs/specs/2026-12-09-seeing-a-change-design.md",
+      "disposition": "change",
+      "why": "D7: a note under the old D4 says this spec replaces it. Made in the spec PR itself, as the roast's docs-drift fix.",
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "5880e333309cee5f"
+      }
+    },
+    {
+      "id": "R7",
+      "target": "file:src/sigma/capture/store.ts",
+      "disposition": "change",
+      "why": "D1 (S2): pictures land in a feature capture folder only; the baseline keeps none.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "b3bb0c8e972deef0"
+      }
+    },
+    {
+      "id": "R8",
+      "target": "file:src/sigma/capture/clip.ts",
+      "disposition": "change",
+      "why": "D1 (S2): clips follow the pictures: a feature folder only, deleted when done.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "eb83e0c79e4d6201"
+      }
+    },
+    {
+      "id": "R9",
+      "target": "file:src/sigma/gate/baseline.ts",
+      "disposition": "change",
+      "why": "D1 (S2): the baseline holds trees and sigma.json, no images or clips.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "42c157ce5e42e298"
+      }
+    },
+    {
+      "id": "R10",
+      "target": "file:src/sigma/gate/gate.ts",
+      "disposition": "change",
+      "why": "D1 (S2): changed means the tree hash changed.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "8719bc8aaf68ea00"
+      }
+    },
+    {
+      "id": "R11",
+      "target": "file:src/sigma/compare.ts",
+      "disposition": "change",
+      "why": "D1 (S2): two captures compare by trees, not images.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "23c15ddbc4680570"
+      }
+    },
+    {
+      "id": "R12",
+      "target": "file:src/sigma/recapture.ts",
+      "disposition": "change",
+      "why": "D1 (S2): a recapture rewrites only the artboards whose tree changed.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "f351c348a7a07a1a"
+      }
+    },
+    {
+      "id": "R13",
+      "target": "file:src/sigma/gate/resume.ts",
+      "disposition": "change",
+      "why": "D1 (S2): a stopped capture leaves its images in the feature folder, which S2 moves.",
+      "origin": "planned",
+      "slice": 2,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "e6c318461d067504"
+      }
+    },
+    {
+      "id": "R14",
+      "target": "file:src/sigma/gate/refresh.ts",
+      "disposition": "change",
+      "why": "D6 (S3): the refresh rewrites changed artboards, commits locally, deletes finished features pictures.",
+      "origin": "planned",
+      "slice": 3,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "8870b98730f9d414"
+      }
+    },
+    {
+      "id": "R15",
+      "target": "file:skills/land/SKILL.md",
+      "disposition": "change",
+      "why": "D6 (S3): land asks \"commit the canvas?\" with buttons before the merge.",
+      "origin": "planned",
+      "slice": 3,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "32035250f5ab3e24"
+      }
+    },
+    {
+      "id": "R16",
+      "target": "file:skills/roast/SKILL.md",
+      "disposition": "change",
+      "why": "D7 (S4): today is the app canvas artboard, imported, not a baseline PNG.",
+      "origin": "planned",
+      "slice": 4,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "121694bf0af1c967"
+      }
+    },
+    {
+      "id": "R17",
+      "target": "file:src/reel/sigma-screens.ts",
+      "disposition": "change",
+      "why": "D5 (S5): the video screens come from the changes canvas.",
+      "origin": "planned",
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "764ddcaf309d547e"
+      }
+    },
+    {
+      "id": "R18",
+      "target": "file:src/reel/scenes.ts",
+      "disposition": "change",
+      "why": "D5 (S5): frames are drawn from the canvas while the video renders.",
+      "origin": "planned",
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "7a8de2073bf73146"
+      }
+    },
+    {
+      "id": "R19",
+      "target": "file:src/reel/facts-in.ts",
+      "disposition": "change",
+      "why": "D5 (S5): video in reads before and after from the canvas.",
+      "origin": "planned",
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "6b2792004e805499"
+      }
+    },
+    {
+      "id": "R20",
+      "target": "file:skills/factory/SKILL.md",
+      "disposition": "change",
+      "why": "D5 (S5): video out writes the changes canvas; \"show me the changes\" publishes it.",
+      "origin": "planned",
+      "slice": 5,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "9e74b08c9e3d5fba"
+      }
+    },
+    {
+      "id": "R21",
+      "target": "file:src/sigma/generator/site.ts",
+      "disposition": "change",
+      "why": "D10 (S6): the board stops building its picture pages.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "d0fd1f48676c9610"
+      }
+    },
+    {
+      "id": "R22",
+      "target": "file:tools/sigma/site/board.js",
+      "disposition": "change",
+      "why": "D10 (S6): the board picture views retire.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "9d6f9716dd09ec7e"
+      }
+    },
+    {
+      "id": "R23",
+      "target": "file:tools/sigma/site/changed.js",
+      "disposition": "change",
+      "why": "D10 (S6): the Changed view retires; the changes canvas replaces it.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "0b7e520694a737cc"
+      }
+    },
+    {
+      "id": "R24",
+      "target": "file:tools/sigma/site/screens.js",
+      "disposition": "change",
+      "why": "D10 (S6): the screens view retires; the canvas replaces it.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "2985a24632b04471"
+      }
+    },
+    {
+      "id": "R25",
+      "target": "file:tools/sigma/site/site.js",
+      "disposition": "change",
+      "why": "D10 (S6): the board shell loses the retired views.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "5143356caff634bf"
+      }
+    },
+    {
+      "id": "R26",
+      "target": "file:src/sigma/catalog/crop.ts",
+      "disposition": "change",
+      "why": "D10 (S6): component crops exist only for the board; removed.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "262d34af23d98a0e"
+      }
+    },
+    {
+      "id": "R27",
+      "target": "file:src/sigma/refs.ts",
+      "disposition": "change",
+      "why": "D10 (S6): a sigma:// reference resolves from a canvas element.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "9506b39f2dcc4bdd"
+      }
+    },
+    {
+      "id": "R28",
+      "target": "file:src/sigma/mcp/tools.ts",
+      "disposition": "change",
+      "why": "D10 (S6): sigma_resolve and sigma_find read the canvas references.",
+      "origin": "planned",
+      "slice": 6,
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "1915b1a1530d8dd6"
+      }
+    },
+    {
+      "id": "R29",
+      "target": "file:src/sigma/capture/loop.ts",
+      "disposition": "unaffected",
+      "why": "It settles on screenshots in memory and calls the store, whose contract S2 keeps.",
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "6502c77ed9e7de62"
+      }
+    },
+    {
+      "id": "R30",
+      "target": "file:src/sigma/catalog/web-catalog.ts",
+      "disposition": "unaffected",
+      "why": "It reads pictures during the capture run, while they still exist (D1).",
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "9dc196826d2b2240"
+      }
+    },
+    {
+      "id": "R31",
+      "target": "file:src/sigma/drivers/rn/run.ts",
+      "disposition": "unaffected",
+      "why": "It writes through the capture store; where pictures land is the store (S2).",
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "0300473bd837c5fc"
+      }
+    },
+    {
+      "id": "R32",
+      "target": "file:src/sigma/drivers/web/run.ts",
+      "disposition": "unaffected",
+      "why": "It writes through the capture store; where pictures land is the store (S2).",
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "880e6a37b83e715b"
+      }
+    },
+    {
+      "id": "R33",
+      "target": "file:src/sigma/reach.ts",
+      "disposition": "unaffected",
+      "why": "It picks states before capture; trees are compared after (D1).",
+      "origin": "planned",
+      "ack": {
+        "by": "laurent loukopoulos",
+        "at": "2026-12-10T11:06:08.204Z",
+        "hash": "7396523a32fac8ca"
+      }
+    }
+  ]
+}

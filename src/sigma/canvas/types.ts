@@ -1,0 +1,83 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · canvas · what the writer reads and what it writes
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  The writer (writer.ts) is pure: an app's catalog and the trees of one capture in, a list of
+//  files out. The files are the two Claude Design types' own files, as each type's `format.md`
+//  describes them (read with `describe_type`, never guessed):
+//    system/project/    the Design System: tokens, one component per catalog component, fonts, assets
+//    screens/project/   the Design canvas: one artboard per screen state, pages by the code's folders
+//    sigma.json         grimoire's sidecar: per state, its artboard, its tree hash and its source
+
+import type { Catalog } from '../catalog/types.ts'
+import type { CollectedTree, ManifestStory, NativePlatform } from '../types.ts'
+
+/** The caps of the two types (spec D8): a canvas holds 40 pages and 512 files, a Design System 4,080 files. */
+export type CanvasLimits = { pages: number; canvasFiles: number; systemFiles: number }
+
+export const CANVAS_LIMITS: CanvasLimits = { pages: 40, canvasFiles: 512, systemFiles: 4080 }
+
+/** A font file is copied into the system at most this large (spec D11, as the reel's look). */
+export const MAX_FONT_BYTES = 8 * 1024 * 1024
+
+/** An image of the asset CDN is copied into the system at most this large; a larger one is a picture slot. */
+export const MAX_CDN_IMAGE_BYTES = 8 * 1024 * 1024
+
+/** An image of the asset CDN, read: its bytes and its extension by content (`png`, `jpg`, `gif`, `webp`). */
+export type CdnImage = { bytes: Buffer; ext: string }
+
+export type CanvasInput = {
+  /** The app's name in the sigma block. */
+  app: string
+  /** The platform whose captures are drawn: one screen size per canvas. */
+  platform: NativePlatform
+  /** The commit the capture was taken from. */
+  commit: string
+  /** When the files are written (ISO 8601): the index's `lastChange` and the canvas's `createdOnFiles`. */
+  at: string
+  catalog: Catalog
+  /** The capture's states on `platform`, captured or not. */
+  stories: ManifestStory[]
+  /** The tree of each captured state on `platform`, by story id. */
+  trees: ReadonlyMap<string, CollectedTree>
+  /** The routes folder (`app`): a screen's section is its route file's folder under it. */
+  routesDir: string
+  /** The library's level folders, in order: the system's groups follow them. */
+  levels: readonly string[]
+  /** Each bundled image the trees name, by its file name: its bytes and size in points, null when the app holds no such file. */
+  assets: ReadonlyMap<string, { bytes: Buffer; width: number; height: number } | null>
+  /** Each font file the catalog declares (from the app root): its bytes, or why it is not copied (missing, past `MAX_FONT_BYTES`). */
+  fonts: ReadonlyMap<string, Buffer | string>
+  /** Each asset CDN address the trees load, read once: its bytes, or why it is not copied (another host, a failed fetch, too large). */
+  cdnImages: ReadonlyMap<string, CdnImage | string>
+  /** Where each component (by catalog id) and each screen (by route file) is declared: `file:line`. */
+  sources: ReadonlyMap<string, string>
+  limits: CanvasLimits
+}
+
+/** One file to write, its path relative to the app's design folder (`system/project/tokens.json`). */
+export type CanvasFile = { path: string; bytes: Buffer }
+
+/** A state of `sigma.json`: its artboard (a screen) or its component and variant, its tree hash, its source. */
+export type CanvasState =
+  | { id: string; kind: 'screen'; artboard: string; source: string | null; treeHash: string; notes: string[] }
+  | { id: string; kind: 'component'; component: string; variant: string; source: string | null; treeHash: string; notes: string[] }
+
+export type CanvasReport = {
+  components: number
+  artboards: number
+  pages: number
+  /** Sections merged into their parent folder to fit the page cap. */
+  merged: { into: string; from: string[] }[]
+  /** Pages whose states share one artboard to fit the file cap. */
+  sheets: string[]
+  /** What the writer left out or set, and why. */
+  notes: string[]
+  /** The asset CDN's images copied into the system (one file per content), and those drawn as picture slots, with why. */
+  cdn: { files: number; bytes: number; missing: CdnMissing[] }
+}
+
+/** An asset CDN image not copied: its address, why, and the states that show it. */
+export type CdnMissing = { address: string; why: string; states: string[] }
+
+export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport }

@@ -234,6 +234,7 @@ const HUB_BLOCK = {
     },
   ],
   out: 'sigma/captures',
+  design: 'sigma/design',
   publish: { target: 'vercel', project: 'board' },
 }
 
@@ -470,6 +471,7 @@ test('--yes takes every default: what discovery could not know is a TODO the fil
     sigma: {
       apps: [{ name: 'solo', repo: '.', kind: 'react-native', build: 'sigma/solo/build.json', capture: 'sigma/solo/capture.json', exclude: [] }],
       out: 'sigma/captures',
+      design: 'sigma/design',
       publish: { target: 'local' },
     },
   })
@@ -616,6 +618,7 @@ test('--app sets up one app: its questions only, the others left out of the bloc
       },
     ],
     out: 'sigma/captures',
+    design: 'sigma/design',
     publish: { target: 'local' },
   })
   const unknown = run(['--hub', hub, '--app', 'nope', '--yes'])
@@ -675,4 +678,25 @@ test('in text, the sources not asked about are listed for later, with what each 
       `  site: data: ${HUB_LATER[2].what}`,
     ].join('\n'),
   )
+})
+
+test('a design folder git ignores stops setup before it asks or writes anything, naming the rule; one git keeps is recorded in the block', () => {
+  const hub = copyOf('hub')
+  const git = (...args) => spawnSync('git', args, { cwd: hub, encoding: 'utf8' })
+  git('init', '-q', '-b', 'main')
+  writeFileSync(path.join(hub, '.gitignore'), 'node_modules\nsigma/\n')
+  for (const args of [['--no-devices'], ['--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]]) {
+    const result = run(['--hub', hub, ...args])
+    assert.deepEqual([result.status, result.stdout, result.stderr], [
+      1,
+      '',
+      'sigma setup: git ignores the design folder sigma/design/ (.gitignore:2:sigma/): sigma init writes each app\'s design files there, for git to keep. Remove the rule, or name a tracked folder as the sigma block\'s "design".\n',
+    ])
+  }
+  assert.equal(existsSync(path.join(hub, 'sigma')), false)
+  assert.equal(JSON.parse(readFileSync(path.join(hub, 'grimoire.config.json'), 'utf8')).sigma, undefined)
+  // The captures stay ignored; the design folder is kept.
+  writeFileSync(path.join(hub, '.gitignore'), 'node_modules\nsigma/captures/\n')
+  const result = report(run(['--hub', hub, '--json', '--no-devices', '--answers', JSON.stringify(HUB_ANSWERS)]))
+  assert.deepEqual(result.block, HUB_BLOCK)
 })

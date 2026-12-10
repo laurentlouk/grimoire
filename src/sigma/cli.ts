@@ -62,6 +62,14 @@
 //        a config) is warned about on stderr: the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
+//  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]
+//      → after setup, per React Native app on main with a clean tree: one whole capture under the
+//        gate's lock, then the app's Design System and screens canvas written as Claude Design files
+//        in <design>/<app>/ (system/, screens/, sigma.json; the sigma block's `design`, default
+//        sigma/design), whole or not at all, and the size report: the files and bytes written against
+//        the pictures no longer kept, which are deleted. --dry-run prints the plan and writes nothing.
+//        Exit 0 when written, 1 when an app was skipped or the run failed, 2 on a bad call.
+//
 //  node tools/sigma/sigma.mjs states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>]
 //      → recapture's selection alone, as JSON: per app, the changed files, the states they reach, the
 //        files that reach none, and (`mayRender`) those of them that may still change what renders.
@@ -128,7 +136,7 @@ import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
 import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
-import { draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
+import { designIgnoredBy, draftBuildConfig, draftCaptureConfig, draftWebCaptureConfig, formatSetupReport, hookLinesOf, jsonDifferences, laterItems, resolveAnswers, runSetup, SetupAnswerError, setupQuestions } from './setup/setup.ts'
 import type { SetupAnswers } from './setup/types.ts'
 import { cropRaster, decodePng, encodePng, readPngSize } from './png.ts'
 import { elementPaths, formatRef, parseRef, resolveElementPath } from './refs.ts'
@@ -136,6 +144,9 @@ import { findDeclarations } from './sources.ts'
 import { buildImportGraph, dependentsOf, narrowToPlatform, onlyPattern, previewSelection, recaptureSelection, renderingUnreached } from './reach.ts'
 import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
+import { formatInitReport, runInit } from './canvas/init.ts'
+import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
+import { CANVAS_LIMITS } from './canvas/types.ts'
 import { changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
 import { hasVisibleContent, paintedNodes, storyArea } from './visible-content.ts'
@@ -363,6 +374,8 @@ export {
 export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
 export { baselineDirOf, copyCaptureMedia, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
+// Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
+export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
@@ -897,6 +910,57 @@ async function baselineMain(args: string[]): Promise<number> {
   }
 }
 
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]\n'
+
+/** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
+async function initMain(args: string[]): Promise<number> {
+  const given = new Map<string, string>()
+  const switches = new Set<string>()
+  for (let at = 0; at < args.length; at++) {
+    const flag = args[at] ?? ''
+    if (flag === '--resume' || flag === '--dry-run') {
+      switches.add(flag)
+      continue
+    }
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(INIT_USAGE)
+      return 2
+    }
+    given.set(flag, value)
+    at += 1
+  }
+  const hub = given.get('--hub')
+  const lockWait = Number(given.get('--lock-wait') ?? '0')
+  if (hub === undefined || !Number.isFinite(lockWait) || lockWait < 0) {
+    process.stderr.write(INIT_USAGE)
+    return 2
+  }
+  try {
+    const report = await runInit({
+      hub,
+      app: given.get('--app') ?? null,
+      resume: switches.has('--resume'),
+      dryRun: switches.has('--dry-run'),
+      lockWait,
+      lockDir: gateLockDir(process.env),
+      pid: process.pid,
+      capture: captureCommand,
+      now: () => new Date(),
+      log: (line) => process.stderr.write(`sigma init: ${line}\n`),
+    })
+    process.stdout.write(formatInitReport(report))
+    if (report.status === 'blocked' || report.status === 'failed') {
+      process.stderr.write(`sigma init: ${report.message}\n`)
+      return 1
+    }
+    return report.apps.some((app) => 'skipped' in app) ? 1 : 0
+  } catch (error) {
+    process.stderr.write(`sigma init: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'install-browser') return installBrowserMain(rest)
@@ -907,13 +971,14 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'align') return alignMain(rest)
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
+  if (command === 'init') return initMain(rest)
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
   if (command === 'baseline') return baselineMain(rest)
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
   )
   return 2
 }

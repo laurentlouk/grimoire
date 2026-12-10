@@ -110,6 +110,8 @@ The owner then changed the frame (M3, M4, M5). Their question: "why couldn't we 
 - **Publishing sends screenshots and copy to the owner's Claude account.** The canvas starts private to the owner. Publishing happens only when the owner asks, or when `factory` or `roast` is run by them in a session.
 
 **D4. Today's screens come from Sigma's baseline, never redrawn.**
+> Replaced on 2026-12-10 by `docs/specs/2026-12-10-sigma-canvas-design.md` D1, D7 and D8: today's screens come from the app's canvas, which Sigma generates from the code, and no picture is kept.
+
 - A design's `today` artboards show the baseline image of the state they stand for.
 - That image is copied into `assets/` (a few files, not the board).
 - With no baseline, or an app Sigma cannot capture (kind `none`), the design has no "today" artboard. The picture says why.

@@ -40,3 +40,16 @@ test('textureSizeIn and texturePathIn look in the assets folder the config names
     [path.join(root, 'static', 'images', 'grain@3x.png'), null, null],
   )
 })
+
+test('textureSizeIn and texturePathIn pick one file of an image at several densities: the lowest density, whatever order the folder lists them in', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'texture-'))
+  // The @3x file first by name and by creation, so a listing in either order would meet it first.
+  mkdirSync(path.join(root, 'assets', 'a'), { recursive: true })
+  mkdirSync(path.join(root, 'assets', 'b'), { recursive: true })
+  writeFileSync(path.join(root, 'assets', 'a', 'noise@3x.png'), testPng(24, 12, black))
+  writeFileSync(path.join(root, 'assets', 'b', 'noise.png'), testPng(8, 4, black))
+  assert.deepEqual([sigma.texturePathIn(root, 'assets', 'noise.png'), sigma.textureSizeIn(root, 'assets')('noise.png')], [path.join(root, 'assets', 'b', 'noise.png'), { width: 8, height: 4 }])
+  // Two files at the lowest density: the first by path.
+  writeFileSync(path.join(root, 'assets', 'a', 'noise.png'), testPng(6, 2, black))
+  assert.deepEqual([sigma.texturePathIn(root, 'assets', 'noise.png'), sigma.textureSizeIn(root, 'assets')('noise.png')], [path.join(root, 'assets', 'a', 'noise.png'), { width: 6, height: 2 }])
+})

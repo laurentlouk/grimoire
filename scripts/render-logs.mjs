@@ -874,7 +874,7 @@ function client(score) {
           : `FAILED${e.recheck ? ' again on the re-check' : ''}: ${list(e.failed)}`}`,
     // after a green gate: the state marker is the ready PR body's last line, exactly, or it is put back
     seal: (e) => `${s(e.repo)} → ${e.ok ? (e.already ? 'the state marker the gate kept is exact: nothing edited' : "the state marker was put back as the last line of the PR body (the gate's copy differed)") : `the state marker could not be checked${e.step ? ` (step ${s(e.step)})` : ''}${e.round != null ? `, try ${s(e.round)}` : ''}`}`,
-    // at the run's end, for a repo with autoMerge 'all' (from 0.89.0): the merge queued (GitHub merges once
+    // at the run's end, for a repo with autoMerge 'all' (from 0.93.0): the merge queued (GitHub merges once
     // the required checks pass), merged at once, refused or failed with the step, or held with why
     automerge: (e) => `${s(e.repo)} → ${e.status === 'queued' ? `queued: GitHub merges ${s(e.url)} once its required checks pass (${s(e.method)})`
       : e.status === 'merged' ? `merged: ${s(e.url)}'s required checks had already passed (${s(e.method)})`

@@ -1,0 +1,339 @@
+// ════════════════════════════════════════════════════════════════════════════
+//  sigma · canvas · `sigma init`: each app captured whole once, written as Claude Design files
+// ════════════════════════════════════════════════════════════════════════════
+//
+//  Run after `sigma setup` (spec S1). Per React Native app of the hub, or the one `app` names:
+//  1. Its repo must be on main with a clean tree: the files are main's.
+//  2. `--dry-run` stops here: it prints what would run and writes nothing.
+//  3. The machine's gate lock (gate/lock.ts): init captures on the gate's devices.
+//  4. One whole capture through the capture path the gate uses (resume.ts, recapture.ts), trees
+//     kept. A capture of this code that stopped is resumed (`--resume`, or found by its mark), and
+//     one that stops is resumed once.
+//  5. The catalog from the code (build.ts `catalogFromCode`), the trees, the bundled images and
+//     fonts they name, the images they load from the asset CDN (fetched once each, cdn.ts), and
+//     where each component and screen is declared, given to the writer (writer.ts), which returns
+//     the files.
+//  6. The files land in `<design>/<app>/`, whole or not at all: written in a folder beside it,
+//     then put in its place, as the capture store writes a file. What a run that stopped mid-swap
+//     left there is put right before the capture: the old folder back, the half-written one gone.
+//  7. The size report: the files and bytes written against the pictures the capture took, which
+//     are then deleted. A failed capture keeps them, for `--resume`.
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { catalogFromCode } from '../build.ts'
+import { textureSizeIn, texturePathIn } from '../catalog/texture-size.ts'
+import { readBuildConfig, readCaptureConfig } from '../config.ts'
+import { readCaptureManifest, readTreeOf } from '../generator/site.ts'
+import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
+import { repoState } from '../gate/repo.ts'
+import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
+import { hubApp, readHub, type HubApp } from '../hub.ts'
+import { captureResumingOnce } from '../recapture.ts'
+import { findDeclarations } from '../sources.ts'
+import type { CollectedTree, TreeNode } from '../types.ts'
+import { readCdnImages, type CdnFetch } from './cdn.ts'
+import { CANVAS_LIMITS, MAX_FONT_BYTES, type CanvasLimits, type CanvasReport } from './types.ts'
+import { canvasPlatformOf, writeCanvas } from './writer.ts'
+
+/** What `sigma init` did for one app: written, with its size report; skipped, with why; or failed. */
+export type InitApp =
+  | {
+      name: string
+      written: string
+      platform: string
+      commit: string
+      files: number
+      bytes: number
+      /** The pictures the capture took, deleted: images and clips. */
+      pictures: { files: number; bytes: number }
+      canvas: CanvasReport
+    }
+  | { name: string; planned: string }
+  | { name: string; skipped: string }
+  | { name: string; failed: string }
+
+export type InitReport = {
+  /** `done`: every app written or skipped; `planned`: a dry run; `blocked` by the lock; `failed` by a capture or the writer. */
+  status: 'done' | 'planned' | 'blocked' | 'failed'
+  message: string
+  apps: InitApp[]
+}
+
+export type InitOptions = {
+  hub: string
+  app: string | null
+  resume: boolean
+  dryRun: boolean
+  lockWait: number
+  lockDir: string
+  pid: number
+  /** Runs `sigma capture` with these arguments; its exit code. */
+  capture: (args: string[]) => Promise<number>
+  now: () => Date
+  log: (line: string) => void
+  /** The canvas's caps; Claude Design's by default. */
+  limits?: CanvasLimits
+  isAlive?: (pid: number) => boolean
+  sleep?: (ms: number) => Promise<void>
+  /** Fetches an asset CDN image; Node's own by default. */
+  fetch?: CdnFetch
+}
+
+/** Why an app is not written: not a native app, nothing captures it, or its repo is not main's clean code. */
+function initSkip(app: HubApp): string | null {
+  if (app.kind !== 'react-native') return `a ${app.kind} app: sigma init draws React Native apps for now`
+  if (app.captureConfig === null) return 'it has no capture config in the sigma block: nothing captures it'
+  const repo = repoState(app.root)
+  if (repo.branch !== 'main') return `its repo is on ${repo.branch ?? `a detached HEAD (${repo.commit.slice(0, 7)})`}, not main: check out main, then run sigma init`
+  if (repo.dirty.length > 0) return "its repo has uncommitted changes: the design files are main's committed code, so commit them or set them aside first"
+  return null
+}
+
+/** Every node of a tree. */
+const initNodes = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(initNodes)]
+
+/** Files and bytes under a folder, recursively; nothing when it is absent. */
+function initSizeOf(dir: string): { files: number; bytes: number } {
+  if (!existsSync(dir)) return { files: 0, bytes: 0 }
+  let files = 0
+  let bytes = 0
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const at = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      const inner = initSizeOf(at)
+      files += inner.files
+      bytes += inner.bytes
+    } else {
+      files += 1
+      bytes += statSync(at).size
+    }
+  }
+  return { files, bytes }
+}
+
+/** The 1-based line of a route file's `export default`, else 1. */
+const initDefaultLine = (text: string): number => {
+  const at = text.split('\n').findIndex((line) => /^\s*export\s+default\b/.test(line))
+  return at < 0 ? 1 : at + 1
+}
+
+/**
+ * What a run stopped mid-write left beside `target`: a half-written `.<name>.writing-*` folder is
+ * removed; when `target` is gone and a `.<name>.old-*` folder holds it, it is put back first (the
+ * first by name), and any other old copy removed.
+ */
+function initRecover(target: string): void {
+  const parent = path.dirname(target)
+  const name = path.basename(target)
+  if (!existsSync(parent)) return
+  const left = readdirSync(parent).sort()
+  for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
+  const olds = left.filter((entry) => entry.startsWith(`.${name}.old-`))
+  const [first] = olds
+  if (!existsSync(target) && first !== undefined) renameSync(path.join(parent, first), target)
+  for (const entry of olds) rmSync(path.join(parent, entry), { recursive: true, force: true })
+}
+
+/** Writes `files` as the folder `target`, whole or not at all: beside it first, then swapped into its place. */
+function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number): void {
+  const parent = path.dirname(target)
+  const name = path.basename(target)
+  const staging = path.join(parent, `.${name}.writing-${pid}`)
+  const old = path.join(parent, `.${name}.old-${pid}`)
+  rmSync(staging, { recursive: true, force: true })
+  rmSync(old, { recursive: true, force: true })
+  try {
+    for (const file of files) {
+      const at = path.join(staging, file.path)
+      mkdirSync(path.dirname(at), { recursive: true })
+      writeFileSync(at, file.bytes)
+    }
+    if (existsSync(target)) renameSync(target, old)
+    renameSync(staging, target)
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    if (!existsSync(target) && existsSync(old)) renameSync(old, target)
+    throw error
+  }
+  rmSync(old, { recursive: true, force: true })
+}
+
+/** Captures one app whole and writes its design files; its entry, else why it failed. */
+async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
+  const { capture, log, now } = options
+  // A run that stopped while it swapped the folder in left it beside its place: put right first.
+  initRecover(path.join(hub.design, app.name))
+  const version = await codeVersionOf(app, hub.hub)
+  const resume = options.resume || resumes(app, version.versionKey)
+  const at = now().toISOString()
+  log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)
+  prepareWholeCapture(app, version.versionKey, resume)
+  markCapture(app, version.versionKey, at)
+  const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
+  if (exit !== 0) return { name: app.name, failed: `${app.name}: the capture failed (exit ${exit}): nothing written; its pictures are kept for sigma init --resume` }
+  endCapture(app)
+
+  const config = readBuildConfig(app.buildConfig)
+  const manifest = readCaptureManifest(app.captureDir)
+  const platform = canvasPlatformOf(manifest.stories)
+  if (platform === null) return { name: app.name, failed: `${app.name}: the capture took no state on a device: nothing to draw` }
+  const catalog = await catalogFromCode(app, config)
+  const stories = manifest.stories.filter((story) => story.platform === platform)
+  const treeOf = readTreeOf(app.captureDir)
+  const trees = new Map<string, CollectedTree>()
+  for (const story of stories) {
+    if (story.status !== 'captured') continue
+    const tree = treeOf(story)
+    if (tree !== null) trees.set(story.id, tree)
+  }
+
+  // The bundled images the trees name, and the fonts the code declares: their bytes.
+  const sizeOf = textureSizeIn(app.root, config.tokens.assetsDir)
+  const assets = new Map<string, { bytes: Buffer; width: number; height: number } | null>()
+  for (const tree of trees.values()) {
+    for (const node of initNodes(tree.root)) {
+      if (node.asset === undefined || assets.has(node.asset.file)) continue
+      const file = texturePathIn(app.root, config.tokens.assetsDir, node.asset.file)
+      assets.set(node.asset.file, file === null ? null : { bytes: readFileSync(file), ...sizeOf(node.asset.file) })
+    }
+  }
+  // The images the trees load from the asset CDN, on the hosts the capture config names: fetched once each.
+  const captureConfig = readCaptureConfig(app.captureConfig ?? '', hub.hub)
+  const hosts = [...new Set([...captureConfig.channel.assetHosts, ...(captureConfig.assets === null ? [] : [captureConfig.assets.host])])]
+  const addresses = [...trees.values()].flatMap((tree) => initNodes(tree.root).flatMap((node) => node.images ?? []))
+  const cdnImages = await readCdnImages(addresses, hosts, options.fetch ?? ((url, init) => fetch(url, init)))
+  // A font's path is the app config's, from the app root, as the board copies it (generator/site.ts).
+  const fonts = new Map<string, Buffer | string>()
+  for (const font of catalog.tokens.fonts) {
+    const file = path.join(app.root, font.file)
+    if (!existsSync(file)) fonts.set(font.file, 'not found in the app')
+    else if (statSync(file).size > MAX_FONT_BYTES) fonts.set(font.file, `${statSync(file).size} bytes, past the ${MAX_FONT_BYTES} a font may be`)
+    else fonts.set(font.file, readFileSync(file))
+  }
+
+  // Where each component and each screen is declared.
+  const sources = new Map<string, string>()
+  const declared = findDeclarations(app.root, catalog.components.map((entry) => entry.name), { prefer: new Map(catalog.components.map((entry) => [entry.name, entry.file])), skipAtRoot: config.skipAtRoot })
+  for (const entry of catalog.components) {
+    const found = declared.get(entry.name)
+    sources.set(entry.id, found === null || found === undefined || found.file !== entry.file ? `${entry.file}:1` : `${found.file}:${found.line}`)
+  }
+  for (const screen of catalog.screens.screens) {
+    const file = path.join(app.root, screen.file)
+    sources.set(screen.file, `${screen.file}:${existsSync(file) ? initDefaultLine(readFileSync(file, 'utf8')) : 1}`)
+  }
+
+  const output = writeCanvas({
+    app: app.name,
+    platform,
+    commit: manifest.commit,
+    at,
+    catalog,
+    stories,
+    trees,
+    routesDir: config.routes.dir.replace(/\/+$/, ''),
+    levels: config.components.levels,
+    assets,
+    fonts,
+    cdnImages,
+    sources,
+    limits: options.limits ?? CANVAS_LIMITS,
+  })
+  const target = path.join(hub.design, app.name)
+  initWriteWhole(target, output.files, options.pid)
+
+  // The pictures the capture took: measured, then deleted (spec D1).
+  const pictures = [path.join(app.captureDir, 'images'), path.join(app.captureDir, 'clips')]
+  const measured = pictures.map(initSizeOf).reduce((sum, size) => ({ files: sum.files + size.files, bytes: sum.bytes + size.bytes }), { files: 0, bytes: 0 })
+  for (const dir of pictures) rmSync(dir, { recursive: true, force: true })
+  return {
+    name: app.name,
+    written: target,
+    platform,
+    commit: manifest.commit,
+    files: output.files.length,
+    bytes: output.files.reduce((sum, file) => sum + file.bytes.length, 0),
+    pictures: measured,
+    canvas: output.report,
+  }
+}
+
+/** Writes each app's Design System and screens canvas (or the one `app` names), from one whole capture of main. */
+export async function runInit(options: InitOptions): Promise<InitReport> {
+  const { now, log } = options
+  const hub = readHub(options.hub)
+  const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
+  const entries: InitApp[] = []
+  const work: { at: number; app: HubApp }[] = []
+  for (const app of apps) {
+    const skipped = initSkip(app)
+    if (skipped !== null) entries.push({ name: app.name, skipped })
+    else {
+      work.push({ at: entries.length, app })
+      entries.push(
+        options.dryRun
+          ? { name: app.name, planned: `capture it whole${options.resume ? ', resuming' : ''}, then write ${path.relative(hub.hub, path.join(hub.design, app.name)) || '.'}/: system/, screens/ and sigma.json; then delete the capture's pictures` }
+          : { name: app.name, skipped: 'not written: the run stopped before it' },
+      )
+    }
+  }
+  if (options.dryRun) return { status: 'planned', message: '', apps: entries }
+  if (work.length === 0) return { status: 'done', message: '', apps: entries }
+  const lock = await takeGateLock({
+    dir: options.lockDir,
+    waitSeconds: options.lockWait,
+    owner: { pid: options.pid, hub: hub.hub, since: now().toISOString() },
+    log,
+    ...(options.isAlive === undefined ? {} : { isAlive: options.isAlive }),
+    ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+  })
+  if (!lock.taken) return { status: 'blocked', message: lockBlockedMessage(options.lockDir, lock.holder), apps: [] }
+  try {
+    for (const { at, app } of work) {
+      // Read again under the lock: the repo may have moved while this run waited.
+      const skipped = initSkip(app)
+      if (skipped !== null) {
+        entries[at] = { name: app.name, skipped }
+        continue
+      }
+      let entry: InitApp
+      try {
+        entry = await initApp(app, hub, options)
+      } catch (error) {
+        entry = { name: app.name, failed: `${app.name}: ${error instanceof Error ? error.message : String(error)}: nothing written` }
+      }
+      entries[at] = entry
+      if ('failed' in entry) return { status: 'failed', message: entry.failed, apps: entries }
+    }
+  } finally {
+    lock.release()
+  }
+  return { status: 'done', message: '', apps: entries }
+}
+
+/** A size in bytes, as people read it: `1.2 MB`. */
+const initBytes = (bytes: number): string => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
+
+/** What `sigma init` prints: per app, what it wrote against the pictures it no longer keeps, or why not. */
+export function formatInitReport(report: InitReport): string {
+  const lines: string[] = []
+  for (const app of report.apps) {
+    if ('planned' in app) lines.push(`${app.name}: would ${app.planned}`)
+    else if ('skipped' in app) lines.push(`${app.name}: skipped: ${app.skipped}`)
+    else if ('failed' in app) lines.push(app.failed)
+    else {
+      const { canvas } = app
+      lines.push(
+        `${app.name}: wrote ${app.written} from ${app.commit.slice(0, 7)} on ${app.platform}: ${canvas.components} ${canvas.components === 1 ? 'component' : 'components'}, ${canvas.artboards} ${canvas.artboards === 1 ? 'artboard' : 'artboards'} on ${canvas.pages} ${canvas.pages === 1 ? 'page' : 'pages'}`,
+        `${app.name}: size: ${app.files} files, ${initBytes(app.bytes)} (${app.bytes} bytes) written, against ${app.pictures.files} pictures, ${initBytes(app.pictures.bytes)} (${app.pictures.bytes} bytes), no longer kept: deleted`,
+      )
+      lines.push(`${app.name}: CDN images: ${canvas.cdn.files} ${canvas.cdn.files === 1 ? 'file' : 'files'}, ${initBytes(canvas.cdn.bytes)} (${canvas.cdn.bytes} bytes), copied into system/project/assets/cdn/; ${canvas.cdn.missing.length} not copied, drawn as picture slots`)
+      for (const missing of canvas.cdn.missing) lines.push(`${app.name}: picture slot for ${missing.address}: ${missing.why}`)
+      for (const merge of canvas.merged) lines.push(`${app.name}: past the page cap, ${merge.from.join(', ')} merged into ${merge.into}`)
+      for (const sheet of canvas.sheets) lines.push(`${app.name}: past the file cap, the page ${sheet} drawn on one artboard`)
+      for (const note of canvas.notes) lines.push(`${app.name}: note: ${note}`)
+    }
+  }
+  return lines.length === 0 ? '' : `${lines.join('\n')}\n`
+}

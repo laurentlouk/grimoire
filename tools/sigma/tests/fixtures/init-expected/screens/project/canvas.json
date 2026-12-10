@@ -1,0 +1,40 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-10T10:00:00.000Z"
+  },
+  "title": "mobile screens",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [
+    {
+      "id": "app",
+      "name": "app"
+    }
+  ],
+  "boards": {
+    "screens-home--default.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "/home · Default",
+      "page": "app"
+    }
+  },
+  "order": [
+    "screens-home--default.dc.html"
+  ],
+  "notes": {},
+  "designSystems": [
+    {
+      "title": "mobile components",
+      "namespace": "mobile",
+      "artifact": null,
+      "version": null,
+      "copiedAt": "2026-12-10T10:00:00.000Z"
+    }
+  ]
+}

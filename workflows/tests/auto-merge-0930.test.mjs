@@ -1,9 +1,9 @@
 // ════════════════════════════════════════════════════════════════════════════
-//  The loop queues the merge of a repo that opted in (0.89.0)
+//  The loop queues the merge of a repo that opted in (0.93.0)
 //  (orchestrate-loop.js)
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Run:  node workflows/tests/auto-merge-0890.test.mjs
+//  Run:  node workflows/tests/auto-merge-0930.test.mjs
 //
 //  `repos[].autoMerge: "all"` was read by the `review` skill only: the loop stopped at a ready PR and a
 //  person merged it, so an unattended factory waited on a click for every repository. Now, at the end of

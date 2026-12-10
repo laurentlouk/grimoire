@@ -35,6 +35,8 @@ test('the sigma block resolves each app: its root through the repos list, its co
   assert.deepEqual(sigma.readHub(hub), {
     hub,
     out: path.join(hub, 'sigma', 'captures'),
+    // No design folder in the block: sigma init writes in the default (spec D3).
+    design: path.join(hub, 'sigma', 'design'),
     apps: [
       { name: 'mobile', kind: 'react-native', root: path.join(hub, 'repositories', 'mobile'), buildConfig: path.join(hub, 'sigma', 'mobile', 'build.json'), captureConfig: path.join(hub, 'sigma', 'mobile', 'capture.json'), captureDir: path.join(hub, 'captures', 'phone'), exclude: [] },
       { name: 'site', kind: 'web-next', root: path.resolve(hub, '..', 'elsewhere', 'site'), buildConfig: path.join(hub, 'sigma', 'site', 'build.json'), captureConfig: null, captureDir: path.join(hub, 'sigma', 'captures', 'site'), exclude: ['src/story'] },
@@ -68,6 +70,17 @@ test('the publish target is read from the block: local when it names none, a Ver
   assert.deepEqual(publishOf({ target: 'vercel', project: 'board' }), { target: 'vercel', project: 'board' })
   assert.deepEqual(publishOf({ target: 's3', bucket: 'boards', region: 'eu-west-1' }), { target: 's3', bucket: 'boards', region: 'eu-west-1' })
   assert.throws(() => publishOf({ target: 'vercel' }), { message: `the sigma block of ${hub}/grimoire.config.json is not valid: publish must be { "target": "local" }, { "target": "vercel", "project": … } or { "target": "s3", "bucket": …, "region": … }` })
+})
+
+test("the design folder is the block's, from the hub; sigma/design when it names none; anything but a folder is refused", () => {
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-hub-'))
+  const app = { name: 'a', repo: '.', kind: 'react-native', build: 'b.json', capture: null, exclude: [] }
+  const designOf = (design) => {
+    writeJson(path.join(hub, 'grimoire.config.json'), { sigma: { apps: [app], out: 'o', ...(design === undefined ? {} : { design }) } })
+    return sigma.readHub(hub).design
+  }
+  assert.deepEqual([designOf(undefined), designOf('docs/design')], [path.join(hub, 'sigma', 'design'), path.join(hub, 'docs', 'design')])
+  for (const design of ['', 7]) assert.throws(() => designOf(design), { message: `the sigma block of ${hub}/grimoire.config.json is not valid: design must be a folder of the hub, as a string` })
 })
 
 test('a hub without a sigma block, or with a block that lists no apps, is refused with what to run', () => {
