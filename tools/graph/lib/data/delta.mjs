@@ -49,8 +49,10 @@
 //                   relations?: [{ columns, to, toColumns, onDelete?, onUpdate? }],
 //                   billing?, stream? (a key-value table's) }
 //   an index      { columns, unique?, partial? }                (add: columns)
-//                 a GSI or an LSI: { kind: gsi | lsi, partition?, sort?, projection?: ALL | KEYS_ONLY |
-//                 INCLUDE, include? }  (add: kind, and a GSI's partition, an LSI's sort)
+//                 a GSI or an LSI: { kind: gsi | lsi, partition?: [attr, …], sort?: [attr, …],
+//                 projection?: ALL | KEYS_ONLY | INCLUDE, include?: [attr, …] }  (add: kind, and a GSI's
+//                 partition, an LSI's sort). A key is a list of attribute names, never a string: a
+//                 partition 1 to 4 of them (["owner_id"]), a sort up to 4.
 //   a foreign key { onDelete?, onUpdate? }                      a key: nothing (its target is its shape)
 //   a TTL         { enabled }                                   (change: enabled; add: optional)
 //   a table's own { kind } | { billing: PAY_PER_REQUEST | PROVISIONED, stream: a view type | null }
@@ -106,6 +108,10 @@ const TOP = ['schema', 'spec', 'data', 'architecture', 'flows', 'reach'] // flow
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const str = (x) => typeof x === 'string' && x.trim() !== ''
 const q = (x) => { const s = JSON.stringify(x) ?? String(x); return s.length > 80 ? `${s.slice(0, 79)}…` : s } // a value echoed in a problem: escaped, cut short
+// An attribute's check and what it takes, in one place: attrs() names `takes` when the check fails.
+const takes = (text, check) => Object.assign((v) => check(v), { takes: text })
+const oneOf = (values, orNull = false) => takes(`one of ${values.join(', ')}${orNull ? ', or null' : ''}`, (v) => (orNull && v === null) || values.includes(v))
+const BOOL = 'true or false', TEXT = 'a string', NAMED = 'a non-empty string', NAMES = 'a list of non-empty strings', PATHS = 'a list of paths, such as ["src/search"]'
 
 // ── the hash ──
 export function canonical(x) {
@@ -269,9 +275,9 @@ export function archChangeErrors(c) {
 }
 // an architecture change's `after`, in the diagram's words (arch.mjs validate)
 const strs = (v) => Array.isArray(v) && v.every(str)
-const COMPONENT = { label: str, sublabel: (v) => typeof v === 'string', type: (v) => TYPES.includes(v), paths: strs, imports: strs, sources: strs, note: (v) => typeof v === 'string', tag: (v) => typeof v === 'string', repo: str }
-const CONNECTION = { label: (v) => typeof v === 'string', variant: (v) => VARIANTS.includes(v), via: (v) => typeof v === 'string', note: (v) => typeof v === 'string' }
-const BOUNDARY = { kind: (v) => BOUNDARY_KINDS.includes(v), wraps: (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && ID.test(x)) }
+const COMPONENT = { label: takes(NAMED, str), sublabel: takes(TEXT, (v) => typeof v === 'string'), type: oneOf(TYPES), paths: takes(PATHS, strs), imports: takes(NAMES, strs), sources: takes(NAMES, strs), note: takes(TEXT, (v) => typeof v === 'string'), tag: takes(TEXT, (v) => typeof v === 'string'), repo: takes(NAMED, str) }
+const CONNECTION = { label: takes(TEXT, (v) => typeof v === 'string'), variant: oneOf(VARIANTS), via: takes(TEXT, (v) => typeof v === 'string'), note: takes(TEXT, (v) => typeof v === 'string') }
+const BOUNDARY = { kind: oneOf(BOUNDARY_KINDS), wraps: takes('a list of one or more component ids, such as ["api"]', (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && ID.test(x))) }
 function archAfterErrors(kind, op, after) {
   if (op === 'remove') return after === undefined ? [] : ['a removal has no after']
   if (op === 'rename') {
@@ -286,14 +292,16 @@ function archAfterErrors(kind, op, after) {
   if (op === 'change' && isObj(after) && !Object.keys(after).length) return [`after: what changes (${Object.keys(allowed).join(', ')})`]
   return attrs(what, after, allowed, op === 'add' ? need : [])
 }
-const FIELD = { type: (v) => str(v), nullable: (v) => typeof v === 'boolean', default: (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v), generated: (v) => v === null || v === 'virtual' || v === 'stored' }
+const FIELD = { type: takes('a non-empty string, the type as the model writes it, such as "TEXT"', (v) => str(v)), nullable: takes(BOOL, (v) => typeof v === 'boolean'), default: takes('a string, a number, true, false or null', (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v)), generated: oneOf(['virtual', 'stored'], true) }
 const attrList = (v) => Array.isArray(v) && v.length > 0 && v.every(str)
-// an index: a SQL one's columns, or a key-value one's (a GSI's or an LSI's) keys and projection
-const INDEX = { columns: attrList, unique: (v) => typeof v === 'boolean', partial: (v) => typeof v === 'boolean',
-  kind: (v) => v === 'gsi' || v === 'lsi', partition: (v) => attrList(v) && v.length <= 4, sort: (v) => Array.isArray(v) && v.length <= 4 && v.every(str), projection: (v) => PROJECTIONS.includes(v), include: (v) => Array.isArray(v) && v.every(str) }
 export const PROJECTIONS = ['ALL', 'KEYS_ONLY', 'INCLUDE']
 export const BILLING = ['PAY_PER_REQUEST', 'PROVISIONED']
 export const STREAMS = ['NEW_IMAGE', 'OLD_IMAGE', 'NEW_AND_OLD_IMAGES', 'KEYS_ONLY']
+// the most attribute names a GSI's or an LSI's partition or sort key holds: the check and its text read it
+export const KEY_MAX = 4
+// an index: a SQL one's columns, or a key-value one's (a GSI's or an LSI's) keys and projection
+const INDEX = { columns: takes('a list of one or more column names, such as ["owner_id"]', attrList), unique: takes(BOOL, (v) => typeof v === 'boolean'), partial: takes(BOOL, (v) => typeof v === 'boolean'),
+  kind: oneOf(['gsi', 'lsi']), partition: takes(`a list of 1 to ${KEY_MAX} attribute names, such as ["owner_id"]`, (v) => attrList(v) && v.length <= KEY_MAX), sort: takes(`a list of up to ${KEY_MAX} attribute names, such as ["created_at"]`, (v) => Array.isArray(v) && v.length <= KEY_MAX && v.every(str)), projection: oneOf(PROJECTIONS), include: takes('a list of attribute names, such as ["title"]', (v) => Array.isArray(v) && v.every(str)) }
 const KV_INDEX = ['kind', 'partition', 'sort', 'projection', 'include']
 const kvAfter = (a) => isObj(a) && KV_INDEX.some((k) => k in a)
 const indexWord = (a) => (a?.kind === 'gsi' ? 'a GSI' : a?.kind === 'lsi' ? 'an LSI' : 'an index')
@@ -301,15 +309,16 @@ const indexWord = (a) => (a?.kind === 'gsi' ? 'a GSI' : a?.kind === 'lsi' ? 'an 
 // partition, an LSI's sort: the table's partition is its own)
 const indexNeed = (a) => (kvAfter(a) ? ['kind', a.kind === 'lsi' ? 'sort' : 'partition'] : ['columns'])
 // a table's own attributes: its kind; a key-value table's billing and stream (null: none)
-const TABLE_OWN = { kind: (v) => v === 'table' || v === 'view', billing: (v) => BILLING.includes(v), stream: (v) => v === null || STREAMS.includes(v) }
-const TTL = { enabled: (v) => typeof v === 'boolean' }
-const ACTIONS = { onDelete: (v) => str(v), onUpdate: (v) => str(v) }
-// the attributes an object states, each checked: [errors]
+const TABLE_OWN = { kind: oneOf(['table', 'view']), billing: oneOf(BILLING), stream: oneOf(STREAMS, true) }
+const TTL = { enabled: takes(BOOL, (v) => typeof v === 'boolean') }
+const ACTIONS = { onDelete: takes('a non-empty string, such as "CASCADE"', (v) => str(v)), onUpdate: takes('a non-empty string, such as "CASCADE"', (v) => str(v)) }
+// the attributes an object states, each checked: [errors]. A value that fails its check is told what
+// the check takes, from the check itself (`takes`), so the text and the rule cannot drift apart.
 function attrs(what, o, allowed, need = []) {
   if (!isObj(o)) return [`after: ${what}, an object { ${Object.keys(allowed).join(', ')} }`]
   const out = []
   for (const k of Object.keys(o)) if (!allowed[k]) out.push(`after: ${q(k)} is not an attribute of ${what} (${Object.keys(allowed).join(', ')})`)
-    else if (!allowed[k](o[k])) out.push(`after: ${what}'s ${k} ${q(o[k])} is not valid`)
+    else if (!allowed[k](o[k])) out.push(`after: ${what}'s ${k} ${q(o[k])} is not valid${allowed[k].takes ? `: it takes ${allowed[k].takes}` : ''}`)
   for (const k of need) if (!(k in o)) out.push(`after: ${what} needs its ${k}`)
   return out
 }
@@ -318,8 +327,8 @@ function attrs(what, o, allowed, need = []) {
 // addition may state nothing more (its target is its shape) or what it is: a template's type, an
 // index's ON and PREFIX, a field's type (an index's TEXT, TAG …) and alias.
 export const isKeySpaceTarget = (t) => t.store === 'redis' || /^redis:/.test(t.store || '')
-const KS_ENTITY = { kind: (v) => v === 'keyPattern' || v === 'index' || v === 'channel', type: (v) => str(v), on: (v) => v === 'HASH' || v === 'JSON', prefixes: (v) => Array.isArray(v) && v.every(str), fields: Array.isArray }
-const KS_FIELD = { type: (v) => str(v), as: (v) => str(v) }
+const KS_ENTITY = { kind: oneOf(['keyPattern', 'index', 'channel']), type: takes('a non-empty string, such as "hash"', (v) => str(v)), on: oneOf(['HASH', 'JSON']), prefixes: takes('a list of key prefixes, such as ["user:"]', (v) => Array.isArray(v) && v.every(str)), fields: takes('a list of fields', Array.isArray) }
+const KS_FIELD = { type: takes('a non-empty string, such as "TEXT"', (v) => str(v)), as: takes(NAMED, (v) => str(v)) }
 function keySpaceAfterErrors(t, op, after) {
   if (op === 'remove') return after === undefined ? [] : ['a removal has no after']
   if (op === 'rename') return isObj(after) && str(after.name) && Object.keys(after).length === 1 ? [] : ['after: { name }, the new name']
@@ -344,7 +353,7 @@ function afterErrors(t, op, after) {
   if (kind === 'index') return op === 'add' ? attrs(indexWord(after), after, INDEX, indexNeed(after)) : isObj(after) && !Object.keys(after).length ? ['after: what changes (columns, unique, partial; a GSI\'s or an LSI\'s partition, sort, projection, include)'] : attrs(indexWord(after), after, INDEX)
   // a table
   if (op === 'change') return isObj(after) && Object.keys(after).length ? attrs('a table', after, TABLE_OWN).map((e) => (/is not an attribute/.test(e) ? `${e}: its columns, keys and indexes are changed through their own targets` : e)) : ['after: a table changes its kind ({ kind: table | view }), a key-value table its billing or stream, here; its columns, keys and indexes are changed through their own targets']
-  const TABLE = { ...TABLE_OWN, fields: (v) => Array.isArray(v) && v.length > 0, keys: Array.isArray, indexes: Array.isArray, relations: Array.isArray }
+  const TABLE = { ...TABLE_OWN, fields: takes('a list of one or more columns, each { name, type, nullable, default?, generated? }', (v) => Array.isArray(v) && v.length > 0), keys: takes('a list of keys, each { role, parts }', Array.isArray), indexes: takes('a list of indexes, each { name, columns, unique?, partial? } (a GSI or an LSI: { name, kind, partition?, sort?, projection?, include? })', Array.isArray), relations: takes('a list of foreign keys, each { columns, to, toColumns, onDelete?, onUpdate? }', Array.isArray) }
   const out = attrs('a table', after, TABLE, ['fields'])
   if (out.length) return out
   after.fields.forEach((f, i) => { const e = isObj(f) && str(f.name) ? attrs(`column ${f.name}`, (({ name, ...x }) => x)(f), FIELD, ['type', 'nullable']) : [`after: fields[${i}] needs its name`]; out.push(...e) })

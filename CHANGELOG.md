@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.102.0 — delta: an attribute that fails its check says what it takes
+
+A GSI's partition written as a string was refused with `a GSI's partition "…" is not valid`, and only the validator's source said a key is a list (issue #221). Now every attribute check in `tools/graph/lib/data/delta.mjs` carries the text of what it takes, and the error names it:
+
+```
+data[0] (p): after: a GSI's partition "memberId" is not valid: it takes a list of 1 to 4 attribute names, such as ["owner_id"]
+```
+
+- **One table, check and text together.** `takes(text, check)` and `oneOf(values)` build each check of the column, index, GSI and LSI, table, TTL, foreign key, key space and architecture tables, so the text and the rule cannot drift. A list of values (`PROJECTIONS`, `BILLING`, `STREAMS`, the component types, the boundary kinds) is named from the same array the check reads.
+- **The header comment and `tools/graph/README.md`** write a GSI as `{ kind, partition?: [attr, …], sort?: [attr, …], projection?, include?: [attr, …] }`: a partition 1 to 4 attribute names, a sort up to 4.
+
+**Tests:** `tools/graph/tests/data.test.mjs`: a GSI's partition as a string and with five names, an LSI's sort as a string, an index's and a table's kind, a stream, a TTL's enabled, a column's nullable and generated, each with what it takes; the projection and billing errors name their values. `tools/graph/tests/arch-docs.test.mjs`: a component's type and a boundary's kind and wraps name theirs.
+
 ## 0.101.0 — review: spec-hawk lists the in-scope AGENTS.md rules; break-it traces a flow's own requests through the global handlers
 
 An outside reviewer caught what the panel had passed, twice by an `AGENTS.md` line the diff broke and once by a global response handler that reset a flow's state mid-flow (issue #224).
