@@ -34,6 +34,8 @@ export type Project = {
   source(file: string): TS.SourceFile
   /** Repo-relative path of a source file. */
   relative(source: TS.SourceFile): string
+  /** The file a module path written in `from` (an absolute file name) resolves to, as the program resolves it; null when none. */
+  resolveModule(name: string, from: string): string | null
 }
 
 /** The project's tsconfig, or a bundler setup with `importAlias` mapped to the root when it has none. */
@@ -81,11 +83,15 @@ export const openProject = (
     : readdirSync(root)
         .filter((name) => name.endsWith('.d.ts'))
         .map((name) => path.join(root, name))
+  const options = { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) }
+  const host = ts.createCompilerHost(options)
   const program = ts.createProgram({
     rootNames: [...files.map((file) => path.join(root, file)), ...declarations],
-    options: { ...compilerOptions(root, importAlias), ...(storiesOnly ? { noResolve: true, noLib: true } : {}) },
+    options,
+    host,
   })
   const checker = program.getTypeChecker()
+  const cache = ts.createModuleResolutionCache(root, (name) => host.getCanonicalFileName(name), options)
   return {
     root,
     files,
@@ -97,5 +103,6 @@ export const openProject = (
       return source
     },
     relative: (source) => path.relative(root, source.fileName).split(path.sep).join('/'),
+    resolveModule: (name, from) => ts.resolveModuleName(name, from, options, host, cache).resolvedModule?.resolvedFileName ?? null,
   }
 }

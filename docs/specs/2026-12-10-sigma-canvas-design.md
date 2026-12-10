@@ -125,6 +125,7 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
   - **unused components:** used by no screen.
 - The Design System flags them on each component.
 - It changes no code.
+- **"Unused" is decided by imports, as issue #257 and the plan say:** nothing imports it, stories and tests aside. "Used by no screen" would need each screen's reach. A component that only unused components import is flagged too, followed until only used importers remain. Route pages are never flagged: the framework loads them.
 
 **D10. Sigma's board retires its picture pages.** *(owner: "we can retire")*
 - Today the board is a local page in the hub, `sigma/captures/index.html`, built from pictures:

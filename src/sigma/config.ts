@@ -38,7 +38,12 @@ export type TokenFiles = {
 export type SigmaBuildConfig = {
   /** Directories skipped at the app root when the project is scanned (node_modules and the like are always skipped). */
   skipAtRoot: string[]
-  /** The component library: its folder, and its levels (sub-folders), in the order the board shows them. A file directly in the folder is level `other`. */
+  /**
+   * The component library: its folder, and its levels (sub-folders), in the order the board shows
+   * them. The order is also their rank, low to high (atoms first): the code-improvement report flags
+   * a component that imports one of a later level (canvas/improve.ts). A file directly in the folder
+   * is level `other`, which has no rank.
+   */
   components: { dir: string; levels: string[] }
   /** The file-based router's folder: every file in it is a route, except layouts and `+` files. */
   routes: { dir: string }
