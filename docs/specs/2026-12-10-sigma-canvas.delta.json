@@ -595,6 +595,14 @@
         "at": "2026-12-10T16:46:43.192Z",
         "hash": "d7b5889d6c3bdf8c"
       }
+    },
+    {
+      "id": "R47",
+      "target": "file:src/sigma/canvas/init.ts",
+      "disposition": "change",
+      "why": "S5: initRecover leaves alone a leftover named after a process that still runs: another run's write in progress is never put back or removed (review of D5's recovery, which copies it).",
+      "slice": 5,
+      "origin": "unplanned"
     }
   ]
 }
