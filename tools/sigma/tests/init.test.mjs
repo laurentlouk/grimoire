@@ -294,6 +294,7 @@ test('past the page cap, sections merge into their parent folder; past the file 
 
 test('a canvas whose first page drew nothing opens on the first page that did', { skip: NEEDS_DEPS }, async () => {
   const { app, trees, titles } = sectionedApp()
+  const sectionedHome = trees['screens-home--default']
   delete trees['screens-home--default']
   const { hub, dir } = initHub(app)
   // Home is the only screen of the first page, app: it fails, so that page holds only its note.
@@ -302,6 +303,30 @@ test('a canvas whose first page drew nothing opens on the first page that did', 
   assert.deepEqual(canvas.pages.map((page) => page.id), ['app', 'app-settings', 'app-shop'])
   assert.deepEqual(Object.keys(canvas.notes), ['uncaptured-app', 'uncaptured-app-shop'])
   assert.deepEqual(canvas.launch, { view: 'canvas', page: 'app-settings' })
+
+  // Home is captured on a later recapture: the canvas is drawn again, and opens on its first page once more.
+  await sigma.runHubBuild({ hub })
+  git(app, 'checkout', '-qb', 'home-back')
+  writeFileSync(path.join(app, 'app', 'home.tsx'), `${readFileSync(path.join(app, 'app', 'home.tsx'), 'utf8')}\n// back\n`)
+  // The capture of the feature draws Home, which failed before: its entry takes a captured one's shape.
+  const homeBack = async () => {
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+    const shape = manifest.stories.find((entry) => entry.status === 'captured')
+    const failed = manifest.stories.find((entry) => entry.id === 'screens-home--default')
+    const home = { ...failed, status: 'captured', image: { hash: 'home-back', width: 4, height: 4 }, tree: shape.tree.replace(shape.id, failed.id) }
+    for (const key of Object.keys(home)) if (!(key in shape)) delete home[key]
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', 'home-back.png'), CDN_A)
+    writeFileSync(path.join(dir, 'results', 'ios', `${home.id}.json`), `${JSON.stringify({ ...home, versionKey: 'v-after' })}\n`)
+    mkdirSync(path.dirname(path.join(dir, home.tree)), { recursive: true })
+    writeFileSync(path.join(dir, home.tree), `${JSON.stringify({ storyId: home.id, platform: 'ios', window: WINDOW, root: trees['screens-home--default'] ?? sectionedHome })}\n`)
+    writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify({ ...manifest, platforms: { ios: { ...manifest.platforms.ios, counts: { captured: 1, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 } } }, stories: [home] })}\n`)
+    return 0
+  }
+  const report = await recapture(hub, ['app/home.tsx'], homeBack)
+  assert.deepEqual(report.apps[0].canvas.changed, ['screens-home--default'])
+  const again = JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'canvas.json'), 'utf8'))
+  assert.deepEqual([Object.keys(again.notes), again.launch], [['uncaptured-app-shop-items'], { view: 'canvas' }])
 })
 
 test('a native-only host is a labelled placeholder of its measured size, placed as its style places it; one never measured is drawn at a default size and noted', { skip: NEEDS_DEPS }, async () => {

@@ -61,6 +61,8 @@ console.log('check')
     ['order and boards disagree', (d) => editJson(d, 'canvas.json', (c) => { c.order = ['Main.dc.html', 'Gone.dc.html'] }), ['canvas.json: order and boards must list the same artboards: only in boards: Today.dc.html; only in order: Gone.dc.html']],
     ['a page not listed', (d) => editJson(d, 'canvas.json', (c) => { c.boards['Main.dc.html'].page = 'later' }), ['canvas.json: boards["Main.dc.html"]: page "later" is not in pages']],
     ['a launch page not listed', (d) => editJson(d, 'canvas.json', (c) => { c.launch = { view: 'canvas', page: 'later' } }), ['canvas.json: launch.page "later" is not in pages']],
+    ['a launch page on a focused view', (d) => editJson(d, 'canvas.json', (c) => { c.launch = { view: 'focused', file: 'Main.dc.html', page: 'later' } }), ['canvas.json: launch.page goes with { "view": "canvas" } only: a focused launch opens its file']],
+    ['a launch view unknown', (d) => editJson(d, 'canvas.json', (c) => { c.launch = { view: 'grid' } }), ['canvas.json: launch must be { "view": "canvas" }, { "view": "canvas", "page": <a page id> } or { "view": "focused", "file": <an artboard> }']],
     ['a path with a space', (d) => editJson(d, 'canvas.json', (c) => { c.boards['My Board.dc.html'] = { x: 0, y: 900, w: 390, h: 844 }; c.order.push('My Board.dc.html') }), [
       'canvas.json: boards["My Board.dc.html"]: not an artboard path: it ends .dc.html, and each folder and the name start with a letter, a digit or _, then only those, "." and "-"',
     ]],

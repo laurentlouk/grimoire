@@ -3,7 +3,9 @@
 // ════════════════════════════════════════════════════════════════════════════
 //
 //  The files of a Design canvas kept in files (the type's `format.md`), under `screens/project/`:
-//    canvas.json      the index: pages, boards (each with its page), order, notes, designSystems
+//    canvas.json      the index: pages, boards (each with its page), order, notes, designSystems,
+//                     and launch: it names the first page that drew a screen when the first
+//                     page drew none (only its note of what wasn't captured)
 //    <state>.dc.html  one artboard per captured screen state: the skeleton the type gives, the
 //                     window's size, the tree's elements and text as markup, each catalog
 //                     component's instance imported from the system (`<x-import>`, markup.ts)
