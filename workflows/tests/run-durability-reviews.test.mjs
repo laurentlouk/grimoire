@@ -309,5 +309,21 @@ async function run(scenario, tasks, responder, { args = {}, repos = [APP] } = {}
   ok(logs.some((l) => /spec ∥ quality review on/.test(l)) && labels.filter(isReview).length === 2, 'and ran the default')
 }
 
+// ══════════════ P-9 · the journal names each minor/nit, and what is left for a person ══════════════
+// A reader with no result.json (tools/reel facts out) counts distinct findings from these, not a sum.
+{
+  const MINOR = { severity: 'minor', file: 'src/a.ts', line: 7, issue: 'the error names the wrong flag' }
+  const OLD = { severity: 'nit', file: 'src/old.ts', line: 0, issue: 'an old typo', outsideChange: true }
+  const { events } = await run('P-9 · review events carry `found`; a minor at the cap writes a `left` event', [TASK], (label) => {
+    if (/^break-it:PROJ-1/.test(label)) return V('PASS', [MINOR, OLD])
+    if (label.startsWith('guard:')) return { decision: 'RE_REVIEW', reason: 'still there' }
+    return base(label)
+  }, { args: { runId: 'run-p9', telemetry: { flushEvery: 500 } } })
+  const q = events.find((e) => e.type === 'review' && e.task === 'PROJ-1' && e.stage === 'quality' && e.round === 0)
+  eq(q && q.found, [{ at: 'src/a.ts:7', issue: 'the error names the wrong flag', severity: 'minor' }, { at: 'src/old.ts:0', issue: 'an old typo', severity: 'nit', followUp: true }], 'the review event names each minor/nit, the follow-up marked')
+  const left = events.filter((e) => e.type === 'left' && e.task === 'PROJ-1')
+  eq(left.map((e) => [e.stage, e.count, e.found.map((x) => x.at)]), [['quality', 1, ['src/a.ts:7']]], 'one `left` event, naming the minor open at the cap')
+}
+
 console.log(`\n${PASS} passed · ${FAIL} failed`)
 process.exit(FAIL ? 1 : 0)

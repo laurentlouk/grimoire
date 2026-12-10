@@ -213,6 +213,7 @@ const CRYSTALLIZE_SCHEMA = {
     docsSynced: { type: 'array', items: { type: 'string' } },
     prUrl: { type: 'string', description: 'the PR carrying every change (empty string if nothing was written)' },
     summary: { type: 'string', description: 'one screen for the human: what was created/patched and from which signal' },
+    harnessFixed: { type: 'array', items: { type: 'string' }, description: "the `where` (path:line, as the header lists it) of each harness finding this PR fixes; one left out becomes a follow-up issue the loop files" },
   },
   required: ['reports', 'skillsCreated', 'skillsPatched', 'memoryEntriesAdded', 'docsSynced', 'prUrl', 'summary'],
 }
@@ -758,7 +759,7 @@ The script — run it ONCE, VERBATIM, in one Bash call. It does the whole job: i
 ${withRootCd(script)}
 \`\`\``
 }
-function crystallizePrompt({ project, prs, ledger, learnings, contextQuestions, advisoryNotes, halt, telemetryDir }) {
+function crystallizePrompt({ project, prs, ledger, learnings, contextQuestions, advisoryNotes, halt, telemetryDir, filed = false }) {
   const masked = maskDeep({ learnings, contextQuestions, advisoryNotes, halt }, 'crystallize')
   ;({ learnings, contextQuestions, advisoryNotes, halt } = masked)
   const harnessNotes = advisoryNotes.filter((n) => n.harness)
@@ -775,7 +776,7 @@ ${learnings.length ? learnings.map((l) => `  - ${l}`).join('\n') : '  - (none)'}
 - NEEDS_CONTEXT questions implementers asked (candidate roast misses):
 ${contextQuestions.length ? contextQuestions.map((q) => `  - [${q.task}] ${q.question} (answered by ${q.resolvedBy || 'escalation'})`).join('\n') : '  - (none)'}
 - Advisory notes left for a person (a minor/nit the fix rounds could not clear, a repeated footprint precheck): ${advisoryNotes.length - harnessNotes.length}
-- Harness findings the terminal sweep routed to YOU instead of a product fix round (blocker/major on harness files — fix each in this PR, or say why not):
+- Harness findings the terminal sweep routed to YOU instead of a product fix round (findings of any severity on harness files — ${filed ? 'the loop already filed each as a follow-up issue: fix it in this PR, list its `where` in `harnessFixed` and close its issue from the PR' : 'fix each in this PR and list its `where` in `harnessFixed`; one you leave becomes a follow-up issue the loop files'}):
 ${harnessNotes.length ? harnessNotes.map((n) => `  - [${n.severity}${n.persona ? ` · ${n.persona}` : ''}] ${scrubPaths(n.where)} — ${n.issue}`).join('\n') : '  - (none)'}
 - ${halt ? `The run HALTED: ${halt.reason}` : 'The run drained the project.'}
 - Decision journal: ${telemetryDir ? `\`${telemetryDir}\` (this run) under \`${telemetryDir.startsWith('/') ? telemetryDir.replace(/\/[^/]+$/, '') : TELEMETRY_DIR}/\` (earlier runs, local) — cross-run evidence per version/briefs hash. It lives in the main checkout, not in your worktree: read it at that path and pass it to render-logs as \`--dir\`` : '(telemetry off this run)'}
@@ -4609,7 +4610,7 @@ async function verifyFindings(task, mode, findings, range, attempt, phaseName, f
   const kept = findings.filter((_, i) => !rejectedIdx.has(i))
   const rejected = findings.filter((_, i) => rejectedIdx.has(i)).map((f) => ({ ...f, overturnedBy: rejectedIdx.get(findings.indexOf(f)) }))
   reviewStats.overturnedFindings += rejected.length
-  emit('verify', { task: task.id, stage: mode, round: attempt, confirmed: kept.length, overturned: rejected.length, reasons: rejected.map((f) => `${f.persona || '?'} ${f.file || '?'}:${f.line || '?'} — ${f.overturnedBy}`) })
+  emit('verify', { task: task.id, stage: mode, round: attempt, confirmed: kept.length, overturned: rejected.length, overturnedAt: rejected.map(atOf), reasons: rejected.map((f) => `${f.persona || '?'} ${f.file || '?'}:${f.line || '?'} — ${f.overturnedBy}`) })
   if (rejected.length) log(`   · ${task.id}: verifier overturned ${rejected.length}/${findings.length} finding(s) with evidence — not reworked`)
   return { kept, rejected }
 }
@@ -4668,7 +4669,38 @@ function earlyReviews(task, range) {
   }
   return e
 }
-const sameSpot = (a, b) => (a.file || '') === (b.file || '') && ((a.line || 0) === (b.line || 0) || String(a.issue || '') === String(b.issue || ''))
+const issueWords = (s) => new Set(String(s || '').toLowerCase().match(/[a-z0-9]{3,}/g) || [])
+function wordsOverlap(a, b) {
+  const A = issueWords(a)
+  const B = issueWords(b)
+  if (!A.size || !B.size) return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase() ? 1 : 0
+  let n = 0
+  for (const w of A) if (B.has(w)) n++
+  return n / Math.min(A.size, B.size)
+}
+function sameFinding(a, b) {
+  if (!a || !b || String(a.file || '') !== String(b.file || '')) return false
+  const la = Number(a.line) || 0
+  const lb = Number(b.line) || 0
+  const o = wordsOverlap(a.issue, b.issue)
+  return la && la === lb ? o >= 1 / 3 : o >= 0.8
+}
+const atOf = (f) => ({ at: `${scrubPaths(String((f && f.file) || '?'))}:${(f && Number(f.line)) || 0}`, issue: trim(f && f.issue, 120) })
+function foundOf(fs, mode) {
+  const harness = (f) => mode === 'terminal' && isHarnessPath(f.file)
+  return fs
+    .filter((f) => f && (!isGating(f) || harness(f)))
+    .slice(0, 12)
+    .map((f) => ({ ...atOf(f), severity: String(f.severity || '?'), ...(harness(f) ? { harness: true } : f.outsideChange === true ? { followUp: true } : {}) }))
+}
+function emitReview(task, mode, r, round) {
+  const fs = (r.v && r.v.findings) || []
+  emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: fs.filter(isGating).length, polish: fs.filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round, found: foundOf(fs, mode) })
+}
+function leaveForPerson(task, stage, list, why) {
+  reviewStats.leftAtCap += list.length
+  emit('left', { task: task.id, stage, why, count: list.length, found: list.slice(0, 12).map((f) => ({ ...atOf(f), severity: String(f.severity || '?') })) })
+}
 async function runReviewStage(task, mode, personas, phaseName, resolved, range, { first, spentFixes = 0, tag = '' } = {}) {
   const maxFix = Math.max(0, MAX_FIX_ATTEMPTS - spentFixes)
   if (personas.length === 0) return { verdict: 'PASS', findings: [], advisory: [], summary: 'no applicable reviewers' }
@@ -4687,7 +4719,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     }
 
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, polish: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
+      emitReview(task, mode, r, attempt)
     for (const r of reviews) if (mode === 'terminal' && r.persona === RUNTIME_NAME && str(r.v.summary)) runtimeEvidence.set(task.repo, trim(r.v.summary.trim(), 2500))
     for (const r of reviews) for (const c of findingClasses(r.v)) runClasses.set(c.class, (runClasses.get(c.class) || 0) + 1)
     const toHarness = (f) => mode === 'terminal' && isHarnessPath(f.file)
@@ -4698,12 +4730,12 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
       log(`   · ${task.id}: ${routedToHarness.length} finding(s) on harness files routed to crystallize, not fixed on ${task.branch || 'the run branch'}: ${routedToHarness.map((f) => scrubPaths(f.file)).join(', ')}`)
       for (const f of routedToHarness) emit('harness-routed', { task: task.id, stage: mode, persona: f.persona, severity: f.severity, where: `${scrubPaths(f.file || '?')}:${f.line || '?'}` })
     }
-    for (const f of findings.filter(isFollowUp)) if (!followUps.some((u) => u.file === f.file && u.line === f.line && u.issue === f.issue)) followUps.push(f)
+    for (const f of findings.filter(isFollowUp)) if (!followUps.some((u) => sameFinding(u, f))) followUps.push(f)
     const checked = await verifyFindings(task, mode, findings.filter((f) => isGating(f) || isPolish(f)), range, attempt, phaseName, fixed, attempt === 0 ? tag : '')
     overturned.push(...checked.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
     const gating = checked.kept.filter(isGating)
     const polish = checked.kept.filter(isPolish)
-    if (carried.length) polished += carried.filter((c) => !polish.some((p) => sameSpot(p, c))).length
+    if (carried.length) polished += carried.filter((c) => !polish.some((p) => sameFinding(p, c))).length
     carried = []
     const harnessNotes = findings.filter((f) => f.harness)
     const voidFails = reviews.filter((r) => r.v.verdict === 'FAIL' && !(r.v.findings || []).length)
@@ -4739,7 +4771,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     }
     if (attempt === maxFix) {
       if (polishOnly) {
-        reviewStats.leftAtCap += polish.length
+        leaveForPerson(task, mode, polish, `still open after ${maxFix} fix round(s), the cap`)
         log(`   · ${task.id}: ${mode} PASS · ${polish.length} minor/nit finding(s) still open after ${maxFix} fix round(s), the cap — left for the user`)
       }
       break
@@ -4754,7 +4786,7 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     const fix = await dispatchImpl(task, toFix, resolved || [], `fix:${task.id}:${mode}#${attempt + 1}`, mode)
     if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
       if (polishOnly) {
-        reviewStats.leftAtCap += polish.length
+        leaveForPerson(task, mode, polish, `the implementer ${fix ? fix.status : 'died'} on a minor/nit-only fix`)
         log(`   · ${task.id}: ${mode} PASS · the implementer ${fix ? fix.status : 'died'} on ${polish.length} minor/nit finding(s) — left for the user`)
         return out({ verdict: 'PASS', advisory: left(polish), summary: `implementer ${fix ? fix.status : 'died'} during a minor/nit-only ${mode} fix — ${polish.length} finding(s) left for the user` })
       }
@@ -4930,7 +4962,7 @@ async function runFast(task, resolved, range, early) {
       return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${unavailable.map((p) => p.name).join(', ')} returned nothing, ${REVIEWER_RETRIES + 1} time(s)` }
     }
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, polish: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: 0 })
+      emitReview(task, mode, r, 0)
     stages[mode] = { reviews, findings: reviews.flatMap((r) => (r.v.findings || []).map((f) => ({ ...f, persona: r.persona }))) }
   }
   const fixable = (mode) => stages[mode].findings.filter((f) => isGating(f) || isPolish(f))
@@ -4967,7 +4999,7 @@ async function runFast(task, resolved, range, early) {
   const fix = await dispatchImpl(task, toFix, resolved || [], `fix:${task.id}:fast#1`, 'fast')
   if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
     if (polishOnly) {
-      reviewStats.leftAtCap += polish.length
+      leaveForPerson(task, 'fast', polish, `the implementer ${fix ? fix.status : 'died'} on a minor/nit-only fix`)
       log(`   · ${task.id}: FAST PASS · the implementer ${fix ? fix.status : 'died'} on ${polish.length} minor/nit finding(s) — left for the user`)
       return { verdict: 'PASS', findings, advisory: polish, followUps, polished: 0, summary: `FAST: implementer ${fix ? fix.status : 'died'} during a minor/nit-only fix — ${polish.length} finding(s) left for the user` }
     }
@@ -4985,7 +5017,7 @@ async function runFast(task, resolved, range, early) {
     agentType: pluginAgent('reviewer'),
     schema: GUARD_SCHEMA,
   })
-  emit('guard', { task: task.id, stage: 'fast', round: 1, polishOnly, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : polishOnly ? 'guard died — the minor/nit findings are left for the user' : 'guard died — failing safe' })
+  emit('guard', { task: task.id, stage: 'fast', round: 1, polishOnly, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : polishOnly ? "guard died — the repo's check, else a re-review" : 'guard died — failing safe' })
   if (g && g.decision === 'PASS') {
     guardChecks.passed++
     log(`   · ${task.id}: FAST — the guard verified the fix${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
@@ -4993,51 +5025,123 @@ async function runFast(task, resolved, range, early) {
     return { verdict: 'PASS', findings, advisory, followUps, polished: polish.length, summary: `FAST: ${what} fixed in one round; the guard verified the fix` }
   }
   guardChecks.reReviewed++
-  if (polishOnly) return fastPolishRecheck(task, panels, polishes, findings, followUps, range, fixed, g)
+  if (polishOnly) return fastPolishRounds(task, resolved, panels, polishes, findings, followUps, range, fixed, g)
   return { verdict: 'FAIL', specGated, findings, advisory, followUps, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
 }
-async function fastPolishRecheck(task, panels, polishes, findings, followUps, range, fixed, g) {
-  const polish = polishes.spec.concat(polishes.quality)
-  if (!g) {
-    reviewStats.leftAtCap += polish.length
-    log(`   · ${task.id}: FAST PASS · the guard died on a minor/nit-only fix — ${polish.length} finding(s) left for the user`)
-    return { verdict: 'PASS', findings, advisory: polish, followUps, polished: 0, summary: `FAST: the guard died on a minor/nit-only fix — ${polish.length} finding(s) left for the user` }
+async function fastPolishRounds(task, resolved, panels, polishes, findings, followUps, range, fixed, g) {
+  const check = (repoCfg(task.repo) || {}).check || null
+  let open = { spec: polishes.spec, quality: polishes.quality }
+  let fixes = 1
+  let polished = 0
+  const pass = (left, why) => {
+    if (left.length) leaveForPerson(task, 'fast', left, why)
+    log(`   · ${task.id}: FAST PASS · ${polished} minor/nit finding(s) fixed${left.length ? `, ${left.length} left for the user (${why})` : ''}`)
+    return { verdict: 'PASS', findings, advisory: left, followUps, polished, summary: `FAST: ${polished} minor/nit finding(s) fixed in ${fixes} round(s)${left.length ? `, ${left.length} left for the user (${why})` : ''}` }
   }
-  const modes = ['spec', 'quality'].filter((m) => polishes[m].length)
-  log(`   · ${task.id}: FAST — the guard sent a minor/nit-only fix back (${cutUnits(String(g.reason || g.decision), 140)}); one re-review of ${modes.join(' and ')}, never STRICT for a minor`)
-  const who = (mode) => panels[mode].filter((p) => polishes[mode].some((f) => f.persona === p.name))
-  const rounds = await parallel(modes.map((mode) => () => reviewRound(task, mode, who(mode).length ? who(mode) : panels[mode], mode === 'spec' ? 'Spec review' : 'Quality review', { ...range }, 1, '', fixed)))
-  const gates = { spec: [], quality: [] }
-  const left = []
-  for (const [i, mode] of modes.entries()) {
-    const r = rounds[i]
-    if (!r || r.unavailable) {
-      const missing = r ? r.unavailable : who(mode)
-      for (const p of missing) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: 1 })
-      return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${missing.map((p) => p.name).join(', ')} returned nothing on the FAST re-review` }
+  for (;;) {
+    const carried = open.spec.concat(open.quality)
+    if (!g && check) {
+      const ok = await fastCheck(task, check, range, fixes)
+      if (ok) {
+        polished += carried.length
+        log(`   · ${task.id}: FAST — the guard died; the repo's check passed on the fixed head`)
+        return pass([], '')
+      }
     }
-    for (const x of r.reviews)
-      emit('review', { task: task.id, stage: mode, persona: x.persona, verdict: x.v.verdict, gating: (x.v.findings || []).filter(isGating).length, polish: (x.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(x.v), round: 1 })
-    const again = r.reviews.flatMap((x) => (x.v.findings || []).map((f) => ({ ...f, persona: x.persona })))
-    for (const f of again.filter(isFollowUp)) if (!followUps.some((u) => sameSpot(u, f))) followUps.push(f)
-    const c = (await verifyFindings(task, mode, again.filter((f) => isGating(f) || isPolish(f)), range, 1, mode === 'spec' ? 'Spec review' : 'Quality review', fixed)) || { kept: again.filter((f) => isGating(f) || isPolish(f)), rejected: [] }
-    overturned.push(...c.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
-    const voidFails = r.reviews.filter((x) => x.v.verdict === 'FAIL' && !(x.v.findings || []).length)
-    gates[mode] = c.kept.filter(isGating).concat(voidFails.map((x) => ({ severity: 'major', file: '?', line: 0, issue: `${x.persona} returned FAIL without any finding — unverifiable, treated as blocking: ${x.v.summary || '(no summary given)'}`, persona: x.persona })))
-    left.push(...c.kept.filter(isPolish))
-    reviewStats.gatingFindings += gates[mode].length
-    reviewStats.polishFindings += c.kept.filter(isPolish).length
+    const modes = ['spec', 'quality'].filter((m) => open[m].length)
+    log(`   · ${task.id}: FAST — ${g ? `the guard sent a minor/nit-only fix back (${cutUnits(String(g.reason || g.decision), 140)})` : `the guard died${check ? ' and the check did not pass' : ''}`}; a re-review of ${modes.join(' and ')}, never STRICT for a minor`)
+    const who = (mode) => {
+      const raised = panels[mode].filter((p) => open[mode].some((f) => f.persona === p.name))
+      return raised.length ? raised : panels[mode]
+    }
+    const rounds = await parallel(modes.map((mode) => () => reviewRound(task, mode, who(mode), mode === 'spec' ? 'Spec review' : 'Quality review', { ...range }, fixes, '', fixed)))
+    const gates = { spec: [], quality: [] }
+    const next = { spec: [], quality: [] }
+    for (const [i, mode] of modes.entries()) {
+      const r = rounds[i]
+      if (!r || r.unavailable) {
+        const missing = r ? r.unavailable : who(mode)
+        for (const p of missing) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: fixes })
+        log(`⚠ ${task.id}: the FAST re-review of a minor/nit-only fix got no answer from ${missing.map((p) => p.name).join(', ')} — a harness failure, not the code's: the task lands`)
+        return pass(carried, `the re-review's reviewers were unavailable (harness)`)
+      }
+      for (const x of r.reviews) emitReview(task, mode, x, fixes)
+      const again = r.reviews.flatMap((x) => (x.v.findings || []).map((f) => ({ ...f, persona: x.persona })))
+      for (const f of again.filter(isFollowUp)) if (!followUps.some((u) => sameFinding(u, f))) followUps.push(f)
+      const phaseName = mode === 'spec' ? 'Spec review' : 'Quality review'
+      const fixable = again.filter((f) => isGating(f) || isPolish(f))
+      const c = (await verifyFindings(task, mode, fixable, range, fixes, phaseName, fixed)) || { kept: fixable, rejected: [] }
+      overturned.push(...c.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
+      const voidFails = r.reviews.filter((x) => x.v.verdict === 'FAIL' && !(x.v.findings || []).length)
+      gates[mode] = c.kept.filter(isGating).concat(voidFails.map((x) => ({ severity: 'major', file: '?', line: 0, issue: `${x.persona} returned FAIL without any finding — unverifiable, treated as blocking: ${x.v.summary || '(no summary given)'}`, persona: x.persona })))
+      next[mode] = c.kept.filter(isPolish)
+      reviewStats.gatingFindings += gates[mode].length
+      reviewStats.polishFindings += next[mode].length
+    }
+    const gate = gates.spec.concat(gates.quality)
+    if (gate.length) {
+      noteGating(task, 'fast', fixes + 1, gate)
+      log(`   · ${task.id}: FAST FAIL — the re-review of a minor/nit fix found ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}`)
+      return { verdict: 'FAIL', specGated: gates.spec.length > 0, findings: findings.concat(gate), advisory: [], followUps, summary: `FAST: the re-review of a minor/nit-only fix found ${gate.length} blocking finding(s)` }
+    }
+    const left = next.spec.concat(next.quality)
+    polished += carried.filter((c) => !left.some((l) => sameFinding(l, c))).length
+    if (!left.length) return pass([], '')
+    if (fixes >= MAX_FIX_ATTEMPTS) return pass(left, `still open after ${fixes} fix round(s), the cap`)
+    fixes++
+    reviewStats.fixDispatches++
+    reviewStats.polishRounds++
+    noteGating(task, 'fast', fixes, left)
+    task.fixRounds = (task.fixRounds || 0) + 1
+    log(`   · ${task.id}: FAST — ${left.length} minor/nit finding(s) still open; fix ${fixes}/${MAX_FIX_ATTEMPTS}…`)
+    const fixFrom = range.headSha
+    const fix = await dispatchImpl(task, left, resolved || [], `fix:${task.id}:fast#${fixes}`, 'fast')
+    if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') return pass(left, `the implementer ${fix ? fix.status : 'died'} on a minor/nit-only fix`)
+    Object.assign(range, reviewRange(fix, range))
+    recordTouched(task, fix)
+    fixed = { from: fixFrom, head: range.headSha, findings: left }
+    open = next
+    guardChecks.checked++
+    g = await agentT(guardPrompt(task, left, fix, fixed, range, fixes, check), {
+      label: `guard:${task.id}:fast#${fixes}`,
+      phase: 'Quality review',
+      model: 'sonnet',
+      agentType: pluginAgent('reviewer'),
+      schema: GUARD_SCHEMA,
+    })
+    emit('guard', { task: task.id, stage: 'fast', round: fixes, polishOnly: true, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : 'guard died — the repo\'s check, else a re-review' })
+    if (g && g.decision === 'PASS') {
+      guardChecks.passed++
+      polished += left.length
+      return pass([], '')
+    }
+    guardChecks.reReviewed++
   }
-  const gate = gates.spec.concat(gates.quality)
-  if (gate.length) {
-    noteGating(task, 'fast', 2, gate)
-    log(`   · ${task.id}: FAST FAIL — the re-review of the minor/nit fix found ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}`)
-    return { verdict: 'FAIL', specGated: gates.spec.length > 0, findings: findings.concat(gate), advisory: [], followUps, summary: `FAST: the re-review of a minor/nit-only fix found ${gate.length} blocking finding(s)` }
-  }
-  const polished = polish.filter((p) => !left.some((l) => sameSpot(l, p))).length
-  reviewStats.leftAtCap += left.length
-  log(`   · ${task.id}: FAST PASS · re-reviewed: ${polished} minor/nit finding(s) fixed${left.length ? `, ${left.length} left for the user` : ''}`)
-  return { verdict: 'PASS', findings, advisory: left, followUps, polished, summary: `FAST: a minor/nit-only fix re-reviewed once — ${polished} fixed${left.length ? `, ${left.length} left for the user` : ''}` }
+}
+async function fastCheck(task, check, range, round) {
+  const path = shArg(repoAt(task.repo))
+  const rel = `${WORKTREE_DIR}/review-${wtName(task)}-check-r${round}`
+  const wt = path === '.' ? rel : `${path}/${rel}`
+  const setup = (repoCfg(task.repo) || {}).laneSetup
+  const head = reviewedHead(task, range)
+  const script = [
+    `git -C ${path} worktree add --detach -q ${rel} ${head} 2>/dev/null || git -C ${wt} checkout --detach -q ${head}`,
+    ...(setup ? [`${setup.replace(/<lane>/g, wt)} >/dev/null 2>&1`] : []),
+    `(builtin cd ${wt} && ${check}) >/dev/null 2>&1; echo "CHECK exit=$?"`,
+    `git -C ${path} worktree remove --force ${rel} >/dev/null 2>&1`,
+  ].join('\n')
+  const r = await agentT(`Run this script ONCE, VERBATIM, in one Bash call. It runs task ${task.id}'s repo check on its fixed head, in a worktree of its own, and removes that worktree. Change nothing else.\n\n\`\`\`bash\n${withRootCd(script)}\n\`\`\`\n\n${PRINTED_REPLY}`, {
+    label: `check:${task.id}:fast#${round}`,
+    phase: 'Quality review',
+    model: 'haiku',
+    effort: 'low',
+    schema: SCRIBE_SCHEMA,
+    ...mech(),
+  })
+  const m = /^CHECK exit=(\d+)\s*$/m.exec(String((r && r.output) || ''))
+  const ok = !!m && m[1] === '0'
+  emit('check', { task: task.id, stage: 'fast', round, exit: m ? Number(m[1]) : null })
+  return ok
 }
 function raiseAfterBuild(task, impl, early, authChange) {
   if (task.policySource === 'default' || POLICY_CFG.allowBelowFloor) return
@@ -5213,7 +5317,7 @@ async function runTask(task) {
   const failedWith = (status, review, extra = {}) => ({ id: task.id, repo: task.repo, status, impl, review, followUps: fastFollowUps.concat((review && review.followUps) || []), ...extra })
   if (task.policy === 'fast') {
     const f = await runFast(task, resolved, range, early)
-    if (f.verdict === 'UNAVAILABLE') return { id: task.id, repo: task.repo, status: 'REVIEWERS_UNAVAILABLE', impl, review: f }
+    if (f.verdict === 'UNAVAILABLE') return failedWith('REVIEWERS_UNAVAILABLE', f)
     if (f.verdict === 'PASS') {
       fastPassed = f
       policyStats.fast.passed++
@@ -5251,7 +5355,7 @@ async function runTask(task) {
     const fixesBefore = task.fixRounds || 0
     spec = await runReviewStage(task, 'spec', specPanel, 'Spec review', resolved, range, { first: spec0, spentFixes, tag: strictTag })
     if (spec.verdict !== 'PASS' && quality0) discardRound(task, 'quality', quality0, `the spec stage ended ${spec.verdict}`)
-    if (spec.verdict === 'UNAVAILABLE') return { id: task.id, repo: task.repo, status: 'REVIEWERS_UNAVAILABLE', impl, review: spec }
+    if (spec.verdict === 'UNAVAILABLE') return failedWith('REVIEWERS_UNAVAILABLE', spec)
     if (spec.verdict !== 'PASS') return failedWith('SPEC_FAILED', spec)
 
     let qualityFirst = quality0
@@ -5266,7 +5370,7 @@ async function runTask(task) {
     } else if (staged && staged.discarded) qualityFirst = reviewRound(task, 'quality', qualityPanel, 'Quality review', range, 0, (qualityTag = rerun('quality')))
     else if (!qualityFirst && strictTag) qualityFirst = reviewRound(task, 'quality', qualityPanel, 'Quality review', range, 0, strictTag)
     quality = await runReviewStage(task, 'quality', qualityPanel, 'Quality review', resolved, range, { first: qualityFirst, spentFixes, tag: qualityTag })
-    if (quality.verdict === 'UNAVAILABLE') return { id: task.id, repo: task.repo, status: 'REVIEWERS_UNAVAILABLE', impl, review: quality }
+    if (quality.verdict === 'UNAVAILABLE') return failedWith('REVIEWERS_UNAVAILABLE', quality, { followUps: fastFollowUps.concat(spec.followUps || []) })
     if (quality.verdict !== 'PASS') return failedWith('QUALITY_FAILED', quality, { followUps: fastFollowUps.concat(spec.followUps || [], quality.followUps || []) })
   }
 
@@ -7408,7 +7512,7 @@ if (execute) {
     harnessLearning = {
       ledger,
       crystallize: null,
-      next: { skill: 'crystallize', model: CRYSTALLIZE_MODEL, isolation: CRYSTALLIZE_ISOLATION ? 'worktree' : null, signals, prompt: crystallizePrompt({ project, prs: prsOpened, ledger, learnings: learnings.map(learningText), contextQuestions: contextQuestionsForLedger, advisoryNotes: advisoryForLedger, halt, telemetryDir: journal.enabled ? journal.absRunDir || journal.runDir || TELEMETRY_DIR : null }) + learningDigest(signals) },
+      next: { skill: 'crystallize', model: CRYSTALLIZE_MODEL, isolation: CRYSTALLIZE_ISOLATION ? 'worktree' : null, signals, prompt: crystallizePrompt({ project, prs: prsOpened, ledger, learnings: learnings.map(learningText), contextQuestions: contextQuestionsForLedger, advisoryNotes: advisoryForLedger, halt, telemetryDir: journal.enabled ? journal.absRunDir || journal.runDir || TELEMETRY_DIR : null, filed: true }) + learningDigest(signals) },
     }
     log(`◎ ledger written: ${ledger.path} on ${ledger.branch} · the learning step runs after this run, from its logs (${signals.join("; ")}): launch harness.next`)
   } else {
@@ -7432,6 +7536,7 @@ if (execute) {
           docsSynced: arr(cryRaw.docsSynced),
           prUrl: typeof cryRaw.prUrl === 'string' ? cryRaw.prUrl : '',
           summary: typeof cryRaw.summary === 'string' ? cryRaw.summary : '',
+          harnessFixed: arr(cryRaw.harnessFixed),
         }
       : null
     if (!cry) log(`⚠ crystallize died — ledger is on ${ledger.branch}; run the crystallize skill by hand over: ${prsOpened.map((p) => p.pr).join(', ')}`)
@@ -7442,12 +7547,15 @@ if (execute) {
 
 const ok = landed
 const advisoryNotes = allResults.flatMap((r) => (r.advisory || []).map((f) => noteOf(r, f)))
+const harnessFixedSet = new Set(((harnessLearning && harnessLearning.crystallize && harnessLearning.crystallize.harnessFixed) || []).map((w) => scrubPaths(String(w))))
+const runFollowUps = followUpNotes.concat(advisoryNotes.filter((n) => n.harness && !harnessFixedSet.has(scrubPaths(String(n.where)))))
+reviewStats.followUps = runFollowUps.length
 const ungatedRepos = Object.keys(repoRef).filter((r) => !gateDone.has(r))
 const draftPrs = draftPrsOf()
 if (ungatedRepos.length) log(`⚠ ${ungatedRepos.length} repo(s) landed work their terminal slot never gated: ${ungatedRepos.map((r) => `${r}${draftPrs[r] ? ` (draft PR ${draftPrs[r]})` : shipState[r] && shipState[r].draft === false && shipState[r].prUrl ? ` (its PR ${shipState[r].prUrl} is ready but lacks what landed after its gate)` : ''}${ungatedReasons[r] ? ` (${ungatedReasons[r]} — push it by hand)` : ''}`).join(', ')} — re-invoke the project to drain and gate`)
 log(
   `■ done: ${allResults.filter((r) => !r.gateStep && ok(r)).length} · needs-attention: ${openResults.length}${recovered.length ? ` (+${recovered.length} recovered after a replan)` : ''}${stillRunning.length ? ` · still running: ${stillRunning.length}` : ''} · blocked (never ran): ${blocked.length} · absorbed: ${alreadyDone.length} · ` +
-    `waves: ${waves} · ${advisoryNotes.length ? `left for a person: ${advisoryNotes.length} · ` : ''}${followUpNotes.length ? `follow-ups to file: ${followUpNotes.length} · ` : ''}` +
+    `waves: ${waves} · ${advisoryNotes.length ? `left for a person: ${advisoryNotes.length} · ` : ''}${runFollowUps.length ? `follow-ups to file: ${runFollowUps.length} · ` : ''}` +
     `context-Qs: ${contextResolves.asked} (${contextResolves.answered} answered by a scout, ${contextResolves.escalated} escalated) · ` +
     `guard: ${guardChecks.passed}/${guardChecks.checked} fix(es) passed without a panel re-run · ` +
     `review: ${reviewStats.passedFirstRound}/${reviewStats.stages} stage(s) passed first round, ${reviewStats.fixDispatches} fix dispatch(es) (${reviewStats.polishRounds} minor/nit only), ${reviewStats.gatingFindings} blocker/major / ${reviewStats.polishFindings} minor/nit finding(s) raised${reviewStats.leftAtCap ? `, ${reviewStats.leftAtCap} left at the cap` : ''} · ` +
@@ -7478,7 +7586,7 @@ return finalResult({
   resumedLanded,
   deferred: deferredSummary(deferred),
   advisoryNotes,
-  followUps: followUpNotes,
+  followUps: runFollowUps,
   ungatedRepos,
   ungatedReasons,
   contract,
@@ -7534,4 +7642,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 690a8bd75c2106db8fe134c7e1308bbd7de7765598457585919e5c85457eb1fd · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 2f975074e5187bf6e4e1801194b2cfeabf2c394e6603c28a0cc101d6bfcdafbe · do not edit: scripts/build-engine.mjs

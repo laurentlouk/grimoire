@@ -207,6 +207,22 @@ async function run(scenario, tasks, responder, { args = {}, index = PROBE, cryst
   ok(!result.advisoryNotes.some((n) => !n.harness) && result.reviewStats.polishFindings === 1 && result.reviewStats.harnessRouted === 2, `none of them counted as polish (${JSON.stringify(result.reviewStats)})`)
 }
 {
+  // a harness finding nobody fixed is filed: crystallize 'off' never sees it, so it becomes a follow-up
+  const HARNESS_MINOR = (label) => {
+    if (label.startsWith('reliability-sre')) return V('PASS', [{ severity: 'minor', file: `${ROOT}/grimoire.config.json`, line: 12, issue: 'the lane setup comment is stale' }])
+    return happy(label)
+  }
+  const off = await run("5b3 · crystallize 'off': a harness minor goes to followUps, tagged harness", [TASK], HARNESS_MINOR, { args: { ...QUIET, crystallize: 'off' } })
+  const f = (off.result.followUps || []).filter((n) => n.harness)
+  ok(!off.labels.includes('crystallize') && f.length === 1 && /grimoire\.config\.json:12$/.test(f[0].where), `filed as a follow-up, tagged harness (${JSON.stringify(off.result.followUps)})`)
+  const after = await run("5b4 · crystallize 'after': the learning step has not run yet — filed too, and its brief says so", [TASK], HARNESS_MINOR, { args: QUIET })
+  ok((after.result.followUps || []).some((n) => n.harness) && /the loop already filed each as a follow-up issue/.test((after.result.harness && after.result.harness.next && after.result.harness.next.prompt) || ''), 'a follow-up, and the deferred brief says it is filed')
+  const fixedIt = await run("5b5 · crystallize 'always' names the finding it fixed — not filed", [TASK], HARNESS_MINOR, { args: { ...QUIET, crystallize: 'always' }, crystallize: { ...CRY_OK, harnessFixed: ['grimoire.config.json:12'] } })
+  ok(fixedIt.labels.includes('crystallize') && !(fixedIt.result.followUps || []).some((n) => n.harness), 'fixed in the harness PR: no follow-up')
+  const leftIt = await run("5b6 · crystallize 'always' leaves it — filed", [TASK], HARNESS_MINOR, { args: { ...QUIET, crystallize: 'always' } })
+  ok(leftIt.labels.includes('crystallize') && (leftIt.result.followUps || []).some((n) => n.harness), 'not named as fixed: a follow-up')
+}
+{
   const { labels } = await run('5c · per-task review: a blocker on a harness file the task changed still gates', [TASK], (label) => {
     if (label.startsWith('break-it')) return label.includes('#') ? V('PASS') : V('FAIL', [{ severity: 'major', file: '.claude/agents/backend-engineer.md', line: 2, issue: 'stale stack line' }])
     return happy(label)

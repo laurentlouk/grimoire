@@ -29,7 +29,16 @@ A review's minor and nit findings were recorded for a person and never fixed, so
   - The terminal sweep routes a finding on a harness file to crystallize whatever its severity. A minor there was left alone before; now that minors are fixed, it would have bought a fix on the product branch.
   - `orchestrate` files the follow-ups right after the run, with no approval step, then comments on each repo's open PR naming them (orchestrate eval 17).
   - `reel facts out` reads the journal's `polish` count when there is no `result.json`, and says which of those findings were left is not on disk.
-  - Tests: `execution-policies` 9c (six FAST cases) and 12b; `workflow-gates` A2, A5 and A6 assert `reviewStats` and A5 the guard count, A6b–A6d are new; `run-efficiency-v081` 5b2; `run-durability-delivery` D1b; a `facts-out` test on a new 0.100.0 journal fixture.
+  - Tests: `execution-policies` 9c (six FAST cases) and 12b; `workflow-gates` A2, A5 and A6 assert `reviewStats` and A5 the guard count, A6b–A6d are new; `run-efficiency-v081` 5b2; `run-durability-delivery` D1b; a `facts-out` test on a new 0.109.0 journal fixture.
+- **From the PR's re-review:**
+  - FAST gives minors and nits the same three fix rounds as the other policies. A re-review that still finds polish buys the next fix and its guard (`fix:<id>:fast#n`, `guard:<id>:fast#n`). Only what is open at the cap is left for a person (`workflows/policies.md`).
+  - A dead guard on a FAST minor/nit fix runs the repo's `check` alone (`check:<id>:fast#n`, a `check` event). Green ends it; red, or no check, falls back to the re-review. Nothing lands unchecked.
+  - A FAST re-review no reviewer answers lands the task, its polish left for a person, logged as a harness failure. `REVIEWERS_UNAVAILABLE` results keep their follow-ups.
+  - One matcher, `sameFinding`, decides when two findings are one: the same file, then the same non-zero line with shared words, or the same words. The "fixed" count, the follow-up dedupe and the FAST rounds use it.
+  - A harness finding crystallize did not fix (its new `harnessFixed` names the ones it did) goes to `result.followUps`, tagged `harness`. That covers crystallize `'off'`, `'after'` and skipped. `briefs/crystallize.md` and the learning step's header say so, and any severity.
+  - `orchestrate` looks for each follow-up in the tracker and the PR's comments before filing it, and names the existing issue instead (orchestrate eval 17).
+  - The journal names each minor/nit: `review.found`, `verify.overturnedAt`, and a new `left` event. `reel facts out` counts distinct findings from them, apart from follow-ups, harness and overturned ones. A journal that only counts says "up to N". `render-logs` prints `left` and `check`.
+  - Tests: `execution-policies` 9c (now ten cases: three rounds, the cap, the check green and red, no check, an unavailable re-review); `workflow-gates` A6e–A6f (the matcher); `run-efficiency-v081` 5b3–5b6 (harness follow-ups); `run-durability-reviews` P-9 (the journal); `render-logs`; a `facts-out` test on a journal that names its findings.
 
 ## 0.108.0 — The code-improvement report: Sigma's Design System flags layer breaks, look-alikes and unused components, and changes no code
 
@@ -146,7 +155,6 @@ An outside reviewer caught what the panel had passed, twice by an `AGENTS.md` li
 - **`skills/review/SKILL.md`** says both, in its spec gate and its adversarial QA lens.
 
 **Evals:** `review` 14 (a new panel without the fixture `AGENTS.md` requires is listed and flagged; the flow's first request is traced through the global handler that clears its flag).
-
 
 ## 0.100.0 — review: a second counterexample to one check buys an invariant, not another patch
 

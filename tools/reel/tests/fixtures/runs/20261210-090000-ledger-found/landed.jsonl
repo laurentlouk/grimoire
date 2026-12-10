@@ -1,0 +1,2 @@
+{"attempt":1,"at":"2026-12-10T09:30:00Z","id":"#51","repo":"ledger","status":"DONE_PENDING_GATE","title":"List the months (src/months.js)","files":["src/months.js"],"declared":["src/months.js"]}
+{"attempt":1,"at":"2026-12-10T09:45:00Z","id":"#52","repo":"ledger","status":"DONE_PENDING_GATE","title":"Export the months (src/export.js)","files":["src/export.js"],"declared":["src/export.js"]}

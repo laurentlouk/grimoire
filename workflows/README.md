@@ -2015,6 +2015,11 @@ reference (`$NPM_TOKEN`, `<file`) is not a value, and is kept.
 
 - `harness-routed` (from 0.8.1) records a terminal-sweep finding on a harness file routed to
   crystallize.
+- From 0.109.0, `review` names each minor/nit it counts in `found` (`{at, issue, severity,
+  followUp?, harness?}`), and `verify` names what it overturned in `overturnedAt`. `left` names
+  the minor/nit findings no fix round cleared, with `why`. `check` records the repo's check run
+  alone on a FAST minor/nit fix whose guard died. A reader with no `result.json` counts distinct
+  findings from them.
 - `run.close` (from 0.19.0, `{reason, note, by}`) is written by a person through
   `manager.mjs close-run`, never by the loop, when the run's work finished outside it. The run
   reads `closed` until a later session's `run.start`.
@@ -2505,11 +2510,16 @@ With `policies.fast.onFail: 'fail'`, the task is booked `SPEC_FAILED` (a spec fi
 `QUALITY_FAILED` instead, for the replanner. An implementer that blocks during the FAST fix fails
 the same way, without escalating.
 
-A fix that carried only minors and nits never fails the task, nor escalates it:
-- the implementer blocks, or the guard dies: the task lands, the findings left for a person;
-- the guard says RE_REVIEW: the reviewers that raised them review the fixed head once
-  (`<persona>:<id>#1`). Only a blocker or major they find fails or escalates the task, as above.
-  Otherwise it lands, and what they still find is left for a person.
+A fix that carried only minors and nits never fails the task, nor escalates it, and is still
+fixed. When its guard does not pass it:
+1. A dead guard: the repo's `check` runs alone (`check:<id>:fast#n`), as one verbatim script in
+   its own worktree at the fixed head. Green ends it.
+2. Otherwise, the reviewers that raised the findings review the fixed head once
+   (`<persona>:<id>#n`). A blocker or major they find fails or escalates the task, as above.
+3. What they still find, or find new, buys the next fix and its guard (`fix:<id>:fast#n`,
+   `guard:<id>:fast#n`), then back to step 1, up to `maxFixAttempts` fixes in all.
+4. Only what is open at the cap is left for a person. So is what a blocked fix could not clear,
+   or a re-review no reviewer answered (a harness failure): the task lands.
 
 **After the build, routed again (raise-only).** The router classified the declared files. Before
 the panel, the files the implementer changed are classified again.

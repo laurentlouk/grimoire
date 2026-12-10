@@ -142,9 +142,9 @@ const respond = (J, map = {}, answer = () => undefined) => (label, p, o, calls) 
   eq(result.redacted, 2, 'the return value carries the total')
   eq(leaked(JSON.stringify(result)), [], 'no credential anywhere in the return value')
   eq(leaked(J.landed.join('\n') + J.runJsons.join('\n')), [], 'nor in landed.jsonl or run.json')
-  // every finding is fixed (0.100.0): the minor first meets the masking when the fix round records the
-  // findings it was bought for; its fix died here, so it is left for a person as an advisory note
-  ok(J.of('redacted').some((e) => e.where === 'gating.issue' && e.task === 'PROJ-1'), 'the minor was first masked when its fix round recorded it, and journaled before run.end')
+  // the review event names each minor/nit (0.109.0, `found`): that is where the minor first meets
+  // the masking. Its fix died here, so it is left for a person as an advisory note
+  ok(J.of('redacted').some((e) => e.where === 'review.found.issue' && e.task === 'PROJ-1'), 'the minor was first masked where the review event names it, and journaled before run.end')
   const seqEnd = end ? end.seq : 0
   ok(J.of('redacted').every((e) => e.seq < seqEnd), 'every redacted event comes before run.end')
 }

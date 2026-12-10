@@ -891,6 +891,10 @@ function client(score) {
         : e.source === 'checkpoint' || e.source === 'pr' ? `landed in an earlier attempt, verified on the run branch (from the ${e.source === 'pr' ? 'PR state marker' : 'checkpoint'})`
           : `landed earlier, from ${s(e.source)}`}${e.head ? ` @ ${s(e.head)}` : ''}`,
     'harness-routed': (e) => `${s(e.stage)} · ${s(e.persona)} · ${s(e.severity)} at ${s(e.where)}: a harness file, routed to crystallize, not fixed on the product branch`,
+    // (from 0.109.0) minor/nit findings no fix round cleared, left for a person, each named; and the
+    // repo's check run alone on a FAST minor/nit fix whose guard died
+    left: (e) => `${s(e.stage)} · ${s(e.count)} minor/nit finding(s) left for a person — ${s(e.why)}${Array.isArray(e.found) && e.found.length ? `: ${e.found.map((f) => `${s(f && f.at)} ${s(f && f.issue)}`).join('; ')}` : ''}`,
+    check: (e) => `${s(e.stage)} r${s(e.round)} → the repo's check ${e.exit === 0 ? 'passed' : e.exit == null ? 'printed no exit status' : `exited ${s(e.exit)}`}`,
     // the data model (spec D4): a change to stored data a landed task's implementer reported (kept with
     // its reason or reverted; delta: null, 'pending' for the next ship, 'added', 'refused: …', or why it
     // is not recorded), and what a ship or seal wrote to the design's delta. Nothing here blocked the run.

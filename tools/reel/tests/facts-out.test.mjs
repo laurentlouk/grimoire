@@ -24,7 +24,8 @@ const ROUGH = '20261202-100000-ledger-rough'
 const ADDED = '20261203-110000-ledger-added'
 const OLD = '20261015-080000-ledger-old'
 const NO_RESULT = '20261016-080000-ledger-noresult'
-const POLISH = '20261210-080000-ledger-polish' // NO_RESULT's run, journaled by 0.100.0: review events count `polish`
+const POLISH = '20261210-080000-ledger-polish' // NO_RESULT's run, journaled by 0.109.0: review events count `polish`
+const FOUND = '20261210-090000-ledger-found' // a journal whose review, verify and left events name their findings
 
 const NO_CAUSE = "no cause recorded: the run is older than the journal's causes (0.65.0)"
 const NO_RECAP = 'no recap: run change-review.mjs recap for this run'
@@ -440,13 +441,24 @@ test('a run with no result.json: run.json\'s summary and the events, and what is
   assertCards(facts, skeleton, cards)
 })
 
-test('a 0.100.0 journal with no result.json: its review events count `polish`, raised and mostly fixed', async () => {
+test('a journal that only counts `polish` with no result.json: "up to" its sum, since it cannot tell repeats or what was left', async () => {
   const { facts, skeleton, cards } = await factsOut(path.join(RUNS, POLISH))
-  // the minor/nit findings the reviews raised: read from `polish`, which replaced `advisory` in 0.100.0
+  // read from `polish`, which replaced `advisory` in 0.109.0: a sum over every round, repeats included
   assert.equal(facts.quality.advisory, 3)
-  // every one of them buys a fix now: the journal does not say which ones a person still has to look at
-  assert.deepEqual(itemsOf(facts, 'quality').find((i) => i[0] === 'advisory'), ['advisory', null, '3 minor/nit findings raised', 'no result.json: which ones a fix cleared and which were left for a person is not on disk'])
-  assert.ok(itemsOf(facts, 'call').map((i) => i[2]).includes('Check which of the 3 minor/nit findings were left for a person'))
+  assert.deepEqual(itemsOf(facts, 'quality').find((i) => i[0] === 'advisory'), ['advisory', null, 'up to 3 minor/nit findings raised', 'no result.json: this journal counts them per round, repeats included, and does not say which ones a fix cleared'])
+  assert.ok(itemsOf(facts, 'call').map((i) => i[2]).includes('Check which of up to 3 minor/nit findings were left for a person'))
+  assertCards(facts, skeleton, cards)
+})
+
+test('a journal that names its findings, with no result.json: each counted once, follow-ups, harness and overturned ones apart', async () => {
+  const { facts, skeleton, cards } = await factsOut(path.join(RUNS, FOUND))
+  // the `left` event names the one finding no fix cleared: #51's, raised twice (its line moved, its words kept)
+  assert.equal(facts.quality.advisory, 1)
+  const quality = itemsOf(facts, 'quality')
+  assert.deepEqual(quality.filter((i) => i[0] === 'advisory'), [['advisory', '#51', '#51: the month names are not localised', 'minor · src/months.js:6']])
+  // raised: #51's and #52's minors. Not the follow-up, the overturned nit, the harness finding, nor the repeat
+  assert.deepEqual(quality.filter((i) => i[0] === 'polish-fixed'), [['polish-fixed', null, '1 minor/nit finding raised and fixed', null]])
+  assert.ok(itemsOf(facts, 'call').map((i) => i[2]).includes('Triage the finding left for a person'))
   assertCards(facts, skeleton, cards)
 })
 

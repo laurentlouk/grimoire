@@ -374,10 +374,12 @@ Report:
 - the draft PRs;
 - `autoMerge`: for each repo that opted in, whether its PR was queued (GitHub merges it once its required checks pass), merged already, refused, failed or held, with why. A PR not queued waits for a person;
 - `advisoryNotes`: what a person still has to look at. That is a minor or nit the three fix rounds could not clear, a repeated footprint precheck, or a harness finding. Every other finding was fixed, so an empty list is the normal outcome;
-- `followUps`: minor or nit findings on code the change does not touch. File them right after the run, with no approval step, as the pipeline runs unattended:
-  1. File each as one issue in the project's tracker: the finding, its `where`, the task and the persona that raised it.
-  2. Comment on its repo's open PR, naming the issues filed for that repo. On GitHub: `gh pr comment <n> --body-file <file>`, with the `requireHook.raw` prefix when the config sets one (`rtk proxy gh pr comment <n> …`). Elsewhere, the forge's equivalent.
-  3. Report the issues in the summary, each with its link;
+- `followUps`: minor or nit findings on code the change does not touch, and harness findings the learning step did not fix (tagged `harness`). File them right after the run, with no approval step, as the pipeline runs unattended:
+  1. Look for each one first. A resumed run, or a second read-back of the same result, carries the same follow-ups again. Search the tracker's open issues and the PR's comments for one with the same `where` and issue text.
+  2. A match is already filed: skip it, and name the existing issue instead.
+  3. File each one left as one issue in the project's tracker: the finding, its `where`, the task and the persona that raised it. A follow-up tagged `harness` goes against the repository that holds the harness files (`grimoire.config.json`, `.claude/`).
+  4. Comment on its repo's open PR, naming the issues filed for that repo. On GitHub: `gh pr comment <n> --body-file <file>`, with the `requireHook.raw` prefix when the config sets one (`rtk proxy gh pr comment <n> …`). Elsewhere, the forge's equivalent.
+  5. Report the issues in the summary, each with its link, the existing ones included;
 - the replans (the ones charged to `maxReplans`) and their learnings;
 - any halt reason, with its `kind`.
 

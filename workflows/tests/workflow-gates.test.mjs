@@ -323,6 +323,38 @@ const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x
   ok(logs.some((l) => /PROJ-900: quality PASS · 2 minor\/nit finding\(s\) fixed/.test(l)), `two distinct findings fixed, not three (${logs.filter((l) => /quality PASS/.test(l)).join(' | ')})`)
 }
 
+// ══════════════ A6e · one matcher says when two findings are the same: file, then line and words ══════════════
+{
+  const { result } = await run('A6e · two follow-ups in one file with no line, in other words → two follow-ups', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) return V('PASS', [
+        { severity: 'minor', file: 'old/legacy.ts', line: 0, issue: 'an old helper swallows its error', outsideChange: true },
+        { severity: 'nit', file: 'old/legacy.ts', line: 0, issue: 'the module header names a removed flag', outsideChange: true },
+        { severity: 'nit', file: 'old/legacy.ts', line: 0, issue: 'An old helper swallows its error.', outsideChange: true },
+      ])
+      return V('PASS')
+    })
+  ok((result.followUps || []).length === 2, `line 0 twice in other words stays two; the same words once more is one (${JSON.stringify((result.followUps || []).map((n) => n.issue))})`)
+}
+{
+  let round = 0
+  const { result, logs } = await run('A6f · the fix moved the line, the reviewer kept its words → the same finding, not fixed yet', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) return { decision: 'RE_REVIEW', reason: 'not addressed yet' }
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) {
+        round++
+        return V('PASS', round === 1 ? [{ severity: 'minor', file: 'x.ts', line: 7, issue: 'the error message names the wrong flag' }] : round === 2 ? [{ severity: 'minor', file: 'x.ts', line: 11, issue: 'The error message names the wrong flag.' }] : [])
+      }
+      return V('PASS')
+    })
+  ok(result.done.length === 1 && logs.some((l) => /PROJ-900: quality PASS · 1 minor\/nit finding\(s\) fixed/.test(l)), `counted fixed once, when it was gone (${logs.filter((l) => /quality PASS/.test(l)).join(' | ')})`)
+}
+
 // ══════════════ A7 · a polish-only fix that could not be done goes to the user; it never fails reviewed code ══════════════
 {
   const { result, calls } = await run('A7 · nit → fix BLOCKED → PASS, the nit left for the user', [APP_TASK],
