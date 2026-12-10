@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.113.0 — Sigma writes the canvas with a model: each screen and each component story drawn from the code and the screenshot, measured against it
+## 0.114.0 — Sigma writes the canvas with a model: each screen and each component story drawn from the code and the screenshot, measured against it
 
 `sigma init` no longer draws a screen or a component from its tree alone: the result was far from the device. It keeps the structure, and a model draws each frame (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D2 amended; issue #283).
 
