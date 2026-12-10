@@ -11,7 +11,7 @@ Review the diff against its issue with an independent reviewer, never the implem
 
 - **`fast`** (a session's default when no floor or raise applies):
   - one review covering the spec and adversarial-QA lenses together;
-  - one fix round for blockers and majors carrying every finding; minors to the PR description;
+  - one fix round carrying every finding, minors and nits included;
   - then no re-review: re-run the tests and check each finding is addressed in the fix's own diff (the guard's job);
   - anything still open, or a test weakened, escalates to `strict` on the same branch.
 - **`balanced`**: the two gates below, with the lenses that fit the repository. A session has no terminal sweep, so its quality gate also runs the terminal lenses that fit the repo's tags: reliability, privacy, slop, and on a UI repo human interface, accessibility, store review.
@@ -46,7 +46,7 @@ The spec hawk lists each rule of the nearest `AGENTS.md` whose scope the diff to
 
 ### Quality gate
 
-A panel of lenses, run in parallel. Each lens is applied only to the repositories it fits, and each fails only on blocker or major findings.
+A panel of lenses, run in parallel. Each lens is applied only to the repositories it fits. It fails on a blocker or major, and every finding it returns is fixed.
 
 - **Reliability and release readiness**: hot paths, query patterns, backpressure, backwards compatibility, deploy ordering.
 - **Eventing and data integrity**: idempotency, ordering and replay, migration drift. Also every other writer of a record whose invariant the change tightens, and a retry or re-decide that does not recognise its own landed write. A path that can debit twice is at least a major, however narrow.
@@ -86,18 +86,33 @@ Judge it on its merits, like any other change. These are findings at their sever
 - one that loses data;
 - one whose kept reason does not hold.
 
-## Severity is a gate
+## Every finding is fixed
 
-- Blocker and major send the work back.
-- Minor and nit are recorded for the human, and never buy a rework round.
+Blocker, major, minor and nit all go back to the implementer. A review that returns only minors and nits still gets a fix round, carrying all of them. A finding is never parked in the PR description as a follow-up.
 
-A FAIL names at least one finding with `path:line`.
+Severity decides how the fix is checked, not whether it is made:
 
-"Fix everything" from the user does not change that. Minors ride along with the next round a major already bought, or go to a ticket, never a round of their own.
+| The round carried | It ends on |
+| --- | --- |
+| a blocker or a major | a re-review of the lens that failed |
+| only minors and nits | the guard: the tests re-run, each finding addressed in the fix's own diff, no test weakened. No re-review. |
 
-## Verify a blocking finding before it buys a fix
+- A blocker or major still open fails the change.
+- Minors and nits normally ride in the round a major already bought. With no major, they take one round of their own.
+- A FAIL names at least one finding with `path:line`.
 
-Check each blocker or major against the code.
+Calibrate honestly. Do not inflate a nit into a major, and do not soften a blocker. The severity picks the check, so a wrong one buys the wrong check.
+
+A finding is dropped only in two cases:
+
+- **Overturned.** The verifier or the implementer cites a counter-fact at `path:line` (below). It is reported, never silently dropped.
+- **Outside the change.** It is on code the diff does not touch. File it as a tracker issue and name it in the PR. A blocker or major there still goes back to the implementer.
+
+Harness findings keep their routing to `crystallize`.
+
+## Verify a finding before it buys a fix
+
+Check each finding against the code, minors and nits included.
 
 Overturn a finding only with a cited counter-fact (the check it says is missing is at `path:line`). Report the overturned ones rather than dropping them.
 
@@ -105,12 +120,12 @@ The loop does this with a verifier (`workflows/briefs/verify.md`). A reviewer wh
 
 ## Fix rounds
 
-Route every failing finding back to the implementer and re-review, bounded: three fix rounds per change. This holds in the unattended loop (per stage, with a cheap guard deciding whether the whole panel must re-run) and in a session alike.
+Route every finding back to the implementer, then check the fix as its severity says. Bounded: three fix rounds per change. This holds in the unattended loop (per stage, with a cheap guard deciding whether the whole panel must re-run) and in a session alike.
 
-In a session, count every source of findings on the PR against the same three: a re-review, a bot, a PR review, a later panel. At the cap, stop and hand the remaining findings to the user with what each would cost, rather than starting a fourth round.
+In a session, count every source of findings on the PR against the same three: a re-review, a bot, a PR review, a later panel. At the cap, stop and hand the remaining findings to the user with what each would cost, rather than starting a fourth round. A minor or nit left at the cap goes to the user the same way; it does not fail the change.
 
 - Re-review only the lens that failed, not the whole panel again, unless the fix touched what another lens judged.
-- Always end on a review.
+- Always end on a check: a review, or the guard after a round of only minors and nits.
 - Never start the repo's gate on a head that is still under review: gate the head that passed.
 
 ### A second counterexample buys an invariant
@@ -143,9 +158,9 @@ The loop does this with a fact sheet of the fix diff (`workflows/briefs/guard.md
 
 The PR is ready once every review thread on it, from bots and humans alike, has an explicit resolution:
 
-- fixed with a commit;
-- tracked with a ticket;
-- or declined with a reason.
+- fixed with a commit, whatever its severity;
+- tracked with a ticket, only when it is outside the change;
+- or declined with a reason, the counter-fact at `path:line`.
 
 Then merge per your merge policy. `land` takes it there (CI, conflicts, open threads) without merging it itself.
 

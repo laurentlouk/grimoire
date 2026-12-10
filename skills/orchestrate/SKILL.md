@@ -373,7 +373,8 @@ Report:
 - the PRs: `prs` holds only PRs the terminal slot marked ready, one per repo, from its latest gate;
 - the draft PRs;
 - `autoMerge`: for each repo that opted in, whether its PR was queued (GitHub merges it once its required checks pass), merged already, refused, failed or held, with why. A PR not queued waits for a person;
-- the advisory findings to triage by hand;
+- `advisoryNotes`: what a person still has to look at. That is a minor or nit the three fix rounds could not clear, a repeated footprint precheck, or a harness finding. Every other finding was fixed, so an empty list is the normal outcome;
+- `followUps`: minor or nit findings on code the change does not touch. File each as an issue in the project's tracker, and name it in its repo's PR. Show the user the list before filing;
 - the replans (the ones charged to `maxReplans`) and their learnings;
 - any halt reason, with its `kind`.
 

@@ -472,6 +472,7 @@ const VERDICT_SCHEMA = {
           issue: { type: 'string' },
           class: { type: 'string', description: 'the KIND of defect in kebab-case, the same name whenever the same mistake recurs (unescaped-terminal-output), never tied to this file' },
           check: { type: 'string', enum: ['lint', 'type', 'test', 'api', 'none'], description: 'the cheapest deterministic check that would have stopped it before review; none when only judgement can' },
+          outsideChange: { type: 'boolean', description: 'true ONLY when the finding is on pre-existing code the reviewed diff does not touch; it is then filed as a follow-up issue instead of fixed in this change' },
         },
       },
     },
@@ -495,7 +496,7 @@ const GUARD_SCHEMA = {
     decision: { type: 'string', enum: ['PASS', 'RE_REVIEW'] },
     reason: {
       type: 'string',
-      description: 'PASS: how each blocking finding was verified fixed in the diff. RE_REVIEW: which finding is unresolved, or what the fix touched that fresh panel eyes must see.',
+      description: 'PASS: how each finding was verified fixed in the diff. RE_REVIEW: which finding is unresolved, or what the fix touched that fresh panel eyes must see.',
     },
   },
 }
@@ -773,7 +774,7 @@ ${prs.map((p) => `  - ${p.repo} — ${p.pr} (task ${p.id})`).join('\n')}
 ${learnings.length ? learnings.map((l) => `  - ${l}`).join('\n') : '  - (none)'}
 - NEEDS_CONTEXT questions implementers asked (candidate roast misses):
 ${contextQuestions.length ? contextQuestions.map((q) => `  - [${q.task}] ${q.question} (answered by ${q.resolvedBy || 'escalation'})`).join('\n') : '  - (none)'}
-- Advisory (minor/nit) findings not reworked: ${advisoryNotes.length - harnessNotes.length}
+- Advisory notes left for a person (a minor/nit the fix rounds could not clear, a repeated footprint precheck): ${advisoryNotes.length - harnessNotes.length}
 - Harness findings the terminal sweep routed to YOU instead of a product fix round (blocker/major on harness files — fix each in this PR, or say why not):
 ${harnessNotes.length ? harnessNotes.map((n) => `  - [${n.severity}${n.persona ? ` · ${n.persona}` : ''}] ${scrubPaths(n.where)} — ${n.issue}`).join('\n') : '  - (none)'}
 - ${halt ? `The run HALTED: ${halt.reason}` : 'The run drained the project.'}
@@ -1167,7 +1168,7 @@ ${resolved.map((r) => `- **Q:** ${r.question}\n  **A:** ${r.answer}`).join('\n')
   if (fixFindings && fixFindings.length)
     out += `
 
-## ↻ The review panel rejected the previous attempt — fix every item, then re-confirm:
+## ↻ The review panel returned these findings on the previous attempt — fix every item, minors and nits included, then re-confirm:
 ${fixFindings.map((f) => `- [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}${f.check === 'change' ? ' (if the work is already on the branch, return `landedBefore` instead of redoing it)' : ''}`).join('\n')}`
   return out
 }
@@ -1379,7 +1380,7 @@ function guardPrompt(task, gate, fix, fixed, range, round, check = null) {
   const path = shArg(repoAt(task.repo))
   return `${brief('guard')}Task ${task.id} in \`${path}\` (branch ${task.branch || '(feature branch)'}).
 
-## The blocking findings the fix had to address
+## The findings the fix had to address
 ${gate.map((f) => `- [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}`).join('\n')}
 
 ## The fix (implementer's summary — verify it, never trust it)
@@ -1401,7 +1402,7 @@ git -C ${path} log --oneline ${BASE_BRANCH}..HEAD
 function fastCheckBlock(check) {
   return `
 
-## The repo's check (FAST: no panel re-runs after this fix)
+## The repo's check (no panel re-runs after this fix)
 Run this ONCE, in your own worktree at the reviewed head (the "Running commands" block below), and report its exit status in your reason. A non-zero exit, or a command that cannot run, is RE_REVIEW:
 \`\`\`bash
 ${check}
@@ -1518,7 +1519,7 @@ ${repoGit(task.repo)} diff ${fixed.from}..${head}
       : ''
   return `${brief('verify')}Task ${task.id} in \`${repoPath(task.repo)}\` (branch ${task.branch || '(feature branch)'}) — ${mode} review. ${artifacts()}
 
-## The gating findings to verify (numbered — return one result per number)
+## The findings to verify (numbered — return one result per number)
 ${findings.map((f, i) => `${i + 1}. [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}`).join('\n')}
 
 ## Task (verbatim — what the change had to do)
@@ -2883,6 +2884,8 @@ Nothing to run? Create nothing.`
 
 const GATING_SEVERITY = new Set(['blocker', 'major'])
 const isGating = (f) => !(f && f.harness) && GATING_SEVERITY.has(String((f && f.severity) || '').toLowerCase())
+const isFollowUp = (f) => !!f && !f.harness && !isGating(f) && f.outsideChange === true
+const isPolish = (f) => !!f && !f.harness && !isGating(f) && !isFollowUp(f)
 
 const HARNESS_FAILURES = new Set(['DIED', 'ERROR', 'HYDRATION_MISSING', 'MERGE_CONFLICT', 'FENCED'])
 const HARNESS_PRECHECKS = new Set(['footprint', 'ancestry'])
@@ -4571,7 +4574,7 @@ if (!execute) {
 
 
 const guardChecks = { checked: 0, passed: 0, reReviewed: 0 }
-const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFindings: 0, advisoryFindings: 0, verifyChecks: 0, overturnedFindings: 0, harnessRouted: 0 }
+const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFindings: 0, polishFindings: 0, polishRounds: 0, leftAtCap: 0, followUps: 0, verifyChecks: 0, overturnedFindings: 0, harnessRouted: 0 }
 const gatingLog = []
 const noteGating = (task, stage, round, gate) => {
   for (const f of gate.slice(0, 8)) gatingLog.push({ task: task.id, stage, round, severity: f.severity || null, persona: f.persona || null, where: `${f.file || '?'}:${f.line || '?'}`, issue: trim(maskText(String(f.issue || ''), 'gating.issue', { task: task.id, repo: task.repo }), 300) })
@@ -4601,7 +4604,7 @@ async function verifyFindings(task, mode, findings, range, attempt, phaseName, f
   const rejected = findings.filter((_, i) => rejectedIdx.has(i)).map((f) => ({ ...f, overturnedBy: rejectedIdx.get(findings.indexOf(f)) }))
   reviewStats.overturnedFindings += rejected.length
   emit('verify', { task: task.id, stage: mode, round: attempt, confirmed: kept.length, overturned: rejected.length, reasons: rejected.map((f) => `${f.persona || '?'} ${f.file || '?'}:${f.line || '?'} — ${f.overturnedBy}`) })
-  if (rejected.length) log(`   · ${task.id}: verifier overturned ${rejected.length}/${findings.length} gating finding(s) with evidence — not reworked`)
+  if (rejected.length) log(`   · ${task.id}: verifier overturned ${rejected.length}/${findings.length} finding(s) with evidence — not reworked`)
   return { kept, rejected }
 }
 async function reviewRound(task, mode, personas, phaseName, range, attempt, tag = '', fixed = null) {
@@ -4633,8 +4636,8 @@ function discardRound(task, mode, round, why) {
   Promise.resolve(round)
     .then((r) => {
       for (const x of (r && r.reviews) || [])
-        emit('review', { task: task.id, stage: mode, persona: x.persona, verdict: x.v.verdict, gating: (x.v.findings || []).filter(isGating).length, advisory: (x.v.findings || []).filter((f) => !isGating(f)).length, round: 0, discarded: true, reason: why })
-      for (const p of (r && r.unavailable) || []) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, advisory: 0, round: 0, discarded: true, reason: why })
+        emit('review', { task: task.id, stage: mode, persona: x.persona, verdict: x.v.verdict, gating: (x.v.findings || []).filter(isGating).length, polish: (x.v.findings || []).filter((f) => !isGating(f)).length, round: 0, discarded: true, reason: why })
+      for (const p of (r && r.unavailable) || []) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: 0, discarded: true, reason: why })
     })
     .catch(() => {})
 }
@@ -4666,15 +4669,17 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
   log(`   · ${task.id} (${task.repo}): ${mode} review — ${personas.length} reviewer(s)…`)
   let aggregate = null
   let fixed = null
+  let polished = 0
+  const followUps = []
   for (let attempt = 0; attempt <= maxFix; attempt++) {
     const { reviews, unavailable } = attempt === 0 && first ? await first : await reviewRound(task, mode, personas, phaseName, range, attempt, '', fixed)
     if (unavailable) {
-      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, advisory: 0, round: attempt })
+      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: attempt })
       return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${unavailable.map((p) => p.name).join(', ')} returned nothing, ${REVIEWER_RETRIES + 1} time(s)` }
     }
 
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
+      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, polish: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
     for (const r of reviews) if (mode === 'terminal' && r.persona === RUNTIME_NAME && str(r.v.summary)) runtimeEvidence.set(task.repo, trim(r.v.summary.trim(), 2500))
     for (const r of reviews) for (const c of findingClasses(r.v)) runClasses.set(c.class, (runClasses.get(c.class) || 0) + 1)
     const toHarness = (f) => mode === 'terminal' && GATING_SEVERITY.has(String(f.severity || '').toLowerCase()) && isHarnessPath(f.file)
@@ -4685,10 +4690,12 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
       log(`   · ${task.id}: ${routedToHarness.length} blocking finding(s) on harness files routed to crystallize, not fixed on ${task.branch || 'the run branch'}: ${routedToHarness.map((f) => scrubPaths(f.file)).join(', ')}`)
       for (const f of routedToHarness) emit('harness-routed', { task: task.id, stage: mode, persona: f.persona, severity: f.severity, where: `${scrubPaths(f.file || '?')}:${f.line || '?'}` })
     }
-    const checked = await verifyFindings(task, mode, findings.filter(isGating), range, attempt, phaseName, fixed, attempt === 0 ? tag : '')
+    for (const f of findings.filter(isFollowUp)) if (!followUps.some((u) => u.file === f.file && u.line === f.line && u.issue === f.issue)) followUps.push(f)
+    const checked = await verifyFindings(task, mode, findings.filter((f) => isGating(f) || isPolish(f)), range, attempt, phaseName, fixed, attempt === 0 ? tag : '')
     overturned.push(...checked.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
-    const gating = checked.kept
-    const advisory = findings.filter((f) => !isGating(f))
+    const gating = checked.kept.filter(isGating)
+    const polish = checked.kept.filter(isPolish)
+    const harnessNotes = findings.filter((f) => f.harness)
     const voidFails = reviews.filter((r) => r.v.verdict === 'FAIL' && !(r.v.findings || []).length)
     const gate = gating.concat(
       voidFails.map((r) => ({
@@ -4699,66 +4706,73 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
         persona: r.persona,
       })),
     )
-    const softFails = reviews.filter((r) => r.v.verdict === 'FAIL' && (r.v.findings || []).length && !(r.v.findings || []).some(isGating))
-
-    aggregate = {
-      verdict: gate.length ? 'FAIL' : 'PASS',
-      findings,
-      ...(gate.length ? { gating: gate } : {}),
-      advisory,
-      summary: gate.length
-        ? `${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` +
-          (advisory.length ? ` · ${advisory.length} advisory note(s) not gating` : '')
-        : `${reviews.length} reviewer(s) passed the gate` +
-          (advisory.length ? ` · ${advisory.length} advisory note(s) recorded (minor/nit — reported, no rework)` : '') +
-          (softFails.length ? ` · ${softFails.length} FAIL(s) carried only minor/nit findings and did NOT gate: ${softFails.map((r) => r.persona).join(', ')}` : ''),
-    }
+    const toFix = gate.concat(polish)
+    const polishOnly = !gate.length && polish.length > 0
+    const left = (leftPolish) => harnessNotes.concat(leftPolish)
+    const out = (extra) => ({ findings, followUps: [...followUps], polished, ...extra })
     reviewStats.gatingFindings += gate.length
-    reviewStats.advisoryFindings += advisory.length
-    if (!gate.length) {
+    reviewStats.polishFindings += polish.length
+    aggregate = out({
+      verdict: gate.length ? 'FAIL' : 'PASS',
+      ...(gate.length ? { gating: gate } : {}),
+      advisory: left(polish),
+      summary: gate.length
+        ? `${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` + (polish.length ? ` · ${polish.length} minor/nit finding(s) fixed in the same round` : '')
+        : polish.length
+          ? `${polish.length} minor/nit finding(s) still open after ${attempt} fix round(s), the cap — left for the user`
+          : `${reviews.length} reviewer(s) passed the gate` + (polished ? ` · ${polished} minor/nit finding(s) fixed` : '') + (followUps.length ? ` · ${followUps.length} follow-up(s) outside the change` : ''),
+    })
+    if (!toFix.length) {
       if (attempt === 0) reviewStats.passedFirstRound++
-      log(`   · ${task.id}: ${mode} PASS${advisory.length ? ` · ${advisory.length} advisory note(s), no rework` : ''}${softFails.length ? ` · ${softFails.length} nit-only FAIL(s) not gated` : ''}`)
+      log(`   · ${task.id}: ${mode} PASS${polished ? ` · ${polished} minor/nit finding(s) fixed` : ''}${followUps.length ? ` · ${followUps.length} follow-up(s) outside the change, for the tracker` : ''}`)
       return aggregate
     }
-    if (attempt === maxFix) break
+    if (attempt === maxFix) {
+      if (polishOnly) {
+        reviewStats.leftAtCap += polish.length
+        log(`   · ${task.id}: ${mode} PASS · ${polish.length} minor/nit finding(s) still open after ${maxFix} fix round(s), the cap — left for the user`)
+      }
+      break
+    }
 
-    log(`   · ${task.id}: ${mode} FAIL — ${aggregate.summary}; fix attempt ${attempt + 1}/${maxFix}…`)
+    log(`   · ${task.id}: ${mode} ${gate.length ? `FAIL — ${aggregate.summary}` : `${polish.length} minor/nit finding(s) from ${[...new Set(polish.map((f) => f.persona))].join(', ')}`}; fix attempt ${attempt + 1}/${maxFix}…`)
     const fixFrom = range && range.headSha
     reviewStats.fixDispatches++
-    noteGating(task, mode, attempt + 1, gate)
+    if (polishOnly) reviewStats.polishRounds++
+    noteGating(task, mode, attempt + 1, toFix)
     task.fixRounds = (task.fixRounds || 0) + 1
-    const fix = await dispatchImpl(task, gate, resolved || [], `fix:${task.id}:${mode}#${attempt + 1}`, mode)
+    const fix = await dispatchImpl(task, toFix, resolved || [], `fix:${task.id}:${mode}#${attempt + 1}`, mode)
     if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
-      return { verdict: 'FAIL', findings, advisory, summary: `implementer ${fix ? fix.status : 'died'} during ${mode} fix` }
+      if (polishOnly) {
+        reviewStats.leftAtCap += polish.length
+        log(`   · ${task.id}: ${mode} PASS · the implementer ${fix ? fix.status : 'died'} on ${polish.length} minor/nit finding(s) — left for the user`)
+        return out({ verdict: 'PASS', advisory: left(polish), summary: `implementer ${fix ? fix.status : 'died'} during a minor/nit-only ${mode} fix — ${polish.length} finding(s) left for the user` })
+      }
+      return out({ verdict: 'FAIL', advisory: left(polish), summary: `implementer ${fix ? fix.status : 'died'} during ${mode} fix` })
     }
+    polished += polish.length
     if (range) Object.assign(range, reviewRange(fix, range))
     const fixCommits = ((fix.commits || []).map(asSha)).filter(Boolean)
     fixed = range
-      ? { from: fixFrom, head: range.headSha, findings: gate }
-      : { from: asSha(fix.startSha) || (fixCommits[0] ? `${fixCommits[0]}^` : null), head: asSha(fix.headSha) || fixCommits[fixCommits.length - 1] || null, findings: gate }
+      ? { from: fixFrom, head: range.headSha, findings: toFix }
+      : { from: asSha(fix.startSha) || (fixCommits[0] ? `${fixCommits[0]}^` : null), head: asSha(fix.headSha) || fixCommits[fixCommits.length - 1] || null, findings: toFix }
     recordTouched(task, fix)
 
-    if (mode !== 'spec' && personas.length > 1) {
+    if (polishOnly || (mode !== 'spec' && personas.length > 1)) {
       guardChecks.checked++
-      const g = await agentT(guardPrompt(task, gate, fix, fixed, range, attempt + 1), {
+      const g = await agentT(guardPrompt(task, toFix, fix, fixed, range, attempt + 1, polishOnly ? (repoCfg(task.repo) || {}).check || null : null), {
         label: `guard:${task.id}#${attempt + 1}`,
         phase: phaseName,
         model: 'sonnet',
         agentType: pluginAgent('reviewer'),
         schema: GUARD_SCHEMA,
       })
-      emit('guard', { task: task.id, stage: mode, round: attempt + 1, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : 'guard died — failing safe to the full panel' })
+      emit('guard', { task: task.id, stage: mode, round: attempt + 1, polishOnly, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : 'guard died — failing safe to the full panel' })
       if (g && g.decision === 'PASS') {
         guardChecks.passed++
-        log(`   · ${task.id}: guard verified the fix — quality panel NOT re-run${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
-        return {
-          verdict: 'PASS',
-          findings,
-          advisory,
-          summary:
-            `${gate.length} blocking finding(s) fixed; guard verified the fix — panel not re-run` +
-            (advisory.length ? ` · ${advisory.length} advisory note(s) recorded (minor/nit — reported, no rework)` : ''),
-        }
+        log(`   · ${task.id}: guard verified the fix — ${mode} panel NOT re-run${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
+        const what = [gate.length ? `${gate.length} blocking finding(s)` : '', polish.length ? `${polish.length} minor/nit finding(s)` : ''].filter(Boolean).join(' and ')
+        return out({ verdict: 'PASS', advisory: harnessNotes, summary: `${what} fixed; guard verified the fix — panel not re-run` })
       }
       guardChecks.reReviewed++
       log(`   · ${task.id}: guard → RE_REVIEW${g && g.reason ? ` — ${g.reason.slice(0, 140)}` : g ? '' : ' (guard died — failing safe to the full panel)'}`)
@@ -4900,46 +4914,59 @@ async function runFast(task, resolved, range, early) {
     reviewStats.stages++
     const { reviews, unavailable } = rounds[mode]
     if (unavailable) {
-      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, advisory: 0, round: 0 })
+      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: 0 })
       return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${unavailable.map((p) => p.name).join(', ')} returned nothing, ${REVIEWER_RETRIES + 1} time(s)` }
     }
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: 0 })
+      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, polish: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: 0 })
     stages[mode] = { reviews, findings: reviews.flatMap((r) => (r.v.findings || []).map((f) => ({ ...f, persona: r.persona }))) }
   }
-  const checked = await parallel(['spec', 'quality'].map((mode) => () => verifyFindings(task, mode, stages[mode].findings.filter(isGating), range, 0, mode === 'spec' ? 'Spec review' : 'Quality review')))
+  const fixable = (mode) => stages[mode].findings.filter((f) => isGating(f) || isPolish(f))
+  const checked = await parallel(['spec', 'quality'].map((mode) => () => verifyFindings(task, mode, fixable(mode), range, 0, mode === 'spec' ? 'Spec review' : 'Quality review')))
   const gates = {}
+  const polishes = {}
   for (const [i, mode] of ['spec', 'quality'].entries()) {
-    const c = checked[i] || { kept: stages[mode].findings.filter(isGating), rejected: [] }
+    const c = checked[i] || { kept: fixable(mode), rejected: [] }
     overturned.push(...c.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
     const voidFails = stages[mode].reviews.filter((r) => r.v.verdict === 'FAIL' && !(r.v.findings || []).length)
-    gates[mode] = c.kept.concat(voidFails.map((r) => ({ severity: 'major', file: '?', line: 0, issue: `${r.persona} returned FAIL without any finding — unverifiable, treated as blocking: ${r.v.summary || '(no summary given)'}`, persona: r.persona })))
-    stages[mode].advisory = stages[mode].findings.filter((f) => !isGating(f))
+    gates[mode] = c.kept.filter(isGating).concat(voidFails.map((r) => ({ severity: 'major', file: '?', line: 0, issue: `${r.persona} returned FAIL without any finding — unverifiable, treated as blocking: ${r.v.summary || '(no summary given)'}`, persona: r.persona })))
+    polishes[mode] = c.kept.filter(isPolish)
     reviewStats.gatingFindings += gates[mode].length
-    reviewStats.advisoryFindings += stages[mode].advisory.length
-    if (!gates[mode].length) reviewStats.passedFirstRound++
+    reviewStats.polishFindings += polishes[mode].length
+    if (!gates[mode].length && !polishes[mode].length) reviewStats.passedFirstRound++
   }
   const findings = stages.spec.findings.concat(stages.quality.findings)
-  const advisory = stages.spec.advisory.concat(stages.quality.advisory)
+  const followUps = findings.filter(isFollowUp)
   const gate = gates.spec.concat(gates.quality)
+  const polish = polishes.spec.concat(polishes.quality)
+  const toFix = gate.concat(polish)
+  const polishOnly = !gate.length && polish.length > 0
   const specGated = gates.spec.length > 0
-  if (!gate.length) {
-    log(`   · ${task.id}: FAST PASS first round${advisory.length ? ` · ${advisory.length} advisory note(s), no rework` : ''}`)
-    return { verdict: 'PASS', findings, advisory, summary: `FAST: ${stages.spec.reviews.length + stages.quality.reviews.length} reviewer(s) passed the gate` }
+  if (!toFix.length) {
+    log(`   · ${task.id}: FAST PASS first round${followUps.length ? ` · ${followUps.length} follow-up(s) outside the change, for the tracker` : ''}`)
+    return { verdict: 'PASS', findings, advisory: [], followUps, polished: 0, summary: `FAST: ${stages.spec.reviews.length + stages.quality.reviews.length} reviewer(s) passed the gate` }
   }
-  log(`   · ${task.id}: FAST FAIL — ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}; one consolidated fix…`)
+  log(`   · ${task.id}: FAST ${gate.length ? `FAIL — ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` : `${polish.length} minor/nit finding(s)`}${gate.length && polish.length ? ` and ${polish.length} minor/nit` : ''}; one consolidated fix…`)
   const fixFrom = range.headSha
   reviewStats.fixDispatches++
-  noteGating(task, 'fast', 1, gate)
+  if (polishOnly) reviewStats.polishRounds++
+  noteGating(task, 'fast', 1, toFix)
   task.fixRounds = (task.fixRounds || 0) + 1
-  const fix = await dispatchImpl(task, gate, resolved || [], `fix:${task.id}:fast#1`, 'fast')
-  if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT')
-    return { verdict: 'FAIL', blocked: true, specGated, findings, advisory, summary: `implementer ${fix ? fix.status : 'died'} during the FAST fix` }
+  const fix = await dispatchImpl(task, toFix, resolved || [], `fix:${task.id}:fast#1`, 'fast')
+  if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
+    if (polishOnly) {
+      reviewStats.leftAtCap += polish.length
+      log(`   · ${task.id}: FAST PASS · the implementer ${fix ? fix.status : 'died'} on ${polish.length} minor/nit finding(s) — left for the user`)
+      return { verdict: 'PASS', findings, advisory: polish, followUps, polished: 0, summary: `FAST: implementer ${fix ? fix.status : 'died'} during a minor/nit-only fix — ${polish.length} finding(s) left for the user` }
+    }
+    return { verdict: 'FAIL', blocked: true, specGated, findings, advisory: [], followUps, summary: `implementer ${fix ? fix.status : 'died'} during the FAST fix` }
+  }
+  const advisory = []
   Object.assign(range, reviewRange(fix, range))
   recordTouched(task, fix)
-  const fixed = { from: fixFrom, head: range.headSha, findings: gate }
+  const fixed = { from: fixFrom, head: range.headSha, findings: toFix }
   guardChecks.checked++
-  const g = await agentT(guardPrompt(task, gate, fix, fixed, range, 1, (repoCfg(task.repo) || {}).check || null), {
+  const g = await agentT(guardPrompt(task, toFix, fix, fixed, range, 1, (repoCfg(task.repo) || {}).check || null), {
     label: `guard:${task.id}:fast`,
     phase: 'Quality review',
     model: 'sonnet',
@@ -4950,10 +4977,11 @@ async function runFast(task, resolved, range, early) {
   if (g && g.decision === 'PASS') {
     guardChecks.passed++
     log(`   · ${task.id}: FAST — the guard verified the fix${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
-    return { verdict: 'PASS', findings, advisory, summary: `FAST: ${gate.length} blocking finding(s) fixed in one round; the guard verified the fix` }
+    const what = [gate.length ? `${gate.length} blocking finding(s)` : '', polish.length ? `${polish.length} minor/nit finding(s)` : ''].filter(Boolean).join(' and ')
+    return { verdict: 'PASS', findings, advisory, followUps, polished: polish.length, summary: `FAST: ${what} fixed in one round; the guard verified the fix` }
   }
   guardChecks.reReviewed++
-  return { verdict: 'FAIL', specGated, findings, advisory, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
+  return { verdict: 'FAIL', specGated, findings, advisory, followUps, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
 }
 function raiseAfterBuild(task, impl, early, authChange) {
   if (task.policySource === 'default' || POLICY_CFG.allowBelowFloor) return
@@ -5182,6 +5210,7 @@ async function runTask(task) {
   }
 
   const advisory = precheckAdvisory.concat(spec.advisory || [], quality.advisory || [])
+  const followUps = (spec.followUps || []).concat(quality.followUps || [])
 
   let landedHead = range.headSha
   if (task.lane === 'worktree') {
@@ -5194,7 +5223,7 @@ async function runTask(task) {
     if (!landedHead) log(`⚠ ${task.id}: no run branch head for this landing — the lane tip ${range.headSha || ''} is never pushed in its place; the next landing's ship (or the terminal slot) pushes it`)
   }
 
-  return { id: task.id, repo: task.repo, status: impl.status, impl, prUrl: impl.prUrl, review: quality, advisory, runBranch: task.runBranch || task.branch, headSha: landedHead, range: { ...range }, ...(verifiedPrior ? { verifiedPrior } : {}) }
+  return { id: task.id, repo: task.repo, status: impl.status, impl, prUrl: impl.prUrl, review: quality, advisory, followUps, runBranch: task.runBranch || task.branch, headSha: landedHead, range: { ...range }, ...(verifiedPrior ? { verifiedPrior } : {}) }
 }
 
 if (harnessContextReady) await harnessContextReady
@@ -6441,7 +6470,7 @@ async function terminalSlot(repo) {
   const terminal = await runReviewStage(ft, 'terminal', panelFor(repo, 'terminal'), 'Terminal review', [], null)
   if (terminal.verdict === 'UNAVAILABLE') return { id: ft.id, repo, gateStep: true, status: 'REVIEWERS_UNAVAILABLE', review: terminal }
   if (terminal.verdict !== 'PASS')
-    return { id: ft.id, repo, gateStep: true, status: 'TERMINAL_REVIEW_FAILED', review: terminal, advisory: terminal.advisory }
+    return { id: ft.id, repo, gateStep: true, status: 'TERMINAL_REVIEW_FAILED', review: terminal, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   const gateCfg = gateOf(repo)
   const pseudo = { id: `${repo}:gate`, ticket: repoRef[repo].ticket, branch: repoRef[repo].branch, repo }
   const hits = gateHits(repo)
@@ -6464,7 +6493,7 @@ async function terminalSlot(repo) {
   const lockId = `g${fnv1a(`${journal.session}:${repo}:${shipGen}`)}`
   if (noPush && !applies) {
     emit('terminal', { repo, verdict: 'PASS' })
-    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate: null, gateApplies: applies, reason: noPush, advisory: terminal.advisory }
+    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate: null, gateApplies: applies, reason: noPush, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   }
   const dispatchGate = (label) =>
     agentT(gatePrompt(pseudo, gateCfg, hits, landedHere, skip ? { noPush: skip.why } : { draftPrUrl: ship && ship.prUrl && ship.draft !== false ? ship.prUrl : '', readyPrUrl: ship && ship.prUrl && ship.draft === false ? ship.prUrl : '', marker, lock: gateLockScripts(repo, lockId), model: modelLines(repo), evidence: runtimeEvidence.get(repo) || '' }), {
@@ -6487,10 +6516,10 @@ async function terminalSlot(repo) {
   const failed = !gate || gate.status === 'BLOCKED' || gate.status === 'NEEDS_CONTEXT' || gate.status === 'DONE_PENDING_GATE'
   if (failed && gate && (gate.failedStep === 'push' || gate.failedStep === 'pr' || gate.failedStep === 'lock')) {
     emit('terminal', { repo, verdict: 'PASS' })
-    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush || `the ${gate.failedStep} step failed: ${gate.summary || gate.concerns || '(no detail)'}`, advisory: terminal.advisory }
+    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush || `the ${gate.failedStep} step failed: ${gate.summary || gate.concerns || '(no detail)'}`, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   }
   emit('terminal', { repo, verdict: 'PASS' })
-  if (!failed && noPush) return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush, advisory: terminal.advisory }
+  if (!failed && noPush) return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   if (!failed) {
     const st = shipStateOf(repo)
     st.draft = false
@@ -6499,7 +6528,7 @@ async function terminalSlot(repo) {
     for (const d of doneTasks) if (d.repo === repo) st.pushedIds.add(d.id)
     sealsInFlight.push(sealMarker(repo, marker))
   }
-  return { id: pseudo.id, repo, gateStep: true, status: failed ? 'GATE_FAILED' : gate.status, gate, gateApplies: applies, prUrl: gate && gate.prUrl, advisory: terminal.advisory }
+  return { id: pseudo.id, repo, gateStep: true, status: failed ? 'GATE_FAILED' : gate.status, gate, gateApplies: applies, prUrl: gate && gate.prUrl, advisory: terminal.advisory, followUps: terminal.followUps || [] }
 }
 
 function fenceHeld() {
@@ -7196,6 +7225,10 @@ const finalJournalDone = (async () => {
 })()
 const contextQuestionsForLedger = (contextResolves.questions || []).map((q) => ({ task: q.task, question: q.question, resolvedBy: q.resolvedBy }))
 const advisoryForLedger = allResults.flatMap((r) => (r.advisory || []).map((f) => noteOf(r, f)))
+const followUpNotes = allResults
+  .flatMap((r) => (r.followUps || []).map((f) => noteOf(r, f)))
+  .filter((n, i, all) => all.findIndex((m) => m.task === n.task && m.where === n.where && m.issue === n.issue) === i)
+reviewStats.followUps = followUpNotes.length
 const learningSignals = () => [
   replans || learnings.length ? `${replans} replan(s), ${learnings.length} learning(s)` : '',
   reviewStats.fixDispatches ? `${reviewStats.fixDispatches} fix round(s)` : '',
@@ -7213,7 +7246,7 @@ const learningSignals = () => [
 const learningDigest = (signals) => `
 ## Work from this run's logs
 - Why this run is worth learning from: ${signals.length ? signals.join('; ') : '(no signal: a full pass was asked for)'}
-${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
+${gatingLog.length ? `- Findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
 - The design spec and the plan are design artifacts, not docs that follow code: where the code now disagrees with one, say so in the report and leave the file as it is.
 `
 let harnessLearning = null
@@ -7253,6 +7286,7 @@ if (execute) {
     replans,
     waves,
     advisoryNotes: advisoryForLedger,
+    followUps: followUpNotes,
     halt,
     telemetry: { totalOutputTokens: spentTokens(), runOutputTokens: runSpent(), steps: telemetry },
   }, 'ledger')
@@ -7333,10 +7367,10 @@ const draftPrs = draftPrsOf()
 if (ungatedRepos.length) log(`⚠ ${ungatedRepos.length} repo(s) landed work their terminal slot never gated: ${ungatedRepos.map((r) => `${r}${draftPrs[r] ? ` (draft PR ${draftPrs[r]})` : shipState[r] && shipState[r].draft === false && shipState[r].prUrl ? ` (its PR ${shipState[r].prUrl} is ready but lacks what landed after its gate)` : ''}${ungatedReasons[r] ? ` (${ungatedReasons[r]} — push it by hand)` : ''}`).join(', ')} — re-invoke the project to drain and gate`)
 log(
   `■ done: ${allResults.filter((r) => !r.gateStep && ok(r)).length} · needs-attention: ${openResults.length}${recovered.length ? ` (+${recovered.length} recovered after a replan)` : ''}${stillRunning.length ? ` · still running: ${stillRunning.length}` : ''} · blocked (never ran): ${blocked.length} · absorbed: ${alreadyDone.length} · ` +
-    `waves: ${waves} · advisory (not reworked): ${advisoryNotes.length} · ` +
+    `waves: ${waves} · ${advisoryNotes.length ? `left for a person: ${advisoryNotes.length} · ` : ''}${followUpNotes.length ? `follow-ups to file: ${followUpNotes.length} · ` : ''}` +
     `context-Qs: ${contextResolves.asked} (${contextResolves.answered} answered by a scout, ${contextResolves.escalated} escalated) · ` +
     `guard: ${guardChecks.passed}/${guardChecks.checked} fix(es) passed without a panel re-run · ` +
-    `review: ${reviewStats.passedFirstRound}/${reviewStats.stages} stage(s) passed first round, ${reviewStats.fixDispatches} fix dispatch(es), ${reviewStats.gatingFindings} gating / ${reviewStats.advisoryFindings} advisory finding(s) · ` +
+    `review: ${reviewStats.passedFirstRound}/${reviewStats.stages} stage(s) passed first round, ${reviewStats.fixDispatches} fix dispatch(es) (${reviewStats.polishRounds} minor/nit only), ${reviewStats.gatingFindings} blocker/major / ${reviewStats.polishFindings} minor/nit finding(s) fixed${reviewStats.leftAtCap ? `, ${reviewStats.leftAtCap} left at the cap` : ''} · ` +
     `precheck: ${precheckStats.failed}/${precheckStats.checked} caught before the panel${precheckStats.unrunnable ? ` (${precheckStats.unrunnable} could not run: skipped, not passed)` : ''} · verifier overturned ${reviewStats.overturnedFindings} finding(s) · ` +
     `routing: ${Object.entries(routingStats.byModel).map(([m, n]) => `${m}×${n}`).join(' ') || '—'}, ${routingStats.escalations} escalation(s), ${routingStats.fallbacks} fallback(s) · ` +
     `replans: ${replans} · ${fmtTok(runSpent())} output tok this run`
@@ -7364,6 +7398,7 @@ return finalResult({
   resumedLanded,
   deferred: deferredSummary(deferred),
   advisoryNotes,
+  followUps: followUpNotes,
   ungatedRepos,
   ungatedReasons,
   contract,
@@ -7419,4 +7454,4 @@ return finalResult({
           ? `Run ledger written at ${harnessLearning.ledger.path} (no PR this run, so no crystallize).`
           : ''),
 })
-// grimoire engine build · source sha256 9293631aac91ea49d20c9b7659c206f10f430033dae20ad28614d94851a04970 · do not edit: scripts/build-engine.mjs
+// grimoire engine build · source sha256 a1f698fe149db705f8e576d99b1ad05d6c70d37ee85e8b4ed9a53823598b66d4 · do not edit: scripts/build-engine.mjs

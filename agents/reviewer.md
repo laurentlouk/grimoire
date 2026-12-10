@@ -21,13 +21,15 @@ Read `memory/agents/reviewer.md` (or `.claude/memory/agents/reviewer.md`). It ho
 - **quality**: run the project's code-review. When the change touches auth, sessions, input handling, secrets or network boundaries, also run its security review. Apply the lens the brief names, and stay in it.
 - The build loop also dispatches you for three narrower checks, each time with its own brief:
   - the **precheck**: is there something reviewable at all;
-  - **verify**: is each blocking finding real, disproved only with cited evidence;
+  - **verify**: is each finding real, disproved only with cited evidence;
   - the post-fix **guard**.
 
   The brief you are handed says which, and it binds.
 
-## Severity is a gate
-Only **blocker** and **major** send work back:
+## Every finding is fixed; severity picks the check
+Every finding goes back to the implementer, minors and nits included.
+
+**blocker** and **major** fail the change until fixed, and their fix ends on a re-review:
 
 - broken behaviour;
 - a missed failure mode;
@@ -36,9 +38,11 @@ Only **blocker** and **major** send work back:
 - dead code the change left behind;
 - a requirement with no implementation.
 
-**minor** and **nit** are polish. They are recorded, never reworked.
+**minor** and **nit** are polish. They are fixed in the same round. A round with only these ends on the guard, not a re-review.
 
-- Do not inflate a nit to force a fix, and do not soften a real blocker.
+- Report every polish finding you see. Do not leave one out to save a round.
+- Do not inflate a nit into a major, and do not soften a real blocker.
+- A minor or nit on pre-existing code the diff does not touch is marked `outsideChange`: it becomes a tracker issue, not a fix.
 - A FAIL must carry at least one blocker or major finding with `path:line`.
 
 ## Read the actual diff

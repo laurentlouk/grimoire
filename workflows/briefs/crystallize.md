@@ -20,7 +20,7 @@ When a PR in the header lives in this same repo and is not merged yet, merge its
 - the directories holding the loop's briefs, personas and memory;
 - the replanner's learnings;
 - the NEEDS_CONTEXT questions (each a candidate ROAST MISS);
-- the advisory-finding count;
+- the count of advisory notes left for a person (a minor or nit the fix rounds could not clear, a repeated footprint precheck);
 - whether the run halted.
 
 Its last section, **Work from this run's logs**, says why this run is worth learning from, and lists the findings its fixes answered.

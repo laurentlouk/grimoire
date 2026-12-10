@@ -409,7 +409,7 @@ try {
   has(/sign commits before launching/, 'a {text, repos} learning shows its text')
   has(/https:\/\/example\.invalid\/pr\/7 \(draft\)/, 'the overview tags the draft PR')
   ok(!/\{"label"/.test(text) && !/\{"task"/.test(text) && !/\{"repo"/.test(text), 'no new event type falls back to its raw JSON')
-  has(/quality · break-it → FAIL \(gating 1, advisory 0, round 0\) · discarded: a spec fix moved the head, not counted/, 'a discarded review round reads as discarded, with its reason')
+  has(/quality · break-it → FAIL \(gating 1, minor\/nit 0, round 0\) · discarded: a spec fix moved the head, not counted/, 'a discarded review round reads as discarded, with its reason')
   // the journal's causes, on the page
   has(/site → BLOCKED: the orders table has no owner column/, "a settle that did not land: its reason after its status")
   ok(/site → DONE/.test(text) && !/site → DONE:/.test(text), 'a landed settle has no reason: it reads as before')

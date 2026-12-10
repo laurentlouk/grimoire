@@ -16,8 +16,10 @@
 //  Everything stack-specific reaches the script through args.repos.
 //
 //  What it locks down:
-//    • the SEVERITY GATE — blocker/major sends a task back, minor/nit never does
-//      (a rework round costs a full opus dispatch)
+//    • EVERY FINDING IS FIXED — blocker, major, minor and nit all go back to the
+//      implementer; severity decides how the fix is checked (a round with a
+//      blocker/major ends on a re-review, a minor/nit-only round on the guard); a
+//      minor left at the fix cap goes to the user, one outside the change is a follow-up
 //    • a FAIL with no findings is unverifiable, so it still gates
 //    • the REVIEW RANGE is handed to reviewers, and advances after each fix
 //    • non-SHA `commits` (e.g. commit messages) degrade to self-discovery rather
@@ -145,22 +147,138 @@ const FIX_OK = { status: 'DONE', summary: 'fixed', commits: ['ccccccc'], headSha
 const V = (verdict, findings = []) => ({ verdict, findings, summary: verdict })
 const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x/y/pull/1' }
 
-// ══════════════ A · a nit-only FAIL must NOT buy a rework round (terminal stage) ══════════════
+// ══════════════ A · a nit-only FAIL is FIXED, and the guard alone checks the fix (terminal stage) ══════════════
+// Every finding is fixed, minors and nits included. Severity decides how the fix is checked: a round that
+// carried only minor/nit findings ends on the cheap guard, never on a re-review of the panel.
 {
-  const { result, calls } = await run('A · nit-only FAIL in the terminal sweep → PASS, no rework', [APP_TASK],
+  const { result, calls } = await run('A · nit-only FAIL in the terminal sweep → one fix, the guard checks it, no re-review', [APP_TASK],
     (label) => {
       if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) return { decision: 'PASS', reason: 'the name is fixed in the diff' }
       if (label.startsWith('gate:')) return GATE_OK
       if (label.startsWith('spec-hawk')) return V('PASS')
       if (label.startsWith('app-store')) return V('FAIL', [{ severity: 'nit', file: 'a.ts', line: 3, issue: 'naming' }])
       return V('PASS')
     })
-  ok(!calls.some((c) => c.label.startsWith('fix:')), 'no fix dispatch was made for a nit-only FAIL')
+  const fixes = calls.filter((c) => c.label.startsWith('fix:'))
+  ok(fixes.length === 1, 'a nit-only FAIL buys one fix dispatch')
+  ok(fixes.length === 1 && /\[nit · [^\]]+\] a\.ts:3 — naming/.test(fixes[0].prompt), 'the fix brief carries the nit')
+  ok(calls.filter((c) => c.label.startsWith('guard:')).length === 1, 'the guard checks the nit-only fix')
+  ok(calls.filter((c) => c.label.startsWith('app-store')).length === 1, 'the sweep ran exactly once (no re-review round for a nit-only fix)')
   ok(result.done.length === 1 && result.done[0].status === 'DONE', 'task landed DONE')
-  ok(result.advisoryNotes.length === 1 && result.advisoryNotes[0].severity === 'nit', 'the terminal nit is reported in advisoryNotes')
-  ok(result.advisoryNotes[0].issue === 'naming' && result.advisoryNotes[0].where === 'a.ts:3', 'advisory note carries persona/where/issue')
-  ok(calls.filter((c) => c.label.startsWith('app-store')).length === 1, 'the sweep ran exactly once (no re-review round)')
-  ok(result.prs.length === 1, 'the nit did not hold the PR')
+  ok(result.advisoryNotes.length === 0, 'a fixed nit is not left for a person to triage')
+  ok(result.prs.length === 1, 'the PR opened')
+}
+
+// ══════════════ A2 · a minor in a ONE-reviewer quality core: fixed, the guard checks it, no re-review ══════════════
+{
+  const { result, calls } = await run('A2 · 1-reviewer core: minor → fix → guard PASS, NO re-review', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) return { decision: 'PASS', reason: 'addressed' }
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('spec-hawk')) return V('PASS')
+      if (label.startsWith('break-it')) return V('PASS', [{ severity: 'minor', file: 'x.ts', line: 7, issue: 'error message names the wrong flag' }])
+      return V('PASS')
+    })
+  const fixes = calls.filter((c) => c.label.startsWith('fix:PROJ-900:quality'))
+  ok(fixes.length === 1 && /\[minor · [^\]]+\] x\.ts:7 — error message names the wrong flag/.test(fixes[0].prompt), 'a minor on a PASS verdict still buys one fix carrying it')
+  ok(calls.filter((c) => c.label.startsWith('guard:PROJ-900')).length === 1, 'the guard runs even for a one-reviewer stage when the round carried only polish')
+  ok(calls.filter((c) => c.label.startsWith('break-it:PROJ-900')).length === 1, 'the reviewer is not paid again for a minor-only fix')
+  const guard = calls.find((c) => c.label.startsWith('guard:PROJ-900'))
+  ok(!!guard && /diff bbbbbbb\.\.ccccccc/.test(guard.prompt) && /x\.ts:7/.test(guard.prompt), "the guard reads the fix's own diff and the minor it answered")
+  ok(result.done.length === 1 && result.advisoryNotes.length === 0, 'landed, nothing left to triage')
+}
+
+// ══════════════ A3 · a minor in the SPEC stage is fixed and guard-checked too ══════════════
+{
+  const { result, calls } = await run('A3 · spec stage: minor → fix → guard PASS', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) return { decision: 'PASS', reason: 'addressed' }
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('spec-hawk')) return V('PASS', [{ severity: 'minor', file: 'README.md', line: 2, issue: 'the usage line misses the new flag' }])
+      return V('PASS')
+    })
+  ok(calls.filter((c) => c.label.startsWith('fix:PROJ-900:spec')).length === 1, 'the spec minor buys one fix')
+  ok(calls.filter((c) => c.label.startsWith('spec-hawk:PROJ-900')).length === 1, 'the spec hawk is not re-run for it')
+  ok(calls.some((c) => c.label.startsWith('guard:PROJ-900')), 'the guard checks the spec fix')
+  ok(result.done.length === 1, 'landed')
+}
+
+// ══════════════ A4 · a major and a nit in one round: ONE fix carries both, and it ends on a re-review ══════════════
+{
+  let round = 0
+  const { result, calls } = await run('A4 · major + nit → one fix carrying both → re-review', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) throw new Error('a round that carried a major ends on a re-review in a one-reviewer stage')
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('spec-hawk')) return V('PASS')
+      if (label.startsWith('break-it:PROJ-900')) {
+        round++
+        return round === 1 ? V('FAIL', [{ severity: 'major', file: 'x.ts', line: 1, issue: 'race' }, { severity: 'nit', file: 'x.ts', line: 2, issue: 'typo' }]) : V('PASS')
+      }
+      return V('PASS')
+    })
+  const fixes = calls.filter((c) => c.label.startsWith('fix:PROJ-900'))
+  ok(fixes.length === 1, 'one fix round, not two')
+  ok(fixes.length === 1 && /\[major · [^\]]+\] x\.ts:1 — race/.test(fixes[0].prompt) && /\[nit · [^\]]+\] x\.ts:2 — typo/.test(fixes[0].prompt), 'the fix carries the major AND the nit')
+  ok(calls.filter((c) => c.label.startsWith('break-it:PROJ-900')).length === 2, 'the round ends on a re-review of the lens that failed')
+  ok(result.done.length === 1 && result.advisoryNotes.length === 0, 'landed, nothing left over')
+}
+
+// ══════════════ A5 · a minor the fix rounds never clear goes to the user at the cap, never fails the task ══════════════
+{
+  const { result, calls } = await run('A5 · minor still there after 3 fix rounds → PASS, left for the user', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) return { decision: 'RE_REVIEW', reason: 'the wording is still wrong' }
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('spec-hawk')) return V('PASS')
+      if (label.startsWith('break-it:PROJ-900')) return V('PASS', [{ severity: 'minor', file: 'x.ts', line: 7, issue: 'the wording' }])
+      return V('PASS')
+    })
+  ok(calls.filter((c) => c.label.startsWith('fix:PROJ-900:quality')).length === 3, 'three fix rounds, the cap')
+  ok(calls.filter((c) => c.label.startsWith('break-it:PROJ-900')).length === 4, 'each guard RE_REVIEW re-ran the lens')
+  ok(result.done.length === 1 && result.done[0].status === 'DONE', 'a minor left at the cap does not fail the task')
+  ok(result.advisoryNotes.length === 1 && result.advisoryNotes[0].where === 'x.ts:7' && result.advisoryNotes[0].issue === 'the wording', 'the minor left at the cap goes to the user')
+}
+
+// ══════════════ A6 · a minor on code the change does not touch is a follow-up, not a fix ══════════════
+{
+  const { result, calls } = await run('A6 · minor outside the change → no fix, filed as a follow-up', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) throw new Error('a finding outside the change is not fixed in this change')
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) return V('PASS', [{ severity: 'minor', file: 'old/legacy.ts', line: 40, issue: 'an old helper swallows its error', outsideChange: true }])
+      return V('PASS')
+    })
+  ok(!calls.some((c) => c.label.startsWith('fix:')), 'no fix dispatch for a finding outside the change')
+  ok(result.done.length === 1, 'landed')
+  ok(Array.isArray(result.followUps) && result.followUps.length === 1 && result.followUps[0].where === 'old/legacy.ts:40', 'it comes back as a follow-up to file in the tracker')
+  ok(result.advisoryNotes.length === 0, 'and it is not parked as an advisory note')
+}
+
+// ══════════════ A7 · a polish-only fix that could not be done goes to the user; it never fails reviewed code ══════════════
+{
+  const { result, calls } = await run('A7 · nit → fix BLOCKED → PASS, the nit left for the user', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return { status: 'BLOCKED', summary: 'the wording is a product call' }
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) return V('PASS', [{ severity: 'nit', file: 'x.ts', line: 9, issue: 'wording' }])
+      return V('PASS')
+    })
+  ok(calls.filter((c) => c.label.startsWith('fix:PROJ-900')).length === 1, 'the fix was tried')
+  ok(result.done.length === 1, 'the task still landed')
+  ok(result.advisoryNotes.length === 1 && result.advisoryNotes[0].where === 'x.ts:9', 'the nit it could not fix goes to the user')
 }
 
 // ══════════════ B · a blocker DOES gate; guard RE_REVIEW re-runs the panel on the ADVANCED range ══════════════

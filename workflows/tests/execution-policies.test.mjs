@@ -185,6 +185,21 @@ const FIX = (head = 'bbbbbbb') => ({ status: 'DONE', summary: 'fixed', commits: 
   eq([result.done.length, result.policies.fast.passed, result.policies.fast.escalated], [1, 1, 0], 'lands as a FAST pass')
 }
 
+// ── 9b. FAST: a round with only a minor and a nit still buys the one fix, and the guard checks it ──
+{
+  const { result, labels, prompt } = await run('FAST: minor + nit only → one fix, guard PASS, lands', [S('PROJ-1', ['src/a.ts'])], by({
+    'spec-hawk:PROJ-1': { verdict: 'PASS', findings: [FINDING('nit', 'src/a.ts', 'the help text says colour and color')], summary: 'PASS' },
+    'break-it:PROJ-1': VF(FINDING('minor', 'src/a.ts', 'the error names the wrong flag')),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': GUARD('PASS'),
+  }), { args: ARGS({ policy: 'fast', repos: [{ ...API, check: 'npm test -- --changed' }] }) })
+  eq(labels.filter((l) => l.startsWith('fix:')), ['fix:PROJ-1:fast#1'], 'one fix dispatch for the minor and the nit')
+  const fp = prompt('fix:PROJ-1:fast#1') || ''
+  ok(fp.includes('the help text says colour and color') && fp.includes('the error names the wrong flag'), 'the fix carries both')
+  ok((prompt('guard:PROJ-1:fast') || '').includes('npm test -- --changed'), "the guard checks it, with the repo's check")
+  eq([result.done.length, result.policies.fast.passed, (result.advisoryNotes || []).length], [1, 1, 0], 'lands as a FAST pass, nothing left to triage')
+}
+
 // ── 10. FAST: the guard says RE_REVIEW → STRICT on the same head, never re-implemented ──
 {
   const { result, labels, calls } = await run('FAST: guard RE_REVIEW escalates to STRICT in place', [S('PROJ-1', ['src/a.ts'])], by({

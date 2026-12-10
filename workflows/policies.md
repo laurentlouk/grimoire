@@ -121,8 +121,7 @@ A session has no terminal sweep. So `balanced` and `strict` add the terminal len
 In a session, `fast` may run its two lenses as one reviewer dispatch:
 
 - one review;
-- one fix round for blockers and majors, carrying every finding;
-- minors to the PR description;
+- one fix round carrying every finding, minors and nits included;
 - no re-review after the fix.
 
 The session itself plays the guard: re-run the tests and check each finding against the fix's own diff. Anything still open, or a test weakened, escalates the same way: the full panel reviews the change as `strict`.

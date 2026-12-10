@@ -555,9 +555,11 @@ const RESOLVE_SCHEMA = {
   },
 }
 
-// Reviewer output. NOTE the severity contract the script enforces on top of this: only
-// `blocker`/`major` gate a task. `minor`/`nit` are collected, reported, and dropped — they
-// never trigger a rework round. See runReviewStage.
+// Reviewer output. NOTE the severity contract the script enforces on top of this: EVERY
+// finding goes back to the implementer, `minor`/`nit` included. Severity decides how the fix
+// is checked (a re-review, or the guard alone), and whether one left at the fix cap fails the
+// stage. `outsideChange`: a minor/nit on code the change does not touch, a follow-up for the
+// tracker instead of a fix. See runReviewStage.
 const VERDICT_SCHEMA = {
   type: 'object',
   required: ['verdict', 'summary'],
@@ -574,6 +576,7 @@ const VERDICT_SCHEMA = {
           issue: { type: 'string' },
           class: { type: 'string', description: 'the KIND of defect in kebab-case, the same name whenever the same mistake recurs (unescaped-terminal-output), never tied to this file' },
           check: { type: 'string', enum: ['lint', 'type', 'test', 'api', 'none'], description: 'the cheapest deterministic check that would have stopped it before review; none when only judgement can' },
+          outsideChange: { type: 'boolean', description: 'true ONLY when the finding is on pre-existing code the reviewed diff does not touch; it is then filed as a follow-up issue instead of fixed in this change' },
         },
       },
     },
@@ -603,7 +606,7 @@ const GUARD_SCHEMA = {
     decision: { type: 'string', enum: ['PASS', 'RE_REVIEW'] },
     reason: {
       type: 'string',
-      description: 'PASS: how each blocking finding was verified fixed in the diff. RE_REVIEW: which finding is unresolved, or what the fix touched that fresh panel eyes must see.',
+      description: 'PASS: how each finding was verified fixed in the diff. RE_REVIEW: which finding is unresolved, or what the fix touched that fresh panel eyes must see.',
     },
   },
 }
@@ -634,8 +637,8 @@ const PRECHECK_SCHEMA = {
   },
 }
 
-// The finding VERIFIER's verdicts — one per gating finding, in the order given. REJECTED is
-// only honoured with evidence: a reviewer's blocking finding is overturned by a cited
+// The finding VERIFIER's verdicts — one per finding a fix would answer, in the order given.
+// REJECTED is only honoured with evidence: a reviewer's finding is overturned by a cited
 // counter-fact, never by an opinion.
 const VERIFY_SCHEMA = {
   type: 'object',
@@ -959,7 +962,7 @@ ${prs.map((p) => `  - ${p.repo} — ${p.pr} (task ${p.id})`).join('\n')}
 ${learnings.length ? learnings.map((l) => `  - ${l}`).join('\n') : '  - (none)'}
 - NEEDS_CONTEXT questions implementers asked (candidate roast misses):
 ${contextQuestions.length ? contextQuestions.map((q) => `  - [${q.task}] ${q.question} (answered by ${q.resolvedBy || 'escalation'})`).join('\n') : '  - (none)'}
-- Advisory (minor/nit) findings not reworked: ${advisoryNotes.length - harnessNotes.length}
+- Advisory notes left for a person (a minor/nit the fix rounds could not clear, a repeated footprint precheck): ${advisoryNotes.length - harnessNotes.length}
 - Harness findings the terminal sweep routed to YOU instead of a product fix round (blocker/major on harness files — fix each in this PR, or say why not):
 ${harnessNotes.length ? harnessNotes.map((n) => `  - [${n.severity}${n.persona ? ` · ${n.persona}` : ''}] ${scrubPaths(n.where)} — ${n.issue}`).join('\n') : '  - (none)'}
 - ${halt ? `The run HALTED: ${halt.reason}` : 'The run drained the project.'}
@@ -1483,7 +1486,7 @@ ${resolved.map((r) => `- **Q:** ${r.question}\n  **A:** ${r.answer}`).join('\n')
   if (fixFindings && fixFindings.length)
     out += `
 
-## ↻ The review panel rejected the previous attempt — fix every item, then re-confirm:
+## ↻ The review panel returned these findings on the previous attempt — fix every item, minors and nits included, then re-confirm:
 ${fixFindings.map((f) => `- [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}${f.check === 'change' ? ' (if the work is already on the branch, return `landedBefore` instead of redoing it)' : ''}`).join('\n')}`
   return out
 }
@@ -1742,7 +1745,7 @@ function guardPrompt(task, gate, fix, fixed, range, round, check = null) {
   const path = shArg(repoAt(task.repo)) // absolute under a root: these lines run as given
   return `${brief('guard')}Task ${task.id} in \`${path}\` (branch ${task.branch || '(feature branch)'}).
 
-## The blocking findings the fix had to address
+## The findings the fix had to address
 ${gate.map((f) => `- [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}`).join('\n')}
 
 ## The fix (implementer's summary — verify it, never trust it)
@@ -1761,11 +1764,12 @@ git -C ${path} log --oneline ${BASE_BRANCH}..HEAD
 \`\`\``
   }${testIntegrityBlock(task, fixFrom, fixHead)}${check ? fastCheckBlock(check) : ''}${runBlock(task, `guard-r${round || 1}`, reviewedHead(task, range))}`
 }
-// FAST: the guard is the only check after the one fix, so the repo's own `check` command runs too.
+// FAST, or a round that carried only minor/nit findings: the guard is the only check after the
+// fix, so the repo's own `check` command runs too.
 function fastCheckBlock(check) {
   return `
 
-## The repo's check (FAST: no panel re-runs after this fix)
+## The repo's check (no panel re-runs after this fix)
 Run this ONCE, in your own worktree at the reviewed head (the "Running commands" block below), and report its exit status in your reason. A non-zero exit, or a command that cannot run, is RE_REVIEW:
 \`\`\`bash
 ${check}
@@ -1916,7 +1920,7 @@ ${repoGit(task.repo)} diff ${fixed.from}..${head}
       : ''
   return `${brief('verify')}Task ${task.id} in \`${repoPath(task.repo)}\` (branch ${task.branch || '(feature branch)'}) — ${mode} review. ${artifacts()}
 
-## The gating findings to verify (numbered — return one result per number)
+## The findings to verify (numbered — return one result per number)
 ${findings.map((f, i) => `${i + 1}. [${f.severity}${f.persona ? ` · ${f.persona}` : ''}] ${f.file || '?'}:${f.line || '?'} — ${f.issue}`).join('\n')}
 
 ## Task (verbatim — what the change had to do)
@@ -3671,13 +3675,21 @@ git -C ${path} worktree remove --force ${rel}     # when you are done, pass or f
 Nothing to run? Create nothing.`
 }
 
-// The severity contract: blocker/major GATE a task, minor/nit ride along as advisory.
-// A fix round costs a full implementation dispatch, so this predicate is what stops a
-// naming nit from buying one.
+// The severity contract: EVERY finding is fixed. Severity decides how the fix is checked.
+// blocker/major GATE: a round that carried one ends on a re-review (or, on a multi-lens quality
+// stage, the guard), and one still open when the fix rounds run out fails the stage. minor/nit
+// are POLISH: fixed in the same round, and a round that carried only polish ends on the guard,
+// never on a re-review. A polish finding still open at the cap goes to the user as an advisory
+// note; it never fails reviewed code.
 const GATING_SEVERITY = new Set(['blocker', 'major'])
 // A finding tagged `harness` (a terminal-sweep blocker/major on a harness file, routed to
 // crystallize) never gates the product branch, whatever its severity.
 const isGating = (f) => !(f && f.harness) && GATING_SEVERITY.has(String((f && f.severity) || '').toLowerCase())
+// A minor/nit on code the change does not touch is a FOLLOW-UP: filed in the tracker and named
+// in the PR, never fixed here. A blocker/major there still gates, as it always did.
+const isFollowUp = (f) => !!f && !f.harness && !isGating(f) && f.outsideChange === true
+// Polish the fix round carries: every other minor/nit.
+const isPolish = (f) => !!f && !f.harness && !isGating(f) && !isFollowUp(f)
 
 // What KIND of failure a settled result is. Only a CODE failure (a panel's gating findings, an
 // implementer that could not do the task, a structural defect the precheck caught) says the
@@ -5914,8 +5926,11 @@ const guardChecks = { checked: 0, passed: 0, reReviewed: 0 }
 // Review-loop telemetry: is the review strategy earning its cost?
 // `passedFirstRound / stages` is the waved-through rate; `fixDispatches` is the real
 // rework (each one a full opus dispatch); the finding split says whether reviewers
-// mostly produce gates (load-bearing) or advisory notes (candidates for slimming).
-const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFindings: 0, advisoryFindings: 0, verifyChecks: 0, overturnedFindings: 0, harnessRouted: 0 }
+// mostly produce gates or polish. Both are fixed: `polishRounds` counts the fix rounds that
+// carried only minor/nit findings (each checked by the guard alone), `leftAtCap` the polish the
+// fix rounds could not clear (advisory notes for a person), `followUps` the minor/nit findings
+// outside the change (tracker issues).
+const reviewStats = { stages: 0, passedFirstRound: 0, fixDispatches: 0, gatingFindings: 0, polishFindings: 0, polishRounds: 0, leftAtCap: 0, followUps: 0, verifyChecks: 0, overturnedFindings: 0, harnessRouted: 0 }
 // Every gating finding a fix was bought for: the learning step's digest reads them (harnessLearning.next).
 const gatingLog = []
 const noteGating = (task, stage, round, gate) => {
@@ -5926,11 +5941,11 @@ const noteGating = (task, stage, round, gate) => {
 const precheckStats = { checked: 0, failed: 0, fixDispatches: 0, exhausted: 0, advisory: 0, unrunnable: 0 }
 // Routing telemetry: what the selector chose, and what the engine had to correct.
 const routingStats = { byAgent: {}, byModel: {}, fallbacks: 0, escalations: 0 }
-const overturned = [] // gating findings the verifier REJECTED with evidence — reported, not reworked
+const overturned = [] // findings the verifier REJECTED with evidence — reported, not reworked
 
-// ── the finding VERIFIER: is each gating finding real before a fix is bought? ──
+// ── the finding VERIFIER: is each finding real before a fix is bought? ──
 // A false positive costs a full implementation dispatch AND can push the implementer into a
-// wrong change. One cheap dispatch checks every gating finding of the round against the code;
+// wrong change. One cheap dispatch checks every finding the round's fix would carry against the code;
 // a REJECTED finding counts only with cited evidence. A dead verifier keeps every finding
 // (fail safe to the reviewers). Synthesized findings (a FAIL with no finding) are not sent:
 // there is nothing concrete to verify.
@@ -5955,7 +5970,7 @@ async function verifyFindings(task, mode, findings, range, attempt, phaseName, f
   const rejected = findings.filter((_, i) => rejectedIdx.has(i)).map((f) => ({ ...f, overturnedBy: rejectedIdx.get(findings.indexOf(f)) }))
   reviewStats.overturnedFindings += rejected.length
   emit('verify', { task: task.id, stage: mode, round: attempt, confirmed: kept.length, overturned: rejected.length, reasons: rejected.map((f) => `${f.persona || '?'} ${f.file || '?'}:${f.line || '?'} — ${f.overturnedBy}`) })
-  if (rejected.length) log(`   · ${task.id}: verifier overturned ${rejected.length}/${findings.length} gating finding(s) with evidence — not reworked`)
+  if (rejected.length) log(`   · ${task.id}: verifier overturned ${rejected.length}/${findings.length} finding(s) with evidence — not reworked`)
   return { kept, rejected }
 }
 // One review round of a stage: every persona at once, then the personas that returned nothing
@@ -6001,8 +6016,8 @@ function discardRound(task, mode, round, why) {
   Promise.resolve(round)
     .then((r) => {
       for (const x of (r && r.reviews) || [])
-        emit('review', { task: task.id, stage: mode, persona: x.persona, verdict: x.v.verdict, gating: (x.v.findings || []).filter(isGating).length, advisory: (x.v.findings || []).filter((f) => !isGating(f)).length, round: 0, discarded: true, reason: why })
-      for (const p of (r && r.unavailable) || []) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, advisory: 0, round: 0, discarded: true, reason: why })
+        emit('review', { task: task.id, stage: mode, persona: x.persona, verdict: x.v.verdict, gating: (x.v.findings || []).filter(isGating).length, polish: (x.v.findings || []).filter((f) => !isGating(f)).length, round: 0, discarded: true, reason: why })
+      for (const p of (r && r.unavailable) || []) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: 0, discarded: true, reason: why })
     })
     .catch(() => {}) // nobody awaits a discarded round: its rejection must not go unhandled
 }
@@ -6043,15 +6058,17 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
   log(`   · ${task.id} (${task.repo}): ${mode} review — ${personas.length} reviewer(s)…`)
   let aggregate = null
   let fixed = null // {from, findings} of the latest fix: a re-review round checks it for weakened tests
+  let polished = 0 // minor/nit findings a fix round carried in this stage
+  const followUps = [] // minor/nit findings outside the change, each once
   for (let attempt = 0; attempt <= maxFix; attempt++) {
     const { reviews, unavailable } = attempt === 0 && first ? await first : await reviewRound(task, mode, personas, phaseName, range, attempt, '', fixed)
     if (unavailable) {
-      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, advisory: 0, round: attempt })
+      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: attempt })
       return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${unavailable.map((p) => p.name).join(', ')} returned nothing, ${REVIEWER_RETRIES + 1} time(s)` }
     }
 
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
+      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, polish: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: attempt })
     // the runtime verifier's summary is its evidence (what it ran, what it saw): the latest round's goes into the PR
     for (const r of reviews) if (mode === 'terminal' && r.persona === RUNTIME_NAME && str(r.v.summary)) runtimeEvidence.set(task.repo, trim(r.v.summary.trim(), 2500))
     for (const r of reviews) for (const c of findingClasses(r.v)) runClasses.set(c.class, (runClasses.get(c.class) || 0) + 1)
@@ -6066,16 +6083,20 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
       log(`   · ${task.id}: ${routedToHarness.length} blocking finding(s) on harness files routed to crystallize, not fixed on ${task.branch || 'the run branch'}: ${routedToHarness.map((f) => scrubPaths(f.file)).join(', ')}`)
       for (const f of routedToHarness) emit('harness-routed', { task: task.id, stage: mode, persona: f.persona, severity: f.severity, where: `${scrubPaths(f.file || '?')}:${f.line || '?'}` })
     }
-    // ── THE GATE: severity decides, not the verdict flag ──
-    // blocker/major → rework. minor/nit → advisory, reported, no rework (a fix round costs a
-    // full implementation dispatch, which a naming nit does not justify).
+    // ── THE GATE: every finding is fixed; severity decides how the fix is checked ──
+    // blocker/major GATE: the stage cannot pass while one is open, and a round that carried one
+    // ends on a re-review (or the multi-lens guard, below). minor/nit are POLISH: the same fix
+    // carries them, and a round that carried ONLY polish ends on the guard, never a re-review.
+    // A minor/nit on code the change does not touch is a follow-up for the tracker, never fixed here.
     // One exception, so the gate can't be talked past: a reviewer that returns FAIL with NO
     // findings at all gave us nothing to verify, so we cannot classify it as a nit — it gates,
     // carrying its summary as a synthesized major.
-    const checked = await verifyFindings(task, mode, findings.filter(isGating), range, attempt, phaseName, fixed, attempt === 0 ? tag : '')
+    for (const f of findings.filter(isFollowUp)) if (!followUps.some((u) => u.file === f.file && u.line === f.line && u.issue === f.issue)) followUps.push(f)
+    const checked = await verifyFindings(task, mode, findings.filter((f) => isGating(f) || isPolish(f)), range, attempt, phaseName, fixed, attempt === 0 ? tag : '')
     overturned.push(...checked.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
-    const gating = checked.kept
-    const advisory = findings.filter((f) => !isGating(f))
+    const gating = checked.kept.filter(isGating)
+    const polish = checked.kept.filter(isPolish)
+    const harnessNotes = findings.filter((f) => f.harness) // advisory notes tagged `harness`, for crystallize
     const voidFails = reviews.filter((r) => r.v.verdict === 'FAIL' && !(r.v.findings || []).length)
     const gate = gating.concat(
       voidFails.map((r) => ({
@@ -6086,41 +6107,58 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
         persona: r.persona,
       })),
     )
-    const softFails = reviews.filter((r) => r.v.verdict === 'FAIL' && (r.v.findings || []).length && !(r.v.findings || []).some(isGating))
-
-    aggregate = {
-      verdict: gate.length ? 'FAIL' : 'PASS',
-      findings,
-      ...(gate.length ? { gating: gate } : {}), // what failed it, verified (a stage out of fixes settles on them: settleReason)
-      advisory,
-      summary: gate.length
-        ? `${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` +
-          (advisory.length ? ` · ${advisory.length} advisory note(s) not gating` : '')
-        : `${reviews.length} reviewer(s) passed the gate` +
-          (advisory.length ? ` · ${advisory.length} advisory note(s) recorded (minor/nit — reported, no rework)` : '') +
-          (softFails.length ? ` · ${softFails.length} FAIL(s) carried only minor/nit findings and did NOT gate: ${softFails.map((r) => r.persona).join(', ')}` : ''),
-    }
+    const toFix = gate.concat(polish) // blocking first: what must be right before how polished it is
+    const polishOnly = !gate.length && polish.length > 0
+    // What a person still has to look at if the stage ends here: the harness notes, and the given
+    // polish (only ever left once the fix budget is spent, or the fix could not be made).
+    const left = (leftPolish) => harnessNotes.concat(leftPolish)
+    const out = (extra) => ({ findings, followUps: [...followUps], polished, ...extra })
     reviewStats.gatingFindings += gate.length
-    reviewStats.advisoryFindings += advisory.length
-    if (!gate.length) {
+    reviewStats.polishFindings += polish.length
+    aggregate = out({
+      verdict: gate.length ? 'FAIL' : 'PASS',
+      ...(gate.length ? { gating: gate } : {}), // what failed it, verified (a stage out of fixes settles on them: settleReason)
+      advisory: left(polish),
+      summary: gate.length
+        ? `${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` + (polish.length ? ` · ${polish.length} minor/nit finding(s) fixed in the same round` : '')
+        : polish.length
+          ? `${polish.length} minor/nit finding(s) still open after ${attempt} fix round(s), the cap — left for the user`
+          : `${reviews.length} reviewer(s) passed the gate` + (polished ? ` · ${polished} minor/nit finding(s) fixed` : '') + (followUps.length ? ` · ${followUps.length} follow-up(s) outside the change` : ''),
+    })
+    if (!toFix.length) {
       if (attempt === 0) reviewStats.passedFirstRound++
-      log(`   · ${task.id}: ${mode} PASS${advisory.length ? ` · ${advisory.length} advisory note(s), no rework` : ''}${softFails.length ? ` · ${softFails.length} nit-only FAIL(s) not gated` : ''}`)
+      log(`   · ${task.id}: ${mode} PASS${polished ? ` · ${polished} minor/nit finding(s) fixed` : ''}${followUps.length ? ` · ${followUps.length} follow-up(s) outside the change, for the tracker` : ''}`)
       return aggregate
     }
-    if (attempt === maxFix) break // out of fix budget — return this FAIL
+    if (attempt === maxFix) {
+      // Out of fix budget. An open blocker/major FAILS the stage; open polish goes to the user and
+      // never fails reviewed code.
+      if (polishOnly) {
+        reviewStats.leftAtCap += polish.length
+        log(`   · ${task.id}: ${mode} PASS · ${polish.length} minor/nit finding(s) still open after ${maxFix} fix round(s), the cap — left for the user`)
+      }
+      break
+    }
 
-    // Route ONLY the gating findings back to the SAME implementer. Advisory notes are
-    // deliberately withheld from the fix brief: including them re-imports exactly the
-    // rework this gate exists to prevent. They surface in the run summary instead.
-    log(`   · ${task.id}: ${mode} FAIL — ${aggregate.summary}; fix attempt ${attempt + 1}/${maxFix}…`)
+    // Route EVERY finding back to the SAME implementer: blocking first, then polish.
+    log(`   · ${task.id}: ${mode} ${gate.length ? `FAIL — ${aggregate.summary}` : `${polish.length} minor/nit finding(s) from ${[...new Set(polish.map((f) => f.persona))].join(', ')}`}; fix attempt ${attempt + 1}/${maxFix}…`)
     const fixFrom = range && range.headSha // HEAD before the fix — isolates the fix's own diff for the guard
     reviewStats.fixDispatches++
-    noteGating(task, mode, attempt + 1, gate)
+    if (polishOnly) reviewStats.polishRounds++
+    noteGating(task, mode, attempt + 1, toFix)
     task.fixRounds = (task.fixRounds || 0) + 1
-    const fix = await dispatchImpl(task, gate, resolved || [], `fix:${task.id}:${mode}#${attempt + 1}`, mode)
+    const fix = await dispatchImpl(task, toFix, resolved || [], `fix:${task.id}:${mode}#${attempt + 1}`, mode)
     if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
-      return { verdict: 'FAIL', findings, advisory, summary: `implementer ${fix ? fix.status : 'died'} during ${mode} fix` }
+      // A polish-only fix that could not be made leaves the code as the panel passed it: the
+      // polish goes to the user, and the task goes on.
+      if (polishOnly) {
+        reviewStats.leftAtCap += polish.length
+        log(`   · ${task.id}: ${mode} PASS · the implementer ${fix ? fix.status : 'died'} on ${polish.length} minor/nit finding(s) — left for the user`)
+        return out({ verdict: 'PASS', advisory: left(polish), summary: `implementer ${fix ? fix.status : 'died'} during a minor/nit-only ${mode} fix — ${polish.length} finding(s) left for the user` })
+      }
+      return out({ verdict: 'FAIL', advisory: left(polish), summary: `implementer ${fix ? fix.status : 'died'} during ${mode} fix` })
     }
+    polished += polish.length
     // The fix moved HEAD — advance the range in place so the re-review (and the later quality
     // stage) judges the fixed code, not the stale range.
     if (range) Object.assign(range, reviewRange(fix, range))
@@ -6129,46 +6167,44 @@ async function runReviewStage(task, mode, personas, phaseName, resolved, range, 
     // the fix's report: where it started, else the parent of its first commit.
     const fixCommits = ((fix.commits || []).map(asSha)).filter(Boolean)
     fixed = range
-      ? { from: fixFrom, head: range.headSha, findings: gate }
-      : { from: asSha(fix.startSha) || (fixCommits[0] ? `${fixCommits[0]}^` : null), head: asSha(fix.headSha) || fixCommits[fixCommits.length - 1] || null, findings: gate }
+      ? { from: fixFrom, head: range.headSha, findings: toFix }
+      : { from: asSha(fix.startSha) || (fixCommits[0] ? `${fixCommits[0]}^` : null), head: asSha(fix.headSha) || fixCommits[fixCommits.length - 1] || null, findings: toFix }
     // A fix can pull in files the original task never touched — so it feeds the gate-condition
     // decision too.
     recordTouched(task, fix)
 
-    // ── the GUARD: does the full panel need to see this fix? ──
+    // ── the GUARD: does the panel need to see this fix? ──
     // The FIRST review is always the full panel (attempt 0 above) — the guard only ever
-    // gates RE-reviews. MULTI-reviewer stages only: a single-reviewer re-review (spec,
-    // or a repo whose quality core is one lens) costs exactly what the guard costs, so
-    // a guard there saves nothing. PASS ends the stage with the fix verified and the
-    // panel not re-run; RE_REVIEW (or a dead guard — fail safe to the panel) loops into
-    // a fresh full-panel round.
-    if (mode !== 'spec' && personas.length > 1) {
+    // gates RE-reviews. A round that carried ONLY polish always ends on the guard, in every
+    // stage, with the repo's check: a minor/nit never buys a panel re-run by itself. A round
+    // that carried a blocker/major uses it on MULTI-reviewer quality stages only: a
+    // single-reviewer re-review (spec, or a repo whose quality core is one lens) costs exactly
+    // what the guard costs, so a guard there saves nothing. PASS ends the stage with the fix
+    // verified and the panel not re-run; RE_REVIEW (or a dead guard — fail safe to the panel)
+    // loops into a fresh round.
+    if (polishOnly || (mode !== 'spec' && personas.length > 1)) {
       guardChecks.checked++
-      const g = await agentT(guardPrompt(task, gate, fix, fixed, range, attempt + 1), {
+      const g = await agentT(guardPrompt(task, toFix, fix, fixed, range, attempt + 1, polishOnly ? (repoCfg(task.repo) || {}).check || null : null), {
         label: `guard:${task.id}#${attempt + 1}`,
         phase: phaseName,
         model: 'sonnet',
         agentType: pluginAgent('reviewer'),
         schema: GUARD_SCHEMA,
       })
-      emit('guard', { task: task.id, stage: mode, round: attempt + 1, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : 'guard died — failing safe to the full panel' })
+      emit('guard', { task: task.id, stage: mode, round: attempt + 1, polishOnly, decision: g ? g.decision : 'RE_REVIEW', reason: g ? g.reason : 'guard died — failing safe to the full panel' })
       if (g && g.decision === 'PASS') {
         guardChecks.passed++
-        log(`   · ${task.id}: guard verified the fix — quality panel NOT re-run${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
-        return {
-          verdict: 'PASS',
-          findings,
-          advisory,
-          summary:
-            `${gate.length} blocking finding(s) fixed; guard verified the fix — panel not re-run` +
-            (advisory.length ? ` · ${advisory.length} advisory note(s) recorded (minor/nit — reported, no rework)` : ''),
-        }
+        log(`   · ${task.id}: guard verified the fix — ${mode} panel NOT re-run${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
+        const what = [gate.length ? `${gate.length} blocking finding(s)` : '', polish.length ? `${polish.length} minor/nit finding(s)` : ''].filter(Boolean).join(' and ')
+        return out({ verdict: 'PASS', advisory: harnessNotes, summary: `${what} fixed; guard verified the fix — panel not re-run` })
       }
       guardChecks.reReviewed++
       log(`   · ${task.id}: guard → RE_REVIEW${g && g.reason ? ` — ${g.reason.slice(0, 140)}` : g ? '' : ' (guard died — failing safe to the full panel)'}`)
     }
   }
-  return aggregate // exhausted fixes — last FAIL (already re-reviewed or guard-rejected)
+  // Out of fixes: the last round (already re-reviewed or guard-rejected). FAIL on an open
+  // blocker/major; otherwise PASS, with the polish still open left for the user.
+  return aggregate
 }
 
 // ── the cheapest escalation rung: answer the question instead of replanning ──
@@ -6330,8 +6366,8 @@ function integrateLane(task, tip) {
 }
 
 // ── FAST (workflows/policies.md): one round, one consolidated fix, the guard once ──
-// spec-hawk ∥ break-it judge the same head once. No gating finding: PASS. Otherwise ONE fix
-// carries every stage's verified gating findings (spec first), and the guard alone checks it,
+// spec-hawk ∥ break-it judge the same head once. No finding to fix: PASS. Otherwise ONE fix
+// carries every stage's verified findings, minor/nit included (blocking first, spec first), and the guard alone checks it,
 // with the repo's `check` command. Anything but a guard PASS is a FAIL the caller escalates (or
 // books). Same personas, same verdict schema, same verifier and guard as every other policy.
 async function runFast(task, resolved, range, early) {
@@ -6347,46 +6383,60 @@ async function runFast(task, resolved, range, early) {
     reviewStats.stages++
     const { reviews, unavailable } = rounds[mode]
     if (unavailable) {
-      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, advisory: 0, round: 0 })
+      for (const p of unavailable) emit('review', { task: task.id, stage: mode, persona: p.name, verdict: 'UNAVAILABLE', gating: 0, polish: 0, round: 0 })
       return { verdict: 'UNAVAILABLE', findings: [], advisory: [], summary: `the ${mode} lens(es) ${unavailable.map((p) => p.name).join(', ')} returned nothing, ${REVIEWER_RETRIES + 1} time(s)` }
     }
     for (const r of reviews)
-      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, advisory: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: 0 })
+      emit('review', { task: task.id, stage: mode, persona: r.persona, verdict: r.v.verdict, gating: (r.v.findings || []).filter(isGating).length, polish: (r.v.findings || []).filter((f) => !isGating(f)).length, classes: findingClasses(r.v), round: 0 })
     stages[mode] = { reviews, findings: reviews.flatMap((r) => (r.v.findings || []).map((f) => ({ ...f, persona: r.persona }))) }
   }
-  const checked = await parallel(['spec', 'quality'].map((mode) => () => verifyFindings(task, mode, stages[mode].findings.filter(isGating), range, 0, mode === 'spec' ? 'Spec review' : 'Quality review')))
+  const fixable = (mode) => stages[mode].findings.filter((f) => isGating(f) || isPolish(f))
+  const checked = await parallel(['spec', 'quality'].map((mode) => () => verifyFindings(task, mode, fixable(mode), range, 0, mode === 'spec' ? 'Spec review' : 'Quality review')))
   const gates = {}
+  const polishes = {}
   for (const [i, mode] of ['spec', 'quality'].entries()) {
-    const c = checked[i] || { kept: stages[mode].findings.filter(isGating), rejected: [] }
+    const c = checked[i] || { kept: fixable(mode), rejected: [] }
     overturned.push(...c.rejected.map((f) => ({ task: task.id, repo: task.repo, stage: mode, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, evidence: f.overturnedBy })))
     const voidFails = stages[mode].reviews.filter((r) => r.v.verdict === 'FAIL' && !(r.v.findings || []).length)
-    gates[mode] = c.kept.concat(voidFails.map((r) => ({ severity: 'major', file: '?', line: 0, issue: `${r.persona} returned FAIL without any finding — unverifiable, treated as blocking: ${r.v.summary || '(no summary given)'}`, persona: r.persona })))
-    stages[mode].advisory = stages[mode].findings.filter((f) => !isGating(f))
+    gates[mode] = c.kept.filter(isGating).concat(voidFails.map((r) => ({ severity: 'major', file: '?', line: 0, issue: `${r.persona} returned FAIL without any finding — unverifiable, treated as blocking: ${r.v.summary || '(no summary given)'}`, persona: r.persona })))
+    polishes[mode] = c.kept.filter(isPolish)
     reviewStats.gatingFindings += gates[mode].length
-    reviewStats.advisoryFindings += stages[mode].advisory.length
-    if (!gates[mode].length) reviewStats.passedFirstRound++
+    reviewStats.polishFindings += polishes[mode].length
+    if (!gates[mode].length && !polishes[mode].length) reviewStats.passedFirstRound++
   }
   const findings = stages.spec.findings.concat(stages.quality.findings)
-  const advisory = stages.spec.advisory.concat(stages.quality.advisory)
+  const followUps = findings.filter(isFollowUp)
   const gate = gates.spec.concat(gates.quality) // spec first: what the task must do before how well it does it
+  const polish = polishes.spec.concat(polishes.quality)
+  const toFix = gate.concat(polish) // blocking first, then the polish the same fix carries
+  const polishOnly = !gate.length && polish.length > 0
   const specGated = gates.spec.length > 0
-  if (!gate.length) {
-    log(`   · ${task.id}: FAST PASS first round${advisory.length ? ` · ${advisory.length} advisory note(s), no rework` : ''}`)
-    return { verdict: 'PASS', findings, advisory, summary: `FAST: ${stages.spec.reviews.length + stages.quality.reviews.length} reviewer(s) passed the gate` }
+  if (!toFix.length) {
+    log(`   · ${task.id}: FAST PASS first round${followUps.length ? ` · ${followUps.length} follow-up(s) outside the change, for the tracker` : ''}`)
+    return { verdict: 'PASS', findings, advisory: [], followUps, polished: 0, summary: `FAST: ${stages.spec.reviews.length + stages.quality.reviews.length} reviewer(s) passed the gate` }
   }
-  log(`   · ${task.id}: FAST FAIL — ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}; one consolidated fix…`)
+  log(`   · ${task.id}: FAST ${gate.length ? `FAIL — ${gate.length} blocking finding(s) from ${[...new Set(gate.map((f) => f.persona))].join(', ')}` : `${polish.length} minor/nit finding(s)`}${gate.length && polish.length ? ` and ${polish.length} minor/nit` : ''}; one consolidated fix…`)
   const fixFrom = range.headSha
   reviewStats.fixDispatches++
-  noteGating(task, 'fast', 1, gate)
+  if (polishOnly) reviewStats.polishRounds++
+  noteGating(task, 'fast', 1, toFix)
   task.fixRounds = (task.fixRounds || 0) + 1
-  const fix = await dispatchImpl(task, gate, resolved || [], `fix:${task.id}:fast#1`, 'fast')
-  if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT')
-    return { verdict: 'FAIL', blocked: true, specGated, findings, advisory, summary: `implementer ${fix ? fix.status : 'died'} during the FAST fix` }
+  const fix = await dispatchImpl(task, toFix, resolved || [], `fix:${task.id}:fast#1`, 'fast')
+  if (!fix || fix.status === 'BLOCKED' || fix.status === 'NEEDS_CONTEXT') {
+    // a polish-only fix that could not be made leaves the code as the panel passed it: the polish goes to the user
+    if (polishOnly) {
+      reviewStats.leftAtCap += polish.length
+      log(`   · ${task.id}: FAST PASS · the implementer ${fix ? fix.status : 'died'} on ${polish.length} minor/nit finding(s) — left for the user`)
+      return { verdict: 'PASS', findings, advisory: polish, followUps, polished: 0, summary: `FAST: implementer ${fix ? fix.status : 'died'} during a minor/nit-only fix — ${polish.length} finding(s) left for the user` }
+    }
+    return { verdict: 'FAIL', blocked: true, specGated, findings, advisory: [], followUps, summary: `implementer ${fix ? fix.status : 'died'} during the FAST fix` }
+  }
+  const advisory = []
   Object.assign(range, reviewRange(fix, range))
   recordTouched(task, fix)
-  const fixed = { from: fixFrom, head: range.headSha, findings: gate }
+  const fixed = { from: fixFrom, head: range.headSha, findings: toFix }
   guardChecks.checked++
-  const g = await agentT(guardPrompt(task, gate, fix, fixed, range, 1, (repoCfg(task.repo) || {}).check || null), {
+  const g = await agentT(guardPrompt(task, toFix, fix, fixed, range, 1, (repoCfg(task.repo) || {}).check || null), {
     label: `guard:${task.id}:fast`,
     phase: 'Quality review',
     model: 'sonnet',
@@ -6397,10 +6447,11 @@ async function runFast(task, resolved, range, early) {
   if (g && g.decision === 'PASS') {
     guardChecks.passed++
     log(`   · ${task.id}: FAST — the guard verified the fix${g.reason ? ` (${g.reason.slice(0, 140)})` : ''}`)
-    return { verdict: 'PASS', findings, advisory, summary: `FAST: ${gate.length} blocking finding(s) fixed in one round; the guard verified the fix` }
+    const what = [gate.length ? `${gate.length} blocking finding(s)` : '', polish.length ? `${polish.length} minor/nit finding(s)` : ''].filter(Boolean).join(' and ')
+    return { verdict: 'PASS', findings, advisory, followUps, polished: polish.length, summary: `FAST: ${what} fixed in one round; the guard verified the fix` }
   }
   guardChecks.reReviewed++
-  return { verdict: 'FAIL', specGated, findings, advisory, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
+  return { verdict: 'FAIL', specGated, findings, advisory, followUps, summary: `FAST: the guard did not pass the fix — ${g ? cutUnits(String(g.reason || g.decision), 200) : 'guard died'}` }
 }
 // The router classified the DECLARED files. What the implementer changed is classified again before
 // the panel: a changed file on a floor (an issue that declared nothing, or a build past its footprint)
@@ -6681,7 +6732,10 @@ async function runTask(task) {
     if (quality.verdict !== 'PASS') return { id: task.id, repo: task.repo, status: 'QUALITY_FAILED', impl, review: quality }
   }
 
+  // what a person still has to look at (a repeated footprint precheck, polish the fix rounds could
+  // not clear), and the minor/nit findings outside the change, for the tracker
   const advisory = precheckAdvisory.concat(spec.advisory || [], quality.advisory || [])
+  const followUps = (spec.followUps || []).concat(quality.followUps || [])
 
   // A parallel lane is not landed until its reviewed branch is IN the run branch — the
   // gate stamp certifies the integrated tree, never a stray lane.
@@ -6698,7 +6752,7 @@ async function runTask(task) {
     if (!landedHead) log(`⚠ ${task.id}: no run branch head for this landing — the lane tip ${range.headSha || ''} is never pushed in its place; the next landing's ship (or the terminal slot) pushes it`)
   }
 
-  return { id: task.id, repo: task.repo, status: impl.status, impl, prUrl: impl.prUrl, review: quality, advisory, runBranch: task.runBranch || task.branch, headSha: landedHead, range: { ...range }, ...(verifiedPrior ? { verifiedPrior } : {}) }
+  return { id: task.id, repo: task.repo, status: impl.status, impl, prUrl: impl.prUrl, review: quality, advisory, followUps, runBranch: task.runBranch || task.branch, headSha: landedHead, range: { ...range }, ...(verifiedPrior ? { verifiedPrior } : {}) }
 }
 
 // ═══════════ 2 · DAG execution: continuous dispatch + final terminal wave + REPLAN ═══════════
@@ -8292,7 +8346,7 @@ async function terminalSlot(repo) {
   const terminal = await runReviewStage(ft, 'terminal', panelFor(repo, 'terminal'), 'Terminal review', [], null)
   if (terminal.verdict === 'UNAVAILABLE') return { id: ft.id, repo, gateStep: true, status: 'REVIEWERS_UNAVAILABLE', review: terminal }
   if (terminal.verdict !== 'PASS')
-    return { id: ft.id, repo, gateStep: true, status: 'TERMINAL_REVIEW_FAILED', review: terminal, advisory: terminal.advisory }
+    return { id: ft.id, repo, gateStep: true, status: 'TERMINAL_REVIEW_FAILED', review: terminal, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   const gateCfg = gateOf(repo)
   const pseudo = { id: `${repo}:gate`, ticket: repoRef[repo].ticket, branch: repoRef[repo].branch, repo }
   // decided AFTER the sweep: a sweep fix can pull in a matching path (recordTouched runs
@@ -8328,7 +8382,7 @@ async function terminalSlot(repo) {
   if (noPush && !applies) {
     // no gate command to run and no push to make: there is nothing left for a gate dispatch to do
     emit('terminal', { repo, verdict: 'PASS' })
-    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate: null, gateApplies: applies, reason: noPush, advisory: terminal.advisory }
+    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate: null, gateApplies: applies, reason: noPush, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   }
   const dispatchGate = (label) =>
     agentT(gatePrompt(pseudo, gateCfg, hits, landedHere, skip ? { noPush: skip.why } : { draftPrUrl: ship && ship.prUrl && ship.draft !== false ? ship.prUrl : '', readyPrUrl: ship && ship.prUrl && ship.draft === false ? ship.prUrl : '', marker, lock: gateLockScripts(repo, lockId), model: modelLines(repo), evidence: runtimeEvidence.get(repo) || '' }), {
@@ -8360,11 +8414,11 @@ async function terminalSlot(repo) {
   // the reason, for a human to push.
   if (failed && gate && (gate.failedStep === 'push' || gate.failedStep === 'pr' || gate.failedStep === 'lock')) {
     emit('terminal', { repo, verdict: 'PASS' })
-    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush || `the ${gate.failedStep} step failed: ${gate.summary || gate.concerns || '(no detail)'}`, advisory: terminal.advisory }
+    return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush || `the ${gate.failedStep} step failed: ${gate.summary || gate.concerns || '(no detail)'}`, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   }
   emit('terminal', { repo, verdict: 'PASS' })
   // certified (or nothing to certify), not shipped: the push was skipped on the SYNC's receipt
-  if (!failed && noPush) return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush, advisory: terminal.advisory }
+  if (!failed && noPush) return { id: pseudo.id, repo, gateStep: true, status: 'SHIP_FAILED', gate, gateApplies: applies, reason: noPush, advisory: terminal.advisory, followUps: terminal.followUps || [] }
   if (!failed) {
     const st = shipStateOf(repo)
     st.draft = false
@@ -8376,7 +8430,7 @@ async function terminalSlot(repo) {
     // Serial, it was 27 s of a live run's tail.
     sealsInFlight.push(sealMarker(repo, marker))
   }
-  return { id: pseudo.id, repo, gateStep: true, status: failed ? 'GATE_FAILED' : gate.status, gate, gateApplies: applies, prUrl: gate && gate.prUrl, advisory: terminal.advisory }
+  return { id: pseudo.id, repo, gateStep: true, status: failed ? 'GATE_FAILED' : gate.status, gate, gateApplies: applies, prUrl: gate && gate.prUrl, advisory: terminal.advisory, followUps: terminal.followUps || [] }
 }
 
 // ── what wedged writers and fences hold ──
@@ -9255,6 +9309,12 @@ const finalJournalDone = (async () => {
 })()
 const contextQuestionsForLedger = (contextResolves.questions || []).map((q) => ({ task: q.task, question: q.question, resolvedBy: q.resolvedBy }))
 const advisoryForLedger = allResults.flatMap((r) => (r.advisory || []).map((f) => noteOf(r, f)))
+// The minor/nit findings outside the change, each once (a retried task reports its own again): the
+// orchestrate skill files each as a tracker issue and names it in the PR.
+const followUpNotes = allResults
+  .flatMap((r) => (r.followUps || []).map((f) => noteOf(r, f)))
+  .filter((n, i, all) => all.findIndex((m) => m.task === n.task && m.where === n.where && m.issue === n.issue) === i)
+reviewStats.followUps = followUpNotes.length
 // What this run gives crystallize to learn from, as reasons; none is a clean run.
 const learningSignals = () => [
   replans || learnings.length ? `${replans} replan(s), ${learnings.length} learning(s)` : '',
@@ -9276,7 +9336,7 @@ const learningSignals = () => [
 const learningDigest = (signals) => `
 ## Work from this run's logs
 - Why this run is worth learning from: ${signals.length ? signals.join('; ') : '(no signal: a full pass was asked for)'}
-${gatingLog.length ? `- Gating findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
+${gatingLog.length ? `- Findings a fix was bought for:\n${gatingLog.slice(0, 20).map((g) => `  - ${g.task} · ${g.stage} round ${g.round} · [${g.severity || '?'}${g.persona ? ` · ${g.persona}` : ''}] ${scrubPaths(g.where)} — ${g.issue}`).join('\n')}\n` : ''}${openResults.length ? `- Tasks that did not land: ${openResults.slice(0, 12).map((r) => `${r.id} (${r.status})`).join(', ')}\n` : ''}- Your evidence is this list, the ledger, the decision journal's events for these tasks, and the PRs' review threads: read those first, and the code only where one of them points. Do not re-derive costs or timings from agent transcripts and do not run the project's test suites: the ledger and the journal already hold them. Aim to finish within about 30 tool calls; what you could not settle goes in the report as open.
 - The design spec and the plan are design artifacts, not docs that follow code: where the code now disagrees with one, say so in the report and leave the file as it is.
 `
 let harnessLearning = null
@@ -9316,6 +9376,7 @@ if (execute) {
     replans,
     waves,
     advisoryNotes: advisoryForLedger,
+    followUps: followUpNotes,
     halt,
     telemetry: { totalOutputTokens: spentTokens(), runOutputTokens: runSpent(), steps: telemetry },
   }, 'ledger') // pushed to the remote: each string masked before it is serialized (D1)
@@ -9407,8 +9468,10 @@ if (execute) {
 // repos that opted into auto-merge (`autoMerge`, queued in 3a). `replans`, `learnings`, and `halt` make the adaptive path auditable;
 // `telemetry` makes the cost visible.
 const ok = landed
-// Advisory notes are the minor/nit findings the gate deliberately did NOT rework. They are a
-// deliverable, not debris: this list is the only place they surface, so it must be reported.
+// Advisory notes are what a person still has to look at: a minor/nit the fix rounds could not
+// clear (the cap, or a fix that could not be made), a footprint precheck demoted after repeating,
+// a harness finding routed to crystallize. Every other finding was fixed. Not a normal outcome:
+// this list is the only place they surface, so it must be reported.
 const advisoryNotes = allResults.flatMap((r) => (r.advisory || []).map((f) => noteOf(r, f)))
 // Repos with landed work whose terminal slot (sweep → gate → PR) never ran green — a halt
 // before the project drained, or a slot that failed and was never repaired. Their run
@@ -9419,10 +9482,10 @@ const draftPrs = draftPrsOf()
 if (ungatedRepos.length) log(`⚠ ${ungatedRepos.length} repo(s) landed work their terminal slot never gated: ${ungatedRepos.map((r) => `${r}${draftPrs[r] ? ` (draft PR ${draftPrs[r]})` : shipState[r] && shipState[r].draft === false && shipState[r].prUrl ? ` (its PR ${shipState[r].prUrl} is ready but lacks what landed after its gate)` : ''}${ungatedReasons[r] ? ` (${ungatedReasons[r]} — push it by hand)` : ''}`).join(', ')} — re-invoke the project to drain and gate`)
 log(
   `■ done: ${allResults.filter((r) => !r.gateStep && ok(r)).length} · needs-attention: ${openResults.length}${recovered.length ? ` (+${recovered.length} recovered after a replan)` : ''}${stillRunning.length ? ` · still running: ${stillRunning.length}` : ''} · blocked (never ran): ${blocked.length} · absorbed: ${alreadyDone.length} · ` +
-    `waves: ${waves} · advisory (not reworked): ${advisoryNotes.length} · ` +
+    `waves: ${waves} · ${advisoryNotes.length ? `left for a person: ${advisoryNotes.length} · ` : ''}${followUpNotes.length ? `follow-ups to file: ${followUpNotes.length} · ` : ''}` +
     `context-Qs: ${contextResolves.asked} (${contextResolves.answered} answered by a scout, ${contextResolves.escalated} escalated) · ` +
     `guard: ${guardChecks.passed}/${guardChecks.checked} fix(es) passed without a panel re-run · ` +
-    `review: ${reviewStats.passedFirstRound}/${reviewStats.stages} stage(s) passed first round, ${reviewStats.fixDispatches} fix dispatch(es), ${reviewStats.gatingFindings} gating / ${reviewStats.advisoryFindings} advisory finding(s) · ` +
+    `review: ${reviewStats.passedFirstRound}/${reviewStats.stages} stage(s) passed first round, ${reviewStats.fixDispatches} fix dispatch(es) (${reviewStats.polishRounds} minor/nit only), ${reviewStats.gatingFindings} blocker/major / ${reviewStats.polishFindings} minor/nit finding(s) fixed${reviewStats.leftAtCap ? `, ${reviewStats.leftAtCap} left at the cap` : ''} · ` +
     `precheck: ${precheckStats.failed}/${precheckStats.checked} caught before the panel${precheckStats.unrunnable ? ` (${precheckStats.unrunnable} could not run: skipped, not passed)` : ''} · verifier overturned ${reviewStats.overturnedFindings} finding(s) · ` +
     `routing: ${Object.entries(routingStats.byModel).map(([m, n]) => `${m}×${n}`).join(' ') || '—'}, ${routingStats.escalations} escalation(s), ${routingStats.fallbacks} fallback(s) · ` +
     `replans: ${replans} · ${fmtTok(runSpent())} output tok this run`
@@ -9464,9 +9527,13 @@ return finalResult({
   // marker once their head was found on the run branch — never re-run ({id, repo, headSha, source})
   resumedLanded,
   deferred: deferredSummary(deferred),
-  // minor/nit findings that passed the gate without a rework round — triage them by hand
-  // (decline-with-reason is a legitimate disposition)
+  // what a person still has to look at: minor/nit findings the fix rounds could not clear (the
+  // cap, or a fix that could not be made), a repeated footprint precheck, harness findings. Every
+  // other finding was fixed; an empty list is the normal outcome
   advisoryNotes,
+  // minor/nit findings on code the change does not touch: file each as a tracker issue and name
+  // it in the repo's PR ({task, repo, severity, persona, where, issue})
+  followUps: followUpNotes,
   // repos whose reviewed work is on a run branch but whose terminal sweep/gate/PR never
   // ran green (halt before the project drained, or an unrepaired slot failure)
   ungatedRepos,
@@ -9506,11 +9573,12 @@ return finalResult({
   guardChecks,
   // The review loop, made auditable (feed for tuning it adaptively): stages run, how
   // many passed their FIRST round untouched, real rework bought (fixDispatches, each a
-  // full opus dispatch), and the gating-vs-advisory finding split per reviewer economy.
+  // full opus dispatch; polishRounds of them carried only minor/nit findings and ended on the
+  // guard), the blocker/major-vs-minor/nit split, the polish left at the cap, and the follow-ups.
   reviewStats,
   // The precheck rung: FAILs it caught before any reviewer was paid.
   precheckStats,
-  // Gating findings the verifier overturned WITH EVIDENCE — not reworked; each names the
+  // Findings the verifier overturned WITH EVIDENCE — not reworked; each names the
   // counter-fact. A persona that keeps being overturned is a lens to recalibrate.
   overturnedFindings: overturned,
   // The selector: agent × model picks, fallbacks to the owner, escalations to opus.

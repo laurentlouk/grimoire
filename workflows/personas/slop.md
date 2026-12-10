@@ -32,7 +32,7 @@ A feature branch adds modules and folders: a new one is never a finding by itsel
 
 A comment that states an outside rule (a vendor, a platform, a protocol), a public interface's contract or a `SAFETY:` note is never a finding.
 
-FAIL on blocker/major. Note minor.
+FAIL on blocker/major. Report every minor too: it is fixed.
 
 ## Scope (terminal sweep: read only these)
 The source files the branch changed, and the architecture docs and conventions named above. Skip generated and vendored files, lockfiles, assets and prose.

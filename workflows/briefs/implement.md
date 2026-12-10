@@ -139,6 +139,10 @@ The header says whether yours is one, and names the exact command you must NOT r
 
 When your task is done, return DONE_PENDING_GATE: it lands exactly like DONE. Keep DONE_WITH_CONCERNS for a real concern.
 
+## Every finding in a fix round
+
+A fix round lists every finding the review kept: blockers and majors first, then minors and nits. Fix each one, a nit as much as a blocker. A round of only minors and nits is checked by a guard, not a reviewer: it reads your fix's own diff and runs the repo's check command. A finding you show is wrong goes in your summary with the `path:line` that proves it.
+
 ## A fix round that asks for an invariant
 
 A finding may ask for the invariant a check must keep, because a second counterexample showed its rule is a heuristic. Then do not patch the newest counterexample.

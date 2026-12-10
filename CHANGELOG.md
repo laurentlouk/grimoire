@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.109.0 — Reviews fix every finding, minors and nits included
+
+A review's minor and nit findings were recorded for a person and never fixed, so they piled up in PR descriptions and advisory notes. Now every finding goes back to the implementer, in sessions and in the loop alike. Severity no longer decides whether a finding is fixed. It decides how the fix is checked.
+
+- **The contract** (`skills/review/SKILL.md`, "Every finding is fixed"):
+  - a round that carried a blocker or major ends on a re-review of the lens that failed, as before;
+  - a round that carried only minors and nits ends on the guard: the tests re-run, each finding addressed in the fix's own diff, no test weakened. No re-review;
+  - minors and nits ride in the round a major already bought; with no major, they take one round of their own;
+  - a finding is dropped only when it is overturned with a cited counter-fact (reported), or when it lies outside the change (filed as a tracker issue and named in the PR). A blocker or major outside the change is still fixed. Harness findings keep their routing;
+  - the three-round cap stays. A minor left at the cap goes to the user with its cost, and never fails reviewed code;
+  - calibration stays honest: the text that justified leaving minors unfixed on cost grounds is gone.
+- **The loop** (`workflows/orchestrate-loop.js`):
+  - `runReviewStage` and FAST send every verified finding, blocking first, to the fix. The verifier checks minors and nits too.
+  - A minor/nit-only round always ends on the guard, in every stage, even a one-reviewer one, with the repo's `check` command. A guard RE_REVIEW re-runs the lens.
+  - A minor/nit-only fix the implementer could not make (BLOCKED, NEEDS_CONTEXT, died) leaves the task passing, the findings left for a person.
+  - The reviewer's finding schema gains `outsideChange`. A minor/nit marked so goes to the new result field `followUps` (and the ledger), for the orchestrate skill to file as tracker issues and name in the PR.
+  - `advisoryNotes` now holds only what a person still has to look at: polish left at the cap or unfixable, a repeated footprint precheck, harness findings. An empty list is the normal outcome. The end summary says "left for a person" and "follow-ups to file", no longer "advisory (not reworked)".
+  - `reviewStats`: `advisoryFindings` becomes `polishFindings`, plus `polishRounds`, `leftAtCap` and `followUps`. The journal's `review` event carries `polish` instead of `advisory`; `render-logs` reads either.
+- **Briefs and roles:** `briefs/review.md`, `briefs/guard.md`, `briefs/verify.md`, `agents/reviewer.md`, `workflows/policies.md` (`fast` in a session), the personas' closing lines, `skills/unslop`, `skills/land`, `skills/orchestrate`, `workflows/README.md`.
+- **Tests:** `workflow-gates` A–A7 (a nit-only terminal FAIL fixed and guard-checked; a minor in a one-reviewer core and in the spec stage; a major and a nit in one fix; a minor left at the cap; a minor outside the change; a polish fix that could not be made), `execution-policies` 9b (FAST with only a minor and a nit), `harness-v06` V4 (a minor verified and overturned). Each failed on 0.102.0. `run-records-redaction` R6 now finds its minor masked where its fix round records it; `render-logs` prints `minor/nit` for the journal's count.
+- **Evals:** `review` evals 1, 3 and 6 now expect minors fixed; eval 15 is a passing review with three minors and a nit outside the change.
+
 ## 0.108.0 — The code-improvement report: Sigma's Design System flags layer breaks, look-alikes and unused components, and changes no code
 
 The Design System `sigma init` writes now says what the code's arrangement could improve, on each component it concerns (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D9; issue #257, slice 8 of #249).
@@ -115,6 +137,7 @@ An outside reviewer caught what the panel had passed, twice by an `AGENTS.md` li
 - **`skills/review/SKILL.md`** says both, in its spec gate and its adversarial QA lens.
 
 **Evals:** `review` 14 (a new panel without the fixture `AGENTS.md` requires is listed and flagged; the flow's first request is traced through the global handler that clears its flag).
+
 
 ## 0.100.0 — review: a second counterexample to one check buys an invariant, not another patch
 
