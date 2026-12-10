@@ -220,7 +220,7 @@ test("a component's story is compared in the box its story shows it in: the scre
   assert.deepEqual([lostStatus, lost.passes, lost.texts.missing], [1, false, [{ ref: `sigma://mobile/ios/${PILL}#RCTView/Pill:RCTView/Text:RCTText`, text: '18:00 14', box: { x: 8, y: 0, width: 44, height: 20 } }]])
 })
 
-test('sigma compare-artboard refuses an artboard that reaches the network, reads a file outside the design folder, or mounts a component it cannot draw offline, and provides the viewer’s support.js', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+test('sigma compare-artboard refuses an artboard that reaches the network, reads a file outside the design folder, or mounts a component it cannot draw offline, and provides the viewer’s support.js: grimoire’s own runtime, which draws a designer’s loop', { skip: NEEDS_DEPS || needsChromium() }, async () => {
   const { hub, app, artboard } = await initialised()
   const compare = () => cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME)
   // Assembled at runtime: no test file names an address it would reach.
@@ -258,6 +258,13 @@ test('sigma compare-artboard refuses an artboard that reaches the network, reads
   redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px; background: #ffffff"><div id="flag" style="width: 10px; height: 10px"></div><script src="./support.js" onerror="document.getElementById('flag').style.background = '#ff0000'"></script></div>`)
   const flagged = sigma.decodePng(await rendered(path.dirname(path.dirname(path.dirname(artboard))), artboard, HOME))
   assert.deepEqual([...flagged.rgba.subarray((15 * flagged.width + 15) * 4, (15 * flagged.width + 15) * 4 + 4)], [255, 255, 255, 255])
+  // That support.js is grimoire's own runtime (src/design/runtime.ts), as design.mjs render serves it: a frame
+  // written as a designer writes one, a loop over the script's values, its holes and a branch, is drawn.
+  writeFileSync(artboard, readFileSync(artboard, 'utf8').replace('renderVals() {', "renderVals() {\nif (this.state) return { rows: [{ tone: '#ff0000' }, { tone: '#00ff00' }], shown: true };"))
+  redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px; background: #ffffff"><sc-for list="{{ rows }}" as="row"><div data-row="{{ $index }}" style="height: 100px; background: {{ row.tone }}"></div></sc-for><sc-if value="{{ shown }}"><div style="height: 100px; background: #0000ff"></div></sc-if></div>`)
+  const looped = sigma.decodePng(await rendered(path.dirname(path.dirname(path.dirname(artboard))), artboard, HOME))
+  const rowAt = (y) => [...looped.rgba.subarray((y * 3 * looped.width + 30) * 4, (y * 3 * looped.width + 30) * 4 + 3)]
+  assert.deepEqual([rowAt(50), rowAt(150), rowAt(250), rowAt(350)], [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]])
   redrawFrame(artboard, HOME, `<div data-sigma-state="${HOME}" style="width: 390px; height: 844px"><x-import component-from-global-scope="Mobile.Pill"></x-import></div>`)
   const [importStatus, , importErr] = compare()
   assert.equal(importStatus, 1)

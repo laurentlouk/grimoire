@@ -13,7 +13,10 @@
 //    • the change drawn: `before` writes the flow, the tables (with their foreign key neighbours) and
 //      the architecture as SVGs beside the report, and its page opens on them; each drawing's today
 //      form beside it, for the videos, unless nothing of it is there today
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, utimesSync } from 'node:fs'
+//    • the designed screens: the design beside the delta drawn and paired; before, each beside today's
+//      artboard; the recap, each beside the build's picture of its state, a state the capture lacks
+//      missing and drift (design-missing); the page shows each pair, or a card saying why
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, utimesSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -297,6 +300,109 @@ console.log('\n4 · on a real repository: the change drawn, and the page opening
       ok(/No designed screen yet/.test(pg.textOf(pg.find((n) => n.attrs && n.attrs['data-place'] === 'screens'))), 'the screens: an empty place for now')
       ok(pg.find((n) => n.tagName === 'DETAILS') && /The plan, batch by batch/.test(pg.textOf(pg.find((n) => n.tagName === 'DETAILS'))), 'the batch-by-batch list folded under the drawings')
     } finally { rmSync(P, { recursive: true, force: true }) }
+  }
+}
+
+console.log('\n4b · the designed screens: before, beside today; the recap, beside what was built')
+{
+  // The design beside the delta, drawn with no Chrome (REEL_CHROME names none): each designed side says
+  // why it is not drawn. The pictures themselves are scripts/design-render.test.mjs's, which drives Chrome.
+  const { findDeps } = await import('../tools/graph/lib/deps.mjs')
+  if (!findDeps()) console.log('   - skipped: parser runtime not installed (npm ci --prefix tools/graph)')
+  else {
+    const P = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-screens-')))
+    const H = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-sigma-hub-')))
+    const SCRIPT = path.join(HERE, 'change-review.mjs')
+    const GRAPH = path.join(HERE, '..', 'tools', 'graph', 'graph.mjs')
+    const env = { ...process.env, REEL_CHROME: path.join(H, 'no-chrome'), GRIMOIRE_GRAPH_FRESH_MS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
+    const git = (...a) => { const r = spawnSync('git', ['-C', P, ...a], { encoding: 'utf8', env }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim() }
+    const put = (p, s) => { mkdirSync(path.dirname(p), { recursive: true }); writeFileSync(p, typeof s === 'string' || Buffer.isBuffer(s) ? s : JSON.stringify(s, null, 2) + '\n') }
+    const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a, '--root', P], { encoding: 'utf8', env })
+    try {
+      put(path.join(P, 'src/app.js'), 'export function app() { return 1 }\n')
+      put(path.join(P, 'docs/architecture/shop.flows.json'), { schema: 1, title: 'shop', states: [{ id: 'home', label: 'Home', start: true }, { id: 'list', label: 'List', end: true }], steps: [{ from: 'home', to: 'list', label: 'you open the list' }], rules: [] })
+      put(path.join(P, 'docs/specs/2026-12-03-look-design.md'), '# A new look\n')
+      const DELTA = 'docs/specs/2026-12-03-look.delta.json'
+      put(path.join(P, DELTA), { schema: 1, spec: 'docs/specs/2026-12-03-look-design.md', data: [], architecture: [], flows: [{ id: 'f-list', op: 'change', target: 'state:list', after: { label: 'Your list' }, why: 'the list is the user\'s', slice: 1, origin: 'planned' }] })
+      // the design beside the delta: today's home, the home and the list changed, a new settings screen
+      const DESIGN = path.join(P, 'docs/specs/2026-12-03-look.design')
+      cpSync(path.join(HERE, 'fixtures/design/render-ok'), DESIGN, { recursive: true })
+      const side = JSON.parse(readFileSync(path.join(DESIGN, 'design.json'), 'utf8'))
+      side.canvas = { slug: 'canvas-slug-1', version: 'v1', synced: {} }
+      side.boards = {
+        'Card.dc.html': { role: 'today', state: 'sigma://garden/ios/screens-home--default', route: '/home', source: { artboard: 'sigma/design/garden/screens/project/screens-home--default.dc.html', treeHash: 'h1' } },
+        'Holes.dc.html': { role: 'changed', state: 'sigma://garden/ios/screens-home--default', route: '/home' },
+        'For.dc.html': { role: 'changed', state: 'sigma://garden/ios/screens-list--default', route: '/list' },
+        'Page.dc.html': { role: 'new', state: null, route: '/settings' },
+      }
+      put(path.join(DESIGN, 'design.json'), side)
+      git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'base')
+      const ix = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'index', '--root', P], { encoding: 'utf8', env })
+      ok(ix.status === 0, `the project indexes (${ix.stderr.trim().slice(-160)})`)
+
+      const b = run('before', '--delta', DELTA, '--id', 'look-1')
+      ok(b.status === 0, `before runs (${(b.stdout + b.stderr).trim().slice(0, 300)})`)
+      const dir = path.join(P, '.grimoire/changes/look-1')
+      const before = JSON.parse(readFileSync(path.join(dir, 'before.json'), 'utf8'))
+      const notDrawn = { png: null, size: null, cause: { kind: 'no-chrome', text: `REEL_CHROME names ${path.join(H, 'no-chrome')}, which does not exist` } }
+      const board = (file, title, role, state, route, today = null) => ({ file, title, role, state, route, designed: notDrawn, today })
+      eq(before.design, {
+        folder: 'docs/specs/2026-12-03-look.design', canvas: 'canvas-slug-1', why: null,
+        boards: [
+          board('Holes.dc.html', 'Holes', 'changed', 'sigma://garden/ios/screens-home--default', '/home', { file: 'Card.dc.html', png: null }),
+          board('For.dc.html', 'For', 'changed', 'sigma://garden/ios/screens-list--default', '/list'),
+          board('Card.dc.html', 'Card', 'today', 'sigma://garden/ios/screens-home--default', '/home'),
+          board('Page.dc.html', 'Page', 'new', null, '/settings'),
+        ],
+      }, 'before: the design beside the delta, each artboard with its render and the today artboard of its state; the built side is the recap\'s')
+      const bmd = readFileSync(path.join(dir, 'before.md'), 'utf8')
+      ok(bmd.includes('## The designed screens\n\nThe design `docs/specs/2026-12-03-look.design` (canvas `canvas-slug-1`).\n\n- `Holes.dc.html` (changed, sigma://garden/ios/screens-home--default): not drawn: REEL_CHROME names') && bmd.includes(' · today: `Card.dc.html`'), `before.md: each designed screen in words (${bmd.slice(0, 300)})`)
+
+      // the capture after the build: the home screen holds a picture, the list was never captured
+      const capture = path.join(H, 'sigma', 'captures', 'garden')
+      const picture = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+      put(path.join(H, 'grimoire.config.json'), { repos: [{ name: 'garden', path: '.' }], sigma: { apps: [{ name: 'garden', repo: '.', kind: 'rn', build: 'sigma/garden.build.json' }] } })
+      put(path.join(capture, 'images', 'aa11.png'), picture)
+      put(path.join(capture, 'manifest.json'), { version: 1, commit: 'c0ffee', treeHash: 't', dirty: false, platforms: {}, stories: [
+        { id: 'screens-home--default', title: 'Home', name: 'Default', level: 'screen', platform: 'ios', status: 'captured', durationMs: 1, image: { hash: 'aa11', width: 1170, height: 2532 }, tree: null, failure: null, clip: null, quarantine: null },
+      ] })
+      const rc = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'look-1', '--sigma', H)
+      ok(rc.status === 0, `recap runs (${(rc.stdout + rc.stderr).trim().slice(0, 300)})`)
+      const recap = JSON.parse(readFileSync(path.join(dir, 'recap.json'), 'utf8'))
+      const built = recap.design.boards.map((x) => [x.file, x.built])
+      eq(built, [
+        ['Holes.dc.html', { app: 'garden', platform: 'ios', state: 'screens-home--default', image: 'design/built/garden-ios-screens-home--default.png', size: { width: 1170, height: 2532 }, missing: null }],
+        ['For.dc.html', { app: 'garden', platform: 'ios', state: 'screens-list--default', image: null, size: null, missing: 'the capture holds no state screens-list--default on ios: it was never captured, or it no longer exists' }],
+        ['Card.dc.html', null],
+        ['Page.dc.html', { app: null, platform: null, state: null, image: null, size: null, missing: 'a new screen: no state of the catalog has its route /settings yet: build it, then capture it' }],
+      ], 'recap: each designed screen beside the picture of its state after the build; a state the capture lacks is missing, and says why')
+      ok(readFileSync(path.join(dir, 'design/built/garden-ios-screens-home--default.png')).equals(picture), 'the built picture copied beside the report, so it reads alone')
+      eq(recap.design.states, [{ app: 'garden', platform: 'ios', ids: ['screens-home--default', 'screens-list--default'] }], 'the states the design names, for `sigma recapture --states`')
+      eq(recap.drift.filter((d) => d.kind === 'design-missing').map((d) => d.text), [
+        'screen For.dc.html (sigma://garden/ios/screens-list--default): the capture holds no state screens-list--default on ios: it was never captured, or it no longer exists',
+        'screen Page.dc.html (/settings): a new screen: no state of the catalog has its route /settings yet: build it, then capture it',
+      ], 'recap: each designed screen the capture lacks is drift, with its reason')
+      ok(/^A screen the design names is not in the capture/.test(recap.explain['design-missing']), 'and the kind says what it means and what to do')
+      const rmd = readFileSync(path.join(dir, 'recap.md'), 'utf8')
+      ok(rmd.includes('## Designed beside built') && rmd.includes(' · built: `design/built/garden-ios-screens-home--default.png`') && rmd.includes(' · built: missing: the capture holds no state screens-list--default'), 'recap.md: designed beside built, in words')
+
+      const { stubPage } = await import('../tools/graph/tests/data-kit.mjs')
+      const html = readFileSync(path.join(dir, 'recap.html'), 'utf8')
+      ok(/img-src data:;/.test(html), 'the page admits inline pictures, and only those')
+      const pg = await stubPage(html, '')
+      const place = pg.find((n) => n.attrs && n.attrs['data-place'] === 'screens')
+      const screens = pg.all((n) => n.attrs && n.attrs['data-screen'])
+      eq(screens.map((n) => n.attrs['data-screen']), ['Holes.dc.html', 'For.dc.html', 'Page.dc.html'], 'the page: each new or changed screen, today\'s own artboard left out')
+      const under = (n, pred, out = []) => { if (n && typeof n === 'object') { if (pred(n)) out.push(n); for (const k of n.kids || []) under(k, pred, out) } return out }
+      const sides = (n) => under(n, (x) => x.attrs && x.attrs['data-side']).map((x) => [x.attrs['data-side'], under(x, (y) => y.tagName === 'IMG').length ? 'picture' : pg.textOf(x)])
+      eq(screens.map(sides), [
+        [['designed', `Not drawnREEL_CHROME names ${path.join(H, 'no-chrome')}, which does not existdocs/specs/2026-12-03-look.design/Holes.dc.html · canvas canvas-slug-1Designed`], ['built', 'picture']],
+        [['designed', `Not drawnREEL_CHROME names ${path.join(H, 'no-chrome')}, which does not existdocs/specs/2026-12-03-look.design/For.dc.html · canvas canvas-slug-1Designed`], ['built', 'Missingthe capture holds no state screens-list--default on ios: it was never captured, or it no longer existsBuilt']],
+        [['designed', `Not drawnREEL_CHROME names ${path.join(H, 'no-chrome')}, which does not existdocs/specs/2026-12-03-look.design/Page.dc.html · canvas canvas-slug-1Designed`], ['built', 'Missinga new screen: no state of the catalog has its route /settings yet: build it, then capture itBuilt']],
+      ], 'designed beside built: a picture, or a card saying why it is missing; a designed side not drawn names its artboard and its canvas')
+      eq(under(screens[0], (y) => y.tagName === 'IMG')[0].attrs.src, `data:image/png;base64,${picture.toString('base64')}`, 'the built picture inline')
+      ok(place && pg.all((n) => n.attrs && n.attrs['data-place']).map((n) => n.attrs['data-place'])[0] === 'screens', 'the recap draws the screens first, then the flow')
+    } finally { rmSync(P, { recursive: true, force: true }); rmSync(H, { recursive: true, force: true }) }
   }
 }
 

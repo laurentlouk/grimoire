@@ -13,7 +13,9 @@
 //      at the end. A preview takes minutes where a whole recapture of a shared component takes hours.
 //      The recapture draws the app's canvas again from the run's trees;
 //   4. the record, <capture>/recaptures/latest.json, says which states changed (their tree hash), in
-//      the preview's order. Each changed screen is shown on the changes canvas (changes-canvas.ts):
+//      the preview's order. The states the design names (the recap's design.states: designed beside
+//      built, spec 2026-12-09 D9) are named to both calls with --states, so the preview captures
+//      them too. Each changed screen is shown on the changes canvas (changes-canvas.ts):
 //      main's frame from git, the branch's from the hub, what changed outlined. The recapture leaves
 //      a changed frame "to draw", with its brief: `sigma to-draw` names it, and it is printed
 //      (`reel: to draw:`) for the session's model pass, with the artboard the frame is in. The canvas goes into the feature's design
@@ -138,6 +140,14 @@ export function sigmaDesignRel(hub: string, design: string): string | null {
 export const sigmaNotGiven = (): SigmaItem[] => [{ kind: 'not-read', text: 'No before and after', cause: null, detail: null, missing: SIGMA_NO_HUB, from: null }]
 
 /** The run's base, as the recap recorded it: a ref, or the commit of "<ref> @ <sha>". Null when there is none, or it is no ref. */
+/** The states the recap's design names for `app`: what `--states` passes, so the preview captures each one. */
+export function sigmaDesignedStates(recap: Json | null, app: string): string[] {
+  const design = sigmaObject(recap?.design)
+  const states = Array.isArray(design?.states) ? design.states : []
+  const ids = states.map(sigmaObject).filter((s) => s !== null && s.app === app).flatMap((s) => sigmaStrings(s?.ids))
+  return [...new Set(ids)].filter((id) => !id.startsWith('-') && !id.includes(','))
+}
+
 export function sigmaBaseOf(recap: Json | null): string | null {
   const raw = sigmaString(recap?.base)
   if (raw === null || raw.startsWith('-')) return null
@@ -538,8 +548,10 @@ export async function sigmaScreens({
         continue
       }
 
-      // the states the run's changes reach
-      const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', base, '--preview'], hub, env)
+      // the states the run's changes reach, and those the design names
+      const designed = sigmaDesignedStates(folder.recap, app.name)
+      const named = designed.length ? ['--states', designed.join(',')] : []
+      const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', base, '--preview', ...named], hub, env)
       if (states.code !== 0) {
         none(`sigma states failed (exit ${states.code ?? 'none'}): ${sigmaSaid(states)}`, null)
         continue
@@ -594,7 +606,7 @@ export async function sigmaScreens({
       const earlier = readJsonObject(join(app.captureDir, 'manifest.json'))
       const earlierStories = Array.isArray(earlier?.stories) ? earlier.stories.map(sigmaObject).filter((x): x is Json => x !== null) : null
       const started = Date.now()
-      const run = await sigmaCall(cli, ['recapture', '--hub', hub, '--app', app.name, '--since', base, '--preview'], hub, env, log)
+      const run = await sigmaCall(cli, ['recapture', '--hub', hub, '--app', app.name, '--since', base, '--preview', ...named], hub, env, log)
       if (run.code !== 0) {
         none(`the recapture failed (exit ${run.code ?? 'none'}): ${sigmaSaid(run)}`, null)
         continue

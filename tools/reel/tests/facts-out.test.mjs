@@ -14,13 +14,15 @@
 //     built, in light colours, as html scenes with the drawing inline; a run with no delta gets none;
 //     a drawing whose file is missing, empty, no SVG, badly named or outside the recap's folder, and a
 //     recap older than the today forms;
+//   • a run with a design: What changed on screen opens on each designed screen beside what was built,
+//     a state the capture lacks shown missing; a design the recap could not draw is one row;
 //   • a bad call.
 //   Run:  node tools/reel/tests/facts-out.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { FIXTURES, reel, runCli, temp } from './support.mjs'
+import { FIXTURES, makePng, reel, runCli, temp } from './support.mjs'
 
 const RUNS = path.join(FIXTURES, 'runs')
 const CLEAN = '20261201-090000-ledger-clean'
@@ -636,6 +638,69 @@ test('a run with no delta gets no drawing: its recap draws none, and a run with 
   assert.equal(readdirSync(path.join(root, '.grimoire', 'reels', `${DRAWN}-out`)).includes('drawings'), false)
   const clean = await factsOut(path.join(RUNS, CLEAN))
   assert.deepEqual(clean.facts.items.filter((i) => i.group === 'built').map((i) => i.kind), ['task', 'task', 'task'])
+})
+
+test('a run with a design: What changed on screen opens on each designed screen beside what was built, a state the capture lacks shown missing', async () => {
+  const { root, run, changes } = drawnRoot()
+  // the recap's design, as change-review.mjs recap writes it: the pictures under its design/ folder
+  mkdirSync(path.join(changes, 'design', 'built'), { recursive: true })
+  makePng(path.join(changes, 'design', 'Home.png'), 120, 80, () => [255, 0, 0])
+  makePng(path.join(changes, 'design', 'List.png'), 120, 80, () => [0, 255, 0])
+  makePng(path.join(changes, 'design', 'built', 'garden-ios-screens-home--default.png'), 390, 844, () => [0, 0, 255])
+  const recap = JSON.parse(readFileSync(path.join(changes, 'recap.json'), 'utf8'))
+  const board = (file, title, role, state, png, built) => ({ file, title, role, state, route: null, designed: png ? { png, size: { width: 120, height: 80 }, cause: null } : { png: null, size: null, cause: { kind: 'unknown-tag', text: '<sc-switch> is not a tag of the format: the artboard cannot be drawn offline' } }, today: null, built })
+  const shot = (state, image, missing = null) => ({ app: 'garden', platform: 'ios', state, image, size: image ? { width: 390, height: 844 } : null, missing })
+  recap.design = {
+    folder: 'docs/specs/2026-12-11-tags.design', canvas: 'canvas-slug-1', why: null,
+    states: [{ app: 'garden', platform: 'ios', ids: ['screens-home--default', 'screens-list--default', 'screens-tags--default'] }],
+    boards: [
+      board('Home.dc.html', 'Home', 'changed', 'sigma://garden/ios/screens-home--default', 'design/Home.png', shot('screens-home--default', 'design/built/garden-ios-screens-home--default.png')),
+      board('List.dc.html', 'List', 'changed', 'sigma://garden/ios/screens-list--default', 'design/List.png', shot('screens-list--default', null, 'the capture holds no state screens-list--default on ios: it was never captured, or it no longer exists')),
+      board('Tags.dc.html', 'Tags', 'new', 'sigma://garden/ios/screens-tags--default', null, shot('screens-tags--default', null, 'the capture holds no state screens-tags--default on ios: it was never captured, or it no longer exists')),
+      board('Today.dc.html', 'Today', 'today', 'sigma://garden/ios/screens-home--default', 'design/Home.png', null),
+    ],
+  }
+  writeFileSync(path.join(changes, 'recap.json'), JSON.stringify(recap))
+  const { facts, skeleton, cards } = await factsOut(run, { root })
+  const from = `.grimoire/changes/${DRAWN}/recap.json`
+  const pair = (file, title, role, state, designed, built, designedWhy, builtWhy, scene) => ({ file, title, role, state, designed, built, designedWhy, builtWhy, scene })
+  const LIST_MISSING = 'the capture holds no state screens-list--default on ios: it was never captured, or it no longer exists'
+  const TAGS_MISSING = 'the capture holds no state screens-tags--default on ios: it was never captured, or it no longer exists'
+  const UNDRAWN = '<sc-switch> is not a tag of the format: the artboard cannot be drawn offline'
+  assert.deepEqual(facts.items.filter((i) => i.group === 'screens'), [
+    { id: 'screens-1', group: 'screens', kind: 'designed', task: null, text: 'Home: designed beside built', cause: null, detail: 'changed, sigma://garden/ios/screens-home--default', missing: null, from, seq: null, designed: pair('Home.dc.html', 'Home', 'changed', 'sigma://garden/ios/screens-home--default', 'designed/0-designed.png', 'designed/0-built.png', null, null, 'screens-designed-1') },
+    { id: 'screens-2', group: 'screens', kind: 'designed-missing', task: null, text: 'List: designed beside built', cause: null, detail: null, missing: `built: ${LIST_MISSING}`, from, seq: null, designed: pair('List.dc.html', 'List', 'changed', 'sigma://garden/ios/screens-list--default', 'designed/1-designed.png', null, null, LIST_MISSING, 'screens-designed-2') },
+    // neither side has a picture: a row, with why
+    { id: 'screens-3', group: 'screens', kind: 'designed-missing', task: null, text: 'Tags: designed beside built', cause: null, detail: null, missing: `built: ${TAGS_MISSING}`, from, seq: null, designed: pair('Tags.dc.html', 'Tags', 'new', 'sigma://garden/ios/screens-tags--default', null, null, UNDRAWN, TAGS_MISSING, null) },
+    { id: 'screens-4', group: 'screens', kind: 'not-read', task: null, text: 'No before and after', cause: null, detail: null, missing: NO_SIGMA, from: null, seq: null },
+  ])
+  const words = { persona: 'design', say: '', label: '', heading: '' }
+  assert.deepEqual(skeleton.chapters.find((c) => c.id === 'screens').scenes, [
+    { kind: 'stills', id: 'screens-designed-1', ...words, ring: false, a: { label: 'Designed', image: 'designed/0-designed.png' }, b: { label: 'Built', image: 'designed/0-built.png' } },
+    { kind: 'stills', id: 'screens-designed-2', ...words, ring: false, a: { label: 'Designed', image: 'designed/1-designed.png' }, b: { label: 'Built: missing' } },
+    { kind: 'status', id: 'screens-1', ...words, rows: [{ mark: 'missing', text: 'Tags: designed beside built', why: `built: ${TAGS_MISSING}` }, { mark: 'missing', text: 'No before and after', why: 'No Sigma hub was given: facts out reads the screens with --sigma <hub>' }] },
+  ])
+  // the pictures beside the reel, byte for byte
+  const dir = path.join(root, '.grimoire', 'reels', `${DRAWN}-out`)
+  assert.deepEqual(readdirSync(path.join(dir, 'designed')).sort(), ['0-built.png', '0-designed.png', '1-designed.png'])
+  assert.ok(readFileSync(path.join(dir, 'designed', '0-built.png')).equals(readFileSync(path.join(changes, 'design', 'built', 'garden-ios-screens-home--default.png'))))
+  assert.deepEqual(cards.chapters.find((c) => c.id === 'screens').cards.map((c) => [c.id, c.scene]), [['screens-1', 'screens-designed-1'], ['screens-2', 'screens-designed-2'], ['screens-3', 'screens-1'], ['screens-4', 'screens-1']])
+  assertCards(facts, skeleton, cards)
+  assert.deepEqual(reel.checkReel(skeleton).problems.filter((p) => !/must be a non-empty string/.test(p)), [])
+  // the preview recaptures the states the design names, for its own app only
+  assert.deepEqual(reel.sigmaDesignedStates(recap, 'garden'), ['screens-home--default', 'screens-list--default', 'screens-tags--default'])
+  assert.deepEqual(reel.sigmaDesignedStates(recap, 'other'), [])
+  assert.deepEqual(reel.sigmaDesignedStates({ design: { states: [{ app: 'garden', ids: ['-x', 'a,b', 'ok'] }] } }, 'garden'), ['ok'])
+  assert.deepEqual(reel.sigmaDesignedStates({}, 'garden'), [])
+})
+
+test('a design the recap could not draw is one row that says why', async () => {
+  const { root, run, changes } = drawnRoot()
+  const recap = JSON.parse(readFileSync(path.join(changes, 'recap.json'), 'utf8'))
+  recap.design = { folder: 'docs/specs/2026-12-11-tags.design', canvas: null, why: 'design.mjs render failed: no canvas.json', boards: [] }
+  writeFileSync(path.join(changes, 'recap.json'), JSON.stringify(recap))
+  const { facts } = await factsOut(run, { root })
+  assert.deepEqual(itemsOf(facts, 'screens'), [['designed-unread', null, 'The designed screens', 'design.mjs render failed: no canvas.json'], ['not-read', null, 'No before and after', NO_SIGMA]])
 })
 
 test('a drawing it cannot show is a row that says why; a today form it cannot show leaves the change alone', async () => {
