@@ -736,13 +736,13 @@ describe('captureAll', () => {
       'select:atoms-row--r6',
     ])
     assert.deepEqual(notes, [
-      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r4'): the app is not relaunched for stories that do not render until 5 stories in a row render; the end-of-run retry takes them again",
+      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r4'): the app is not relaunched for stories that do not render until 5 stories in a row get an answer from the app; the end-of-run retry takes them again",
     ])
     // The end-of-run retry still takes each, after a relaunch.
     assert.deepEqual(calls.slice(inRun.length, inRun.length + 3), ['recover', 'select:atoms-row--r1', 'select:atoms-row--r1'])
   })
 
-  it('relaunches again for stories that do not render once 5 stories in a row rendered after it stopped, with a note', async () => {
+  it('relaunches again for stories that do not render once 5 stories in a row got an answer after it stopped, with a note', async () => {
     const ids = Array.from({ length: 13 }, (_, at) => `atoms-row--r${String(at).padStart(2, '0')}`)
     const many = ids.map((id, at) => story(id, `Atoms/Row${at}`, 'R'))
     // r00 to r04 do not render, r05 to r09 do, r10 and r11 do not, r12 does.
@@ -750,8 +750,8 @@ describe('captureAll', () => {
     const { calls, notes } = await run({ stories: many, slowSelect: (id) => never.has(id) })
 
     assert.deepEqual(notes, [
-      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r03'): the app is not relaunched for stories that do not render until 5 stories in a row render; the end-of-run retry takes them again",
-      "5 stories in a row rendered (last: 'atoms-row--r09'): the app is relaunched again for stories that do not render",
+      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r03'): the app is not relaunched for stories that do not render until 5 stories in a row get an answer from the app; the end-of-run retry takes them again",
+      "5 stories in a row got an answer from the app (last: 'atoms-row--r09'): the app is relaunched again for stories that do not render",
     ])
     // r04 is not relaunched for; r11, two in a row after the five, is.
     assert.deepEqual(calls.slice(calls.indexOf('select:atoms-row--r04'), calls.indexOf('select:atoms-row--r05')), ['select:atoms-row--r04', 'select:atoms-row--r04'])
@@ -777,7 +777,7 @@ describe('captureAll', () => {
     // r2's second relaunch is followed by the one before r3: r3 judges neither. r4's two relaunches
     // and r5 make the third that did not help.
     assert.deepEqual(notes, [
-      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r5'): the app is not relaunched for stories that do not render until 5 stories in a row render; the end-of-run retry takes them again",
+      "3 relaunches in a row did not get the next story to render (last: 'atoms-row--r5'): the app is not relaunched for stories that do not render until 5 stories in a row get an answer from the app; the end-of-run retry takes them again",
     ])
   })
 

@@ -5,11 +5,24 @@
 A React Native story that never renders could leave the app hung, and every story after it then failed with a 408 in the same hung app (issue #227). A timeout was not a silent result, so the loop never relaunched, and the end-of-run retry stopped after five failures in a row. A 408 on the launch's probe story ended the run.
 
 - **Two stories in a row that do not render relaunch the app** (`src/sigma/capture/loop.ts`, `HUNG_AFTER`). The second is asked again in the fresh app. One that still does not render relaunches it once more, so the next story starts clean. A lone story that times out is left to the end-of-run retry, as before. A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app.
-- **Relaunches that do not help stop** (`FRUITLESS_RELAUNCHES`). After 3 relaunches in a row each followed by another story that does not render, the run stops relaunching for such stories and notes it. The end-of-run retry takes them. Once 5 stories in a row render, it relaunches for them again, and notes that too. A relaunch is judged by the story right after it; another relaunch in between drops the verdict. So an app where many stories never render no longer pays 2 relaunches and about 4 timeouts every second story.
+- **Relaunches that do not help stop** (`FRUITLESS_RELAUNCHES`). After 3 relaunches in a row each followed by another story that does not render, the run stops relaunching for such stories and notes it. The end-of-run retry takes them. Once 5 stories in a row get an answer from the app, it relaunches for them again, and notes that too. A relaunch is judged by the story right after it; another relaunch in between drops the verdict. So an app where many stories never render no longer pays 2 relaunches and about 4 timeouts every second story.
 - **A probe that does not render relaunches the app and probes the next story** (`createLauncher`, `src/sigma/drivers/rn/run.ts`). It probes the run's own stories, in order, so a story outside `--only` is never asked. Past 3 relaunches it fails, saying no probe rendered, and the run ends: the 3 are per launch, the loop's relaunches included. An app not yet connected is still waited for, 30 tries 5 s apart, counted again from each relaunch.
 - `isRenderTimeout` (loop.ts) names the control server's 408, for the loop and the launcher.
 
-**Tests:** `capture-loop.test.mjs`: a story that hangs the app costs one relaunch, and the rest are captured; a story retried after the relaunch that still does not render relaunches once more; the "five retries in a row" case now shows the in-run relaunches, the last after the third that did not help; two timeouts around a skipped story (quarantined, or resumed) relaunch the app; after 3 relaunches that did not help the run stops relaunching, with a note, and the end-of-run retry still runs; 5 stories in a row that render start it again, with a note; a relaunch every few stories in between drops a pending verdict. `rn-run.test.mjs`: a probe that does not render relaunches and probes the next story; after 3 relaunches the launch fails, naming the last 408; a relaunched app gets all 30 tries to connect.
+**Tests:**
+
+- `capture-loop.test.mjs`:
+  - a story that hangs the app costs one relaunch, and the rest are captured;
+  - a story retried after the relaunch that still does not render relaunches once more;
+  - the "five retries in a row" case now shows the in-run relaunches, the last after the third that did not help;
+  - two timeouts around a skipped story (quarantined, or resumed) relaunch the app;
+  - after 3 relaunches that did not help the run stops relaunching, with a note, and the end-of-run retry still runs;
+  - 5 stories in a row that get an answer start it again, with a note;
+  - a relaunch every few stories in between drops a pending verdict.
+- `rn-run.test.mjs`:
+  - a probe that does not render relaunches and probes the next story;
+  - after 3 relaunches the launch fails, naming the last 408;
+  - a relaunched app gets all 30 tries to connect.
 
 ## 0.103.0 — roast: a design that adds a caller to an unchanged path reaches that path
 

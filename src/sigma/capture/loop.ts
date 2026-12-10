@@ -96,7 +96,10 @@ const HUNG_AFTER = 2
  * that ended empty, threw or returned no tree counts as helped: the app answered.
  */
 const FRUITLESS_RELAUNCHES = 3
-/** Stories in a row that render, once relaunching stopped, before it starts again (FRUITLESS_RELAUNCHES). */
+/**
+ * Stories in a row that get an answer from the app (any result but a render timeout), once
+ * relaunching stopped, before it starts again (FRUITLESS_RELAUNCHES).
+ */
 const RELAUNCH_AGAIN_AFTER = 5
 
 const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, 'status' | 'durationMs'> => ({
@@ -295,11 +298,12 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
   // (FRUITLESS_RELAUNCHES), and whether the last such relaunch waits for that story.
   let fruitless = 0
   let judging = false
-  // Once relaunching stopped: stories taken in a row that rendered (RELAUNCH_AGAIN_AFTER).
-  let rendered = 0
+  // Once relaunching stopped: stories taken in a row the app answered (RELAUNCH_AGAIN_AFTER).
+  let answered = 0
   const relaunchesHelp = (): boolean => fruitless < FRUITLESS_RELAUNCHES
   // Any other relaunch: the next story's result is its, not the pending one's.
   const relaunch = async (recover: () => Promise<void>): Promise<void> => {
+    // Cleared whether or not a verdict is pending: with none, it changes nothing.
     judging = false
     await recover()
   }
@@ -312,18 +316,19 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
     judging = false
     fruitless = isUnrendered(result) ? fruitless + 1 : 0
     if (fruitless === FRUITLESS_RELAUNCHES) {
-      rendered = 0
+      answered = 0
       deps.onNote?.(
-        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render until ${RELAUNCH_AGAIN_AFTER} stories in a row render; the end-of-run retry takes them again`,
+        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render until ${RELAUNCH_AGAIN_AFTER} stories in a row get an answer from the app; the end-of-run retry takes them again`,
       )
     }
   }
-  const countRendered = (result: StoryResult): void => {
+  const countAnswered = (result: StoryResult): void => {
     if (relaunchesHelp()) return
-    rendered = isUnrendered(result) ? 0 : rendered + 1
-    if (rendered < RELAUNCH_AGAIN_AFTER) return
+    answered = isUnrendered(result) ? 0 : answered + 1
+    if (answered < RELAUNCH_AGAIN_AFTER) return
     fruitless = 0
-    deps.onNote?.(`${RELAUNCH_AGAIN_AFTER} stories in a row rendered (last: '${result.id}'): the app is relaunched again for stories that do not render`)
+    answered = 0
+    deps.onNote?.(`${RELAUNCH_AGAIN_AFTER} stories in a row got an answer from the app (last: '${result.id}'): the app is relaunched again for stories that do not render`)
   }
   const streak: StoryResult[] = []
   // What the journal held of each story from this code before the run (`--again` compares with it).
@@ -364,7 +369,7 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
         else if (isUnrendered(result) && relaunchesHelp()) await relaunchForUnrendered(deps.recover)
         unrendered = 0
       } else unrendered = isUnrendered(result) ? unrendered + 1 : 0
-      countRendered(result)
+      countAnswered(result)
       // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
       // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
       // it a little slower: start the next story from a clean app.
