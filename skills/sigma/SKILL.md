@@ -1,6 +1,6 @@
 ---
 name: sigma
-description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, writes each app's components and screens as Claude Design files in git (sigma init), captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, and gates a UI PR (main's baseline, a stamp, other open PRs). Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "sigma init", "write the canvas", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
+description: Sigma, the project's design board built from its code - read-only, made from what the apps really render, and changed only through Claude. It sets up and discovers a hub's apps, writes each app's components and screens as Claude Design files in git (sigma init), captures them (React Native through Storybook, web through its routes), records and replays their data with the owner's consent, builds one board of all apps, compares two captures, copies an element for Claude (with MCP tools to resolve it), recaptures what a change reaches, gates a UI PR (main's baseline, a stamp, other open PRs), and commits the app's canvas to the hub before a merge. Use when the user pastes a sigma:// reference copied from the board, says "set up Sigma", "sigma init", "write the canvas", "capture the app", "record the data", "copy for Claude", "recapture what changed", "show before and after", "build the board of all apps", "record the baseline", "refresh the baseline", "commit the canvas", "gate this PR", "sigma gate", "BLOCKED by the Sigma gate", "compare two captures", "is the new board the same as the old one", "what changed between these captures", "sigma compare", or "/grimoire:sigma". Not for the code graph (graph) or a visual check of one change on the real app (verify).
 ---
 
 # Sigma: the design board, built from the code
@@ -160,8 +160,12 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
 - **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state before and after.
 - **Changed means the tree changed,** never the pixels. A state changed when its tree hash differs: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts.
 - **Main keeps no picture.** A before with no picture says "No picture kept: see the app canvas", with the state's file in `sigma/design/<app>/`.
-- **The app's canvas is rewritten where its trees changed,** once `sigma init` wrote it. Only the files whose bytes differ are written; every other file stays byte for byte. Commit them with the change.
-- **Pictures and clips belong to the feature that took them:** the app repo's branch. They sit in the capture folder's `images/` and `clips/` while that branch captures, and under `features/<branch>/` once another does. They never go into the baseline.
+- **The app's canvas is rewritten where its trees changed,** once `sigma init` wrote it. Only the files whose bytes differ are written; every other file stays byte for byte. Leave them uncommitted: `land` offers to commit the PR's canvas before the merge, and the refresh after it draws main's back (see "Commit the canvas", below).
+- **Pictures and clips belong to the feature that took them:** the app repo's branch, by its exact name. A detached HEAD's are its commit's.
+  - They sit in the capture folder's `images/` and `clips/` while that feature captures. `pictures.json` names it.
+  - Once another feature captures, they move to `features/<folder>/`. The folder is the branch's safe name plus 8 hex of a hash of its exact name, so `a/b` and `a-b` never share one. Its `feature.json` names the branch.
+  - They never go into the baseline. The refresh deletes them once the feature is done.
+  - Folders an older Sigma named by the safe name alone are moved to their branch's folder on the next capture. One that two live branches could have written is left in place, and the refresh names it in a note.
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
 - **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until a whole capture or the gate takes it.
@@ -204,6 +208,8 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - A baseline already at main's HEAD is left as it is. A merge that reaches no state captures nothing.
    - It captures the app whole only when reach cannot decide, and says why, as the gate does.
    - After a change to the hub's capture config or quarantine file, capture main whole and record the baseline again: no reach sees those.
+   - **It is the canvas's safety net** (see "Commit the canvas", below). It draws each app's canvas again from main's baseline, by tree hash, then commits what changed in the hub, once.
+   - **It deletes the pictures of each done feature:** its branch is merged into main, or no longer exists here nor on a remote. It never deletes main's. Run `git fetch --prune` in the app repo first, so a branch deleted on the remote counts.
 2. **Commit everything on the PR's branch.** The gate refuses a dirty tree: the stamp certifies the committed tree.
 3. **Run the gate once, on the final tree.**
    - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
@@ -221,6 +227,31 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
 4. **Open the PR** with `cd /abs/path/to/the/worktree && gh pr create …`.
 
 The stamp is `.sigma-green` at the top of each app repo. The gate keeps it out of git through the repo's own `info/exclude`.
+
+### Commit the canvas: before the merge, and the refresh after
+
+```sh
+node <plugin root>/tools/sigma/sigma.mjs canvas --hub <hub> --pr <branch or commit> [--app <name>]    # how many states change; nothing written
+node <plugin root>/tools/sigma/sigma.mjs canvas --hub <hub> --pr <branch or commit> [--app <name>] --write --commit
+```
+
+`land` runs it before the owner merges a UI PR (spec D6). Each app's line says what the PR changes on its canvas:
+
+```text
+<app>: <branch> at <sha7>, as the gate captured it: the canvas changes on 2 screens and 1 component: <state>, <state>, <state>
+<app>: <branch> at <sha7>, as the gate captured it: the canvas does not change
+<app>: no gate capture of <branch> at <sha7>: run sigma gate on it first
+<app>: skipped: <why>
+```
+
+- **The number is Sigma's, measured.** It compares the tree hash of each state the gate captured with the one `sigma.json` holds. Added and removed states count.
+- **It needs the gate's capture of the PR's head.** The gate's stamp must certify that commit's tree for the app, and the capture folder must hold that commit. The app repo must be at the PR's head, clean. Otherwise it says so, and exits 1.
+- **`--write`** draws those states from the gate's capture and writes only the files whose bytes differ. No capture runs.
+- **`--commit`** makes one local commit in the hub: `sigma: canvas of <app> at <sha7> (<branch>)`. It stages only the apps' design folders. It refuses, writing nothing, when the hub has other staged changes. A hub in no git repository is written, not committed, and it says so.
+- **Pushing is the owner's.** Nothing here pushes.
+- **`sigma baseline --refresh` after a merge is the safety net.** It draws the canvas from main by tree hash. What main changed is rewritten. A PR committed with a yes and then closed unmerged is drawn back to main. One commit names each app's main commit, and none is made when nothing changed.
+
+Exit codes of `canvas`: `0` when every app was measured, `1` when one was skipped, had no gate capture, or the commit was refused, `2` on a bad call.
 
 ```text
 <git rev-parse HEAD^{tree}>

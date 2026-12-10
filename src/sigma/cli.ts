@@ -79,7 +79,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AssetImageError, assetKeyOf, isAssetCdnUri, parseAssetImageError } from './asset-cdn.ts'
 import { runBuild, runHubBuild } from './build.ts'
@@ -166,6 +166,9 @@ import { declaredStates } from './declared.ts'
 import type { GhRunner } from './gate/others.ts'
 import { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
 import { runBaselineRefresh, type RefreshReport } from './gate/refresh.ts'
+import { deleteDonePictures, featureDone, featureFolder, featureOf, useFeaturePictures } from './capture/pictures.ts'
+import { runCanvasPr, type CanvasPrReport } from './canvas/pr.ts'
+import type { HubCommit } from './canvas/commit.ts'
 import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
@@ -376,6 +379,7 @@ export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseli
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
+export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
 const COMPARE_USAGE = 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'
@@ -895,17 +899,98 @@ async function baselineMain(args: string[]): Promise<number> {
       })
       for (const note of report.notes) process.stderr.write(`sigma baseline: note: ${note}\n`)
       for (const app of report.apps) process.stdout.write(`${refreshLine(app, ref)}\n`)
+      for (const app of report.canvas) {
+        const what = 'skipped' in app ? `skipped: ${app.skipped}` : app.changed.length === 0 && app.written.length + app.removed.length === 0 ? `as ${ref} draws it: nothing to rewrite` : `drawn again from ${ref}: ${app.changed.length === 0 ? 'no state changed' : `changed: ${app.changed.join(', ')}`}; ${app.written.length} files written, ${app.removed.length} removed`
+        process.stdout.write(`${app.name}: canvas: ${what}\n`)
+      }
+      for (const app of report.pictures) process.stdout.write(`${app.name}: pictures deleted, their feature done: ${app.deleted.join(', ')}\n`)
+      const committed = hubCommitLine(report.commit, hub)
+      if (committed !== '') process.stdout.write(committed)
       if (report.status !== 'done') {
         process.stderr.write(`sigma baseline: ${report.message}\n`)
         return 1
       }
-      return report.apps.some((app) => 'skipped' in app) ? 1 : 0
+      return report.apps.some((app) => 'skipped' in app) || (report.commit !== null && 'refused' in report.commit) ? 1 : 0
     }
     const report = await runBaseline({ hub, app: given.get('--app') ?? null, ref, now: () => new Date() })
     for (const app of report.apps) process.stdout.write('recorded' in app ? `${app.name}: baseline recorded in ${app.recorded}\n` : `${app.name}: skipped: ${app.skipped}\n`)
     return report.apps.some((app) => 'skipped' in app) ? 1 : 0
   } catch (error) {
     process.stderr.write(`sigma baseline: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
+/** What a hub commit of the canvas says: made, or why not; nothing when there was none to make. */
+const hubCommitLine = (commit: HubCommit | null, hub: string): string => {
+  if (commit === null) return ''
+  if ('committed' in commit) return `committed ${commit.committed.slice(0, 7)} in ${hub}: ${commit.message}\n`
+  return `not committed: ${'refused' in commit ? commit.refused : commit.uncommitted}\n`
+}
+
+const CANVAS_USAGE = 'usage: sigma canvas --hub <dir> --pr <branch or commit> [--app <name>] [--write [--commit]]\n'
+
+/** `n screen(s) and m component(s)`, the parts that are not zero. */
+const countedStates = (changed: { kind: string }[]): string =>
+  [
+    ['screen', changed.filter((state) => state.kind === 'screen').length],
+    ['component', changed.filter((state) => state.kind === 'component').length],
+  ]
+    .filter(([, count]) => count !== 0)
+    .map(([kind, count]) => `${count} ${kind}${count === 1 ? '' : 's'}`)
+    .join(' and ')
+
+/** What `sigma canvas --pr` prints: a line per app, the files written, and the commit. */
+export function formatCanvasPr(report: CanvasPrReport, hub: string, design: string): string {
+  const lines: string[] = []
+  for (const app of report.apps) {
+    if ('skipped' in app) lines.push(`${app.name}: skipped: ${app.skipped}`)
+    else if ('ungated' in app) lines.push(`${app.name}: ${app.ungated}`)
+    else {
+      const what = app.changed.length === 0 ? 'the canvas does not change' : `the canvas changes on ${countedStates(app.changed)}: ${app.changed.map((state) => state.id).join(', ')}`
+      lines.push(`${app.name}: ${report.ref} at ${app.head.slice(0, 7)}, as the gate captured it: ${what}`)
+      if (app.wrote && app.written.length + app.removed.length > 0) lines.push(`${app.name}: wrote ${app.written.length} files and removed ${app.removed.length} in ${relative(hub, join(design, app.name)).split(sep).join('/')}/`)
+    }
+  }
+  return `${lines.map((line) => `${line}\n`).join('')}${hubCommitLine(report.commit, hub)}`
+}
+
+/** `sigma canvas --pr`: how many states the PR's gate capture changes on each app's canvas; with --write (and --commit), written (and committed in the hub). */
+async function canvasMain(args: string[]): Promise<number> {
+  const given = new Map<string, string>()
+  const switches = new Set<string>()
+  for (let at = 0; at < args.length; at++) {
+    const flag = args[at] ?? ''
+    if (flag === '--write' || flag === '--commit') {
+      switches.add(flag)
+      continue
+    }
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--pr'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(CANVAS_USAGE)
+      return 2
+    }
+    given.set(flag, value)
+    at += 1
+  }
+  const hub = given.get('--hub')
+  const ref = given.get('--pr')
+  if (hub === undefined || ref === undefined || (switches.has('--commit') && !switches.has('--write'))) {
+    process.stderr.write(CANVAS_USAGE)
+    return 2
+  }
+  try {
+    const report = await runCanvasPr({ hub, app: given.get('--app') ?? null, ref, write: switches.has('--write'), commit: switches.has('--commit') })
+    if (report.status === 'refused') {
+      process.stderr.write(`sigma canvas: ${report.message}\n`)
+      return 1
+    }
+    const read = readHub(hub)
+    process.stdout.write(formatCanvasPr(report, read.hub, read.design))
+    const measured = report.apps.every((app) => 'head' in app)
+    return measured && !(report.commit !== null && 'refused' in report.commit) ? 0 : 1
+  } catch (error) {
+    process.stderr.write(`sigma canvas: ${error instanceof Error ? error.message : String(error)}\n`)
     return 1
   }
 }
@@ -975,10 +1060,11 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
   if (command === 'baseline') return baselineMain(rest)
+  if (command === 'canvas') return canvasMain(rest)
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
   )
   return 2
 }

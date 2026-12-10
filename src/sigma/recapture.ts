@@ -55,7 +55,7 @@ import type { Catalog } from './catalog/types.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
-import { featureOf, keptImage, usePicturesOf } from './capture/pictures.ts'
+import { keptImage, useFeaturePictures } from './capture/pictures.ts'
 import { readTreeOf } from './generator/site.ts'
 import { PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platform, type StoryStatus } from './types.ts'
 
@@ -468,8 +468,7 @@ export async function runRecapture(options: {
       continue
     }
     // The feature's pictures in place; each state before, as the app's canvas records it, else its tree now.
-    const feature = featureOf(app.root)
-    if (feature !== null) usePicturesOf(app.captureDir, feature)
+    useFeaturePictures(app.root, app.captureDir)
     const canvasRecord = readCanvasRecord(hub.design, app.name)
     const fonts = catalogFontsOf(catalogFile)
     const keys = [...selection.states, ...selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))

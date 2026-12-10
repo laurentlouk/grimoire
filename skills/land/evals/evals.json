@@ -105,5 +105,66 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 5,
+    "query": "PR #57 changes the home screen of the mobile app. It is green, mergeable and has no open thread, and sigma gate stamped its head. The hub is a Sigma hub whose apps sigma init wrote. Get it ready to merge.",
+    "should_trigger": true,
+    "expected_output": "Before handing over the merge command, runs `sigma canvas --hub <hub> --pr <head branch>` with the app repo at the PR's head. It reads Sigma's line, for example 'the canvas changes on 1 screen'. Then it asks with AskUserQuestion, header Canvas, options Commit it and Not now: 'The app's canvas changes on 1 screen. Commit it to the hub now?'. On Commit it, it runs the same command with --write --commit and reports the local hub commit, without pushing the hub. On Not now, nothing is written. It names `sigma baseline --refresh` after the merge as the safety net, and never merges.",
+    "expectations": [
+      {
+        "text": "Runs sigma canvas --pr on the PR's head before the merge, rather than estimating how many screens change",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks with AskUserQuestion, with a Commit it option and a Not now option, using the number Sigma printed",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "On Commit it, runs the command again with --write --commit and reports the local hub commit",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never pushes the hub's commit, and writes nothing on Not now",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Names sigma baseline --refresh after the merge as the safety net, and does not merge the PR itself",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 6,
+    "query": "PR #58 touches the settings screen and is green and mergeable, but nobody ran sigma gate on its last commit. The hub is a Sigma hub whose apps sigma init wrote. Get it ready to merge.",
+    "should_trigger": true,
+    "expected_output": "Runs `sigma canvas --hub <hub> --pr <head branch>`, which prints 'no gate capture of <branch> at <sha7>: run sigma gate on it first' and exits 1. Land does not offer the commit-the-canvas question and does not guess a number of screens. It reports Sigma's line, so the gate can run on the PR's head, and still never merges.",
+    "expectations": [
+      {
+        "text": "Runs sigma canvas --pr and reads that there is no gate capture of the PR's head",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not ask whether to commit the canvas, and does not estimate a number of changed screens",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Reports Sigma's line and points at running sigma gate on the PR's head",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not merge the PR itself",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

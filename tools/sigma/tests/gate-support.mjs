@@ -55,7 +55,7 @@ const captured = (id, hash) => {
  * `<id>@<suffix>`, its pictures the app branch's (capture/pictures.ts), as a capture there marks them.
  */
 export function writeCapture(dir, app, { suffix = 'main', versionKey = 'v1' } = {}) {
-  json(path.join(dir, 'pictures.json'), { version: 1, feature: git(app, 'rev-parse', '--abbrev-ref', 'HEAD') })
+  json(path.join(dir, 'pictures.json'), { version: 2, feature: git(app, 'rev-parse', '--abbrev-ref', 'HEAD') })
   const stories = STORY_IDS.map((id) => captured(id, `${id}@${suffix}`))
   const counts = { captured: stories.length, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
   json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: { ios: { device: 'iPhone 18 Pro', seconds: 1, clipSeconds: 0, counts } }, stories })
@@ -175,3 +175,6 @@ export const fakeGh = (prs, calls = []) => async (args, cwd) => {
 }
 
 export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
+
+/** The folder a feature's pictures are set aside in (capture/pictures.ts), written out here on its own: its safe name, a dash, 8 hex of its exact name's sha256. */
+export const featureFolderOf = (feature) => `${feature.replace(/[^A-Za-z0-9._-]/g, '-')}-${createHash('sha256').update(feature).digest('hex').slice(0, 8)}`
