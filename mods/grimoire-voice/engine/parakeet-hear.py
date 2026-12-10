@@ -4,9 +4,10 @@
 #
 #   parakeet-hear.py --models DIR --serve       the listener's way: prints {"ready":true,"loadMs":N}
 #                                               once loaded, then answers each line of stdin,
-#                                               {"id":N,"wav":"PATH"}, with {"id":N,"text":"…","ms":N}
-#                                               (or {"id":N,"error":"…"}); it ends with stdin
-#   parakeet-hear.py --models DIR FILE.wav …    one line per file: {"file":"…","text":"…","ms":N}
+#                                               {"id":N,"wav":"PATH"}, with {"id":N,"text":"…",
+#                                               "end":S,"ms":N} (or {"id":N,"error":"…"}); it ends
+#                                               with stdin
+#   parakeet-hear.py --models DIR FILE.wav …    one line per file: {"file":"…","text":"…","end":S,"ms":N}
 #   parakeet-hear.py --models DIR --check       loads the models and writes down a second of silence:
 #                                               {"ok":true,…}, exit 0 (setup's proof of the install)
 #
@@ -21,6 +22,11 @@
 # MAX_PER_FRAME of them; blank with a move of 0 moves on by one. Tokens are SentencePiece pieces:
 # "▁" starts a word. Its own punctuation and capitals are kept. It recognizes 25 European languages,
 # English and French among them, by itself.
+#
+# `end` is when the last word ends, in seconds from the recording's start (null with no word): the
+# frame of its last piece with a letter or digit (a final "." is often written in the silence after),
+# plus that piece's move. The listener holds an answer open while it is
+# recent, since Apple's recognizer, which tells the pause, does not follow every language.
 #
 # The runtime uses THREADS threads (4, or GRIMOIRE_VOICE_THREADS), as the natural voice does, so it
 # never takes the whole Mac. Timings go to stderr.
@@ -73,18 +79,24 @@ class Ears:
         self.state_shapes = [[d if isinstance(d, int) else 1 for d in shapes[name]] for name in ("input_states_1", "input_states_2")]
         self.load_ms = round((time.monotonic() - started) * 1000)
 
+    # The text, and when its last word ends (seconds, None with no word).
     def hear(self, samples):
         if samples.size == 0:
-            return ""
+            return "", None
         waves = samples.astype(np.float32)[None, :]
         feats, feats_len = self.features.run(None, {"waveforms": waves, "waveforms_lens": np.array([waves.shape[1]], dtype=np.int64)})
         encoded, encoded_len = self.encoder.run(None, {"audio_signal": feats, "length": feats_len})
         frames = encoded[0].T  # (time, dims)
-        return self.decode(frames[: int(encoded_len[0])])
+        n = int(encoded_len[0])
+        text, end_frame = self.decode(frames[:n])
+        # An encoder frame's length: the features' 10 ms, times the encoder's subsampling.
+        frame_seconds = 0.01 * int(feats_len[0]) / max(n, 1)
+        return text, (None if end_frame is None else round(end_frame * frame_seconds, 2))
 
     def decode(self, frames):
         state = [np.zeros(s, dtype=np.float32) for s in self.state_shapes]
         kept = []
+        end_frame = None  # where the last word's last piece ends
         t = 0
         here = 0  # tokens kept on this frame
         while t < len(frames):
@@ -102,6 +114,9 @@ class Ears:
                 kept.append(token)
                 state = [s1, s2]
                 here += 1
+                piece = self.pieces.get(token, "")
+                if not piece.startswith("<") and any(c.isalnum() for c in piece):
+                    end_frame = t + max(move, 1)  # a word's piece: punctuation comes later, in the silence
             if move > 0:
                 t += move
                 here = 0
@@ -109,7 +124,8 @@ class Ears:
                 t += 1
                 here = 0
         text = "".join(self.pieces.get(k, "") for k in kept if not self.pieces.get(k, "").startswith("<"))
-        return " ".join(text.replace("▁", " ").split())
+        text = " ".join(text.replace("▁", " ").split())
+        return text, (end_frame if text else None)
 
 
 def read_wav(path):
@@ -135,8 +151,8 @@ def read_wav(path):
 
 def timed(ears, samples):
     started = time.monotonic()
-    text = ears.hear(samples)
-    return text, round((time.monotonic() - started) * 1000)
+    text, end = ears.hear(samples)
+    return text, end, round((time.monotonic() - started) * 1000)
 
 
 def serve(ears):
@@ -149,9 +165,9 @@ def serve(ears):
         try:
             ask = json.loads(line)
             samples = read_wav(ask["wav"])
-            text, ms = timed(ears, samples)
+            text, end, ms = timed(ears, samples)
             note(f"{samples.size / RATE:.1f} s written down in {ms} ms")
-            say({"id": ask.get("id"), "text": text, "ms": ms})
+            say({"id": ask.get("id"), "text": text, "end": end, "ms": ms})
         except Exception as err:  # one bad recording never ends the ears
             say({"id": ask.get("id") if isinstance(ask, dict) else None, "error": f"{type(err).__name__}: {err}"})
 
@@ -182,13 +198,13 @@ def main(argv):
         serve(ears)
         return 0
     if mode == "check":
-        text, ms = timed(ears, np.zeros(RATE, dtype=np.float32))
+        text, _, ms = timed(ears, np.zeros(RATE, dtype=np.float32))
         say({"ok": True, "loadMs": ears.load_ms, "ms": ms, "silence": text})
         return 0
     for path in files:
         try:
-            text, ms = timed(ears, read_wav(path))
-            say({"file": path, "text": text, "ms": ms})
+            text, end, ms = timed(ears, read_wav(path))
+            say({"file": path, "text": text, "end": end, "ms": ms})
         except Exception as err:
             say({"file": path, "error": f"{type(err).__name__}: {err}"})
     return 0

@@ -163,11 +163,12 @@ On a yes, `engine/setup.mjs --engine parakeet` runs in the background, its progr
 From the next answer on, the listener uses it:
 
 1. It keeps the sound of each answer, from 4 seconds before its first words.
-2. Once you pause, it hands that sound to `engine/parakeet-hear.py`, which runs beside it, on 4 threads. It loads in under a second.
-3. Parakeet's text is sent in place of Apple's, under the same rules: Claude's echo removed, an interruption's words kept from the interruption word on, fillers alone send nothing.
+2. Once Apple's words pause, it hands that sound to `engine/parakeet-hear.py`, which runs beside it, on 4 threads. It loads in under a second.
+3. Parakeet also says when its last word ended. If that is less than the pause ago, minus a second, you are still speaking in words Apple did not follow, and the answer waits until Parakeet's last word is a pause old.
+4. Parakeet's text is sent in place of Apple's, under the same rules: Claude's echo removed, an interruption's words kept from the interruption word on, fillers alone send nothing.
 
 - **What it costs.** Each answer is sent about half a second to a second and a half later, on an M1 Max. While Claude works, Parakeet starts only once an interruption word is heard.
-- **Languages.** Parakeet writes English, French and 23 other European languages, and tells them apart itself. The pause and the interruption words still come from Apple's recognizer, which runs in American English. It does not follow French words, so a French answer can be sent before you finish it.
+- **Languages.** Parakeet writes English, French and 23 other European languages, and tells them apart itself. Apple's recognizer runs in American English, for the pause and the interruption words. Where it does not follow your words, as in French, Parakeet's last word holds the answer open: a French answer is sent whole. The interruption words while Claude works are still English ones.
 - **Apple's words are the fallback.** They are sent when Parakeet is not installed, cannot start, fails, or writes nothing. They are sent too when it takes longer than 4 seconds plus half the answer's length (15 seconds at most).
 - **Private.** The sound of an answer is written into the `state` folder (0600) for the transcriber, and removed once written down. The log says which words were sent and what Apple heard: `sent: … (written down by Parakeet; Apple heard: …)`. The transcriber logs only timings.
 
@@ -230,7 +231,8 @@ The listener has tests that run it for real, on spoken answers made with `say` a
   - an answer is written down by Parakeet and sent once;
   - talking over Claude, Parakeet hears the echo too, and none of Claude's words are sent;
   - while Claude works, Parakeet starts at "wait", and the chatter before it reaches neither the output nor the log;
-  - with Parakeet missing, the log says so and Apple's words are sent (this one needs no install).
+  - with Parakeet missing, the log says so and Apple's words are sent (this one needs no install);
+  - a French sentence, whose words Apple's en-US recognizer stops following, waits at Apple's pause and is sent whole.
 
 They build their own copy of the listener in a temporary folder, never in your voice folder. They need speech recognition and the microphone allowed for its identifier, which `GRIMOIRE_VOICE_TEST_ID` sets (`local.grimoire-voice.listen` by default). They take about seven minutes; `sh listen/tests/run.sh selftest` runs the selftest alone:
 

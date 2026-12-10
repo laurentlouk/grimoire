@@ -14,7 +14,7 @@
 # echo, play-own, talkover, dropped, echo-noise, hyphen, headphones, stopword; and while Claude works
 # (--interrupt-only): work-chatter, work-stop, work-hang-on, work-after-chatter, work-word-in-chatter,
 # work-echo; and on the real microphone and output, with no recording: live, fallback; and the ears,
-# Parakeet writing each answer down again: ears, ears-missing, ears-talkover, ears-work (skipped
+# Parakeet writing each answer down again: ears, ears-missing, ears-talkover, ears-work, ears-french (skipped
 # unless Parakeet is installed: GRIMOIRE_VOICE_TEST_PARAKEET names its folder, by default the
 # voice folder's, which /talk setup parakeet fills).
 # `--selftest` needs no permission and runs first. The others
@@ -736,10 +736,10 @@ if wanted ears && has_ears ears; then
   mix ears "$work/first.wav" silence:6 >/dev/null
   launch ears 0 --file "$work/ears.wav" --parakeet "$ears" --parakeet-script "$hear"
   text=$(said ears)
-  if [ "$(ended ears)" = 0 ] && by_ears ears && [ "$(count smallest "$text")" = 1 ] && [ "$(count slice "$text")" = 1 ] && [ "$(grep -c '"type":"utterance"' "$work/ears/out")" = 1 ]; then
+  if [ "$(ended ears)" = 0 ] && by_ears ears && ! grep -q 'still hears you' "$work/ears/log" && [ "$(count smallest "$text")" = 1 ] && [ "$(count slice "$text")" = 1 ] && [ "$(grep -c '"type":"utterance"' "$work/ears/out")" = 1 ]; then
     pass ears "written down by Parakeet, sent once: \"$text\" ($(sed -n 's/.*(written down by Parakeet\(.*\))$/\1/p' "$work/ears/log" | head -1 | sed 's/^; //'))"
   else
-    fail ears "wanted one answer written down by Parakeet (code 0); ended $(ended ears): \"$text\""
+    fail ears "wanted one answer written down by Parakeet (code 0), never held at the pause; ended $(ended ears): \"$text\""
   fi
 fi
 
@@ -787,6 +787,26 @@ if wanted ears-work && has_ears ears-work; then
     pass ears-work "interrupt on \"wait\", Parakeet started then; sent only: \"$text\", no chatter in the output or the log"
   else
     fail ears-work "wanted the interrupt on \"wait\", only its words written down by Parakeet (code 0), no chatter anywhere; on \"$(interrupted_on ears-work)\", ended $(ended ears-work), chatter in out $(chatty ears-work out), in log $(chatty ears-work log): \"$text\""
+  fi
+fi
+
+# French, under the listener's en-US recognizer: Apple's words stop while the sentence goes on, and
+# its pause would cut it. Parakeet still hears words at that pause, so the answer waits, and is
+# sent whole, once Parakeet's last word is a pause old.
+if has Thomas; then french=Thomas; else french=$(say -v '?' | sed -n 's/^\(.*[^ ]\)  *fr_FR .*/\1/p' | head -1); fi
+if wanted ears-french && has_ears ears-french; then
+  if [ -z "$french" ]; then
+    echo "SKIP ears-french: this Mac has no French voice for say"
+  else
+    rec "$french" french "Bonjour, je voudrais tester la reconnaissance vocale en français sur mon Mac."
+    mix ears-french silence:1 "$work/french.wav" silence:8 >/dev/null
+    launch ears-french 0 --file "$work/ears-french.wav" --parakeet "$ears" --parakeet-script "$hear"
+    text=$(said ears-french)
+    if [ "$(ended ears-french)" = 0 ] && by_ears ears-french && [ "$(count bonjour "$text")" = 1 ] && [ "$(count mac "$text")" = 1 ] && [ "$(grep -c '"type":"utterance"' "$work/ears-french/out")" = 1 ]; then
+      pass ears-french "sent whole, once: \"$text\" ($(grep -c 'still hears you' "$work/ears-french/log") hold(s) at Apple's pause)"
+    else
+      fail ears-french "wanted the whole French sentence, through \"Mac\", written down by Parakeet and sent once (code 0); ended $(ended ears-french): \"$text\""
+    fi
   fi
 fi
 

@@ -515,12 +515,33 @@ func selftest() -> Never {
     // already removed) is dropped and leaves the ears on; only a failure with no request's id ends them.
     let ears = Ears(folder: "/nowhere", script: "/nowhere.py", dir: "/nowhere")
     var answers: [String?] = []
-    ears.waiting[2] = { answers.append($0) }
+    ears.waiting[2] = { answers.append($0?.text) }
     ears.take(Data("{\"id\":1,\"error\":\"FileNotFoundError: ears-1.wav\"}\n{\"id\":2,\"te".utf8))
     ears.take(Data("xt\":\"Start with the second one.\"}\n{\"id\":null,\"error\":\"bad request\"}\n".utf8))
     check("ears' lines", "a late failure, an answer, a bad request", "\(answers), \(ears.failure ?? "on")", "[Optional(\"Start with the second one.\")], on", answers == ["Start with the second one."] && ears.failure == nil)
     ears.take(Data("{\"error\":\"the models could not be loaded\"}\n".utf8))
     check("ears' lines", "a failure to load", ears.failure ?? "on", "the models could not be loaded", ears.failure == "the models could not be loaded")
+    var ends: [Double?] = []
+    ears.failure = nil
+    ears.waiting[3] = { ends.append($0?.end) }
+    ears.waiting[4] = { ends.append($0?.end) }
+    ears.take(Data("{\"id\":3,\"text\":\"Bonjour.\",\"end\":4.39}\n{\"id\":4,\"text\":\"\",\"end\":null}\n".utf8))
+    check("ears' lines", "the last word's end", "\(ends)", "[Optional(4.39), nil]", ends == [4.39, nil])
+    // The pause follows Parakeet's last word: (quiet after it, the pause needed, the answer's length)
+    // to the seconds it waits more, nil to send.
+    let holds: [(Double, Double, Double, Double?)] = [
+        (3.1, 2.5, 6, nil),   // English: Apple's pause came after your last word
+        (1.6, 2.5, 6, nil),   // within a second of it: Apple's words come late
+        (0.2, 2.5, 6, 2.3),   // French under en-US: you were still speaking
+        (1.4, 2.5, 6, 1.1),
+        (0.5, 5, 9, 4.5),     // a sentence left open waits its longer pause
+        (0.2, 2.5, 115, nil), // two minutes of answer: sent
+    ]
+    for (quiet, need, length, want) in holds {
+        let got = holdFor(quiet: quiet, need: need, length: length)
+        let same = got.map { g in want.map { abs(g - $0) < 0.001 } ?? false } ?? (want == nil)
+        check("hold", "quiet \(quiet) s, pause \(need) s, \(length) s long", got.map { "\($0)" } ?? "send", want.map { "\($0)" } ?? "send", same)
+    }
     emit(["type": "selftest", "passed": passed, "failed": failed])
     exit(failed == 0 ? 0 : 1)
 }
@@ -583,6 +604,29 @@ func refined(_ written: String, echo: [String], isInterrupted: Bool) -> String? 
 }
 
 // A stretch of the microphone's sound, its first channel at its own rate, stamped with when it came.
+// What Parakeet wrote down, and when its last word ends, in seconds from the sound's start (nil
+// with no word).
+struct Heard {
+    let text: String
+    let end: Double?
+}
+
+// The pause follows Parakeet's words too: Apple's recognizer tells it, and in a language it does not
+// follow (French under en-US) its words stop changing while you still speak. At the pause, the
+// silence Parakeet hears after its last word (`quiet`) is checked against the pause the answer needs.
+// More than a second short, and the answer waits for the rest of it (the seconds returned); nil sends
+// it. A second is left to Apple, whose words come a little after you speak them. Two minutes of
+// answer (the sound kept) always send.
+func holdFor(quiet: Double, need: Double, length: Double) -> Double? {
+    guard length < 110, quiet < need - 1 else { return nil }
+    return need - quiet
+}
+
+// What the check at the pause wrote down (nil: Parakeet could not), for the answer it sends.
+struct Checked {
+    let written: Heard?
+}
+
 struct Sound {
     let at: Date
     let rate: Double
@@ -660,7 +704,7 @@ final class Ears {
     var input: FileHandle?
     var isReady = false
     var failure: String?
-    var waiting: [Int: (String?) -> Void] = [:]
+    var waiting: [Int: (Heard?) -> Void] = [:]
     var lastId = 0
     var pending = Data()
 
@@ -727,7 +771,7 @@ final class Ears {
                     continue
                 }
                 if let error = obj["error"] as? String { log("ears: Parakeet failed on an answer (\(error)): Apple's words are sent") }
-                done(obj["text"] as? String)
+                done((obj["text"] as? String).map { Heard(text: $0, end: obj["end"] as? Double) })
             } else if let error = obj["error"] as? String {
                 ended(error)
             }
@@ -745,7 +789,7 @@ final class Ears {
 
     // Writes down one answer's sound: `done` gets the text, or nil (Apple's words are sent then),
     // within `timeout` seconds, on the main queue.
-    func hear(_ samples: [Int16], timeout: Double, _ done: @escaping (String?) -> Void) {
+    func hear(_ samples: [Int16], timeout: Double, _ done: @escaping (Heard?) -> Void) {
         guard failure == nil, let input else { return done(nil) }
         lastId += 1
         let id = lastId
@@ -754,9 +798,9 @@ final class Ears {
               let line = try? JSONSerialization.data(withJSONObject: ["id": id, "wav": path]) else {
             return done(nil)
         }
-        let finish: (String?) -> Void = { text in
+        let finish: (Heard?) -> Void = { heard in
             try? FileManager.default.removeItem(atPath: path)
-            done(text)
+            done(heard)
         }
         waiting[id] = finish
         do { try input.write(contentsOf: line + Data("\n".utf8)) } catch {
@@ -847,6 +891,12 @@ final class Listener: NSObject, NSApplicationDelegate {
     var firstWordsAt: Date?
     var outbox: [(id: Int, apple: String, text: String?, why: String?, isDone: Bool)] = []
     var lastOut = 0
+    // The check at the pause (pauseReached): one on its way; the answer held while Parakeet still
+    // hears you, until when, and from which of Apple's words (new ones end the hold); and what the
+    // check wrote, for sendHeard to send without writing it down again.
+    var checking = false
+    var hold: (until: Date, since: Date)?
+    var checked: Checked?
 
     var statusItem: NSStatusItem!
     var stateLine: NSMenuItem!
@@ -1354,6 +1404,8 @@ final class Listener: NSObject, NSApplicationDelegate {
         bargedIn = false
         watched = []
         firstWordsAt = nil
+        checked = nil
+        hold = nil
         _ = takeSound(since: nil, clear: true)
         guard !speaking else { return }
         spoken = []
@@ -1505,6 +1557,36 @@ final class Listener: NSObject, NSApplicationDelegate {
         }
     }
 
+    // Apple's words have paused. With the ears on, Parakeet writes the answer down first: if its last
+    // word is recent (holdFor), you are still speaking, in words Apple does not follow, and the answer
+    // waits; else it is sent, with that text. Apple hearing more meanwhile, or the answer gone, drops
+    // the check: the pause starts over.
+    func pauseReached() {
+        guard let ears, ears.failure == nil else { return finalizeAndSend() }
+        let samples = toEars(takeSound(since: firstWordsAt?.addingTimeInterval(-earsLead), clear: false))
+        guard !samples.isEmpty else { return finalizeAndSend() }
+        let seconds = Double(samples.count) / earsFormat.sampleRate
+        let gen = generation
+        let first = firstWordsAt
+        let asked = Date()
+        checking = true
+        ears.hear(samples, timeout: min(4 + seconds / 2, 15)) { [weak self] written in
+            guard let self else { return }
+            self.checking = false
+            guard gen == self.generation, first == self.firstWordsAt, !self.heard.isEmpty, !self.finalizing, self.lastChange <= asked else { return }
+            if let w = written, let end = w.end {
+                let need = openEnding(w.text) == nil ? self.o.pause : self.o.openPause
+                if let wait = holdFor(quiet: seconds - end, need: need, length: seconds) {
+                    log(String(format: "ears: Parakeet still hears you (its last word %.1f s before the pause): %.1f s more", seconds - end, wait))
+                    self.hold = (Date().addingTimeInterval(wait), self.lastChange)
+                    return
+                }
+            }
+            self.checked = Checked(written: written)
+            self.finalizeAndSend()
+        }
+    }
+
     // You paused: close the request so the recognizer settles its last words, and send its final
     // text (the result handler does, on isFinal). If no final text comes, send what it had.
     func finalizeAndSend() {
@@ -1528,17 +1610,22 @@ final class Listener: NSObject, NSApplicationDelegate {
         let echo = spoken
         let isInterrupted = interruptedIn == generation
         let sound = takeSound(since: firstWordsAt?.addingTimeInterval(-earsLead), clear: false)
+        let pre = checked
         clearHeard()
         guard !text.isEmpty, !isFiller(text) else { return }
         lastOut += 1
         let id = lastOut
         outbox.append((id, text, nil, nil, false))
         guard let ears else { return settle(id, nil, why: nil) }
+        if let pre { // written down at the pause already
+            let shaped = pre.written.flatMap { refined($0.text, echo: echo, isInterrupted: isInterrupted) }
+            return settle(id, shaped, why: pre.written == nil ? "Parakeet could not write it down" : shaped == nil ? "nothing of Parakeet's words was left" : nil)
+        }
         let samples = toEars(sound)
         guard !samples.isEmpty else { return settle(id, nil, why: "no sound of it was kept") }
         let seconds = Double(samples.count) / earsFormat.sampleRate
         ears.hear(samples, timeout: min(4 + seconds / 2, 15)) { [weak self] written in
-            let shaped = written.flatMap { refined($0, echo: echo, isInterrupted: isInterrupted) }
+            let shaped = written.flatMap { refined($0.text, echo: echo, isInterrupted: isInterrupted) }
             self?.settle(id, shaped, why: written == nil ? "Parakeet could not write it down" : shaped == nil ? "nothing of Parakeet's words was left" : nil)
         }
     }
@@ -1609,9 +1696,10 @@ final class Listener: NSObject, NSApplicationDelegate {
             log("chatter while Claude works, never sent: \(watched.count) word(s)\(watchedEcho > 0 ? ", \(watchedEcho) of them the voice's echo" : "")")
             newRequest()
         }
-        if !paused, held == nil, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
+        if let h = hold, lastChange > h.since || Date() >= h.until { hold = nil }
+        if !paused, held == nil, !speaking, !finalizing, !checking, hold == nil, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
             log("paused \(pauseFor.seconds)s\(pauseFor.open.map { ", left open on \"\($0)\"" } ?? "")")
-            finalizeAndSend()
+            pauseReached()
         }
         let l = takeLevel()
         level = max(l, level * 0.6) // falls back smoothly
