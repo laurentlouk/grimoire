@@ -210,6 +210,7 @@ class Browser {
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows', '--font-render-hinting=none',
       ...(options.offline ? OFFLINE_FLAGS : []),
+      ...(options.fileAccess ? ['--allow-file-access-from-files'] : []),
       ...(process.platform === 'darwin' ? ['--use-gl=angle', '--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : []),
       ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
       'about:blank',
@@ -455,6 +456,12 @@ class Page {
     const r = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text)
     return r.result.value
+  }
+
+  /** A PNG of the page's width × height CSS pixels, at one pixel per CSS pixel: given twice the deadline of a call. */
+  async png({ width, height }) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }, this.b.timeoutMs * 2)
+    return Buffer.from(data, 'base64')
   }
 
   /** A JPEG of the page's width × height CSS pixels, scaled by `scale`: given twice the deadline of a call. */
@@ -9789,4 +9796,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 26064acf3d340433486a6c7edd8e02dfc7057c4c1b7174a62ed47162ef253601 · body a439d9cf3aeea2d79bfa00e430dcc4e91aaeedcf3ce56349c1c809e2ecc68eb0 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 30e1883bc7fe26a68a3bbf5323edbd28f63b8d935166aad798e6939c441566e5 · body 35e7f3df08cf6f4d9b47343c5469fe13c415a14c18bee4bf89dcbb7aaaea7fa5 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/sigma/gate/run-lock.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

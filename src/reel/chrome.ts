@@ -94,6 +94,8 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 export type BrowserOptions = {
   /** Blocks the network in the browser, for every target (a render). A walk may need it: a site served locally. */
   offline?: boolean
+  /** Lets a page opened from a file read the files beside it (a design's `<dc-import>`): `--allow-file-access-from-files`. */
+  fileAccess?: boolean
   timeoutMs?: number
 }
 
@@ -144,6 +146,7 @@ export class Browser {
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows', '--font-render-hinting=none',
       ...(options.offline ? OFFLINE_FLAGS : []),
+      ...(options.fileAccess ? ['--allow-file-access-from-files'] : []),
       ...(process.platform === 'darwin' ? ['--use-gl=angle', '--use-angle=metal', '--enable-gpu-rasterization', '--ignore-gpu-blocklist'] : []),
       ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
       'about:blank',
@@ -389,6 +392,12 @@ export class Page {
     const r = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text)
     return r.result.value as T
+  }
+
+  /** A PNG of the page's width × height CSS pixels, at one pixel per CSS pixel: given twice the deadline of a call. */
+  async png({ width, height }: { width: number; height: number }): Promise<Buffer> {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }, this.b.timeoutMs * 2)
+    return Buffer.from(data, 'base64')
   }
 
   /** A JPEG of the page's width × height CSS pixels, scaled by `scale`: given twice the deadline of a call. */

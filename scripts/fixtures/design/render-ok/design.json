@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "spec": null,
+  "canvas": null,
+  "assets": {
+    "assets/dot.svg": "dot-1"
+  },
+  "boards": {
+    "Holes.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/holes"
+    },
+    "Attributes.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/attributes"
+    },
+    "ClassFor.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/classfor"
+    },
+    "If.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/if"
+    },
+    "For.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/for"
+    },
+    "Card.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/card"
+    },
+    "Import.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/import"
+    },
+    "Logic.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/logic"
+    },
+    "System.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/system"
+    },
+    "Blob.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/blob"
+    },
+    "Page.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/page"
+    }
+  }
+}

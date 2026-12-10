@@ -1,0 +1,107 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-10T09:00:00Z"
+  },
+  "title": "Every syntax feature",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Holes.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Holes"
+    },
+    "Attributes.dc.html": {
+      "x": 200,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Attributes"
+    },
+    "ClassFor.dc.html": {
+      "x": 400,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "ClassFor"
+    },
+    "If.dc.html": {
+      "x": 600,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "If"
+    },
+    "For.dc.html": {
+      "x": 800,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "For"
+    },
+    "Card.dc.html": {
+      "x": 1000,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Card"
+    },
+    "Import.dc.html": {
+      "x": 1200,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Import"
+    },
+    "Logic.dc.html": {
+      "x": 1400,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Logic"
+    },
+    "System.dc.html": {
+      "x": 1600,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "System"
+    },
+    "Blob.dc.html": {
+      "x": 1800,
+      "y": 0,
+      "w": 120,
+      "h": 80,
+      "title": "Blob"
+    },
+    "Page.dc.html": {
+      "x": 2000,
+      "y": 0,
+      "w": 200,
+      "h": 100,
+      "title": "Page",
+      "expand": "fill"
+    }
+  },
+  "order": [
+    "Holes.dc.html",
+    "Attributes.dc.html",
+    "ClassFor.dc.html",
+    "If.dc.html",
+    "For.dc.html",
+    "Card.dc.html",
+    "Import.dc.html",
+    "Logic.dc.html",
+    "System.dc.html",
+    "Blob.dc.html",
+    "Page.dc.html"
+  ],
+  "notes": {},
+  "designSystems": []
+}

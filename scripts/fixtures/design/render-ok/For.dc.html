@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>For</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 120px; height: 80px; background: #000000">
+<sc-for list="{{ rows }}" as="row" hint-placeholder-count="3">
+<div data-index="{{ $index }}" style="width: {{ $index }}0px; height: 20px; background: {{ row.color }}"></div>
+</sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":120,"height":80}}'>
+class Component extends DCLogic {
+renderVals() {
+return { rows: [{ color: '#ff0000' }, { color: '#00ff00' }, { color: '#0000ff' }] };
+}
+}
+</script>
+</body>
+</html>

@@ -23,13 +23,25 @@
 //       else --blobs { "<id>": "assets/<file>" }, else assets/<id>), the new ones listed to download. Writes only
 //       what the canvas changed, a file it removed deleted. A file git and the canvas both changed: refused (exit 3),
 //       unless --theirs after the owner saw both.
-// pack, record, today and unpack print JSON. Exit 2: a usage error. Plain Node, no dependencies.
+//   node scripts/design.mjs render <folder> <out>
+//       each artboard drawn offline into <out>/<path>.png at its frame's size, with grimoire's own runtime
+//       as support.js, in the reel's offline Chrome (spec 2026-12-09 D5); <out>/render.json names each one
+//       drawn or not, and why (an unknown tag, a script error, a network font, an unmapped blob, …).
+//       Exit 0 when every artboard is drawn, 1 when one is not.
+//   node scripts/design.mjs pair <folder> [--hub <hub>] [--render <dir>]
+//       each artboard beside its render and, for a new or changed one, the picture the hub's Sigma
+//       capture holds of its state, or why it is missing (D9); and the states the design names, for
+//       sigma recapture --preview --states.
+// pack, record, today, unpack, render and pair print JSON. Exit 2: a usage error. Plain Node and Chrome, no dependencies.
 
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkFolder } from './check.ts'
+import { pairDesign } from './pair.ts'
+import { renderDesign } from './render.ts'
 import { DesignError, pack, record, unpack } from './pack.ts'
 import { today } from './today.ts'
+import { stopOnSignals } from '../reel/held.ts'
 
 const USAGE = [
   'usage: node scripts/design.mjs check <folder> [--hub <hub>] [--json]',
@@ -37,10 +49,12 @@ const USAGE = [
   '       node scripts/design.mjs record <folder> --slug <slug> --version <version>',
   '       node scripts/design.mjs today <folder> --hub <hub> --app <app> --state <id> [--as <Name.dc.html>] [--changed <Name.dc.html>]',
   '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]',
+  '       node scripts/design.mjs render <folder> <out>',
+  '       node scripts/design.mjs pair <folder> [--hub <hub>] [--render <dir>]',
 ].join('\n')
 
 type Parsed = { positional: string[]; values: Map<string, string>; switches: Set<string> }
-const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version', '--app', '--state', '--as', '--changed'])
+const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version', '--app', '--state', '--as', '--changed', '--render'])
 const SWITCHES = new Set(['--json', '--theirs'])
 
 /** The arguments, or a usage error: a flag's value never starts with "-". */
@@ -62,8 +76,8 @@ function parseArgs(argv: readonly string[]): Parsed {
 
 const print = (value: unknown): void => { process.stdout.write(`${JSON.stringify(value, null, 2)}\n`) }
 
-/** Run one command; the exit code. */
-export function main(argv: readonly string[]): number {
+/** Run one command; the exit code (a promise for render, which drives Chrome). */
+export function main(argv: readonly string[]): number | Promise<number> {
   const [command = '', ...rest] = argv
   try {
     const args = parseArgs(rest)
@@ -112,16 +126,38 @@ export function main(argv: readonly string[]): number {
       }))
       return 0
     }
+    if (command === 'render') {
+      allowed(2, [])
+      return renderDesign(first ?? '', second ?? '', { log: (line) => process.stderr.write(`${line}\n`) }).then((result) => {
+        print(result)
+        return result.artboards.every((board) => board.png !== null) ? 0 : 1
+      }, (error: unknown) => fail(command, error))
+    }
+    if (command === 'pair') {
+      allowed(1, ['--hub', '--render'])
+      print(pairDesign(first ?? '', { hub: args.values.get('--hub') ?? null, render: args.values.get('--render') ?? null }))
+      return 0
+    }
     throw new DesignError(command === '' ? 'no command' : `unknown command ${command}`, 2)
   } catch (error) {
-    if (!(error instanceof DesignError)) throw error
-    if (error.code === 3) {
-      print({ refused: error.message, ...(error.details as Record<string, unknown>) })
-      const next = command === 'pack' ? 'Pull first: read_file each canvas file, then unpack.' : 'Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.'
-      process.stderr.write(`design ${command}: ${error.message}. ${next}\n`)
-    } else process.stderr.write(`design${command === '' ? '' : ` ${command}`}: ${error.message}\n${error.code === 2 ? `${USAGE}\n` : ''}`)
-    return error.code
+    return fail(command, error)
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
+/** A DesignError said on stderr (a refusal's details on stdout), as its exit code; any other error is thrown. */
+function fail(command: string, error: unknown): number {
+  if (!(error instanceof DesignError)) throw error
+  if (error.code === 3) {
+    print({ refused: error.message, ...(error.details as Record<string, unknown>) })
+    const next = command === 'pack' ? 'Pull first: read_file each canvas file, then unpack.' : 'Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.'
+    process.stderr.write(`design ${command}: ${error.message}. ${next}\n`)
+  } else process.stderr.write(`design${command === '' ? '' : ` ${command}`}: ${error.message}\n${error.code === 2 ? `${USAGE}\n` : ''}`)
+  return error.code
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  stopOnSignals((line) => process.stderr.write(`${line}\n`))
+  void Promise.resolve(main(process.argv.slice(2))).then((code) => {
+    process.exitCode = code
+  })
+}

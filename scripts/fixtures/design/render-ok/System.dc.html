@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>System</title>
+<script src="./support.js"></script>
+<script src="ds/kit/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 120px; height: 80px; display: flex">
+<x-import component-from-global-scope="Kit.Swatch" tone="{{ tone }}"><span style="color: #ffffff">Kit</span></x-import>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":120,"height":80}}'>
+class Component extends DCLogic {
+renderVals() {
+return { tone: '#008080' };
+}
+}
+</script>
+</body>
+</html>

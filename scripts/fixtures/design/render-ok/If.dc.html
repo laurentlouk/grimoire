@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>If</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 120px; height: 80px; position: relative; background: #000000">
+<sc-if value="{{ shown }}" hint-placeholder-val="{{ true }}"><div style="position: absolute; inset: 0; background: #ff8800"></div></sc-if>
+<sc-if value="{{ hidden }}" hint-placeholder-val="{{ true }}"><div style="position: absolute; inset: 0; background: #888888"></div></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":120,"height":80}}'>
+class Component extends DCLogic {
+renderVals() {
+return { shown: true, hidden: false };
+}
+}
+</script>
+</body>
+</html>

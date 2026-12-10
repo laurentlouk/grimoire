@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "spec": null,
+  "canvas": null,
+  "assets": {},
+  "boards": {
+    "Fine.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/fine"
+    },
+    "Unknown.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/unknown"
+    },
+    "Throws.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/throws"
+    },
+    "Font.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/font"
+    },
+    "Blob.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/blob"
+    },
+    "Bare.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/bare"
+    },
+    "Missing.dc.html": {
+      "role": "new",
+      "state": null,
+      "route": "/missing"
+    }
+  }
+}
