@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readAnswer, driftOf, listReports } from './change-review.mjs'
+import { readAnswer, driftOf, listReports, markdown, counts } from './change-review.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 let PASS = 0, FAIL = 0
@@ -113,6 +113,23 @@ console.log('\n2a · the reach: what the design recorded against what the branch
     { kind: 'reach-outside', text: 'reach: ~ def:src/pay.js#pay  names refresh, whose contract changed' },
   ], 'the three kinds of reach drift, each with what to look at')
   ok(['reach-not-changed', 'reach-changed-anyway', 'reach-outside'].every((k) => typeof EXPLAIN[k] === 'string' && EXPLAIN[k].length > 40), 'each kind of reach drift is explained')
+
+  // a reach entry's guarantee travels with its why: the report's item, recap.md, the kept-unplanned drift line and the page
+  const G = 'the web client always sends an owner'
+  const withG = readAnswer(['Reach: 1 entry in the delta', '  pending  r4  change def:src/notes.js#create', '    not changed in the branch', `    guarantee: ${G}`, '    why: the server checks it now · not acknowledged',
+    'Summary: 0 planned and built · 1 pending · 0 built differently · 0 acknowledged · 0 stale · 1 not acknowledged'].join('\n'))
+  const gItems = deltaItems({ schema: 1, spec: 'x', reach: [{ id: 'r4', target: 'def:src/notes.js#create', disposition: 'change', why: 'the server checks it now', guarantee: G, slice: 1, origin: 'unplanned' }] }, withG, () => 'h')
+  eq([gItems[0].guarantee, gItems[0].detail], [G, ['not changed in the branch']], 'a reach item carries its guarantee, and its detail does not repeat it')
+  eq(deltaItems(delta, r, () => 'h').map((i) => 'guarantee' in i), [false, false, false], 'an entry without one has no guarantee key')
+  const gDrift = driftOf({ items: gItems })
+  ok(gDrift.some((d) => d.kind === 'kept-unplanned' && d.text === `reach r4: kept outside the plan by the implementer: the server checks it now (guarantee: ${G})`), `the kept-unplanned line names the guarantee (${JSON.stringify(gDrift)})`)
+  const md = markdown({ kind: 'recap', title: 't', at: 'now', base: 'main', delta: null, tasks: [], items: gItems, drift: gDrift, rules: [], unplanned: [], counts: counts(gItems, gDrift) })
+  ok(md.includes(`  - guarantee: ${G}\n  - why: the server checks it now`), `recap.md prints the guarantee just before the why (${md.slice(0, 600)})`)
+  const { reviewClient } = await import('../tools/graph/lib/review-view.mjs')
+  const el = (tag, attrs, ...kids) => ({ tag, kids: kids.flat(Infinity), innerHTML: '' })
+  const words = (e) => (e === null || e === undefined || e === false ? '' : typeof e === 'string' || typeof e === 'number' ? String(e) : (e.kids || []).map(words).join(' '))
+  const page = words(reviewClient({ D: { view: { kind: 'after', review: { kind: 'recap', id: 'x', title: 't', at: '2026-12-10T10:00:00.000Z', base: 'main', items: gItems, tasks: [], drift: gDrift, counts: counts(gItems, gDrift) } } }, h: el, st: { tab: 'review' }, render: () => {} }).view())
+  ok(page.includes(`guarantee: ${G} why: the server checks it now`), `the page shows the guarantee before the why (${page.slice(0, 300)})`)
 }
 
 console.log('\n2b · the tables a review touches, as the pane draws them')

@@ -9,9 +9,9 @@ Roast's closing sweep looked at what a design changes. A design that puts a new 
   2. list what the old caller's flow guarantees that the path never checks (call order, values never reused, fields always sent, filters, client-side limits);
   3. record each as its own `reach` entry, the guarantee in its `guarantee` field, `unaffected` only when the new caller keeps it too, otherwise `change` with the check in the path itself;
   4. put the stored data a check needs (an index) in the delta at design time.
-- **A reach entry's `guarantee`** (`tools/graph/lib/reach-change.mjs`): optional, a non-empty string, validated with the delta and printed in `graph_changes`'s Reach part before the entry's `why`. The delta's header comment and `tools/graph/README.md` name it.
+- **A reach entry's `guarantee`** (`tools/graph/lib/reach-change.mjs`): optional, a non-empty string, validated with the delta and printed in `graph_changes`'s Reach part before the entry's `why`. `scripts/change-review.mjs` carries it next to `why`: the report's items (`recap.json`, `before.json`), `recap.md`, the kept-unplanned drift line, the list the pane acknowledges from, and the review page (`src/graph/review-view.ts`). The delta's header comment and `tools/graph/README.md` name it.
 
-**Tests:** `tools/graph/tests/reach-change.test.mjs`: an entry with a guarantee validates, an empty or non-string one is refused, the unknown-key message lists it, and the Reach part prints it.
+**Tests:** `tools/graph/tests/reach-change.test.mjs`: an entry with a guarantee validates, an empty or non-string one is refused, the unknown-key message lists it, and the Reach part prints it. `scripts/change-review.test.mjs` §2a: a reach item carries it (and its detail does not repeat it), and the kept-unplanned line, `recap.md` and the page show it before the why.
 
 **Evals:** `roast` 12 (a bulk tool on existing create and delete endpoints: the endpoints are read end to end, the web app's guarantees listed, each its own `change` reach entry with its `guarantee` and the check in the server, and the index it needs in the delta's data).
 

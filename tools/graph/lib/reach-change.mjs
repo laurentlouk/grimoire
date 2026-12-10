@@ -7,14 +7,16 @@
 // (flows-change.mjs) already have.
 //
 // An entry: { id, target, disposition: change | unaffected | out-of-scope, why, guarantee?, slice?,
-// origin: planned | unplanned, ack? }. `guarantee`: on a path the design gives a new caller, what the
-// old caller's flow guarantees that the path never checks (roast, "A new caller reaches the path it
-// calls"), one entry per guarantee; printed with the entry, and part of its hash like the rest. Its target names what the graph names, the path as its answers print
-// it (the repository's folder first in a project of several):
+// origin: planned | unplanned, ack? }. Its target names what the graph names, the path as its answers
+// print it (the repository's folder first in a project of several):
 //   def:<path>#<qualified name>    a definition          def:api/src/session.ts#Session.refresh
 //   file:<path>                    a file, code or not   file:api/config/default.yml
 // A route or a configuration key the sweep found is recorded as the definition or the file that holds
 // it: those are what a diff changes.
+//
+// `guarantee`, optional: on a path the design gives a new caller, what the old caller's flow
+// guarantees that the path never checks (roast, "A new caller reaches the path it calls"). One entry
+// per guarantee. It is printed with the entry and is part of its hash, like the rest.
 //
 // States, as the other parts': planned-built (a `change` the branch changed; an `unaffected` or
 // `out-of-scope` one it left alone), pending (a `change` it has not changed yet), built-differently (an

@@ -21,7 +21,7 @@ type Kid = El | string | number | null | undefined | false | readonly Kid[]
 type Attrs = Record<string, string | number | boolean | null | undefined | (() => void)>
 type H = (tag: string, attrs: Attrs | null, ...kids: Kid[]) => El
 type Slice = number | null
-interface Item { id: string; part: string; op: string; target: string; why: string; slice: Slice; state: string; detail?: string[]; after?: Record<string, unknown> | null; ack?: string | null; by?: string | null }
+interface Item { id: string; part: string; op: string; target: string; why: string; guarantee?: string; slice: Slice; state: string; detail?: string[]; after?: Record<string, unknown> | null; ack?: string | null; by?: string | null }
 interface Task { id: string; title?: string | null; slice?: Slice; repo?: string | null }
 interface Drift { kind: string; text: string }
 interface Drawing { kind: string; title: string; alt?: string; svg: string }
@@ -66,6 +66,7 @@ export function reviewClient(ctx: ReviewCtx): { view: () => El } {
     return h('li', { class: 'rvchange' },
       h('div', null, h('span', { class: `pill rv-${tone}` }, word), ' ', h('b', null, i.op), ' ', h('code', null, i.target), h('span', { class: 'muted' }, ` · ${i.id} · ${ackText(i)}`)),
       (i.detail || []).length ? h('ul', { class: 'rvdetail' }, (i.detail || []).map((d) => h('li', { class: 'mono' }, d))) : i.after ? h('div', { class: 'rvdetail' }, 'planned: ', h('span', { class: 'mono' }, fmt(i.after))) : null,
+      i.guarantee ? h('div', { class: 'muted' }, `guarantee: ${i.guarantee}`) : null,
       h('div', { class: 'muted' }, `why: ${i.why}`))
   }
   const parts = (items: Item[]): (El | null)[] => Object.keys(PART).map((p) => {

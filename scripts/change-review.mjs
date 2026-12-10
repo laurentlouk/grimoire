@@ -74,8 +74,8 @@ export function deltaItems(delta, answer, hashOf) {
       const b = answer.blocks.get(c.id)
       const ack = c.ack ? (c.ack.hash === hashOf(c) ? 'acked' : 'stale') : null
       out.push({
-        id: c.id, part: list, op: list === 'reach' ? c.disposition : c.op, target: c.target, why: c.why, slice: c.slice ?? null, origin: c.origin,
-        state: b ? b.state : 'unknown', detail: b ? b.lines.filter((l) => !/^why: /.test(l)) : [],
+        id: c.id, part: list, op: list === 'reach' ? c.disposition : c.op, target: c.target, why: c.why, ...(list === 'reach' && typeof c.guarantee === 'string' ? { guarantee: c.guarantee } : {}), slice: c.slice ?? null, origin: c.origin,
+        state: b ? b.state : 'unknown', detail: b ? b.lines.filter((l) => !/^(why|guarantee): /.test(l)) : [],
         after: c.after ?? null, ack, by: c.ack && ack === 'acked' ? c.ack.by : null,
       })
     }
@@ -120,7 +120,7 @@ export function driftOf({ items = [], unplanned = [], tasks = [], result = null,
     if (i.part === 'reach') {
       if (i.state === 'pending') out.push({ kind: 'reach-not-changed', text: `reach ${i.id}: planned to change, not changed (${i.target})`, ack: i.id })
       else if (i.state === 'built-differently') { const hit = i.detail.map((l) => /^changed in the branch, though the design says [^:]+: (.*)$/.exec(l)).find(Boolean); out.push({ kind: 'reach-changed-anyway', text: `reach ${i.id}: changed, though the design says ${i.op} (${i.target})${hit ? `: ${hit[1]}` : ''}`, ack: i.id }) }
-      if (i.origin === 'unplanned' && i.ack !== 'acked') out.push({ kind: 'kept-unplanned', text: `reach ${i.id}: kept outside the plan by the implementer: ${i.why}`, ack: i.id })
+      if (i.origin === 'unplanned' && i.ack !== 'acked') out.push({ kind: 'kept-unplanned', text: `reach ${i.id}: kept outside the plan by the implementer: ${i.why}${i.guarantee ? ` (guarantee: ${i.guarantee})` : ''}`, ack: i.id })
       continue
     }
     if (i.state === 'pending') out.push({ kind: 'not-built', text: `${i.part} ${i.id}: planned and not built (${i.op} ${i.target})`, ack: i.id })
@@ -180,6 +180,7 @@ export function markdown(r) {
         out.push(`- \`${i.id}\` ${i.op} \`${i.target}\` · **${i.state.replace('-', ' ')}** · ${i.ack === 'acked' ? `acknowledged by ${i.by}` : i.ack === 'stale' ? 'acknowledgement stale' : 'not acknowledged'}`)
         for (const d of i.detail) out.push(`  - ${d}`)
         if (i.after && !i.detail.length) out.push(`  - planned: ${JSON.stringify(i.after)}`)
+        if (i.guarantee) out.push(`  - guarantee: ${i.guarantee}`)
         out.push(`  - why: ${i.why}`)
       }
       out.push('')
@@ -479,7 +480,7 @@ export function listReports(root) {
       out.push({
         id, kind, root, title: r.title, at: r.at, base: r.base, delta: r.delta ? r.delta.shown : null,
         counts: r.counts, drift: (r.drift || []).slice(0, 30), acked: ack.reports[kind] || null,
-        toAck: open.map((i) => ({ id: i.id, part: i.part, op: i.op, target: i.target, state: i.state, why: i.why, detail: (i.detail || []).slice(0, 3) })),
+        toAck: open.map((i) => ({ id: i.id, part: i.part, op: i.op, target: i.target, state: i.state, why: i.why, ...(i.guarantee ? { guarantee: i.guarantee } : {}), detail: (i.detail || []).slice(0, 3) })),
         tasks: (r.tasks || []).length, rules: (r.rules || []).map((x) => ({ id: x.id, holds: x.holds, says: x.says })),
         md: path.join(d, `${kind}.md`),
         page: existsSync(path.join(d, `${kind}.html`)) ? path.join(d, `${kind}.html`) : null,

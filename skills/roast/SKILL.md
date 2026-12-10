@@ -193,7 +193,7 @@ Their `after` is in the diagram's words: a component `{ "label", "type", "paths"
 - `target` names a definition or a file the way the graph prints them: `def:<path>#<qualified name>` (`def:api/src/session.ts#Session.refresh`) or `file:<path>`.
 - Record a route or a configuration key as the definition or the file that holds it. Those are what a diff changes.
 - `why` says what the design does with it: the slice that changes it, or why it is unaffected or out of scope.
-- `guarantee`, only on a path the design gives a new caller: what the old caller's flow guarantees that the path never checks, in one sentence.
+- `guarantee`, on a path the design gives a new caller: what the old caller's flow guarantees that the path never checks. One sentence is enough.
 
 **Check it.** `node <plugin root>/tools/graph/graph.mjs changes --delta <file>` validates the delta and gives each change its state against the code. At design time:
 
