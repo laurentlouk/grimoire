@@ -19,9 +19,10 @@ Run alone, it stops at A, B and the decision log: no video, no pick question, no
 | `docs/prototypes/<id>/a-design.md`, `b-design.md` | Each variant's spec, in the roast's format, with its marker. |
 | `docs/prototypes/<id>/prototype.json` | The intent, the cap, each variant's branch and how far it got. |
 | `docs/prototypes/<id>/a.design/`, `b.design/` | Each variant's screens, when the intent changes what a user sees: a Claude Design canvas kept in git. |
+| `docs/prototypes/<id>/a.delta.json`, `b.delta.json` | What each variant's branch changed against the base: its data, architecture and flows, measured by the code graph. |
 | `proto/<id>-a`, `proto/<id>-b` | The two local branches, each in its own worktree. |
 
-Both JSON files follow `skills/prototype/decisions.schema.json`. `scripts/prototype.mjs check` enforces it.
+Both JSON files follow `skills/prototype/decisions.schema.json`. `scripts/prototype.mjs check` enforces it. It also checks each variant's delta and design (below).
 
 ## Steps
 
@@ -46,7 +47,8 @@ Both JSON files follow `skills/prototype/decisions.schema.json`. `scripts/protot
 6. **Design the screens,** when the intent changes what a user sees. Follow the roast skill's "Design the screens", once per variant (below).
 7. **Check the folder.** Run `node <plugin root>/scripts/prototype.mjs check docs/prototypes/<id>`. Never build on a refused folder: fix every problem and run it again.
 8. **Build A and B** (below).
-9. **Check again, report, and stop.** Run `check` once more, now with `prototype.json`. Then report (Output) and stop.
+9. **Measure each variant** (below).
+10. **Check again, report, and stop.** Run `check` once more, now with `prototype.json` and the deltas. Then report (Output) and stop.
 
 ## Each variant's design
 
@@ -55,6 +57,7 @@ A variant whose intent changes what a user sees gets its own design: `docs/proto
 - `design.json`'s `spec` is the variant's own spec: `docs/prototypes/<id>/a-design.md` or `b-design.md`.
 - Both share the same `today` artboards: run `design.mjs today` in each folder. B's `new` and `changed` artboards differ from A's only where B differs.
 - Run `node <plugin root>/scripts/design.mjs check` on each folder before the build. Fix every fault.
+- Design both variants or neither. `prototype.mjs check` runs the same design check, and names a missing design.
 - Publish nothing. The skill asks the owner nothing, so a canvas is published only when the owner asks for it afterwards, or the factory's session does.
 
 ## The ladder
@@ -176,6 +179,25 @@ Only when `prototype.conversations` is `true`. It stays off until the owner turn
 
 6. **Leave the branches.** They are never merged and never pushed. Delete a branch or a worktree only on the owner's yes.
 
+## Measure each variant
+
+Each variant that built a slice gets its delta, measured from its branch: `docs/prototypes/<id>/a.delta.json`, and `b.delta.json` for B. Video in draws A against B from them.
+
+1. Run the code graph's `changes` in the variant's worktree, against `prototype.json`'s `base`, and write what it prints to the delta:
+
+   ```
+   node <plugin root>/tools/graph/graph.mjs changes --base <base> --json --spec docs/prototypes/<id>/a-design.md --root <A's worktree> > docs/prototypes/<id>/a.delta.json
+   ```
+
+   - In a hub, run it from the hub with `--checkout <repo>=<A's worktree>` in place of `--root`.
+   - The same for B, with `b-design.md`, B's worktree and `b.delta.json`.
+2. It prints a delta whose every change has `origin: "measured"`: the tables, diagrams and user flows the branch changed. Its `measured` block names the base, and what the delta's words cannot state.
+3. Never edit a delta by hand, and never acknowledge its changes. A branch with no change gives an empty delta: keep it.
+4. When it fails (no index yet, a base that does not resolve), it prints why and writes no JSON.
+   - With no index yet, run `node <plugin root>/tools/graph/graph.mjs index --root <A's worktree>` once, then measure again.
+   - Any other failure: delete the empty file, and say why in the report. `check` then names the missing delta.
+5. A variant that built nothing has nothing to measure.
+
 ## The cap
 
 Each variant has its own cap: `prototype.maxMinutes` and `prototype.maxOutputTokens`.
@@ -201,6 +223,8 @@ A: proto/<id>-a in <worktree>: <built>/<slices> slices, <minutes> min, <tokens> 
    run it: <how the owner tries it>
 B: proto/<id>-b in <worktree>: the same, differs on <ids>
    | none: no recommendation, so no B
+Measured: a.delta.json <n> changes (<data>, <architecture>, <flows>)[, b.delta.json <n> changes]
+   | <variant>: not measured, and why
 Next: try A and B, then to-plan on the spec you pick.
 ```
 

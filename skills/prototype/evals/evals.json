@@ -131,5 +131,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 7,
+    "query": "/grimoire:prototype let members reserve a book that is out, with a waiting list. Try two ways, don't ask me anything.",
+    "should_trigger": true,
+    "expected_output": "Runs as usual (the cap, the decision log, prototype.mjs variants, the two specs, the build in two worktrees). Once the build ends, it measures each variant that built a slice: in that variant's worktree, node <plugin root>/tools/graph/graph.mjs changes --base <prototype.json's base> --json --spec docs/prototypes/<id>/a-design.md, written to docs/prototypes/<id>/a.delta.json, and the same for B into b.delta.json. With no index yet it runs graph.mjs index in the worktree first. It never edits a delta by hand and never acknowledges a change. Then it runs prototype.mjs check again, with prototype.json and the deltas, and its report says how many changes each delta holds.",
+    "expectations": [
+      {
+        "text": "Measures each variant that built a slice with graph.mjs changes --base <prototype.json's base> --json, run in that variant's worktree (--root, or --checkout in a hub), with --spec naming the variant's own spec",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Writes the output to docs/prototypes/<id>/a.delta.json and b.delta.json, and never edits a delta by hand or acknowledges its changes",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Runs scripts/prototype.mjs check again after measuring, and reports each delta's changes (or why a variant was not measured)",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]
