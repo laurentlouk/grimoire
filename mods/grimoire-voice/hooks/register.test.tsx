@@ -77,6 +77,7 @@ import {
   voiceEntry,
   WAIT_MS,
   whyNot,
+  withoutHesitations,
 } from './voice'
 
 // the engine beneath the mod: the session's platform, the Mac voice (each utterance recorded, held
@@ -1661,6 +1662,36 @@ test(`turned on read-only from off, /${COMMAND} read says so and tells Claude on
   expect([talk.text, talk.context]).toEqual([TALK_ON, undefined])
 })
 
+test('a spoken answer loses its hesitations, in English and French, and nothing else', () => {
+  const cases: [string, string][] = [
+    ['Uh, I think we should ship it.', 'I think we should ship it.'],
+    ['Um, I think we should ship it.', 'I think we should ship it.'],
+    ['So uh we should, uhm, ship it, uh.', 'So we should ship it.'],
+    ['UHH, what?', 'What?'],
+    ['Erm, right.', 'Right.'],
+    ['Hmm... okay.', 'Okay.'],
+    ['Mmm, good.', 'Good.'],
+    ['uh, um, I think', 'I think'],
+    ['I was thinking uh - maybe not.', 'I was thinking maybe not.'],
+    ['Okay. Uh, let\'s go.', "Okay. Let's go."],
+    ['Euh… je pense que, euh, on devrait tester.', 'Je pense que on devrait tester.'],
+    ["Heu, c'est bon. Euh, on y va ?", "C'est bon. On y va ?"],
+    ['Hum, je ne sais pas.', 'Je ne sais pas.'],
+    ['Tu viens, euh ?', 'Tu viens ?'],
+    ['Euh', ''],
+    // a capital inside the next word stays as it was
+    ['Uh, iPhone builds fail.', 'iPhone builds fail.'],
+    // words, not hesitations: German "um" and "er", a unit, a verb, "yes" said as a sound, words that start like one
+    ['Wir treffen uns um 5 Uhr, er kommt auch.', 'Wir treffen uns um 5 Uhr, er kommt auch.'],
+    ['Um 5 Uhr.', 'Um 5 Uhr.'],
+    ['The gap is 5 mm.', 'The gap is 5 mm.'],
+    ['Hum a tune for me.', 'Hum a tune for me.'],
+    ['Mm-hmm, yes. Uh-huh.', 'Mm-hmm, yes. Uh-huh.'],
+    ['Check the Uhr and the umbrella, the heure, euhphoria, humble human.', 'Check the Uhr and the umbrella, the heure, euhphoria, humble human.'],
+  ]
+  for (const [said, sent] of cases) expect([said, withoutHesitations(said)]).toEqual([said, sent])
+})
+
 test('the listener\'s lines and how it ended', async () => {
   expect(listenerLines('{"type":"ready"}\nnoise\n{"type":"end","code":0}\n{"type":"utt')).toEqual({ events: [{ type: 'ready' }, { type: 'end', code: 0 }], rest: '{"type":"utt' })
   expect(listenerLines('{"type":"other"}\n[1]\nnull\n')).toEqual({ events: [], rest: '' })
@@ -1678,6 +1709,10 @@ test('the listener\'s lines and how it ended', async () => {
   expect(heard([{ type: 'end', code: 5 }])).toEqual({ kind: 'cancelled' })
   expect(heard([{ type: 'ready' }])).toEqual({ kind: 'crashed' })
   expect(heard([])).toEqual({ kind: 'crashed' })
+  // hesitations, English and French, are dropped from what is sent; an answer of nothing else is none
+  expect(heard([{ type: 'utterance', text: 'Uh, yes.' }, { type: 'end', code: 0 }])).toEqual({ kind: 'sent', text: 'Yes.' })
+  expect(heard([{ type: 'utterance', text: 'Ship it.' }, { type: 'utterance', text: ' euh… ' }, { type: 'end', code: 0 }])).toEqual({ kind: 'sent', text: 'Ship it.' })
+  expect(heard([{ type: 'utterance', text: ' euh ' }, { type: 'end', code: 0 }])).toEqual({ kind: 'cancelled' })
   expect([PAUSE_SECONDS, OPEN_PAUSE_SECONDS]).toEqual([2.5, 5])
   expect(relayArgv(VH, { pause: 2.5, openPause: 5 })).toEqual(LISTENER.slice(0, -4)) // without Claude Code's pid, the relay alone, nor a session's play folder
   expect(relayArgv(VH, { pause: 2.5, openPause: 5 }, '4242', true, 'sess-a')).toEqual(WORK)

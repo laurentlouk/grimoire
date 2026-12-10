@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.99.1 — grimoire-voice: a spoken answer is sent without its "uh" and "euh"
+
+grimoire-voice 0.5.1 leaves hesitations out of what it sends. Apple's recognizer and Parakeet both write them down, and they reached the chat as typed text.
+
+- **`withoutHesitations`** (`mods/grimoire-voice/hooks/voice.ts`) runs in `heard`, on every answer, from either recognizer, before it is sent.
+  - "uh", "uhm", "umm", "hmm", "erm", "mmm", "euh" and "heu" go wherever they are, in any case and length ("UHH", "euhh").
+  - "um" and "hum" go only when a comma, an ellipsis or a dash follows, as a recognizer writes a hesitation. They are words too: German "um 5 Uhr", Portuguese "um", English "hum a tune".
+  - Each takes the comma, ellipsis or dash after it, and a comma before it. A space before French punctuation stays ("Tu viens, euh ?" is sent as "Tu viens ?").
+  - A hesitation that opened a sentence leaves the next word capitalized ("Euh, je pense" is sent as "Je pense"), unless that word has a capital inside it ("iPhone").
+  - Kept: "er" (German "he"), "mm" (millimetres), "ah", "oh", "ben", "bah", and a word joined by a hyphen ("uh-huh", "mm-hmm").
+  - An answer of hesitations only is no answer, as before.
+- **Tests** (`hooks/register.test.tsx`, 121): 22 sentences in English, French and German, the hesitations dropped and the words kept; `heard` sending an answer without its hesitation, and none for an answer of one alone.
+
 ## 0.99.0 — Designs in git: a UI change is drawn as a Claude Design canvas kept beside its spec, published only on the owner's request, and the owner's edits on the canvas come back as a git diff
 
 A design's screens lived nowhere a PR could show them. Now `roast` and `prototype` draw a change a user sees as a Claude Design canvas, in its own files, kept in git (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D2 and D3; issue #235, slice 5 of #230). Its today artboards are the app canvas `sigma init` writes, as real elements: no picture of today is kept (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D7; issue #253, slice 4 of #249).
