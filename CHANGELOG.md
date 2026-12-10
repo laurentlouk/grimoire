@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.93.0 — grimoire-voice writes down your answers with Parakeet, on your Mac; and `/talk off` no longer stops Claude's work
+
+Apple's on-device recognizer wrote answers down with mistakes: names, technical words, a swallowed word. grimoire-voice 0.3.0 adds a second pass, opt-in. Once you pause, the answer's sound goes to NVIDIA's Parakeet TDT 0.6B v3 (CC BY 4.0), run on the Mac, and its text is sent in place of Apple's.
+
+| Said | Apple heard | Parakeet wrote |
+| --- | --- | --- |
+| …and open a pull request on GitHub. | …and open a pool request on GitHub | …and open a pull request on GitHub. |
+| Run npm test, then rebase the branch on main… | …then replace the branch on Main… | Run NPM test, then rebase the branch on main… |
+| Ask the reviewer scout to check the diff, and crystallize the lessons after the PR merges. | Ask the review of scout to check the deaf and crystallize the lessons to the PR merges | the sentence, word for word |
+| …then we can ship the listener. | …then we can ship the listener. | …then we can chip the listener. |
+
+On an M1 Max, the models load in about 0.7 s, and each answer is written down in 0.4 to 1.2 s. Parakeet misses too ("chip", "Paragate" for Parakeet), but less often, and it punctuates.
+
+- **`/talk setup parakeet`** asks before it downloads the model, an 8-bit ONNX conversion of about 640 MB, into `~/.claude/grimoire-voice/parakeet`. A no keeps nothing. Once installed, it says where.
+- **`engine/setup.mjs --engine parakeet`** installs it as it installs Kokoro: `uv`, Python 3.13 with numpy 2.5.5 and onnxruntime 1.32.0, and four files from one pinned commit, each checked against a pinned size and SHA-256. It then loads the models and writes down a second of silence before it marks the install done. The engines are a table (`ENGINES`). Kokoro's install is unchanged.
+- **`engine/parakeet-hear.py`** is grimoire's own transcriber: the model's three graphs (features, encoder, decoder and joint) on onnxruntime, decoded greedily as a token-and-duration transducer in numpy. `--serve` answers one wav a line, `--check` proves an install, and it logs only timings.
+- **The listener** (`--parakeet DIR --parakeet-script PATH`) keeps each answer's sound from 4 s before its first words. At the pause it hands that sound to the transcriber, and it sends Parakeet's text under the same rules as Apple's (`refined`):
+  - the echo of Claude's voice is taken out (`stripEcho`, moved out of `withoutEcho`);
+  - an interruption's words are kept from the interruption word on;
+  - fillers alone send nothing.
+- **Apple's words are the fallback**: Parakeet missing, failing, over its time (4 s plus half the answer, 15 s at most), or writing nothing. Answers are still sent in the order they were heard. While Claude works, the transcriber starts only at an interruption. A late answer to a request that timed out is dropped: only a failure of the transcriber itself turns the ears off. A write to a transcriber that ended no longer ends the listener (SIGPIPE ignored).
+- **The plugin** passes the ears to every listener once `parakeet/installed.json` exists.
+- **The limit**: the pause still comes from Apple's recognizer, which runs in American English. It does not follow French words, so a French answer can be sent before it ends.
+- **`/talk` runs at once mid-turn** (`immediate: true`). It used to wait for the turn's end, and a client could stop the turn to run it, so `/talk off` stopped Claude's work along with the voice. Now `/talk off` turns the voice and the microphone off, and Claude goes on.
+- **Tests**:
+  - `hooks/register.test.tsx` (113): `/talk` registered immediate; `/talk setup parakeet` asked, installed with its progress, said once, then passed to the next listener; a no that keeps nothing; a failed install that says why and keeps Apple's words; the listener's arguments with the ears.
+  - `engine/setup.test.mjs` (12): the ears' install in a faked world, the models' load failing it, an unknown engine refused, and the pins.
+  - `voice-listen --selftest` (80): `refined` on echo, interruptions, fillers and French; the wav header; and the transcriber's lines, where a late answer to a request that timed out is dropped and leaves the ears on.
+  - `listen/tests/run.sh` gains `ears`, `ears-missing`, `ears-talkover` and `ears-work`, skipped without an install, except `ears-missing`.
+
 ## 0.92.0 — sigma init: each app's components and screens written as Claude Design files in git, no picture kept
 
 Sigma kept a picture of every state, and the owner wants none kept. `sigma init` writes each app as files instead: a Design System and a screens canvas, with real elements and live text (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D2 and D3; issue #250, slice 1 of 7).

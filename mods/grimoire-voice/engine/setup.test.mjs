@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 
-import { BASE, MODELS, PACKAGES, paths, setup, UV_MISSING } from './setup.mjs'
+import { BASE, ENGINES, HEAR_SCRIPT, MODELS, PACKAGES, PARAKEET_BASE, PARAKEET_MODELS, PARAKEET_PACKAGES, paths, setup, UV_MISSING } from './setup.mjs'
 
 const roots = []
 after(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true })))
@@ -136,4 +136,80 @@ test('the pins are the release\'s files, fetched from its URL by default', () =>
   assert.equal(BASE, 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/')
   assert.deepEqual(MODELS.map((m) => [m.name, m.bytes]), [['kokoro-v1.0.onnx', 325532387], ['voices-v1.0.bin', 28214398]])
   for (const m of MODELS) assert.match(m.sha256, /^[0-9a-f]{64}$/)
+})
+
+test('the ears: --engine parakeet installs into parakeet/, with numpy and the runtime, and proves itself by loading the models', async () => {
+  const home = tempHome()
+  const at = paths(home, 'parakeet')
+  const bytes = Object.fromEntries(PARAKEET_MODELS.map((m) => [m.name, Buffer.from(`${m.name}, in a test`)]))
+  const models = PARAKEET_MODELS.map((m) => ({ name: m.name, bytes: bytes[m.name].length, sha256: createHash('sha256').update(bytes[m.name]).digest('hex') }))
+  const ran = []
+  const fetched = []
+  const lines = []
+  const deps = {
+    models,
+    base: 'http://127.0.0.1:9/ears/',
+    which: (name) => (name === 'uv' ? '/fake/bin/uv' : null),
+    log: (line) => lines.push(line),
+    fetch: async (url) => {
+      fetched.push(String(url))
+      return new Response(bytes[path.basename(new URL(url).pathname)])
+    },
+    run: async (cmd, args) => {
+      ran.push([cmd, ...args])
+      if (args[0] === 'venv') {
+        mkdirSync(path.dirname(at.python), { recursive: true })
+        writeFileSync(at.python, '')
+      }
+      return { code: 0, stdout: cmd === at.python ? '{"ok": true}\n' : '', stderr: '' }
+    },
+  }
+  assert.deepEqual(await setup({ home, engine: 'parakeet', ...deps }), { isInstalled: true, isRepeated: true })
+  assert.deepEqual(ran, [
+    ['/fake/bin/uv', 'venv', '--python', '3.13', at.venv],
+    ['/fake/bin/uv', 'pip', 'install', '--python', at.python, 'numpy==2.5.5', 'onnxruntime==1.32.0'],
+    [at.python, '-I', HEAR_SCRIPT, '--check', '--models', at.models],
+  ])
+  assert.match(HEAR_SCRIPT, /\/engine\/parakeet-hear\.py$/)
+  assert.deepEqual(fetched, PARAKEET_MODELS.map((m) => `http://127.0.0.1:9/ears/${m.name}`))
+  assert.deepEqual(readdirSync(at.models).sort(), PARAKEET_MODELS.map((m) => m.name).sort())
+  assert.equal(existsSync(path.join(home, 'kokoro')), false) // the natural voice's folder is not touched
+  assert.deepEqual(JSON.parse(readFileSync(at.marker, 'utf8')).packages, PARAKEET_PACKAGES)
+  assert.equal(lines.at(-1), 'Parakeet is installed: what you say is written down by it, on your Mac.')
+
+  // done once: not repeated, and its name in what it says
+  const again = []
+  assert.deepEqual(await setup({ home, engine: 'parakeet', ...deps, log: (l) => again.push(l) }), { isInstalled: true, isRepeated: false })
+  assert.deepEqual(again, ['Parakeet is already installed.'])
+})
+
+test('a model that cannot load fails the ears\' install, and nothing is marked installed', async () => {
+  const home = tempHome()
+  const at = paths(home, 'parakeet')
+  const models = [{ name: 'vocab.txt', bytes: 5, sha256: createHash('sha256').update('vocab').digest('hex') }]
+  const run = async (cmd, args) => {
+    if (args[0] === 'venv') {
+      mkdirSync(path.dirname(at.python), { recursive: true })
+      writeFileSync(at.python, '')
+    }
+    return cmd === at.python ? { code: 1, stdout: '', stderr: '{"error": "the models could not be loaded: NoSuchFile"}\n' } : { code: 0, stdout: '', stderr: '' }
+  }
+  await assert.rejects(
+    setup({ home, engine: 'parakeet', models, base: 'http://127.0.0.1:9/', which: () => '/fake/bin/uv', log: () => {}, run, fetch: async () => new Response('vocab') }),
+    /^Error: Loading Parakeet failed \(exit code 1\): \{"error": "the models could not be loaded: NoSuchFile"\}$/,
+  )
+  assert.equal(existsSync(at.marker), false)
+})
+
+test('an engine it does not know is refused before anything is made', async () => {
+  const home = tempHome()
+  await assert.rejects(setup({ home, engine: 'whisper', which: () => '/fake/bin/uv', log: () => {} }), /There is no engine called whisper: kokoro or parakeet\./)
+  assert.equal(existsSync(home), false)
+})
+
+test('the ears\' pins: the conversion\'s files at a fixed commit, each with its size and SHA-256', () => {
+  assert.match(PARAKEET_BASE, /^https:\/\/huggingface\.co\/[^/]+\/parakeet-tdt-0\.6b-v3-onnx\/resolve\/[0-9a-f]{40}\/$/)
+  assert.deepEqual(PARAKEET_MODELS.map((m) => [m.name, m.bytes]), [['nemo128.onnx', 139764], ['encoder-model.int8.onnx', 652183999], ['decoder_joint-model.int8.onnx', 18202004], ['vocab.txt', 93939]])
+  for (const m of PARAKEET_MODELS) assert.match(m.sha256, /^[0-9a-f]{64}$/)
+  assert.deepEqual(Object.keys(ENGINES), ['kokoro', 'parakeet'])
 })

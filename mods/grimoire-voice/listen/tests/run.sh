@@ -13,7 +13,10 @@
 # noise, locale, sigterm; and talking over Claude, whose voice the listener plays from a queue:
 # echo, play-own, talkover, dropped, echo-noise, hyphen, headphones, stopword; and while Claude works
 # (--interrupt-only): work-chatter, work-stop, work-hang-on, work-after-chatter, work-word-in-chatter,
-# work-echo; and on the real microphone and output, with no recording: live, fallback.
+# work-echo; and on the real microphone and output, with no recording: live, fallback; and the ears,
+# Parakeet writing each answer down again: ears, ears-missing, ears-talkover, ears-work (skipped
+# unless Parakeet is installed: GRIMOIRE_VOICE_TEST_PARAKEET names its folder, by default the
+# voice folder's, which /talk setup parakeet fills).
 # `--selftest` needs no permission and runs first. The others
 # need Speech Recognition allowed for the test build's bundle identifier: local.grimoire-voice.listen
 # once listening has been turned on with /talk and allowed, or the identifier GRIMOIRE_VOICE_TEST_ID
@@ -715,6 +718,75 @@ if live_wanted fallback; then
     pass fallback "started again without voice processing and listening; the plugin's reply counted as speaking, never played here, then listening again"
   else
     fail fallback "wanted ready with voiceProcessing false and why, listening, the taken reply never played here, speaking while it was there ($(mode_of "$d/during.json")) and listening after ($(mode_of "$d/after.json"))"
+  fi
+fi
+
+# ── The ears (Parakeet) ──
+#
+# Once you pause, the answer's sound goes to Parakeet, and its text is sent in place of Apple's.
+# The cases run on the installed models (GRIMOIRE_VOICE_TEST_PARAKEET, by default the voice
+# folder's); without them, each is skipped and says so. ears-missing needs none.
+ears=${GRIMOIRE_VOICE_TEST_PARAKEET:-$HOME/.claude/grimoire-voice/parakeet}
+hear=$here/../../engine/parakeet-hear.py
+has_ears() { [ -f "$ears/installed.json" ] || { echo "SKIP $1: Parakeet is not installed in $ears (/talk setup parakeet)"; return 1; }; }
+by_ears() { grep -q 'sent: .*(written down by Parakeet' "$work/$1/log"; }
+
+# An answer: written down by Parakeet, sent once at the pause.
+if wanted ears && has_ears ears; then
+  mix ears "$work/first.wav" silence:6 >/dev/null
+  launch ears 0 --file "$work/ears.wav" --parakeet "$ears" --parakeet-script "$hear"
+  text=$(said ears)
+  if [ "$(ended ears)" = 0 ] && by_ears ears && [ "$(count smallest "$text")" = 1 ] && [ "$(count slice "$text")" = 1 ] && [ "$(grep -c '"type":"utterance"' "$work/ears/out")" = 1 ]; then
+    pass ears "written down by Parakeet, sent once: \"$text\" ($(sed -n 's/.*(written down by Parakeet\(.*\))$/\1/p' "$work/ears/log" | head -1 | sed 's/^; //'))"
+  else
+    fail ears "wanted one answer written down by Parakeet (code 0); ended $(ended ears): \"$text\""
+  fi
+fi
+
+# Parakeet missing: said once in the log, and Apple's words are sent.
+if wanted ears-missing; then
+  mix ears-missing "$work/first.wav" silence:6 >/dev/null
+  launch ears-missing 0 --file "$work/ears-missing.wav" --parakeet "$work/no-parakeet" --parakeet-script "$hear"
+  text=$(said ears-missing)
+  if [ "$(ended ears-missing)" = 0 ] && grep -q 'ears: Parakeet cannot start' "$work/ears-missing/log" && ! by_ears ears-missing && [ "$(count smallest "$text")" = 1 ]; then
+    pass ears-missing "Parakeet missing: said in the log, Apple's words sent: \"$text\""
+  else
+    fail ears-missing "wanted \"Parakeet cannot start\" in the log and Apple's words sent (code 0); ended $(ended ears-missing): \"$text\""
+  fi
+fi
+
+# Talking over Claude with the ears: the sound Parakeet gets starts before the user's first words,
+# Claude's echo in it; its words are kept out of the answer as Apple's are.
+if wanted ears-talkover && has_ears ears-talkover; then
+  claude_says c1 "$c1"
+  claude_says c2 "$c2"
+  claude_says c3 "$c3"
+  [ -f "$work/wait.wav" ] || rec "$user" wait "Wait, no. Let's try the British voice instead."
+  mix ears-talkover-echo silence:0.1 "quiet:$work/c1.wav:$echo_gain:3.1" >/dev/null
+  mix ears-talkover "over:$work/ears-talkover-echo.wav:$work/wait.wav:2.4" silence:6 >/dev/null
+  dir=$(reply ears-talkover "$c1 $c2 $c3" "$work/c1.wav" "$work/c2.wav" "$work/c3.wav")
+  : >"$dir/end"
+  launch ears-talkover 0 --file "$work/ears-talkover.wav" --parakeet "$ears" --parakeet-script "$hear"
+  text=$(said ears-talkover)
+  if is_cut ears-talkover && [ "$(ended ears-talkover)" = 0 ] && by_ears ears-talkover && [ "$(holds "$text" "let's" try british instead)" -ge 3 ] && [ "$(claude_words "$text")" = 0 ]; then
+    pass ears-talkover "cut on \"$(cut_on ears-talkover)\"; written down by Parakeet, none of Claude's words: \"$text\""
+  else
+    fail ears-talkover "wanted a cut, then only the user's words, written down by Parakeet (code 0); ended $(ended ears-talkover): \"$text\""
+  fi
+fi
+
+# While Claude works, with the ears: Parakeet starts at the interruption; chatter before it, in the
+# sound it gets, never reaches the output or the log.
+if wanted ears-work && has_ears ears-work; then
+  [ -f "$work/chatter.wav" ] || rec "$user" chatter "I think the build should be fine. Let's look at the logs after lunch."
+  [ -f "$work/wait-file.wav" ] || rec "$user" wait-file "Wait, use the other file."
+  mix ears-work silence:1.5 "$work/chatter.wav" silence:3.5 "$work/wait-file.wav" silence:6 >/dev/null
+  launch ears-work 0 --file "$work/ears-work.wav" --interrupt-only --parakeet "$ears" --parakeet-script "$hear"
+  text=$(said ears-work)
+  if [ "$(interrupted_on ears-work)" = wait ] && [ "$(count file "$text")" = 1 ] && by_ears ears-work && [ "$(chatty ears-work out)" = 0 ] && [ "$(chatty ears-work log)" = 0 ] && [ "$(ended ears-work)" = 0 ]; then
+    pass ears-work "interrupt on \"wait\", Parakeet started then; sent only: \"$text\", no chatter in the output or the log"
+  else
+    fail ears-work "wanted the interrupt on \"wait\", only its words written down by Parakeet (code 0), no chatter anywhere; on \"$(interrupted_on ears-work)\", ended $(ended ears-work), chatter in out $(chatty ears-work out), in log $(chatty ears-work log): \"$text\""
   fi
 fi
 

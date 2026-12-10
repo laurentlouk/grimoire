@@ -134,7 +134,7 @@ export function usage(mode: VoiceMode, isAlwaysOn = false): string {
   return (
     `Voice is ${now} in this session. Always on is ${isAlwaysOn ? 'on' : 'off'}. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
     `/${COMMAND} always turns voice on by itself in every new session, and /${COMMAND} always off stops that. ` +
-    `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
+    `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice, and /${COMMAND} setup parakeet the ears that write down your answers. ` +
     `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
     `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "${ROAST_NEVER}".`
   )
@@ -173,12 +173,21 @@ export const DEFAULT_VOICE = 'af_heart'
 export const ASK_YES = 'Download it'
 export const ASK_NO = 'No, keep the Mac voice'
 export const askKokoro = (folder: string) => `Download the natural voice (Kokoro), about 430 MB, into ${folder}?`
+// The ears' question (`/talk setup parakeet`), and its answers.
+export const EARS_YES = 'Download it'
+export const EARS_NO = "No, keep Apple's words"
+export const askParakeet = (folder: string) =>
+  `Download Parakeet (NVIDIA, CC BY 4.0), about 640 MB, into ${folder}? It writes down each answer again once you pause, on this Mac, more accurately than Apple's recognizer, in English, French and 23 other European languages.`
 
 // The voice folder (spec: never the plugin's own folder, which an update replaces) and what is in it.
 export const voiceHome = (home: string) => `${home.replace(/\/+$/, '')}/.claude/grimoire-voice`
 export const kokoroFolder = (vh: string) => `${vh}/kokoro`
 export const installedMarker = (vh: string) => `${vh}/kokoro/installed.json`
 export const voicesFile = (vh: string) => `${vh}/kokoro/voices.txt`
+// The ears (Parakeet): installed beside Kokoro, and used by every listener once its install is done.
+export const parakeetFolder = (vh: string) => `${vh}/parakeet`
+export const parakeetMarker = (vh: string) => `${vh}/parakeet/installed.json`
+export const parakeetSetupArgv = (root: string, vh: string) => ['node', `${root}/engine/setup.mjs`, '--engine', 'parakeet', '--home', vh]
 
 // `~/x` for a path in the home folder, as the person reads it.
 export const tilde = (path: string, home: string) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
@@ -358,13 +367,15 @@ export const RELAY = [
 
 // One listener, for one answer (--once), or while Claude works, for interruption words only and
 // the answer they open (--interrupt-only, spec D8): the relay, the app, the pauses, the state
-// folder, the session's own play folder (it plays this session's voice, never another's), and the
+// folder, the session's own play folder (it plays this session's voice, never another's), the
 // processes it follows besides the relay (Claude Code's, so a session that dies never leaves the
-// microphone on).
-export const relayArgv = (vh: string, p: Pauses, owner?: string, isWork = false, key?: string) => [
+// microphone on), and, once Parakeet is installed, the ears (`earsRoot`, the plugin's folder, which
+// holds the transcriber).
+export const relayArgv = (vh: string, p: Pauses, owner?: string, isWork = false, key?: string, earsRoot?: string) => [
   '/bin/sh', '-c', RELAY, 'grimoire-voice-listen', stateFolder(vh), listenApp(vh),
   '--once', ...(isWork ? ['--interrupt-only'] : []), '--pause', String(p.pause), '--open-pause', String(p.openPause), '--state', stateFolder(vh),
   ...(key ? ['--play', sessionPlay(vh, key)] : []), ...(owner ? ['--owner', owner] : []),
+  ...(earsRoot ? ['--parakeet', parakeetFolder(vh), '--parakeet-script', `${earsRoot}/engine/parakeet-hear.py`] : []),
 ]
 
 // ── the voice through the listener (spec D5) ──
