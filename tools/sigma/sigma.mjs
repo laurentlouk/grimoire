@@ -7489,9 +7489,12 @@ const HUNG_AFTER = 2
 /**
  * Relaunches for stories that did not render, each followed by another story that did not render,
  * after which the run stops relaunching for them: relaunches do not help this app, and each costs
- * a launch and the story's timeouts. Those stories are left to the end-of-run retry.
+ * a launch and the story's timeouts. Those stories are left to the end-of-run retry. A next story
+ * that ended empty, threw or returned no tree counts as helped: the app answered.
  */
 const FRUITLESS_RELAUNCHES = 3
+/** Stories in a row that render, once relaunching stopped, before it starts again (FRUITLESS_RELAUNCHES). */
+const RELAUNCH_AGAIN_AFTER = 5
 
 const baseResult = (entry, deps) => ({
   id: entry.id,
@@ -7659,13 +7662,17 @@ const MAX_FAILED_RETRIES_IN_A_ROW = 5
 
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
- * stopped run resumes where it left off. A story that never renders can leave the app hung, so
- * every story after it would time out too: once HUNG_AFTER stories in a row do not render, the app
- * is relaunched and the last one captured again. After FRUITLESS_RELAUNCHES such relaunches in a
- * row each followed by another story that did not render, it is not relaunched for them again. A story that failed as a slow or loaded device fails
- * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
- * before it, unless the story retried just before it was captured. Once several retries in a row
- * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
+ * stopped run resumes where it left off.
+ *
+ * A story that never renders can leave the app hung, so every story after it would time out too.
+ * Once HUNG_AFTER stories in a row do not render, the app is relaunched and the last one captured
+ * again. After FRUITLESS_RELAUNCHES such relaunches in a row each followed by another story that
+ * did not render, it is not relaunched for them, until RELAUNCH_AGAIN_AFTER stories in a row render.
+ *
+ * A story that failed as a slow or loaded device fails (RETRIED_AT_END) is captured once more at
+ * the end of the run, on its own: the app relaunched before it, unless the story retried just
+ * before it was captured. Once several retries in a row fail (MAX_FAILED_RETRIES_IN_A_ROW), the
+ * rest are left failed.
  */
 const captureAll = async (deps) => {
   const quarantineLabel = deps.quarantineLabel ?? 'quarantine.json'
@@ -7678,14 +7685,21 @@ const captureAll = async (deps) => {
 
   const results = []
   let silent = 0
-  // Stories in a row whose select timed out: the app may be hung (HUNG_AFTER). A story the run
-  // skips (quarantined, or resumed) breaks the row.
+  // Stories taken in a row whose select timed out: the app may be hung (HUNG_AFTER). A story the
+  // run skips (quarantined, or resumed) never touches the app: it neither counts nor breaks the row.
   let unrendered = 0
   // Relaunches for unrendered stories in a row that the next story taken did not render
   // (FRUITLESS_RELAUNCHES), and whether the last such relaunch waits for that story.
   let fruitless = 0
   let judging = false
+  // Once relaunching stopped: stories taken in a row that rendered (RELAUNCH_AGAIN_AFTER).
+  let rendered = 0
   const relaunchesHelp = () => fruitless < FRUITLESS_RELAUNCHES
+  // Any other relaunch: the next story's result is its, not the pending one's.
+  const relaunch = async (recover) => {
+    judging = false
+    await recover()
+  }
   const relaunchForUnrendered = async (recover) => {
     await recover()
     judging = true
@@ -7695,10 +7709,18 @@ const captureAll = async (deps) => {
     judging = false
     fruitless = isUnrendered(result) ? fruitless + 1 : 0
     if (fruitless === FRUITLESS_RELAUNCHES) {
+      rendered = 0
       deps.onNote?.(
-        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render for the rest of this run; the end-of-run retry takes them again`,
+        `${FRUITLESS_RELAUNCHES} relaunches in a row did not get the next story to render (last: '${result.id}'): the app is not relaunched for stories that do not render until ${RELAUNCH_AGAIN_AFTER} stories in a row render; the end-of-run retry takes them again`,
       )
     }
+  }
+  const countRendered = (result) => {
+    if (relaunchesHelp()) return
+    rendered = isUnrendered(result) ? 0 : rendered + 1
+    if (rendered < RELAUNCH_AGAIN_AFTER) return
+    fruitless = 0
+    deps.onNote?.(`${RELAUNCH_AGAIN_AFTER} stories in a row rendered (last: '${result.id}'): the app is relaunched again for stories that do not render`)
   }
   const streak = []
   // What the journal held of each story from this code before the run (`--again` compares with it).
@@ -7720,12 +7742,10 @@ const captureAll = async (deps) => {
     let result
     if (hold) {
       result = { ...baseResult(entry, deps), status: 'quarantined', durationMs: 0, quarantine: { reason: hold.reason, date: hold.date, owner: hold.owner } }
-      unrendered = 0
     } else if (deps.resume && !deps.again && sameVersion?.status === 'captured') {
       result = sameVersion
-      unrendered = 0
     } else {
-      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await deps.recover()
+      if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await relaunch(deps.recover)
       result = await captureStory(entry, deps, sameVersion)
       judge(result)
       const hung = isUnrendered(result) && unrendered + 1 >= HUNG_AFTER && relaunchesHelp()
@@ -7734,21 +7754,22 @@ const captureAll = async (deps) => {
         // stories in a row never rendered (the app is hung on one): relaunch, and try the story
         // once more. One that throws or does not render again leaves the next story a fresh app.
         if (hung) await relaunchForUnrendered(deps.recover)
-        else await deps.recover()
+        else await relaunch(deps.recover)
         result = await captureStory(entry, deps, sameVersion)
         judge(result)
-        if (result.failure?.class === 'threw') await deps.recover()
+        if (result.failure?.class === 'threw') await relaunch(deps.recover)
         else if (isUnrendered(result) && relaunchesHelp()) await relaunchForUnrendered(deps.recover)
         unrendered = 0
       } else unrendered = isUnrendered(result) ? unrendered + 1 : 0
+      countRendered(result)
       // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
       // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
       // it a little slower: start the next story from a clean app.
-      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await deps.recover()
+      if (deps.recover && (result.failure?.class === 'clip' || (deps.relaunchAfterClip && result.clip !== null))) await relaunch(deps.recover)
       if (result.status === 'captured' && result.image) {
         const stuck = trackStreak(streak, result)
         if (stuck && deps.recover) {
-          await deps.recover()
+          await relaunch(deps.recover)
           for (const earlier of stuck) {
             const again = stories.find((s) => s.id === earlier.id)
             const retried = await captureStory(again, deps, null)
@@ -8884,13 +8905,13 @@ const createLauncher = (deps
         await deps.sleep(APP_WAIT_MS)
       }
     }
-    for (let attempt = 1; ; attempt++) {
+    for (let sent = 1; ; sent++) {
       try {
         await deps.channel.configure(deps.values)
         configuredBefore = true
         return
       } catch (error) {
-        if (attempt >= CONFIGURE_TRIES) {
+        if (sent >= CONFIGURE_TRIES) {
           if (!configuredBefore) throw error
           const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
           throw new Error(
@@ -16543,4 +16564,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 46f2a0fbaf68d403072f536e8adfe3b1d1e3127ff09bc74de8448e0e69e06fc4 · body c65e512ebd9cb2b4a33c1440c64979a65f29115a03d02bf4b71511144db1303f · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 35e4e5c88ba54446b1f3c004b53cdabd628b1ac52aa597dbd086a4fbf7f7cb04 · body afc5cfeee23211fab7979e3cf84c613d05b7bc832bb373a273c533c580bfaa92 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

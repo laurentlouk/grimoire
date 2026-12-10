@@ -169,13 +169,13 @@ export const createLauncher = (deps: {
         await deps.sleep(APP_WAIT_MS)
       }
     }
-    for (let attempt = 1; ; attempt++) {
+    for (let sent = 1; ; sent++) {
       try {
         await deps.channel.configure(deps.values)
         configuredBefore = true
         return
       } catch (error) {
-        if (attempt >= CONFIGURE_TRIES) {
+        if (sent >= CONFIGURE_TRIES) {
           if (!configuredBefore) throw error
           const reason = error instanceof Error ? error.message.split('\n')[0] : String(error)
           throw new Error(

@@ -184,8 +184,9 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - Another capture config starts over: the journal does not say which config took a state.
   - At the end of every capture run, each story that failed as a slow or loaded device fails it (a render or a tree that came too late, a screen still blank) is captured once more, on its own, the app relaunched before it. A failure that comes from the story (a network call, a redirect, a throw already retried) is not. Once five retries in a row fail, the rest stay failed: the device is not recovering.
   - A story that never renders can leave the app hung, so every story after it times out too. Once two stories in a row do not render in time, the app is relaunched and the second is asked again; one that still does not render is relaunched after once more. *(issue #227)*
-  - A story the run skips (quarantined, or resumed) breaks the row.
-  - After three such relaunches in a row each followed by another story that did not render, the run stops relaunching for them, with a note. The end-of-run retry takes them.
+  - A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app, so it is no sign the app recovered.
+  - After three such relaunches in a row each followed by another story that did not render, the run stops relaunching for them, with a note. The end-of-run retry takes them. Once five stories in a row render, it relaunches for them again, with a note.
+  - A relaunch is judged by the story right after it. Another relaunch in between (every few stories, after a clip) drops the verdict. A next story that ended empty, threw or returned no tree counts as helped: the app answered.
   - Each launch probes a story of the run before it sends the project's values. A probe that does not render (the control server's 408) relaunches the app and probes the next story, up to three times per launch, so it does not end the run. Past them the launch fails, and so does the run. A relaunched app gets all its tries to connect.
 - **Other open PRs:** at each publish, Sigma lists the repo's open PRs (`gh`) and maps their changed files to the screens and components they reach.
   - Each one carries a badge "also changed in #NNN", linked to the PR.
