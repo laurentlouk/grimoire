@@ -348,7 +348,7 @@ As MCP tools. The plugin declares the server in `.mcp.json`; agents see `mcp__pl
 | `graph_hierarchy` | supertypes and subtypes / implementors |
 | `graph_path` | the shortest call chain from A to B |
 | `graph_data` | the data model: every store, one store's entities, or one entity with its sources and conflicts (SQL tables; key-value tables with their keys, TTL, GSIs and LSIs, billing and stream, from CreateTable files, templates and Terraform). Then the refine files' claims, each labelled *refined* and re-checked, their drift, and the gaps ([Refined](#refined-what-no-file-declares-checked)) |
-| `graph_changes` | the data model of this branch against its base: added, removed and modified elements (before → after) with `path:line` on each side, and possible renames, never decided. With `delta`: a design's proposed changes, each with its state against the code, then the branch's changes outside them ([Proposals](#proposals-the-delta-beside-a-spec)) |
+| `graph_changes` | the data model of this branch against its base: added, removed and modified elements (before → after) with `path:line` on each side, and possible renames, never decided. With `delta`: a design's proposed changes, each with its state against the code, then the branch's changes outside them ([Proposals](#proposals-the-delta-beside-a-spec)). With `json`: the branch's data, diagram and user flows changes as a delta of their own, each with `origin: "measured"` (`lib/measured.mjs`) |
 | `graph_config` | configuration keys, names only. Every key with its reads, declarations and mappings, then the keys read but declared nowhere and those declared but read nowhere. Or one key: who reads it (the definition, `path:line`), the config path it sets and who reads that, what sets it, where it is declared ([Configuration keys](#configuration-keys-graph_config)) |
 | `graph_sql` | a read-only `SELECT` for anything else |
 
@@ -410,6 +410,7 @@ node tools/graph/graph.mjs data show books            # one entity: books, drizz
 node tools/graph/graph.mjs data check [<file>…]       # the refine files re-checked; exit 1 on drift or a file that does not validate
 node tools/graph/graph.mjs changes [--base main]      # the data model against a base (default: baseBranch, else the base branch, else main)
 node tools/graph/graph.mjs changes --delta docs/specs/2026-11-06-loans.delta.json   # a design's changes, each with its state
+node tools/graph/graph.mjs changes --base <ref> --json [--spec <file>]   # the branch's changes as a measured delta (JSON)
 node tools/graph/graph.mjs lsp plugin [--write]       # the project plugin rust-analyzer needs for deep crates (The language servers beside it)
 node tools/graph/graph.mjs lsp check [--server s]     # does each language server resolve from the project root; exit 1 when one sees syntax only
 ```
@@ -2744,7 +2745,7 @@ A design that changes stored data says so in a **delta**, `docs/specs/<date>-<to
 - `before` (optional: as the design saw it);
 - `why`;
 - `slice` (optional);
-- `origin` (`planned`, or `unplanned` for one an implementer kept);
+- `origin` (`planned`, `unplanned` for one an implementer kept, or `measured` for one `graph changes --json` read off a branch);
 - `ack` (written by `serve`).
 
 The delta's other lists:
@@ -2752,6 +2753,13 @@ The delta's other lists:
 - `architecture` holds the architecture's changes, in the same shape (*The architecture change view*, below);
 - `flows` the user flows' (*User flows*);
 - `reach` what the design reaches (*The reach*, below).
+
+**A measured delta** is a branch's changes against its base, with no design behind them: `graph changes --base <ref> --json` prints one (`lib/measured.mjs`). A prototype variant's delta is one (`docs/prototypes/<id>/<a|b>.delta.json`).
+
+- Each change has `origin: "measured"` and no `ack`.
+- A table added carries its columns, keys, indexes and foreign keys in its `after`. A table removed keeps its `before`.
+- A possible rename stays a removal and an addition: a measure never decides one.
+- `measured` names the base, each repository's merge base and head, and `left`: what the delta's words cannot state (a foreign key's enforcement, a key-value declaration's file), each with why.
 
 Ids are unique across every list.
 

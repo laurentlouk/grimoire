@@ -5,9 +5,13 @@
 //
 // The file: docs/specs/<date>-<topic>.delta.json, 2-space JSON
 //   { schema: 1, spec: 'docs/specs/<date>-<topic>-design.md', data: [Change], architecture: [Change],
-//     flows?: [Change], reach?: [ReachEntry] }
+//     flows?: [Change], reach?: [ReachEntry], measured?: Measured }
 //   Change { id, op: add | change | remove | rename, target, before?, after?, why, slice?,
-//            origin: planned | unplanned, ack?: { by, at, hash } }
+//            origin: planned | unplanned | measured, ack?: { by, at, hash } }
+//   A measured delta (lib/measured.mjs, `graph changes --json`) is what a branch did against its base,
+//   not a design: each change's origin is `measured`, and `measured` says against what:
+//   Measured { base: the ref given, repos: [{ name, at, head }], skipped: [name], left: [{ part,
+//   target, why }] } (left: what the delta's words cannot state). A prototype variant's delta is one.
 //   `architecture` holds the architecture's changes, in the same shape, its targets naming the
 //   elements of the saved diagrams (docs/architecture/*.architecture.json, lib/arch.mjs):
 //     component:<id>                      a component            component:search
@@ -97,13 +101,13 @@ import { flowChangeErrors } from '../flows-change.mjs'
 import { reachEntryErrors, isReachTarget } from '../reach-change.mjs'
 
 export const OPS = ['add', 'change', 'remove', 'rename']
-export const ORIGINS = ['planned', 'unplanned']
+export const ORIGINS = ['planned', 'unplanned', 'measured']
 export const STATE_TEXT = { 'planned-built': 'planned and built', pending: 'pending', 'built-differently': 'built differently' }
 export const KIND_WORD = { entity: 'table', field: 'column', key: 'key', index: 'index', relation: 'foreign key' }
 const LIST = { field: 'fields', key: 'keys', index: 'indexes', relation: 'relations' }
 const ROLES = ['primary', 'unique', 'partition', 'sort', 'ttl']
 const KEYS = ['id', 'op', 'target', 'before', 'after', 'why', 'slice', 'origin', 'ack']
-const TOP = ['schema', 'spec', 'data', 'architecture', 'flows', 'reach'] // flows: optional, the user flows maps' changes (flows-change.mjs); reach: optional, what the design reaches (reach-change.mjs)
+const TOP = ['schema', 'spec', 'data', 'architecture', 'flows', 'reach', 'measured'] // flows: optional, the user flows maps' changes (flows-change.mjs); reach: optional, what the design reaches (reach-change.mjs); measured: optional, a branch's measure (measured.mjs)
 
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const str = (x) => typeof x === 'string' && x.trim() !== ''
@@ -223,6 +227,7 @@ export function validateDelta(doc) {
   if (!Array.isArray(doc.architecture)) errors.push('architecture: an array of changes to the architecture ([] when none)')
   if (doc.flows !== undefined && !Array.isArray(doc.flows)) errors.push('flows: an array of changes to the user flows maps (or leave it out)')
   if (doc.reach !== undefined && !Array.isArray(doc.reach)) errors.push('reach: an array of what the design reaches, from roast\'s closing sweep (or leave it out)')
+  if (doc.measured !== undefined) errors.push(...measuredErrors(doc.measured))
   const seen = new Map()
   for (const list of ['data', 'architecture', 'flows', 'reach']) {
     ;(Array.isArray(doc[list]) ? doc[list] : []).forEach((c, i) => {
@@ -232,6 +237,17 @@ export function validateDelta(doc) {
     })
   }
   return errors
+}
+// A measured delta's `measured` block (the header above): [errors].
+function measuredErrors(m) {
+  if (!isObj(m)) return ['measured: { base, repos, skipped, left }, what a branch was measured against']
+  const out = []
+  for (const k of Object.keys(m)) if (!['base', 'repos', 'skipped', 'left'].includes(k)) out.push(`measured: unknown key ${q(k)} (it has base, repos, skipped, left)`)
+  if (!str(m.base)) out.push('measured.base: the ref the branch was measured against')
+  if (!Array.isArray(m.repos) || !m.repos.every((r) => isObj(r) && str(r.name) && str(r.at) && (r.head === null || str(r.head)))) out.push('measured.repos: a list of { name, at, head }, each repository compared')
+  if (!Array.isArray(m.skipped) || !m.skipped.every(str)) out.push('measured.skipped: a list of the repositories not compared')
+  if (!Array.isArray(m.left) || !m.left.every((x) => isObj(x) && str(x.part) && typeof x.target === 'string' && str(x.why))) out.push('measured.left: a list of { part, target, why }, what the delta could not state')
+  return out
 }
 // What every change states, whatever it targets: [errors] (the target and `after` apart).
 function commonErrors(c) {

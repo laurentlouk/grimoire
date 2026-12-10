@@ -872,7 +872,7 @@ const { parseDelta, parseTarget, targetOf, changeHash, deltaStates, findTarget, 
   const ok1 = { schema: 1, spec: 'docs/specs/2026-11-06-x-design.md', data: [ch('a', 'add', 'app:db/books.isbn', { after: { type: 'TEXT', nullable: true } })], architecture: [] }
   eq(errs(ok1), [], 'a well-formed delta validates')
   eq(parseDelta('{ "schema": 1, ').errors.map((e) => e.slice(0, 9)), ['not JSON:'], 'a file that is not JSON says so')
-  eq(errs({ schema: 2, data: {}, extra: 1 }), ['unknown key "extra" (a delta has schema, spec, data, architecture, flows, reach)', 'schema 2 is not one this grimoire reads (schema 1)', 'spec: the design this delta belongs to (docs/specs/<date>-<topic>-design.md)', 'data: an array of changes to the data model ([] when none)', 'architecture: an array of changes to the architecture ([] when none)'],
+  eq(errs({ schema: 2, data: {}, extra: 1 }), ['unknown key "extra" (a delta has schema, spec, data, architecture, flows, reach, measured)', 'schema 2 is not one this grimoire reads (schema 1)', 'spec: the design this delta belongs to (docs/specs/<date>-<topic>-design.md)', 'data: an array of changes to the data model ([] when none)', 'architecture: an array of changes to the architecture ([] when none)'],
     'the file: its schema version, its spec, data and architecture as arrays, no unknown key')
   const bad = errs({ ...ok1, data: [
     ch('a', 'grow', 'app:db/books.isbn'),
@@ -897,7 +897,7 @@ const { parseDelta, parseTarget, targetOf, changeHash, deltaStates, findTarget, 
     'data[5] (e): a key has nothing to change: its columns are what it is (remove it and add the new one)',
     'data[6] (f): a foreign key has no name to rename: remove it and add the new one',
     'data[7] (g): target: "app:db/books/key:secondary(isbn)": key:<role>(<col>,…), the role one of primary, unique, partition, sort, ttl',
-    'data[8] (h): origin "guessed" is not one of planned, unplanned',
+    'data[8] (h): origin "guessed" is not one of planned, unplanned, measured',
     'data[8] (h): a removal has no after',
     'data[9] (i): after: column id needs its nullable',
   ], 'each change: a known op, a target in the grammar, after where the op needs it and in the element\'s own attributes, a why, an origin, a unique id; every error at once, each naming its change')

@@ -13,6 +13,8 @@
 //             --delta <file>: a design's changes, each with its state against the code, then the
 //             branch's changes outside them; only a delta beside the specs of a project root
 //             (docs/specs/<name>.delta.json, relative to the project root), as the MCP tool reads it
+//             --json [--spec <file>]: the branch's changes against the base as a delta of their own,
+//             each with origin "measured" (lib/measured.mjs): what a prototype variant's delta is
 //             render --view discovery [--out <file>]: the discovery page alone (<graph dir>/discovery.html):
 //             the schemas and data models, the architecture and the user flows as they are, no overlay
 //             render [--out <file>] [--base <ref>] [--delta <file>]: refresh, then write the browsable
