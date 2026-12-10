@@ -3,7 +3,7 @@
 //   Run:  node tools/sigma/tests/declared-tokens.test.mjs   (needs npm ci --prefix tools/sigma: the compiler API)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { FIXTURE_LAYOUT, HAS_DEPS, NEEDS_DEPS, sigma } from './support.mjs'
@@ -198,4 +198,38 @@ test('readDeclaredTokens finds the fonts a config maps from a static list, in th
     'app/_layout.tsx': 'import { x } from "../../elsewhere";\nimport { y } from "expo-font";\n',
   })
   assert.deepEqual(sigma.readDeclaredTokens(unread, files).fonts, [])
+})
+
+test('the search for loaded fonts reads each module once, however many import it, and says so when it stops at its cap', { skip: NEEDS_DEPS }, () => {
+  const config = source('export default { plugins: [["expo-font", { fonts: [] }]] };', 'app.config.ts')
+  // The root layout imports a and b; both import c, which imports the root again; c loads a font.
+  const files = {
+    'a.ts': 'import "./c";',
+    'b.ts': 'export * from "./c";',
+    'c.ts': 'import "./_layout";\nexport const fonts = { Mono: require("./Mono-Regular.ttf") };',
+  }
+  const reads = []
+  const modules = { resolve: (specifier) => `${specifier.replace('./', '')}.ts`, read: (file) => (reads.push(file), file in files ? source(files[file], file) : null) }
+  const root = source('import "./a";\nimport "./b";', '_layout.ts')
+  assert.deepEqual(sigma.fontFacesOf(config, root, modules).map((face) => [face.file, face.registeredAs]), [['Mono-Regular.ttf', ['Mono']]])
+  assert.deepEqual(reads, ['a.ts', 'b.ts', 'c.ts'])
+  // An import chain with no end: the search stops at its cap, and says so.
+  const lines = []
+  const chain = { resolve: (specifier) => `${specifier.replace('./', '')}.ts`, read: (file) => source(`import "./m${Number(file.replace(/\D/g, '')) + 1}";`, file) }
+  sigma.fontFacesOf(config, source('import "./m1";', '_layout.ts'), chain, (line) => lines.push(line))
+  assert.deepEqual(lines, ['the search for the fonts the root layout loads stopped at 2000 modules: a font loaded past them is not listed'])
+})
+
+test('readDeclaredTokens resolves the app as the disk does: through a link to its root, the same fonts', { skip: NEEDS_DEPS }, () => {
+  const root = appWith({
+    'app.config.ts': 'import { FACES } from "@/config/fonts";\nexport default { plugins: [["expo-font", { fonts: FACES.map((face) => `./assets/fonts/${face}.ttf`) }]] };\n',
+    'config/fonts.ts': 'export const FACES = ["Inter-Regular"];',
+    'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./*"] } }, "include": ["**/*"] }\n',
+  })
+  const link = path.join(mkdtempSync(path.join(os.tmpdir(), 'declared-link-')), 'app')
+  symlinkSync(root, link)
+  const files = { ...FIXTURE_LAYOUT.tokens, textStyles: null, appConfig: 'app.config.ts', rootLayout: null, tailwindConfig: null, constantsDir: null }
+  const fonts = [{ file: 'assets/fonts/Inter-Regular.ttf', family: 'Inter', weight: 400, italic: false, registeredAs: [] }]
+  assert.deepEqual(sigma.readDeclaredTokens(root, files).fonts, fonts)
+  assert.deepEqual(sigma.readDeclaredTokens(link, files).fonts, fonts)
 })

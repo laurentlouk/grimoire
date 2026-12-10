@@ -27,11 +27,14 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { createFsStore } from '../capture/store.ts'
+import type { StoryResult } from '../capture/types.ts'
 import { readCaptureManifest } from '../generator/site.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
+import type { NativePlatform } from '../types.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { onlyPattern } from '../reach.ts'
 import type { CdnFetch } from './cdn.ts'
@@ -186,8 +189,28 @@ function initDeleteBut(dirs: readonly string[], keep: ReadonlySet<string>): stri
 /** `a`, `a and b`, `a, b and c`. */
 const initListed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
 
-/** What the capture is asked for: the app whole, or only `only`, the rest kept from this code's journal. */
-const captureWhat = (only: readonly string[] | null): string => (only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state this code's capture took`)
+/** What the capture is asked for: the app whole, or only `only`, every other state of the canvas kept. */
+const captureWhat = (only: readonly string[] | null): string => (only === null ? 'it whole' : `only ${initListed(only)}, keeping every other state the canvas holds`)
+
+/**
+ * The capture folder's journal results of the states the canvas drew that `only` leaves out, each
+ * with its tree, as `sigma canvas` carries them through; and the states it cannot carry (no captured
+ * result, or its tree gone), which `--only` would drop.
+ */
+function carriedThrough(app: HubApp, design: string, only: readonly string[]): { platform: NativePlatform | null; carried: StoryResult[]; dropped: string[] } {
+  const record = readCanvasRecord(design, app.name)
+  if (record === null) return { platform: null, carried: [], dropped: [] }
+  const journal = new Map(createFsStore(app.captureDir).list(record.platform).map((result) => [result.id, result]))
+  const carried: StoryResult[] = []
+  const dropped: string[] = []
+  for (const state of record.states) {
+    if (only.includes(state.id)) continue
+    const result = journal.get(state.id)
+    if (result !== undefined && result.status === 'captured' && typeof result.tree === 'string' && existsSync(path.join(app.captureDir, result.tree))) carried.push(result)
+    else dropped.push(state.id)
+  }
+  return { platform: record.platform, carried, dropped }
+}
 
 /** Captures one app, whole or the states `only` names, and writes its design files; its entry, else why it failed. */
 async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
@@ -198,8 +221,18 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
   const only = options.only ?? null
+  // A capture of some states keeps every other state the canvas holds, from the capture folder's
+  // journal; one it no longer holds would be dropped, so the run stops before it captures.
+  if (only !== null) {
+    const { dropped } = carriedThrough(app, hub.design, only)
+    if (dropped.length > 0) {
+      return {
+        name: app.name,
+        failed: `${app.name}: --only would drop ${initListed(dropped)} from the canvas: the capture folder holds no captured tree of ${dropped.length === 1 ? 'it' : 'them'} to carry through. Capture ${dropped.length === 1 ? 'it' : 'them'} too (--only ${[...only, ...dropped].join(',')}), or run sigma init whole: nothing written`,
+      }
+    }
+  }
   log(`${app.name}: capturing ${captureWhat(only)}${resume ? ', resuming the capture of this code that stopped' : ''}`)
-  // A capture of some states keeps the journal's others: they are what the canvas is written from too.
   if (only === null) prepareWholeCapture(app, version.versionKey, resume)
   markCapture(app, version.versionKey, at)
   const args = ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? '', ...(only === null ? [] : ['--only', onlyPattern(only)])]
@@ -210,7 +243,11 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const manifest = readCaptureManifest(app.captureDir)
   const platform = canvasPlatformOf(manifest.stories)
   if (platform === null) return { name: app.name, failed: `${app.name}: the capture took no state on a device: nothing to draw` }
-  const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS })
+  // The states `--only` left out, as the journal holds them: those this capture did not take again.
+  const onBoard = new Set(manifest.stories.filter((story) => story.platform === platform).map((story) => story.id))
+  const carried = only === null ? null : carriedThrough(app, hub.design, only)
+  const also = carried === null || carried.platform !== platform ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
+  const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also })
   // What a model already drew from these same trees stays drawn, or comes back from the hub's history.
   const previous = previousCanvasOf(hub.design, app.name, platform)
   const earlier = earlierCanvasesOf(hub.design, app.name, platform)

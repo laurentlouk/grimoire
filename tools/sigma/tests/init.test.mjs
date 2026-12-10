@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { runInNewContext } from 'node:vm'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
@@ -482,7 +482,7 @@ const onlyCapture = (dir, app, calls, trees) => async (args) => {
   return 0
 }
 
-test('sigma init --only captures just the states it names: the capture is asked for them alone, and every other state this code’s capture took stays as it was, drawn', { skip: NEEDS_DEPS }, async () => {
+test('sigma init --only captures just the states it names: the capture is asked for them alone, and every other state of the canvas stays as it was, drawn', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
   const { hub, dir } = initHub(app)
   await init(hub, initCapture(dir, app, []))
@@ -495,7 +495,7 @@ test('sigma init --only captures just the states it names: the capture is asked 
   const calls = []
   const { report, logs } = await init(hub, onlyCapture(dir, app, calls, trees), { only: ['screens-home--default'] })
   assert.deepEqual(calls, [[...captureArgs(hub, app), '--only', '^(?:screens-home--default)$']])
-  assert.deepEqual(logs, ["mobile: capturing only screens-home--default, keeping every other state this code's capture took"])
+  assert.deepEqual(logs, ["mobile: capturing only screens-home--default, keeping every other state the canvas holds"])
   assert.equal(report.status, 'done')
   // Home is to draw again, from its new tree; the pill's drawing, and its preview, are untouched.
   assert.deepEqual(report.apps[0].canvas.toDraw, ['screens-home--default'])
@@ -507,7 +507,38 @@ test('sigma init --only captures just the states it names: the capture is asked 
   const usage = 'usage: sigma init --hub <dir> [--app <name>] [--only <state>[,<state>…]] [--resume] [--dry-run] [--lock-wait <seconds>]\n       sigma init --hub <dir> [--app <name>] --cleanup [--force]\n'
   for (const args of [['--only'], ['--only', ''], ['--only', 'screens-home--default', '--cleanup']]) assert.deepEqual([run(...args).status, run(...args).stderr], [2, usage], args.join(' '))
   const dry = run('--dry-run', '--only', 'screens-home--default,atoms-pill--time')
-  assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture only screens-home--default and atoms-pill--time, keeping every other state this code's capture took, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
+  assert.deepEqual([dry.status, dry.stdout], [0, "mobile: would capture only screens-home--default and atoms-pill--time, keeping every other state the canvas holds, then write sigma/design/mobile/: system/, screens/ and sigma.json, a brief per frame to draw; then delete the capture's pictures but the screenshots the briefs name\n"])
+})
+
+test('sigma init --only on code no capture took: every other state of the canvas is carried through as drawn; one the capture folder no longer holds is named, and nothing is captured', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, []))
+  drawAll(hub)
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const preview = readFileSync(path.join(design, 'system/project/components/Pill/preview.html'))
+  // New code: the journal holds no state captured from it.
+  writeFileSync(path.join(app, 'notes.md'), 'a change\n')
+  git(app, 'add', '-A')
+  git(app, 'commit', '-qm', 'new code')
+  const trees = structuredClone(TREES)
+  trees['screens-home--default'].children[2].children[0].text = 'home 13'
+  const calls = []
+  const { report, logs } = await init(hub, onlyCapture(dir, app, calls, trees), { only: ['screens-home--default'] })
+  assert.deepEqual(logs, ['mobile: capturing only screens-home--default, keeping every other state the canvas holds'])
+  assert.equal(report.status, 'done')
+  assert.deepEqual(report.apps[0].canvas.toDraw, ['screens-home--default'])
+  // The pill's story was not captured again: its drawing and its preview are as they were.
+  assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
+  assert.deepEqual(JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states.map((state) => state.id), ['atoms-pill--time', 'screens-home--default'])
+
+  // A state of the canvas the capture folder holds no tree of cannot be carried through: init refuses before it captures.
+  rmSync(path.join(dir, 'trees', 'ios', 'atoms-pill--time.json'))
+  const refusedCalls = []
+  const refused = await init(hub, onlyCapture(dir, app, refusedCalls, trees), { only: ['screens-home--default'] })
+  assert.deepEqual([refused.report.status, refusedCalls], ['failed', []])
+  assert.equal(refused.report.message, 'mobile: --only would drop atoms-pill--time from the canvas: the capture folder holds no captured tree of it to carry through. Capture it too (--only screens-home--default,atoms-pill--time), or run sigma init whole: nothing written')
+  assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
 })
 
 test('--dry-run prints the plan and writes, captures and locks nothing; an app not on main’s clean code is skipped with why', () => {

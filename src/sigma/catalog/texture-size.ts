@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 
 /** Every file under `dir`, by path. */
@@ -15,19 +15,43 @@ const densityOf = (file: string): [string, number] => {
   return match ? [`${match[1]}${match[3]}`, Number(match[2])] : [file, 1]
 }
 
+/** A bundled image's file, at the density the canvas reads it at. */
+type Found = { file: string; density: number }
+
+/** A bundled image as the lookup gives it: `among`, from the app root, when other files of its name could be the one. */
+export type BundledImage = Found & { among?: string[] }
+
+const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
 /**
  * Each bundled image under `dir` by the name the app's `require` resolves (`noise.png` also finds
- * `noise@3x.png`): its lowest-density file, the first by path when two have that density. The
- * same file whatever order the folder lists them in, for its size and its bytes alike.
+ * `noise@3x.png`): every file of that name at the lowest density there is, by path. The same files
+ * whatever order the folder lists them in.
  */
-const texturesUnder = (dir: string): Map<string, { file: string; density: number }> => {
-  const byName = new Map<string, { file: string; density: number }>()
-  for (const file of filesUnder(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+const texturesUnder = (dir: string): Map<string, Found[]> => {
+  const byName = new Map<string, Found[]>()
+  for (const file of filesUnder(dir).sort(byPath)) {
     const [name, density] = densityOf(path.basename(file))
     const known = byName.get(name)
-    if (!known || density < known.density) byName.set(name, { file, density })
+    if (!known || density < (known[0] as Found).density) byName.set(name, [{ file, density }])
+    else if (density === (known[0] as Found).density) known.push({ file, density })
   }
   return byName
+}
+
+/** A path as the disk resolves it, links followed; the path itself when it does not exist. */
+const diskPathOf = (file: string): string => {
+  try {
+    return realpathSync(file)
+  } catch {
+    return path.resolve(file)
+  }
+}
+
+/** Whether `file` is inside the app at `root` (both as the disk resolves them), and not in a package. */
+const insideApp = (root: string, file: string): boolean => {
+  const relative = path.relative(root, diskPathOf(file))
+  return !(relative.startsWith('..') || path.isAbsolute(relative) || relative.split(path.sep).includes('node_modules'))
 }
 
 /** The folders the search for the app's code never enters: packages, native projects, builds. */
@@ -67,22 +91,27 @@ const aliasesOf = (appRoot: string): { prefix: string; target: string }[] => {
 
 /**
  * Each image the app's code loads by a literal path, by the name the capture records (`star.png`):
- * the file that path resolves to, relative or through the tsconfig alias, at its lowest density.
- * Only files inside the app, never a package's. Two loads of one name: the lowest density, then the
- * first by path, as `texturesUnder` picks.
+ * every file such a path resolves to, relative or through the tsconfig alias, at its lowest
+ * density, by density then path. Only files inside the app as the disk resolves it, never a
+ * package's. A source file that cannot be read is skipped.
  */
-const codeLoadedImagesIn = (appRoot: string): Map<string, { file: string; density: number }> => {
+const scanCodeLoadedImages = (appRoot: string): Map<string, Found[]> => {
   const root = path.resolve(appRoot)
+  const real = diskPathOf(root)
   const aliases = aliasesOf(root)
-  const byName = new Map<string, { file: string; density: number }>()
+  const byName = new Map<string, Found[]>()
   for (const source of sourcesUnder(root)) {
-    for (const match of readFileSync(source, 'utf8').matchAll(IMAGE_LOAD)) {
+    let code: string
+    try {
+      code = readFileSync(source, 'utf8')
+    } catch {
+      continue
+    }
+    for (const match of code.matchAll(IMAGE_LOAD)) {
       const specifier = match[2] as string
       const alias = aliases.find((entry) => specifier.startsWith(entry.prefix))
       const resolved = specifier.startsWith('.') ? path.resolve(path.dirname(source), specifier) : alias === undefined ? null : path.resolve(alias.target, specifier.slice(alias.prefix.length))
       if (resolved === null) continue
-      const relative = path.relative(root, resolved)
-      if (relative.startsWith('..') || path.isAbsolute(relative) || relative.split(path.sep).includes('node_modules')) continue
       const [name, asked] = densityOf(path.basename(resolved))
       const extension = path.extname(name)
       const stem = name.slice(0, name.length - extension.length)
@@ -90,22 +119,52 @@ const codeLoadedImagesIn = (appRoot: string): Map<string, { file: string; densit
       const density = [1, 2, 3].filter((at) => at >= asked).find((at) => existsSync(path.join(path.dirname(resolved), at === 1 ? name : `${stem}@${at}x${extension}`)))
       if (density === undefined) continue
       const file = path.join(path.dirname(resolved), density === 1 ? name : `${stem}@${density}x${extension}`)
-      const known = byName.get(name)
-      if (!known || density < known.density || (density === known.density && file < known.file)) byName.set(name, { file, density })
+      if (!insideApp(real, file)) continue
+      const known = byName.get(name) ?? []
+      if (!known.some((entry) => diskPathOf(entry.file) === diskPathOf(file))) byName.set(name, [...known, { file, density }].sort((a, b) => a.density - b.density || byPath(a.file, b.file)))
     }
   }
   return byName
 }
 
+/** The scan of each app's code, once per run: every caller in one command reads the same. */
+const codeLoadedScans = new Map<string, Map<string, Found[]>>()
+
+const codeLoadedImagesIn = (appRoot: string): Map<string, Found[]> => {
+  const key = path.resolve(appRoot)
+  const known = codeLoadedScans.get(key)
+  if (known !== undefined) return known
+  const scanned = scanCodeLoadedImages(key)
+  codeLoadedScans.set(key, scanned)
+  return scanned
+}
+
+/** One of `files`, the first, with the others named from the app root when there are any. */
+const pickedOf = (root: string, files: readonly Found[]): BundledImage => {
+  const [first] = files as [Found, ...Found[]]
+  return files.length === 1 ? first : { ...first, among: files.map((entry) => path.relative(root, entry.file).split(path.sep).join('/')) }
+}
+
 /**
  * Where each bundled image is, by its file name as the capture records it: under
  * `<appRoot>/<assetsDir>/` first (`texturesUnder`), else where the app's code loads it from
- * (`codeLoadedImagesIn`). Each folder is read once, when this is called.
+ * (`codeLoadedImagesIn`). A name with several files is the one the code loads by its exact path
+ * when only one of them is; else the first, with the others in `among`. Only files inside the app,
+ * as the disk resolves it. The assets folder is read once, when this is called; the code once a run.
  */
-export const bundledImagesIn = (appRoot: string, assetsDir: string): ((name: string) => { file: string; density: number } | null) => {
-  const underAssets = texturesUnder(path.join(appRoot, assetsDir))
-  let loaded: Map<string, { file: string; density: number }> | null = null
-  return (name) => underAssets.get(name) ?? (loaded ??= codeLoadedImagesIn(appRoot)).get(name) ?? null
+export const bundledImagesIn = (appRoot: string, assetsDir: string): ((name: string) => BundledImage | null) => {
+  const root = path.resolve(appRoot)
+  const real = diskPathOf(root)
+  const underAssets = texturesUnder(path.join(root, assetsDir))
+  return (name) => {
+    const held = (underAssets.get(name) ?? []).filter((entry) => insideApp(real, entry.file))
+    if (held.length === 1) return held[0] as Found
+    const loaded = codeLoadedImagesIn(root).get(name) ?? []
+    if (held.length === 0) return loaded.length === 0 ? null : pickedOf(root, loaded)
+    const loadedFiles = new Set(loaded.map((entry) => diskPathOf(entry.file)))
+    const exact = held.filter((entry) => loadedFiles.has(diskPathOf(entry.file)))
+    return exact.length === 1 ? (exact[0] as Found) : pickedOf(root, exact.length > 1 ? exact : held)
+  }
 }
 
 /**

@@ -72,7 +72,7 @@ Edit only the artboard `index.json` names, and only its frame: the element with 
 - **A seed** is where you start: the frame a model drew before the tree changed. Keep what still matches the tree and the screenshot; redraw the rest.
 - **Never:**
   - an `<x-import>`: the compare draws the artboard offline and cannot mount one;
-  - an address outside the app's design folder: `http:`, `https:`, or a `file:` path elsewhere. The canvas blocks the network, and so does the compare;
+  - an address outside the app's design folder: `http:`, `https:`, a socket, or a `file:` path elsewhere. The canvas blocks the network, and so does the compare;
   - a script of your own;
   - the status bar or the home indicator: they are the device's, not the app's. Draw the screen's background under them.
 
@@ -87,22 +87,25 @@ When `leftOut` is null on a screen, pass `--insets <top>,<bottom>`: the status b
 It draws your frame in Chromium at the device's size and density, and compares it with the screenshot:
 
 - **The share** of pixels that differ, against the target, 1.5%.
-- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`.
+- **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing.
 - **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
+- **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon is the usual one.
 - **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
-- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place and no region is past the limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
+- **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place, and no region and no element that paints is past its limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
 
 The first compare, after your first drawing, is round 1. Each round:
 
 1. **Run the compare,** and open the overlay with the Read tool.
-2. **Fix each text it names,** then the largest region. Read the region in the overlay:
+2. **Fix each text and each element it names,** then the largest region. Read the region in the overlay:
    - a whole box in magenta: a size, a colour or a radius is wrong, or the element is missing;
    - a whole run of text in magenta: its inset or line height is off by a point or more;
    - every glyph doubled at its edges: the text is off by a fraction of a point. Move it with `transform: translate(…)` in thirds of a point. `top` and `left` on a relative element snap to whole points;
    - glyph edges only, thin and even: that is where Chromium and the device set the same font apart. Leave them.
 3. **Run the compare again.**
 
-Stop as soon as a run passes: under the target, every text in place, no region past the limit. Otherwise stop after the fourth round.
+Stop as soon as a run passes: under the target, every text in place, no region and no element past its limit. Otherwise stop after the fourth round.
+
+A frame of dense text, many long lines, can stay over the share with every text in place and nothing else named. Along a long line, Chromium's glyph advances drift from the device's by fractions of a point, and no spacing fixes it. Say so in your report, with the share.
 
 ## Return
 

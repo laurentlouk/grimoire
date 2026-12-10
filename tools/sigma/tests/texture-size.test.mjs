@@ -2,7 +2,7 @@
 //   Run:  node tools/sigma/tests/texture-size.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { sigma, testPng } from './support.mjs'
@@ -81,4 +81,56 @@ test('an image the app loads from outside its assets folder is found from the re
   // An image of that name in the assets folder is the one: the folder the config names comes first.
   write('assets/star.png', testPng(6, 6, black))
   assert.equal(sigma.texturePathIn(root, 'assets', 'star.png'), path.join(root, 'assets/star.png'))
+})
+
+/** An app in a fresh folder, its files written as `files` says. */
+const appOf = (files) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'texture-'))
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), content)
+  }
+  return root
+}
+
+test('a source file that cannot be read is skipped, never a failure: the images the others load are still found', () => {
+  const root = appOf({ 'components/badge/star.png': testPng(20, 10, black), 'components/badge/badge.tsx': 'const STAR = require("./star.png");\n', 'components/locked.tsx': 'const X = require("./x.png");\n' })
+  chmodSync(path.join(root, 'components/locked.tsx'), 0o000)
+  // A link named like a source file that leads nowhere.
+  symlinkSync(path.join(root, 'gone.tsx'), path.join(root, 'components/dangling.tsx'))
+  try {
+    assert.equal(sigma.texturePathIn(root, 'assets', 'star.png'), path.join(root, 'components/badge/star.png'))
+  } finally {
+    chmodSync(path.join(root, 'components/locked.tsx'), 0o644)
+  }
+})
+
+test('an image is the app’s by where the disk puts it: a link out of the app is not, an app reached through a link is', () => {
+  const outside = appOf({ 'far.png': testPng(4, 4, black) })
+  const root = appOf({ 'components/card.tsx': 'const FAR = require("./shared/far.png");\nconst NEAR = require("./near.png");\n', 'components/near.png': testPng(8, 8, black) })
+  symlinkSync(outside, path.join(root, 'components/shared'))
+  assert.deepEqual([sigma.texturePathIn(root, 'assets', 'far.png'), sigma.texturePathIn(root, 'assets', 'near.png')], [null, path.join(root, 'components/near.png')])
+  const link = path.join(appOf({}), 'app')
+  symlinkSync(root, link)
+  assert.deepEqual([sigma.texturePathIn(link, 'assets', 'far.png'), sigma.texturePathIn(link, 'assets', 'near.png')], [null, path.join(link, 'components/near.png')])
+})
+
+test('two images of one name: the one the code loads by its exact path; when the code loads both, the first by path, and the lookup says which others it could be', () => {
+  const root = appOf({
+    'components/a/star.png': testPng(20, 10, black),
+    'components/a/a.tsx': 'const STAR = require("./star.png");\n',
+    'components/b/star.png': testPng(30, 10, black),
+    'components/b/b.tsx': 'import star from "./star.png";\n',
+    'assets/x/grain.png': testPng(6, 6, black),
+    'assets/y/grain.png': testPng(9, 9, black),
+    'screens/home.tsx': 'const GRAIN = require("../assets/y/grain.png");\n',
+    'assets/p/dust.png': testPng(2, 2, black),
+    'assets/q/dust.png': testPng(3, 3, black),
+  })
+  const imageOf = sigma.bundledImagesIn(root, 'assets')
+  assert.deepEqual(imageOf('star.png'), { file: path.join(root, 'components/a/star.png'), density: 1, among: ['components/a/star.png', 'components/b/star.png'] })
+  // Two in the assets folder, one of them loaded by the code: that one, with no doubt.
+  assert.deepEqual(imageOf('grain.png'), { file: path.join(root, 'assets/y/grain.png'), density: 1 })
+  // Two in the assets folder, neither loaded by a literal path: the first by path, and the doubt said.
+  assert.deepEqual(imageOf('dust.png'), { file: path.join(root, 'assets/p/dust.png'), density: 1, among: ['assets/p/dust.png', 'assets/q/dust.png'] })
 })

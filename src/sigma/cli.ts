@@ -111,7 +111,7 @@ import { colorConstantsOf, fontFacesOf, readDeclaredTokens, tailwindColorsOf, te
 import { openProject } from './catalog/project.ts'
 import { areaCandidateOf, groupsOf, isRouteFile, routePathOf } from './catalog/routes.ts'
 import { storyId, storyNameFromExport } from './catalog/story-id.ts'
-import { texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
+import { bundledImagesIn, texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
 import { buildWebCatalog, pixelsAround } from './catalog/web-catalog.ts'
@@ -363,6 +363,7 @@ export {
   storyNameFromExport,
   tailwindColorsOf,
   textStylesOf,
+  bundledImagesIn,
   texturePathIn,
   textureSizeIn,
   tokensOf,

@@ -52,12 +52,12 @@ export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fo
   const trees = [...input.trees]
   const sizeOf = textureSizeIn(app.root, input.assetsDir)
   const imageOf = bundledImagesIn(app.root, input.assetsDir)
-  const assets = new Map<string, { bytes: Buffer; width: number; height: number } | null>()
+  const assets = new Map<string, { bytes: Buffer; width: number; height: number; among?: string[] } | null>()
   for (const tree of trees) {
     for (const node of hashNodes(tree.root)) {
       if (node.asset === undefined || assets.has(node.asset.file)) continue
-      const file = imageOf(node.asset.file)?.file ?? null
-      assets.set(node.asset.file, file === null ? null : { bytes: readFileSync(file), ...sizeOf(node.asset.file) })
+      const found = imageOf(node.asset.file)
+      assets.set(node.asset.file, found === null ? null : { bytes: readFileSync(found.file), ...sizeOf(node.asset.file), ...(found.among === undefined ? {} : { among: found.among }) })
     }
   }
   const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? []))

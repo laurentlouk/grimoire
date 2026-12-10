@@ -325,7 +325,11 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   if (unplaced.length > 0) notes.push(`captured, but tied to no component or screen, so drawn nowhere: ${unplaced.join(', ')}`)
   const uncaptured = input.stories.filter((story) => story.status !== 'captured').map((story) => ({ id: story.id, why: dcWhyMissing(story, platform) }))
   // A bundled image the app does not hold: the briefs name it with no file.
-  for (const [name, held] of [...input.assets].sort(([a], [b]) => byCodePoint(a, b))) if (held === null) notes.push(`${name}: a bundled image the app does not hold: no copy in the system`)
+  for (const [name, held] of [...input.assets].sort(([a], [b]) => byCodePoint(a, b))) {
+    if (held === null) notes.push(`${name}: a bundled image the app does not hold: no copy in the system`)
+    // Several files of one name, none the code loads by its exact path alone: the copy may be the wrong one.
+    else if (held.among !== undefined) notes.push(`${name}: the app holds ${held.among.length} files of this name (${held.among.join(', ')}): the system copies ${held.among[0]}, the first by path`)
+  }
 
   states.sort((a, b) => byCodePoint(a.id, b.id))
   // Each image not copied: why, and the drawn states that show it.

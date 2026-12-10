@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import type TS from 'typescript'
 import type { TokenFiles } from '../config.ts'
@@ -159,11 +159,25 @@ const stringLiteralsUnder = (node: TS.Node, found: TS.StringLiteral[]): void => 
   ts.forEachChild(node, (child) => stringLiteralsUnder(child, found))
 }
 
-/** A module the app imports, as the app resolves `specifier` from `fromFile` (relative to the app root); null when it is outside the app or cannot be read. */
-export type FontModuleLoader = (specifier: string, fromFile: string) => TS.SourceFile | null
+/**
+ * The app's modules as the font search reads them: `resolve` gives the file `specifier` names from
+ * `fromFile` (both relative to the app root), null when it is outside the app; `read` parses one,
+ * null when it cannot be read. A file is resolved before it is read, so one already read is never
+ * read again.
+ */
+export type FontModules = { resolve: (specifier: string, fromFile: string) => string | null; read: (file: string) => TS.SourceFile | null }
 
-/** How many of the app's modules the search for loaded fonts reads at most, from the root layout. */
-const FONT_MODULES = 400
+/** No module but the two files given. */
+const NO_FONT_MODULES: FontModules = { resolve: () => null, read: () => null }
+
+/** The module `specifier` names from `fromFile`, read; null when it resolves to nothing the app holds. */
+const loadFontModule = (modules: FontModules, specifier: string, fromFile: string): TS.SourceFile | null => {
+  const file = modules.resolve(specifier, fromFile)
+  return file === null ? null : modules.read(file)
+}
+
+/** How many of the app's modules the search for loaded fonts reads at most, from the root layout; past it, it says so. */
+const FONT_MODULES = 2000
 
 /** `expr as const`, `expr satisfies T`, `(expr)`: the expression itself. */
 const fontUnwrap = (node: TS.Expression): TS.Expression =>
@@ -196,7 +210,7 @@ const importOf = (source: TS.SourceFile, name: string): { specifier: string; exp
 }
 
 /** The strings a list holds, read without running the code: an array of literals, or a const bound to one, in this file or the one it is imported from. */
-const staticListOf = (node: TS.Expression, source: TS.SourceFile, load: FontModuleLoader, depth = 0): string[] | null => {
+const staticListOf = (node: TS.Expression, source: TS.SourceFile, load: FontModules, depth = 0): string[] | null => {
   if (depth > 4) return null
   const inner = fontUnwrap(node)
   if (ts.isArrayLiteralExpression(inner)) {
@@ -207,7 +221,7 @@ const staticListOf = (node: TS.Expression, source: TS.SourceFile, load: FontModu
   const local = constInitializerOf(source, inner.text)
   if (local !== null) return staticListOf(local, source, load, depth + 1)
   const imported = importOf(source, inner.text)
-  const module = imported === null ? null : load(imported.specifier, source.fileName)
+  const module = imported === null ? null : loadFontModule(load, imported.specifier, source.fileName)
   const exported = module === null || imported === null ? null : constInitializerOf(module, imported.exported)
   return module === null || exported === null ? null : staticListOf(exported, module, load, depth + 1)
 }
@@ -247,7 +261,7 @@ const mappedBy = (callback: TS.Expression): { param: string; body: TS.Expression
 }
 
 /** The font files `LIST.map((face) => `./…/${face}.ttf`)` names under `node`, its list read statically. */
-const mappedFontsUnder = (node: TS.Node, source: TS.SourceFile, load: FontModuleLoader, found: string[]): void => {
+const mappedFontsUnder = (node: TS.Node, source: TS.SourceFile, load: FontModules, found: string[]): void => {
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'map' && node.arguments.length >= 1) {
     const mapped = mappedBy(node.arguments[0] as TS.Expression)
     const list = mapped === null ? null : staticListOf(node.expression.expression, source, load)
@@ -267,20 +281,32 @@ const fromModule = (source: TS.SourceFile, file: string): string => {
   return joined.startsWith('..') ? repoPath(file) : joined
 }
 
-/** The modules the root layout imports, itself first, and theirs in turn, as the app resolves them: at most FONT_MODULES. */
-const modulesFrom = (rootLayout: TS.SourceFile, load: FontModuleLoader): TS.SourceFile[] => {
-  const seen = new Map<string, TS.SourceFile>([[rootLayout.fileName, rootLayout]])
+/**
+ * The modules the root layout imports, itself first, and theirs in turn, as the app resolves them,
+ * each read once: at most FONT_MODULES; `capped` when the search stopped there.
+ */
+const modulesFrom = (rootLayout: TS.SourceFile, load: FontModules): { modules: TS.SourceFile[]; capped: boolean } => {
+  const seen = new Set<string>([rootLayout.fileName])
+  const modules = [rootLayout]
   const queue = [rootLayout]
-  for (let next = queue.shift(); next !== undefined && seen.size < FONT_MODULES; next = queue.shift()) {
+  let capped = false
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     for (const statement of next.statements) {
       const specifier = (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier.text : null
-      const module = specifier === null ? null : load(specifier, next.fileName)
-      if (module === null || seen.has(module.fileName) || seen.size >= FONT_MODULES) continue
-      seen.set(module.fileName, module)
+      const file = specifier === null ? null : load.resolve(specifier, next.fileName)
+      if (file === null || seen.has(file)) continue
+      if (seen.size >= FONT_MODULES) {
+        capped = true
+        continue
+      }
+      seen.add(file)
+      const module = load.read(file)
+      if (module === null) continue
+      modules.push(module)
       queue.push(module)
     }
   }
-  return [...seen.values()]
+  return { modules, capped }
 }
 
 /**
@@ -289,7 +315,7 @@ const modulesFrom = (rootLayout: TS.SourceFile, load: FontModuleLoader): TS.Sour
  * imports, loads, with the extra names `useFonts` registers them under. `load` resolves an import as
  * the app does; without one, only the two files are read.
  */
-export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile | null, load: FontModuleLoader = () => null): DeclaredFontFace[] => {
+export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile | null, load: FontModules = NO_FONT_MODULES, log: (line: string) => void = () => {}): DeclaredFontFace[] => {
   const literals: TS.StringLiteral[] = []
   stringLiteralsUnder(appConfig, literals)
   const mapped: string[] = []
@@ -313,7 +339,9 @@ export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile 
     }
     ts.forEachChild(node, (child) => visit(source, child))
   }
-  for (const module of rootLayout === null ? [] : modulesFrom(rootLayout, load)) visit(module, module)
+  const searched = rootLayout === null ? { modules: [], capped: false } : modulesFrom(rootLayout, load)
+  for (const module of searched.modules) visit(module, module)
+  if (searched.capped) log(`the search for the fonts the root layout loads stopped at ${FONT_MODULES} modules: a font loaded past them is not listed`)
 
   return [...files].sort().map((file) => ({
     ...faceOf(file),
@@ -402,22 +430,41 @@ const parseSource = (appRoot: string, file: string): TS.SourceFile | null => {
   return ts.createSourceFile(file, readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
 }
 
-/** Resolves an import as the app does: its tsconfig's paths (`@/…`) and relative paths, to a source file inside the app root, never a package's. */
-const fontModuleLoaderOf = (appRoot: string): FontModuleLoader => {
-  const root = path.resolve(appRoot)
+/** A path as the disk resolves it, links followed; the path itself when it does not exist. */
+const realPathOf = (file: string): string => {
+  try {
+    return realpathSync(file)
+  } catch {
+    return path.resolve(file)
+  }
+}
+
+/**
+ * Resolves an import as the app does: its tsconfig's options, `extends` followed (`paths`, `@/…`),
+ * and relative paths, to a source file inside the app root, never a package's. Only the options are
+ * read: the config's file lists and globs are never expanded. Both sides of the check are the disk's
+ * own paths, so a link into or out of the app is judged by where it leads.
+ */
+const fontModuleLoaderOf = (appRoot: string): FontModules => {
+  const root = realPathOf(appRoot)
   const configFile = path.join(root, 'tsconfig.json')
   let options: TS.CompilerOptions = {}
   if (existsSync(configFile)) {
     const read = ts.readConfigFile(configFile, ts.sys.readFile)
-    if (read.error === undefined) options = ts.parseJsonConfigFileContent(read.config, ts.sys, root).options
+    // A host that lists no directory: the options, and what `extends` brings, without the file globs.
+    const optionsOnly: TS.ParseConfigHost = { useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames, fileExists: ts.sys.fileExists, readFile: ts.sys.readFile, readDirectory: () => [] }
+    if (read.error === undefined) options = ts.parseJsonConfigFileContent(read.config, optionsOnly, root).options
   }
   const resolution: TS.CompilerOptions = { ...options, allowJs: true, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler }
-  return (specifier, fromFile) => {
-    const resolved = ts.resolveModuleName(specifier, path.join(root, fromFile), resolution, ts.sys).resolvedModule
-    if (resolved === undefined || resolved.isExternalLibraryImport === true || /\.d\.[cm]?ts$/.test(resolved.resolvedFileName)) return null
-    const relative = path.relative(root, resolved.resolvedFileName)
-    if (relative.startsWith('..') || path.isAbsolute(relative) || relative.split(path.sep).includes('node_modules')) return null
-    return parseSource(root, relative.split(path.sep).join('/'))
+  return {
+    resolve: (specifier, fromFile) => {
+      const resolved = ts.resolveModuleName(specifier, path.join(root, fromFile), resolution, ts.sys).resolvedModule
+      if (resolved === undefined || resolved.isExternalLibraryImport === true || /\.d\.[cm]?ts$/.test(resolved.resolvedFileName)) return null
+      const relative = path.relative(root, realPathOf(resolved.resolvedFileName))
+      if (relative.startsWith('..') || path.isAbsolute(relative) || relative.split(path.sep).includes('node_modules')) return null
+      return relative.split(path.sep).join('/')
+    },
+    read: (file) => parseSource(root, file),
   }
 }
 
@@ -440,7 +487,7 @@ export const readDeclaredTokens = (appRoot: string, files: TokenFiles): Declared
   })
   return {
     textStyles: text && files.textStyles ? textStylesOf(text, files.textStyles.file, files.textStyles.export) : [],
-    fonts: appConfig ? fontFacesOf(appConfig, files.rootLayout ? parseSource(appRoot, files.rootLayout) : null, fontModuleLoaderOf(appRoot)) : [],
+    fonts: appConfig ? fontFacesOf(appConfig, files.rootLayout ? parseSource(appRoot, files.rootLayout) : null, fontModuleLoaderOf(appRoot), (line) => process.stderr.write(`sigma: ${line}\n`)) : [],
     tailwindColors: tailwind && files.tailwindConfig ? tailwindColorsOf(tailwind, files.tailwindConfig) : [],
     constantColors: constants.flatMap((c) => c.colors),
     ramps: constants.flatMap((c) => c.ramps),

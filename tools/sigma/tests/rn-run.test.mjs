@@ -193,19 +193,35 @@ describe('createLauncher', () => {
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 4)
   })
 
-  it('waits for a cold app: a time-out (408) before the app first showed a story is not connected yet, never a relaunch', async () => {
-    // The bundle builds for 20 tries: each select times out, as the control server answers with no app.
-    const { launch, steps } = launcherWith({ coldFor: 20 })
+  it('waits for a cold app: before the app first showed a story, a time-out (408) is waited for, 60 s a launch, never a relaunch within them', async () => {
+    // The bundle builds for 10 tries: each select times out, as the control server answers with no app.
+    const { launch, steps } = launcherWith({ coldFor: 10 })
     await launch()
     assert.equal(steps.filter((step) => step.includes('terminate')).length, 1)
-    assert.equal(steps.filter((step) => step === 'sleep 5000').length, 20)
+    assert.equal(steps.filter((step) => step === 'sleep 5000').length, 10)
     assert.deepEqual(steps.slice(-2), ['select atoms-pill--time', `configure ${JSON.stringify(CHANNEL)}`])
-    // One that never connects in 30 tries fails saying so, with no relaunch.
-    const never = launcherWith({ coldFor: 100 })
+    // A bundle that builds for 100 s: the launch waits 60 s, then the app is launched again and asked the next probe.
+    const slow = launcherWith({ coldFor: 20 })
+    await slow.launch()
+    assert.equal(slow.steps.filter((step) => step.includes('terminate')).length, 2)
+    assert.equal(slow.steps.filter((step) => step === 'sleep 5000').length, 11 + 8)
+    assert.deepEqual(slow.steps.slice(-2), ['select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
+  })
+
+  it('relaunches an app hung on its first story: the control server answers a hung app as it answers none, so after 60 s the app is launched again and asked the next probe', async () => {
+    // The app connects at once, but the first probe story never renders: its 408s look like a cold app's.
+    const { launch, steps } = launcherWith({ unrendered: ['atoms-pill--time'] })
+    await launch()
+    assert.equal(steps.filter((step) => step.includes('terminate')).length, 2)
+    assert.equal(steps.filter((step) => step === 'select atoms-pill--time').length, 12)
+    assert.deepEqual(steps.slice(-2), ['select atoms-badge--default', `configure ${JSON.stringify(CHANNEL)}`])
+    // One that shows no story on any launch fails after 3 relaunches, each launch waited 60 s, the probes rotated.
+    const never = launcherWith({ coldFor: 1000 })
     await assert.rejects(never.launch(), {
-      message: `The app showed no story in 30 tries, 5 s apart: it never connected to Storybook's control server, so its bundle may still be building or the app did not open (last: select-story-sync 'atoms-pill--time' failed (408): Story "atoms-pill--time" did not render in time)`,
+      message: `The app showed no story on 4 launches, each waited 60 s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: select-story-sync 'atoms-badge--default' failed (408): Story "atoms-badge--default" did not render in time)`,
     })
-    assert.equal(never.steps.filter((step) => step.includes('terminate')).length, 1)
+    assert.equal(never.steps.filter((step) => step.includes('terminate')).length, 4)
+    assert.deepEqual([...new Set(never.steps.filter((step) => step.startsWith('select')))], ['select atoms-pill--time', 'select atoms-badge--default'])
   })
 
   it('gives a relaunched app all 30 tries to connect: the tries before a probe timed out are not counted against it', async () => {

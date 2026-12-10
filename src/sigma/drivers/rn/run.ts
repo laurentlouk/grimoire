@@ -119,13 +119,22 @@ const CONFIGURE_TRIES = 6
 const PROBE_RELAUNCHES = 3
 
 /**
+ * Time-outs (408) a launch waits for before the app first showed a story: 12, 5 s apart, so 60 s.
+ * The control server answers a cold app (no app connected yet, its bundle still building) and an
+ * app hung on its first story alike, and has no other sign of a connection: past them, the app is
+ * taken as hung and launched again with the next probe.
+ */
+const COLD_WAIT_TRIES = 12
+
+/**
  * (Re)starts the app on Sigma's Metro: the launch commands (a failing one, such as stopping an
  * app that was not running, is no error), then a select of a probe story until the app shows it
  * (it connects to the control server a while after it launches), then the project's values sent
- * and applied. Until the app first shows a story, the control server's 408 says only that no app
- * answered in its second: a cold app's bundle is still building, so it is waited for like any other
- * answer, never relaunched. Once it showed one, a probe that does not render in time left the app
- * hung: it is launched again and the next probe story asked, up to PROBE_RELAUNCHES times. A relaunched
+ * and applied. Until the app first shows a story, the control server's 408 cannot tell a cold app
+ * from one hung on its first story: each launch waits COLD_WAIT_TRIES of them (a bundle still
+ * building), then launches the app again and asks the next probe. Once it showed one, a probe that
+ * does not render in time left the app hung: it is launched again at once and the next probe story
+ * asked. Either way, up to PROBE_RELAUNCHES times. A relaunched
  * app starts with no values, so every launch sends them again, until it takes them. An app that
  * never took them lacks the hook (the channel's reason says so); one that took them on an earlier
  * launch is still loading or stuck, and the error says that instead.
@@ -155,6 +164,8 @@ export const createLauncher = (deps: {
     let relaunches = 0
     // Tries of the app since it was last launched: a relaunched app gets all APP_WAIT_TRIES to connect.
     let attempt = 0
+    // Time-outs since the app was last launched, while it has shown no story yet.
+    let cold = 0
     for (;;) {
       attempt += 1
       const probe = deps.probeIds[relaunches % deps.probeIds.length] as string
@@ -164,12 +175,22 @@ export const createLauncher = (deps: {
         break
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        if (isRenderTimeout(message) && connected) {
-          if (relaunches >= PROBE_RELAUNCHES) throw new Error(`The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`)
-          relaunches += 1
-          attempt = 0
-          await launchCommands()
-          continue
+        if (isRenderTimeout(message)) {
+          if (!connected) cold += 1
+          if (connected || cold >= COLD_WAIT_TRIES) {
+            if (relaunches >= PROBE_RELAUNCHES) {
+              throw new Error(
+                connected
+                  ? `The app rendered no story after ${PROBE_RELAUNCHES} relaunches: each probe story timed out (last: ${message})`
+                  : `The app showed no story on ${PROBE_RELAUNCHES + 1} launches, each waited ${(COLD_WAIT_TRIES * APP_WAIT_MS) / 1000} s and asked another probe story: its bundle may not build, the app may not open, or each probe hangs it (last: ${message})`,
+              )
+            }
+            relaunches += 1
+            attempt = 0
+            cold = 0
+            await launchCommands()
+            continue
+          }
         }
         if (attempt >= APP_WAIT_TRIES) {
           if (!isRenderTimeout(message)) throw error

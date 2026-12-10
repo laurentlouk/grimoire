@@ -236,11 +236,42 @@ export function briefOf(input: {
   }
 }
 
-/** A line that looks like a secret: a token or a key by its known form, or a secret's name given a long literal. */
+/** A token or a key by its known form, a credential in an `Authorization` header, a private key's armour. */
 const SECRET_LINES: readonly RegExp[] = [
   ...SECRET_PATTERNS.map((pattern) => new RegExp(pattern.source, pattern.flags.replace('g', ''))),
-  /\b(?:secret|password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["'`][^"'`\s]{8,}["'`]/i,
+  /\bauthorization\b["']?\s*[:=]?\s*["'`]?\s*(?:bearer|basic|token|digest)\s+(?!\$\{)[A-Za-z0-9._~+/=-]{8,}/i,
 ]
+
+/** The words of a name that say it holds a secret, alone or in sequence; `auth` only as a whole word (never `author`). */
+const SECRET_WORDS: readonly (readonly string[])[] = [['secret'], ['password'], ['passwd'], ['pwd'], ['token'], ['apikey'], ['api', 'key'], ['private', 'key'], ['privatekey'], ['auth'], ['credential'], ['credentials']]
+
+/** A name's words: split at camelCase, snake_case, kebab-case and dots, lower-cased. `stripeSecretKey` → stripe, secret, key. */
+const nameWords = (name: string): string[] =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== '')
+
+/** Whether a name says it holds a secret: one of `SECRET_WORDS` among its words, in order. */
+export function secretName(name: string): boolean {
+  const words = nameWords(name)
+  return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word)))
+}
+
+/** A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``. */
+const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*[:=]\s*(["'`])((?:(?!\3).)*)\3/g
+
+/** Whether a literal could be a secret: 8 characters or more, none of them a space, no interpolation. */
+const secretLiteral = (literal: string): boolean => literal.length >= 8 && !/\s/.test(literal) && !literal.includes('${')
+
+/** Whether a line of source looks like it holds a secret. */
+export function secretLine(line: string): boolean {
+  if (SECRET_LINES.some((pattern) => pattern.test(line))) return true
+  for (const match of line.matchAll(NAMED_LITERAL)) if (secretName(match[2] ?? '') && secretLiteral(match[4] ?? '')) return true
+  return false
+}
 
 /** What a redacted line of source says instead. */
 export const REDACTED_LINE = '<redacted: it looks like a secret>'
@@ -312,7 +343,7 @@ export function excerptOf(text: string, line: number): string {
       if (index < 0) return '…'
       const content = lines[index] as string
       if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content)) armour = true
-      const secret = armour || SECRET_LINES.some((pattern) => pattern.test(content))
+      const secret = armour || secretLine(content)
       if (/-----END [A-Z ]*PRIVATE KEY-----/.test(content)) armour = false
       return `${index + 1}: ${secret ? REDACTED_LINE : content}`
     })
