@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.106.0 — Sigma: a still screen on a slow device settles by the screenshots it takes, not by the clock alone
+
+On a loaded emulator, still screens failed with `did not settle: N screenshots in 10000 ms`, N from 1 to 7: each screenshot took seconds, too few in the timeout to see three identical ones (issue #228).
+
+- **The settle timeout waits for enough screenshots** (`src/sigma/capture/settle.ts`). It fails a state once `timeoutMs` has passed and it has taken `identical` + 2 screenshots. A fast device takes those long before the timeout, so it fails as before. A screen that keeps changing still fails, with every screenshot different.
+- **A hard limit:** at 6 times `timeoutMs`, it fails however few it took.
+- **The message names the time the screenshots took,** not the timeout: `did not settle: 5 screenshots in 30600 ms without 3 identical in a row`.
+
+**Tests:** `capture-settle.test.mjs`: on a device that takes 6 s a screenshot, a still screen settles with 3, one that changes once with 4, and one that keeps changing fails after 5; at 25 s a screenshot it stops at 6 times the timeout; a fast device fails on the clock as before, the message naming the time taken.
+
 ## 0.105.0 — change-review: read a repository's branch from the checkout it lives in
 
 A slice built in a worktree beside the hub's configured checkout could not get its `change-review recap`: `--root` takes the hub, and the hub's config names one path per repository, which held another branch (issue #223).
