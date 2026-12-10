@@ -1,0 +1,10 @@
+{
+  "$comment": "design, a Claude Design canvas kept in git, built as an ES module (.mjs) into scripts/design.mjs: Node's own types, at the version .nvmrc runs. It imports Node's built-ins only.",
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}

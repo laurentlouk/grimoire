@@ -1,0 +1,48 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-10T09:00:00.000Z"
+  },
+  "title": "garden screens",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [
+    {
+      "id": "app",
+      "name": "app"
+    }
+  ],
+  "boards": {
+    "screens-reminders--default.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "/reminders · Default",
+      "page": "app"
+    }
+  },
+  "order": [
+    "screens-reminders--default.dc.html"
+  ],
+  "notes": {
+    "uncaptured-app": {
+      "x": 0,
+      "y": 964,
+      "w": 360,
+      "text": "Not captured, so not drawn:\n- /reminders · Empty: failed on ios (timeout: never settled)",
+      "page": "app"
+    }
+  },
+  "designSystems": [
+    {
+      "title": "garden components",
+      "namespace": "garden",
+      "artifact": null,
+      "version": null,
+      "copiedAt": "2026-12-10T09:00:00.000Z"
+    }
+  ]
+}

@@ -101,6 +101,9 @@ The owner's frame: "we ideally would like to save Claude Design canvas instead, 
 - Its tooling stays: `check`, `pack`, `unpack`, `record`, the version guard.
 - Its one wrong step goes: "today = a baseline PNG copied into `assets/`" (old spec D4).
 - It becomes: "today = the app canvas's artboard, imported".
+  - **Imported means copied.** *(found while building S4, from the Design type's own format reference)* A `<dc-import>` mounts a sibling file of the same canvas, and a design is its own canvas once published. So it cannot import an artboard of the app's canvas.
+  - `design.mjs today` copies the state's artboard byte for byte, and installs the app's design system under the design's `ds/<folder>/`, as the type installs one.
+  - `design.json` records the copy's source and the state's tree hash. `check --hub` warns when the app canvas's hash moved on.
 - It merges only once that works (S4).
 
 **D8. Per app: one Design System for the components, one canvas for the screens, with pages by section.** *(owner)*

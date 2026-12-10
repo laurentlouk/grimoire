@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>/reminders · Default</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/garden/tokens.css">
+<script src="ds/garden/components/bundle.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; position: relative; overflow: hidden; display: flex; flex-direction: column; box-sizing: border-box; flex-shrink: 0; background-color: #ffffff; color: #000000; font-family: system-ui, sans-serif">
+  <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-grow: 1; flex-shrink: 1; flex-basis: 0%; padding-top: 24px; padding-right: 24px; padding-bottom: 24px; padding-left: 24px; background-color: #f6f7f2">
+    <div style="box-sizing: border-box; white-space: pre-wrap; color: #1f2a1c; font-size: 28px; font-family: system-ui, sans-serif; font-weight: 700">Reminders</div>
+    <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0; margin-top: 16px">
+      <div style="box-sizing: border-box; white-space: pre-wrap; padding-top: 12px; padding-bottom: 12px; color: #1f2a1c; font-size: 16px; font-family: system-ui, sans-serif; font-weight: 400">Fern</div>
+      <div style="box-sizing: border-box; white-space: pre-wrap; padding-top: 12px; padding-bottom: 12px; color: #1f2a1c; font-size: 16px; font-family: system-ui, sans-serif; font-weight: 400">Basil</div>
+      <div style="box-sizing: border-box; white-space: pre-wrap; padding-top: 12px; padding-bottom: 12px; color: #1f2a1c; font-size: 16px; font-family: system-ui, sans-serif; font-weight: 400">Ivy</div>
+    </div>
+    <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0; margin-top: auto">
+      <x-import component-from-global-scope="Garden.Button" frame="{{ f1 }}">
+        <div style="box-sizing: border-box; white-space: pre-wrap; color: #ffffff; font-size: 15px; font-family: system-ui, sans-serif; font-weight: 600">Snooze</div>
+      </x-import>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return {"f1":[{"s":{"display":"flex","flexDirection":"row","alignItems":"center","justifyContent":"center","boxSizing":"border-box","minHeight":"44px","paddingLeft":"16px","paddingRight":"16px","backgroundColor":"#2f5d2a","borderRadius":"22px","position":"relative","flexGrow":"1"},"c":[1]}]};
+}
+}
+</script>
+</body>
+</html>

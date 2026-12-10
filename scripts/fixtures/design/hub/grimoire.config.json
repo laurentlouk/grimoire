@@ -1,0 +1,4 @@
+{
+  "repos": [{ "name": "garden", "path": "." }],
+  "sigma": { "apps": [{ "name": "garden", "repo": "garden", "kind": "expo", "build": "sigma/garden.build.json" }] }
+}

@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "app": "garden",
+  "platform": "ios",
+  "commit": "c0ffee0",
+  "at": "2026-12-10T09:00:00.000Z",
+  "system": "system/project",
+  "screens": "screens/project",
+  "pages": [
+    {
+      "id": "app",
+      "name": "app",
+      "folders": [
+        "app"
+      ]
+    }
+  ],
+  "states": [
+    {
+      "id": "atoms-button--primary",
+      "kind": "component",
+      "component": "Button",
+      "variant": "Primary",
+      "source": "components/atoms/button/button.tsx:9",
+      "treeHash": "c230018ce18e57891a3424dc46383980ee9c34a9ec25f85088b2a7286250d7cb",
+      "notes": []
+    },
+    {
+      "id": "screens-reminders--default",
+      "kind": "screen",
+      "artboard": "screens/project/screens-reminders--default.dc.html",
+      "source": "app/reminders.tsx:6",
+      "treeHash": "bc1783e2ac71e39bbdfe1194402fc8a6192cf9f73dbd06d6fa8633c964145ec6",
+      "notes": []
+    }
+  ],
+  "uncaptured": [
+    {
+      "id": "screens-reminders--empty",
+      "why": "failed on ios (timeout: never settled)"
+    }
+  ]
+}
