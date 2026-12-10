@@ -14,7 +14,7 @@ This file is the rest.
 
 Words only. The skeleton is the whole storyboard: its chapters, scenes, rows, marks, numbers and order come from the prototype's files. A script filled them. You fill the empty words.
 
-1. Copy the skeleton to `reel.json`.
+1. Copy the skeleton to `reel.json` with a shell copy (`cp`). Never retype it: a drawing scene's `html` is long.
 2. In each scene, fill every empty word slot:
 
    | Slot | What it is | Length |
@@ -25,13 +25,15 @@ Words only. The skeleton is the whole storyboard: its chapters, scenes, rows, ma
    | `label` | a tag above the heading, shown in capitals | one to three words |
 
 3. You may delete a `sub` or a `label` that would only repeat the heading. Never delete a `heading`. A decision scene's `label` stays: it is required.
-4. Change nothing else. Rows, marks, items, values, units, tones, ids, personas, kinds, a decision's question, choice and reasons, the opening's `prompt` (the intent, typed on screen), chapter titles and the order are data. `reel narrated` refuses any change to them, with its path.
+4. An `html` scene is a drawing. Its only slot is `say`. Leave its `html` and `css` as they are.
+5. Change nothing else. Rows, marks, items, values, units, tones, ids, personas, kinds, a decision's question, choice and reasons, the opening's `prompt` (the intent, typed on screen), chapter titles and the order are data. `reel narrated` refuses any change to them, with its path. It also refuses a `say`, `heading` or `label` over its length.
 
 ## What the video is for
 
 The owner watches it, then picks A, B or neither. Help the owner choose; never choose for them.
 
-- **What A and B share** holds the decisions a source settled. Say they hold whichever variant is picked.
+- **What A and B share** opens on the spec's drawings: each one today, then with the change. Say what the change adds or moves, from the caption and `facts.json`.
+- Then it holds the decisions a source settled. Say they hold whichever variant is picked.
 - **A and B** show each variant's screens, how far it got, and its recommendations. A recommendation is the team's call where no source settled the question: say so plainly.
 - **B's runner-ups** are where B differs from A. Name what B does instead.
 - **The one-way doors** are hard to undo once built. Say what each one locks in.

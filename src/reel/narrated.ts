@@ -3,6 +3,8 @@
 // and `points`, in the slots the skeleton has (it may leave an optional one out, never add one).
 // Every other field is data, from files: a changed number, mark, row or clip, a dropped or added
 // scene or chapter, or a new order is refused with its path, so no number in a video is invented.
+// The brief's word limits hold here too (narrate.md): a `say` of at most 35 words, a `heading` of 8
+// and a `label` of 3; one word more is refused with its path, as a narration change is.
 // The storyboard must then hold as a reel (a word left empty is refused there).
 // Exit 0 when it holds, 1 when it is refused (each path on stderr), 2 on a bad call or a file that
 // does not read as JSON.
@@ -11,6 +13,26 @@ import { checkReel } from './types.ts'
 
 /** The fields a narrator writes, on a scene. Everywhere else (a row's text, a stat's label) is data. */
 export const NARRATOR_WORDS: readonly string[] = ['say', 'heading', 'sub', 'label', 'points']
+
+/** The brief's word limits (skills/factory/narrate.md, skills/orchestrate/narrate.md): the most words each slot holds, and what it is called. */
+export const WORD_LIMITS: Readonly<Record<string, { most: number; what: string }>> = { say: { most: 35, what: 'a line' }, heading: { most: 8, what: 'a heading' }, label: { most: 3, what: 'a label' } }
+
+/** What parts words: whitespace, or a dash that is not a hyphen (`a—b` is two words, `well-known` one). */
+const WORD_BREAK = /\s+|(?:(?![-\u2010\u2011])\p{Pd})+/u
+/** A script written without spaces: each of its characters is said as a word, or near enough to one. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/gu
+
+/**
+ * The words of a text, as a voice says them. Whitespace and a dash between words part them; a part
+ * counts when it holds a letter or a digit (a dash alone is no word; `*so*` is one). Each character of
+ * an unspaced script (Han, Hiragana, Katakana, Hangul, Thai) is a word, and the rest of its part one more.
+ */
+export const wordCount = (text: string): number =>
+  text.split(WORD_BREAK).reduce((n, part) => {
+    const unspaced = part.match(UNSPACED)?.length ?? 0
+    const rest = part.replace(UNSPACED, '').replace(/\u30fc/g, '')
+    return n + unspaced + (/[\p{L}\p{N}]/u.test(rest) ? 1 : 0)
+  }, 0)
 
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const shown = (v: unknown): string => (v === undefined ? 'nothing' : JSON.stringify(v))
@@ -84,6 +106,17 @@ export function narratedChanges(skeleton: unknown, narrated: unknown): string[] 
       dataChanges(data(a), data(b), sat, out)
     }
   }
+  nowChapters.forEach((chapter, c) => {
+    const scenes = isPlain(chapter) && Array.isArray(chapter.scenes) ? chapter.scenes : []
+    scenes.forEach((scene, s) => {
+      if (!isPlain(scene)) return
+      for (const [key, limit] of Object.entries(WORD_LIMITS)) {
+        const text = scene[key]
+        const n = typeof text === 'string' ? wordCount(text) : 0
+        if (n > limit.most) out.push(`chapters[${c}].scenes[${s}].${key}: ${n} words, over the ${limit.most} ${limit.what} holds`)
+      }
+    })
+  })
   const paths = out.map((line) => line.replace(/^\./, ''))
   return [...paths, ...checkReel(narrated).problems]
 }

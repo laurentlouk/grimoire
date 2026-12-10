@@ -29,7 +29,9 @@
 // drawn (screens, flow, data, architecture; the recap: the drift first), then the Data, Architecture
 // and User flows tabs with the delta drawn over them; and its drawings as standalone SVG files
 // (review-svg.mjs: <kind>.flows-<map>.svg, <kind>.tables.svg, <kind>.arch.svg) that grimoire-live's
-// pane draws where no page runs.
+// pane draws where no page runs. Each drawing's today form is written beside it (<file>.today.svg, the
+// report's `diagrams[].today`): what is there before the change, with no mark, which the videos show
+// first. Its `today` is null when nothing of the drawing is there today (the change adds all of it).
 // --checkout <repo>=<dir> (repeatable) reads that repository from the checkout its branch lives in (a
 // worktree beside the hub's configured checkout), with an index of its own (graph project.mjs), so
 // the hub's index and its configured checkouts are left alone. Every report names each checkout it
@@ -244,8 +246,10 @@ export const checkoutText = (c) => `${c.branch || 'detached'} @ ${c.head || 'no 
 // The change as pictures, in D1's order (spec 2026-12-09): the user flows maps with the plan (before)
 // or the result (recap) over them, focused on the change; the tables the review touches with each
 // change marked and their foreign key neighbours in gray; the architecture, when the delta changes it.
-// What grimoire-live's pane draws where no page runs, and what the page opens on.
-// → [{ kind: 'flows' | 'tables' | 'arch', title, file (beside the report), alt, svg }]
+// What grimoire-live's pane draws where no page runs, and what the page opens on. Each one's today form
+// too (review-svg.mjs `form: 'today'`): the videos show it, then the change.
+// → [{ kind: 'flows' | 'tables' | 'arch', title, file (beside the report), alt, svg,
+//      today: { title, file, alt, svg } | null }]
 const ROW_MARK = {
   before: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'add' : i.op === 'remove' ? 'rm' : 'chg'),
   recap: (i) => (i.state === 'planned-built' ? 'built' : i.state === 'built-differently' ? 'diff' : i.op === 'add' ? 'pend' : i.op === 'remove' ? 'rm' : 'chg'),
@@ -329,14 +333,20 @@ export function tableCards(kind, items, unplanned, { model, baseModel = null, pa
   return [...touched, ...near.values()]
 }
 
+// A drawing that draws nothing: no state, component or table in it (each carries its data-id or data-tbl).
+export const drawsNothing = (svg) => !/ data-(?:id|tbl)="/.test(String(svg || ''))
+
 async function diagramsOf(kind, g, { base, dir }) {
   const out = []
   const { flowsSvg, tablesSvg, archSvg, overlayArch, MARK_WORD } = await import(path.join(GRAPH, 'review-svg.mjs'))
   const counts = (marks) => { const k = {}; for (const m of marks) if (m) k[m] = (k[m] || 0) + 1; return Object.entries(k).map(([m, n]) => `${n} ${MARK_WORD[m]}`).join('; ') }
   const word = kind === 'before' ? 'the plan over it' : 'what was built against the plan'
+  // the today form's name: before the plan runs it is today; in the recap, what was there before the run
+  const now = kind === 'before' ? 'today' : 'before the run'
+  const todayOf = (svg, meta) => (svg && !drawsNothing(svg) ? { ...meta, svg } : null)
   const resolved = base && g.project.root ? (await import(path.join(GRAPH, 'data', 'base.mjs'))).resolveBase(g.project, { explicit: base }) : null
   const baseOk = resolved && !resolved.error ? resolved : null
-  const save = (d) => { writeAtomic(d.file, d.svg); out.push(d) }
+  const save = (d) => { writeAtomic(d.file, d.svg); if (d.today) writeAtomic(d.today.file, d.today.svg); out.push(d) }
   // the user flows maps, focused on the change: each changed state and step, one step either side
   try {
     const { currentFlows, flowsAt, flowsDeltaStates, overlayFlows } = await import(path.join(GRAPH, 'flows-change.mjs'))
@@ -351,7 +361,9 @@ async function diagramsOf(kind, g, { base, dir }) {
         const title = `${o.doc.title}: ${word}`
         const svg = flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title, focus: true })
         if (!svg) continue
-        save({ kind: 'flows', title, file: path.join(dir, `${kind}.flows-${o.map.replace(/[^A-Za-z0-9._-]+/g, '-')}.svg`), alt: `${o.doc.title}, user flows: ${counts(marks)}`, svg })
+        const stem = path.join(dir, `${kind}.flows-${o.map.replace(/[^A-Za-z0-9._-]+/g, '-')}`), was = `${o.doc.title}: ${now}`
+        const today = todayOf(flowsSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title: was, focus: true, form: 'today' }), { title: was, file: `${stem}.today.svg`, alt: `${o.doc.title}, user flows, with no change marked` })
+        save({ kind: 'flows', title, file: `${stem}.svg`, alt: `${o.doc.title}, user flows: ${counts(marks)}`, svg, today })
       }
     }
   } catch {}
@@ -369,9 +381,12 @@ async function diagramsOf(kind, g, { base, dir }) {
       const cards = tableCards(kind, g.items, g.read.unplanned, { model, baseModel, parseTarget })
       const touched = cards.filter((c) => !c.neighbour), near = cards.length - touched.length
       if (touched.length) {
-        const title = `${touched.length === 1 ? 'The table' : `${touched.length} tables`} this ${kind === 'before' ? 'plan changes' : 'run changed'}: ${kind === 'before' ? 'now, and what is planned' : 'as built, against the plan'}`
+        const which = `${touched.length === 1 ? 'The table' : `${touched.length} tables`} this ${kind === 'before' ? 'plan changes' : 'run changed'}`
+        const title = `${which}: ${kind === 'before' ? 'now, and what is planned' : 'as built, against the plan'}`
+        const grays = near ? `; ${near} neighbour${near === 1 ? '' : 's'} in gray` : ''
         const svg = tablesSvg(cards, { title })
-        if (svg) save({ kind: 'tables', title, file: path.join(dir, `${kind}.tables.svg`), alt: `${touched.map((c) => c.name).join(', ')}: ${counts(touched.flatMap((c) => c.rows.map((r) => r.mark)))}${near ? `; ${near} neighbour${near === 1 ? '' : 's'} in gray` : ''}`, svg })
+        const today = todayOf(tablesSvg(cards, { title: `${which}: ${now}`, form: 'today' }), { title: `${which}: ${now}`, file: path.join(dir, `${kind}.tables.today.svg`), alt: `${touched.filter((c) => !c.isNew).map((c) => c.name).join(', ')}, with no change marked${grays}` })
+        if (svg) save({ kind: 'tables', title, file: path.join(dir, `${kind}.tables.svg`), alt: `${touched.map((c) => c.name).join(', ')}: ${counts(touched.flatMap((c) => c.rows.map((r) => r.mark)))}${grays}`, svg, today })
       }
     }
   } catch {}
@@ -386,7 +401,8 @@ async function diagramsOf(kind, g, { base, dir }) {
         const svg = archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title })
         if (!svg) continue
         const stem = ovs.length === 1 || !o.file ? '' : `-${path.basename(o.file).replace(/\.architecture\.json$/, '').replace(/[^A-Za-z0-9._-]+/g, '-')}`
-        save({ kind: 'arch', title, file: path.join(dir, `${kind}.arch${stem}.svg`), alt: `${name}, architecture: ${counts([...Object.values(o.marks.components), ...o.marks.connections])}`, svg })
+        const today = todayOf(archSvg({ doc: o.doc, marks: o.marks, notes: o.notes, title: `${name}: ${now}`, form: 'today' }), { title: `${name}: ${now}`, file: path.join(dir, `${kind}.arch${stem}.today.svg`), alt: `${name}, architecture, with no change marked` })
+        save({ kind: 'arch', title, file: path.join(dir, `${kind}.arch${stem}.svg`), alt: `${name}, architecture: ${counts([...Object.values(o.marks.components), ...o.marks.connections])}`, svg, today })
       }
     }
   } catch {}
@@ -418,7 +434,7 @@ export async function makeReport(kind, { root, delta = null, base = null, tasksF
   mkdirSync(dir, { recursive: true })
   // its diagrams, beside it: what the pane draws (their paths kept in the report) and what its page opens on
   const drawn = await diagramsOf(kind, g, { base, dir })
-  r.diagrams = drawn.map(({ svg, ...d }) => ({ ...d, file: path.basename(d.file) }))
+  r.diagrams = drawn.map(({ svg, today, ...d }) => ({ ...d, file: path.basename(d.file), today: today ? { title: today.title, file: path.basename(today.file), alt: today.alt } : null }))
   writeAtomic(path.join(dir, `${kind}.json`), JSON.stringify(r, null, 2) + '\n')
   writeAtomic(path.join(dir, `${kind}.md`), markdown(r))
   // the page of its own: the before page (the plan, batch by batch, drawn over the models) or the after

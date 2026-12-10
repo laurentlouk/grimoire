@@ -14,7 +14,7 @@ This file is the rest.
 
 Words only. The skeleton is the whole storyboard: its chapters, scenes, rows, marks, numbers and order come from the run's files. A script filled them. You fill the empty words.
 
-1. Copy the skeleton to `reel.json`.
+1. Copy the skeleton to `reel.json` with a shell copy (`cp`). Never retype it: a drawing scene's `html` is long.
 2. In each scene, fill every empty word slot:
 
    | Slot | What it is | Length |
@@ -26,13 +26,15 @@ Words only. The skeleton is the whole storyboard: its chapters, scenes, rows, ma
    | `points` | a list of short lines, when a scene has one | one line each |
 
 3. You may delete a `sub` or a `label` that would only repeat the heading. Never delete a `heading`.
-4. Change nothing else. Rows, marks, items, values, units, tones, ids, personas, kinds, chapter titles and the order are data. `reel narrated` refuses any change to them, with its path.
+4. An `html` scene is a drawing. Its only slot is `say`. Leave its `html` and `css` as they are.
+5. Change nothing else. Rows, marks, items, values, units, tones, ids, personas, kinds, chapter titles and the order are data. `reel narrated` refuses any change to them, with its path. It also refuses a `say`, `heading` or `label` over its length.
 
 ## The numbers and the facts
 
 - Every number, name, file, task id and cause you write is on the scene itself, or in `facts.json`. Look it up there; never guess one.
 - Never make a new number: no sum, no difference, no percentage, no rounding. Repeat a number the way the scene shows it.
 - Say a failure plainly, with its cause. Never soften or leave out a row the scene shows.
+- "How it's built" opens on the recap's drawings: each one before the run, then as built against the plan. Say what the run added or moved, from the caption and `facts.json`.
 - When a row says something is missing or not known, say so. Never fill the gap.
 - The rows carry the detail. A line says what the rows mean for the owner. Do not read every row aloud.
 - A scene's words speak of that scene's own rows and items only. A chapter can span several scenes: write each scene for what it shows, never for a row another scene holds.

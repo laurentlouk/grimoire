@@ -19,7 +19,11 @@
 //                                     `transcript`: [{ text, start, end, chapter, persona }], each sentence
 //                                     the report times (a scene's `parts`), else its scene's `say` at its
 //                                     start, to its end; `thumbs`: the thumbnail sheet's address and layout
-//                                     { url, every, width, height, columns, rows, count }, or null
+//                                     { url, every, width, height, columns, rows, count }, or null;
+//                                     and `pictures`, from its screen, pair or drawing (else []):
+//                                     [{ kind, label, url, alt, missing }], url null when it is not there
+//   GET  /api/reels/<id>/pictures/<file…>  a picture of the reel (PNG, JPEG, SVG), inside its own folder
+//                                     only: anything else, or a file that leaves it, is a 404
 //   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image (its
 //                                     thumbnail sheet too) or JSON
 //   POST /api/reels/<id>/notes        { text, chapter?, card?, moment? } → 201 { note, notes }
@@ -35,7 +39,8 @@
 // neither post nor read. No CORS header is ever sent.
 // What it reaches: the reels folder only. A path's segments are decoded one by one; `.`, `..`, a
 // slash or a backslash inside one is refused, and so is any file whose real path (symlinks resolved)
-// leaves the folder's real path. Only MP4s, images and JSON are served from it.
+// leaves the folder's real path. Only MP4s, images and JSON are served from it, and a reel's pictures
+// under /api/reels/<id>/pictures/ (an SVG with a policy that runs nothing and loads nothing).
 // How it writes: one writer per process, one write after the other, each reading notes.json afresh,
 // writing notes.json.<pid>.<random>.part where no file is (a link there is never followed), then
 // renaming it over notes.json. A notes.json that does not parse, or holds 2000 notes, is not written.
@@ -56,6 +61,10 @@ const SERVE_SITE = join(dirname(fileURLToPath(import.meta.url)), 'site')
 
 /** What a reel's folder serves, by extension: no page, no script. */
 const SERVE_TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.json': 'application/json; charset=utf-8' }
+/** A reel's pictures, as a card shows them: screens and drawings. */
+const SERVE_PICTURE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml' }
+/** A picture is shown, never run: an SVG opened on its own still loads nothing and runs nothing. */
+export const SERVE_PICTURE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 const SERVE_SITE_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }
 
 /** The page may load its own files only. */
@@ -105,6 +114,58 @@ const serveNum = (v: unknown): number | null => (typeof v === 'number' && Number
 /** A whole number above 0, else null. */
 const serveCount = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null)
 const serveInside = (real: string, base: string): boolean => real === base || real.startsWith(base + sep)
+
+/**
+ * A picture of a reel's folder (`dir`, a real path): its real path, or null when `rel` is no plain
+ * relative path (segments of letters, digits, ".", "_" and "-", none "." or ".."), is not there, is no
+ * file, is no picture, or leaves the folder.
+ */
+function servePictureFile(dir: string, rel: string | readonly string[]): string | null {
+  const parts = typeof rel === 'string' ? rel.split('/') : [...rel]
+  if (parts.length === 0 || parts.some((x) => !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(x))) return null
+  const file = join(dir, ...parts)
+  if (!SERVE_PICTURE_TYPES[extname(file).toLowerCase()] || !existsSync(file)) return null
+  const real = realpathSync(file)
+  return serveInside(real, dir) && real !== dir && SERVE_PICTURE_TYPES[extname(real).toLowerCase()] && statSync(real).isFile() ? real : null
+}
+
+/** A picture a card shows: a screen or a drawing, its address on this server (null: not in the reel's folder, said in `missing`). */
+type ServePicture = { kind: 'screen' | 'drawing'; label: string; url: string | null; alt: string; missing: string | null }
+
+/**
+ * A card's pictures, from what cards.json holds: video out's screen (before and after), video in's
+ * screen, a pair (A and B), or a drawing (today and with the change). A card with none has none.
+ */
+function servePicturesOf(card: ServeCard, dir: string, id: string): ServePicture[] {
+  const out: ServePicture[] = []
+  const add = (kind: ServePicture['kind'], label: string, rel: unknown, alt: string) => {
+    const path = serveStr(rel)
+    if (path === null) return
+    const file = servePictureFile(dir, path)
+    out.push({ kind, label, alt, url: file ? `/api/reels/${encodeURIComponent(id)}/pictures/${path.split('/').map(encodeURIComponent).join('/')}` : null, missing: file ? null : `${path} is not in the reel's folder` })
+  }
+  const shotName = (s: ServeJson) => [serveStr(s.title), serveStr(s.platform)].filter((x) => x !== null).join(' · ') || 'A screen'
+  if (serveIsObject(card.screen)) {
+    const s = card.screen
+    const name = shotName(s)
+    if ('after' in s) {
+      add('screen', 'Before', s.before, `${name}, before`)
+      add('screen', 'After', s.after, `${name}, after`)
+    } else add('screen', name, s.image, name)
+  }
+  if (serveIsObject(card.pair) && serveIsObject(card.pair.a) && serveIsObject(card.pair.b)) {
+    add('screen', `A: ${shotName(card.pair.a)}`, card.pair.a.image, `A: ${shotName(card.pair.a)}`)
+    add('screen', `B: ${shotName(card.pair.b)}`, card.pair.b.image, `B: ${shotName(card.pair.b)}`)
+  }
+  if (serveIsObject(card.drawing)) {
+    for (const form of [card.drawing.today, card.drawing.change]) {
+      if (!serveIsObject(form)) continue
+      const title = serveStr(form.title) ?? card.text
+      add('drawing', title, form.image, serveStr(form.alt) ?? title)
+    }
+  }
+  return out
+}
 
 /** A file of a reel's folder (`dir`, a real path), or false when it is not there or its real path leaves the folder. */
 const serveOwnFile = (dir: string, name: string): boolean => existsSync(join(dir, name)) && serveInside(realpathSync(join(dir, name)), dir)
@@ -274,7 +335,8 @@ function serveReelView(dir: string, id: string) {
         ...span,
         cards: c.cards.map((card) => {
           const scene = card.path ? scenes.find((s) => s.scene === card.path) : undefined
-          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card) }
+          // `pictures` is always this server's own: one typed into cards.json never passes through
+          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card), pictures: servePicturesOf(card, dir, id) }
         }),
       }
     }),
@@ -592,6 +654,15 @@ export async function serveReels({ root, port = 0, log = () => {}, suffix = () =
       if (b !== undefined && parts.length === 3) {
         if (!reading) return send(res, 405, { error: 'GET' }, method)
         return send(res, 200, serveReelView(reelDir(b), b), method)
+      }
+      if (b !== undefined && c === 'pictures' && parts.length >= 5) {
+        if (!reading) return send(res, 405, { error: 'GET' }, method)
+        const file = servePictureFile(reelDir(b), parts.slice(4))
+        if (file === null) return send(res, 404, { error: "not found: a reel serves the pictures in its own folder only" }, method)
+        const body = readFileSync(file)
+        const type = SERVE_PICTURE_TYPES[extname(file).toLowerCase()]!
+        res.writeHead(200, headers(type, { 'content-length': body.length, ...(type === 'image/svg+xml' ? { 'content-security-policy': SERVE_PICTURE_CSP } : {}) }))
+        return res.end(method === 'HEAD' ? undefined : body)
       }
       if (b !== undefined && parts.length === 4 && (c === 'notes' || c === 'choices')) {
         if (method !== 'POST') return send(res, 405, { error: 'POST' }, method)

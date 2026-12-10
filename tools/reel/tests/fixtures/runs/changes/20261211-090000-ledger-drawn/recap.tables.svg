@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 90" width="240" height="90" role="img" aria-label="The table this run changed: as built, against the plan"><style>svg{--ink:#1d1d1f}
+@media (prefers-color-scheme: dark){svg{--ink:#ececf1}}
+text{fill:var(--ink)}</style><g class="tbl t-chg" data-tbl="entries"><text x="8" y="20">entries</text><g class="row-built"><text x="8" y="40">tag</text></g></g><g class="tbl nb" data-tbl="accounts"><text x="140" y="20">accounts</text></g></svg>

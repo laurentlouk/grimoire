@@ -14,6 +14,8 @@
 //   • a Host that is not 127.0.0.1 or localhost at the server's port refused (DNS rebinding);
 //   • a write whose Origin is not the server's own refused, and a body that is not application/json;
 //   • a path outside the reels folder refused: through .., its encodings, or a symlink;
+//   • a card's pictures (a screen's before and after, A and B, a drawing today and with the change),
+//     served under /api/reels/<id>/pictures/ from the reel's own folder only, drawn first in a chapter;
 //   • two notes sent at once both land, and so do eight;
 //   • the MP4 served with HTTP Range (206), so a <video> can seek, and its file closed when a request
 //     is cut short;
@@ -25,7 +27,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import http from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { FIXTURES, REEL, runCli, temp } from './support.mjs'
 import * as page from '../site/review.js'
@@ -90,18 +92,18 @@ const VIDEO = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251))
 
 /** The demo reel as the API serves it: each card with its moment and whether it can be kept or removed. */
 const DEMO_CHAPTERS = [
-  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 7.5, keepable: false }] }, // when its scene settles
+  { id: 'got', title: 'What you got', start: 0, end: 12.5, cards: [{ ...DEMO_CARDS.chapters[0].cards[0], at: 7.5, keepable: false, pictures: [] }] }, // when its scene settles
   {
     id: 'added',
     title: 'What was added',
     start: 12.5,
     end: 20,
     cards: [
-      { ...DEMO_CARDS.chapters[1].cards[0], at: 15.6, keepable: true },
-      { ...DEMO_CARDS.chapters[1].cards[1], at: 12.5, keepable: true }, // on the page only: its chapter's start
+      { ...DEMO_CARDS.chapters[1].cards[0], at: 15.6, keepable: true, pictures: [] },
+      { ...DEMO_CARDS.chapters[1].cards[1], at: 12.5, keepable: true, pictures: [] }, // on the page only: its chapter's start
     ],
   },
-  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false }] }, // no settled moment: its scene's start
+  { id: 'bill', title: 'The bill and your call', start: 20, end: 30, cards: [{ ...DEMO_CARDS.chapters[2].cards[0], at: 20, keepable: false, pictures: [] }] }, // no settled moment: its scene's start
 ]
 
 /**
@@ -325,7 +327,7 @@ const OLD_VIEW = {
   seconds: 12,
   chapters: [
     { id: 'before', title: 'Before', start: 0, end: 5, cards: [] },
-    { id: 'after', title: 'After', start: 5, end: 12, cards: [{ ...OLD_CARDS.chapters[1].cards[0], at: 5, keepable: false }] },
+    { id: 'after', title: 'After', start: 5, end: 12, cards: [{ ...OLD_CARDS.chapters[1].cards[0], at: 5, keepable: false, pictures: [] }] },
   ],
   transcript: [
     { text: 'It began <here>.', start: 0, end: 5, chapter: 'before', persona: null },
@@ -715,6 +717,151 @@ test('a path outside the reels folder is refused: through .., its encodings, or 
   const through = await post(s.port, '/api/reels/sneaky/notes', { text: 'x' })
   assert.deepEqual([through.status, json(through)], [403, { error: 'refused: that path leaves the reels folder' }])
   assert.equal(readFileSync(path.join(outside, 'secret.txt'), 'utf8'), secret)
+})
+
+const DRAWN = '20261211-090000-ledger-drawn' // a run with a delta: its recap's drawings (fixtures/runs/changes)
+/** A picture's bytes: a stand-in, as the server only serves it. */
+const PNG = (name) => Buffer.from(`a stand-in for ${name}`)
+
+/**
+ * A root whose reels folder holds the reel `reel facts out` wrote for a run with a delta (its drawings
+ * under drawings/), and a hand-made reel whose cards hold a screen of each video, a pair and a drawing,
+ * one picture missing, one a link out of the folder.
+ */
+async function pictureRoot() {
+  const { root, reels, outside, secret } = await makeRoot()
+  cpSync(path.join(FIXTURES, 'runs', DRAWN), path.join(root, '.grimoire', 'runs', DRAWN), { recursive: true })
+  cpSync(path.join(FIXTURES, 'runs', 'changes', DRAWN), path.join(root, '.grimoire', 'changes', DRAWN), { recursive: true })
+  const r = await runCli(['facts', 'out', '--run', path.join(root, '.grimoire', 'runs', DRAWN), '--root', root], { ...process.env, CLAUDE_CONFIG_DIR: temp('claude') })
+  assert.equal(r.code, 0, r.stderr)
+  const pics = path.join(reels, 'pics')
+  mkdirSync(path.join(pics, 'screens'), { recursive: true })
+  mkdirSync(path.join(pics, 'drawings'))
+  for (const f of ['before.png', 'after.png', 'a.png', 'b.png']) writeFileSync(path.join(pics, 'screens', f), PNG(f))
+  writeFileSync(path.join(pics, 'drawings', 'flows.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><text>flows</text></svg>')
+  writeFileSync(path.join(outside, 'peek.svg'), `<svg xmlns="http://www.w3.org/2000/svg"><text>${secret}</text></svg>`)
+  symlinkSync(path.join(outside, 'peek.svg'), path.join(pics, 'drawings', 'peek.svg'))
+  const shot = { app: 'shop', platform: 'web', state: 'cart', title: 'Cart', tall: false }
+  writeFileSync(path.join(pics, 'cards.json'), JSON.stringify({
+    schema: 1,
+    reel: 'pics',
+    chapters: [
+      {
+        id: 'screens',
+        title: 'What changed on screen',
+        cards: [
+          // a pictures field typed into cards.json by hand: never served as it is
+          card('screens-1', 'screens', 'unchanged', 'Nothing else changed', { pictures: [{ kind: 'screen', label: 'x', url: '/api/reels/demo/pictures/video.mp4.thumbs.jpg', alt: 'x', missing: null }] }),
+          card('screens-2', 'screens', 'screen', 'Cart (shop, web)', { screen: { ...shot, before: 'screens/before.png', after: 'screens/after.png', isNew: false, clip: null, scene: null } }),
+          card('screens-3', 'screens', 'screen', 'Checkout (shop, web)', { screen: { ...shot, title: 'Checkout', before: null, after: 'screens/gone.png', isNew: true, clip: null, scene: null } }),
+        ],
+      },
+      {
+        id: 'side',
+        title: 'Side by side',
+        cards: [
+          card('side-1', 'side', 'differs', 'Where the export runs'),
+          card('side-2', 'side', 'both', 'Cart (shop, web)', { pair: { a: { ...shot, variant: 'a', image: 'screens/a.png' }, b: { ...shot, variant: 'b', image: 'screens/b.png' } } }),
+          card('side-3', 'side', 'screen', 'Cart (shop, web)', { screen: { ...shot, variant: 'a', image: 'screens/a.png', clip: null }, pictures: [{ kind: 'screen', label: 'forged', url: '/api/reels/escape/pictures/peek.svg', alt: 'forged', missing: null }] }),
+        ],
+      },
+      {
+        id: 'shared',
+        title: 'What A and B share',
+        cards: [
+          card('shared-1', 'shared', 'drawing', 'shop: what this plan changes', { drawing: { kind: 'flows', today: { title: 'shop: today', alt: 'shop, user flows', image: 'drawings/peek.svg' }, change: { title: 'shop: what this plan changes', alt: 'shop, user flows: 1 added', image: 'drawings/flows.svg' }, empty: false } }),
+          card('shared-2', 'shared', 'drawing', 'A bad picture', { drawing: { kind: 'flows', today: null, change: { title: 'A bad picture', alt: 'x', image: '../demo/video.mp4.thumbs.jpg' }, empty: true } }),
+        ],
+      },
+    ],
+  }))
+  return { root, reels, pics, secret }
+}
+
+test("a card holds its picture: a screen's before and after, A and B, a drawing today and with the change; a chapter shows its pictures first", async () => {
+  const { root, secret } = await pictureRoot()
+  const s = await serve(root)
+  const view = json(await ask(s.port, { path: '/api/reels/pics' }))
+  const url = (file) => `/api/reels/pics/pictures/${file}`
+  const pic = (kind, label, file, alt) => ({ kind, label, alt, url: url(file), missing: null })
+  const gone = (kind, label, file, alt) => ({ kind, label, alt, url: null, missing: `${file} is not in the reel's folder` })
+  assert.deepEqual(view.chapters.map((c) => c.cards.map((x) => [x.id, x.pictures])), [
+    [
+      ['screens-1', []],
+      ['screens-2', [pic('screen', 'Before', 'screens/before.png', 'Cart · web, before'), pic('screen', 'After', 'screens/after.png', 'Cart · web, after')]],
+      ['screens-3', [gone('screen', 'After', 'screens/gone.png', 'Checkout · web, after')]],
+    ],
+    [
+      ['side-1', []],
+      ['side-2', [pic('screen', 'A: Cart · web', 'screens/a.png', 'A: Cart · web'), pic('screen', 'B: Cart · web', 'screens/b.png', 'B: Cart · web')]],
+      ['side-3', [pic('screen', 'Cart · web', 'screens/a.png', 'Cart · web')]],
+    ],
+    [
+      // a link out of the folder and a path that climbs out are no pictures of the reel
+      ['shared-1', [gone('drawing', 'shop: today', 'drawings/peek.svg', 'shop, user flows'), pic('drawing', 'shop: what this plan changes', 'drawings/flows.svg', 'shop, user flows: 1 added')]],
+      ['shared-2', [gone('drawing', 'A bad picture', '../demo/video.mp4.thumbs.jpg', 'x')]],
+    ],
+  ])
+  assert.ok(!JSON.stringify(view).includes(secret))
+
+  // each picture is served: its type, its bytes; an SVG under a policy that runs nothing and loads nothing
+  for (const f of ['before.png', 'after.png', 'a.png', 'b.png']) {
+    const r = await ask(s.port, { path: url(`screens/${f}`) })
+    assert.deepEqual([r.status, r.headers['content-type'], r.body.toString()], [200, 'image/png', PNG(f).toString()], f)
+    assert.equal(r.headers['content-security-policy'], undefined)
+  }
+  const svg = await ask(s.port, { path: url('drawings/flows.svg') })
+  assert.deepEqual([svg.status, svg.headers['content-type'], svg.headers['content-security-policy'], svg.headers['x-content-type-options']], [200, 'image/svg+xml', "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'nosniff'])
+  assert.equal(svg.body.toString(), '<svg xmlns="http://www.w3.org/2000/svg"><text>flows</text></svg>')
+  assert.equal((await ask(s.port, { method: 'HEAD', path: url('drawings/flows.svg') })).status, 200)
+
+  // nothing else: a file that is no picture, one that is not there, a link out, another reel's picture
+  for (const p of [url('cards.json'), url('screens/gone.png'), url('drawings/peek.svg'), url('video.mp4.thumbs.jpg'), url('screens'), '/api/reels/demo/pictures/video.mp4', '/api/reels/pics/pictures/screens/a.png.json', '/api/reels/nope/pictures/a.png']) {
+    const r = await ask(s.port, { path: p })
+    assert.equal(r.status, 404, p)
+    assert.ok(!r.body.toString().includes(secret), p)
+  }
+  // the demo's own sheet is a picture of the demo: served under its own reel, never under another
+  assert.equal((await ask(s.port, { path: '/api/reels/demo/pictures/video.mp4.thumbs.jpg' })).status, 200)
+  for (const p of ['/api/reels/pics/pictures/../../demo/video.mp4.thumbs.jpg', '/api/reels/pics/pictures/%2e%2e/demo/video.mp4.thumbs.jpg', '/api/reels/pics/pictures/screens%2f..%2f..%2fdemo%2fvideo.mp4.thumbs.jpg', '/api/reels/escape/pictures/peek.svg']) {
+    const r = await ask(s.port, { path: p })
+    assert.deepEqual([r.status, json(r)], [403, { error: 'refused: that path leaves the reels folder' }], p)
+  }
+  assert.equal((await post(s.port, url('screens/a.png'), {})).status, 405)
+
+  // the page draws each card's pictures, the cards with a picture first in their chapter
+  const html = reelHtml(view)
+  assert.deepEqual([...html.matchAll(/<article class="card[^"]*" data-card="([^"]+)"/g)].map((m) => m[1]), ['screens-2', 'screens-3', 'screens-1', 'side-2', 'side-3', 'side-1', 'shared-1', 'shared-2'])
+  const two = /<article class="card[^"]*" data-card="screens-2"[\s\S]*?<\/article>/.exec(html)[0]
+  assert.match(two, /<div class="pictures"><figure class="pic pic-screen"><img src="\/api\/reels\/pics\/pictures\/screens\/before\.png" alt="Cart · web, before" loading="lazy"><figcaption>Before<\/figcaption><\/figure><figure class="pic pic-screen"><img src="\/api\/reels\/pics\/pictures\/screens\/after\.png" alt="Cart · web, after" loading="lazy"><figcaption>After<\/figcaption><\/figure><\/div>/)
+  const drawn = /<article class="card[^"]*" data-card="shared-1"[\s\S]*?<\/article>/.exec(html)[0]
+  assert.match(drawn, /<figure class="pic pic-drawing"><p class="pic-missing">drawings\/peek\.svg is not in the reel&#39;s folder<\/p><figcaption>shop: today<\/figcaption><\/figure><figure class="pic pic-drawing"><img src="\/api\/reels\/pics\/pictures\/drawings\/flows\.svg"/)
+  assert.doesNotMatch(/<article class="card[^"]*" data-card="screens-1"[\s\S]*?<\/article>/.exec(html)[0], /class="pictures"/)
+  // an address that is not this server's own is never drawn
+  assert.equal(page.picturesHtml({ pictures: [{ kind: 'screen', label: 'x', url: 'https://example.invalid/a.png', alt: 'x', missing: null }] }), '<div class="pictures"><figure class="pic pic-screen"><p class="pic-missing">not in the reel&#39;s folder</p><figcaption>x</figcaption></figure></div>')
+})
+
+test('a run with a delta: its reel serves each drawing in its light form, and each card of "How it\'s built" holds its own', async () => {
+  const { root } = await pictureRoot()
+  const s = await serve(root)
+  const id = `${DRAWN}-out`
+  const view = json(await ask(s.port, { path: `/api/reels/${id}` }))
+  const built = view.chapters.find((c) => c.id === 'built')
+  const url = (file) => `/api/reels/${id}/pictures/drawings/${file}`
+  const pic = (label, file, alt) => ({ kind: 'drawing', label, alt, url: url(file), missing: null })
+  assert.deepEqual(built.cards.map((c) => [c.id, c.pictures]), [
+    ['built-1', [pic('ledger: before the run', 'recap.flows-ledger.today.svg', 'ledger, user flows, with no change marked'), pic('ledger: what was built against the plan', 'recap.flows-ledger.svg', 'ledger, user flows: 1 planned and built')]],
+    ['built-2', [pic('The table this run changed: before the run', 'recap.tables.today.svg', 'entries, with no change marked; 1 neighbour in gray'), pic('The table this run changed: as built, against the plan', 'recap.tables.svg', 'entries: 1 planned and built; 1 neighbour in gray')]],
+    ['built-3', [pic('ledger: what was built against the plan', 'recap.arch.svg', 'ledger, architecture: 1 planned and built')]],
+    ['built-4', []],
+  ])
+  for (const p of built.cards.flatMap((c) => c.pictures)) {
+    const r = await ask(s.port, { path: p.url })
+    assert.equal(r.status, 200, p.url)
+    const file = decodeURIComponent(p.url.split('/').at(-1))
+    assert.equal(r.body.toString(), readFileSync(path.join(root, '.grimoire', 'reels', id, 'drawings', file), 'utf8'))
+    assert.doesNotMatch(r.body.toString(), /prefers-color-scheme/, file)
+  }
 })
 
 test('a key a later step wrote in notes.json is kept when a note is added', async () => {

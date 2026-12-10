@@ -3,7 +3,7 @@
 // every data field filled and the words empty, for the narrator) and cards.json (every item under its
 // chapter, for the review page).
 //
-//   reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]
+//   reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]
 //      → <root>/.grimoire/reels/<id>-in/{facts,skeleton,cards}.json (root: the folder's project when
 //        it sits in docs/prototypes/, else the cwd). Exit 0 when written, 2 on a bad call or a folder
 //        with no decision log. What the folder lacks (prototype.json, a variant's spec, a run journal
@@ -17,12 +17,15 @@
 // non-goals. With --sigma, each variant's screens come from its own worktree: `sigma states --since
 // <base> --preview` names the states that show it first, and the board the factory's step 2 left
 // there gives their pictures and clips, copied under screens/. Nothing is captured here, and nothing
-// is guessed.
+// is guessed. The shared chapter opens on the drawings of the spec's delta both variants share (spec
+// 2026-12-09 D8): the change review's (scripts/change-review.mjs before), --review or else
+// <root>/.grimoire/changes/<id>/before.json, each today then with the change, as html scenes.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { minutesStat, rowLine, tokensStat } from './facts-out.ts'
+import { drawingScenes, drawingSvgs, minutesStat, readDrawings, rowLine, tokensStat } from './facts-out.ts'
+import type { Drawing, DrawingRead } from './facts-out.ts'
 import { readJsonObject, shownPath } from './run-folder.ts'
 import type { Json } from './run-folder.ts'
 import { SIGMA_CLI, SIGMA_KIND_NONE, sigmaAppsOf, sigmaBaseOf, sigmaBytes, sigmaCall, sigmaConfigOf, sigmaHashOf, sigmaImageOf, sigmaObject, sigmaSaid, sigmaString, sigmaStrings } from './sigma-screens.ts'
@@ -41,7 +44,7 @@ export type InShot = { variant: InV; app: string; platform: string; state: strin
  * `detail`: what else is known; `missing`: what the folder lacks to say more; `from`: the file it came
  * from, relative to the prototype folder (or the root).
  */
-export type InItem = { id: string; group: InGroup; kind: string; decision: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; screen?: InShot; pair?: { a: InShot; b: InShot }; door?: { choice: string; rejected: { name: string; why: string }[] } }
+export type InItem = { id: string; group: InGroup; kind: string; decision: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; screen?: InShot; pair?: { a: InShot; b: InShot }; drawing?: Drawing; door?: { choice: string; rejected: { name: string; why: string }[] } }
 
 type InDecision = { id: string; question: string; answer: string; options: { option: string; rejected: string }[]; kind: string; ref: string | null; checked: string[]; confidence: string | null; oneWay: boolean; owner: boolean }
 type InEntry = { lead: string; rest: string | null }
@@ -69,7 +72,7 @@ export type InFacts = {
   repo: string | null
   base: string | null
   folder: string
-  read: { prototype: boolean; decisions: number; specs: { a: boolean; b: boolean | null }; journals: number; sigma: string | null }
+  read: { prototype: boolean; decisions: number; specs: { a: boolean; b: boolean | null }; journals: number; sigma: string | null; review: string | null }
   missing: { what: string; why: string }[]
   decisions: { total: number; sourced: number; recommendations: number; oneWay: number; kinds: Record<string, number> }
   variants: { a: InVariant | null; b: InVariant | null }
@@ -98,6 +101,10 @@ const IN_SHOWN = 8
 /** Stills scenes a chapter shows at most (two screens each), and clips after them. */
 const IN_PAIRS = 3
 const IN_CLIPS = 2
+/** Drawings the shared chapter shows at most, two beats each; the rest are rows. */
+export const IN_DRAWINGS = 4
+/** What video in's today beat says when nothing of a drawing is there today. */
+const IN_NONE = { caption: 'today', text: 'None of it is there today: the change adds all of it.' }
 /** One-way doors shown as decision scenes, at most (spec D8). */
 export const IN_DOORS = 3
 const IN_ROW_TEXT = 80
@@ -399,6 +406,9 @@ export function inFacts(read: {
   basis: InFacts['bill']['basis']
   screens: { a: InScreens | null; b: InScreens | null }
   sigma: string | null
+  /** The change review the shared drawings come from (shown path), and its drawings (readDrawings). */
+  review?: string | null
+  drawings?: readonly DrawingRead[]
 }): InFacts {
   const { id, decisions, variants } = read
   const items: InItem[] = []
@@ -431,7 +441,8 @@ export function inFacts(read: {
   const capTok = inNum(caps?.maxOutputTokens)
   item('ask', 'cap', capMin !== null && capTok !== null ? `Each variant capped at ${minutesStat(capMin).value} ${minutesStat(capMin).unit} and ${tokensStat(capTok).value}${tokensStat(capTok).unit ?? ''} output tokens` : 'The cap is not recorded', { from: 'prototype.json' })
 
-  // what A and B share: what a source settled
+  // what A and B share: the spec's drawings, then what a source settled
+  for (const d of read.drawings ?? []) item('shared', d.drawing ? 'drawing' : 'no-drawing', d.text, { detail: d.detail, missing: d.missing, from: d.from, ...(d.drawing ? { drawing: d.drawing } : {}) })
   for (const d of sourced) item('shared', d.kind, `${d.question} → ${d.answer}`, { decision: d.id, detail: inSourceLine(d), from: `decisions.json#${d.id}` })
 
   // each variant: how far it got, its recommendations (B: its runner-ups), its screens
@@ -527,7 +538,7 @@ export function inFacts(read: {
     repo,
     base,
     folder: shownPath(read.dir, read.root),
-    read: { prototype: read.prototype !== null, decisions: decisions.length, specs: read.specRead, journals: read.journals, sigma: read.sigma },
+    read: { prototype: read.prototype !== null, decisions: decisions.length, specs: read.specRead, journals: read.journals, sigma: read.sigma, review: read.review ?? null },
     missing,
     decisions: { total: decisions.length, sourced: sourced.length, recommendations: recs.length, oneWay: doors.length, kinds },
     variants,
@@ -545,9 +556,10 @@ const IN_MARK: Record<string, Mark> = {
   alone: 'other', both: 'done', differs: 'other', 'only-a': 'extra', 'only-b': 'extra',
   none: 'done', 'one-way': 'stop',
   basis: 'done', 'no-basis': 'missing', risk: 'hard', 'out-of-scope': 'missing', slice: 'extra',
+  drawing: 'other', 'no-drawing': 'missing',
 }
 const inMarkOf = (i: InItem, facts: InFacts): Mark => {
-  if (i.group === 'shared') return 'done'
+  if (i.group === 'shared') return IN_MARK[i.kind] === undefined || i.decision ? 'done' : IN_MARK[i.kind]!
   if (i.kind !== 'progress') return IN_MARK[i.kind] ?? 'other'
   const variant = facts.variants[i.group as InV]
   if (!variant || variant.built === null) return 'missing'
@@ -556,7 +568,7 @@ const inMarkOf = (i: InItem, facts: InFacts): Mark => {
 }
 
 /** The storyboard of video in, and where each item shows (its scene's id); the rest of a group is on the review page only. */
-export function inStoryboard(facts: InFacts): { skeleton: Reel; placed: Record<string, string> } {
+export function inStoryboard(facts: InFacts, svgs: ReadonlyMap<string, string> = new Map()): { skeleton: Reel; placed: Record<string, string> } {
   const placed: Record<string, string> = {}
   const of = (g: InGroup) => facts.items.filter((i) => i.group === g)
   const words = { say: '' }
@@ -673,8 +685,20 @@ export function inStoryboard(facts: InFacts): { skeleton: Reel; placed: Record<s
           { kind: 'stats', id: 'summary-decisions', ...persona('summary'), ...words, label: '', heading: '', items: [stat(String(d.total), 'decisions', 'slate'), stat(String(d.sourced), 'settled by a source', 'green'), stat(String(d.recommendations), d.recommendations === 1 ? 'recommendation' : 'recommendations', d.recommendations ? 'amber' : 'mute'), stat(String(d.oneWay), d.oneWay === 1 ? 'one-way door' : 'one-way doors', d.oneWay ? 'red' : 'mute')] },
           { kind: 'stats', id: 'summary-built', ...persona('summary'), ...words, label: '', heading: '', items: [builtStat('a'), builtStat('b')] },
         ]
-      case 'shared':
-        return of('shared').length ? status('shared', of('shared')) : [{ kind: 'status', id: 'shared-1', ...persona('shared'), ...words, label: '', heading: '', rows: [{ mark: 'missing', text: 'No decision had a source: every answer is a recommendation' }] }]
+      case 'shared': {
+        // the drawings both variants share, each today then with the change; then the rest as rows
+        const drawn = of('shared')
+          .filter((i) => i.drawing)
+          .slice(0, IN_DRAWINGS)
+          .flatMap((i, n) => {
+            const beats = drawingScenes(i.drawing!, (image) => svgs.get(image) ?? null, { id: `shared-draw-${n + 1}`, persona: IN_PERSONA.shared, none: IN_NONE })
+            if (beats[0]?.id) placed[i.id] = beats[0].id
+            return beats
+          })
+        const rest = of('shared').filter((i) => !placed[i.id])
+        if (rest.length) return [...drawn, ...status('shared', rest)]
+        return [...drawn, ...(facts.decisions.sourced ? [] : [{ kind: 'status' as const, id: 'shared-1', ...persona('shared'), ...words, label: '', heading: '', rows: [{ mark: 'missing' as const, text: 'No decision had a source: every answer is a recommendation' }] }])]
+      }
       case 'a':
       case 'b': {
         const shots = shotScenes(chapter)
@@ -727,7 +751,9 @@ const inWriteJson = (file: string, value: unknown): void => {
   renameSync(`${file}.part`, file)
 }
 
-export const FACTS_IN_USAGE = 'reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]'
+export const FACTS_IN_USAGE = 'reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]'
+
+const IN_FLAGS = ['--prototype', '--sigma', '--review', '--root']
 
 /** `reel facts in …` (argv after `facts in`). Resolves to the exit code. */
 export async function factsInMain(argv: readonly string[], { cwd = process.cwd(), env = process.env, log = (line: string) => process.stderr.write(`${line}\n`) }: { cwd?: string; env?: NodeJS.ProcessEnv; log?: (line: string) => void } = {}): Promise<number> {
@@ -735,8 +761,8 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]!
     const value = argv[i + 1]
-    if (!['--prototype', '--sigma', '--root'].includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
-      log(`reel: ${!['--prototype', '--sigma', '--root'].includes(flag) ? `${flag} is not an option of facts in` : value === undefined || value.startsWith('--') ? `${flag} needs a value` : `${flag} is given twice`}\nusage: ${FACTS_IN_USAGE}`)
+    if (!IN_FLAGS.includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
+      log(`reel: ${!IN_FLAGS.includes(flag) ? `${flag} is not an option of facts in` : value === undefined || value.startsWith('--') ? `${flag} needs a value` : `${flag} is given twice`}\nusage: ${FACTS_IN_USAGE}`)
       return 2
     }
     opts[flag] = value
@@ -755,6 +781,11 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
   const hub = opts['--sigma'] ? resolve(cwd, opts['--sigma']) : null
   if (hub && !(existsSync(hub) && statSync(hub).isDirectory())) {
     log(`reel: --sigma ${opts['--sigma']}: no such folder`)
+    return 2
+  }
+  const review = opts['--review'] ? resolve(cwd, opts['--review']) : null
+  if (review && !(existsSync(review) && statSync(review).isFile())) {
+    log(`reel: --review ${opts['--review']}: no such file`)
     return 2
   }
   const logFile = join(dir, 'decisions.json')
@@ -793,6 +824,10 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
   const badBase = base === null ? inStr(prototype?.base) : null
   const screensOf = async (v: InV, variant: InVariant | null): Promise<InScreens | null> => (variant === null || (hub === null && refs === null) ? null : inVariantScreens(v, variant, { hub, refs, root, base, badBase, screensDir, env }))
   const journals = journalFiles(root, env)
+  // the drawings both variants share: the spec's change review, given or where change-review.mjs leaves it
+  const reviewFile = review ?? join(root, '.grimoire', 'changes', id, 'before.json')
+  rmSync(join(out, 'drawings'), { recursive: true, force: true })
+  const drawings = existsSync(reviewFile) ? readDrawings(reviewFile, { reelDir: out, root, what: 'the review' }) : []
   const facts = inFacts({
     id,
     dir,
@@ -805,8 +840,10 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
     basis: billBasis(journals),
     screens: { a: await screensOf('a', a.variant), b: await screensOf('b', b.variant) },
     sigma: hub,
+    review: existsSync(reviewFile) ? shownPath(reviewFile, root) : null,
+    drawings,
   })
-  const { skeleton, placed } = inStoryboard(facts)
+  const { skeleton, placed } = inStoryboard(facts, drawingSvgs(drawings))
   const cards = inCards(facts, skeleton, placed)
   mkdirSync(out, { recursive: true })
   inWriteJson(join(out, 'facts.json'), facts)
@@ -816,5 +853,6 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
   console.log(`reel: wrote facts.json, skeleton.json and cards.json to ${out}: ${facts.items.length} items, ${skeleton.chapters.length} chapters, ${scenes} scenes`)
   for (const m of facts.missing) console.log(`reel: missing: ${m.what}: ${m.why}`)
   for (const i of facts.items.filter((x) => x.kind === 'no-screens' && x.missing)) console.log(`reel: screens: ${i.text}: ${i.missing}`)
+  for (const i of facts.items.filter((x) => (x.kind === 'drawing' || x.kind === 'no-drawing') && x.missing)) console.log(`reel: drawings: ${i.text}: ${i.missing}`)
   return 0
 }

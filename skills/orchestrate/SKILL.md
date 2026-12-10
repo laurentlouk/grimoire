@@ -455,6 +455,7 @@ Video out tells the run as a video, made from its files after the recap. Make it
    - Run it after the recap: the recap records the run's base, from `--base <baseBranch>`.
    - It writes `facts.json`, `skeleton.json` and `cards.json` to `<workspace>/.grimoire/reels/<runId>-out/`. Call that folder `<dir>`.
    - A script classifies every item, never a model. It prints what the run folder lacks.
+   - "How it's built" opens on the recap's drawings: each before the run, then as built against the plan. A run with no delta has none.
    - It prints a `reel: film:` line for each user flow the run reaches that has a UI test or a walk file, and no clip yet. Run each command as printed, one at a time, in the background. A native iOS film boots its simulator when it is shut down.
    - A clip older than the run's last landing is stale: it shows the app before the run's last change. Its flow stays a row, and its command is printed again. The files' times decide, so a run folder copied without them may ask for its films again.
    - Then run step 1 again: each filmed flow becomes a clip scene in "See it run". A film that fails names its error: report it, and its flow stays a row.
@@ -470,7 +471,7 @@ Video out tells the run as a video, made from its files after the recap. Make it
    It writes the words only.
 3. Run `node <plugin root>/tools/reel/reel.mjs narrated <dir>/skeleton.json <dir>/reel.json`.
    - Exit 0: go on.
-   - Exit 1: the narration changed more than the words. Send the narrator again, once, with the paths it printed in the header.
+   - Exit 1: the narration changed more than the words, or a slot is over its length. Send the narrator again, once, with the paths it printed in the header.
    - Exit 2: `reel.json` is missing or not JSON. Treat it like a refusal: send the narrator again, once, with the message it printed in the header.
    - A second exit 1 or 2 stops video out. Report why: the paths, or the message.
 4. Run `node <plugin root>/tools/reel/reel.mjs render <dir>/reel.json <dir>/video-out.mp4` in the background.

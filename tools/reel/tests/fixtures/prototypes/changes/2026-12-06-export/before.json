@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "kind": "before",
+  "id": "2026-12-06-export",
+  "title": "Order export",
+  "drift": [],
+  "counts": {},
+  "diagrams": [
+    { "kind": "flows", "title": "shop: what this plan changes", "file": "before.flows-shop.svg", "alt": "shop, user flows: 1 added", "today": { "title": "shop: today", "file": "before.flows-shop.today.svg", "alt": "shop, user flows, with no change marked" } },
+    { "kind": "tables", "title": "The table this plan adds", "file": "before.tables.svg", "alt": "exports: 1 added", "today": null }
+  ]
+}

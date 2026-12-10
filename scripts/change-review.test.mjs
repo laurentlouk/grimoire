@@ -11,13 +11,14 @@
 //      `recap` against the base names what drifted; `ack` writes the acknowledgement into the delta
 //      (who, when, the change's hash) and the report's ack.json; `list` shows what is left
 //    • the change drawn: `before` writes the flow, the tables (with their foreign key neighbours) and
-//      the architecture as SVGs beside the report, and its page opens on them
+//      the architecture as SVGs beside the report, and its page opens on them; each drawing's today
+//      form beside it, for the videos, unless nothing of it is there today
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, utimesSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readAnswer, driftOf, listReports, markdown, counts } from './change-review.mjs'
+import { readAnswer, driftOf, listReports, markdown, counts, drawsNothing } from './change-review.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 let PASS = 0, FAIL = 0
@@ -155,6 +156,8 @@ console.log('\n2b · the tables a review touches, as the pane draws them')
   eq(tableCards('before', items.slice(2, 3), [], { model, parseTarget })[0].rows.map((r) => `${r.name}:${r.mark || '-'}`), ['id:-', 'total:-', 'note:-', 'cache:-', 'tag:add'], 'before: the table as it is, the planned column to add')
   const svg = tablesSvg(cards, { title: 't <x> & "y"' })
   ok(svg && svg.length < 131072 && !/<script/i.test(svg) && svg.includes('t &lt;x&gt; &amp; &quot;y&quot;') && /class="row-gone"/.test(svg) && /class="row-unpl"/.test(svg), 'the drawing: escaped, standalone, every mark drawn')
+  const fresh = tableCards('before', items.slice(3), [], { model, parseTarget, neighbours: false })
+  eq([drawsNothing(tablesSvg(fresh, { title: 'new', form: 'today' })), drawsNothing(tablesSvg(fresh, { title: 'new' })), drawsNothing(tablesSvg(cards, { title: 'today', form: 'today' }))], [true, false, false], "today's form of a table the plan adds draws nothing; its change, and a table that is there, draw something")
 }
 
 console.log('\n3 · on a real repository: before, recap, ack, list')
@@ -274,6 +277,16 @@ console.log('\n4 · on a real repository: the change drawn, and the page opening
       eq(all(ar, /data-id="([^"]+)"/g), ['web', 'app', 'db', 'queue'], 'the change and one hop around it')
       ok(/>\+1 component</.test(ar) && /left out: Mail/.test(ar), 'the rest of the diagram counted and named')
       eq(report.diagrams.map((d) => d.alt), ['shop, user flows: 1 to change', 'orders: 1 to add; 2 neighbours in gray', 'shop, architecture: 2 proposed, not built'], 'each with words for a surface that draws no SVG')
+      eq(report.diagrams.map((d) => d.today), [
+        { title: 'shop: today', file: 'before.flows-shop.today.svg', alt: 'shop, user flows, with no change marked' },
+        { title: 'The table this plan changes: today', file: 'before.tables.today.svg', alt: 'orders, with no change marked; 2 neighbours in gray' },
+        { title: 'shop: today', file: 'before.arch.today.svg', alt: 'shop, architecture, with no change marked' },
+      ], "each drawing's today form beside it, for the videos")
+      const tt = svg('before.tables.today.svg'), ft = svg('before.flows-shop.today.svg'), at = svg('before.arch.today.svg')
+      ok(!/class="row-add"/.test(tt) && !/>note</.test(tt) && /data-tbl="orders"/.test(tt), 'the tables today: the planned column is not there yet, and no mark')
+      eq(all(ft, /data-id="([^"]+)"/g), ['cart', 'pay', 'done'], 'the flow today: the same states, around the change')
+      ok(!/class="[^"]*m-chg/.test(ft) && /class="[^"]*m-chg/.test(fl), 'with no change mark, where the change form has one')
+      eq(all(at, /data-id="([^"]+)"/g), ['web', 'app', 'db'], 'the architecture today: the component the plan adds is not there')
       const { stubPage, dataOf } = await import('../tools/graph/tests/data-kit.mjs')
       const html = readFileSync(path.join(dir, 'before.html'), 'utf8')
       eq(dataOf(html).view.review.drawings.map((d) => [d.kind, d.svg === svg(report.diagrams.find((x) => x.kind === d.kind).file)]), [['flows', true], ['tables', true], ['arch', true]], 'the page carries the same drawings')

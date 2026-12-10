@@ -11,7 +11,9 @@
 //     An unknown chapter opens at the start, and the page says so;
 //   • each chapter's cards under it: a click on a card seeks to its scene's settled moment without
 //     playing (a paused video stays on it, so a note is saved at that moment), and makes it what the
-//     next note is about; a chapter's button seeks and plays;
+//     next note is about; a chapter's button seeks and plays. A card shows its pictures (a screen's
+//     before and after, A and B, a drawing today and with the change), and the cards with a picture
+//     come first in their chapter;
 //   • a note box, saved to the reel's notes.json;
 //   • "keep" or "remove" on each item added without a plan line.
 // It asks its own server only, and loads nothing else: no network, no outside script, font or style.
@@ -61,7 +63,24 @@ export function listHtml({ dir, reels }) {
   return `<header class="bar"><h1>Reels</h1><p class="path">${esc(dir)}</p></header><main class="list">${body}</main>`
 }
 
-/** One card: what it says, why, where it came from, and keep or remove when it was added. */
+/** A card with a picture: one the server gave an address, or one it says is missing. */
+const hasPictures = (card) => Array.isArray(card.pictures) && card.pictures.length > 0
+
+/**
+ * A card's pictures, each with its label under it. Only this server's own addresses are shown; a
+ * picture the reel's folder lacks says so in its place.
+ */
+export function picturesHtml(card) {
+  if (!hasPictures(card)) return ''
+  const one = (p) => {
+    const url = typeof p.url === 'string' && p.url.startsWith('/api/reels/') ? p.url : null
+    const body = url ? `<img src="${esc(url)}" alt="${esc(p.alt ?? p.label)}" loading="lazy">` : `<p class="pic-missing">${esc(p.missing ?? "not in the reel's folder")}</p>`
+    return `<figure class="pic pic-${p.kind === 'drawing' ? 'drawing' : 'screen'}">${body}<figcaption>${esc(p.label)}</figcaption></figure>`
+  }
+  return `<div class="pictures">${card.pictures.map(one).join('')}</div>`
+}
+
+/** One card: what it says, its pictures, why, where it came from, and keep or remove when it was added. */
 function cardHtml(card, chapter, choice) {
   const why = card.cause ? ['why', card.cause] : card.detail ? ['detail', card.detail] : null
   const from = [card.task ? `task ${card.task}` : '', card.from ? `from ${card.from}` : '', card.scene ? `in the video` : 'on this page only'].filter(Boolean).join(' · ')
@@ -72,7 +91,7 @@ function cardHtml(card, chapter, choice) {
   const state = choice ? ` chosen-${esc(choice.choice)}` : ''
   return `<article class="card tone-${toneOf(card)}${card.missing ? ' is-missing' : ''}${state}" data-card="${esc(card.id)}" data-chapter="${esc(chapter.id)}" data-at="${num(card.at)}">
 <button class="card-seek" type="button"${card.at === null ? ' disabled' : ''}><span class="time">${clock(card.at)}</span><span class="text">${esc(card.text)}</span></button>
-${why ? `<p class="${why[0]}">${esc(why[1])}</p>` : ''}${card.missing ? `<p class="missing">${esc(card.missing)}</p>` : ''}<p class="from">${esc(from)}</p>${choices}
+${picturesHtml(card)}${why ? `<p class="${why[0]}">${esc(why[1])}</p>` : ''}${card.missing ? `<p class="missing">${esc(card.missing)}</p>` : ''}<p class="from">${esc(from)}</p>${choices}
 </article>`
 }
 
@@ -236,7 +255,9 @@ export function reelHtml(view) {
     .map((c, n) => {
       const link = timed(c) ? `<a class="link-to" href="${esc(`/reel/${encodeURIComponent(view.id)}#${encodeURIComponent(c.id)}`)}" title="A link to this chapter: it opens the page paused here">link</a>` : ''
       const head = `<h2><button class="seek chapter-seek" type="button" data-chapter="${esc(c.id)}" data-at="${num(c.start)}" data-play="true"${typeof c.start === 'number' ? '' : ' disabled'}><span class="n">${n + 1}</span>${esc(c.title)}</button>${typeof c.start === 'number' ? `<span class="span">${clock(c.start)}–${clock(c.end)}</span>` : ''}${link}</h2>`
-      const cards = c.cards.length ? c.cards.map((card) => cardHtml(card, c, choices[card.id])).join('\n') : '<p class="none">No card in this chapter.</p>'
+      // a chapter that has a picture shows it first: the cards with one, then the rest, each in its order
+      const ordered = [...c.cards.filter(hasPictures), ...c.cards.filter((card) => !hasPictures(card))]
+      const cards = ordered.length ? ordered.map((card) => cardHtml(card, c, choices[card.id])).join('\n') : '<p class="none">No card in this chapter.</p>'
       return `<section class="chapter" data-chapter="${esc(c.id)}" data-start="${num(c.start)}" data-end="${num(c.end)}">\n${head}\n${cards}\n</section>`
     })
     .join('\n')

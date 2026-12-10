@@ -4157,7 +4157,158 @@ function sigmaScenes(items, persona, placed) {
 // transcripts: D11). The chapters follow D10; a scene shows at most four rows and a chapter's group
 // at most eight items, the ask scene at most six calls, the rest on the review page with how many;
 // the cards hold them all. "See it run" shows the user flows the run reaches (flows.ts): each filmed
-// flow's clip, and a row for the rest.
+// flow's clip, and a row for the rest. "How it's built" opens on the recap's drawings (spec 2026-12-09
+// D8): the user flows, the tables and the architecture, each before the run, then as built against the
+// plan, as html scenes with the drawing inline; a run with no delta has none.
+
+// ── the drawings: a change review's (scripts/change-review.mjs), today then the change (spec 2026-12-09 D8) ──
+
+/** The most an SVG of a review holds (review-svg.mjs MAX_SVG: Claude Code's limit for one Svg). */
+const DRAWING_MAX = 131072
+/** A drawing's file beside its review: a plain file name, as change-review.mjs writes it. */
+const DRAWING_FILE = /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.svg$/
+const DRAWINGS_DIR = 'drawings'
+
+/** Each drawing's place in the facts, by its kind: what a caption calls it. */
+const DRAWING_WORD = { flows: 'The user flow', tables: 'The tables', arch: 'The architecture' }
+
+/**
+ * An SVG in its light colours: each `@media (prefers-color-scheme: dark){…}` block of its style is
+ * dropped. A video and the review page show a drawing on its own white card, whatever their look.
+ */
+function lightForm(svg) {
+  let out = ''
+  let i = 0
+  for (;;) {
+    const at = svg.indexOf('@media (prefers-color-scheme: dark)', i)
+    const open = at < 0 ? -1 : svg.indexOf('{', at)
+    let end = -1
+    for (let j = open, depth = 0; open >= 0 && j < svg.length; j++) {
+      if (svg[j] === '{') depth++
+      else if (svg[j] === '}' && --depth === 0) {
+        end = j
+        break
+      }
+    }
+    if (end < 0) return out + svg.slice(i)
+    out += svg.slice(i, at)
+    i = end + 1
+  }
+}
+
+/**
+ * The drawings of a change review (before.json or recap.json): each one's change and today forms, read
+ * beside the review, put in their light form under <reelDir>/drawings/. Pure but for the reads and the
+ * copies. A review with no `diagrams` (no delta, or one older than the drawings) has none. A file that
+ * is missing, empty, no SVG, too large, not a plain name, or leaves the review's folder is said in
+ * `missing`, never drawn. `root`: what the paths are shown against.
+ */
+function readDrawings(review, { reelDir, root, what }) {
+  const raw = readJsonObject(review)
+  const list = raw && Array.isArray(raw.diagrams) ? raw.diagrams.filter(isObjectish) : []
+  const dir = dirname(review)
+  let real
+  try {
+    real = realpathSync(dir)
+  } catch {
+    return []
+  }
+  const out = []
+  const svgOf = (name, form) => {
+    const file = strOf(name)
+    if (file === null || !DRAWING_FILE.test(file)) return { why: `its ${form} file ${JSON.stringify(name ?? null)} is no file name beside ${what}` }
+    const at = join(dir, file)
+    if (!existsSync(at)) return { why: `${file}, its ${form}, is not beside ${what}` }
+    let text
+    try {
+      if (dirname(realpathSync(at)) !== real) return { why: `${file}, its ${form}, leaves the folder of ${what}: it is not read` }
+      if (!statSync(at).isFile()) return { why: `${file}, its ${form}, is no file` }
+      if (statSync(at).size > DRAWING_MAX) return { why: `${file}, its ${form}, is over ${DRAWING_MAX / 1024} KB: too large to show` }
+      text = readFileSync(at, 'utf8')
+    } catch (error) {
+      return { why: `${file}, its ${form}, could not be read: ${(error).message}` }
+    }
+    if (!text.trim()) return { why: `${file}, its ${form}, is empty` }
+    const root = svgRoot(text)
+    if (root === null) return { why: `${file}, its ${form}, is no SVG` }
+    return { svg: lightForm(root) }
+  }
+  const keep = (file, svg) => {
+    mkdirSync(join(reelDir, DRAWINGS_DIR), { recursive: true })
+    writeFileSync(join(reelDir, DRAWINGS_DIR, file), svg)
+    return `${DRAWINGS_DIR}/${file}`
+  }
+  for (const d of list) {
+    const kind = strOf(d.kind) ?? 'drawing'
+    const title = strOf(d.title) ?? DRAWING_WORD[kind] ?? 'A drawing'
+    const alt = strOf(d.alt) ?? title
+    const file = strOf(d.file)
+    const from = shownPath(file !== null && DRAWING_FILE.test(file) ? join(dir, file) : review, root)
+    const change = svgOf(d.file, 'change')
+    if ('why' in change) {
+      out.push({ text: title, detail: null, missing: change.why, from, drawing: null, svgs: { today: null, change: null } })
+      continue
+    }
+    // only an explicit null says nothing of it is there today; any other today it cannot show is missing
+    const t = isObjectish(d.today) ? d.today : null
+    const today =
+      d.today === null ? null
+      : d.today === undefined ? { why: `${what} holds no today form: it was written before change-review.mjs drew one (run it again)` }
+      : t === null ? { why: `its today form ${JSON.stringify(d.today)} is no object naming its file` }
+      : svgOf(t.file, 'today form')
+    const todayPic = today !== null && 'svg' in today ? { title: strOf(t?.title) ?? title, alt: strOf(t?.alt) ?? alt, image: keep(strOf(t?.file), today.svg) } : null
+    out.push({
+      text: title,
+      detail: alt,
+      missing: today !== null && 'why' in today ? `${today.why}: the change is shown alone` : null,
+      from,
+      drawing: { kind, today: todayPic, change: { title, alt, image: keep(file, change.svg) }, empty: today === null },
+      svgs: { today: today !== null && 'svg' in today ? today.svg : null, change: change.svg },
+    })
+  }
+  return out
+}
+
+/**
+ * An SVG file from its `<svg` root: an XML prolog, comments and a doctype before it are dropped. Null
+ * when no `<svg` root follows them, or when the doctype declares its own entities (`[…]`): never read.
+ */
+function svgRoot(text) {
+  let rest = text.replace(/^\uFEFF/, '').trimStart()
+  for (;;) {
+    const lead = /^(?:<\?xml[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*>)/i.exec(rest)
+    if (!lead) break
+    rest = rest.slice(lead[0].length).trimStart()
+  }
+  return /^<svg[\s>]/.test(rest) ? rest : null
+}
+
+/** A drawing scene's own style: the drawing on a white card, filling the stage under its caption. */
+const DRAWING_CSS = '.drawing{flex:1;min-height:0;margin:0;display:flex;flex-direction:column;gap:22px}.drawing figcaption{font:600 34px/1.2 var(--sans);color:var(--ink)}.drawing img{flex:1;min-height:0;width:100%;object-fit:contain;padding:24px;border-radius:18px;background:#fff}.drawing p{margin:auto 0;font:500 40px/1.3 var(--sans);color:var(--ink);text-align:center}'
+
+const escHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c)
+
+/**
+ * A drawing's two beats, as `html` scenes (types.ts HtmlScene): today, then the change, each its
+ * drawing inline (an <img> of a data: URL, so its own styles and ids stay its own) under its title.
+ * Today with nothing in it says so in words (`none`); today missing from the review is left out.
+ * The narrator writes each beat's `say` only.
+ */
+function drawingScenes(d, svgOf, { id, persona, none }) {
+  const beat = (form, html) => ({ kind: 'html', id: `${id}-${form}`, persona, say: '', html, css: DRAWING_CSS })
+  const picture = (p, svg) => `<figure class="drawing"><figcaption>${escHtml(p.title)}</figcaption><img src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}" alt="${escHtml(p.alt)}"></figure>`
+  const scenes = []
+  const today = d.today ? svgOf(d.today.image) : null
+  if (d.today && today !== null) scenes.push(beat('today', picture(d.today, today)))
+  else if (d.empty) scenes.push(beat('today', `<figure class="drawing none"><figcaption>${escHtml(`${DRAWING_WORD[d.kind] ?? 'The drawing'}: ${none.caption}`)}</figcaption><p>${escHtml(none.text)}</p></figure>`))
+  const change = svgOf(d.change.image)
+  if (change !== null) scenes.push(beat('change', picture(d.change, change)))
+  return scenes
+}
+
+/** The SVGs of read drawings, by their picture's path in the reel's folder: what the scenes carry inline. */
+const drawingSvgs = (reads) =>
+  new Map(reads.flatMap((r) => [...(r.drawing?.today && r.svgs.today !== null ? [[r.drawing.today.image, r.svgs.today]] : []), ...(r.drawing && r.svgs.change !== null ? [[r.drawing.change.image, r.svgs.change]] : [])]))
 
 /** Video out's chapters, in order (spec D10), and the groups each one shows. */
 const OUT_CHAPTERS = [
@@ -4181,6 +4332,10 @@ const OUT_ROWS = 4
 const OUT_SHOWN = 8
 /** The ask scene shows at most this many calls; past it, one fewer and how many more are on the review page. */
 const OUT_ASKED = 6
+/** "How it's built" shows at most this many drawings, two beats each; the rest are rows. */
+const OUT_DRAWINGS = 4
+/** What video out's today beat says when nothing of a drawing was there before the run. */
+const OUT_NONE = { caption: 'before the run', text: 'None of it was there before the run: the run added all of it.' }
 
 const OUT_LANDED = new Set(['DONE', 'DONE_WITH_CONCERNS', 'DONE_PENDING_GATE'])
 const STATUS_WORDS = {
@@ -4419,7 +4574,7 @@ function tasksOf(f) {
  */
 function outFacts(
   f,
-  { flows = null, screens = sigmaNotGiven() } = {},
+  { flows = null, screens = sigmaNotGiven(), drawings = [] } = {},
 ) {
   const items = []
   // each item's id is given once its group is in order, at the end
@@ -4469,7 +4624,8 @@ function outFacts(
   for (const x of seen.items) push('run', x.kind, x)
   for (const s of screens) items.push({ id: '', group: 'screens', kind: s.kind, task: null, text: s.text, cause: s.cause, detail: s.detail, missing: s.missing, from: s.from, seq: null, ...(s.screen ? { screen: s.screen } : {}) })
 
-  // ── how it's built: each landed task, its files and its time ──
+  // ── how it's built: the recap's drawings first (readDrawings), then each landed task, its files and its time ──
+  for (const d of drawings) items.push({ id: '', group: 'built', kind: d.drawing ? 'drawing' : 'no-drawing', task: null, text: d.text, cause: null, detail: d.detail, missing: d.missing, from: d.from, seq: null, ...(d.drawing ? { drawing: d.drawing } : {}) })
   // landed.jsonl's files are the declared ones and those the implementer reported changed, in one
   // list (orchestrate-loop.js, doneTasks): a declared file may be untouched, so the row says both.
   for (const t of tasks.filter((x) => x.landed)) {
@@ -4722,6 +4878,7 @@ const OUT_MARK = {
   'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other', 'polish-fixed': 'done',
   changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other',
   film: 'done', 'not-reached': 'other',
+  drawing: 'other', 'no-drawing': 'missing',
 }
 const markOfItem = (i) => (i.group === 'hard' && i.kind === 'replan' ? 'hard' : (OUT_MARK[i.kind] ?? 'missing'))
 
@@ -4801,7 +4958,7 @@ const rowOf = (i) => {
 }
 
 /** The storyboard of video out, and where each item shows (its scene's id); the rest of a group is on the review page only. */
-function outStoryboard(facts) {
+function outStoryboard(facts, svgs = new Map()) {
   const placed = {}
   const of = (g) => facts.items.filter((i) => i.group === g)
   const words = { say: '' }
@@ -4883,6 +5040,18 @@ function outStoryboard(facts) {
         const shots = sigmaScenes(of('screens'), OUT_PERSONA.screens, placed)
         const rest = of('screens').filter((i) => !placed[i.id])
         return [...shots, ...(rest.length || !shots.length ? status('screens', rest) : [])]
+      }
+      case 'built': {
+        // each drawing before the run, then as built against the plan; then the tasks (and the drawings past OUT_DRAWINGS) as rows
+        const drawn = of('built')
+          .filter((i) => i.drawing)
+          .slice(0, OUT_DRAWINGS)
+          .flatMap((i, n) => {
+            const beats = drawingScenes(i.drawing, (image) => svgs.get(image) ?? null, { id: `built-draw-${n + 1}`, persona: OUT_PERSONA.built, none: OUT_NONE })
+            if (beats[0]?.id) placed[i.id] = beats[0].id
+            return beats
+          })
+        return [...drawn, ...status('built')]
       }
       case 'quality':
         return [{ kind: 'stats', id: 'quality-stats', ...persona('quality'), ...words, label: '', heading: '', items: qualityStats }, ...status('quality')]
@@ -4974,8 +5143,11 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   })()
   const flows = await flowRead({ root, out: dir, changed: folder.landed && folder.landed.flatMap((r) => r.files.map((x) => ({ repo: r.repo, path: pathOfEntry(x) }))), since: landedAt })
   const screens = await sigmaScreens({ hub, folder, root, reelDir: dir, log, ...(wait ? { wait } : {}) })
-  const facts = outFacts(folder, { flows, screens })
-  const { skeleton, placed } = outStoryboard(facts)
+  // the recap's drawings, beside it (where run-folder.ts reads the recap), kept in the reel's own folder
+  rmSync(join(dir, DRAWINGS_DIR), { recursive: true, force: true })
+  const drawings = folder.recap ? readDrawings(recap ?? join(root, '.grimoire', 'changes', folder.runId, 'recap.json'), { reelDir: dir, root, what: 'the recap' }) : []
+  const facts = outFacts(folder, { flows, screens, drawings })
+  const { skeleton, placed } = outStoryboard(facts, drawingSvgs(drawings))
   const cards = outCards(facts, skeleton, placed)
   mkdirSync(dir, { recursive: true })
   writeJsonAtomic(join(dir, 'facts.json'), facts)
@@ -4986,6 +5158,7 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
   for (const m of facts.missing) console.log(`reel: missing: ${m.what}: ${m.why}`)
   for (const p of flows.flows) if (p.command && !p.filmed) console.log(`reel: film: ${flowShell(p.command)}`)
   for (const i of facts.items.filter((x) => x.group === 'screens' && x.missing)) console.log(`reel: screens: ${i.text}: ${i.missing}`)
+  for (const i of facts.items.filter((x) => (x.kind === 'drawing' || x.kind === 'no-drawing') && x.missing)) console.log(`reel: drawings: ${i.text}: ${i.missing}`)
   return 0
 }
 
@@ -4995,7 +5168,7 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
 // every data field filled and the words empty, for the narrator) and cards.json (every item under its
 // chapter, for the review page).
 //
-//   reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]
+//   reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]
 //      → <root>/.grimoire/reels/<id>-in/{facts,skeleton,cards}.json (root: the folder's project when
 //        it sits in docs/prototypes/, else the cwd). Exit 0 when written, 2 on a bad call or a folder
 //        with no decision log. What the folder lacks (prototype.json, a variant's spec, a run journal
@@ -5009,7 +5182,9 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
 // non-goals. With --sigma, each variant's screens come from its own worktree: `sigma states --since
 // <base> --preview` names the states that show it first, and the board the factory's step 2 left
 // there gives their pictures and clips, copied under screens/. Nothing is captured here, and nothing
-// is guessed.
+// is guessed. The shared chapter opens on the drawings of the spec's delta both variants share (spec
+// 2026-12-09 D8): the change review's (scripts/change-review.mjs before), --review or else
+// <root>/.grimoire/changes/<id>/before.json, each today then with the change, as html scenes.
 
 /** Video in's chapters, in order (spec D8). */
 const IN_CHAPTERS = [
@@ -5031,6 +5206,10 @@ const IN_SHOWN = 8
 /** Stills scenes a chapter shows at most (two screens each), and clips after them. */
 const IN_PAIRS = 3
 const IN_CLIPS = 2
+/** Drawings the shared chapter shows at most, two beats each; the rest are rows. */
+const IN_DRAWINGS = 4
+/** What video in's today beat says when nothing of a drawing is there today. */
+const IN_NONE = { caption: 'today', text: 'None of it is there today: the change adds all of it.' }
 /** One-way doors shown as decision scenes, at most (spec D8). */
 const IN_DOORS = 3
 const IN_ROW_TEXT = 80
@@ -5350,7 +5529,8 @@ function inFacts(read
   const capTok = inNum(caps?.maxOutputTokens)
   item('ask', 'cap', capMin !== null && capTok !== null ? `Each variant capped at ${minutesStat(capMin).value} ${minutesStat(capMin).unit} and ${tokensStat(capTok).value}${tokensStat(capTok).unit ?? ''} output tokens` : 'The cap is not recorded', { from: 'prototype.json' })
 
-  // what A and B share: what a source settled
+  // what A and B share: the spec's drawings, then what a source settled
+  for (const d of read.drawings ?? []) item('shared', d.drawing ? 'drawing' : 'no-drawing', d.text, { detail: d.detail, missing: d.missing, from: d.from, ...(d.drawing ? { drawing: d.drawing } : {}) })
   for (const d of sourced) item('shared', d.kind, `${d.question} → ${d.answer}`, { decision: d.id, detail: inSourceLine(d), from: `decisions.json#${d.id}` })
 
   // each variant: how far it got, its recommendations (B: its runner-ups), its screens
@@ -5446,7 +5626,7 @@ function inFacts(read
     repo,
     base,
     folder: shownPath(read.dir, read.root),
-    read: { prototype: read.prototype !== null, decisions: decisions.length, specs: read.specRead, journals: read.journals, sigma: read.sigma },
+    read: { prototype: read.prototype !== null, decisions: decisions.length, specs: read.specRead, journals: read.journals, sigma: read.sigma, review: read.review ?? null },
     missing,
     decisions: { total: decisions.length, sourced: sourced.length, recommendations: recs.length, oneWay: doors.length, kinds },
     variants,
@@ -5464,9 +5644,10 @@ const IN_MARK = {
   alone: 'other', both: 'done', differs: 'other', 'only-a': 'extra', 'only-b': 'extra',
   none: 'done', 'one-way': 'stop',
   basis: 'done', 'no-basis': 'missing', risk: 'hard', 'out-of-scope': 'missing', slice: 'extra',
+  drawing: 'other', 'no-drawing': 'missing',
 }
 const inMarkOf = (i, facts) => {
-  if (i.group === 'shared') return 'done'
+  if (i.group === 'shared') return IN_MARK[i.kind] === undefined || i.decision ? 'done' : IN_MARK[i.kind]
   if (i.kind !== 'progress') return IN_MARK[i.kind] ?? 'other'
   const variant = facts.variants[i.group]
   if (!variant || variant.built === null) return 'missing'
@@ -5475,7 +5656,7 @@ const inMarkOf = (i, facts) => {
 }
 
 /** The storyboard of video in, and where each item shows (its scene's id); the rest of a group is on the review page only. */
-function inStoryboard(facts) {
+function inStoryboard(facts, svgs = new Map()) {
   const placed = {}
   const of = (g) => facts.items.filter((i) => i.group === g)
   const words = { say: '' }
@@ -5592,8 +5773,20 @@ function inStoryboard(facts) {
           { kind: 'stats', id: 'summary-decisions', ...persona('summary'), ...words, label: '', heading: '', items: [stat(String(d.total), 'decisions', 'slate'), stat(String(d.sourced), 'settled by a source', 'green'), stat(String(d.recommendations), d.recommendations === 1 ? 'recommendation' : 'recommendations', d.recommendations ? 'amber' : 'mute'), stat(String(d.oneWay), d.oneWay === 1 ? 'one-way door' : 'one-way doors', d.oneWay ? 'red' : 'mute')] },
           { kind: 'stats', id: 'summary-built', ...persona('summary'), ...words, label: '', heading: '', items: [builtStat('a'), builtStat('b')] },
         ]
-      case 'shared':
-        return of('shared').length ? status('shared', of('shared')) : [{ kind: 'status', id: 'shared-1', ...persona('shared'), ...words, label: '', heading: '', rows: [{ mark: 'missing', text: 'No decision had a source: every answer is a recommendation' }] }]
+      case 'shared': {
+        // the drawings both variants share, each today then with the change; then the rest as rows
+        const drawn = of('shared')
+          .filter((i) => i.drawing)
+          .slice(0, IN_DRAWINGS)
+          .flatMap((i, n) => {
+            const beats = drawingScenes(i.drawing, (image) => svgs.get(image) ?? null, { id: `shared-draw-${n + 1}`, persona: IN_PERSONA.shared, none: IN_NONE })
+            if (beats[0]?.id) placed[i.id] = beats[0].id
+            return beats
+          })
+        const rest = of('shared').filter((i) => !placed[i.id])
+        if (rest.length) return [...drawn, ...status('shared', rest)]
+        return [...drawn, ...(facts.decisions.sourced ? [] : [{ kind: 'status', id: 'shared-1', ...persona('shared'), ...words, label: '', heading: '', rows: [{ mark: 'missing', text: 'No decision had a source: every answer is a recommendation' }] }])]
+      }
       case 'a':
       case 'b': {
         const shots = shotScenes(chapter)
@@ -5646,7 +5839,9 @@ const inWriteJson = (file, value) => {
   renameSync(`${file}.part`, file)
 }
 
-const FACTS_IN_USAGE = 'reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]'
+const FACTS_IN_USAGE = 'reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]'
+
+const IN_FLAGS = ['--prototype', '--sigma', '--review', '--root']
 
 /** `reel facts in …` (argv after `facts in`). Resolves to the exit code. */
 async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) {
@@ -5654,8 +5849,8 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]
     const value = argv[i + 1]
-    if (!['--prototype', '--sigma', '--root'].includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
-      log(`reel: ${!['--prototype', '--sigma', '--root'].includes(flag) ? `${flag} is not an option of facts in` : value === undefined || value.startsWith('--') ? `${flag} needs a value` : `${flag} is given twice`}\nusage: ${FACTS_IN_USAGE}`)
+    if (!IN_FLAGS.includes(flag) || value === undefined || value.startsWith('--') || opts[flag] !== undefined) {
+      log(`reel: ${!IN_FLAGS.includes(flag) ? `${flag} is not an option of facts in` : value === undefined || value.startsWith('--') ? `${flag} needs a value` : `${flag} is given twice`}\nusage: ${FACTS_IN_USAGE}`)
       return 2
     }
     opts[flag] = value
@@ -5674,6 +5869,11 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
   const hub = opts['--sigma'] ? resolve(cwd, opts['--sigma']) : null
   if (hub && !(existsSync(hub) && statSync(hub).isDirectory())) {
     log(`reel: --sigma ${opts['--sigma']}: no such folder`)
+    return 2
+  }
+  const review = opts['--review'] ? resolve(cwd, opts['--review']) : null
+  if (review && !(existsSync(review) && statSync(review).isFile())) {
+    log(`reel: --review ${opts['--review']}: no such file`)
     return 2
   }
   const logFile = join(dir, 'decisions.json')
@@ -5712,6 +5912,10 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
   const badBase = base === null ? inStr(prototype?.base) : null
   const screensOf = async (v, variant) => (variant === null || (hub === null && refs === null) ? null : inVariantScreens(v, variant, { hub, refs, root, base, badBase, screensDir, env }))
   const journals = journalFiles(root, env)
+  // the drawings both variants share: the spec's change review, given or where change-review.mjs leaves it
+  const reviewFile = review ?? join(root, '.grimoire', 'changes', id, 'before.json')
+  rmSync(join(out, 'drawings'), { recursive: true, force: true })
+  const drawings = existsSync(reviewFile) ? readDrawings(reviewFile, { reelDir: out, root, what: 'the review' }) : []
   const facts = inFacts({
     id,
     dir,
@@ -5724,8 +5928,10 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
     basis: billBasis(journals),
     screens: { a: await screensOf('a', a.variant), b: await screensOf('b', b.variant) },
     sigma: hub,
+    review: existsSync(reviewFile) ? shownPath(reviewFile, root) : null,
+    drawings,
   })
-  const { skeleton, placed } = inStoryboard(facts)
+  const { skeleton, placed } = inStoryboard(facts, drawingSvgs(drawings))
   const cards = inCards(facts, skeleton, placed)
   mkdirSync(out, { recursive: true })
   inWriteJson(join(out, 'facts.json'), facts)
@@ -5735,6 +5941,7 @@ async function factsInMain(argv, { cwd = process.cwd(), env = process.env, log =
   console.log(`reel: wrote facts.json, skeleton.json and cards.json to ${out}: ${facts.items.length} items, ${skeleton.chapters.length} chapters, ${scenes} scenes`)
   for (const m of facts.missing) console.log(`reel: missing: ${m.what}: ${m.why}`)
   for (const i of facts.items.filter((x) => x.kind === 'no-screens' && x.missing)) console.log(`reel: screens: ${i.text}: ${i.missing}`)
+  for (const i of facts.items.filter((x) => (x.kind === 'drawing' || x.kind === 'no-drawing') && x.missing)) console.log(`reel: drawings: ${i.text}: ${i.missing}`)
   return 0
 }
 
@@ -6017,12 +6224,34 @@ async function filmMain(argv, deps) {
 // and `points`, in the slots the skeleton has (it may leave an optional one out, never add one).
 // Every other field is data, from files: a changed number, mark, row or clip, a dropped or added
 // scene or chapter, or a new order is refused with its path, so no number in a video is invented.
+// The brief's word limits hold here too (narrate.md): a `say` of at most 35 words, a `heading` of 8
+// and a `label` of 3; one word more is refused with its path, as a narration change is.
 // The storyboard must then hold as a reel (a word left empty is refused there).
 // Exit 0 when it holds, 1 when it is refused (each path on stderr), 2 on a bad call or a file that
 // does not read as JSON.
 
 /** The fields a narrator writes, on a scene. Everywhere else (a row's text, a stat's label) is data. */
 const NARRATOR_WORDS = ['say', 'heading', 'sub', 'label', 'points']
+
+/** The brief's word limits (skills/factory/narrate.md, skills/orchestrate/narrate.md): the most words each slot holds, and what it is called. */
+const WORD_LIMITS = { say: { most: 35, what: 'a line' }, heading: { most: 8, what: 'a heading' }, label: { most: 3, what: 'a label' } }
+
+/** What parts words: whitespace, or a dash that is not a hyphen (`a—b` is two words, `well-known` one). */
+const WORD_BREAK = /\s+|(?:(?![-\u2010\u2011])\p{Pd})+/u
+/** A script written without spaces: each of its characters is said as a word, or near enough to one. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/gu
+
+/**
+ * The words of a text, as a voice says them. Whitespace and a dash between words part them; a part
+ * counts when it holds a letter or a digit (a dash alone is no word; `*so*` is one). Each character of
+ * an unspaced script (Han, Hiragana, Katakana, Hangul, Thai) is a word, and the rest of its part one more.
+ */
+const wordCount = (text) =>
+  text.split(WORD_BREAK).reduce((n, part) => {
+    const unspaced = part.match(UNSPACED)?.length ?? 0
+    const rest = part.replace(UNSPACED, '').replace(/\u30fc/g, '')
+    return n + unspaced + (/[\p{L}\p{N}]/u.test(rest) ? 1 : 0)
+  }, 0)
 
 const isPlain = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
 const shown = (v) => (v === undefined ? 'nothing' : JSON.stringify(v))
@@ -6096,6 +6325,17 @@ function narratedChanges(skeleton, narrated) {
       dataChanges(data(a), data(b), sat, out)
     }
   }
+  nowChapters.forEach((chapter, c) => {
+    const scenes = isPlain(chapter) && Array.isArray(chapter.scenes) ? chapter.scenes : []
+    scenes.forEach((scene, s) => {
+      if (!isPlain(scene)) return
+      for (const [key, limit] of Object.entries(WORD_LIMITS)) {
+        const text = scene[key]
+        const n = typeof text === 'string' ? wordCount(text) : 0
+        if (n > limit.most) out.push(`chapters[${c}].scenes[${s}].${key}: ${n} words, over the ${limit.most} ${limit.what} holds`)
+      }
+    })
+  })
   const paths = out.map((line) => line.replace(/^\./, ''))
   return [...paths, ...checkReel(narrated).problems]
 }
@@ -6150,7 +6390,11 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
 //                                     `transcript`: [{ text, start, end, chapter, persona }], each sentence
 //                                     the report times (a scene's `parts`), else its scene's `say` at its
 //                                     start, to its end; `thumbs`: the thumbnail sheet's address and layout
-//                                     { url, every, width, height, columns, rows, count }, or null
+//                                     { url, every, width, height, columns, rows, count }, or null;
+//                                     and `pictures`, from its screen, pair or drawing (else []):
+//                                     [{ kind, label, url, alt, missing }], url null when it is not there
+//   GET  /api/reels/<id>/pictures/<file…>  a picture of the reel (PNG, JPEG, SVG), inside its own folder
+//                                     only: anything else, or a file that leaves it, is a 404
 //   GET  /reels/<id>/<file>           a reel's MP4 (HTTP Range: 206, so a <video> can seek), image (its
 //                                     thumbnail sheet too) or JSON
 //   POST /api/reels/<id>/notes        { text, chapter?, card?, moment? } → 201 { note, notes }
@@ -6166,7 +6410,8 @@ function narratedMain(argv, { log = (line) => process.stderr.write(`${line}\n`) 
 // neither post nor read. No CORS header is ever sent.
 // What it reaches: the reels folder only. A path's segments are decoded one by one; `.`, `..`, a
 // slash or a backslash inside one is refused, and so is any file whose real path (symlinks resolved)
-// leaves the folder's real path. Only MP4s, images and JSON are served from it.
+// leaves the folder's real path. Only MP4s, images and JSON are served from it, and a reel's pictures
+// under /api/reels/<id>/pictures/ (an SVG with a policy that runs nothing and loads nothing).
 // How it writes: one writer per process, one write after the other, each reading notes.json afresh,
 // writing notes.json.<pid>.<random>.part where no file is (a link there is never followed), then
 // renaming it over notes.json. A notes.json that does not parse, or holds 2000 notes, is not written.
@@ -6184,6 +6429,10 @@ const SERVE_SITE = join(dirname(fileURLToPath(import.meta.url)), 'site')
 
 /** What a reel's folder serves, by extension: no page, no script. */
 const SERVE_TYPES = { '.mp4': 'video/mp4', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.json': 'application/json; charset=utf-8' }
+/** A reel's pictures, as a card shows them: screens and drawings. */
+const SERVE_PICTURE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml' }
+/** A picture is shown, never run: an SVG opened on its own still loads nothing and runs nothing. */
+const SERVE_PICTURE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 const SERVE_SITE_TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }
 
 /** The page may load its own files only. */
@@ -6221,6 +6470,55 @@ const serveNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 /** A whole number above 0, else null. */
 const serveCount = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null)
 const serveInside = (real, base) => real === base || real.startsWith(base + sep)
+
+/**
+ * A picture of a reel's folder (`dir`, a real path): its real path, or null when `rel` is no plain
+ * relative path (segments of letters, digits, ".", "_" and "-", none "." or ".."), is not there, is no
+ * file, is no picture, or leaves the folder.
+ */
+function servePictureFile(dir, rel) {
+  const parts = typeof rel === 'string' ? rel.split('/') : [...rel]
+  if (parts.length === 0 || parts.some((x) => !/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(x))) return null
+  const file = join(dir, ...parts)
+  if (!SERVE_PICTURE_TYPES[extname(file).toLowerCase()] || !existsSync(file)) return null
+  const real = realpathSync(file)
+  return serveInside(real, dir) && real !== dir && SERVE_PICTURE_TYPES[extname(real).toLowerCase()] && statSync(real).isFile() ? real : null
+}
+
+/**
+ * A card's pictures, from what cards.json holds: video out's screen (before and after), video in's
+ * screen, a pair (A and B), or a drawing (today and with the change). A card with none has none.
+ */
+function servePicturesOf(card, dir, id) {
+  const out = []
+  const add = (kind, label, rel, alt) => {
+    const path = serveStr(rel)
+    if (path === null) return
+    const file = servePictureFile(dir, path)
+    out.push({ kind, label, alt, url: file ? `/api/reels/${encodeURIComponent(id)}/pictures/${path.split('/').map(encodeURIComponent).join('/')}` : null, missing: file ? null : `${path} is not in the reel's folder` })
+  }
+  const shotName = (s) => [serveStr(s.title), serveStr(s.platform)].filter((x) => x !== null).join(' · ') || 'A screen'
+  if (serveIsObject(card.screen)) {
+    const s = card.screen
+    const name = shotName(s)
+    if ('after' in s) {
+      add('screen', 'Before', s.before, `${name}, before`)
+      add('screen', 'After', s.after, `${name}, after`)
+    } else add('screen', name, s.image, name)
+  }
+  if (serveIsObject(card.pair) && serveIsObject(card.pair.a) && serveIsObject(card.pair.b)) {
+    add('screen', `A: ${shotName(card.pair.a)}`, card.pair.a.image, `A: ${shotName(card.pair.a)}`)
+    add('screen', `B: ${shotName(card.pair.b)}`, card.pair.b.image, `B: ${shotName(card.pair.b)}`)
+  }
+  if (serveIsObject(card.drawing)) {
+    for (const form of [card.drawing.today, card.drawing.change]) {
+      if (!serveIsObject(form)) continue
+      const title = serveStr(form.title) ?? card.text
+      add('drawing', title, form.image, serveStr(form.alt) ?? title)
+    }
+  }
+  return out
+}
 
 /** A file of a reel's folder (`dir`, a real path), or false when it is not there or its real path leaves the folder. */
 const serveOwnFile = (dir, name) => existsSync(join(dir, name)) && serveInside(realpathSync(join(dir, name)), dir)
@@ -6390,7 +6688,8 @@ function serveReelView(dir, id) {
         ...span,
         cards: c.cards.map((card) => {
           const scene = card.path ? scenes.find((s) => s.scene === card.path) : undefined
-          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card) }
+          // `pictures` is always this server's own: one typed into cards.json never passes through
+          return { ...card, at: serveNum(scene?.settled) ?? serveNum(scene?.start) ?? span.start, keepable: serveKeepable(card), pictures: servePicturesOf(card, dir, id) }
         }),
       }
     }),
@@ -6709,6 +7008,15 @@ async function serveReels({ root, port = 0, log = () => {}, suffix = () => rando
         if (!reading) return send(res, 405, { error: 'GET' }, method)
         return send(res, 200, serveReelView(reelDir(b), b), method)
       }
+      if (b !== undefined && c === 'pictures' && parts.length >= 5) {
+        if (!reading) return send(res, 405, { error: 'GET' }, method)
+        const file = servePictureFile(reelDir(b), parts.slice(4))
+        if (file === null) return send(res, 404, { error: "not found: a reel serves the pictures in its own folder only" }, method)
+        const body = readFileSync(file)
+        const type = SERVE_PICTURE_TYPES[extname(file).toLowerCase()]
+        res.writeHead(200, headers(type, { 'content-length': body.length, ...(type === 'image/svg+xml' ? { 'content-security-policy': SERVE_PICTURE_CSP } : {}) }))
+        return res.end(method === 'HEAD' ? undefined : body)
+      }
       if (b !== undefined && parts.length === 4 && (c === 'notes' || c === 'choices')) {
         if (method !== 'POST') return send(res, 405, { error: 'POST' }, method)
         const dir = reelDir(b)
@@ -6844,13 +7152,14 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        --sigma, its screens come from Sigma's recapture on the run branch (sigma-screens.ts), after
 //        the wait on the machine and on Sigma's gate lock.
 //
-//  node tools/reel/reel.mjs facts in --prototype <dir> [--sigma <hub>] [--root <dir>]
+//  node tools/reel/reel.mjs facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]
 //      → video in's facts.json, skeleton.json and cards.json, from a prototype folder (facts-in.ts). With
 //        --sigma, each variant's screens come from its own worktree: `sigma states` and the board its
 //        capture left there, never a capture of its own.
 //
 //  node tools/reel/reel.mjs narrated <skeleton.json> <reel.json>
-//      → the narrator's storyboard checked against its skeleton: only the words may change (narrated.ts).
+//      → the narrator's storyboard checked against its skeleton: only the words may change, each within
+//        the brief's length (narrated.ts).
 //
 //  node tools/reel/reel.mjs look --catalog <catalog.json> [--root <repo>] [--name <name>] [--out <look.json>]
 //      → an app's look from its Sigma catalog (spec D14, look.ts): the scene tokens, the contrast floor
@@ -6887,6 +7196,8 @@ export {
   CURSOR_AFTER,
   CURSOR_MOVE,
   DEFAULT_PERSONAS,
+  DRAWING_CSS,
+  OUT_DRAWINGS,
   FPS,
   GRIMOIRE_LOOK,
   HEADING_AT,
@@ -6935,6 +7246,7 @@ export {
   inPlace,
   killNow,
   layout,
+  lightForm,
   lchOf,
   lineKey,
   lookCss,
@@ -6958,11 +7270,12 @@ export {
   voiceCacheDir,
   voiceScenes,
   wavSeconds,
+  wordCount,
   wordTimes,
 }
 export { checkTools, engineId, parseSsim, readPinned, toolVersions, toolsFile, verdictLine }
 
-const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel facts in --prototype <dir> [--sigma <hub>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
+const USAGE = `usage: reel render <reel.json> <out.mp4> [--look <look.json>]\n       reel walk <walk.json> <out.mp4>\n       ${FILM_USAGE}\n       reel check\n       reel facts out --run <run dir> [--recap <recap.json>] [--root <dir>] [--sigma <hub>]\n       reel facts in --prototype <dir> [--sigma <hub>] [--review <before.json>] [--root <dir>]\n       reel narrated <skeleton.json> <reel.json>\n       ${SERVE_USAGE}\n       ${LOOK_USAGE}`
 const THREADS = '4' // FFmpeg's threads: the machine is shared
 
 const stderrLog = (line) => process.stderr.write(`${line}\n`)
@@ -7520,4 +7833,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 ebe4d75e87723c6aa3dde709457112f8f39136165cc2e3134bf7a371285a0474 · body 1dc8887cf46f443e978cb6fffa29bcb624e5ed1dacd4c54e31371009de512875 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 72d298e42c8abf9040c1289cccf49c9a8f94c1d3427cca5154f938a2c59166df · body 1c9f6eb1ec1eb24cb7e07c99cff3dc16cc291cbd9f30d85e36dde2b10e57664e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

@@ -1,0 +1,8 @@
+{"seq":1,"type":"run.start","at":"2026-12-11T09:00:00Z","attempt":1,"project":"acme/ledger#21","mode":"execute","knobs":{"maxCost":2000000}}
+{"seq":2,"type":"route","at":"2026-12-11T09:00:30Z","attempt":1,"task":"#22","repo":"ledger","agent":"ledger-engineer","model":"sonnet"}
+{"seq":3,"type":"dispatch","at":"2026-12-11T09:00:30Z","attempt":1,"task":"#22","repo":"ledger","agent":"ledger-engineer","model":"sonnet","cycle":1}
+{"seq":4,"type":"review","at":"2026-12-11T09:12:00Z","attempt":1,"task":"#22","stage":"spec","persona":"Spec Hawk","verdict":"PASS","gating":0,"advisory":0,"round":0}
+{"seq":5,"type":"settle","at":"2026-12-11T09:12:00Z","attempt":1,"task":"#22","repo":"ledger","status":"DONE_PENDING_GATE"}
+{"seq":6,"type":"gate","at":"2026-12-11T09:18:00Z","attempt":1,"repo":"ledger","status":"DONE"}
+{"seq":7,"type":"ship","at":"2026-12-11T09:18:05Z","attempt":1,"repo":"ledger","mode":"land","pushed":true,"prUrl":"https://github.com/acme/ledger/pull/23","draft":false}
+{"seq":8,"type":"run.end","at":"2026-12-11T09:18:10Z","attempt":1,"status":"done","done":1,"failed":0,"blocked":0,"prs":1}

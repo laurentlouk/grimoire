@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 60" width="240" height="60" role="img" aria-label="shop: today"><style>svg{--ink:#1d1d1f}
+@media (prefers-color-scheme: dark){svg{--ink:#ececf1}}
+text{fill:var(--ink)}</style><g data-id="orders"><text x="12" y="40">Orders</text></g></svg>
