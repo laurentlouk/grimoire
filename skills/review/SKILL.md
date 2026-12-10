@@ -148,7 +148,7 @@ A repository may opt in with `autoMerge` on its `repos[]` entry in `grimoire.con
 
 It is off when absent or `false`. `setup` asks the user, and never turns it on by itself.
 
-Under it, queue the merge with `gh pr merge <url> --auto --squash`, and only when all of these hold:
+Under it, queue the merge with `gh pr merge <url> --auto --<method>`, the repo's `mergeMethod` (`squash` by default), and only when all of these hold:
 
 - the review passed with no blocker or major left;
 - every thread is resolved;
@@ -160,3 +160,5 @@ GitHub then merges once those checks pass, and never before.
 - Never merge without `--auto`.
 - Never merge on a forge or repository without required checks. Say so instead, and leave it for a person.
 - Report in the PR and to the user that the merge was queued.
+
+The build loop does the same at the end of a run for a repository with `"all"`, on its ready PR (orchestrate's `autoMerge` result). Under `"explore"` it queues nothing.

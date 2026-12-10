@@ -33,6 +33,7 @@ Personas (review lenses) live in `../personas/<id>.md`.
 | `integrate.md` | lane → run-branch merge | cheap |
 | `gate.md` | the repo's gate command + PR (title and body) | sonnet |
 | `ship.md` | after a landing: push the landed SHA (fast-forward, own worktree), open or update the draft PR; on a halt, the status comment; after a green gate, the seal; before the gate, the SYNC of the design's delta into the run branch | haiku |
+| `automerge.md` | at a run's end, for a repo that opted in (`autoMerge: "all"`): queue `gh pr merge --auto` on its ready PR, after the script's own checks | haiku |
 | `env.md` | environment checks: run the fixed script, report each `CHECK` line, run nothing else | haiku |
 | `replan.md` | adaptive re-planner | opus |
 | `journal.md` | one chunk of the decision log (runs a fixed script) | haiku |

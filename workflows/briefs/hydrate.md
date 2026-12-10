@@ -22,7 +22,7 @@ Declaring `files` well is what buys parallelism. Tasks whose declared files are 
 
 ## Deploy ordering is not a deferral
 
-Deploy-ordering language in an issue ("the service must ship before the client", "blocked until X is deployed") constrains MERGE ORDER, never the build. This run stops at PRs, so:
+Deploy-ordering language in an issue ("the service must ship before the client", "blocked until X is deployed") constrains MERGE ORDER, never the build. This run stops at PRs (a repo that opted into auto-merge merges once its own CI passes, whatever the order), so:
 
 - BUILD such an issue anyway. Test it at its own seams: mocks, local services, or the dependency's landed run branch.
 - Carry the ordering constraint into `successCriteria`, so the PR body states it loudly.

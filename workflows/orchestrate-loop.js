@@ -19,7 +19,7 @@
 export const meta = {
   name: 'orchestrate-loop',
   description:
-    'OPTIONAL adaptive build LOOP: run the `implement` ⇄ `review` half of the design pipeline unattended over a FULL tracker project from `to-issues` — dispatching one owning agent per repo (implement) and a diverse-lens review panel SPLIT BY SCOPE: per task, spec review + a build-safety core (adversarial QA, + data-integrity on backend/infra repos) gates whether dependents may build on the change; once per repo, AT PROJECT END (one final wave, all repos in parallel), a TERMINAL quality sweep (SRE · human-interface · a11y · privacy · store review) reviews the whole integrated run branch, then the repo\'s own gate command + PR — the expensive gates are paid exactly ONCE, on the final tree, never while implementation runs. Scheduling is CONTINUOUS and dependsOn-driven, straight from the tickets: an issue dispatches the MOMENT everything blocking it has landed — no wave barrier, so a slow task in one repo never idles ready dependents elsewhere — parallel across repos AND within a repo when declared files are disjoint (worktree lanes merged by a serialized integrate step, up to maxPerRepo in flight); ready order is slice, then transitive downstream unlocked (critical path), never a barrier. Parsing is two-phase so any project size fits — a lightweight slice INDEX up front, then per-cycle just-in-time hydration; issues already done/canceled in the tracker are absorbed, so re-invoking resumes. The first review of a stage is always its full panel; after a fix, a cheap GUARD verifies the fix diff against the blocking findings and either passes the stage (no panel re-run) or triggers a full re-review. When failures leave work blocked it RE-PLANS from the current state (A* from where we are, not a restart) — failures become learning. Hydration doubles as the SELECTOR (agent × model per task, validated against the roster, escalated to opus on repeated fixes or a replan after a code failure); a cheap PRECHECK stops an unreviewable diff before the panel, and a VERIFIER checks each blocking finding against the code before it buys a fix. Every decision is written to a local DECISION JOURNAL (chunked, receipt-checked, with a resume checkpoint) that /grimoire:logs renders; a run-level output-token cap and optional tracker claims make unattended runs safer. LEARNS across runs: loads harness + per-agent memory and prior run ledgers at start, pastes each agent\'s memory into its brief, writes a run ledger at the end, and hands back the learning step (the `crystallize` skill, built from the run\'s own logs) for the orchestrate skill to launch once the run has returned: it patches/creates skills, adds memory facts and syncs docs in ONE reviewable PR. REQUIRES the design half\'s three artifacts — {specPath} (roast), {planPath} (to-plan), {project} (to-issues) — plus {repos} (the repo/agent/gate config), and refuses to start when any is missing. Stops at PRs — merge and deploy stay manual.',
+    'OPTIONAL adaptive build LOOP: run the `implement` ⇄ `review` half of the design pipeline unattended over a FULL tracker project from `to-issues` — dispatching one owning agent per repo (implement) and a diverse-lens review panel SPLIT BY SCOPE: per task, spec review + a build-safety core (adversarial QA, + data-integrity on backend/infra repos) gates whether dependents may build on the change; once per repo, AT PROJECT END (one final wave, all repos in parallel), a TERMINAL quality sweep (SRE · human-interface · a11y · privacy · store review) reviews the whole integrated run branch, then the repo\'s own gate command + PR — the expensive gates are paid exactly ONCE, on the final tree, never while implementation runs. Scheduling is CONTINUOUS and dependsOn-driven, straight from the tickets: an issue dispatches the MOMENT everything blocking it has landed — no wave barrier, so a slow task in one repo never idles ready dependents elsewhere — parallel across repos AND within a repo when declared files are disjoint (worktree lanes merged by a serialized integrate step, up to maxPerRepo in flight); ready order is slice, then transitive downstream unlocked (critical path), never a barrier. Parsing is two-phase so any project size fits — a lightweight slice INDEX up front, then per-cycle just-in-time hydration; issues already done/canceled in the tracker are absorbed, so re-invoking resumes. The first review of a stage is always its full panel; after a fix, a cheap GUARD verifies the fix diff against the blocking findings and either passes the stage (no panel re-run) or triggers a full re-review. When failures leave work blocked it RE-PLANS from the current state (A* from where we are, not a restart) — failures become learning. Hydration doubles as the SELECTOR (agent × model per task, validated against the roster, escalated to opus on repeated fixes or a replan after a code failure); a cheap PRECHECK stops an unreviewable diff before the panel, and a VERIFIER checks each blocking finding against the code before it buys a fix. Every decision is written to a local DECISION JOURNAL (chunked, receipt-checked, with a resume checkpoint) that /grimoire:logs renders; a run-level output-token cap and optional tracker claims make unattended runs safer. LEARNS across runs: loads harness + per-agent memory and prior run ledgers at start, pastes each agent\'s memory into its brief, writes a run ledger at the end, and hands back the learning step (the `crystallize` skill, built from the run\'s own logs) for the orchestrate skill to launch once the run has returned: it patches/creates skills, adds memory facts and syncs docs in ONE reviewable PR. REQUIRES the design half\'s three artifacts — {specPath} (roast), {planPath} (to-plan), {project} (to-issues) — plus {repos} (the repo/agent/gate config), and refuses to start when any is missing. Stops at PRs — merge and deploy stay manual, unless a repo opts into auto-merge (repos[].autoMerge: "all"): at the run\'s end the loop then queues `gh pr merge --auto` on its ready PR, and GitHub merges it once the base branch\'s required checks pass.',
   whenToUse:
     'After the FULL design half has run (`roast` → spec, `to-plan` → plan, `to-issues` → slice-tagged issues): execute the WHOLE project start to finish with your repo agents (implement + scoped review panel: per-task build-safety core, per-repo terminal sweep), scheduled by the tickets\' own dependsOn links — parallel where the tickets allow, waiting where they block — instead of running `implement`/`review` by hand. When failures leave work blocked it adaptively re-plans from the current state rather than looping the original plan. The design half stays interactive, and its three artifacts are REQUIRED inputs ({specPath, planPath, project}), alongside {repos}. PREVIEWS BY DEFAULT — pass {execute:true} to dispatch implementers. Heavy mode; stops at PRs.',
   phases: [
@@ -29,7 +29,7 @@ export const meta = {
     { title: 'Quality review', detail: 'per-task build-safety core (adversarial QA, + data-integrity on backend/infra repos), in parallel' },
     { title: 'Terminal review', detail: 'once per repo AT PROJECT END (one final wave, repos in parallel): SRE · human-interface · a11y · privacy · store review sweep the whole integrated run branch, then the repo gate + PR' },
     { title: 'Replan', detail: 'when failures leave work blocked, re-run A* from the current state → revised tasks or HALT' },
-    { title: 'Final pass', detail: 'the optional cross-repo contract check' },
+    { title: 'Final pass', detail: 'the optional cross-repo contract check, then the opt-in auto-merge: `gh pr merge --auto` on the ready PR of each repo with autoMerge "all"' },
     { title: 'Crystallize', detail: 'execute runs only: write the run ledger, then — when PRs exist — the crystallize skill turns the PRs + review threads + ledger into skill patches, memory facts and doc syncs, in ONE PR for review' },
   ],
 }
@@ -2642,6 +2642,17 @@ const PRINTED = {
       ...printedDelta(out),
     }
   },
+  automerge: (out) => {
+    const m = /^AUTOMERGE ok=(\d)(.*)$/m.exec(out)
+    const rest = m ? m[2] : ''
+    return {
+      queuedOk: !!m && m[1] === '1' && /\bqueued=1\b/.test(rest),
+      mergedOk: !!m && m[1] === '1' && /\bmerged=1\b/.test(rest),
+      head: (/\bhead=([0-9a-f]{40})\b/.exec(rest) || [])[1] || '',
+      ...(m && m[1] === '0' ? { failedStep: (/\bstep=(\S+)/.exec(rest) || [])[1] || '' } : {}),
+      detail: m ? printedUnder(out, /^AUTOMERGE ok=/) : '',
+    }
+  },
   sync: (out) => ({ line: (/^(SYNC .*)$/m.exec(out) || [])[1] || '', detail: printedUnder(out, /^SYNC /) }),
   env: (out) => {
     const L = out.split('\n')
@@ -2975,6 +2986,65 @@ The script — run it ONCE, VERBATIM, in one Bash call ${fromRoot()}, with the B
 
 \`\`\`bash
 ${[...(ROOT ? [rootCd()] : []), ...H, withShipLock(SHIP_LOCK_PARTS, L.join('\n'))].join('\n')}
+\`\`\``
+}
+
+// The auto-merge of a repo that opted in (autoMerge: 'all'), at the run's end: `gh pr merge --auto` on its
+// ready PR, so GitHub merges it once the base branch's required checks pass, never before. It checks
+// first, and queues nothing unless all hold: the PR is open, out of draft and the run branch's; its head
+// is the commit the gate certified (`head`), or the seal's delta commit on top of it (`deltaHead`); the
+// base branch requires at least one CI check (a ruleset or classic protection: without one, GitHub would
+// merge at once). The merge is pinned to the head it checked (--match-head-commit). It pushes nothing.
+function autoMergePrompt(repo, prUrl, head, deltaHead, method) {
+  const jqView = '"\\(.state) \\(.isDraft) \\(.headRefName) \\(.headRefOid) \\(.baseRefName)"'
+  const jqRules = '[.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // []) | length] | add // 0'
+  const jqClassic = '((.contexts // []) + [(.checks // [])[] | .context]) | unique | length'
+  const jqAfter = '"\\(.state) \\(.autoMergeRequest != null)"'
+  const L = [
+    ...(ROOT ? [rootCd()] : []),
+    'set -u',
+    `DL=\${GRIMOIRE_SHIP_DEADLINE:-${SHIP_DEADLINE_SEC}}; case "$DL" in ''|*[!0-9]*) DL=${SHIP_DEADLINE_SEC} ;; esac`,
+    'GH_PROMPT_DISABLED=1; export GH_PROMPT_DISABLED',
+    LOCK_NOW_FN,
+    SHIP_HELPERS,
+    `T0=$(now); P=${shq(repoPath(repo))}; U=${shq(str(prUrl))}; B=${shq(runBranchFor(repo))}; H=${shq(str(head))}; D=${shq(str(deltaHead))}; M=${shq(method)}; O=$(mktemp); V=; HO=`,
+    `# 1 · the PR as GitHub has it: open, out of draft, the run branch's, at the certified head`,
+    'if ! command -v gh >/dev/null 2>&1; then echo "AUTOMERGE ok=0 url=$U step=gh"',
+    `elif ! V=$( (cdir "$P" && to 30 gh pr view "$U" --json state,isDraft,headRefName,headRefOid,baseRefName --jq ${shq(jqView)}) 2>"$O"); then echo "AUTOMERGE ok=0 url=$U step=view"; tail -n 5 "$O"`,
+    'else',
+    '  ST=${V%% *}; V=${V#* }; DR=${V%% *}; V=${V#* }; HR=${V%% *}; V=${V#* }; HO=${V%% *}; BR=${V#* }',
+    '  HOK=0; [ -n "$H" ] && case "$HO" in "$H"*) HOK=1 ;; esac; [ -n "$D" ] && case "$HO" in "$D"*) HOK=1 ;; esac',
+    '  if [ "$ST" != OPEN ]; then echo "AUTOMERGE ok=0 url=$U step=state"',
+    '  elif [ "$DR" != false ]; then echo "AUTOMERGE ok=0 url=$U step=draft"',
+    '  elif [ "$HR" != "$B" ]; then echo "AUTOMERGE ok=0 url=$U step=foreign"',
+    '  elif [ "$HOK" != 1 ]; then echo "AUTOMERGE ok=0 url=$U step=head"',
+    '  else',
+    `    # 2 · the base branch requires CI: a ruleset's required checks, else classic protection's`,
+    `    RC=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/rules/branches/$BR" --jq ${shq(jqRules)}) 2>/dev/null) || RC=0`,
+    "    case \"$RC\" in ''|*[!0-9]*) RC=0 ;; esac",
+    `    if [ "$RC" = 0 ]; then RC=$( (cdir "$P" && to 30 gh api "repos/{owner}/{repo}/branches/$BR/protection/required_status_checks" --jq ${shq(jqClassic)}) 2>/dev/null) || RC=0; case "$RC" in ''|*[!0-9]*) RC=0 ;; esac; fi`,
+    '    if [ "$RC" = 0 ]; then echo "AUTOMERGE ok=0 url=$U step=checks"',
+    `    # 3 · queue it, pinned to the head checked above; then read what GitHub did`,
+    '    elif ! (cdir "$P" && to 60 gh pr merge "$U" --auto "--$M" --match-head-commit "$HO") >"$O" 2>&1; then echo "AUTOMERGE ok=0 url=$U step=merge"; tail -n 5 "$O"',
+    '    else',
+    `      A=$( (cdir "$P" && to 30 gh pr view "$U" --json state,autoMergeRequest --jq ${shq(jqAfter)}) 2>/dev/null) || A=`,
+    '      case "$A" in',
+    '        MERGED*) echo "AUTOMERGE ok=1 url=$U head=$HO merged=1" ;;',
+    '        "OPEN true") echo "AUTOMERGE ok=1 url=$U head=$HO queued=1" ;;',
+    '        *) echo "AUTOMERGE ok=0 url=$U step=verify"; echo "the PR reads \\"$A\\" after gh pr merge --auto" ;;',
+    '      esac',
+    '    fi',
+    '  fi',
+    'fi',
+    'rm -f "$O"',
+  ]
+  return `${brief('automerge')}- Repo \`${repo}\` · checkout \`${repoPath(repo)}\` · run branch \`${runBranchFor(repo)}\` · merge method \`${method}\`
+- Mode: **auto-merge** — the repository opted in (\`autoMerge: "all"\`). The script queues the merge of its ready PR with \`gh pr merge --auto\`, so GitHub merges it once the base branch's required checks pass, never before. It refuses on its own when the base branch requires no check, when the PR is a draft or another branch's, or when its head is not the commit the gate certified.
+
+The script — run it ONCE, VERBATIM, in one Bash call ${fromRoot()}, with the Bash tool's timeout at its maximum (600000 ms): it stops itself within ${Math.round(SHIP_DEADLINE_SEC / 60)} minutes. ${PRINTED_REPLY}
+
+\`\`\`bash
+${L.join('\n')}
 \`\`\``
 }
 
@@ -4351,9 +4421,25 @@ const refName = (v, where) => {
   return null
 }
 const RUN_BRANCH_OPT = refName(opts.runBranch, 'runBranch')
+// Auto-merge, opt-in per repository (repos[].autoMerge, as the review skill reads it): false (off),
+// 'explore' (the review skill's, for explore fix PRs: the loop opens none) or 'all' (the loop queues
+// the merge of the repo's ready PR at the run's end). repos[].mergeMethod: the method it queues.
+const autoMergeOpt = (v, where) => {
+  if (v === undefined || v === false) return false
+  if (v === 'explore' || v === 'all') return v
+  log(`⚠ ${where} ${JSON.stringify(v)} is not one of false | explore | all — auto-merge stays off`)
+  return false
+}
+const MERGE_METHODS = ['merge', 'squash', 'rebase']
+const mergeMethodOpt = (v, where) => {
+  if (v === undefined) return 'squash'
+  if (MERGE_METHODS.includes(v)) return v
+  log(`⚠ ${where} ${JSON.stringify(v)} is not one of ${MERGE_METHODS.join(' | ')} — using 'squash'`)
+  return 'squash'
+}
 
 // ── repo configuration: the ONLY place a stack enters this workflow ──
-// [{ name, path?, agent, tags?, gate?, timeoutMin?, laneSetup?, deliver?, runBranch?, policy?, strictPaths?, check? }]
+// [{ name, path?, agent, tags?, gate?, timeoutMin?, laneSetup?, deliver?, runBranch?, policy?, strictPaths?, check?, autoMerge?, mergeMethod? }]
 const repoList = Array.isArray(opts.repos)
   ? opts.repos
       .filter((r) => r && typeof r.name === 'string' && r.name.trim() && typeof r.agent === 'string' && r.agent.trim())
@@ -4370,6 +4456,8 @@ const repoList = Array.isArray(opts.repos)
         policy: policyOpt(r.policy, `repos[${r.name.trim()}].policy`) || undefined,
         strictPaths: repoStrictPaths(r),
         check: str(r.check) ? r.check.trim() : undefined,
+        autoMerge: autoMergeOpt(r.autoMerge, `repos[${r.name.trim()}].autoMerge`),
+        mergeMethod: mergeMethodOpt(r.mergeMethod, `repos[${r.name.trim()}].mergeMethod`),
       }))
   : []
 repoConfig = new Map(repoList.map((r) => [r.name, r]))
@@ -8095,6 +8183,7 @@ function settle(r) {
 // differs (sealPrompt). Tried twice; a seal that never succeeds only costs a resume on ANOTHER machine
 // (the local run.json still holds the state), so it is logged, never a failure of the slot.
 const sealsInFlight = []
+const sealDelta = new Map() // repo → the delta commit a seal pushed on top of the gated head (the auto-merge accepts it as the PR's head)
 async function sealMarker(repo, marker) {
   if (bodyReturned) {
     log(`⚠ ${repo}: its gate returned after the run did — the PR's state marker is left unchecked (this machine's run.json holds the state)`)
@@ -8123,6 +8212,7 @@ async function sealMarker(repo, marker) {
       r = await seal(`${label}.inline`)
     }
     bookDelta(repo, delta, r, label)
+    if (r && delta && delta.mode === 'commit' && r.delta === 'ok' && asSha(r.deltaCommit)) sealDelta.set(repo, asSha(r.deltaCommit))
     if (r) {
       forgetForeignPr(shipStateOf(repo), repo, r.foreign, label)
       takePrUrl(shipStateOf(repo), repo, r.prUrl, label)
@@ -8991,7 +9081,8 @@ if (claim && claimedByRun.size) {
 phase('Final pass')
 const touched = new Set(doneTasks.map((t) => t.repo))
 let contract = null
-if (finalCheck && finalCheck.repos.every((r) => touched.has(r))) {
+const contractDue = !!finalCheck && finalCheck.repos.every((r) => touched.has(r))
+if (contractDue) {
   contract = await step('final cross-repo check', () =>
     agentT(finalCheck.prompt, {
       label: 'contract-check',
@@ -9001,6 +9092,85 @@ if (finalCheck && finalCheck.repos.every((r) => touched.has(r))) {
       schema: VERDICT_SCHEMA,
     }),
   )
+}
+
+// What still needs a human. A task that failed and was later requeued by a replan and LANDED is
+// recovered, not open work (a run once reported a task "DIED" in needsAttention after the same
+// task had landed and shipped in its PR); a terminal-slot failure is recovered once its repo
+// gated green. One entry per id: the latest attempt.
+const landedTaskIds = new Set(allResults.filter((r) => !r.gateStep && landed(r)).map((r) => r.id))
+const recoveredLater = (r) => (r.gateStep ? gateDone.has(r.repo) : landedTaskIds.has(r.id))
+const latestById = (list) => [...new Map(list.map((r) => [r.id, r])).values()]
+const openNow = () => latestById(allResults.filter((r) => !landed(r) && !recoveredLater(r) && !stillRunningIds.has(r.id)))
+
+// ═══════════════════════ 3a · auto-merge, opt-in per repository ═══════════════════════
+// A repo with `autoMerge: 'all'` whose terminal slot shipped its PR this run gets one scripted step:
+// `gh pr merge --auto` (autoMergePrompt), so GitHub merges it once the required checks pass. Held,
+// with why, while the repo has open work (a partial project is a person's call), when the cross-repo
+// check that names it did not pass, or when there is no ready PR at a known head. repo → the record:
+// {status: 'queued'|'merged', url, method, head} · {status: 'refused'|'failed', url, method, step, reason}
+// · {status: 'held', reason}.
+const autoMerge = {}
+const AUTO_MERGE_REFUSED = {
+  state: 'the PR is no longer open',
+  draft: 'the PR is still a draft',
+  foreign: "the PR is not the run branch's",
+  head: "the PR's head is not the commit the gate certified",
+  checks: 'the base branch requires no CI check, so GitHub would merge it before CI ran: require the checks, or merge it by hand',
+}
+async function queueAutoMerge(repo) {
+  const st = shipState[repo]
+  const method = (repoCfg(repo) || {}).mergeMethod || 'squash'
+  const url = st.prUrl
+  const label = `automerge:${repo}`
+  const r = await agentT(autoMergePrompt(repo, url, asSha(st.pushedHead), sealDelta.get(repo) || '', method), {
+    label,
+    phase: 'Final pass',
+    model: 'haiku',
+    effort: 'low', // runs one fixed script
+    schema: SCRIBE_SCHEMA,
+    ...mech(), // the scribe once the preflight saw it: one verbatim script
+    kind: 'ship',
+    repo,
+  }).then((x) => printedReceipt('automerge', x))
+  const step = r && str(r.failedStep)
+  const rec =
+    r && (r.queuedOk || r.mergedOk)
+      ? { status: r.mergedOk ? 'merged' : 'queued', url, method, head: r.head || asSha(st.pushedHead) }
+      : step && AUTO_MERGE_REFUSED[step]
+        ? { status: 'refused', url, method, step, reason: AUTO_MERGE_REFUSED[step] }
+        : { status: 'failed', url, method, step: step || 'none', reason: !r ? 'the auto-merge step returned nothing: queue it by hand' : str(r.detail) ? trim(recText(r.detail, 'automerge.detail', { repo }), 300) : 'the auto-merge step printed no receipt the loop can read: queue it by hand' }
+  autoMerge[repo] = rec
+  emit('automerge', { repo, ...rec })
+  if (rec.status === 'queued') log(`◎ ${label}: queued — GitHub merges ${url} once its required checks pass (${method})`)
+  else if (rec.status === 'merged') log(`◎ ${label}: merged — ${url}'s required checks had already passed (${method})`)
+  else log(`⚠ ${label}: not queued (step ${rec.step}) — ${rec.reason}: ${url} waits for a person`)
+}
+{
+  const due = []
+  for (const repo of Object.keys(repoRef).filter((n) => (repoCfg(n) || {}).autoMerge === 'all')) {
+    const st = shipState[repo]
+    const open = openNow().some((x) => x.repo === repo) || blocked.some((b) => b.repo === repo) || stillRunning.some((w) => w.repo === repo)
+    const why = !gateDone.has(repo)
+      ? 'its terminal slot did not gate it this run'
+      : open
+        ? 'work for this repository is still open'
+        : contractDue && finalCheck.repos.includes(repo) && !(contract && contract.verdict === 'PASS')
+          ? 'the cross-repo check did not pass'
+          : !(st && st.prUrl && st.draft === false)
+            ? 'the gate gave no ready PR'
+            : !asSha(st.pushedHead)
+              ? 'no pushed head is known'
+              : null
+    if (!why) { due.push(repo); continue }
+    autoMerge[repo] = { status: 'held', reason: why }
+    emit('automerge', { repo, status: 'held', reason: why })
+    log(`◎ automerge:${repo}: held — ${why}; its PR waits for a person`)
+  }
+  if (due.length) {
+    await Promise.all(sealsInFlight) // a seal may push the design's delta commit on top of the gated head
+    await Promise.all(due.map((repo) => queueAutoMerge(repo)))
+  }
 }
 
 // ═══════════════════════ 3b · crystallize — the harness learns ═══════════════════════
@@ -9018,14 +9188,6 @@ const prsNow = () => {
   return [...byRepo.values()].map((r) => ({ id: r.id, repo: r.repo, pr: r.prUrl }))
 }
 const prsOpened = prsNow()
-// What still needs a human. A task that failed and was later requeued by a replan and LANDED is
-// recovered, not open work (a run once reported a task "DIED" in needsAttention after the same
-// task had landed and shipped in its PR); a terminal-slot failure is recovered once its repo
-// gated green. One entry per id: the latest attempt.
-const landedTaskIds = new Set(allResults.filter((r) => !r.gateStep && landed(r)).map((r) => r.id))
-const recoveredLater = (r) => (r.gateStep ? gateDone.has(r.repo) : landedTaskIds.has(r.id))
-const latestById = (list) => [...new Map(list.map((r) => [r.id, r])).values()]
-const openNow = () => latestById(allResults.filter((r) => !landed(r) && !recoveredLater(r) && !stillRunningIds.has(r.id)))
 const openResults = openNow()
 const recovered = latestById(allResults.filter((r) => !landed(r) && recoveredLater(r))).map((r) => ({ id: r.id, repo: r.repo, failedAs: r.status }))
 const noteOf = (r, f) => ({ task: r.id, repo: r.repo, severity: f.severity, persona: f.persona, where: `${f.file || '?'}:${f.line || '?'}`, issue: f.issue, ...(f.harness ? { harness: true } : {}) })
@@ -9230,8 +9392,8 @@ if (execute) {
 }
 
 // ═══════════════════════════════ 4 · summary ═══════════════════════════════
-// The main session reads this and reports. Merge and deploy are deliberately NOT
-// automated. `replans`, `learnings`, and `halt` make the adaptive path auditable;
+// The main session reads this and reports. Merge and deploy are NOT automated, but for the
+// repos that opted into auto-merge (`autoMerge`, queued in 3a). `replans`, `learnings`, and `halt` make the adaptive path auditable;
 // `telemetry` makes the cost visible.
 const ok = landed
 // Advisory notes are the minor/nit findings the gate deliberately did NOT rework. They are a
@@ -9307,6 +9469,9 @@ return finalResult({
   prs: prsNow(),
   // repo → the draft PR the loop opened as tasks landed, still a draft (reviewed, ungated work)
   draftPrs,
+  // repo → what the opt-in auto-merge did with its ready PR (3a): queued / merged, refused / failed
+  // with the step and why, or held with why. Empty when no repo opted in (autoMerge: 'all').
+  autoMerge,
   // repo → {pushedHead, prUrl, draft, disabled}: what reached the remote while the run went;
   // disabled 'push' = the repo refused incremental pushes, 'pr' = its PR updates stopped
   shipped: shippedOf(),

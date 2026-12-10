@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.89.0 — the loop queues the merge of a repo that opted in: GitHub merges its PR once the required checks pass
+
+`repos[].autoMerge: "all"` was read by the `review` skill only. The loop stopped at a ready PR, so an unattended factory waited on a person for every merge. Now, at the end of a run, the loop queues `gh pr merge --auto` on the ready PR of each repository that opted in. GitHub merges it once the base branch's required checks pass, and never before.
+
+- **One scripted step per repo** (`autoMergePrompt`, brief `workflows/briefs/automerge.md`, label `automerge:<repo>`), after the seal and before the ledger. The script checks before it queues: the PR is open, out of draft and the run branch's, and its head is the commit the gate certified, or the seal's delta commit on top of it. The base branch must require at least one CI check, from a ruleset or classic protection. Otherwise it prints `AUTOMERGE ok=0 step=…` and runs no `gh pr merge`. The merge is pinned to the checked head (`--match-head-commit`).
+- **Held, with why**, while the repo has open work (a replan gave it a task that did not land), when the cross-repo check that names it did not pass, or without a ready PR at a known head.
+- **`repos[].mergeMethod`** (`merge`, `squash` or `rebase`, `squash` by default): the method queued, by the loop and by `review`.
+- **`autoMerge` in the result**: repo → queued, merged, refused, failed or held, with the step and why. `orchestrate` reports it. Each decision is journaled as an `automerge` event, which `/grimoire:logs` renders.
+- **Unknown values are named at start**: an `autoMerge` that is not `false`, `"explore"` or `"all"` stays off, and an unknown `mergeMethod` reads as `squash`.
+- **Unchanged:** off by default. `"explore"` is still the `review` skill's alone. A person merges every `crystallize` PR.
+- **Docs:** the loop's README (the repo fields, the result, the end of a run), `orchestrate`, `review`, `setup`, `land`, `factory` and the hydrate brief. PRs now merge in the order their CI finishes, so a merge-order rule between repositories needs a required check that enforces it.
+
+**Tests:** `workflows/tests/auto-merge-0890.test.mjs` (new, 63 checks) runs the engine and the real script in a git sandbox with a fake `gh`, under bash, zsh and dash. It covers the step and its order, the method, no step when off or `"explore"`, the holds (the cross-repo check, a halt, open work after a replan), a missing receipt, and each refusal: no required check, an empty required list, a draft, another branch's PR, an uncertified head, a closed PR, and a refused merge. It also covers classic protection and a PR that merges at once. The fake `gh` in `support/script-harness.mjs` learns `pr merge` and the branch rules API. `scripts/render-logs.test.mjs` gains the four kinds of `automerge` line. Each check fails on 0.88.1.
+
 ## 0.88.1 — unslop's scan stops guessing: a block comment that code leaves open is listed as unsure, for the reader to judge
 
 0.86.1 and 0.86.2 taught the scan to guess whether a `/*` that code opens and leaves open starts a block comment. Each guess fixed one input and broke another. A regex, a multi-line string or a stray `*/` could still make lines count as comments. A rule meant to stop that also hid real comments after a path, in every language with a block syntax. One line cannot tell these apart, so the scan no longer tries.

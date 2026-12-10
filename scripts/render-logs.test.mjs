@@ -304,6 +304,11 @@ try {
     { type: 'seal', repo: 'app', ok: false, already: false, step: 'view', round: 1 },
     { type: 'seal', repo: 'app', ok: true, already: false, step: null, round: 2 },
     { type: 'seal', repo: 'web', ok: true, already: true, step: null, round: 1 },
+    // the opt-in auto-merge at the run's end (0.89.0): queued, merged at once, refused, held
+    { type: 'automerge', repo: 'site', status: 'queued', url: 'https://example.invalid/pr/7', method: 'merge', head: 'b'.repeat(40) },
+    { type: 'automerge', repo: 'web', status: 'merged', url: 'https://example.invalid/pr/9', method: 'squash', head: 'c'.repeat(40) },
+    { type: 'automerge', repo: 'app', status: 'refused', url: 'https://example.invalid/pr/8', method: 'merge', step: 'checks', reason: 'the base branch requires no CI check' },
+    { type: 'automerge', repo: 'hub', status: 'held', reason: 'work for this repository is still open' },
     // the SYNC before the gate (#99): each receipt, and what followed it
     { type: 'sync', repo: 'site', label: 'sync:site', status: 'ok', mode: 'ff', step: null, head: 'c0ffee1', reason: null, detail: '', round: 1, then: 'gate' },
     { type: 'sync', repo: 'app', label: 'sync:app', status: 'ok', mode: 'merge', step: null, head: 'c0ffee2', reason: null, detail: '', round: 1, then: 'gate' },
@@ -376,6 +381,10 @@ try {
   has(/app → the state marker could not be checked \(step view\), try 1/, 'seal: a failed try, with its step')
   has(/app → the state marker was put back as the last line of the PR body \(the gate's copy differed\)/, 'seal: the marker put back')
   has(/web → the state marker the gate kept is exact: nothing edited/, 'seal: an exact copy, nothing edited')
+  has(/site → queued: GitHub merges https:\/\/example\.invalid\/pr\/7 once its required checks pass \(merge\)/, 'automerge: queued, with the method')
+  has(/web → merged: https:\/\/example\.invalid\/pr\/9's required checks had already passed \(squash\)/, 'automerge: merged at once')
+  has(/app → not queued \(refused, step checks\): the base branch requires no CI check/, 'automerge: refused, with the step and why')
+  has(/hub → held: work for this repository is still open; its PR waits for a person/, 'automerge: held, with why')
   has(/site → the remote's delta commits brought in \(a fast-forward\) @ c0ffee1/, 'sync: ok, a fast-forward, with the head')
   has(/app → the remote's delta commits brought in \(a merge that changes only the delta\) @ c0ffee2/, 'sync: ok, a merge')
   has(/web → nothing to bring: the run branch holds what the remote holds/, 'sync: none')
