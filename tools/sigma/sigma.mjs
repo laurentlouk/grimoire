@@ -8304,10 +8304,17 @@ const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnp
 /** The file, beside the generated config, that keeps the hashes of what the last start depended on. */
 const METRO_INPUTS_FILE = 'metro-inputs.json'
 
+/** The Babel config files Babel reads from the app's root. */
+const BABEL_CONFIGS = ['babel.config.js', 'babel.config.cjs', 'babel.config.mjs', 'babel.config.json', '.babelrc', '.babelrc.js', '.babelrc.cjs', '.babelrc.mjs', '.babelrc.json']
+
+/** The extensions tried, in order, for a local `require` or `import` written without its own. */
+const LOCAL_EXTENSIONS = ['.js', '.cjs', '.mjs', '.ts', '.cts', '.mts', '.json']
+
 const INPUT_NAMES = {
   overrideConfig: 'the override config',
   lockfile: "the app's lockfile",
   metroConfig: "the app's Metro config",
+  babelConfig: "the app's Babel config",
   metroEnv: "the app's Metro environment",
 }
 
@@ -8326,6 +8333,44 @@ const lockfileText = (appRoot) => {
   }
 }
 
+/** A local specifier (`./x`, `../x`, `/x`) as the file it names: as written, with an extension, or a folder's index. Null when none exists. */
+const localFileOf = (from, specifier) => {
+  const base = path.resolve(path.dirname(from), specifier)
+  const candidates = [base, ...LOCAL_EXTENSIONS.map((extension) => `${base}${extension}`), ...LOCAL_EXTENSIONS.map((extension) => path.join(base, `index${extension}`))]
+  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null
+}
+
+/** The specifiers a file names in `require(…)`, `import … from …`, `import(…)` and a bare `import '…'`. */
+const SPECIFIERS = /\brequire\(\s*(['"])([^'"]+)\1\s*\)|\bfrom\s*(['"])([^'"]+)\3|\bimport\s*\(\s*(['"])([^'"]+)\5\s*\)|\bimport\s+(['"])([^'"]+)\7/g
+
+/**
+ * The files `entries` name and, transitively, the local files they require or import, each once.
+ * A package is not followed: the lockfile stands for it. A specifier that names no file is skipped.
+ */
+const localFiles = (entries) => {
+  const seen = new Set()
+  const queue = entries.filter((entry) => existsSync(entry))
+  while (queue.length > 0) {
+    const file = queue.shift()
+    if (seen.has(file)) continue
+    seen.add(file)
+    for (const match of readFileSync(file, 'utf8').matchAll(SPECIFIERS)) {
+      const specifier = match[2] ?? match[4] ?? match[6] ?? match[8] ?? ''
+      if (!specifier.startsWith('.') && !path.isAbsolute(specifier)) continue
+      const resolved = localFileOf(file, specifier)
+      if (resolved !== null && !seen.has(resolved)) queue.push(resolved)
+    }
+  }
+  return [...seen]
+}
+
+/** Files named by their path from the app's root, with their contents, sorted: a file added, removed or changed is a change. */
+const filesText = (appRoot, files) =>
+  files
+    .map((file) => `${path.relative(appRoot, file)}\0${sha256(readFileSync(file))}`)
+    .sort()
+    .join('\n')
+
 /**
  * The environment Metro bakes into the bundle: the app's own switches Sigma passes, and every
  * `EXPO_PUBLIC_` variable, which Expo inlines as it transforms. Sorted, so the order is no change.
@@ -8340,7 +8385,8 @@ const bundleEnvText = (env, appEnv) =>
 const metroInputs = (appRoot, overrideConfig, env, appEnv) => ({
   overrideConfig: sha256(readFileSync(overrideConfig)),
   lockfile: sha256(lockfileText(appRoot)),
-  metroConfig: sha256(readFileSync(path.join(appRoot, 'metro.config.js'))),
+  metroConfig: sha256(filesText(appRoot, localFiles([path.join(appRoot, 'metro.config.js')]))),
+  babelConfig: sha256(filesText(appRoot, localFiles(BABEL_CONFIGS.map((name) => path.join(appRoot, name))))),
   metroEnv: sha256(bundleEnvText(env, appEnv)),
 })
 
@@ -8369,9 +8415,10 @@ const clearReason = (inputs, earlier, force) => {
  * switches in its environment. Resolves once Metro is waiting for connections.
  *
  * Metro's cache is cleared only when what it depends on changed since the last start that reached
- * ready (spec D14): the generated config, the app's lockfile, the app's Metro config, or the
- * environment the bundle inlines. Their hashes are kept beside the generated config. With no record,
- * or `SIGMA_METRO_CLEAR=1`, it is cleared.
+ * ready (spec D14): the generated config, the app's lockfile, the app's Metro config or Babel
+ * config (with the local files each requires), or the environment the bundle inlines. Their
+ * hashes are kept beside the generated config. With no record, or `SIGMA_METRO_CLEAR=1`, it is
+ * cleared.
  */
 const startMetro = (options) =>
   new Promise((resolve, reject) => {
@@ -9339,8 +9386,23 @@ const sendJson = (response, status, value) => {
   response.end(JSON.stringify(value))
 }
 
-/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
-async function startFixtureServer({ sources, port = 0 }) {
+/** The port a port file remembers, or null when it holds none. */
+const rememberedPort = (portFile) => {
+  try {
+    const port = Number(readFileSync(portFile, 'utf8').trim())
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario.
+ * With `portFile`, it first takes the port it had last time, so the seam URLs an app's bundle inlines
+ * stay the same from run to run and Metro keeps its cache (spec D14). A port taken since gives a free
+ * one, and the file remembers whichever it got.
+ */
+async function startFixtureServer({ sources, port = 0, portFile }) {
   const byId = new Map(sources.map((source) => [source.id, source]))
   let scenario = DEFAULT_SCENARIO
   let sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
@@ -9415,12 +9477,27 @@ async function startFixtureServer({ sources, port = 0 }) {
     sockets.add(socket)
     socket.on('close', () => sockets.delete(socket))
   })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve())
-  })
+  const listen = (on) =>
+    new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(on, '127.0.0.1', () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+  const remembered = portFile === undefined ? null : rememberedPort(portFile)
+  if (remembered === null) await listen(port)
+  else await listen(remembered).catch(() => listen(port))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
+  if (portFile !== undefined && address.port !== remembered) {
+    try {
+      mkdirSync(path.dirname(portFile), { recursive: true })
+      writeFileSync(portFile, `${address.port}\n`)
+    } catch {
+      // Not remembered: the next run takes a free port, and Metro clears its cache for the new URL.
+    }
+  }
   const origin = `http://127.0.0.1:${address.port}`
   return {
     origin,
@@ -9623,7 +9700,8 @@ const runRouteCapture = async (options
   process.on('SIGTERM', onSignal)
 
   try {
-    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    // The port it had last time: the seams' URLs stay the same, so Metro keeps its cache (spec D14).
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed, portFile: path.join(options.cacheDir, 'metro-routes', 'fixture-port') })
     const replaying = fixture
     if (replaying !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${replaying.urlOf(source.id)} (${source.store})`)
     channel = await startRouteChannel()
@@ -16551,4 +16629,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b2d7a351820b158195e5737fcb40a68d95e01b523a25326c878ca1d2a91cca1b · body adf67f4f61ecdda044ee0d76cf844ea9c7e222d8caadab5934545468d7f848ab · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c21322eae87072d52b11e0857ace6d5a21d0336257eab4ead5b98a2a90c8ff86 · body 5e7d664e6aa30c351249edfd61df3678bbdf572177b94bc70c06a1c09de1d2a6 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/visible-content.ts src/sigma/catalog/crop.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

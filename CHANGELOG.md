@@ -7,16 +7,18 @@ Every capture started Metro with `--clear`, which cost a cold start of about a m
 - **`startMetro` passes `--clear` only when one of its inputs changed since the last start** (`src/sigma/drivers/rn/metro.ts`). The inputs:
   - Sigma's generated Metro config (it names the runtime's folder, so a new plugin version clears);
   - the app's lockfile, in the first folder up from the app that holds one, to its repository's root (a workspace's root lockfile counts);
-  - the app's `metro.config.js`;
+  - the app's `metro.config.js`, with the local files it requires or imports, followed from file to file (a package is not: the lockfile stands for it);
+  - the app's Babel config (`babel.config.js`, `.babelrc` and their variants), with the local files it requires;
   - the environment the bundle inlines: the capture config's `metro.env` (and a route run's data seams), and every `EXPO_PUBLIC_` variable.
 - **Their hashes are kept beside the generated config** (`metro-inputs.json` in Sigma's cache, one per run kind), written only once Metro reported ready: a start that failed clears again next time. With no record, or one that cannot be read, the cache is cleared.
 - **The run says which.** It logs "Metro's cache kept" or "cleared", with the inputs that changed. `SIGMA_METRO_CLEAR=1` clears it whatever changed.
-- **The story capture and the route capture follow the same rule** (`run.ts`, `route-run.ts`). A route run that replays data seams still clears each time: its fixture server takes a new port per run, and that URL is inlined.
+- **The story capture and the route capture follow the same rule** (`run.ts`, `route-run.ts`).
+- **A route run's fixture server takes the port it had last time** (`startFixtureServer`'s `portFile`, `src/sigma/data/fixture-server.ts`; kept in `<cache>/metro-routes/fixture-port`). The seams' URLs the bundle inlines stay the same, so a route run that replays data keeps Metro's cache too. A port taken since gives a free one, remembered for next time.
 - **`startMetro` takes its options as one object**, computes Metro's environment itself, and names a spawn failure instead of leaving the error unhandled.
 - **D16 (skip a state whose tree did not change) is not built.** It waits on the figures the manifest's `timing` gives for two previews in a row.
 - **Docs:** `skills/sigma/SKILL.md` says when the cache is cleared, and how to force it.
 
-**Tests:** `tools/sigma/tests/metro.test.mjs` starts a fake `npx` on PATH (no Metro) through `startMetro` and checks its full arguments and the line logged: the first start clears; nothing changed keeps; each input changed clears once, two at once are both named; a caller's `EXPO_PUBLIC_` variable counts and another does not; a workspace's root lockfile, and a lockfile appearing; a failed start records nothing; `SIGMA_METRO_CLEAR=1` and an unreadable record clear; the record holds only hashes. Each fails on 0.87.0.
+**Tests:** `tools/sigma/tests/metro.test.mjs` starts a fake `npx` on PATH (no Metro) through `startMetro` and checks its full arguments and the line logged: the first start clears; nothing changed keeps; each input changed clears once, two at once are both named; a caller's `EXPO_PUBLIC_` variable counts and another does not; a workspace's root lockfile, and a lockfile appearing; a file the Metro config requires, two levels down, and a package not followed; a require cycle; the Babel config and a file it requires, and one appearing; a failed start records nothing; a record that cannot be written is said, and the next start clears; `SIGMA_METRO_CLEAR=1` and an unreadable record clear; the record holds only hashes. `data-replay.test.mjs` checks the fixture server's remembered port: the same port twice, a taken port moved and remembered, a port file holding no port. Each fails on 0.87.0.
 
 ## 0.110.0 — Sigma: a state the gate captured that ends failed or missing fails the gate; the refresh notes each failed one
 

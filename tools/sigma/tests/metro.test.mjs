@@ -60,7 +60,7 @@ const workspace = ({ lockfileAt = 'app' } = {}) => {
 
 const CLEARED = ['expo', 'start', '--clear', '--dev-client', '--port', '47123']
 const KEPT = ['expo', 'start', '--dev-client', '--port', '47123']
-const KEPT_LINE = "Metro's cache kept: the override config, the app's lockfile, the app's Metro config and the app's Metro environment are unchanged since the last start"
+const KEPT_LINE = "Metro's cache kept: the override config, the app's lockfile, the app's Metro config, the app's Babel config and the app's Metro environment are unchanged since the last start"
 const clearedLine = (why) => `Metro's cache cleared: ${why} (takes a minute)`
 
 test('the first start clears the cache; a second start with nothing changed keeps it', async () => {
@@ -174,8 +174,83 @@ test('the record is kept beside the generated config, in hashes only', async () 
   try {
     await ws.start()
     const record = JSON.parse(readFileSync(path.join(ws.dir, 'metro-inputs.json'), 'utf8'))
-    assert.deepEqual(Object.keys(record), ['overrideConfig', 'lockfile', 'metroConfig', 'metroEnv'])
+    assert.deepEqual(Object.keys(record), ['overrideConfig', 'lockfile', 'metroConfig', 'babelConfig', 'metroEnv'])
     for (const value of Object.values(record)) assert.match(value, /^[0-9a-f]{64}$/)
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("a local file metro.config.js requires, and the files that one requires, are part of the app's Metro config; a package is not followed", async () => {
+  const ws = workspace()
+  try {
+    mkdirSync(path.join(ws.root, 'shared'))
+    writeFileSync(path.join(ws.root, 'shared', 'base.cjs'), "module.exports = { resolver: { sourceExts: ['js'] } }\n")
+    writeFileSync(path.join(ws.appRoot, 'metro.shared.mjs'), "import base from '../shared/base.cjs'\nexport default base\n")
+    writeFileSync(
+      path.join(ws.appRoot, 'metro.config.js'),
+      "const { getDefaultConfig } = require('some-bundler/metro-config')\nconst shared = require('./metro.shared')\nconst extra = require(\"./missing-file\")\nmodule.exports = { ...getDefaultConfig(__dirname), ...shared }\n",
+    )
+    await ws.start()
+    assert.deepEqual(await ws.start(), { args: KEPT, lines: [KEPT_LINE] })
+    writeFileSync(path.join(ws.root, 'shared', 'base.cjs'), "module.exports = { resolver: { sourceExts: ['ts'] } }\n")
+    assert.deepEqual(await ws.start(), { args: CLEARED, lines: [clearedLine("the app's Metro config changed since the last start")] })
+    writeFileSync(path.join(ws.appRoot, 'metro.shared.mjs'), "import base from '../shared/base.cjs'\nexport default { ...base }\n")
+    assert.deepEqual(await ws.start(), { args: CLEARED, lines: [clearedLine("the app's Metro config changed since the last start")] })
+    assert.deepEqual(await ws.start(), { args: KEPT, lines: [KEPT_LINE] })
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test('a required file that requires the config back is read once: the walk ends', async () => {
+  const ws = workspace()
+  try {
+    writeFileSync(path.join(ws.appRoot, 'metro.config.js'), "require('./loop.js')\nmodule.exports = {}\n")
+    writeFileSync(path.join(ws.appRoot, 'loop.js'), "require('./metro.config.js')\nmodule.exports = 1\n")
+    await ws.start()
+    assert.deepEqual(await ws.start(), { args: KEPT, lines: [KEPT_LINE] })
+    writeFileSync(path.join(ws.appRoot, 'loop.js'), "require('./metro.config.js')\nmodule.exports = 2\n")
+    assert.deepEqual(await ws.start(), { args: CLEARED, lines: [clearedLine("the app's Metro config changed since the last start")] })
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test("the app's Babel config, and a local file it requires, clear the cache when changed; one appearing does too", async () => {
+  const ws = workspace()
+  try {
+    await ws.start()
+    writeFileSync(path.join(ws.appRoot, 'babel.config.js'), "module.exports = require('./babel.plugins.js')\n")
+    writeFileSync(path.join(ws.appRoot, 'babel.plugins.js'), "module.exports = { presets: ['some-preset'] }\n")
+    assert.deepEqual(await ws.start(), { args: CLEARED, lines: [clearedLine("the app's Babel config changed since the last start")] })
+    assert.deepEqual(await ws.start(), { args: KEPT, lines: [KEPT_LINE] })
+    writeFileSync(path.join(ws.appRoot, 'babel.plugins.js'), "module.exports = { presets: ['some-preset'], plugins: ['another-plugin'] }\n")
+    assert.deepEqual(await ws.start(), { args: CLEARED, lines: [clearedLine("the app's Babel config changed since the last start")] })
+    writeFileSync(path.join(ws.appRoot, '.babelrc'), '{ "presets": ["some-preset"] }\n')
+    assert.deepEqual(await ws.start(), { args: CLEARED, lines: [clearedLine("the app's Babel config changed since the last start")] })
+  } finally {
+    ws.cleanup()
+  }
+})
+
+test('a record that cannot be written leaves Metro running and says the next start clears: and it does', async () => {
+  const ws = workspace()
+  try {
+    const record = path.join(ws.dir, 'metro-inputs.json')
+    mkdirSync(record)
+    let refusal = ''
+    try {
+      writeFileSync(record, '{}\n')
+    } catch (error) {
+      refusal = error.message
+    }
+    assert.notEqual(refusal, '', 'a folder cannot be written as a file')
+    assert.deepEqual(await ws.start(), {
+      args: CLEARED,
+      lines: [clearedLine('no earlier start is recorded'), `Metro's cache record not written (${refusal}): the next start clears it`],
+    })
+    assert.deepEqual((await ws.start()).args, CLEARED)
   } finally {
     ws.cleanup()
   }

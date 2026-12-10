@@ -5,7 +5,8 @@
 //   Run:  node tools/sigma/tests/data-replay.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { sigma } from './support.mjs'
@@ -151,4 +152,39 @@ test('the fixture server replays the selected scenario, holds a loading one, and
     // Closing ends the held request too.
     await server.close()
   }
+})
+
+test('with a port file, the fixture server takes the port it had last time, so the seam URL stays the same; a port taken since gives a new one, remembered', async () => {
+  const { graphql } = stores()
+  const portFile = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-replay-port-')), 'metro-routes', 'fixture-port')
+  const sources = [{ id: 'api-graphql', kind: 'graphql', store: graphql }]
+  const first = await sigma.startFixtureServer({ sources, portFile })
+  const port = Number(new URL(first.origin).port)
+  await first.close()
+  assert.equal(readFileSync(portFile, 'utf8'), `${port}\n`)
+
+  const second = await sigma.startFixtureServer({ sources, portFile })
+  assert.equal(second.origin, `http://127.0.0.1:${port}`)
+  await second.close()
+
+  const holder = createServer()
+  await new Promise((resolve) => holder.listen(port, '127.0.0.1', resolve))
+  try {
+    const third = await sigma.startFixtureServer({ sources, portFile })
+    const moved = Number(new URL(third.origin).port)
+    await third.close()
+    assert.notEqual(moved, port)
+    assert.equal(readFileSync(portFile, 'utf8'), `${moved}\n`)
+  } finally {
+    await new Promise((resolve) => holder.close(resolve))
+  }
+})
+
+test('a port file that holds no port is ignored: the server takes a free port and remembers it', async () => {
+  const { graphql } = stores()
+  const portFile = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-replay-port-')), 'fixture-port')
+  writeFileSync(portFile, 'not a port\n')
+  const server = await sigma.startFixtureServer({ sources: [{ id: 'api-graphql', kind: 'graphql', store: graphql }], portFile })
+  await server.close()
+  assert.equal(readFileSync(portFile, 'utf8'), `${new URL(server.origin).port}\n`)
 })

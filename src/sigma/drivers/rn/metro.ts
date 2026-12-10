@@ -11,7 +11,7 @@
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import path from 'node:path'
@@ -167,13 +167,20 @@ const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnp
 /** The file, beside the generated config, that keeps the hashes of what the last start depended on. */
 export const METRO_INPUTS_FILE = 'metro-inputs.json'
 
+/** The Babel config files Babel reads from the app's root. */
+const BABEL_CONFIGS = ['babel.config.js', 'babel.config.cjs', 'babel.config.mjs', 'babel.config.json', '.babelrc', '.babelrc.js', '.babelrc.cjs', '.babelrc.mjs', '.babelrc.json']
+
+/** The extensions tried, in order, for a local `require` or `import` written without its own. */
+const LOCAL_EXTENSIONS = ['.js', '.cjs', '.mjs', '.ts', '.cts', '.mts', '.json']
+
 /** What Metro's cache depends on, each as a SHA-256 (spec D14). The keys are in the record's order. */
-type MetroInputs = { overrideConfig: string; lockfile: string; metroConfig: string; metroEnv: string }
+type MetroInputs = { overrideConfig: string; lockfile: string; metroConfig: string; babelConfig: string; metroEnv: string }
 
 const INPUT_NAMES: Record<keyof MetroInputs, string> = {
   overrideConfig: 'the override config',
   lockfile: "the app's lockfile",
   metroConfig: "the app's Metro config",
+  babelConfig: "the app's Babel config",
   metroEnv: "the app's Metro environment",
 }
 
@@ -192,6 +199,44 @@ const lockfileText = (appRoot: string): string => {
   }
 }
 
+/** A local specifier (`./x`, `../x`, `/x`) as the file it names: as written, with an extension, or a folder's index. Null when none exists. */
+const localFileOf = (from: string, specifier: string): string | null => {
+  const base = path.resolve(path.dirname(from), specifier)
+  const candidates = [base, ...LOCAL_EXTENSIONS.map((extension) => `${base}${extension}`), ...LOCAL_EXTENSIONS.map((extension) => path.join(base, `index${extension}`))]
+  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null
+}
+
+/** The specifiers a file names in `require(…)`, `import … from …`, `import(…)` and a bare `import '…'`. */
+const SPECIFIERS = /\brequire\(\s*(['"])([^'"]+)\1\s*\)|\bfrom\s*(['"])([^'"]+)\3|\bimport\s*\(\s*(['"])([^'"]+)\5\s*\)|\bimport\s+(['"])([^'"]+)\7/g
+
+/**
+ * The files `entries` name and, transitively, the local files they require or import, each once.
+ * A package is not followed: the lockfile stands for it. A specifier that names no file is skipped.
+ */
+const localFiles = (entries: string[]): string[] => {
+  const seen = new Set<string>()
+  const queue = entries.filter((entry) => existsSync(entry))
+  while (queue.length > 0) {
+    const file = queue.shift() as string
+    if (seen.has(file)) continue
+    seen.add(file)
+    for (const match of readFileSync(file, 'utf8').matchAll(SPECIFIERS)) {
+      const specifier = match[2] ?? match[4] ?? match[6] ?? match[8] ?? ''
+      if (!specifier.startsWith('.') && !path.isAbsolute(specifier)) continue
+      const resolved = localFileOf(file, specifier)
+      if (resolved !== null && !seen.has(resolved)) queue.push(resolved)
+    }
+  }
+  return [...seen]
+}
+
+/** Files named by their path from the app's root, with their contents, sorted: a file added, removed or changed is a change. */
+const filesText = (appRoot: string, files: string[]): string =>
+  files
+    .map((file) => `${path.relative(appRoot, file)}\0${sha256(readFileSync(file))}`)
+    .sort()
+    .join('\n')
+
 /**
  * The environment Metro bakes into the bundle: the app's own switches Sigma passes, and every
  * `EXPO_PUBLIC_` variable, which Expo inlines as it transforms. Sorted, so the order is no change.
@@ -206,7 +251,8 @@ const bundleEnvText = (env: Record<string, string | undefined>, appEnv: Record<s
 const metroInputs = (appRoot: string, overrideConfig: string, env: Record<string, string | undefined>, appEnv: Record<string, string>): MetroInputs => ({
   overrideConfig: sha256(readFileSync(overrideConfig)),
   lockfile: sha256(lockfileText(appRoot)),
-  metroConfig: sha256(readFileSync(path.join(appRoot, 'metro.config.js'))),
+  metroConfig: sha256(filesText(appRoot, localFiles([path.join(appRoot, 'metro.config.js')]))),
+  babelConfig: sha256(filesText(appRoot, localFiles(BABEL_CONFIGS.map((name) => path.join(appRoot, name))))),
   metroEnv: sha256(bundleEnvText(env, appEnv)),
 })
 
@@ -235,9 +281,10 @@ const clearReason = (inputs: MetroInputs, earlier: MetroInputs | null, force: bo
  * switches in its environment. Resolves once Metro is waiting for connections.
  *
  * Metro's cache is cleared only when what it depends on changed since the last start that reached
- * ready (spec D14): the generated config, the app's lockfile, the app's Metro config, or the
- * environment the bundle inlines. Their hashes are kept beside the generated config. With no record,
- * or `SIGMA_METRO_CLEAR=1`, it is cleared.
+ * ready (spec D14): the generated config, the app's lockfile, the app's Metro config or Babel
+ * config (with the local files each requires), or the environment the bundle inlines. Their
+ * hashes are kept beside the generated config. With no record, or `SIGMA_METRO_CLEAR=1`, it is
+ * cleared.
  */
 export const startMetro = (options: { appRoot: string; port: number; overrideConfig: string; baseEnv: Record<string, string | undefined>; appEnv: Record<string, string>; log: (line: string) => void }): Promise<Metro> =>
   new Promise((resolve, reject) => {

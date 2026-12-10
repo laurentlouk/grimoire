@@ -103,7 +103,8 @@ export const runRouteCapture = async (options: {
   process.on('SIGTERM', onSignal)
 
   try {
-    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    // The port it had last time: the seams' URLs stay the same, so Metro keeps its cache (spec D14).
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed, portFile: path.join(options.cacheDir, 'metro-routes', 'fixture-port') })
     const replaying = fixture
     if (replaying !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${replaying.urlOf(source.id)} (${source.store})`)
     channel = await startRouteChannel()
