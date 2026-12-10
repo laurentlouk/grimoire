@@ -48,8 +48,8 @@ export type DeviceDriver = {
   platform: Platform
   /** Name of the pinned device, recorded in the manifest. */
   label: string
-  /** PNG bytes of the whole screen. */
-  screenshot(): Promise<Buffer>
+  /** PNG bytes of the whole screen. `signal`: stop the call (settle gave up on it). */
+  screenshot(signal?: AbortSignal): Promise<Buffer>
 }
 
 /** What the app saw while a story rendered, beside the tree itself. */
@@ -128,11 +128,15 @@ export type CaptureDeps = {
 }
 
 /** Runs a command and resolves with its stdout. */
-export type RunFn = (cmd: string, args: string[]) => Promise<Buffer>
+/** How a command runs: stopped once `signal` aborts, or once it has run `timeoutMs`. */
+export type RunOptions = { signal?: AbortSignal; timeoutMs?: number }
+export type RunFn = (cmd: string, args: string[], options?: RunOptions) => Promise<Buffer>
 
 /** A scratch file a command can write to (`simctl` cannot write a screenshot to stdout). */
 export type ScratchFile = {
   path: string
   /** Reads the file, then deletes it. */
   take: () => Promise<Buffer>
+  /** Deletes it unread: the command that was to write it failed or was stopped. */
+  discard?: () => void
 }

@@ -202,7 +202,7 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
   let collected: Collected
   for (let round = 1; ; round++) {
     try {
-      settled = await settle({ screenshot: () => deps.device.screenshot(), sleep: deps.sleep, now: deps.now, ...deps.settle })
+      settled = await settle({ screenshot: (signal) => deps.device.screenshot(signal), sleep: deps.sleep, now: deps.now, ...deps.settle })
     } catch (error) {
       if (error instanceof SettleTimeoutError) {
         const skip = await declare().then(
