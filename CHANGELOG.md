@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.99.2 — grimoire-voice: the band no longer stays an empty box when the desktop app drops its meter
+
+grimoire-voice 0.5.2. The desktop app tears a mod's Client down when its frame does not load within 10 seconds, or does not answer a draw within 2 seconds. Its log showed the band's meter torn down this way, on several days. The engine draws the band once more, and draws nothing again for a meter that fails a second time. So the band stayed an empty box until something new asked for it, such as resizing the window.
+
+- **A `ui.fault` hook** (`mods/grimoire-voice/hooks/register.tsx`) hears the meter's fault, logs the surface's reason to the debug log, and draws the band again at once. The retry's timer waits the rest of the wait if it fires early.
+- **The band's one line stands in** on that surface (the line the editor and the phone draw), and the other surfaces keep their meter.
+- **The meter is tried again** 3 seconds later (`meterRest`, `mods/grimoire-voice/hooks/voice.ts`). Each further fault within two minutes doubles the wait, up to a minute.
+- **Tests** (`hooks/register.test.tsx`, 122): the waits of `meterRest`. This build's test kit cannot raise `ui.fault`, so the hook's wiring is checked by the type check alone.
+
 ## 0.99.1 — grimoire-voice: a spoken answer is sent without its "uh" and "euh"
 
 grimoire-voice 0.5.1 leaves hesitations out of what it sends. Apple's recognizer and Parakeet both write them down, and they reached the chat as typed text.

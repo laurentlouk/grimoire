@@ -29,6 +29,10 @@ import {
   listMac,
   macVoices,
   meterProps,
+  meterRest,
+  METER_QUIET_MS,
+  METER_RETRY_MAX_MS,
+  METER_RETRY_MS,
   MIC_ELSEWHERE,
   MIC_POLL_MS,
   micBlocker,
@@ -1790,6 +1794,17 @@ test('the band: Starting while the listener opens, then what it says, on every s
   seen.listeners[0]!.exit()
   await clock.advance(1000)
   for (const surface of ['terminal', 'vscode']) expect(await drawn($, surface)).toBe('engine')
+})
+
+test('meterRest: three seconds after a first fault, doubled for each that follows within two minutes, a minute at most', () => {
+  const first = meterRest(undefined, NOW)
+  expect(first).toEqual({ at: NOW, tries: 1, until: NOW + METER_RETRY_MS })
+  const second = meterRest(first, NOW + 5000)
+  expect(second).toEqual({ at: NOW + 5000, tries: 2, until: NOW + 5000 + 2 * METER_RETRY_MS })
+  let rest = second
+  for (let i = 0; i < 8; i++) rest = meterRest(rest, rest.at + 1000)
+  expect(rest.until - rest.at).toBe(METER_RETRY_MAX_MS)
+  expect(meterRest(rest, rest.at + METER_QUIET_MS)).toEqual({ at: rest.at + METER_QUIET_MS, tries: 1, until: rest.at + METER_QUIET_MS + METER_RETRY_MS })
 })
 
 test('the band: the Mac voice reading a reply is Speaking, read-only too; paused and failed as the listener says', async ($, on) => {

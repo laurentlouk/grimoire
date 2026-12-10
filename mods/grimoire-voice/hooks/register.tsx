@@ -37,7 +37,8 @@
 //     first leaves the rest of the reply to the mod, which plays it as read-only does.
 //   - The band above the prompt (spec D12): Starting, Listening, Hearing you, Listening for stop
 //     (while Claude works), Claude is speaking, drawn by hooks/meter.tsx where the surface runs
-//     Client modules, one line of text elsewhere. On while voice is on; `/talk band off` hides it
+//     Client modules, one line of text elsewhere. Where a surface tore the meter down, the line
+//     stands in until the meter is tried again. On while voice is on; `/talk band off` hides it
 //     for every session.
 //   - The roast offer (spec D13): when grimoire's roast starts while voice is off, a dialog asks
 //     whether to talk it through: voice on, read-only, not now, or never again (kept for every
@@ -61,7 +62,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Mic, Speaker, VoiceEngine, VoiceMode } from '../types'
-import type { Heard, ListenerEvent, Pauses } from './voice'
+import type { Heard, ListenerEvent, MeterRest, Pauses } from './voice'
 import {
   ALIVE_MS,
   ALWAYS_NOTE,
@@ -105,7 +106,9 @@ import {
   listMac,
   liveFile,
   macVoices,
+  METER_KEY,
   meterProps,
+  meterRest,
   MIC_ELSEWHERE,
   MIC_POLL_MS,
   micBlocker,
@@ -1339,6 +1342,19 @@ function startBand($: EngineInterface) {
   void $.env.get('HOME').catch(() => undefined).then((home) => step(voiceHome(home ?? ''))).catch(() => {})
 }
 
+// Where the meter failed (ui.fault), per surface: the band draws its one line there until `until`,
+// then the meter again (voice.ts, meterRest). A reload starts the module's variables over, so the
+// meter is tried at once.
+const meterRests = new Map<string, MeterRest>()
+
+// Draws the band again once the wait is over, so the meter is tried again. A timer that fires early
+// waits the rest: drawn before `until`, the band would keep its line with nothing to draw it again.
+function retryMeter($: EngineInterface, rest: MeterRest, ms: number) {
+  $.clock.after(ms, () =>
+    void $.clock.now().then((now) => (now < rest.until ? retryMeter($, rest, rest.until - now) : $.ui.invalidate('ui.render'))).catch(() => {}),
+  )
+}
+
 // `/talk band`, `/talk band on` and `/talk band off`: hidden or shown for every session, at once here.
 async function bandCommand($: EngineInterface, args: string): Promise<string> {
   const want = argument(args).toLowerCase()
@@ -1540,17 +1556,32 @@ export const register: Register = (on) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  // A surface tore the meter down: its one line stands in there, the band is drawn again at once
+  // (the engine's own redraw draws nothing more for a meter that fails again), and once more when
+  // the wait is over, to try the meter again. The surface's reason is logged, never read.
+  on('ui.fault', async ($, e, next) => {
+    if (e.element !== METER_KEY) return next(e)
+    const now = await $.clock.now()
+    const rest = meterRest(meterRests.get(e.surface), now)
+    meterRests.set(e.surface, rest)
+    $.ui.log(`grimoire-voice: the band's meter failed on ${e.surface} (${e.phase}: ${e.reason.split('\n')[0]!.slice(0, 200)}); its line stands in, and the meter is tried again in ${Math.round((rest.until - now) / 1000)} s.`, { to: 'debug' })
+    $.ui.invalidate('ui.render')
+    retryMeter($, rest, rest.until - now)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // The band above the prompt: the meter where the surface runs Client modules (it moves between
-  // polls on the surface's own clock), one line of text elsewhere. Nothing while it is off, or
-  // while a survey asks for the room.
+  // polls on the surface's own clock), one line of text elsewhere, and where the meter failed until
+  // it is tried again. Nothing while it is off, or while a survey asks for the room.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, band)
     if (now.mode === 'off' || e.props.hasSurvey) return next(e)
-    if (e.surface === 'desktop' || e.surface === 'terminal') {
+    const rest = meterRests.get(e.surface)
+    if ((e.surface === 'desktop' || e.surface === 'terminal') && (rest === undefined || (await $.clock.now()) >= rest.until)) {
       const { Box, Client } = $.ui.resolve(e)
       return (
         <Box flexDirection="row" width="100%">
-          <Client key="voice-meter" module="./meter.tsx" props={meterProps(now)} flexGrow={1} />
+          <Client key={METER_KEY} module="./meter.tsx" props={meterProps(now)} flexGrow={1} />
         </Box>
       )
     }

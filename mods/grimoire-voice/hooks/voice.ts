@@ -638,6 +638,25 @@ export const BAND_FAST_MS = 120
 export const BAND_SLOW_MS = 1000
 export const STALE_MS = 2000
 
+// The meter's key, and what the band does once a surface has torn the meter down (ui.fault): the
+// desktop app does when its frame has not loaded within 10 s, or has not answered a draw within
+// 2 s. The engine draws the band once more, and draws nothing for a meter that fails again: the
+// band stayed an empty box until the window was resized. So the band draws its one line on that
+// surface instead, and tries the meter again METER_RETRY_MS later. Each fault that follows within
+// METER_QUIET_MS of the last doubles that wait, up to METER_RETRY_MAX_MS.
+export const METER_KEY = 'voice-meter'
+export const METER_RETRY_MS = 3000
+export const METER_RETRY_MAX_MS = 60_000
+export const METER_QUIET_MS = 120_000
+
+// When the meter last failed on a surface, how many times in a row, and until when the line stands in.
+export type MeterRest = { at: number; tries: number; until: number }
+
+export function meterRest(was: MeterRest | undefined, now: number): MeterRest {
+  const tries = was !== undefined && now - was.at < METER_QUIET_MS ? was.tries + 1 : 1
+  return { at: now, tries, until: now + Math.min(METER_RETRY_MAX_MS, METER_RETRY_MS * 2 ** (tries - 1)) }
+}
+
 export const BAND_OFF: Band = { mode: 'off', level: 0, heard: '' }
 
 const LIVE_MODES: readonly BandMode[] = ['starting', 'listening', 'hearing', 'working', 'paused', 'held', 'speaking', 'error']
