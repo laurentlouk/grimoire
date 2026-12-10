@@ -8,13 +8,16 @@
 // (sigma-screens.ts, --states): the built side is then the newest picture. Without it, the recap's
 // pairing is shown as it was. The pictures are copied beside the reel, under designed/; one over 16 MB
 // is never shown. Nothing is guessed: a side with no picture says why.
+//
+// Video in's variants (spec 2026-12-09 D8, D11): each variant's own design, docs/prototypes/<id>/<a|b>.design/,
+// drawn offline the same way; its A or B chapter shows its new and changed screens (drawVariantDesign).
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readJsonObject, shownPath } from './run-folder.ts'
 import type { Json } from './run-folder.ts'
-import { STILLS_MAX_BYTES } from './scenes.ts'
+import { STILLS_MAX_BYTES, STILLS_PAN_RATIO } from './scenes.ts'
 import { sigmaObject, sigmaString } from './sigma-screens.ts'
 import type { Scene } from './types.ts'
 
@@ -114,5 +117,42 @@ export function designedScenes(items: readonly { id: string; designed?: Designed
     if (!p || p.scene === null) return []
     placed[i.id] = p.scene
     return [{ kind: 'stills', id: p.scene, ...words, ring: false, a: p.designed ? { label: 'Designed', image: p.designed } : { label: 'Designed: not drawn' }, b: p.built ? { label: 'Built', image: p.built } : { label: 'Built: missing' } }]
+  })
+}
+
+/** A variant's designed screen as video in shows it: its picture beside the reel, or why there is none. */
+export type DesignShot = { file: string; title: string; role: string; image: string | null; tall: boolean; why: string | null }
+
+/**
+ * A prototype variant's design drawn offline into <reelDir>/<dir>/ (scripts/design.mjs render, then
+ * pair for each artboard's role): each new or changed artboard's picture, in the design's order. Null
+ * when the variant has no design; one entry with no picture and its `why` when it could not be drawn.
+ */
+export function drawVariantDesign(folder: string, { reelDir, dir }: { reelDir: string; dir: string }): DesignShot[] | null {
+  if (!existsSync(join(folder, 'canvas.json'))) return null
+  const out = join(reelDir, dir)
+  rmSync(out, { recursive: true, force: true })
+  const drawn = spawnSync(process.execPath, [DESIGN_CLI, 'render', folder, out], { encoding: 'utf8', timeout: 600000 })
+  const paired = drawn.status === 0 || drawn.status === 1 ? spawnSync(process.execPath, [DESIGN_CLI, 'pair', folder, '--render', out], { encoding: 'utf8', timeout: 120000 }) : null
+  let boards: Json[] | null = null
+  try {
+    const pairs = paired ? sigmaObject(JSON.parse(paired.stdout)) : null
+    if (pairs && Array.isArray(pairs.boards)) boards = pairs.boards.map(sigmaObject).filter((b): b is Json => b !== null)
+  } catch {
+    boards = null
+  }
+  if (boards === null) {
+    const said = ((paired ?? drawn).stderr || '').trim().split('\n').at(-1) || 'it printed nothing'
+    return [{ file: '', title: 'The design', role: '', image: null, tall: false, why: `design.mjs could not draw it: ${said}` }]
+  }
+  return boards.flatMap((b): DesignShot[] => {
+    const file = sigmaString(b.file)
+    const role = sigmaString(b.role)
+    if (file === null || role === null || role === 'today') return []
+    const d = sigmaObject(b.designed)
+    const png = sigmaString(d?.png)
+    const size = sigmaObject(d?.size)
+    const tall = typeof size?.width === 'number' && typeof size?.height === 'number' && size.height > size.width * STILLS_PAN_RATIO
+    return [{ file, title: sigmaString(b.title) ?? file, role, image: png ? `${dir}/${relative(out, png).split(sep).join('/')}` : null, tall, why: png ? null : (causeText(d?.cause) ?? 'not drawn') }]
   })
 }

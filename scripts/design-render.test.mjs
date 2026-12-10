@@ -271,3 +271,25 @@ test('pair: with no hub, each built side says how to read the capture; with no r
   assert.equal(failed.boards[0].built.missing, 'its capture is failed: it never settled')
   assert.equal(existsSync(join(folder, 'render.json')), false, 'pair writes nothing')
 })
+
+// ── the videos: video in's variant chapter shows its designed screens as stills ──
+
+test("video in: a variant's designed screens, drawn offline, open its chapter as stills, two to a scene", { skip, timeout: 240000 }, () => {
+  const root = join(TMP, `proto-root${n++}`)
+  const dir = join(root, 'docs', 'prototypes', '2026-12-06-export')
+  cpSync(fileURLToPath(new URL('../tools/reel/tests/fixtures/prototypes/2026-12-06-export', import.meta.url)), dir, { recursive: true })
+  const folder = join(dir, 'a.design')
+  cpSync(OK, folder, { recursive: true })
+  const side = JSON.parse(readFileSync(join(folder, 'design.json'), 'utf8'))
+  side.boards = { 'Holes.dc.html': { role: 'changed', state: 'sigma://shop/ios/screens-home--default', route: '/home' }, 'Page.dc.html': { role: 'new', state: null, route: '/export' } }
+  writeFileSync(join(folder, 'design.json'), JSON.stringify(side))
+  const reel = fileURLToPath(new URL('../tools/reel/reel.mjs', import.meta.url))
+  const r = spawnSync(process.execPath, [reel, 'facts', 'in', '--prototype', dir], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: join(TMP, `claude${n++}`) }, timeout: 180000 })
+  assert.equal(r.status, 0, r.stderr)
+  const out = join(root, '.grimoire', 'reels', '2026-12-06-export-in')
+  const skeleton = JSON.parse(readFileSync(join(out, 'skeleton.json'), 'utf8'))
+  const first = skeleton.chapters.find((c) => c.id === 'a').scenes.find((s) => s.kind === 'stills')
+  assert.deepEqual([first.id, first.a, first.b, first.ring], ['a-shot-1', { label: 'Holes · designed', image: 'designed-a/Holes.png' }, { label: 'Page · designed', image: 'designed-a/Page.png' }, false])
+  assert.equal(decodePng(readFileSync(join(out, 'designed-a', 'Holes.png'))).pixel(110, 70), '#ff0000')
+  assert.deepEqual(decodePng(readFileSync(join(out, 'designed-a', 'Page.png'))).height, 300)
+})
