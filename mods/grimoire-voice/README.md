@@ -27,11 +27,14 @@ The command is `/talk`, not `/voice`, because Claude Code has a built-in `/voice
 | `/talk voices` | Lists the voices: Kokoro's 54, grouped American and British, female and male, then the other languages'; before Kokoro, the Mac's, grouped by accent. |
 | `/talk use <name>` | Picks a voice for every session and says a line in it at once: `/talk use bf_emma`, or `/talk use emma`. |
 | `/talk setup` | Offers the natural voice's download again, whatever you answered before. |
+| `/talk setup parakeet` | Offers the ears' download: Parakeet, which writes down your answers more accurately than Apple's recognizer. Once installed, it says where. |
 | `/talk pause` | Says how long a pause sends your answer. `/talk pause 3` sets it to 3 seconds, `/talk pause 3 6` sets the one for a sentence left open too, for every session (1 to 15 seconds). |
 | `/talk band off` | Hides the band above the prompt in every session; `/talk band on` shows it again. |
 | `/talk ask-on-roast` | Brings back the roast's offer of voice after "Don't ask again". |
 
-Voice is per session: turning it on in one session leaves the others as they are. The voice you pick, and the natural voice once installed, hold for every session.
+Voice is per session: turning it on in one session leaves the others as they are. The voice you pick, and the natural voice and the ears once installed, hold for every session.
+
+`/talk` runs at once, even while Claude works, and leaves Claude's work running: `/talk off` turns the voice and the microphone off, and Claude goes on with the task.
 
 Always on turns it on only where you are at the session: in the terminal, or once the desktop app or your phone opens it. Never in a `claude -p` run, the SDK or a subagent.
 
@@ -94,6 +97,7 @@ After each reply, while voice is on with `/talk`, a small app, the listener, tur
   - Nothing else said while Claude works is ever sent, shown or logged. Talking to someone in the room never stops the work, and an interruption word inside a sentence ("I'll wait for the bus") is not one. The limit: a sentence that opens with one is ("Wait for me!").
   - Words heard just as the turn ends stop nothing, and are not sent.
   - A prompt typed meanwhile wins over the words still to come. Esc stops the listening with the turn, and `/talk read` and `/talk off` stop it all.
+- **Written down again once you pause**, by Parakeet, when you install it: see [The ears](#the-ears-parakeet).
 - **On your Mac only.** The listener always uses on-device recognition. Where your Mac cannot recognize your language itself, listening stays off and says why. It never falls back to a server.
 - **Built on your Mac, on first use.** `listen/build.sh` compiles `listen/listen.swift` with the Xcode Command Line Tools into `~/.claude/grimoire-voice/VoiceListen.app`, signed so the permissions you give it survive rebuilds. It is rebuilt only when its source changes. Without the tools, voice stays read-only and names `xcode-select --install`.
 - **Two permissions, asked once.** The first time it listens, macOS asks to allow grimoire-voice to use the microphone and speech recognition. If one is refused, listening turns off and says where to allow it, and replies are still read aloud.
@@ -144,12 +148,38 @@ The voice starts as `af_heart`. `engine/kokoro-say.py` makes each reply sentence
 
 Nothing of Kokoro is part of grimoire or this plugin: it lives in your voice folder, which a plugin update never touches. Removing that folder removes it.
 
+## The ears (Parakeet)
+
+Apple's recognizer hears your answer as you speak. It tells when you have paused, and it catches "stop" and the like at once. Its words are not always right: a name, a technical word, a swallowed word.
+
+`/talk setup parakeet` adds a second pass, on your Mac. It asks before it downloads [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), NVIDIA's speech recognition model (CC BY 4.0). The download is an 8-bit ONNX conversion of it, about 640 MB, into `~/.claude/grimoire-voice/parakeet`. If you say no, nothing is kept, and the command asks again next time.
+
+On a yes, `engine/setup.mjs --engine parakeet` runs in the background, its progress on the status line:
+
+1. It needs `uv`, which makes a Python 3.13 environment with numpy 2.5.5 and onnxruntime 1.32.0.
+2. It downloads the four model files from one pinned commit, each checked against a pinned size and SHA-256 before it is moved into place.
+3. It loads them and writes down a second of silence, then marks the install finished.
+
+From the next answer on, the listener uses it:
+
+1. It keeps the sound of each answer, from 4 seconds before its first words.
+2. Once Apple's words pause, it hands that sound to `engine/parakeet-hear.py`, which runs beside it, on 4 threads. It loads in under a second.
+3. Parakeet also says when its last word ended. If that is less than the pause ago, minus a second, you are still speaking in words Apple did not follow, and the answer waits until Parakeet's last word is a pause old.
+4. Parakeet's text is sent in place of Apple's, under the same rules: Claude's echo removed, an interruption's words kept from the interruption word on, fillers alone send nothing.
+
+- **What it costs.** Each answer is sent about half a second to a second and a half later, on an M1 Max. While Claude works, Parakeet starts only once an interruption word is heard.
+- **Languages.** Parakeet writes English, French and 23 other European languages, and tells them apart itself. Apple's recognizer runs in American English, for the pause and the interruption words. Where it does not follow your words, as in French, Parakeet's last word holds the answer open: a French answer is sent whole. The interruption words while Claude works are still English ones.
+- **Apple's words are the fallback.** They are sent when Parakeet is not installed, cannot start, fails, or writes nothing. They are sent too when it takes longer than 4 seconds plus half the answer's length (15 seconds at most).
+- **Private.** The sound of an answer is written into the `state` folder (0600) for the transcriber, and removed once written down. The log says which words were sent and what Apple heard: `sent: … (written down by Parakeet; Apple heard: …)`. The transcriber logs only timings.
+
+Nothing of Parakeet is part of grimoire or this plugin: it lives in your voice folder. Removing `~/.claude/grimoire-voice/parakeet` goes back to Apple's words.
+
 ## Requirements
 
 - **macOS 14 or later.** On another system, or in a session that runs on another machine (a cloud session, or a terminal attached to one), `/talk` says why and turns nothing on.
 - **The Xcode Command Line Tools**, to build the listener on your Mac (answering by voice). Without them, voice is read-only.
-- **`uv`**, for the natural voice (Kokoro). Without it, the Mac's voice.
-- **Node**, which runs the natural voice's install, as it runs grimoire's scripts.
+- **`uv`**, for the natural voice (Kokoro) and the ears (Parakeet). Without it, the Mac's voice and Apple's words.
+- **Node**, which runs the natural voice's and the ears' installs, as it runs grimoire's scripts.
 
 ## Install
 
@@ -194,11 +224,17 @@ The listener has tests that run it for real, on spoken answers made with `say` a
   - chatter then "wait, use the other file" sends only the latter;
   - "wait" and "stop" inside a sentence are no interruption;
   - the plugin's own voice read aloud at full level, "wait" opening it, is taken for its echo.
-- **The Mac's own microphone and output.** Last, two cases start the listener on them, as `/talk` does, for a few seconds, playing only silence:
+- **The Mac's own microphone and output.** Then two cases start the listener on them, as `/talk` does, for a few seconds, playing only silence:
   - it starts with voice processing and plays a reply's sentence through it to its end;
   - made to fail with voice processing (`--fail-voice-processing`), it starts without it, listens, and leaves a reply the plugin reads to the plugin, counted as Claude speaking until it ends.
+- **The ears.** Last, with Parakeet installed (`GRIMOIRE_VOICE_TEST_PARAKEET` names its folder; without it, these are skipped and say so):
+  - an answer is written down by Parakeet and sent once;
+  - talking over Claude, Parakeet hears the echo too, and none of Claude's words are sent;
+  - while Claude works, Parakeet starts at "wait", and the chatter before it reaches neither the output nor the log;
+  - with Parakeet missing, the log says so and Apple's words are sent (this one needs no install);
+  - a French sentence, whose words Apple's en-US recognizer stops following, waits at Apple's pause and is sent whole.
 
-They build their own copy of the listener in a temporary folder, never in your voice folder. They need speech recognition and the microphone allowed for its identifier, which `GRIMOIRE_VOICE_TEST_ID` sets (`local.grimoire-voice.listen` by default). They take about six minutes; `sh listen/tests/run.sh selftest` runs the selftest alone:
+They build their own copy of the listener in a temporary folder, never in your voice folder. They need speech recognition and the microphone allowed for its identifier, which `GRIMOIRE_VOICE_TEST_ID` sets (`local.grimoire-voice.listen` by default). They take about seven minutes; `sh listen/tests/run.sh selftest` runs the selftest alone:
 
 ```bash
 sh listen/tests/run.sh
@@ -209,5 +245,5 @@ What lives where:
 - `hooks/voice.ts` holds what is said and what Claude is told, as plain functions.
 - `hooks/register.tsx` holds the hooks, and `hooks/meter.tsx` draws the band.
 - `types/index.d.ts` holds the values the mod keeps, for the session and across sessions.
-- `engine/setup.mjs` installs the natural voice, and `engine/kokoro-say.py` speaks with it.
+- `engine/setup.mjs` installs the natural voice (`--engine kokoro`, the default) and the ears (`--engine parakeet`). `engine/kokoro-say.py` speaks with the first, and `engine/parakeet-hear.py` writes down with the second: its own decoding of the model's three graphs, on onnxruntime and numpy.
 - `listen/` holds the listener: its Swift source, its `Info.plist`, and `build.sh`, which takes `--out` and `--id`.

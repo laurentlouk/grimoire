@@ -73,9 +73,12 @@ import {
   bandLine,
   bandOf,
   bandText,
+  askParakeet,
   buildArgv,
   COMMAND,
   DEFAULT_VOICE,
+  EARS_NO,
+  EARS_YES,
   ENTRY_MAX_MS,
   entryOf,
   findKokoro,
@@ -107,6 +110,9 @@ import {
   pauseArgs,
   pausesOf,
   pauseText,
+  parakeetFolder,
+  parakeetMarker,
+  parakeetSetupArgv,
   plainLine,
   playArgv,
   playFolder,
@@ -196,6 +202,8 @@ function endVoice(voice: Voice) {
 // The install under way in this session, so a second yes does not start another. Its child dies with
 // the module: a reload or the session's end stops it, and /talk setup starts it again.
 let installing: Promise<void> | null = null
+// The ears' install (Parakeet), apart from the natural voice's: either may run while the other does.
+let installingEars: Promise<void> | null = null
 
 // Failures already explained in this session: each is said once, then the Mac voice just speaks.
 const told = new Set<string>()
@@ -467,6 +475,59 @@ async function setupOnDemand($: EngineInterface): Promise<string> {
   return offer($, s)
 }
 
+// The ears' install (Parakeet), as the natural voice's: its progress on the status line, the outcome
+// in the transcript. Every listener started after it is done writes down your answers with it.
+function installEars($: EngineInterface, s: Settings): Promise<void> {
+  installingEars ??= (async () => {
+    let failed = ''
+    try {
+      const child = $.process.spawn({ argv: parakeetSetupArgv($.plugin.root, s.vh) })
+      let out = ''
+      let errors = ''
+      for await (const piece of child) {
+        if (piece.stream === 'stderr') {
+          errors += piece.text
+          continue
+        }
+        const lines = (out + piece.text).split('\n')
+        out = lines.pop() ?? ''
+        const last = lines.map((l) => l.trim()).filter(Boolean).at(-1)
+        if (last) $.ui.status(`grimoire-voice: ${last}`)
+      }
+      const end = await child.result
+      if (end.code !== 0) failed = lastLine(errors) || `The setup ended with ${end.signal ?? `exit code ${end.code}`}.`
+    } catch (err) {
+      failed = `The setup could not start (${message(err)}).`
+    }
+    $.ui.status(undefined)
+    if (failed) {
+      $.ui.log(`grimoire-voice: Parakeet was not installed. ${failed} Apple's recognizer writes down your answers; /${COMMAND} setup parakeet tries again.`)
+      return
+    }
+    $.ui.log(`grimoire-voice: Parakeet is installed: from your next answer on, it writes down what you say, on this Mac.`)
+  })().finally(() => {
+    installingEars = null
+  })
+  return installingEars
+}
+
+// `/talk setup parakeet`: asks before the download, whatever was answered before; nothing is kept
+// of a no.
+async function setupEars($: EngineInterface): Promise<string> {
+  const s = await settings($)
+  if (installingEars) return 'Parakeet is being installed; the status line shows how far.'
+  if (await $.fs.exists(parakeetMarker(s.vh))) return `Parakeet is installed, in ${tilde(parakeetFolder(s.vh), s.home)}: it writes down your answers. Removing that folder goes back to Apple's words.`
+  let answer: string
+  try {
+    answer = await $.ui.ask(askParakeet(tilde(parakeetFolder(s.vh), s.home)), { options: [EARS_YES, EARS_NO], header: 'Voice' })
+  } catch {
+    return 'Nothing was downloaded.'
+  }
+  if (answer !== EARS_YES) return `Apple's recognizer writes down your answers; /${COMMAND} setup parakeet asks again.`
+  void installEars($, s).catch(() => {})
+  return "Parakeet is downloading; Apple's recognizer writes down your answers until it is ready."
+}
+
 // `/talk voices` and `/talk use <name>`, for the engine that speaks now. A picked voice is kept for
 // every session and says a line at once.
 async function voices($: EngineInterface, sub: 'voices' | 'use', wanted: string): Promise<string> {
@@ -641,7 +702,8 @@ async function listen($: EngineInterface) {
       pausedForVoice = true
       return
     }
-    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null, w.key) })
+    const hasEars = await $.fs.exists(parakeetMarker(s.vh)).catch(() => false)
+    const relay = $.process.spawn({ argv: relayArgv(s.vh, s.pauses, env.CLAUDE_PID, work !== null, w.key, hasEars ? $.plugin.root : undefined) })
     const me = { relay, since, work, isPlain: false }
     listener = me
     opened()
@@ -1270,8 +1332,12 @@ export const register: Register = (on) => {
   // The names are spelled here, not read from COMMAND and TOOL, so `claude plugin validate` checks
   // them against the names Claude Code ships; the tests hold them to the constants. A tool refused
   // here (a policy, a host without tools) leaves the command as it is: only asking in words is lost.
+  // `immediate`: `/talk` typed while Claude works runs at once and leaves the turn running. Left out,
+  // the command waited for the turn's end, and a client could stop the turn to run it: `/talk off`
+  // stopped Claude's work along with the voice. Every subcommand is safe mid-turn (turnOn listens for
+  // interruption words when a turn runs).
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | always [off] | voices | use <name> | setup | pause <seconds> | band on|off | ask-on-roast' })
+    await $.command.register({ name: 'talk', description: `Talk with Claude on a Mac: /${COMMAND} reads replies aloud and listens for your answers, /${COMMAND} read only reads, /${COMMAND} off stops`, argumentHint: 'read | off | always [off] | voices | use <name> | setup [parakeet] | pause <seconds> | band on|off | ask-on-roast', immediate: true })
     try {
       await $.tool.register({
         name: 'talk',
@@ -1333,7 +1399,7 @@ export const register: Register = (on) => {
     }
     const why = whyNot(await $.session.info())
     if (why) return { text: why, isTextDisplayOnly: true }
-    if (sub === 'setup') return { text: await setupOnDemand($), isTextDisplayOnly: true }
+    if (sub === 'setup') return { text: argument(e.args).toLowerCase() === 'parakeet' ? await setupEars($) : await setupOnDemand($), isTextDisplayOnly: true }
     if (sub === 'voices' || sub === 'use') return { text: await voices($, sub, argument(e.args)), isTextDisplayOnly: true }
     if (sub === 'pause') return { text: await pauseCommand($, e.args), isTextDisplayOnly: true }
     if (sub === 'band') return { text: await bandCommand($, e.args), isTextDisplayOnly: true }

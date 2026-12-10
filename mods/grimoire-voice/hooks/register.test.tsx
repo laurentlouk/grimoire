@@ -45,6 +45,8 @@ import {
   QUIET_POLL_MS,
   READ_ON,
   RELAY,
+  askParakeet,
+  EARS_NO,
   relayArgv,
   replyId,
   ROAST_ASK,
@@ -220,7 +222,7 @@ function world(on: any, opts: World = {}): Seen {
   }
   mock.env(on, { HOME })
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
-  on('command.register', (_: unknown, e: any) => { seen.commands.push(e.name); return { value: { command: e.name } } })
+  on('command.register', (_: unknown, e: any) => { seen.commands.push(e.immediate === true ? `${e.name} (immediate)` : e.name); return { value: { command: e.name } } })
   on('tool.register', (_: unknown, e: any) => { seen.tools.push(e.name); return { value: { tool: `mcp__grimoire-voice__${e.name}` } } })
   on('session.info', () => ({ value: { transcriptPath: '', platform: opts.platform ?? 'macos', isHosted: opts.isHosted ?? false, isWorkspaceRemote: opts.isWorkspaceRemote ?? false } }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude Code.', scope: 'shared' }, { id: 'env', text: 'cwd: /proj', scope: 'session' }] }))
@@ -414,7 +416,8 @@ test('read-only voice: the section while on, the paragraph spoken, the section g
   const clock = mock.clock(on)
   const seen = world(on)
   await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
-  expect(seen.commands).toEqual([COMMAND])
+  // immediate: typed while Claude works, it runs at once and leaves the turn running
+  expect(seen.commands).toEqual([`${COMMAND} (immediate)`])
   expect(seen.tools).toEqual([TOOL])
 
   // off: no section, nothing spoken
@@ -555,7 +558,7 @@ test(`/${COMMAND} with an argument it does not know says what it does, and what 
   expect((await run($, 'what')).text).toBe(
     `Voice is off in this session. Always on is off. /${COMMAND} reads Claude's replies aloud and listens for your answers; /${COMMAND} read only reads them; /${COMMAND} off stops. ` +
       `/${COMMAND} always turns voice on by itself in every new session, and /${COMMAND} always off stops that. ` +
-      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice. ` +
+      `/${COMMAND} voices lists the voices, /${COMMAND} use <name> picks one, /${COMMAND} setup installs the natural voice, and /${COMMAND} setup parakeet the ears that write down your answers. ` +
       `/${COMMAND} pause sets how long a pause sends your answer, and /${COMMAND} band off hides the band above the prompt. ` +
       `/${COMMAND} ask-on-roast brings back the roast's offer of voice after "Don't ask again".`,
   )
@@ -654,6 +657,60 @@ test('a yes installs Kokoro: the setup\'s argv, the Mac voice while it runs, the
   expect(seen.kokoro.at(-1)!.isAborted).toBe(true)
   expect(seen.said).toHaveLength(1)
   expect(seen.toasts).toEqual([])
+})
+
+test(`/${COMMAND} setup parakeet: asked before the download; a yes runs the ears' setup, and every listener after it is done gets the ears`, async ($, on) => {
+  const clock = mock.clock(on)
+  const files: Record<string, string> = {}
+  const seen = world(on, { answer: ASK_YES, files, store: { kokoroAnswer: 'no' }, setupLines: ['Downloading encoder-model.int8.onnx: 40% (249 of 622 MB).'] })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, '')
+  await clock.settle()
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER]) // not installed: Apple's words alone
+
+  expect((await run($, 'setup parakeet')).text).toBe("Parakeet is downloading; Apple's recognizer writes down your answers until it is ready.")
+  await clock.settle()
+  expect(seen.asks.at(-1)).toMatchObject({ question: askParakeet('~/.claude/grimoire-voice/parakeet'), header: 'Voice' })
+  expect(seen.setups.map((c) => c.argv)).toEqual([['node', expect.stringMatching(/\/engine\/setup\.mjs$/), '--engine', 'parakeet', '--home', VH]])
+  expect(seen.status).toEqual(['grimoire-voice: Downloading encoder-model.int8.onnx: 40% (249 of 622 MB).'])
+  expect((await run($, 'setup parakeet')).text).toBe('Parakeet is being installed; the status line shows how far.')
+  expect(seen.setups).toHaveLength(1)
+
+  // done: said once, and the next listener writes down with it
+  files[`${VH}/parakeet/installed.json`] = '{}'
+  seen.setups[0]!.end(0)
+  await clock.settle()
+  expect(seen.status.at(-1)).toBeUndefined()
+  expect(seen.logs).toEqual(['grimoire-voice: Parakeet is installed: from your next answer on, it writes down what you say, on this Mac.'])
+  await start($, 't1')
+  await clock.settle()
+  expect(seen.listeners.at(-1)!.argv).toEqual([...WORK, '--parakeet', `${VH}/parakeet`, '--parakeet-script', expect.stringMatching(/\/engine\/parakeet-hear\.py$/)])
+  expect((await run($, 'setup parakeet')).text).toBe("Parakeet is installed, in ~/.claude/grimoire-voice/parakeet: it writes down your answers. Removing that folder goes back to Apple's words.")
+  expect(seen.setups).toHaveLength(1)
+})
+
+test(`/${COMMAND} setup parakeet: a no downloads nothing, keeps nothing, and asks again next time`, async ($, on) => {
+  const no = world(on, { answer: EARS_NO, store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  expect((await run($, 'setup parakeet')).text).toBe(`Apple's recognizer writes down your answers; /${COMMAND} setup parakeet asks again.`)
+  expect((await run($, 'setup parakeet')).text).toBe(`Apple's recognizer writes down your answers; /${COMMAND} setup parakeet asks again.`)
+  expect(no.asks).toHaveLength(2)
+  expect(no.setups).toEqual([])
+  expect(no.store).toEqual({ kokoroAnswer: 'no' })
+})
+
+test(`/${COMMAND} setup parakeet: a failed install says why, and the listener keeps Apple's words`, async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { answer: ASK_YES, store: { kokoroAnswer: 'no' } })
+  await $.session.start({ cwd: '/proj', surface: 'desktop', isInteractive: true } as any)
+  await run($, 'setup parakeet')
+  await clock.settle()
+  seen.setups[0]!.end(1, 'resolving\nThe download of encoder-model.int8.onnx failed: HTTP 404. Nothing of it was kept.\n')
+  await clock.settle()
+  expect(seen.logs).toEqual([`grimoire-voice: Parakeet was not installed. The download of encoder-model.int8.onnx failed: HTTP 404. Nothing of it was kept. Apple's recognizer writes down your answers; /${COMMAND} setup parakeet tries again.`])
+  await run($, '')
+  await clock.settle()
+  expect(seen.listeners.map((l) => l.argv)).toEqual([LISTENER])
 })
 
 test('a failed install says why once, keeps the Mac voice, and /talk setup asks again', async ($, on) => {
@@ -1551,6 +1608,8 @@ test('the listener\'s lines and how it ended', async () => {
   expect([PAUSE_SECONDS, OPEN_PAUSE_SECONDS]).toEqual([2.5, 5])
   expect(relayArgv(VH, { pause: 2.5, openPause: 5 })).toEqual(LISTENER.slice(0, -4)) // without Claude Code's pid, the relay alone, nor a session's play folder
   expect(relayArgv(VH, { pause: 2.5, openPause: 5 }, '4242', true, 'sess-a')).toEqual(WORK)
+  // with Parakeet installed: its folder, and the transcriber in the plugin's folder
+  expect(relayArgv(VH, { pause: 2.5, openPause: 5 }, '4242', false, 'sess-a', '/p')).toEqual([...LISTENER, '--parakeet', `${VH}/parakeet`, '--parakeet-script', '/p/engine/parakeet-hear.py'])
   expect(buildArgv('/p', VH)).toEqual(['/bin/sh', '/p/listen/build.sh', '--out', APP, '--id', 'local.grimoire-voice.listen'])
   expect(usage('talk')).toMatch(/^Voice is on, speaking and listening in this session\./)
 })

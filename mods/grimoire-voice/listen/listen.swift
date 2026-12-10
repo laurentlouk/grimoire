@@ -60,6 +60,10 @@
 //   voice-listen --fail-voice-processing ...  tests: the engine fails to start with voice
 //                                    processing on, as it does where it cannot run, so that the
 //                                    start without it is exercised on any Mac
+//   voice-listen --parakeet DIR --parakeet-script PATH ...  the ears: once you pause, the sound
+//                                    of the answer is written down again by Parakeet (DIR/.venv,
+//                                    DIR/models, PATH the plugin's transcriber), on this Mac, and
+//                                    its text is sent; Apple's when it cannot (Ears)
 //
 // Its log is its standard error (the caller's `open --stderr`, state/listen.log): it holds what
 // you said, stays on the Mac, and starts over past about 1 MB, as state/levels.log does.
@@ -99,6 +103,10 @@ struct Options {
     // Tests: every start with voice processing on fails (startEngine), as it does on a Mac where it
     // cannot run, so that the start without it runs on any Mac.
     var failVoiceProcessing = false
+    // The ears (Parakeet): its folder in the voice folder (its .venv and models), and the plugin's
+    // transcriber script. With both, each answer is written down again by Parakeet (Ears).
+    var parakeet: String?
+    var parakeetScript: String?
 }
 
 func parseOptions() -> Options {
@@ -122,6 +130,8 @@ func parseOptions() -> Options {
         case "--file": if let v = next() { o.file = v }
         case "--restart-at": if let v = next(), let d = Double(v), d > 0 { o.restartAt = d }
         case "--fail-voice-processing": o.failVoiceProcessing = true
+        case "--parakeet": if let v = next() { o.parakeet = v }
+        case "--parakeet-script": if let v = next() { o.parakeetScript = v }
         default: break
         }
     }
@@ -480,8 +490,330 @@ func selftest() -> Never {
         let show = { (x: (String, String)?) in x.map { "\($0.0) / \($0.1)" } ?? "chatter" }
         check("interruption", parts.joined(separator: " | "), show(got), show(want), got?.0 == want?.0 && got?.1 == want?.1)
     }
+    // The ears' text, shaped as Apple's was: the echo of the reply out of its start, the chatter
+    // before an interruption out, nil (Apple's text then) when nothing is left.
+    let reply = spokenWords("The plan has three slices, and the first one adds the listener.")
+    let shaped: [(String, [String], Bool, String?)] = [
+        ("Let's start with the second slice.", [], false, "Let's start with the second slice."),
+        ("  Bonjour, on commence par la deuxième tranche.  ", [], false, "Bonjour, on commence par la deuxième tranche."),
+        ("The plan has three slices, and the first. No, start with the second one.", reply, false, "No, start with the second one."),
+        ("Start with the second one.", reply, false, "Start with the second one."),
+        ("So I said to him. Hang on, use the other file.", [], true, "Hang on, use the other file."),
+        ("Hang on.", [], true, nil),
+        ("I'll wait for the bus.", [], true, nil),
+        ("Um.", [], false, nil),
+        ("", [], false, nil),
+    ]
+    for (written, echo, isInterrupted, want) in shaped {
+        let got = refined(written, echo: echo, isInterrupted: isInterrupted)
+        check("ears", written, got ?? "nil (Apple's)", want ?? "nil (Apple's)", got == want)
+    }
+    // The ears' WAV: a 44-byte header, then the samples, little-endian.
+    let file = wav([0, 1, -1])
+    check("wav", "3 samples", file.count, 50, file.count == 50 && file.prefix(4) == Data("RIFF".utf8) && file[44] == 0 && file[46] == 1 && file[48] == 0xFF)
+    // The transcriber's lines, cut anywhere: a late answer to a request that timed out (its sound
+    // already removed) is dropped and leaves the ears on; only a failure with no request's id ends them.
+    let ears = Ears(folder: "/nowhere", script: "/nowhere.py", dir: "/nowhere")
+    var answers: [String?] = []
+    ears.waiting[2] = { answers.append($0?.text) }
+    ears.take(Data("{\"id\":1,\"error\":\"FileNotFoundError: ears-1.wav\"}\n{\"id\":2,\"te".utf8))
+    ears.take(Data("xt\":\"Start with the second one.\"}\n{\"id\":null,\"error\":\"bad request\"}\n".utf8))
+    check("ears' lines", "a late failure, an answer, a bad request", "\(answers), \(ears.failure ?? "on")", "[Optional(\"Start with the second one.\")], on", answers == ["Start with the second one."] && ears.failure == nil)
+    ears.take(Data("{\"error\":\"the models could not be loaded\"}\n".utf8))
+    check("ears' lines", "a failure to load", ears.failure ?? "on", "the models could not be loaded", ears.failure == "the models could not be loaded")
+    var ends: [Double?] = []
+    ears.failure = nil
+    ears.waiting[3] = { ends.append($0?.end) }
+    ears.waiting[4] = { ends.append($0?.end) }
+    ears.take(Data("{\"id\":3,\"text\":\"Bonjour.\",\"end\":4.39}\n{\"id\":4,\"text\":\"\",\"end\":null}\n".utf8))
+    check("ears' lines", "the last word's end", "\(ends)", "[Optional(4.39), nil]", ends == [4.39, nil])
+    // The pause follows Parakeet's last word: (quiet after it, the pause needed, the answer's length)
+    // to the seconds it waits more, nil to send.
+    let holds: [(Double, Double, Double, Double?)] = [
+        (3.1, 2.5, 6, nil),   // English: Apple's pause came after your last word
+        (1.6, 2.5, 6, nil),   // within a second of it: Apple's words come late
+        (0.2, 2.5, 6, 2.3),   // French under en-US: you were still speaking
+        (1.4, 2.5, 6, 1.1),
+        (0.5, 5, 9, 4.5),     // a sentence left open waits its longer pause
+        (0.2, 2.5, 115, nil), // two minutes of answer: sent
+    ]
+    for (quiet, need, length, want) in holds {
+        let got = holdFor(quiet: quiet, need: need, length: length)
+        let same = got.map { g in want.map { abs(g - $0) < 0.001 } ?? false } ?? (want == nil)
+        check("hold", "quiet \(quiet) s, pause \(need) s, \(length) s long", got.map { "\($0)" } ?? "send", want.map { "\($0)" } ?? "send", same)
+    }
     emit(["type": "selftest", "passed": passed, "failed": failed])
     exit(failed == 0 ? 0 : 1)
+}
+
+// The transcript less its leading echo of the Mac's words, `s` (see Listener.withoutEcho): a free
+// function, so that the ears' text (Parakeet's) loses its echo by the same rule as Apple's.
+func stripEcho(_ text: String, spoken s: [String], atTail: Bool) -> String {
+    let tokens = text.split(whereSeparator: \.isWhitespace)
+    var t: [String] = []
+    var owner: [Int] = [] // the token each word comes from ("plug-in" gives two words)
+    for (k, token) in tokens.enumerated() {
+        for w in spokenWords(token) { t.append(w); owner.append(k) }
+    }
+    guard !t.isEmpty, !s.isEmpty else { return tokens.joined(separator: " ") }
+    let inf = Double.greatestFiniteMagnitude / 4
+    // clean[j], slipped[j]: the cheapest alignment of the words so far that ends just before
+    // s[j], its last transcript word matched (clean) or slipped. Starting anywhere in s is free.
+    var clean = [Double](repeating: 0, count: s.count + 1)
+    var slipped = [Double](repeating: inf, count: s.count + 1)
+    var cut = 0
+    for i in 1...t.count {
+        var c = [Double](repeating: inf, count: s.count + 1)
+        var sl = [Double](repeating: inf, count: s.count + 1)
+        sl[0] = clean[0] + 1
+        var endsOnMatch = inf
+        for j in 1...s.count {
+            let before = min(clean[j - 1], slipped[j - 1])
+            if same(t[i - 1], s[j - 1]) {
+                c[j] = before
+                endsOnMatch = min(endsOnMatch, before)
+            } else {
+                sl[j] = clean[j - 1] + 1 // misheard
+            }
+            sl[j] = min(sl[j], clean[j] + 1) // added
+            c[j] = min(c[j], c[j - 1] + 0.5) // dropped
+            sl[j] = min(sl[j], sl[j - 1] + 0.5)
+        }
+        if i >= 3 ? endsOnMatch <= Double(i) / 3 + 0.5 : (atTail && i == t.count && endsOnMatch == 0) {
+            cut = i
+        }
+        clean = c
+        slipped = sl
+    }
+    return tokens.dropFirst(cut == 0 ? 0 : owner[cut - 1] + 1).joined(separator: " ")
+}
+
+// MARK: the ears (Parakeet)
+
+// Parakeet's text for an answer, shaped as Apple's was: the voice's echo left out of its start (when
+// the answer was heard over the Mac's voice), and, after an interruption, what was said from its
+// sentence on. nil when nothing of it is left, or only fillers: Apple's text is sent then.
+func refined(_ written: String, echo: [String], isInterrupted: Bool) -> String? {
+    var text = written.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !echo.isEmpty { text = stripEcho(text, spoken: echo, atTail: false) }
+    if isInterrupted {
+        guard let found = interruption(in: [text]), !found.rest.isEmpty else { return nil }
+        text = found.from
+    }
+    return text.isEmpty || isFiller(text) ? nil : text
+}
+
+// A stretch of the microphone's sound, its first channel at its own rate, stamped with when it came.
+// What Parakeet wrote down, and when its last word ends, in seconds from the sound's start (nil
+// with no word).
+struct Heard {
+    let text: String
+    let end: Double?
+}
+
+// The pause follows Parakeet's words too: Apple's recognizer tells it, and in a language it does not
+// follow (French under en-US) its words stop changing while you still speak. At the pause, the
+// silence Parakeet hears after its last word (`quiet`) is checked against the pause the answer needs.
+// More than a second short, and the answer waits for the rest of it (the seconds returned); nil sends
+// it. A second is left to Apple, whose words come a little after you speak them. Two minutes of
+// answer (the sound kept) always send.
+func holdFor(quiet: Double, need: Double, length: Double) -> Double? {
+    guard length < 110, quiet < need - 1 else { return nil }
+    return need - quiet
+}
+
+// What the check at the pause wrote down (nil: Parakeet could not), for the answer it sends.
+struct Checked {
+    let written: Heard?
+}
+
+struct Sound {
+    let at: Date
+    let rate: Double
+    let samples: [Float]
+}
+
+// How long before the answer's first words were heard its sound is kept for the ears: Apple's
+// recognizer writes words a second or so after they are said, and a talk-over is heard only a few
+// words in. What this lets in of the voice's echo, or of chatter before an interruption, is taken out
+// of Parakeet's text by the same rules as Apple's (refined).
+let earsLead = 4.0
+
+// The ears' format: what the transcriber reads, one channel of 16-bit samples at 16 kHz.
+let earsFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+
+// Stretches of sound, in order, converted to the ears' format: each run at one rate in one go (a
+// change of microphone can change the rate within an answer).
+func toEars(_ sounds: [Sound]) -> [Int16] {
+    var out: [Int16] = []
+    var i = 0
+    while i < sounds.count {
+        let rate = sounds[i].rate
+        var run: [Float] = []
+        while i < sounds.count, sounds[i].rate == rate {
+            run += sounds[i].samples
+            i += 1
+        }
+        guard !run.isEmpty, let from = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let raw = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: AVAudioFrameCount(run.count)),
+              let to = raw.floatChannelData?[0],
+              let converter = AVAudioConverter(from: from, to: earsFormat),
+              let conv = AVAudioPCMBuffer(pcmFormat: earsFormat, frameCapacity: AVAudioFrameCount(Double(run.count) * 16000 / rate) + 4096) else { continue }
+        run.withUnsafeBufferPointer { to.update(from: $0.baseAddress!, count: run.count) }
+        raw.frameLength = AVAudioFrameCount(run.count)
+        var isGiven = false
+        var error: NSError?
+        converter.convert(to: conv, error: &error) { _, status in
+            if isGiven { status.pointee = .endOfStream; return nil }
+            isGiven = true
+            status.pointee = .haveData
+            return raw
+        }
+        guard error == nil, let data = conv.int16ChannelData?[0] else { continue }
+        out += UnsafeBufferPointer(start: data, count: Int(conv.frameLength))
+    }
+    return out
+}
+
+// A WAV file of 16-bit samples at 16 kHz, one channel: what the ears read.
+func wav(_ samples: [Int16]) -> Data {
+    var d = Data()
+    func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+    let bytes = UInt32(samples.count * 2)
+    d.append(contentsOf: Array("RIFF".utf8)); put(36 + bytes)
+    d.append(contentsOf: Array("WAVEfmt ".utf8)); put(UInt32(16)); put(UInt16(1)); put(UInt16(1))
+    put(UInt32(16000)); put(UInt32(32000)); put(UInt16(2)); put(UInt16(16))
+    d.append(contentsOf: Array("data".utf8)); put(bytes)
+    samples.withUnsafeBytes { d.append(contentsOf: $0) } // little-endian on every Mac
+    return d
+}
+
+// The ears: Parakeet, run by the plugin's transcriber (engine/parakeet-hear.py --serve) in its own
+// Python environment, for as long as this listener runs. Apple's recognizer still hears each answer
+// live, for the pause, the echo and the interruption words; once you pause, the answer's sound goes
+// to the ears, written as a WAV file into the state folder (0600, deleted once read), and what they
+// write down is sent. They load while you listen to Claude's reply (about 2 s). Their notes go to
+// this listener's log. When they cannot start, fail, or take too long, Apple's text is sent, as
+// before them. The transcriber ends when this listener does: its input closes.
+final class Ears {
+    let python: String
+    let script: String
+    let models: String
+    let dir: String
+    let process = Process()
+    var input: FileHandle?
+    var isReady = false
+    var failure: String?
+    var waiting: [Int: (Heard?) -> Void] = [:]
+    var lastId = 0
+    var pending = Data()
+
+    init(folder: String, script: String, dir: String) {
+        python = folder + "/.venv/bin/python"
+        models = folder + "/models"
+        self.script = script
+        self.dir = dir
+    }
+
+    // Starts the transcriber; false, and `failure` says why, when it cannot. The script comes right
+    // after the interpreter, and Python is kept to its own environment by its variables.
+    func start() -> Bool {
+        let fm = FileManager.default
+        for (what, path) in [("its Python", python), ("its transcriber", script), ("its models", models)] where !fm.fileExists(atPath: path) {
+            failure = "\(what) is missing (\(path))"
+            return false
+        }
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [script, "--serve", "--models", models]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONSAFEPATH"] = "1"
+        env["PYTHONNOUSERSITE"] = "1"
+        env["PYTHONPATH"] = ""
+        env.removeValue(forKey: "PYTHONHOME")
+        process.environment = env
+        let toPython = Pipe()
+        let fromEars = Pipe()
+        process.standardInput = toPython
+        process.standardOutput = fromEars
+        process.standardError = FileHandle.standardError
+        fromEars.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            DispatchQueue.main.async { self?.take(data) }
+        }
+        process.terminationHandler = { [weak self] p in
+            DispatchQueue.main.async { self?.ended("it ended (exit code \(p.terminationStatus))") }
+        }
+        do { try process.run() } catch {
+            failure = "it could not start (\(error.localizedDescription))"
+            return false
+        }
+        input = toPython.fileHandleForWriting
+        return true
+    }
+
+    // Lines from the transcriber: ready, an answer to a request, or a failure to load.
+    func take(_ data: Data) {
+        pending.append(data)
+        while let nl = pending.firstIndex(of: UInt8(ascii: "\n")) {
+            let line = pending[pending.startIndex..<nl]
+            pending.removeSubrange(pending.startIndex...nl)
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            if obj["ready"] as? Bool == true {
+                isReady = true
+                log("ears: Parakeet is ready (loaded in \(obj["loadMs"] as? Int ?? 0) ms)")
+            } else if obj["id"] != nil {
+                // An answer to a request. One no longer waited for timed out, and Apple's words were
+                // sent: its answer, or its failure on the sound already removed, is dropped. Only a
+                // line with no request's id says the transcriber itself failed.
+                guard let id = obj["id"] as? Int, let done = waiting.removeValue(forKey: id) else {
+                    log("ears: Parakeet answered after its time; dropped")
+                    continue
+                }
+                if let error = obj["error"] as? String { log("ears: Parakeet failed on an answer (\(error)): Apple's words are sent") }
+                done((obj["text"] as? String).map { Heard(text: $0, end: obj["end"] as? Double) })
+            } else if let error = obj["error"] as? String {
+                ended(error)
+            }
+        }
+    }
+
+    func ended(_ why: String) {
+        guard failure == nil else { return }
+        failure = why
+        log("ears: Parakeet stopped (\(why)): Apple's words are sent from now on")
+        let left = waiting
+        waiting = [:]
+        for done in left.values { done(nil) }
+    }
+
+    // Writes down one answer's sound: `done` gets the text, or nil (Apple's words are sent then),
+    // within `timeout` seconds, on the main queue.
+    func hear(_ samples: [Int16], timeout: Double, _ done: @escaping (Heard?) -> Void) {
+        guard failure == nil, let input else { return done(nil) }
+        lastId += 1
+        let id = lastId
+        let path = "\(dir)/ears-\(getpid())-\(id).wav"
+        guard FileManager.default.createFile(atPath: path, contents: wav(samples)),
+              let line = try? JSONSerialization.data(withJSONObject: ["id": id, "wav": path]) else {
+            return done(nil)
+        }
+        let finish: (Heard?) -> Void = { heard in
+            try? FileManager.default.removeItem(atPath: path)
+            done(heard)
+        }
+        waiting[id] = finish
+        do { try input.write(contentsOf: line + Data("\n".utf8)) } catch {
+            waiting[id] = nil
+            ended("its input closed (\(error.localizedDescription))")
+            return finish(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let late = self?.waiting.removeValue(forKey: id) else { return }
+            log("ears: Parakeet took over \(Int(timeout)) s\(self?.isReady == false ? ", still loading" : ""): Apple's words are sent")
+            late(nil)
+        }
+    }
 }
 
 final class Listener: NSObject, NSApplicationDelegate {
@@ -549,6 +881,22 @@ final class Listener: NSObject, NSApplicationDelegate {
     var echoReply = ""
     // Without voice processing (startAudio), the plugin plays every reply: it is reading one now.
     var pluginReads = false
+    // The ears (Parakeet), once started; the answer's sound kept for them (shared with the audio
+    // thread, as long as the request it was fed to, the last two minutes at most); when the answer's
+    // first words were heard; and the answers on their way out, in order, each with Parakeet's text
+    // once it came (nil: Apple's is sent).
+    var ears: Ears?
+    private var _sound: [Sound] = []
+    private var _isRecording = false
+    var firstWordsAt: Date?
+    var outbox: [(id: Int, apple: String, text: String?, why: String?, isDone: Bool)] = []
+    var lastOut = 0
+    // The check at the pause (pauseReached): one on its way; the answer held while Parakeet still
+    // hears you, until when, and from which of Apple's words (new ones end the hold); and what the
+    // check wrote, for sendHeard to send without writing it down again.
+    var checking = false
+    var hold: (until: Date, since: Date)?
+    var checked: Checked?
 
     var statusItem: NSStatusItem!
     var stateLine: NSMenuItem!
@@ -564,7 +912,26 @@ final class Listener: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
         watchOwner()
+        // The ears: the sound is kept from the start; the transcriber starts now, or, while Claude
+        // works, once an interruption is heard (only then is an answer sent), so each turn does not
+        // load it for nothing.
+        if o.parakeet != nil, o.parakeetScript != nil {
+            setRecording(true)
+            if !o.interruptOnly { startEars() }
+        }
         authorize()
+    }
+
+    func startEars() {
+        guard ears == nil, let folder = o.parakeet, let script = o.parakeetScript else { return }
+        let e = Ears(folder: folder, script: script, dir: o.stateDir)
+        if e.start() {
+            ears = e
+            log("ears: Parakeet starts, to write down each answer")
+        } else {
+            setRecording(false)
+            log("ears: Parakeet cannot start (\(e.failure ?? "no reason")): Apple's words are sent")
+        }
     }
 
     // MARK: permissions
@@ -732,16 +1099,19 @@ final class Listener: NSObject, NSApplicationDelegate {
     // none of them in the tests, and a change of device cuts the sound at that moment anyway.
     func restartRequest(_ why: String) {
         let kept = [committed, segment].filter { !$0.isEmpty }.joined(separator: " ")
-        let (wasHeard, wasChange, wasBargedIn, wasWatched) = (heard, lastChange, bargedIn, watched)
+        let (wasHeard, wasChange, wasBargedIn, wasWatched, wasFirst) = (heard, lastChange, bargedIn, watched, firstWordsAt)
         let isPrivate = isWatching || interruptedIn == generation
         let wasInterrupted = interruptedIn == generation
+        let sound = takeSound(since: nil, clear: true) // the answer's sound goes on with it
         newRequest()
+        putSound(sound)
         committed = kept
         full = kept
         heard = wasHeard
         lastChange = wasChange
         bargedIn = wasBargedIn
         watched = wasWatched
+        firstWordsAt = wasFirst
         if wasInterrupted { interruptedIn = generation }
         log("\(why): a fresh recognition request\(kept.isEmpty ? "" : isPrivate ? ", keeping what was said" : ", keeping: \(kept)")")
         refresh()
@@ -785,8 +1155,39 @@ final class Listener: NSObject, NSApplicationDelegate {
         if !isZero { _silentSince = nil } else if _silentSince == nil { _silentSince = Date() }
         let muted = _muted
         let request = _request
+        let isRecording = _isRecording
         lock.unlock()
         if !muted { request?.append(firstChannel(buffer)) }
+        // For the ears: what the recognizer is fed, kept beside it.
+        guard !muted, isRecording, let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+        let sound = Sound(at: Date(), rate: buffer.format.sampleRate, samples: Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))))
+        lock.lock()
+        _sound.append(sound)
+        if let first = _sound.first, sound.at.timeIntervalSince(first.at) > 150 {
+            _sound.removeAll { sound.at.timeIntervalSince($0.at) > 120 }
+        }
+        lock.unlock()
+    }
+
+    func setRecording(_ on: Bool) {
+        lock.lock()
+        _isRecording = on
+        if !on { _sound = [] }
+        lock.unlock()
+    }
+
+    // The sound kept since `since` (all of it when nil); with `clear`, none is kept after.
+    func takeSound(since: Date?, clear: Bool) -> [Sound] {
+        lock.lock(); defer { lock.unlock() }
+        let taken = since.map { at in _sound.filter { $0.at >= at } } ?? _sound
+        if clear { _sound = [] }
+        return taken
+    }
+
+    func putSound(_ sounds: [Sound]) {
+        lock.lock()
+        _sound = sounds + _sound
+        lock.unlock()
     }
 
     func silentSince() -> Date? {
@@ -927,6 +1328,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         }
         guard next != heard else { return }
         if words(next) != words(heard) { lastChange = Date() }
+        if heard.isEmpty { firstWordsAt = Date() }
         heard = next
         refresh()
     }
@@ -947,6 +1349,7 @@ final class Listener: NSObject, NSApplicationDelegate {
         isWatching = false
         watched = []
         interruptedIn = generation
+        startEars() // it loads while the rest is said
         log("interrupted on \"\(found.phrase)\": Claude's turn stops, and what is said with it or after is the answer")
         emit(["type": "interrupt", "words": found.phrase])
         heardAgain()
@@ -1000,6 +1403,10 @@ final class Listener: NSObject, NSApplicationDelegate {
         full = ""
         bargedIn = false
         watched = []
+        firstWordsAt = nil
+        checked = nil
+        hold = nil
+        _ = takeSound(since: nil, clear: true)
         guard !speaking else { return }
         spoken = []
         spokenText = ""
@@ -1013,44 +1420,7 @@ final class Listener: NSObject, NSApplicationDelegate {
     // slip in three words. With `atTail`, a shorter start that matches exactly counts too (the
     // echo of words still being said).
     func withoutEcho(_ text: String, atTail: Bool) -> String {
-        let tokens = text.split(whereSeparator: \.isWhitespace)
-        var t: [String] = []
-        var owner: [Int] = [] // the token each word comes from ("plug-in" gives two words)
-        for (k, token) in tokens.enumerated() {
-            for w in spokenWords(token) { t.append(w); owner.append(k) }
-        }
-        let s = spoken
-        guard !t.isEmpty, !s.isEmpty else { return tokens.joined(separator: " ") }
-        let inf = Double.greatestFiniteMagnitude / 4
-        // clean[j], slipped[j]: the cheapest alignment of the words so far that ends just before
-        // s[j], its last transcript word matched (clean) or slipped. Starting anywhere in s is free.
-        var clean = [Double](repeating: 0, count: s.count + 1)
-        var slipped = [Double](repeating: inf, count: s.count + 1)
-        var cut = 0
-        for i in 1...t.count {
-            var c = [Double](repeating: inf, count: s.count + 1)
-            var sl = [Double](repeating: inf, count: s.count + 1)
-            sl[0] = clean[0] + 1
-            var endsOnMatch = inf
-            for j in 1...s.count {
-                let before = min(clean[j - 1], slipped[j - 1])
-                if same(t[i - 1], s[j - 1]) {
-                    c[j] = before
-                    endsOnMatch = min(endsOnMatch, before)
-                } else {
-                    sl[j] = clean[j - 1] + 1 // misheard
-                }
-                sl[j] = min(sl[j], clean[j] + 1) // added
-                c[j] = min(c[j], c[j - 1] + 0.5) // dropped
-                sl[j] = min(sl[j], sl[j - 1] + 0.5)
-            }
-            if i >= 3 ? endsOnMatch <= Double(i) / 3 + 0.5 : (atTail && i == t.count && endsOnMatch == 0) {
-                cut = i
-            }
-            clean = c
-            slipped = sl
-        }
-        return tokens.dropFirst(cut == 0 ? 0 : owner[cut - 1] + 1).joined(separator: " ")
+        stripEcho(text, spoken: spoken, atTail: atTail)
     }
 
     // You are talking over the Mac: words of yours it is not saying, or a stop word (stop, wait,
@@ -1187,6 +1557,36 @@ final class Listener: NSObject, NSApplicationDelegate {
         }
     }
 
+    // Apple's words have paused. With the ears on, Parakeet writes the answer down first: if its last
+    // word is recent (holdFor), you are still speaking, in words Apple does not follow, and the answer
+    // waits; else it is sent, with that text. Apple hearing more meanwhile, or the answer gone, drops
+    // the check: the pause starts over.
+    func pauseReached() {
+        guard let ears, ears.failure == nil else { return finalizeAndSend() }
+        let samples = toEars(takeSound(since: firstWordsAt?.addingTimeInterval(-earsLead), clear: false))
+        guard !samples.isEmpty else { return finalizeAndSend() }
+        let seconds = Double(samples.count) / earsFormat.sampleRate
+        let gen = generation
+        let first = firstWordsAt
+        let asked = Date()
+        checking = true
+        ears.hear(samples, timeout: min(4 + seconds / 2, 15)) { [weak self] written in
+            guard let self else { return }
+            self.checking = false
+            guard gen == self.generation, first == self.firstWordsAt, !self.heard.isEmpty, !self.finalizing, self.lastChange <= asked else { return }
+            if let w = written, let end = w.end {
+                let need = openEnding(w.text) == nil ? self.o.pause : self.o.openPause
+                if let wait = holdFor(quiet: seconds - end, need: need, length: seconds) {
+                    log(String(format: "ears: Parakeet still hears you (its last word %.1f s before the pause): %.1f s more", seconds - end, wait))
+                    self.hold = (Date().addingTimeInterval(wait), self.lastChange)
+                    return
+                }
+            }
+            self.checked = Checked(written: written)
+            self.finalizeAndSend()
+        }
+    }
+
     // You paused: close the request so the recognizer settles its last words, and send its final
     // text (the result handler does, on isFinal). If no final text comes, send what it had.
     func finalizeAndSend() {
@@ -1200,12 +1600,56 @@ final class Listener: NSObject, NSApplicationDelegate {
         }
     }
 
+    // An answer is over: Apple's recognizer decided that it holds words, and when it ended. With the
+    // ears on, the answer's sound, from a little before its first words were heard (Apple writes them
+    // late, and a talk-over is heard a few words in), is written down again by Parakeet, and its text
+    // is shaped as Apple's was (refined). Answers go out in the order they ended, each once its text
+    // is settled.
     func sendHeard() {
         let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        let echo = spoken
+        let isInterrupted = interruptedIn == generation
+        let sound = takeSound(since: firstWordsAt?.addingTimeInterval(-earsLead), clear: false)
+        let pre = checked
         clearHeard()
         guard !text.isEmpty, !isFiller(text) else { return }
+        lastOut += 1
+        let id = lastOut
+        outbox.append((id, text, nil, nil, false))
+        guard let ears else { return settle(id, nil, why: nil) }
+        if let pre { // written down at the pause already
+            let shaped = pre.written.flatMap { refined($0.text, echo: echo, isInterrupted: isInterrupted) }
+            return settle(id, shaped, why: pre.written == nil ? "Parakeet could not write it down" : shaped == nil ? "nothing of Parakeet's words was left" : nil)
+        }
+        let samples = toEars(sound)
+        guard !samples.isEmpty else { return settle(id, nil, why: "no sound of it was kept") }
+        let seconds = Double(samples.count) / earsFormat.sampleRate
+        ears.hear(samples, timeout: min(4 + seconds / 2, 15)) { [weak self] written in
+            let shaped = written.flatMap { refined($0.text, echo: echo, isInterrupted: isInterrupted) }
+            self?.settle(id, shaped, why: written == nil ? "Parakeet could not write it down" : shaped == nil ? "nothing of Parakeet's words was left" : nil)
+        }
+    }
+
+    // One answer's text is settled (Parakeet's, or nil for Apple's): every answer settled from the
+    // head of the queue goes out.
+    func settle(_ id: Int, _ text: String?, why: String?) {
+        guard let k = outbox.firstIndex(where: { $0.id == id }) else { return }
+        outbox[k].text = text
+        outbox[k].why = why
+        outbox[k].isDone = true
+        while let first = outbox.first, first.isDone {
+            outbox.removeFirst()
+            send(first.text ?? first.apple, apple: first.text == nil ? nil : first.apple, why: first.why)
+        }
+    }
+
+    func send(_ text: String, apple: String?, why: String?) {
         lastSent = text
-        log("sent: \(text)")
+        if let apple {
+            log("sent: \(text) (written down by Parakeet\(apple == text ? "" : "; Apple heard: \(apple)"))")
+        } else {
+            log("sent: \(text)\(why.map { " (Apple's words: \($0))" } ?? "")")
+        }
         emit(["type": "utterance", "text": text])
         if o.once { finish(0) }
         refresh()
@@ -1232,6 +1676,7 @@ final class Listener: NSObject, NSApplicationDelegate {
                 if isWatching || words(yours).isEmpty || !isTalkingOver(yours) {
                     newRequest()
                 } else {
+                    if heard.isEmpty { firstWordsAt = Date() }
                     heard = yours
                     lastChange = Date()
                     refresh()
@@ -1251,9 +1696,10 @@ final class Listener: NSObject, NSApplicationDelegate {
             log("chatter while Claude works, never sent: \(watched.count) word(s)\(watchedEcho > 0 ? ", \(watchedEcho) of them the voice's echo" : "")")
             newRequest()
         }
-        if !paused, held == nil, !speaking, !finalizing, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
+        if let h = hold, lastChange > h.since || Date() >= h.until { hold = nil }
+        if !paused, held == nil, !speaking, !finalizing, !checking, hold == nil, !heard.isEmpty, Date().timeIntervalSince(lastChange) >= pause(heard) {
             log("paused \(pauseFor.seconds)s\(pauseFor.open.map { ", left open on \"\($0)\"" } ?? "")")
-            finalizeAndSend()
+            pauseReached()
         }
         let l = takeLevel()
         level = max(l, level * 0.6) // falls back smoothly
@@ -1424,6 +1870,8 @@ let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 termSource.setEventHandler { finish(5) }
 termSource.resume()
 signal(SIGTERM, SIG_IGN)
+// A write to the ears after they ended is an error to handle (Ears.hear), not a signal that ends this.
+signal(SIGPIPE, SIG_IGN)
 if let pidfile = options.pidfile { try? "\(getpid())\n".write(toFile: pidfile, atomically: true, encoding: .utf8) }
 
 if !options.fake.isEmpty {
