@@ -297,9 +297,11 @@ const attrList = (v) => Array.isArray(v) && v.length > 0 && v.every(str)
 export const PROJECTIONS = ['ALL', 'KEYS_ONLY', 'INCLUDE']
 export const BILLING = ['PAY_PER_REQUEST', 'PROVISIONED']
 export const STREAMS = ['NEW_IMAGE', 'OLD_IMAGE', 'NEW_AND_OLD_IMAGES', 'KEYS_ONLY']
+// the most attribute names a GSI's or an LSI's partition or sort key holds: the check and its text read it
+export const KEY_MAX = 4
 // an index: a SQL one's columns, or a key-value one's (a GSI's or an LSI's) keys and projection
 const INDEX = { columns: takes('a list of one or more column names, such as ["owner_id"]', attrList), unique: takes(BOOL, (v) => typeof v === 'boolean'), partial: takes(BOOL, (v) => typeof v === 'boolean'),
-  kind: oneOf(['gsi', 'lsi']), partition: takes('a list of 1 to 4 attribute names, such as ["owner_id"]', (v) => attrList(v) && v.length <= 4), sort: takes('a list of up to 4 attribute names, such as ["created_at"]', (v) => Array.isArray(v) && v.length <= 4 && v.every(str)), projection: oneOf(PROJECTIONS), include: takes('a list of attribute names, such as ["title"]', (v) => Array.isArray(v) && v.every(str)) }
+  kind: oneOf(['gsi', 'lsi']), partition: takes(`a list of 1 to ${KEY_MAX} attribute names, such as ["owner_id"]`, (v) => attrList(v) && v.length <= KEY_MAX), sort: takes(`a list of up to ${KEY_MAX} attribute names, such as ["created_at"]`, (v) => Array.isArray(v) && v.length <= KEY_MAX && v.every(str)), projection: oneOf(PROJECTIONS), include: takes('a list of attribute names, such as ["title"]', (v) => Array.isArray(v) && v.every(str)) }
 const KV_INDEX = ['kind', 'partition', 'sort', 'projection', 'include']
 const kvAfter = (a) => isObj(a) && KV_INDEX.some((k) => k in a)
 const indexWord = (a) => (a?.kind === 'gsi' ? 'a GSI' : a?.kind === 'lsi' ? 'an LSI' : 'an index')

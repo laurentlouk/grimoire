@@ -2803,7 +2803,7 @@ Validation names every problem at once:
 - an unknown op or key;
 - a target outside the grammar;
 - an `after` missing or holding what the element has not;
-- an attribute whose value fails its check, with what it takes (`a GSI's partition "owner_id" is not valid: it takes a list of 1 to 4 attribute names, such as ["owner_id"]`);
+- an attribute whose value fails its check, with what it takes (`a GSI's partition "member_id" is not valid: it takes a list of 1 to 4 attribute names, such as ["owner_id"]`);
 - a missing `why`;
 - a duplicate id.
 
