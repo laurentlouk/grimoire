@@ -124,8 +124,8 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     for (const at of [7.2, 7.3, 38.3, 38.4]) assert.ok(meanLuma(out, at, [640, 360]) > 120, `the frame at ${at} s is dark: ${meanLuma(out, at, [640, 360])}`)
 
     // the silent line: named in the report, with its reason, and its caption still on its page
-    assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kokoro failed on this line: the fake voice fails on (fail)' }])
-    assert.deepEqual(report.scenes.map((s) => s.voice), ['kokoro', 'kokoro', null, null, 'silent', null, null, null, null, null, 'kokoro', null])
+    assert.deepEqual(report.silent, [{ scene: 'chapters[1].scenes[2]', n: 4, persona: 'Marco', line: 'This line fails (fail).', why: 'Kitten failed on this line: the fake voice fails on (fail)' }])
+    assert.deepEqual(report.scenes.map((s) => s.voice), ['kitten', 'kitten', null, null, 'silent', null, null, null, null, null, 'kitten', null])
     // each screen's ring: a clip has none, and the two phone screens differ in one band, two rows of seven pixels
     const clip = { why: 'a clip: there are no two pictures to compare' }
     assert.deepEqual(report.scenes.map((s) => ('ring' in s ? s.ring : '-')), ['-', '-', '-', '-', '-', clip, clip, { x: 1, y: 12, w: 7, h: 2 }, '-', '-', '-', '-'])
@@ -134,7 +134,7 @@ test('a full render: its duration, its chapters read back by ffprobe, no network
     assert.equal(report.tools.node, process.version)
     assert.match(report.tools.chrome, /Chrome\/\d+/)
     assert.match(report.tools.ffmpeg, /^\S+$/)
-    assert.equal(report.tools.kokoro, 'kokoro-onnx==fake')
+    assert.equal(report.tools.kitten, 'onnxruntime==fake')
     // only the frames that move were captured: a parked camera's are held
     assert.ok(report.capturedShare <= CAPTURED_SHARE, `${report.captured} of ${report.frames} frames captured (${report.capturedShare})`)
     assert.equal(report.capturedShare, Number((report.captured / report.frames).toFixed(3)))

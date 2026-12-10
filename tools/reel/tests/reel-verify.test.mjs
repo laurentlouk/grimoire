@@ -44,7 +44,7 @@ test('reel:verify runs reel\'s tests with nothing skipped, then stamps the commi
   const fake = fakes({ tree: 'tree1', porcelain: '' })
   assert.equal(await runVerify({ root, argv: [], env: {}, ...fake }), 0, fake.lines.join('\n'))
   assert.deepEqual(fake.calls, [{ file: process.execPath, args: [path.join(root, 'scripts', 'run-tests.mjs'), 'tools/reel/tests/a.test.mjs', 'tools/reel/tests/b.test.mjs'], cwd: root, verify: '1' }])
-  assert.equal(readFileSync(stamp, 'utf8'), 'tree1\nreel tests: 2 files under tools/reel/tests, Chrome, FFmpeg, Python and Kokoro required\n')
+  assert.equal(readFileSync(stamp, 'utf8'), 'tree1\nreel tests: 2 files under tools/reel/tests, Chrome, FFmpeg, Python and Kitten required\n')
 })
 
 test('reel:verify refuses a dirty tree, and a failed run leaves no stamp', async () => {

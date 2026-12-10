@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The voice environment's Python, faked for reel's tests. Run as `python kokoro-say.py --home H --batch JOBS`,
-// it answers kokoro-say.py's batch protocol with silent wavs: each sentence lasts 1 s, with the job's gap
-// between two (0.22 s when it gives none), as kokoro-say.py leaves. A job whose two files exist is
+// The voice environment's Python, faked for reel's tests. Run as `python kitten-say.py --home H --batch JOBS`,
+// it answers kitten-say.py's batch protocol with silent wavs: each sentence lasts 1 s, with the job's gap
+// between two (0.22 s when it gives none), as kitten-say.py leaves. A job whose two files exist is
 // skipped. A line whose text holds "(fail)" fails; one that holds "(hang)" never ends: it writes its pid
 // to <home>/hang.pid and waits. Each call is appended to <home>/calls.jsonl, with its arguments and its
 // Python variables.

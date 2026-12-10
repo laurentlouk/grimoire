@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // grimoire-voice · installs an engine into the user's voice folder, after their yes: the natural
-// voice (Kitten, the default), Kokoro's voices (`--engine kokoro`), or the ears (Parakeet,
-// `--engine parakeet`), which write down what the listener heard.
+// voice (Kitten, the default), or the ears (Parakeet, `--engine parakeet`), which write down what the
+// listener heard.
 //
-//   node engine/setup.mjs [--engine kitten|kokoro|parakeet] [--home <voice folder>] [--base <download URL>]
+//   node engine/setup.mjs [--engine kitten|parakeet] [--home <voice folder>] [--base <download URL>]
 //
 // The voice folder is ~/.claude/grimoire-voice unless --home or GRIMOIRE_VOICE_HOME names another;
 // the models come from the engine's pinned source unless --base or GRIMOIRE_VOICE_MODELS_URL names a
@@ -11,12 +11,12 @@
 // SHA-256 before it is moved into place.
 //
 // What it does, each step skipped when already done:
-//   1. finds uv (kokoro-onnx 0.6.1 and spaCy need Python below 3.14, which uv provides);
+//   1. finds uv (spaCy 3.8 needs Python below 3.14, which uv provides);
 //   2. makes a Python 3.13 environment in <engine>/.venv and installs the pinned packages;
 //   3. downloads each model into a temporary file beside its place, checks it, then renames it;
-//   4. proves the environment works: Kitten says a word and lists its voices into kitten/voices.txt
-//      (engine/kitten-say.py --check), Kokoro lists its voices into kokoro/voices.txt, Parakeet loads
-//      its models (engine/parakeet-hear.py --check);
+//   4. proves the environment works: Kitten says a word and lists its voices, which go into
+//      kitten/voices.txt (engine/kitten-say.py --check); Parakeet loads its models
+//      (engine/parakeet-hear.py --check);
 //   5. writes <engine>/installed.json, so a finished install is not repeated.
 //
 // Progress goes to stdout, one line per step (the mod shows the last one); a failure is one line on
@@ -32,14 +32,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
 export const PYTHON = '3.13'
-export const PACKAGES = ['kokoro-onnx==0.6.1', 'onnxruntime==1.32.0']
-export const BASE = 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/'
-// The fp32 model and its voices, as the release published them.
-export const MODELS = [
-  { name: 'kokoro-v1.0.onnx', bytes: 325532387, sha256: '7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5' },
-  { name: 'voices-v1.0.bin', bytes: 28214398, sha256: 'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d' },
-]
-
 // The ears: NVIDIA's Parakeet TDT 0.6B v3 (CC BY 4.0), in ONNX, its encoder and decoder quantized to
 // 8 bits, at a pinned commit of its conversion. The runtime and numpy are all it needs: the decoding is
 // ours (engine/parakeet-hear.py).
@@ -83,7 +75,6 @@ export const SAY_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url))
 // is named to the person.
 export const ENGINES = {
   kitten: { folder: 'kitten', packages: KITTEN_PACKAGES, base: KITTEN_BASE, models: KITTEN_MODELS, title: 'The natural voice' },
-  kokoro: { folder: 'kokoro', packages: PACKAGES, base: BASE, models: MODELS, title: 'Kokoro' },
   parakeet: { folder: 'parakeet', packages: PARAKEET_PACKAGES, base: PARAKEET_BASE, models: PARAKEET_MODELS, title: 'Parakeet' },
 }
 
@@ -91,18 +82,28 @@ export const UV_MISSING =
   'uv is not installed, and the natural voice needs it to make its Python environment. ' +
   'Install it with `brew install uv` (or see https://docs.astral.sh/uv/), then run /talk setup again.'
 
-// The voices file is a numpy archive: its entries are the voices. Importing kokoro_onnx and
-// onnxruntime first proves the environment works before the install is called finished.
-const LIST_VOICES = 'import sys, numpy, onnxruntime, kokoro_onnx; print("\\n".join(sorted(numpy.load(sys.argv[1]).files)))'
+// The voices the natural voice's check lists: its last JSON line, {"ok": true, "voices": [...]}. A
+// line of anything else (a library's warning on stdout) is never taken for a voice.
+export function checkedVoices(stdout) {
+  for (const line of String(stdout ?? '').split('\n').reverse()) {
+    try {
+      const r = JSON.parse(line)
+      if (r?.ok === true && Array.isArray(r.voices)) return r.voices.filter((v) => typeof v === 'string' && /^[a-z]+$/.test(v))
+    } catch {
+      // not the check's line
+    }
+  }
+  return []
+}
 
 const MB = (bytes) => Math.round(bytes / 1048576)
 const lastLine = (text) => String(text ?? '').trim().split('\n').filter(Boolean).at(-1) ?? ''
 
-// The voice folder's parts, for one engine (Kokoro's by default).
-export function paths(home, folder = 'kokoro') {
+// The voice folder's parts, for one engine (the natural voice's by default).
+export function paths(home, folder = 'kitten') {
   const root = path.join(home, folder)
   const venv = path.join(root, '.venv')
-  return { root, kokoro: root, venv, python: path.join(venv, 'bin', 'python'), models: path.join(root, 'models'), voices: path.join(root, 'voices.txt'), marker: path.join(root, 'installed.json') }
+  return { root, venv, python: path.join(venv, 'bin', 'python'), models: path.join(root, 'models'), voices: path.join(root, 'voices.txt'), marker: path.join(root, 'installed.json') }
 }
 
 // A command's full path: on PATH, or where its installers put it. The desktop app's PATH can be
@@ -152,14 +153,14 @@ const isAlive = (pid) => {
 let downloading = null
 
 /**
- * Installs an engine (`kitten`, the natural voice, `kokoro`, or `parakeet`, the ears) into `home`. Resolves
+ * Installs an engine (`kitten`, the natural voice, or `parakeet`, the ears) into `home`. Resolves
  * `{ isInstalled: true, isRepeated }` (isRepeated false when it was already there), or rejects with
  * an Error whose message says why, for the person. `fetch`, `run`, `which` and `log` are the world it
  * touches, replaced in tests; `models` too.
  */
 export async function setup({ home, engine = 'kitten', base, models, fetch = globalThis.fetch, run = runCommand, which = findCommand, log = (line) => console.log(line) }) {
   const spec = ENGINES[engine]
-  if (!spec) throw new Error(`There is no engine called ${engine}: kitten, kokoro or parakeet.`)
+  if (!spec) throw new Error(`There is no engine called ${engine}: kitten or parakeet.`)
   base ??= spec.base
   models ??= spec.models
   const at = paths(home, spec.folder)
@@ -197,15 +198,12 @@ export async function setup({ home, engine = 'kitten', base, models, fetch = glo
     return { isInstalled: true, isRepeated: true }
   }
 
-  // Kitten says a word and spells one no dictionary has, Kokoro reads its voices file: each lists its
-  // voices, which proves the environment and the files.
+  // Kitten says a word, spells one no dictionary has, and lists its voices: the environment and the
+  // files work.
   log('Checking the environment and listing the voices.')
-  const listed =
-    engine === 'kitten'
-      ? await must('Checking the natural voice', at.python, ['-I', SAY_SCRIPT, '--check', '--home', home])
-      : await must('Reading the voices', at.python, ['-I', '-c', LIST_VOICES, path.join(at.models, 'voices-v1.0.bin')])
-  const voices = listed.stdout.split('\n').map((v) => v.trim()).filter((v) => (engine === 'kitten' ? /^[a-z]+$/ : /^[a-z]{2}_[a-z]+$/).test(v))
-  if (voices.length === 0) throw new Error('Reading the voices failed: the voices file lists none.')
+  const checked = await must('Checking the natural voice', at.python, ['-I', SAY_SCRIPT, '--check', '--home', home])
+  const voices = checkedVoices(checked.stdout)
+  if (voices.length === 0) throw new Error('Checking the natural voice failed: it listed no voices.')
   await writeFile(at.voices, `${voices.join('\n')}\n`)
   await writeFile(at.marker, `${JSON.stringify({ ...pins, voices: voices.length, installedAt: new Date().toISOString() }, null, 2)}\n`)
   log(`${spec.title} is installed: ${voices.length} voices.`)

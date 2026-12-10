@@ -6,7 +6,7 @@
 //
 // On a clean tree only (the stamp certifies the committed tree), it runs reel's tests
 // (tools/reel/tests/*.test.mjs) with REEL_VERIFY=1: a test that needs Chrome, FFmpeg, Python or
-// Kokoro fails without it, instead of skipping. A full render waits, as every render does, while a
+// Kitten fails without it, instead of skipping. A full render waits, as every render does, while a
 // lock file named in REEL_WAIT_LOCKS exists.
 // Then, only when the committed tree is the one the run started on and the worktree still clean,
 // it writes tools/reel/.verify-green (gitignored): the tree hash, then a line on what ran. The old
@@ -59,7 +59,7 @@ export async function runVerify({ root, argv, env, git, run, log }) {
     log(`reel:verify: the run left uncommitted changes: no stamp.\n  ${left.split('\n').join('\n  ')}`)
     return 1
   }
-  writeFileSync(stampFile, `${tree}\nreel tests: ${tests.length} files under tools/reel/tests, Chrome, FFmpeg, Python and Kokoro required\n`)
+  writeFileSync(stampFile, `${tree}\nreel tests: ${tests.length} files under tools/reel/tests, Chrome, FFmpeg, Python and Kitten required\n`)
   log(`reel:verify: green, stamped ${stampFile} (tree ${tree})`)
   return 0
 }

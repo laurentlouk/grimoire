@@ -89,19 +89,28 @@ export const DIAGRAM_KINDS: readonly Scene['kind'][] = ['flow', 'bars', 'stats',
 export const SCREEN_KINDS: readonly Scene['kind'][] = ['stills', 'clip', 'compare']
 export const isDiagram = (kind: string): boolean => (DIAGRAM_KINDS as readonly string[]).includes(kind)
 export const isScreen = (kind: string): boolean => (SCREEN_KINDS as readonly string[]).includes(kind)
-/** Seconds between two sentences of a line: each batch job asks kokoro-say.py for it, and a silent line's captions keep it. */
+/** Seconds between two sentences of a line: each batch job asks kitten-say.py for it, and a silent line's captions keep it. */
 export const SENTENCE_GAP = 0.22
-/** A silent line's reading pace, in words per second: about Kokoro's own at speed 1. */
+/** A silent line's reading pace, in words per second: about Kitten's own at speed 1. */
 const SILENT_WORDS_PER_SECOND = 2.6
 
-/** A line's sentences, split as kokoro-say.py splits them. */
+/**
+ * No sentence ends after a title, nor after an initial that opens it or follows another: "Dr. Jones",
+ * "J. R. Smith". A capital after a word ends one: "Pick A. Or pick B." is two.
+ */
+const TITLES = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|No|Inc|Ltd)|(?:^|(?:^|\s)[A-Z]\.\s)[A-Z])\.$/
+/** Nor after these, when the next word starts in lowercase: "e.g. this", "at 9 a.m. tomorrow". */
+const SHORT = /\b(?:e\.g|i\.e|etc|[ap]\.m)\.$/i
+
+/** A line's sentences, split as kitten-say.py splits them (its `sentences`, TITLES and SHORT). */
 export function sentences(line: string): string[] {
-  return line
-    .split(/\s+/)
-    .filter(Boolean)
-    .join(' ')
-    .split(/(?<=[.!?…])\s+/)
-    .filter((s) => /[\p{L}\p{N}_]/u.test(s))
+  const parts: string[] = []
+  for (const p of line.split(/\s+/).filter(Boolean).join(' ').split(/(?<=[.!?…])\s+/)) {
+    const last = parts.at(-1)
+    if (last !== undefined && (TITLES.test(last) || (SHORT.test(last) && /^\p{Ll}/u.test(p)))) parts[parts.length - 1] = `${last} ${p}`
+    else parts.push(p)
+  }
+  return parts.filter((s) => /[\p{L}\p{N}_]/u.test(s))
 }
 
 /** When each sentence of a line with no voice shows, at its reading pace, so its caption still reads. */

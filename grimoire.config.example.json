@@ -28,7 +28,7 @@
   "prototype": { "maxMinutes": 60, "maxOutputTokens": 500000, "conversations": false },
   "videos": {
     "look": "grimoire",
-    "personas": [{ "id": "po", "name": "Maya", "role": "Product owner", "voice": "af_heart", "color": "#ff5a4f" }]
+    "personas": [{ "id": "po", "name": "Maya", "role": "Product owner", "voice": "grace", "color": "#ff5a4f" }]
   },
   "manager": {
     "sources": [

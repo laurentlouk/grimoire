@@ -151,9 +151,9 @@ You give an intent. The factory takes it to a built feature, and you decide twic
 How the videos are made (`tools/reel`):
 
 - **From the files, by scripts.** A script turns the prototype or the run into facts and a storyboard, never a model. A narrator agent writes only the words. A check refuses its storyboard if anything else changed.
-- **Rendered on your machine.** Chrome draws each chapter as a stage the camera moves across, with no network. FFmpeg places the recorded clips and writes the MP4. The voices are Kokoro, on your machine too.
+- **Rendered on your machine.** Chrome draws each chapter as a stage the camera moves across, with no network. FFmpeg places the recorded clips and writes the MP4. The voices are Kitten's (grimoire-voice's natural voice), on your machine too.
 - **In your product's look.** Once Sigma has built a board, the videos can take an app's colours and fonts from its design system (`videos.look`). Where it lacks one, grimoire's fills the gap, and the render's report names it.
-- **The same every time.** The tools' versions are pinned. When Chrome, FFmpeg, Node or Kokoro changes, a reference reel renders again, and its frames are compared with the stored ones before any video renders.
+- **The same every time.** The tools' versions are pinned. When Chrome, FFmpeg, Node or Kitten changes, a reference reel renders again, and its frames are compared with the stored ones before any video renders.
 
 ## 🕸️ The code graph: research fast, then read the code
 

@@ -327,6 +327,18 @@ test('a silent line\'s captions are timed at a reading pace, sentence by sentenc
   assert.deepEqual(parts.map((p) => [p.start, p.end]), [[0, 1.154], [1.374, 4.451], [4.671, 5.671]])
 })
 
+test('a line splits into sentences as kitten-say.py splits it: never after a title, an opening initial or a lowercase abbreviation', () => {
+  const cases = [
+    ['Mr. Smith met Dr. Jones. They talked.', ['Mr. Smith met Dr. Jones.', 'They talked.']],
+    ['J. R. R. Tolkien wrote it. Then more.', ['J. R. R. Tolkien wrote it.', 'Then more.']],
+    ['Pick A. Or pick B, which waits.', ['Pick A.', 'Or pick B, which waits.']],
+    ['Meet at 9 a.m. tomorrow. Or at 10 p.m. Today works.', ['Meet at 9 a.m. tomorrow.', 'Or at 10 p.m.', 'Today works.']],
+    ['Tools, e.g. this one. And etc. Then more.', ['Tools, e.g. this one.', 'And etc.', 'Then more.']],
+    ['  Spaced\n out.   Done…  ...  ', ['Spaced out.', 'Done…']],
+  ]
+  for (const [line, want] of cases) assert.deepEqual(reel.sentences(line), want, line)
+})
+
 test('the chapters are written for FFmpeg with their special characters escaped', () => {
   const meta = reel.ffmetadata('A = B', [{ title: 'One; #1', start: 0, end: 2500 }, { title: 'Two\\three', start: 2500, end: 4000 }])
   assert.equal(meta, ';FFMETADATA1\ntitle=A \\= B\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2500\ntitle=One\\; \\#1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=2500\nEND=4000\ntitle=Two\\\\three\n')

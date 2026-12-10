@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.98.0 — grimoire-voice: Kitten is the only natural voice, and the videos speak with it
+
+grimoire-voice 0.5.0 drops Kokoro. Kitten (KittenTTS 2 Mini, Grace by default) reads replies, and grimoire's video engine narrates with it too. One model, one runner, one install.
+
+- **Kokoro is gone from the plugin.** No `/talk setup kokoro` (it now says Kokoro is gone and that `/talk setup` installs Kitten), no switching between two natural voices, no `engine/kokoro-say.py`. `engine/setup.mjs` installs `kitten` or `parakeet`.
+- **Someone Kokoro read to is asked once.** The next time voice turns on, the question says Kokoro is gone, offers Kitten's download, and names Kokoro's folder as unused. Whatever the answer, the Mac voice reads until Kitten is installed. The plugin never deletes `~/.claude/grimoire-voice/kokoro`.
+- **The videos speak with Kitten.** `tools/reel` runs `kitten-say.py --batch`, one wav and its sentence timings per line, as before. The five personas' voices are now Ava `grace`, Iris `iris`, Marc `vincent`, Leo `danny`, Nora `diana`. A storyboard's persona voice must be a Kitten voice name (`grace`). Without Kitten, a video renders silent, with captions.
+- **A line's cache key names the runner too.** The script reads the text aloud, so a new `kitten-say.py` makes every line again, as a new model does.
+- **The pinned tools record `kitten`** in place of `kokoro`. The first `reel check` after the update stores the reference again; the reference reel has no voice, so its frames are unchanged. The render report says `kitten` for a voiced line and in its tools.
+- **Captions are the sentences as written.** The voice says "0.96.0" and "9 a.m." in words; the caption keeps them as typed. Both split a line the same way: never after a title ("Dr. Jones"), an opening initial ("J. R. Smith"), or a lowercase abbreviation before a lowercase word ("e.g. this", "9 a.m. tomorrow"). "Pick A. Or pick B." is now two sentences, in replies too.
+- **The review's follow-ups for 0.94.0:**
+  - a stop that lands while `afplay` is starting stops it once it has started;
+  - a number of 16 digits or more is said as "a long number", and a number too large for words is left as written, where it used to crash the line;
+  - an empty reply in queue mode ends the queue, so the listener does not wait for it;
+  - `kitten-say.py --check` prints its voices as one JSON line, and the installer reads them from that line alone: a library's warning on stdout never becomes a voice;
+  - a batch line already made is answered from its files, with nothing imported.
+
+**Tests:**
+- `register.test.tsx` covers the former Kokoro user asked once (a no kept, a yes installing Kitten, a closed dialog asking again), `/talk setup kokoro`, and Kitten's voices through `/talk voices`, `/talk use` and the tool.
+- `setup.test.mjs` is written for Kitten alone, with the check's JSON line.
+- `tools/reel/tests/kitten.test.mjs` replaces `kokoro.test.mjs`: the real batch, captions as written, the gap, a failed line, a second run that makes nothing.
+- `voice.test.mjs` adds a changed runner making every line again; `timing.test.mjs` adds the shared sentence split.
+- `npm run reel:verify` now needs Kitten in the voice folder (`/talk setup`), as it needed Kokoro.
+
 ## 0.97.0 — Sigma: "commit the canvas?" before the merge; the refresh as safety net
 
 A PR's change to the app's canvas reached the hub only by hand. Now `land` asks before the merge, with Sigma's own count, and `sigma baseline --refresh` draws the canvas from main after it (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D6; issue #252, slice 3 of 8).

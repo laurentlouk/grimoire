@@ -8,9 +8,9 @@ export type Persona = {
   id: string
   name: string
   role: string
-  voice: string // a Kokoro voice id, e.g. af_heart
+  voice: string // a Kitten voice, e.g. grace
   color: string // a CSS colour for the persona's chip
-  speed?: number // 1 = Kokoro's normal pace
+  speed?: number // 1 = Kitten's normal pace
 }
 
 type Base = {
@@ -91,11 +91,11 @@ export type Timed = {
 
 /** The engine's five personas (spec D3). A storyboard's own `personas` replace one by its id, or add one. */
 export const DEFAULT_PERSONAS: readonly Persona[] = [
-  { id: 'po', name: 'Ava', role: 'Product owner', voice: 'af_heart', color: '#ff5a4f' },
-  { id: 'design', name: 'Iris', role: 'Designer', voice: 'bf_emma', color: '#c9a2ff' },
-  { id: 'arch', name: 'Marc', role: 'Architect', voice: 'am_michael', color: '#7ab8d6' },
-  { id: 'lead', name: 'Leo', role: 'Delivery lead', voice: 'am_fenrir', color: '#f2b84b' },
-  { id: 'qa', name: 'Nora', role: 'QA', voice: 'af_bella', color: '#6fd3a2' },
+  { id: 'po', name: 'Ava', role: 'Product owner', voice: 'grace', color: '#ff5a4f' },
+  { id: 'design', name: 'Iris', role: 'Designer', voice: 'iris', color: '#c9a2ff' },
+  { id: 'arch', name: 'Marc', role: 'Architect', voice: 'vincent', color: '#7ab8d6' },
+  { id: 'lead', name: 'Leo', role: 'Delivery lead', voice: 'danny', color: '#f2b84b' },
+  { id: 'qa', name: 'Nora', role: 'QA', voice: 'diana', color: '#6fd3a2' },
 ]
 
 /** The personas a storyboard speaks with: the defaults, each replaced by the storyboard's persona of the same id, then its new ones. */
@@ -161,7 +161,7 @@ const shape =
   }
 
 const voiceId: Field = (value, at, out) => {
-  if (typeof value !== 'string' || !/^[a-z]{2}_[a-z]+$/.test(value)) out.push(`${at}: must be a Kokoro voice id, like af_heart`)
+  if (typeof value !== 'string' || !/^[a-z]+$/.test(value)) out.push(`${at}: must be a Kitten voice, like grace`)
 }
 const personaField = shape({ id: text, name: text, role: text, voice: voiceId, color: text }, { speed: numberIn(0.5, 2) })
 const clipField = shape({ label: text, clip: text })

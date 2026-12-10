@@ -38,16 +38,16 @@ test('the reference reel renders as a stage: two title beats, and a pan, a push 
   ])
 })
 
-test('the versions come from fake binaries: Chrome from REEL_CHROME, FFmpeg from PATH, Kokoro from installed.json', () => {
+test('the versions come from fake binaries: Chrome from REEL_CHROME, FFmpeg from PATH, Kitten from installed.json', () => {
   const bin = fakeFfmpeg('9.1-fake', null)
   const chrome = path.join(bin, 'chrome')
   writeFileSync(chrome, '#!/bin/sh\necho "Google Chrome 999.0.1.2 "\n')
   chmodSync(chrome, 0o755)
   const env = { PATH: bin, REEL_CHROME: chrome, GRIMOIRE_VOICE_HOME: fakeVoiceHome() }
-  assert.deepEqual(reel.toolVersions(env, { node: 'v99.0.0' }), { chrome: 'Google Chrome 999.0.1.2', ffmpeg: '9.1-fake', node: 'v99.0.0', kokoro: 'kokoro-onnx==fake' })
+  assert.deepEqual(reel.toolVersions(env, { node: 'v99.0.0' }), { chrome: 'Google Chrome 999.0.1.2', ffmpeg: '9.1-fake', node: 'v99.0.0', kitten: 'onnxruntime==fake' })
   assert.equal(reel.toolVersions(env).node, process.version)
-  // no Kokoro is a version too: none
-  assert.equal(reel.toolVersions({ ...env, GRIMOIRE_VOICE_HOME: temp('no-voice') }).kokoro, null)
+  // no Kitten is a version too: none
+  assert.equal(reel.toolVersions({ ...env, GRIMOIRE_VOICE_HOME: temp('no-voice') }).kitten, null)
   // no FFmpeg, or no Chrome: the check cannot run, and says what is missing and how to install it
   assert.throws(() => reel.toolVersions({ ...env, PATH: temp('empty') }), { message: 'FFmpeg is not installed (no ffmpeg on PATH): install it, e.g. brew install ffmpeg' })
   assert.throws(() => reel.toolVersions({ ...env, REEL_CHROME: path.join(bin, 'none') }), /^Error: REEL_CHROME names .*none, which does not exist$/)
@@ -109,7 +109,7 @@ function checking() {
   return { env, lines, base: { env, log: (l) => lines.push(l), wait: async () => null, engine: 'engine-1', reference, now: new Date('2026-12-06T09:00:00Z') } }
 }
 
-const V1 = { chrome: 'Google Chrome 158.0.1', ffmpeg: '4.4.8', node: 'v26.13.1', kokoro: null }
+const V1 = { chrome: 'Google Chrome 158.0.1', ffmpeg: '4.4.8', node: 'v26.13.1', kitten: null }
 const skip = needs(HAS_FFMPEG, 'FFmpeg')
 
 test('the first check stores the reference; an unchanged one renders nothing; a changed version renders it and passes', { skip }, async () => {

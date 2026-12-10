@@ -537,19 +537,28 @@ const DIAGRAM_KINDS = ['flow', 'bars', 'stats', 'html']
 const SCREEN_KINDS = ['stills', 'clip', 'compare']
 const isDiagram = (kind) => (DIAGRAM_KINDS).includes(kind)
 const isScreen = (kind) => (SCREEN_KINDS).includes(kind)
-/** Seconds between two sentences of a line: each batch job asks kokoro-say.py for it, and a silent line's captions keep it. */
+/** Seconds between two sentences of a line: each batch job asks kitten-say.py for it, and a silent line's captions keep it. */
 const SENTENCE_GAP = 0.22
-/** A silent line's reading pace, in words per second: about Kokoro's own at speed 1. */
+/** A silent line's reading pace, in words per second: about Kitten's own at speed 1. */
 const SILENT_WORDS_PER_SECOND = 2.6
 
-/** A line's sentences, split as kokoro-say.py splits them. */
+/**
+ * No sentence ends after a title, nor after an initial that opens it or follows another: "Dr. Jones",
+ * "J. R. Smith". A capital after a word ends one: "Pick A. Or pick B." is two.
+ */
+const TITLES = /(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|No|Inc|Ltd)|(?:^|(?:^|\s)[A-Z]\.\s)[A-Z])\.$/
+/** Nor after these, when the next word starts in lowercase: "e.g. this", "at 9 a.m. tomorrow". */
+const SHORT = /\b(?:e\.g|i\.e|etc|[ap]\.m)\.$/i
+
+/** A line's sentences, split as kitten-say.py splits them (its `sentences`, TITLES and SHORT). */
 function sentences(line) {
-  return line
-    .split(/\s+/)
-    .filter(Boolean)
-    .join(' ')
-    .split(/(?<=[.!?…])\s+/)
-    .filter((s) => /[\p{L}\p{N}_]/u.test(s))
+  const parts = []
+  for (const p of line.split(/\s+/).filter(Boolean).join(' ').split(/(?<=[.!?…])\s+/)) {
+    const last = parts.at(-1)
+    if (last !== undefined && (TITLES.test(last) || (SHORT.test(last) && /^\p{Ll}/u.test(p)))) parts[parts.length - 1] = `${last} ${p}`
+    else parts.push(p)
+  }
+  return parts.filter((s) => /[\p{L}\p{N}_]/u.test(s))
 }
 
 /** When each sentence of a line with no voice shows, at its reading pace, so its caption still reads. */
@@ -798,25 +807,26 @@ function ffmetadata(title, chapters) {
 }
 
 // ── src/reel/voice.ts
-// reel · the voices: each line read by its persona's Kokoro voice, through grimoire-voice's one
-// Kokoro script (mods/grimoire-voice/engine/kokoro-say.py --batch), run with the voice
-// environment's Python. Each line is cached in the user cache by a hash of the model, its voice,
-// speed, sentence gap and text, so rendering again makes only what is missing. The batch has a
+// reel · the voices: each line read by its persona's Kitten voice, through grimoire-voice's one
+// Kitten script (mods/grimoire-voice/engine/kitten-say.py --batch), run with the voice
+// environment's Python. Each line is cached in the user cache by a hash of the model (its packages,
+// its files and the script), its voice, speed, sentence gap and text, so rendering again makes only
+// what is missing. The batch has a
 // deadline. A line with no voice is silent: its caption still shows, timed at a reading pace, and
 // the render report names it.
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-/** kokoro-say.py, beside the engine: the installed plugin is the whole repository. */
-const KOKORO_SCRIPT = fileURLToPath(new URL('../../mods/grimoire-voice/engine/kokoro-say.py', import.meta.url))
+/** kitten-say.py, beside the engine: the installed plugin is the whole repository. */
+const KITTEN_SCRIPT = fileURLToPath(new URL('../../mods/grimoire-voice/engine/kitten-say.py', import.meta.url))
 
 /**
  * The voice environment's Python runs with nothing on its path but its own: not the script's
  * folder, not the user's site, not the host's PYTHONPATH or PYTHONHOME. The same variables
- * grimoire-voice sets (mods/grimoire-voice/hooks/voice.ts, KOKORO_ENV); Python reads an empty one as unset.
+ * grimoire-voice sets (mods/grimoire-voice/engine/setup.mjs, PYTHON_ENV); Python reads an empty one as unset.
  */
-const KOKORO_ENV = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
+const VOICE_ENV = { PYTHONSAFEPATH: '1', PYTHONNOUSERSITE: '1', PYTHONPATH: '', PYTHONHOME: '' }
 
 /** The voice folder: GRIMOIRE_VOICE_HOME, else ~/.claude/grimoire-voice. */
 const voiceHome = (env) => (env.GRIMOIRE_VOICE_HOME || join(homedir(), '.claude', 'grimoire-voice')).replace(/\/+$/, '')
@@ -824,19 +834,20 @@ const voiceHome = (env) => (env.GRIMOIRE_VOICE_HOME || join(homedir(), '.claude'
 /** Where the lines are cached: <user cache>/grimoire/reel/voices. */
 const voiceCacheDir = (env) => join(userCacheBase(env), 'grimoire', 'reel', 'voices')
 
-/** The installed Kokoro (its installed.json and its Python), or why there is none. */
-function findKokoro(env, script = KOKORO_SCRIPT) {
+/** The installed Kitten (its installed.json and its Python), or why there is none. */
+function findKitten(env, script = KITTEN_SCRIPT) {
   const home = voiceHome(env)
-  const marker = join(home, 'kokoro', 'installed.json')
-  const python = join(home, 'kokoro', '.venv', 'bin', 'python')
-  if (!existsSync(marker) || !existsSync(python)) return { why: `Kokoro is not installed (no ${marker}): run /talk setup kokoro for its voices` }
+  const marker = join(home, 'kitten', 'installed.json')
+  const python = join(home, 'kitten', '.venv', 'bin', 'python')
+  if (!existsSync(marker) || !existsSync(python)) return { why: `Kitten is not installed (no ${marker}): run /talk setup for its voices` }
   if (!existsSync(script)) return { why: `${script} is missing beside the engine` }
-  let version = 'kokoro'
-  let model = 'unreadable installed.json'
+  const reads = createHash('sha256').update(readFileSync(script)).digest('hex').slice(0, 16)
+  let version = 'kitten'
+  let model = JSON.stringify({ packages: null, models: null, script: reads })
   try {
     const installed = JSON.parse(readFileSync(marker, 'utf8'))
     if (Array.isArray(installed.packages)) version = installed.packages.map(String).join(', ')
-    model = JSON.stringify({ packages: installed.packages ?? null, models: installed.models ?? null })
+    model = JSON.stringify({ packages: installed.packages ?? null, models: installed.models ?? null, script: reads })
   } catch {
     // an unreadable marker still names an environment
   }
@@ -881,20 +892,20 @@ function readCached(out) {
 }
 
 /**
- * Runs kokoro-say.py --batch on `jobs`, with the environment's Python and its clean variables. Past
+ * Runs kitten-say.py --batch on `jobs`, with the environment's Python and its clean variables. Past
  * `timeoutMs` the child is killed. Resolves, once the child is gone, to one result per job: the
  * script's line for it, else an error naming why it has none.
  */
-function runBatch(kokoro, jobs, work, env, log = () => {}, timeoutMs = batchTimeoutMs(jobs.length)) {
+function runBatch(kitten, jobs, work, env, log = () => {}, timeoutMs = batchTimeoutMs(jobs.length)) {
   const file = join(work, 'voice-jobs.json')
   writeFileSync(file, JSON.stringify(jobs))
   return new Promise((resolve) => {
     const results = new Map()
-    const child = spawn(kokoro.python, [kokoro.script, '--home', kokoro.home, '--batch', file], { env: { ...env, ...KOKORO_ENV }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(kitten.python, [kitten.script, '--home', kitten.home, '--batch', file], { env: { ...env, ...VOICE_ENV }, stdio: ['ignore', 'pipe', 'pipe'] })
     holdChild(child)
     let late = null
     const deadline = setTimeout(() => {
-      late = `kokoro-say.py did not finish in ${inSeconds(timeoutMs)} (the deadline for ${jobs.length} line${jobs.length === 1 ? '' : 's'}): stopped`
+      late = `kitten-say.py did not finish in ${inSeconds(timeoutMs)} (the deadline for ${jobs.length} line${jobs.length === 1 ? '' : 's'}): stopped`
       log(`voice: ${late}`)
       killNow(child)
     }, timeoutMs)
@@ -931,17 +942,17 @@ function runBatch(kokoro, jobs, work, env, log = () => {}, timeoutMs = batchTime
       resolve(results)
     }
     child.on('error', (e) => finish(`the voice environment's Python did not start: ${e.message}`))
-    child.on('close', (code) => finish(late ?? `kokoro-say.py exited ${code}${err.trim() ? `: ${err.trim().split('\n').at(-1)}` : ''}`))
+    child.on('close', (code) => finish(late ?? `kitten-say.py exited ${code}${err.trim() ? `: ${err.trim().split('\n').at(-1)}` : ''}`))
   })
 }
 
 /**
- * Gives every scene with a line its voice: the cached wav, else one kokoro-say.py makes now, within the
- * batch's deadline (`timeoutMs`, else 30 s a line). A line with no voice (no Kokoro, its line failed,
- * or the deadline passed) gets `silent` and its reading-pace timings. Returns the Kokoro used, or why
+ * Gives every scene with a line its voice: the cached wav, else one kitten-say.py makes now, within the
+ * batch's deadline (`timeoutMs`, else 30 s a line). A line with no voice (no Kitten, its line failed,
+ * or the deadline passed) gets `silent` and its reading-pace timings. Returns the Kitten used, or why
  * there is none.
  */
-async function voiceScenes(scenes, { env, work, log = () => {}, script = KOKORO_SCRIPT, timeoutMs }) {
+async function voiceScenes(scenes, { env, work, log = () => {}, script = KITTEN_SCRIPT, timeoutMs }) {
   const lines = scenes.filter((t) => t.scene.say !== undefined && t.persona !== undefined)
   const silence = (t, why) => {
     t.silent = why
@@ -949,12 +960,12 @@ async function voiceScenes(scenes, { env, work, log = () => {}, script = KOKORO_
     t.parts = silentParts(t.scene.say ?? '')
     t.voiceSec = t.parts.at(-1)?.end ?? 0
   }
-  if (lines.length === 0) return { kokoro: null, why: null, made: 0, cached: 0 }
-  // the model names the cache: with no Kokoro, no wav can be known to be its own
-  const kokoro = findKokoro(env, script)
-  if ('why' in kokoro) {
-    for (const t of lines) silence(t, kokoro.why)
-    return { kokoro: null, why: kokoro.why, made: 0, cached: 0 }
+  if (lines.length === 0) return { kitten: null, why: null, made: 0, cached: 0 }
+  // the model names the cache: with no Kitten, no wav can be known to be its own
+  const kitten = findKitten(env, script)
+  if ('why' in kitten) {
+    for (const t of lines) silence(t, kitten.why)
+    return { kitten: null, why: kitten.why, made: 0, cached: 0 }
   }
   const cacheDir = voiceCacheDir(env)
   const jobs = []
@@ -964,7 +975,7 @@ async function voiceScenes(scenes, { env, work, log = () => {}, script = KOKORO_
     if (!p) continue
     const speed = p.speed ?? 1
     const text = t.scene.say ?? ''
-    const out = join(cacheDir, `${lineKey({ model: kokoro.model, voice: p.voice, speed, gap: SENTENCE_GAP, text })}.wav`)
+    const out = join(cacheDir, `${lineKey({ model: kitten.model, voice: p.voice, speed, gap: SENTENCE_GAP, text })}.wav`)
     t.voice = out
     const hit = readCached(out)
     if (hit) {
@@ -973,10 +984,10 @@ async function voiceScenes(scenes, { env, work, log = () => {}, script = KOKORO_
       cached++
     } else if (!jobs.some((j) => j.out === out)) jobs.push({ text, voice: p.voice, speed, gap: SENTENCE_GAP, out })
   }
-  if (jobs.length === 0) return { kokoro: kokoro.version, why: null, made: 0, cached }
+  if (jobs.length === 0) return { kitten: kitten.version, why: null, made: 0, cached }
   mkdirSync(cacheDir, { recursive: true })
-  log(`voices: ${jobs.length} line(s) to make with Kokoro, ${cached} cached`)
-  const results = await runBatch(kokoro, jobs, work, env, log, timeoutMs ?? batchTimeoutMs(jobs.length))
+  log(`voices: ${jobs.length} line(s) to make with Kitten, ${cached} cached`)
+  const results = await runBatch(kitten, jobs, work, env, log, timeoutMs ?? batchTimeoutMs(jobs.length))
   for (const t of lines) {
     const r = t.voice === undefined ? undefined : results.get(t.voice)
     if (t.voice === undefined || r === undefined) continue // it was cached
@@ -984,15 +995,15 @@ async function voiceScenes(scenes, { env, work, log = () => {}, script = KOKORO_
     if (hit) {
       t.voiceSec = hit.sec
       t.parts = hit.parts
-    } else silence(t, 'error' in r ? `Kokoro failed on this line: ${r.error}` : `Kokoro wrote no readable wav for this line (${t.voice})`)
+    } else silence(t, 'error' in r ? `Kitten failed on this line: ${r.error}` : `Kitten wrote no readable wav for this line (${t.voice})`)
   }
   const made = jobs.filter((j) => readCached(j.out) !== null).length
-  return { kokoro: kokoro.version, why: null, made, cached }
+  return { kitten: kitten.version, why: null, made, cached }
 }
 
 // ── src/reel/check.ts
 // reel · the pinned tools (spec D16). A video is only as steady as the tools under it: Chrome
-// updates itself, and an FFmpeg, Node or Kokoro update can change a video with no error at all.
+// updates itself, and an FFmpeg, Node or Kitten update can change a video with no error at all.
 //
 // `reel check` records their versions in <user cache>/grimoire/reel/tools.json. The first check
 // renders the reference reel (tools/reel/reference.json: every scene kind, silent, quick) and stores
@@ -1033,7 +1044,7 @@ const PIN_THREADS = '4' // FFmpeg's threads: the machine is shared
 const STORED_MP4 = 'reference.mp4'
 const FAILED_MP4 = 'reference.failed.mp4'
 
-const TOOL_NAMES = ['chrome', 'ffmpeg', 'node', 'kokoro']
+const TOOL_NAMES = ['chrome', 'ffmpeg', 'node', 'kitten']
 /** Where the check keeps tools.json and the reference: <user cache>/grimoire/reel. */
 const pinsDir = (env) => join(userCacheBase(env), 'grimoire', 'reel')
 /** tools.json, the versions last checked. */
@@ -1062,11 +1073,11 @@ function ffmpegRelease(env) {
 
 /**
  * The versions a render depends on: Chrome (as the render finds it), FFmpeg (on PATH), the Node that
- * runs the engine, and Kokoro (its installed.json's packages). Both Chrome and FFmpeg are looked for
+ * runs the engine, and Kitten (its installed.json's packages). Both Chrome and FFmpeg are looked for
  * before either fails: a ToolMissing names every one that is missing, so one install round fixes them.
  */
 function toolVersions(env, { node = process.version } = {}) {
-  const kokoro = findKokoro(env)
+  const kitten = findKitten(env)
   const missing = []
   const found = (read) => {
     try {
@@ -1080,7 +1091,7 @@ function toolVersions(env, { node = process.version } = {}) {
   const chrome = found(() => findChrome(env).path)
   const ffmpeg = found(() => ffmpegRelease(env))
   if (chrome === null || ffmpeg === null) throw new ToolMissing(missing.join('; '))
-  return { chrome: chromeVersion(chrome, env), ffmpeg, node, kokoro: 'why' in kokoro ? null : kokoro.version }
+  return { chrome: chromeVersion(chrome, env), ffmpeg, node, kitten: 'why' in kitten ? null : kitten.version }
 }
 
 /** What names the engine: a hash of the built engine and of the reference reel. Another grimoire gives another id. */
@@ -1230,7 +1241,7 @@ function readPinned(env) {
   try {
     const pinned = JSON.parse(readFileSync(toolsFile(env), 'utf8'))
     const tools = pinned?.tools
-    const ok = pinned?.schema === 1 && typeof pinned.engine === 'string' && Array.isArray(pinned.reference?.scenes) && tools !== undefined && TOOL_NAMES.every((t) => typeof tools[t] === 'string' || (t === 'kokoro' && tools[t] === null))
+    const ok = pinned?.schema === 1 && typeof pinned.engine === 'string' && Array.isArray(pinned.reference?.scenes) && tools !== undefined && TOOL_NAMES.every((t) => typeof tools[t] === 'string' || (t === 'kitten' && tools[t] === null))
     return ok ? pinned : null
   } catch {
     return null
@@ -2945,11 +2956,11 @@ const MARKS = ['done', 'other', 'missing', 'extra', 'hard', 'stop']
 
 /** The engine's five personas (spec D3). A storyboard's own `personas` replace one by its id, or add one. */
 const DEFAULT_PERSONAS = [
-  { id: 'po', name: 'Ava', role: 'Product owner', voice: 'af_heart', color: '#ff5a4f' },
-  { id: 'design', name: 'Iris', role: 'Designer', voice: 'bf_emma', color: '#c9a2ff' },
-  { id: 'arch', name: 'Marc', role: 'Architect', voice: 'am_michael', color: '#7ab8d6' },
-  { id: 'lead', name: 'Leo', role: 'Delivery lead', voice: 'am_fenrir', color: '#f2b84b' },
-  { id: 'qa', name: 'Nora', role: 'QA', voice: 'af_bella', color: '#6fd3a2' },
+  { id: 'po', name: 'Ava', role: 'Product owner', voice: 'grace', color: '#ff5a4f' },
+  { id: 'design', name: 'Iris', role: 'Designer', voice: 'iris', color: '#c9a2ff' },
+  { id: 'arch', name: 'Marc', role: 'Architect', voice: 'vincent', color: '#7ab8d6' },
+  { id: 'lead', name: 'Leo', role: 'Delivery lead', voice: 'danny', color: '#f2b84b' },
+  { id: 'qa', name: 'Nora', role: 'QA', voice: 'diana', color: '#6fd3a2' },
 ]
 
 /** The personas a storyboard speaks with: the defaults, each replaced by the storyboard's persona of the same id, then its new ones. */
@@ -3013,7 +3024,7 @@ const shape =
   }
 
 const voiceId = (value, at, out) => {
-  if (typeof value !== 'string' || !/^[a-z]{2}_[a-z]+$/.test(value)) out.push(`${at}: must be a Kokoro voice id, like af_heart`)
+  if (typeof value !== 'string' || !/^[a-z]+$/.test(value)) out.push(`${at}: must be a Kitten voice, like grace`)
 }
 const personaField = shape({ id: text, name: text, role: text, voice: voiceId, color: text }, { speed: numberIn(0.5, 2) })
 const clipField = shape({ label: text, clip: text })
@@ -6702,7 +6713,7 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //
 //  node tools/reel/reel.mjs render <reel.json> <out.mp4>
 //      → the storyboard checked (a field that breaks the schema is refused with its path), then:
-//        the voices (Kokoro through grimoire-voice's kokoro-say.py --batch, cached per line in
+//        the voices (Kitten through grimoire-voice's kitten-say.py --batch, cached per line in
 //        <user cache>/grimoire/reel/voices), each scene's length, then each chapter as one page (a
 //        stage the camera moves across, its scenes as beats: stage.ts, scenes.ts), the capture of the
 //        frames that move only (Chrome, the engine holding the clock), one segment per chapter
@@ -6754,16 +6765,16 @@ async function serveMain(argv, { cwd = process.cwd(), env = process.env, log = (
 //        the owner's notes and keep-or-remove choices saved to notes.json beside the reel.
 //
 //  node tools/reel/reel.mjs check
-//      → the pinned tools (check.ts): Chrome's, FFmpeg's, Node's and Kokoro's versions, against
+//      → the pinned tools (check.ts): Chrome's, FFmpeg's, Node's and Kitten's versions, against
 //        <user cache>/grimoire/reel/tools.json. When one changed, the reference reel renders and each
 //        scene's frames are compared with the stored ones (SSIM, 0.98 or above). The first check stores
 //        the reference. A render runs the same check first. Exit 0 when the tools pass, 1 when not.
 //
-//  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kokoro.
+//  No model runs here, and no npm package: Node, a Chrome already on the machine, FFmpeg, Kitten.
 //  Chrome: REEL_CHROME, else the system's, else Sigma's Chromium; it never downloads one.
 //  The machine is shared: a render or a walk first waits while any lock file named in
 //  REEL_WAIT_LOCKS (a colon-separated list) exists, for REEL_WAIT_TIMEOUT minutes at most (60 by
-//  default), then fails. FFmpeg runs with -threads 4, Kokoro with 4.
+//  default), then fails. FFmpeg runs with -threads 4, Kitten with 4.
 //  Nothing waits forever: each call to Chrome has a deadline, and so does the voice batch (its lines
 //  then render silent). SIGINT or SIGTERM kills Chrome, FFmpeg and Python, removes the work folder,
 //  Chrome's profile and the partial MP4, and exits 130 or 143.
@@ -6784,8 +6795,7 @@ export {
   IN_PLACE_AT,
   ITEM_IN,
   ITEM_STEP,
-  KOKORO_ENV,
-  KOKORO_SCRIPT,
+  KITTEN_SCRIPT,
   LEAD_HOLD,
   LIFT,
   LIFT_AFTER,
@@ -6807,6 +6817,7 @@ export {
   TYPE_CAP,
   TYPE_STEP,
   VOICE_AT,
+  VOICE_ENV,
   WIPE,
   WORD_RISE,
   batchTimeoutMs,
@@ -6819,7 +6830,7 @@ export {
   contrastOf,
   ffmetadata,
   findChrome,
-  findKokoro,
+  findKitten,
   framePlan,
   holdChild,
   holdList,
@@ -7233,7 +7244,7 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
     if (thumbs) renameSync(sheetTemp, sheetPath(out))
     else rmSync(sheetPath(out), { force: true })
 
-    const kokoro = findKokoro(env)
+    const kitten = findKitten(env)
     const silent = scenes.filter((t) => t.silent !== undefined).map((t) => ({ scene: t.path, n: t.n, persona: t.persona?.name ?? null, line: t.scene.say ?? '', why: t.silent ?? '' }))
     const report = {
       schema: 1,
@@ -7262,12 +7273,12 @@ export async function render(reelFile, outArg, { env = process.env, log = stderr
         settled: Number((t.settled / fps).toFixed(3)),
         say: t.scene.say ?? null,
         parts: t.parts.map((p) => ({ text: p.text, start: Number(((t.start + t.lead) / fps + VOICE_AT + p.start).toFixed(3)), end: Number(((t.start + t.lead) / fps + VOICE_AT + p.end).toFixed(3)) })),
-        voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kokoro' : 'silent',
+        voice: t.scene.say === undefined ? null : t.silent === undefined ? 'kitten' : 'silent',
         ...(isScreen(t.scene.kind) ? { ring: rings.get(t.n) ?? null } : {}),
       })),
       silent,
       fallbacks,
-      tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kokoro: 'why' in kokoro ? null : kokoro.version },
+      tools: { node: process.version, chrome: chromeVersion, ffmpeg: ffmpegVersion(), kitten: 'why' in kitten ? null : kitten.version },
       voices: { made: voices.made, cached: voices.cached },
       ms: { voice: voiceMs, capture: captureMs, encode: encodeMs, thumbs: thumbsMs, total: sinceMs(t0) },
       bytes: statSync(out).size,
@@ -7411,4 +7422,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 d19b3be43151982481259cf62bcc65e2e334a15999c1629bc597f0b00b635077 · body 80a4aad5a00238547c51d3e6644d2ffe4ab897dc15b396737ab90d4dba9185c2 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 c836bbde47a2ab854e74af2369640c1e43b6848be01440f78fd4f72b66abc4d7 · body 02bac10ed4ac42c8515d3f9ca23af5a114145949617ba68c263433c9b4fd5af3 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

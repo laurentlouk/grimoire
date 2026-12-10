@@ -5,3 +5,6 @@ node_modules/
 _site/
 tools/sigma/.verify-green
 tools/reel/.verify-green
+
+# Python bytecode, from importing a runner (mods/grimoire-voice/engine)
+__pycache__/

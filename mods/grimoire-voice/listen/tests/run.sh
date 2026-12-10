@@ -375,7 +375,7 @@ stopped_at_once() {
 }
 
 # Echo alone, never cut: the reply's three sentences play in name order, the third written while
-# the first plays (as Kokoro writes them), each removed once played; the voice ends, nothing is sent,
+# the first plays (as the natural voice writes them), each removed once played; the voice ends, nothing is sent,
 # levels.log has a line per tick, and what the listener wrote is private (0600).
 if wanted echo; then
   claude_says c1 "$c1"

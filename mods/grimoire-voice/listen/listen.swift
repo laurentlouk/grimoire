@@ -177,13 +177,13 @@ func capLog() {
     _ = lseek(STDERR_FILENO, 0, SEEK_SET)
 }
 
-// The voice's format on the player: Kokoro's, one channel at 24 kHz. Each sentence file is
-// converted to it, whatever it was written in (Kokoro's WAV, the Mac voice's AIFF).
+// The voice's format on the player: the natural voice's, one channel at 24 kHz. Each sentence file is
+// converted to it, whatever it was written in (Kitten's WAV, the Mac voice's AIFF).
 let playFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
 // The offline render's format (--file): what the tests' recordings are, one channel at 16 kHz.
 let renderFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
 // How long the voice waits for the next sentence before it counts as over when no `end` came
-// (a writer that died): longer than Kokoro takes to make a sentence while the one before plays.
+// (a writer that died): longer than Kitten usually takes to make a line while the one before plays.
 let waitForMore = 4.0
 // A sentence file, as the voice's writers name them: never a dot name (one still being written).
 func isSentence(_ name: String) -> Bool {
