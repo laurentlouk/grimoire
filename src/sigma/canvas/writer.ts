@@ -8,8 +8,11 @@
 //    screens/project/…  the Design canvas (screens.ts), with the system installed
 //    sigma.json         per state: its artboard (a screen) or its component and variant, the hash
 //                       of its tree, and the file:line of what draws it
-//  A state's tree hash covers its tree and the content of each bundled image and font it names:
-//  an image or a font replaced under the same name changes it (spec, edge cases).
+//  A state's tree hash covers its tree and the content of each bundled image, asset CDN image and
+//  font it names: one replaced under the same name or address changes it (spec, edge cases).
+//  Each asset CDN image is copied once into the system, as `assets/cdn/<sha256-16>.<ext>`: the same
+//  content is one file, however many addresses and states show it. One not copied (init.ts says
+//  why) is drawn as a picture slot and listed under `missingImages`.
 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -21,7 +24,7 @@ import { drawTree, instancesOf, type DrawContext, type FrameItem } from './nodes
 import { screensFiles, type ScreenState } from './screens.ts'
 import { canvasFaceOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
-import type { CanvasFile, CanvasInput, CanvasOutput, CanvasState } from './types.ts'
+import type { CanvasFile, CanvasInput, CanvasOutput, CanvasState, CdnMissing } from './types.ts'
 
 /** `mobile-app` → `MobileApp`: the bundle's global, a JS identifier. */
 export const namespaceOf = (app: string): string => {
@@ -53,12 +56,16 @@ const dcSha256 = (bytes: string | Buffer): string => createHash('sha256').update
 const dcNodesOf = (node: TreeNode): TreeNode[] => [node, ...node.children.flatMap(dcNodesOf)]
 
 /**
- * A state's tree hash: its tree, canonical, then each bundled image and font file it names, sorted,
- * with the sha256 of its bytes (`missing` when the app holds none).
+ * A state's tree hash: its tree, canonical, then each bundled image, asset CDN image and font file
+ * it names, sorted, with the sha256 of its bytes (`missing` when none was read).
  */
-export function treeHashOf(tree: CollectedTree, input: Pick<CanvasInput, 'assets' | 'fonts'>, fonts: readonly CanvasFontFace[]): string {
+export function treeHashOf(tree: CollectedTree, input: Pick<CanvasInput, 'assets' | 'fonts' | 'cdnImages'>, fonts: readonly CanvasFontFace[]): string {
   const lines = new Set<string>()
   for (const node of dcNodesOf(tree.root)) {
+    for (const address of node.images ?? []) {
+      const held = input.cdnImages.get(address)
+      lines.add(`image ${address} ${held === undefined || typeof held === 'string' ? 'missing' : dcSha256(held.bytes)}`)
+    }
     if (node.asset !== undefined) {
       const held = input.assets.get(node.asset.file)
       lines.add(`asset ${node.asset.file} ${held === null || held === undefined ? 'missing' : dcSha256(held.bytes)}`)
@@ -118,6 +125,20 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
   })
   const images = [...input.assets].flatMap(([name, held]) => (held === null ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
+  // The asset CDN's images: one file per content, named by its hash; the rest, picture slots.
+  const cdnFiles = new Map<string, Buffer>()
+  const cdnPaths = new Map<string, string>()
+  const cdnWhy = new Map<string, string>()
+  for (const [address, held] of [...input.cdnImages].sort(([a], [b]) => byCodePoint(a, b))) {
+    if (typeof held === 'string') {
+      cdnWhy.set(address, held)
+      continue
+    }
+    const name = `${dcSha256(held.bytes).slice(0, 16)}.${held.ext}`
+    cdnFiles.set(name, held.bytes)
+    cdnPaths.set(address, `assets/cdn/${name}`)
+  }
+  const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
   const context: DrawContext = {
     fonts,
     componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null,
@@ -126,6 +147,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       const held = input.assets.get(file)
       return held === null || held === undefined ? null : { src: `assets/Images/${file}`, width: held.width, height: held.height }
     },
+    image: (address) => cdnPaths.get(address) ?? null,
     notes,
   }
   const storyOf = (id: string): ManifestStory | undefined => input.stories.find((story) => story.id === id)
@@ -180,12 +202,12 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     }
   }
 
-  const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images })
+  const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn })
   if (system.length > input.limits.systemFiles) throw new Error(`the system would hold ${system.length} files, past the ${input.limits.systemFiles} a Design System holds`)
   const bundle = system.find((file) => file.path === 'components/bundle.js')
   if (bundle !== undefined && bundle.bytes.length > 6 * 1024 * 1024) throw new Error(`the system's bundle would be ${bundle.bytes.length} bytes, past the 6 MB a bundle holds`)
   const installed = new Set(['tokens.json', 'tokens.css', 'components/bundle.js'])
-  const install = system.filter((file) => installed.has(file.path) || file.path.startsWith('fonts/') || (file.path.startsWith('assets/Images/') && !file.path.endsWith('.md')))
+  const install = system.filter((file) => installed.has(file.path) || file.path.startsWith('fonts/') || ((file.path.startsWith('assets/Images/') || file.path.startsWith('assets/cdn/')) && !file.path.endsWith('.md')))
   const screens = screensFiles(
     { title: `${input.app} screens`, systemTitle, namespace, folder, at: input.at, routesDir: input.routesDir, states: screenStates, missing: missingScreens, install, limits: input.limits },
     designName,
@@ -203,6 +225,14 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   const uncaptured = input.stories.filter((story) => story.status !== 'captured').map((story) => ({ id: story.id, why: dcWhyMissing(story, platform) }))
 
   states.sort((a, b) => byCodePoint(a.id, b.id))
+  // Each image not copied: why, and the drawn states that show it.
+  const missingImages: CdnMissing[] = []
+  const shown = new Map<string, Set<string>>()
+  for (const state of states) for (const node of dcNodesOf((input.trees.get(state.id) as CollectedTree).root)) for (const address of node.images ?? []) shown.set(address, (shown.get(address) ?? new Set<string>()).add(state.id))
+  for (const [address, ids] of [...shown].sort(([a], [b]) => byCodePoint(a, b))) {
+    if (cdnPaths.has(address)) continue
+    missingImages.push({ address, why: cdnWhy.get(address) ?? 'not read', states: [...ids].sort(byCodePoint) })
+  }
   const sidecar = {
     version: 1,
     app: input.app,
@@ -216,6 +246,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     uncaptured,
     ...(screens.merged.length === 0 ? {} : { merged: screens.merged }),
     ...(screens.sheets.length === 0 ? {} : { sheets: screens.sheets }),
+    ...(missingImages.length === 0 ? {} : { missingImages }),
   }
   const files: CanvasFile[] = [
     ...system.map((file) => ({ path: `system/project/${file.path}`, bytes: file.bytes })),
@@ -231,6 +262,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       merged: screens.merged,
       sheets: screens.sheets,
       notes: [...new Set([...screens.notes, ...notes])],
+      cdn: { files: cdn.length, bytes: cdn.reduce((sum, image) => sum + image.bytes.length, 0), missing: missingImages },
     },
   }
 }

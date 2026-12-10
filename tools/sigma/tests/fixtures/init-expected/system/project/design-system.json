@@ -19,7 +19,8 @@
   ],
   "sections": {},
   "groups": [
-    "Images"
+    "Images",
+    "cdn"
   ],
   "assetGroups": {
     "Images": {
@@ -27,6 +28,14 @@
       "tile": "m",
       "order": [
         "noise.png"
+      ],
+      "files": {}
+    },
+    "cdn": {
+      "name": "cdn",
+      "tile": "m",
+      "order": [
+        "9c5419b6b3ab49e6.png"
       ],
       "files": {}
     }

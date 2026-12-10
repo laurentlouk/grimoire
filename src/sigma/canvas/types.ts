@@ -20,6 +20,12 @@ export const CANVAS_LIMITS: CanvasLimits = { pages: 40, canvasFiles: 512, system
 /** A font file is copied into the system at most this large (spec D11, as the reel's look). */
 export const MAX_FONT_BYTES = 8 * 1024 * 1024
 
+/** An image of the asset CDN is copied into the system at most this large; a larger one is a picture slot. */
+export const MAX_CDN_IMAGE_BYTES = 8 * 1024 * 1024
+
+/** An image of the asset CDN, read: its bytes and its extension by content (`png`, `jpg`, `gif`, `webp`). */
+export type CdnImage = { bytes: Buffer; ext: string }
+
 export type CanvasInput = {
   /** The app's name in the sigma block. */
   app: string
@@ -42,6 +48,8 @@ export type CanvasInput = {
   assets: ReadonlyMap<string, { bytes: Buffer; width: number; height: number } | null>
   /** Each font file the catalog declares (from the app root): its bytes, or why it is not copied (missing, past `MAX_FONT_BYTES`). */
   fonts: ReadonlyMap<string, Buffer | string>
+  /** Each asset CDN address the trees load, read once: its bytes, or why it is not copied (another host, a failed fetch, too large). */
+  cdnImages: ReadonlyMap<string, CdnImage | string>
   /** Where each component (by catalog id) and each screen (by route file) is declared: `file:line`. */
   sources: ReadonlyMap<string, string>
   limits: CanvasLimits
@@ -65,6 +73,11 @@ export type CanvasReport = {
   sheets: string[]
   /** What the writer left out or set, and why. */
   notes: string[]
+  /** The asset CDN's images copied into the system (one file per content), and those drawn as picture slots, with why. */
+  cdn: { files: number; bytes: number; missing: CdnMissing[] }
 }
+
+/** An asset CDN image not copied: its address, why, and the states that show it. */
+export type CdnMissing = { address: string; why: string; states: string[] }
 
 export type CanvasOutput = { files: CanvasFile[]; report: CanvasReport }

@@ -99,18 +99,43 @@ const initCapture = (dir, app, calls, { trees = TREES, titles = TITLES, failed =
 /** `sigma init` in process, as `sigma init --hub <hub>` runs it, with the capture faked and the lock in the hub. */
 const init = (hub, capture, options = {}) => {
   const logs = []
-  const run = sigma.runInit({ hub, app: null, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), ...options })
+  const run = sigma.runInit({ hub, app: null, resume: false, dryRun: false, lockWait: 0, lockDir: path.join(hub, '.gate-lock'), pid: process.pid, capture, now: () => new Date(AT), log: (line) => logs.push(line), fetch: cdnFetch(), ...options })
   return run.then((report) => ({ report, logs, text: sigma.formatInitReport(report) }))
 }
 
 /** What an artboard's script gives its markup: the JSON `renderVals()` returns, as written. */
 const renderValsOf = (html) => /renderVals\(\) \{\nreturn (.*);\n\}/.exec(html)[1]
 
+/** The fixture hub, its capture config naming the asset CDN `cdn.example.com`. */
+function initHub(app) {
+  const made = hubOver(app)
+  const file = path.join(made.hub, 'sigma', 'mobile', 'capture.json')
+  const config = JSON.parse(readFileSync(file, 'utf8'))
+  json(file, { ...config, channel: { ...config.channel, assetHosts: ['cdn.example.com'] } })
+  return made
+}
+
+/** The asset CDN's images, by address. */
+const CDN_A = testPng(2, 2, () => [0, 128, 255, 255])
+const CDN = { 'https://cdn.example.com/a.png': CDN_A }
+
+/**
+ * A fake fetch over `images` (an address's bytes, or an Error it throws): each call recorded in
+ * `calls`, an address it does not hold answered 404. No test reaches the network.
+ */
+const cdnFetch = (images = CDN, calls = []) => async (url, init) => {
+  calls.push(url)
+  assert.equal(init.redirect, 'error')
+  const held = images[url]
+  if (held instanceof Error) throw held
+  return held === undefined ? new Response('not found', { status: 404 }) : new Response(held)
+}
+
 const captureArgs = (hub, app) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]
 
 test('sigma init writes the Design System, the screens canvas and sigma.json byte for byte, prints the size report and deletes the run’s pictures', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const calls = []
   const { report, logs, text } = await init(hub, initCapture(dir, app, calls))
   assert.deepEqual(calls, [captureArgs(hub, app)])
@@ -127,7 +152,7 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
     '@COMMIT@': commit,
     '@SHORT@': commit.slice(0, 7),
     '@PILL_HASH@': treeHash(pillTree, [font]),
-    '@HOME_HASH@': treeHash(homeTree, [`asset noise.png ${sha256(noise)}`, font]),
+    '@HOME_HASH@': treeHash(homeTree, [`asset noise.png ${sha256(noise)}`, font, `image https://cdn.example.com/a.png ${sha256(CDN_A)}`]),
   }
   const expectedFiles = filesUnder(EXPECTED)
   assert.deepEqual(filesUnder(design), expectedFiles)
@@ -143,6 +168,12 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
   // The copied font and texture are the app's own bytes.
   assert.deepEqual(readFileSync(path.join(design, 'system/project/fonts/Inter-Regular.ttf')), Buffer.from('inter v1'))
   assert.deepEqual(readFileSync(path.join(design, 'system/project/assets/Images/noise.png')), noise)
+  // The CDN image is copied once, named by its content, and the artboard draws the canvas's copy.
+  const copy = `assets/cdn/${sha256(CDN_A).slice(0, 16)}.png`
+  assert.deepEqual(readFileSync(path.join(design, 'system/project', copy)), CDN_A)
+  assert.deepEqual(readFileSync(path.join(design, 'screens/project/ds/mobile', copy)), CDN_A)
+  assert.equal(artboard.includes(`<img src="ds/mobile/${copy}"`), true)
+  assert.equal(artboard.includes('https://cdn.example.com'), false)
 
   const bytes = expectedFiles.reduce((sum, file) => sum + readFileSync(path.join(design, file)).length, 0)
   assert.equal(report.status, 'done')
@@ -151,6 +182,7 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
     [
       `mobile: wrote ${design} from ${commit.slice(0, 7)} on ios: 8 components, 1 artboard on 1 page`,
       `mobile: size: ${expectedFiles.length} files, ${(bytes / 1024).toFixed(1)} KB (${bytes} bytes) written, against 3 pictures, 178 B (178 bytes), no longer kept: deleted`,
+      `mobile: CDN images: 1 file, ${CDN_A.length} B (${CDN_A.length} bytes), copied into system/project/assets/cdn/; 0 not copied, drawn as picture slots`,
       'mobile: note: Feed: size set by code (width 100, height 100)',
       'mobile: note: Feed: size set by code (height 200)',
       '',
@@ -166,7 +198,7 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
 
 test('a state’s tree hash covers the bundled images and fonts it names: a texture replaced under the same name changes it, and only the states that draw it', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const sidecar = () => JSON.parse(readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'sigma.json'), 'utf8'))
   const hashes = () => Object.fromEntries(sidecar().states.map((state) => [state.id, state.treeHash]))
   await init(hub, initCapture(dir, app, []))
@@ -178,7 +210,7 @@ test('a state’s tree hash covers the bundled images and fonts it names: a text
   const homeTree = { storyId: 'screens-home--default', platform: 'ios', window: WINDOW, root: TREES['screens-home--default'] }
   const font = `font ${FONT} ${sha256('inter v1')}`
   // The trees are the same; the texture's bytes are not.
-  assert.equal(after['screens-home--default'], treeHash(homeTree, [`asset noise.png ${sha256(readFileSync(path.join(app, 'assets', 'noise.png')))}`, font]))
+  assert.equal(after['screens-home--default'], treeHash(homeTree, [`asset noise.png ${sha256(readFileSync(path.join(app, 'assets', 'noise.png')))}`, font, `image https://cdn.example.com/a.png ${sha256(CDN_A)}`]))
   assert.notEqual(after['screens-home--default'], before['screens-home--default'])
   assert.equal(after['atoms-pill--time'], before['atoms-pill--time'])
   // A font replaced under the same name changes every state that sets text in it.
@@ -187,6 +219,119 @@ test('a state’s tree hash covers the bundled images and fonts it names: a text
   await init(hub, initCapture(dir, app, []))
   const pillTree = { storyId: 'atoms-pill--time', platform: 'ios', window: WINDOW, root: TREES['atoms-pill--time'] }
   assert.equal(hashes()['atoms-pill--time'], treeHash(pillTree, [`font ${FONT} ${sha256('inter v2')}`]))
+})
+
+/** The fixture's trees, the home screen's image node loading `addresses`. */
+const treesShowing = (addresses) => {
+  const trees = structuredClone(TREES)
+  trees['screens-home--default'].children[0].children[0].images = addresses
+  return trees
+}
+/** An image node loading `address`. */
+const cdnImageNode = (address) => node('RCTImageView', [], { width: 50, height: 50 }, { images: [address], box: { x: 0, y: 0, width: 50, height: 50 } })
+const SLOT_STYLE = 'position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background-color: #e6e6e6; color: #555555; font-family: sans-serif; font-size: 12px'
+
+test('each CDN image is fetched once and copied once, named by its content: two screens showing it, and another address with the same bytes, share one file and one path', { skip: NEEDS_DEPS }, async () => {
+  const { app, trees, titles, failed } = sectionedApp()
+  const twin = 'https://cdn.example.com/twin/a-copy.png?v=2'
+  trees['screens-home--default'].children.push(cdnImageNode('https://cdn.example.com/a.png'))
+  trees['screens-cart--default'].children.push(cdnImageNode('https://cdn.example.com/a.png'))
+  trees['screens-detail--default'].children.push(cdnImageNode(twin))
+  const { hub, dir } = initHub(app)
+  const calls = []
+  const { report } = await init(hub, initCapture(dir, app, [], { trees, titles, failed }), { fetch: cdnFetch({ ...CDN, [twin]: CDN_A }, calls) })
+  assert.equal(report.status, 'done')
+  // Each address once, in sorted order.
+  assert.deepEqual(calls, ['https://cdn.example.com/a.png', twin])
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const name = `${sha256(CDN_A).slice(0, 16)}.png`
+  assert.deepEqual(filesUnder(path.join(design, 'system/project/assets/cdn')), [name, 'README.md'].sort())
+  assert.deepEqual(filesUnder(path.join(design, 'screens/project/ds/mobile/assets/cdn')), [name])
+  for (const artboard of ['screens-home--default', 'screens-cart--default', 'screens-detail--default']) {
+    const html = readFileSync(path.join(design, 'screens/project', `${artboard}.dc.html`), 'utf8')
+    assert.equal(html.split(`<img src="ds/mobile/assets/cdn/${name}" alt=""`).length - 1, 1, artboard)
+  }
+  assert.deepEqual(report.apps[0].canvas.cdn, { files: 1, bytes: CDN_A.length, missing: [] })
+  const index = JSON.parse(readFileSync(path.join(design, 'system/project/design-system.json'), 'utf8'))
+  assert.deepEqual([index.groups, index.assetGroups.cdn], [['cdn'], { name: 'cdn', tile: 'm', order: [name], files: {} }])
+})
+
+test('a CDN image whose bytes change under the same address changes the tree hash of only the states that show it, and its copy', { skip: NEEDS_DEPS }, async () => {
+  const { app, trees, titles, failed } = sectionedApp()
+  const b = 'https://cdn.example.com/b.png'
+  trees['screens-home--default'].children.push(cdnImageNode('https://cdn.example.com/a.png'))
+  trees['screens-cart--default'].children.push(cdnImageNode(b))
+  const { hub, dir } = initHub(app)
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const hashes = () => Object.fromEntries(JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).states.map((state) => [state.id, state.treeHash]))
+  const b1 = testPng(2, 2, () => [10, 10, 10, 255])
+  const b2 = testPng(2, 2, () => [250, 10, 10, 255])
+  await init(hub, initCapture(dir, app, [], { trees, titles, failed }), { fetch: cdnFetch({ ...CDN, [b]: b1 }) })
+  const before = hashes()
+  await init(hub, initCapture(dir, app, [], { trees, titles, failed }), { fetch: cdnFetch({ ...CDN, [b]: b2 }) })
+  const after = hashes()
+  const cartTree = { storyId: 'screens-cart--default', platform: 'ios', window: WINDOW, root: trees['screens-cart--default'] }
+  assert.equal(before['screens-cart--default'], treeHash(cartTree, [`image ${b} ${sha256(b1)}`]))
+  assert.equal(after['screens-cart--default'], treeHash(cartTree, [`image ${b} ${sha256(b2)}`]))
+  assert.deepEqual(Object.keys(after).filter((id) => after[id] !== before[id]), ['screens-cart--default'])
+  assert.deepEqual(filesUnder(path.join(design, 'system/project/assets/cdn')), [`${sha256(CDN_A).slice(0, 16)}.png`, `${sha256(b2).slice(0, 16)}.png`, 'README.md'].sort())
+})
+
+test('an image on another host is never fetched nor copied: a picture slot of its box instead, listed under missingImages and in the report', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  const elsewhere = 'https://elsewhere.example.org/x.png'
+  const lookalike = 'https://cdn.example.com.elsewhere.example.org/y.png'
+  const calls = []
+  const { report, text } = await init(hub, initCapture(dir, app, [], { trees: treesShowing([elsewhere, lookalike]) }), { fetch: cdnFetch(CDN, calls) })
+  assert.equal(report.status, 'done')
+  assert.deepEqual(calls, [])
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const html = readFileSync(path.join(design, 'screens/project/screens-home--default.dc.html'), 'utf8')
+  assert.equal(html.includes(`<div data-picture-slot style="${SLOT_STYLE}">x.png</div>`), true)
+  assert.equal(html.includes(`<div data-picture-slot style="${SLOT_STYLE}">y.png</div>`), true)
+  // Neither address is written into the canvas or the system; neither is copied.
+  for (const file of filesUnder(design).filter((file) => file !== 'sigma.json')) assert.equal(readFileSync(path.join(design, file), 'latin1').includes('elsewhere'), false, file)
+  assert.equal(existsSync(path.join(design, 'system/project/assets/cdn')), false)
+  const why = 'not on the asset CDN (cdn.example.com): never fetched'
+  const sidecar = JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8'))
+  assert.deepEqual(sidecar.missingImages, [
+    { address: lookalike, why, states: ['screens-home--default'] },
+    { address: elsewhere, why, states: ['screens-home--default'] },
+  ])
+  const lines = text.split('\n')
+  assert.deepEqual(lines.slice(2, 5), [
+    'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 2 not copied, drawn as picture slots',
+    `mobile: picture slot for ${lookalike}: ${why}`,
+    `mobile: picture slot for ${elsewhere}: ${why}`,
+  ])
+})
+
+test('a CDN image that cannot be fetched, is not found or is past 8 MB is a picture slot, and init still writes the app', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  const [down, gone, big] = ['https://cdn.example.com/down.png', 'https://cdn.example.com/gone.png', 'https://cdn.example.com/big.png']
+  const huge = Buffer.concat([CDN_A, Buffer.alloc(8 * 1024 * 1024 + 1 - CDN_A.length)])
+  const calls = []
+  const { report, text } = await init(hub, initCapture(dir, app, [], { trees: treesShowing([down, gone, big]) }), { fetch: cdnFetch({ [down]: new Error('connect ECONNREFUSED'), [big]: huge }, calls) })
+  assert.equal(report.status, 'done')
+  assert.deepEqual(calls, [big, down, gone])
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const html = readFileSync(path.join(design, 'screens/project/screens-home--default.dc.html'), 'utf8')
+  for (const label of ['down.png', 'gone.png', 'big.png']) assert.equal(html.includes(`<div data-picture-slot style="${SLOT_STYLE}">${label}</div>`), true, label)
+  assert.equal(html.includes('<img '), false)
+  const states = ['screens-home--default']
+  assert.deepEqual(JSON.parse(readFileSync(path.join(design, 'sigma.json'), 'utf8')).missingImages, [
+    { address: big, why: 'larger than the 8388608 bytes an image may be', states },
+    { address: down, why: 'the fetch failed: connect ECONNREFUSED', states },
+    { address: gone, why: 'the CDN answered 404', states },
+  ])
+  assert.deepEqual(text.split('\n').slice(2, 6), [
+    'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 3 not copied, drawn as picture slots',
+    `mobile: picture slot for ${big}: larger than the 8388608 bytes an image may be`,
+    `mobile: picture slot for ${down}: the fetch failed: connect ECONNREFUSED`,
+    `mobile: picture slot for ${gone}: the CDN answered 404`,
+  ])
 })
 
 /** Five route files in four folders, each with a screen story, and one more whose capture failed. */
@@ -214,7 +359,7 @@ function sectionedApp() {
 
 test('past the page cap, sections merge into their parent folder; past the file cap, a page shares one artboard; both reported', { skip: NEEDS_DEPS }, async () => {
   const { app, trees, titles, failed } = sectionedApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   // 4 sections (app, app/settings, app/shop, app/shop/items) for 3 pages; 1 index, 3 installed files and 5 artboards for 8 files.
   const { text } = await init(hub, initCapture(dir, app, [], { trees, titles, failed }), { limits: { pages: 3, canvasFiles: 8, systemFiles: 4080 } })
   const screens = path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project')
@@ -258,12 +403,13 @@ test('past the page cap, sections merge into their parent folder; past the file 
     ],
   )
   const lines = text.split('\n')
-  assert.deepEqual(lines.slice(2), ['mobile: past the page cap, app/shop/items merged into app/shop', 'mobile: past the file cap, the page app/settings drawn on one artboard', ''])
+  assert.equal(lines[2], 'mobile: CDN images: 0 files, 0 B (0 bytes), copied into system/project/assets/cdn/; 0 not copied, drawn as picture slots')
+  assert.deepEqual(lines.slice(3), ['mobile: past the page cap, app/shop/items merged into app/shop', 'mobile: past the file cap, the page app/settings drawn on one artboard', ''])
 })
 
 test('a native-only host is a labelled placeholder of its measured size, placed as its style places it; one never measured is drawn at a default size and noted', { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const trees = {
     'screens-home--default': node('RCTView', ['Home'], {}, {
       box: { x: 0, y: 0, width: 390, height: 844 },
@@ -282,7 +428,7 @@ test('a native-only host is a labelled placeholder of its measured size, placed 
 
 test('--dry-run prints the plan and writes, captures and locks nothing; an app not on main’s clean code is skipped with why', () => {
   const app = appRepo()
-  const { hub } = hubOver(app)
+  const { hub } = initHub(app)
   const run = (...args) => spawnSync(process.execPath, [SIGMA, 'init', '--hub', hub, ...args], { encoding: 'utf8', env: { ...process.env, SIGMA_GATE_LOCK_DIR: path.join(hub, '.gate-lock') } })
   const dry = run('--dry-run')
   assert.deepEqual([dry.status, dry.stderr, dry.stdout], [0, '', "mobile: would capture it whole, then write sigma/design/mobile/: system/, screens/ and sigma.json; then delete the capture's pictures\n"])
@@ -300,7 +446,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
 
 test('a capture that stops is resumed once; one that stops again writes nothing and keeps its pictures, and --resume picks it up', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const calls = []
   const capture = initCapture(dir, app, calls, { stops: 2 })
   mkdirSync(path.join(dir, 'images'), { recursive: true })
@@ -322,7 +468,7 @@ test('a capture that stops is resumed once; one that stops again writes nothing 
 
 test('the gate lock held by a live process blocks sigma init, which writes nothing', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const lockDir = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-init-lock-')), 'lock')
   mkdirSync(lockDir)
   writeFileSync(path.join(lockDir, 'owner'), `${JSON.stringify({ pid: 4242, hub: '/elsewhere', since: AT })}\n`)
@@ -335,7 +481,7 @@ test('the gate lock held by a live process blocks sigma init, which writes nothi
 
 test('text and nested components are markup inside each x-import: text escaped as written, a component in a component a nested x-import, only text the template would read as a hole in the script', { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const plain = (owners, value) => node('RCTText', owners, {}, { text: value })
   const trees = {
     'screens-home--default': node('RCTView', ['Home'], {}, {
@@ -390,7 +536,7 @@ test('text and nested components are markup inside each x-import: text escaped a
 
 test("the bundle draws a component's own boxes from its frame and places the x-import's children in them, in order; children past its places follow", { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   await init(hub, initCapture(dir, app, []))
   const bundle = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components', 'bundle.js'), 'utf8')
   // A React of plain objects: what the bundle asks it to draw.
@@ -421,7 +567,7 @@ test("the bundle draws a component's own boxes from its frame and places the x-i
 
 test('a half-written design folder a stopped run left beside the app’s is removed before the capture', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const design = path.join(hub, 'sigma', 'design')
   mkdirSync(path.join(design, '.mobile.writing-4242', 'system'), { recursive: true })
   mkdirSync(path.join(design, '.mobile.writing-77'), { recursive: true })
@@ -432,7 +578,7 @@ test('a half-written design folder a stopped run left beside the app’s is remo
 
 test('a design folder a stopped run moved aside is put back before the capture, even when the capture then fails', { skip: NEEDS_DEPS }, async () => {
   const app = initApp()
-  const { hub, dir } = hubOver(app)
+  const { hub, dir } = initHub(app)
   const design = path.join(hub, 'sigma', 'design')
   // Stopped between moving the old folder aside and moving the new one in: no mobile/, its old copy beside.
   mkdirSync(path.join(design, '.mobile.old-4242'), { recursive: true })

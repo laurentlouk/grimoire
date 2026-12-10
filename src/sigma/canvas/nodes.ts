@@ -26,6 +26,8 @@ export type DrawContext = {
   designName: (componentId: string) => string
   /** A bundled image the app holds, by its file name; null when it holds none. */
   asset: (file: string) => SystemAsset | null
+  /** An asset CDN image, by address: its copy's path in the system, null when it is not copied. */
+  image: (address: string) => string | null
   /** Notes on the tree, collected as it is drawn (`Pill: size set by code (width 187.5)`). */
   notes: string[]
 }
@@ -86,6 +88,12 @@ const dcPlaceholder = (node: TreeNode, context: DrawContext): PlacedNode => {
   return { css, text: `${nativeLabel(node.type)} · native`, native: node.type }
 }
 
+/** What a picture slot says: the address's file name (`a.png`), at most 40 characters. */
+const dcImageLabel = (address: string): string => {
+  const name = (address.split(/[?#]/)[0] ?? '').split('/').filter((part) => part !== '').pop() ?? 'image'
+  return name.length > 40 ? `${name.slice(0, 39)}…` : name
+}
+
 /** Draws `node` and what it holds; `parentKeys` are the catalog components its parent is inside. */
 export function drawTree(node: TreeNode, context: DrawContext, parentKeys: ReadonlySet<string> = new Set()): PlacedNode {
   const chain = dcCatalogChain(node.owners, context)
@@ -100,7 +108,7 @@ export function drawTree(node: TreeNode, context: DrawContext, parentKeys: Reado
     if (fill !== undefined) css.push(['background-image', gradientCss(fill)])
     drawn = { css, children: node.children.map((child) => drawTree(child, context, keys)) }
   }
-  if (node.images !== undefined && node.images.length > 0 && drawn.native === undefined) drawn.images = node.images.map((src) => ({ src, fit: fitOf(node.style['resizeMode']) }))
+  if (node.images !== undefined && node.images.length > 0 && drawn.native === undefined) drawn.images = node.images.map((address) => ({ src: context.image(address), fit: fitOf(node.style['resizeMode']), label: dcImageLabel(address) }))
   if (node.asset !== undefined && drawn.native === undefined) {
     const held = context.asset(node.asset.file)
     if (held === null) context.notes.push(`${node.asset.file}: a bundled image the app does not hold: left out`)

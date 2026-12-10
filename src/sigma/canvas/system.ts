@@ -12,6 +12,7 @@
 //    components/<Comp>/   README.md (guidelines) and preview.html (`@dsCard group=<level>/<folder>`)
 //    components/Cover/    the cover: the palette as blocks and the name
 //    fonts/, assets/Images/  the app's embedded fonts and bundled images, copied once each
+//    assets/cdn/             the images the app loads from its asset CDN, one file per content
 
 import type { ComponentEntry } from '../catalog/types.ts'
 import type { ColorToken, ScaleToken, TextStyleToken, TokenInventory } from '../catalog/token-inventory.ts'
@@ -54,6 +55,8 @@ export type SystemInput = {
   fontsLeftOut: string[]
   /** Copied bundled images: their name under `assets/Images/`, with their bytes. */
   images: { name: string; bytes: Buffer }[]
+  /** Copied asset CDN images: their name under `assets/cdn/` (`<sha256-16>.png`, one per content), with their bytes. */
+  cdn: { name: string; bytes: Buffer }[]
 }
 
 /** A token name as the page reads one: `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`. */
@@ -438,6 +441,7 @@ function systemReadme(input: SystemInput, tables: TokenTables): string {
 /** The index, written with the rest: `"editing": "code"` keeps its page read-only. */
 function systemIndex(input: SystemInput): string {
   const images = input.images.map((image) => image.name)
+  const cdn = input.cdn.map((image) => image.name)
   const value = {
     v: 3,
     layout: 'files',
@@ -449,8 +453,11 @@ function systemIndex(input: SystemInput): string {
       { name: 'react-dom', version: '18' },
     ],
     sections: {},
-    groups: images.length === 0 ? [] : ['Images'],
-    assetGroups: images.length === 0 ? {} : { Images: { name: 'Images', tile: 'm', order: images, files: {} } },
+    groups: [...(images.length === 0 ? [] : ['Images']), ...(cdn.length === 0 ? [] : ['cdn'])],
+    assetGroups: {
+      ...(images.length === 0 ? {} : { Images: { name: 'Images', tile: 'm', order: images, files: {} } }),
+      ...(cdn.length === 0 ? {} : { cdn: { name: 'cdn', tile: 'm', order: cdn, files: {} } }),
+    },
     blobs: {},
     docs: { readme: 'project/README.md', sections: [] },
     editing: 'code',
@@ -475,5 +482,7 @@ export function systemFiles(input: SystemInput): { path: string; bytes: Buffer }
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),
   ]
   if (input.images.length > 0) files.push(text('assets/Images/README.md', `# Images\n\nThe app's bundled images, copied as they are. An artboard paints them as its elements' backgrounds.\n`))
+  files.push(...input.cdn.map((image) => ({ path: `assets/cdn/${image.name}`, bytes: image.bytes })))
+  if (input.cdn.length > 0) files.push(text('assets/cdn/README.md', `# cdn\n\nThe images the app loads from its asset CDN, copied once each and named by their content's hash: a canvas loads no image from another host. An artboard draws them as its elements' images.\n`))
   return files
 }

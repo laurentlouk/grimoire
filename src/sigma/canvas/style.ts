@@ -27,8 +27,11 @@ export type DrawnNode = {
   /** Live text: the element's whole paragraph. */
   text?: string
   children?: DrawnNode[]
-  /** Images from the asset CDN, by address, drawn over the element's box. */
-  images?: { src: string; fit: string }[]
+  /**
+   * Images from the asset CDN, drawn over the element's box: each by its copy's path in the system
+   * (`assets/cdn/<hash>.png`), or null when it is not copied (a picture slot, labelled `label`).
+   */
+  images?: { src: string | null; fit: string; label: string }[]
   /** A bundled image, by its path in the system (`assets/Images/noise.png`), painted as the element's background. */
   asset?: { src: string; repeat: boolean; width: number; height: number; fit: string }
   /** A native-only host: its type, drawn as a labelled placeholder. */

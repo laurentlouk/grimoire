@@ -10,8 +10,9 @@
 //     kept. A capture of this code that stopped is resumed (`--resume`, or found by its mark), and
 //     one that stops is resumed once.
 //  5. The catalog from the code (build.ts `catalogFromCode`), the trees, the bundled images and
-//     fonts they name, and where each component and screen is declared, given to the writer
-//     (writer.ts), which returns the files.
+//     fonts they name, the images they load from the asset CDN (fetched once each, cdn.ts), and
+//     where each component and screen is declared, given to the writer (writer.ts), which returns
+//     the files.
 //  6. The files land in `<design>/<app>/`, whole or not at all: written in a folder beside it,
 //     then put in its place, as the capture store writes a file. What a run that stopped mid-swap
 //     left there is put right before the capture: the old folder back, the half-written one gone.
@@ -22,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import path from 'node:path'
 import { catalogFromCode } from '../build.ts'
 import { textureSizeIn, texturePathIn } from '../catalog/texture-size.ts'
-import { readBuildConfig } from '../config.ts'
+import { readBuildConfig, readCaptureConfig } from '../config.ts'
 import { readCaptureManifest, readTreeOf } from '../generator/site.ts'
 import { lockBlockedMessage, takeGateLock } from '../gate/lock.ts'
 import { repoState } from '../gate/repo.ts'
@@ -31,6 +32,7 @@ import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { captureResumingOnce } from '../recapture.ts'
 import { findDeclarations } from '../sources.ts'
 import type { CollectedTree, TreeNode } from '../types.ts'
+import { readCdnImages, type CdnFetch } from './cdn.ts'
 import { CANVAS_LIMITS, MAX_FONT_BYTES, type CanvasLimits, type CanvasReport } from './types.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
 
@@ -74,6 +76,8 @@ export type InitOptions = {
   limits?: CanvasLimits
   isAlive?: (pid: number) => boolean
   sleep?: (ms: number) => Promise<void>
+  /** Fetches an asset CDN image; Node's own by default. */
+  fetch?: CdnFetch
 }
 
 /** Why an app is not written: not a native app, nothing captures it, or its repo is not main's clean code. */
@@ -194,6 +198,11 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
       assets.set(node.asset.file, file === null ? null : { bytes: readFileSync(file), ...sizeOf(node.asset.file) })
     }
   }
+  // The images the trees load from the asset CDN, on the hosts the capture config names: fetched once each.
+  const captureConfig = readCaptureConfig(app.captureConfig ?? '', hub.hub)
+  const hosts = [...new Set([...captureConfig.channel.assetHosts, ...(captureConfig.assets === null ? [] : [captureConfig.assets.host])])]
+  const addresses = [...trees.values()].flatMap((tree) => initNodes(tree.root).flatMap((node) => node.images ?? []))
+  const cdnImages = await readCdnImages(addresses, hosts, options.fetch ?? ((url, init) => fetch(url, init)))
   // A font's path is the app config's, from the app root, as the board copies it (generator/site.ts).
   const fonts = new Map<string, Buffer | string>()
   for (const font of catalog.tokens.fonts) {
@@ -227,6 +236,7 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
     levels: config.components.levels,
     assets,
     fonts,
+    cdnImages,
     sources,
     limits: options.limits ?? CANVAS_LIMITS,
   })
@@ -318,6 +328,8 @@ export function formatInitReport(report: InitReport): string {
         `${app.name}: wrote ${app.written} from ${app.commit.slice(0, 7)} on ${app.platform}: ${canvas.components} ${canvas.components === 1 ? 'component' : 'components'}, ${canvas.artboards} ${canvas.artboards === 1 ? 'artboard' : 'artboards'} on ${canvas.pages} ${canvas.pages === 1 ? 'page' : 'pages'}`,
         `${app.name}: size: ${app.files} files, ${initBytes(app.bytes)} (${app.bytes} bytes) written, against ${app.pictures.files} pictures, ${initBytes(app.pictures.bytes)} (${app.pictures.bytes} bytes), no longer kept: deleted`,
       )
+      lines.push(`${app.name}: CDN images: ${canvas.cdn.files} ${canvas.cdn.files === 1 ? 'file' : 'files'}, ${initBytes(canvas.cdn.bytes)} (${canvas.cdn.bytes} bytes), copied into system/project/assets/cdn/; ${canvas.cdn.missing.length} not copied, drawn as picture slots`)
+      for (const missing of canvas.cdn.missing) lines.push(`${app.name}: picture slot for ${missing.address}: ${missing.why}`)
       for (const merge of canvas.merged) lines.push(`${app.name}: past the page cap, ${merge.from.join(', ')} merged into ${merge.into}`)
       for (const sheet of canvas.sheets) lines.push(`${app.name}: past the file cap, the page ${sheet} drawn on one artboard`)
       for (const note of canvas.notes) lines.push(`${app.name}: note: ${note}`)

@@ -7,7 +7,8 @@
 //  `x-import` a child component. So an instance's content is markup:
 //    • text, as escaped literal text in the element it is set in, editable on the canvas;
 //    • a nested catalog instance, as a nested `x-import`;
-//    • a native-only placeholder and a CDN image, as elements.
+//    • a native-only placeholder and a CDN image, as elements: the image's copy in the system, or a
+//      picture slot where it is not copied (a canvas loads no image from another host).
 //  What markup cannot say is the instance's own boxes: the hosts the component itself renders
 //  around that content. They go to the component as one prop, `frame`: their styles, and in each
 //  the number of content elements placed there, in document order (nodes.ts `FrameItem`). That is
@@ -19,8 +20,14 @@
 import { assetSize, canvasEscape, styleObject, type FrameItem, type FrameNode, type PlacedNode } from './nodes.ts'
 import { OUTER_PROPERTIES, inlineCss, type CssDeclaration } from './style.ts'
 
-/** How a CDN image fills the element it is drawn in. */
-const dcImage = (src: string, fit: string): string => `<img src="${canvasEscape(src)}" alt="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: ${fit}">`
+/**
+ * A CDN image over the element it is drawn in: its copy in the system, from the page (`base`), or,
+ * when it is not copied, the Design type's picture slot of the same box, labelled with its file name.
+ */
+const dcImage = (image: NonNullable<PlacedNode['images']>[number], base: string): string =>
+  image.src === null
+    ? `<div data-picture-slot${image.fit === 'contain' ? '="contain"' : ''} style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background-color: #e6e6e6; color: #555555; font-family: sans-serif; font-size: 12px">${canvasEscape(image.label)}</div>`
+    : `<img src="${canvasEscape(`${base}${image.src}`)}" alt="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: ${image.fit}">`
 
 /** Consecutive places merged: `[1, 1, {…}, 2]` → `[2, {…}, 2]`. */
 const dcMergePlaces = (items: readonly FrameItem[]): FrameItem[] => {
@@ -89,7 +96,7 @@ export class CanvasMarkup {
       ...(node.note === undefined ? [] : [`data-sigma-note="${canvasEscape(node.note)}"`]),
       `style="${canvasEscape(inlineCss(css))}"`,
     ].join(' ')
-    const images = (node.images ?? []).map((image) => dcImage(image.src, image.fit))
+    const images = (node.images ?? []).map((image) => dcImage(image, this.assetBase))
     const children = node.children ?? []
     if (images.length === 0 && children.length === 0) {
       this.lines.push(`${pad}<div ${attributes}>${node.text === undefined ? '' : this.text(node.text)}</div>`)
@@ -148,7 +155,7 @@ export class CanvasMarkup {
     if (node.note !== undefined) frame.z = node.note
     const places: FrameItem[] = []
     for (const image of node.images ?? []) {
-      this.lines.push(`${'  '.repeat(depth)}${dcImage(image.src, image.fit)}`)
+      this.lines.push(`${'  '.repeat(depth)}${dcImage(image, this.assetBase)}`)
       places.push(1)
     }
     for (const child of node.children ?? []) places.push(...this.own(child, false, depth))
