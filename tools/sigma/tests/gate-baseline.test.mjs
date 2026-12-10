@@ -113,8 +113,8 @@ const refreshOptions = (overrides) => ({
 })
 
 const captureArgs = (hub, app, only = null) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), ...(only === null ? [] : ['--only', only, '--platform', 'ios'])]
-/** The pictures of the states on iOS: a whole capture takes Android too. */
-const imagesOf = (dir) => readJson(path.join(dir, 'manifest.json')).stories.filter((story) => story.platform === 'ios').map((story) => [story.id, story.image.hash])
+/** The pictures of the states on `platform`: a whole capture takes iOS and Android. */
+const imagesOf = (dir, platform = 'ios') => readJson(path.join(dir, 'manifest.json')).stories.filter((story) => story.platform === platform).map((story) => [story.id, story.image.hash])
 const versionKeysOf = (dir) => readdirSync(path.join(dir, 'results', 'ios')).sort().map((file) => [file, readJson(path.join(dir, 'results', 'ios', file)).versionKey])
 
 test('--refresh after a merge captures again only what main changed, and records main\'s HEAD as the baseline: no whole capture', { skip: NEEDS_DEPS }, async () => {
@@ -329,10 +329,11 @@ test('--refresh after a merge reach cannot decide (package.json) captures the ap
     commit: null,
   })
   assert.deepEqual(calls, [captureArgs(hub, app)])
-  assert.deepEqual(imagesOf(base), [
-    ['atoms-pill--time', 'atoms-pill--time@main2'],
-    ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
-  ])
+  for (const platform of ['ios', 'android'])
+    assert.deepEqual(imagesOf(base, platform), [
+      ['atoms-pill--time', 'atoms-pill--time@main2'],
+      ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main2'],
+    ])
   assert.equal(readJson(path.join(base, 'baseline.json')).commit, to)
 })
 

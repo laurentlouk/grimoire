@@ -1,13 +1,14 @@
 // grimoire · what the gate's tests share: the fixture app copied into a git repo of its own (its
 // toolchain linked from tools/sigma/node_modules), a hub over it with a capture of two iOS stories,
-// a fake capture that redraws what `--only` matches, one that stops part way and resumes, and a fake gh.
+// a fake capture that redraws what `--only` matches, one that stops part way and resumes, and a fake gh;
+// and a hub over the fixture web app, with a fake capture of one page.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FIXTURE_APP, fixtureConfig, story, testPng } from './support.mjs'
+import { FIXTURE_APP, FIXTURES, SITE_SETTINGS, fixtureConfig, sigma, story, testPng } from './support.mjs'
 
 const NODE_MODULES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'node_modules')
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' }
@@ -156,9 +157,12 @@ export const stoppingCapture = (dir, app, calls, { stops = [], suffix = 'pr', st
     let taken = 0
     let left = false
     for (const id of stories.filter((candidate) => only === null || only.test(candidate))) {
-      const file = path.join(dir, 'results', taking[0], `${id}.json`)
-      const journalled = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
-      if (resume && journalled?.versionKey === versionKey && journalled.status === 'captured') continue
+      // Resumed, a state already taken on every platform of this code is skipped.
+      const journalled = (platform) => {
+        const file = path.join(dir, 'results', platform, `${id}.json`)
+        return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+      }
+      if (resume && taking.every((platform) => journalled(platform)?.versionKey === versionKey && journalled(platform).status === 'captured')) continue
       if (taken >= limit) {
         left = true
         continue
@@ -228,3 +232,62 @@ export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
 /** The folder a feature's pictures are set aside in (capture/pictures.ts), written out here on its own: its safe name, a dash, 8 hex of its exact name's sha256. */
 export const featureFolderOf = (feature) => `${feature.replace(/[^A-Za-z0-9._-]/g, '-')}-${createHash('sha256').update(feature).digest('hex').slice(0, 8)}`
+
+/** The fixture web app in a git repo of its own, on a feature branch one commit past main, and a hub over it (app `site`): no baseline. */
+export function webHubOver() {
+  const app = path.join(mkdtempSync(path.join(tmpdir(), 'sigma-gate-web-')), 'site')
+  cpSync(path.join(FIXTURES, 'web-app'), app, { recursive: true })
+  symlinkSync(NODE_MODULES, path.join(app, 'node_modules'))
+  writeFileSync(path.join(app, '.gitignore'), 'node_modules\n')
+  git(app, 'init', '-q', '-b', 'main')
+  git(app, 'add', '.')
+  git(app, 'commit', '-qm', 'main')
+  git(app, 'checkout', '-qb', 'first')
+  writeFileSync(path.join(app, 'NOTES.md'), 'Notes.\n')
+  git(app, 'add', '.')
+  git(app, 'commit', '-qm', 'first')
+  const hub = mkdtempSync(path.join(tmpdir(), 'sigma-gate-hub-'))
+  json(path.join(hub, 'grimoire.config.json'), {
+    repos: [{ name: 'site', path: app }],
+    sigma: { apps: [{ name: 'site', repo: 'site', kind: 'web-next', build: 'sigma/site/build.json', capture: 'sigma/site/capture.json', exclude: [] }], out: 'sigma/captures', publish: { target: 'local' } },
+  })
+  const { rem: _rem, ...site } = SITE_SETTINGS
+  json(path.join(hub, 'sigma', 'site', 'build.json'), {
+    skipAtRoot: [],
+    components: { dir: 'src/components', levels: [] },
+    routes: { dir: 'src/app' },
+    stories: { dir: '.storybook', screensTitle: 'Screens' },
+    importAlias: '@/',
+    tokens: { textStyles: null, appConfig: null, rootLayout: null, tailwindConfig: null, constantsDir: null, assetsDir: 'public', rem: 16, themeCss: ['src/styles/app.css'] },
+    exclude: ['src/components/story'],
+    assets: null,
+    site,
+  })
+  json(path.join(hub, 'sigma', 'site', 'capture.json'), {
+    platform: 'web',
+    server: { command: 'npm run dev', port: null, env: {}, readyPath: '/', readyTimeoutMs: 120000 },
+    viewports: [{ width: 40, height: 60, scale: 1 }],
+    locales: null,
+    exclude: [],
+    network: { allow: [], ignore: [] },
+    settle: { intervalMs: 200, timeoutMs: 15000, identical: 3 },
+    outDir: 'sigma/captures/site',
+  })
+  return { app, hub, dir: path.join(hub, 'sigma', 'captures', 'site') }
+}
+
+/** A web capture of one page on each of `platforms` (web, or none: a capture that took nothing), exiting 0. */
+export const webCapture = (dir, app, platforms = ['web']) => async () => {
+  const png = testPng(4, 4, () => [255, 0, 0, 255])
+  const hash = sigma.imageHash(png)
+  const window = { width: 40, height: 60, scale: 1, fontScale: 1 }
+  const root = { type: 'main', testID: null, className: null, style: {}, text: null, owners: [], box: { x: 0, y: 0, width: 40, height: 60 }, children: [] }
+  const stories = platforms.map((platform) => ({ id: 'home--40x60', title: 'Pages/home', name: '40×60', level: 'pages', platform, status: 'captured', image: { hash, width: 4, height: 4 }, tree: `trees/${platform}/home--40x60.json`, clip: null, failure: null }))
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
+  writeFileSync(path.join(dir, 'images', `${hash}.png`), png)
+  for (const entry of stories) json(path.join(dir, entry.tree), { storyId: entry.id, platform: entry.platform, window, root })
+  const counts = { captured: 1, failed: 0, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  const manifestPlatforms = Object.fromEntries(platforms.map((platform) => [platform, { device: 'Chromium 159.0', seconds: 1, clipSeconds: 0, counts }]))
+  json(path.join(dir, 'manifest.json'), { version: 1, commit: git(app, 'rev-parse', 'HEAD'), treeHash: git(app, 'rev-parse', 'HEAD^{tree}'), dirty: false, platforms: manifestPlatforms, stories })
+  return 0
+}

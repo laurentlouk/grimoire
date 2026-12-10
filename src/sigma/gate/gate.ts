@@ -111,8 +111,14 @@ export type Unreviewed = FailedState & { ended: 'failed' | 'missing' }
 const STORY_NOT_FOUND = "not in the capture's story index or not taken"
 /** Why the capture did not find a route or page state on a platform it took. */
 const NOT_TAKEN = 'not taken'
-/** Why the capture took no state on a platform it was asked for: `sigma capture` runs each platform on the stories `--only` matches in one story index. */
-const NO_STATE_ON = 'it was not run there, or none of its selected stories is in the capture\'s story index'
+/**
+ * Why the capture took no state on a platform it was asked for, by how the gate captured: `sigma
+ * capture` runs each platform on the stories of one story index, those `--only` matches in recapture.
+ */
+const NO_STATE_ON = {
+  recapture: "it was not run there, or none of its selected stories is in the capture's story index",
+  whole: "it was not run there, or the capture's story index has no story for it",
+} as const
 
 /**
  * What the gate checks of a capture: each platform it asked the capture for (`asked`) that the
@@ -158,13 +164,13 @@ function unreviewedOf(after: Manifest, keys: ReadonlySet<string> | undefined, mi
  * missing). Null when there is none of either, or each state is allowed: those are noted, and their
  * ids added to `used`. No `--allow-failed` lets a platform not taken through.
  */
-function unreviewedVerdict(app: string, unreviewed: readonly Unreviewed[], notTaken: readonly Platform[], allowed: { ids: ReadonlySet<string>; used: Set<string> }, notes: string[]): string | null {
+function unreviewedVerdict(app: string, mode: keyof typeof NO_STATE_ON, unreviewed: readonly Unreviewed[], notTaken: readonly Platform[], allowed: { ids: ReadonlySet<string>; used: Set<string> }, notes: string[]): string | null {
   for (const state of unreviewed.filter((entry) => allowed.ids.has(entry.id))) {
     allowed.used.add(state.id)
     notes.push(`${app}: ${state.key} ended ${state.ended}: ${state.why}; allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
   }
   const blocking = unreviewed.filter((entry) => !allowed.ids.has(entry.id))
-  const untaken = notTaken.map((platform) => `${app}: the capture took no state on ${platform}, which the gate asked for: ${NO_STATE_ON}: no stamp`)
+  const untaken = notTaken.map((platform) => `${app}: the capture took no state on ${platform}, which the gate asked for: ${NO_STATE_ON[mode]}: no stamp`)
   if (blocking.length === 0) return untaken.length === 0 ? null : [...untaken, 'Run the capture on every platform the gate asks for.'].join('\n')
   const one = blocking.length === 1
   const kinds = (['failed', 'missing'] as const).filter((kind) => blocking.some((state) => state.ended === kind)).join(' or ')
@@ -267,6 +273,13 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   const { capture, now, log } = options
   const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
+  // A capture config the gate cannot read fails the app, naming it: the gate still gives a verdict.
+  let web: boolean
+  try {
+    web = app.captureConfig !== null && capturesWeb(app.captureConfig)
+  } catch (error) {
+    return `${app.name}: ${error instanceof Error ? error.message : String(error)}: no stamp`
+  }
   const baseline = readBaseline(out, app.name)
   // Each state as the baseline holds it: the tree hash it recorded with main's bytes (else its tree's, hashed now), a picture only where this feature's folder keeps one.
   const canvas = canvasOf(readCanvasRecord(design, app.name), { design, hub: hubDir })
@@ -283,7 +296,8 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   let unreviewed: Unreviewed[]
   // The platforms the gate asked the capture for that it did not take.
   let notTaken: Platform[] = []
-  const web = app.captureConfig !== null && capturesWeb(app.captureConfig)
+  // How the gate captured: again where the PR reaches, or whole.
+  const mode = baseline !== null && against?.mode === 'recapture' ? 'recapture' : 'whole'
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -331,7 +345,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
-  const verdict = unreviewedVerdict(app.name, unreviewed, notTaken, allowed, report.notes)
+  const verdict = unreviewedVerdict(app.name, mode, unreviewed, notTaken, allowed, report.notes)
   if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')
