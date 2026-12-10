@@ -280,6 +280,19 @@ test('a reference copied from a canvas element resolves to the component that dr
     const corrupt = await resolve(`${home}Home:RCTView/Pill:RCTView`)
     assert.deepEqual([corrupt.component.name, corrupt.canvas], ['Pill', null])
     assert.match(corrupt.canvasNote, /^sigma\.json could not be read: /)
+    // A sigma.json that lacks the state, or names no artboard or no component for it, gives none too.
+    const states = JSON.parse(kept).states
+    const withStates = (edit) => writeFileSync(sidecar, JSON.stringify({ ...JSON.parse(kept), states: edit(states.map((state) => ({ ...state }))) }))
+    const noteOf = async (ref) => {
+      const answer = await resolve(ref)
+      return [answer.canvas, answer.canvasNote]
+    }
+    withStates((all) => all.filter((state) => state.id !== 'screens-home--default'))
+    assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas does not hold screens-home--default: run sigma init again'])
+    withStates((all) => all.map((state) => (state.id === 'screens-home--default' ? { ...state, artboard: '' } : state)))
+    assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas names no artboard for screens-home--default'])
+    withStates((all) => all.map((state) => (state.id === 'atoms-pill--time' ? { ...state, component: 7 } : state)))
+    assert.deepEqual(await noteOf('sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView'), [null, 'the canvas names no component for atoms-pill--time'])
   } finally {
     server.stop()
   }

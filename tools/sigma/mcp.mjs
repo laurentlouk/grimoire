@@ -2169,7 +2169,7 @@ const TOOLS = [
   {
     name: 'sigma_resolve',
     description:
-      "Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from an element of the app's canvas, its data-sigma-ref; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children), where the canvas draws it (the artboard, or the component's preview), and a crop of the captured screenshot while a feature's capture still holds it. Read the file at file:line before editing.",
+      "Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from an element of the app's canvas, its data-sigma-ref; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children), where the canvas draws it (canvas: the artboard, or the component's preview; null with no canvas, one of another platform or an unreadable sigma.json, and canvasNote says why), and a crop of the captured screenshot while a feature's capture still holds it. Read the file at file:line before editing.",
     params: {
       ref: { type: 'string', description: 'The reference, as copied from the canvas.' },
       crop: { type: 'boolean', description: 'Include the crop of the screenshot as an image (default true).' },
@@ -2293,6 +2293,7 @@ function canvasOf(hub, app, platform, stateId) {
   const state = (sidecar.states).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
   if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
   if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
+  if (typeof state.component !== 'string' || state.component === '') return none(`the canvas names no component for ${stateId}`)
   return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }
 }
 
@@ -2532,4 +2533,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 e1a26b909949c383189a67342647314cc2c3200357679e463bbd4919e24ab42b · body 908ae510bdbedf538cc726b42accfe3cf6fed9310dc7ab674bf67ba7eaad986a · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 acb02eef0b21ecc6490a4d2a2f70ef24be1200014c1ee8fb66becd7cafea2150 · body 201f7cdfcbd22db6efb419a46e5183bfc7c21d8e3675dd3e488ed176a318ce49 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

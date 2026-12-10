@@ -31,7 +31,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'sigma_resolve',
     description:
-      "Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from an element of the app's canvas, its data-sigma-ref; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children), where the canvas draws it (the artboard, or the component's preview), and a crop of the captured screenshot while a feature's capture still holds it. Read the file at file:line before editing.",
+      "Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from an element of the app's canvas, its data-sigma-ref; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children), where the canvas draws it (canvas: the artboard, or the component's preview; null with no canvas, one of another platform or an unreadable sigma.json, and canvasNote says why), and a crop of the captured screenshot while a feature's capture still holds it. Read the file at file:line before editing.",
     params: {
       ref: { type: 'string', description: 'The reference, as copied from the canvas.' },
       crop: { type: 'boolean', description: 'Include the crop of the screenshot as an image (default true).' },
@@ -163,6 +163,7 @@ function canvasOf(hub: Hub, app: HubApp, platform: Platform, stateId: string): {
   const state = (sidecar.states as CanvasStateLike[]).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
   if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
   if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
+  if (typeof state.component !== 'string' || state.component === '') return none(`the canvas names no component for ${stateId}`)
   return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }
 }
 

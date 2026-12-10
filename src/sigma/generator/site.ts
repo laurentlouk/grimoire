@@ -90,6 +90,9 @@ const copyTokenAssets = (site: string, catalog: Catalog, appRoot: string, assets
   }
 }
 
+/** What the board wrote before its picture pages retired (spec D10): removed from a site built over. */
+const RETIRED_SITE_FILES = ['crops', 'screens.js', 'changed.js', 'data/changed.js']
+
 /**
  * Turns a capture folder (manifest, trees, images) into `<dir>/site/`: plain
  * static files that open from disk. The story index is one script; each
@@ -98,8 +101,6 @@ const copyTokenAssets = (site: string, catalog: Catalog, appRoot: string, assets
  * `data/catalog.js`, the same data as a script, for the Design system view
  * (a page opened from disk cannot fetch JSON). No picture is cut for it.
  */
-/** What the board wrote before its picture pages retired (spec D10): removed from a site built over. */
-const RETIRED_SITE_FILES = ['crops', 'screens.js', 'changed.js', 'data/changed.js']
 
 export const writeSite = (
   dir: string,
