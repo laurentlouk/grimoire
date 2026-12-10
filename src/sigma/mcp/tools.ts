@@ -139,20 +139,31 @@ function elementCrop(app: HubApp, story: ManifestStory, tree: CollectedTree, nod
 /** A state of an app canvas's `sigma.json`: a screen's artboard, or a component's variant. */
 type CanvasStateLike = { id: string; kind: 'screen'; artboard: string } | { id: string; kind: 'component'; component: string; variant: string }
 
+type CanvasPlace = { folder: string; file: string; component?: string; variant?: string }
+
 /**
  * Where the app's canvas draws a state on `platform`: the folder `sigma init` wrote, and the file in
- * it (a screen's artboard, a component's preview). Null with no canvas, or one of another platform.
+ * it (a screen's artboard, a component's preview). The canvas is extra to the answer: with none,
+ * one of another platform, a `sigma.json` that cannot be read or a state it does not hold, it is
+ * null, and the note says why.
  */
-function canvasOf(hub: Hub, app: HubApp, platform: Platform, stateId: string): { folder: string; file: string; component?: string; variant?: string } | null {
+function canvasOf(hub: Hub, app: HubApp, platform: Platform, stateId: string): { canvas: CanvasPlace | null; canvasNote: string | null } {
+  const none = (why: string): { canvas: null; canvasNote: string } => ({ canvas: null, canvasNote: why })
   const folder = path.join(hub.design, app.name)
   const file = path.join(folder, 'sigma.json')
-  if (!existsSync(file)) return null
-  const sidecar = readJsonAt<{ platform?: unknown; states?: unknown }>(file)
-  if (sidecar.platform !== platform || !Array.isArray(sidecar.states)) return null
-  const state = (sidecar.states as CanvasStateLike[]).find((entry) => entry.id === stateId)
-  if (state === undefined) return null
-  if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { folder, file: state.artboard } : null
-  return { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }
+  if (!existsSync(file)) return none('no app canvas yet: sigma init writes it')
+  let sidecar: { platform?: unknown; states?: unknown }
+  try {
+    sidecar = readJsonAt<{ platform?: unknown; states?: unknown }>(file)
+  } catch (error) {
+    return none(`sigma.json could not be read: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (sidecar === null || typeof sidecar !== 'object' || !Array.isArray(sidecar.states)) return none('sigma.json could not be read: it holds no states')
+  if (sidecar.platform !== platform) return none(`the canvas is drawn from ${typeof sidecar.platform === 'string' ? sidecar.platform : 'another platform'}`)
+  const state = (sidecar.states as CanvasStateLike[]).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
+  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
+  if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
+  return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }
 }
 
 function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
@@ -202,7 +213,7 @@ function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
       style: node.style,
       children: node.children.slice(0, 20).map(childName),
     },
-    canvas: canvasOf(hub, app, ref.platform, story.id),
+    ...canvasOf(hub, app, ref.platform, story.id),
     crop: crop === null ? null : { file: crop.file, pixels: crop.pixels },
   }
   return { text: JSON.stringify(answer, null, 2), ...(crop === null ? {} : { image: { data: crop.png.toString('base64'), mimeType: 'image/png' as const } }) }

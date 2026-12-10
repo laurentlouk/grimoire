@@ -133,8 +133,9 @@ describe('the sigma MCP server', { skip: NEEDS_DEPS }, () => {
         style: { paddingHorizontal: 8, borderRadius: 999, backgroundColor: '#ff0000' },
         children: ['Text:RCTText "Time"'],
       },
-      // No sigma init yet: no canvas draws it.
+      // No sigma init yet: no canvas draws it, and the answer says why.
       canvas: null,
+      canvasNote: 'no app canvas yet: sigma init writes it',
       crop: { file: cropFile, pixels: { left: 2, top: 2, width: 4, height: 2 } },
     })
     assert.equal(result.content[1].type, 'image')
@@ -240,8 +241,9 @@ test('a reference copied from a canvas element resolves to the component that dr
   const artboard = readFileSync(path.join(design, 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
   // Each element of the screen carries its reference: the elements as markup, the boxes a component draws in the script's values.
   assert.deepEqual(refsIn(artboard), {
-    attributes: [`${home}Home:RCTView`, `${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/RCTSwitch`, `${home}Home:RCTView/Pill:RCTView`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`],
-    values: [`${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/Feed:RCTView/RCTImageView`, `${home}Home:RCTView/Pill:RCTView`],
+    // An instance's reference is on its wrapper only, never again on the box or text it starts with.
+    attributes: [`${home}Home:RCTView`, `${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/RCTSwitch`, `${home}Home:RCTView/Pill:RCTView`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`],
+    values: [`${home}Home:RCTView/Feed:RCTView/RCTImageView`],
   })
   // A component's preview in the Design System carries its story's references.
   const preview = readFileSync(path.join(design, 'system', 'project', 'components', 'Pill', 'preview.html'), 'utf8')
@@ -266,7 +268,18 @@ test('a reference copied from a canvas element resolves to the component that dr
     for (const ref of [...all.attributes, ...all.values]) assert.equal((await resolve(ref)).element.path, ref.slice(home.length))
     // A component's story resolves to the system's preview of that component.
     const story = await resolve('sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView')
-    assert.deepEqual([story.component.name, story.canvas], ['Pill', { folder: design, file: 'system/project/components/Pill/preview.html', component: 'Pill', variant: 'Time' }])
+    assert.deepEqual([story.component.name, story.canvas, story.canvasNote], ['Pill', { folder: design, file: 'system/project/components/Pill/preview.html', component: 'Pill', variant: 'Time' }, null])
+
+    // The canvas is extra: a sigma.json of another platform, or one that cannot be read, gives none, and says why.
+    const sidecar = path.join(design, 'sigma.json')
+    const kept = readFileSync(sidecar, 'utf8')
+    writeFileSync(sidecar, JSON.stringify({ ...JSON.parse(kept), platform: 'android' }))
+    const other = await resolve(`${home}Home:RCTView/Pill:RCTView`)
+    assert.deepEqual([other.component.name, other.canvas, other.canvasNote], ['Pill', null, 'the canvas is drawn from android'])
+    writeFileSync(sidecar, '{ not json')
+    const corrupt = await resolve(`${home}Home:RCTView/Pill:RCTView`)
+    assert.deepEqual([corrupt.component.name, corrupt.canvas], ['Pill', null])
+    assert.match(corrupt.canvasNote, /^sigma\.json could not be read: /)
   } finally {
     server.stop()
   }

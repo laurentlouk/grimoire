@@ -434,7 +434,8 @@ test('text and nested components are markup inside each x-import: text escaped a
       '          <x-import component-from-global-scope="Mobile.Pill" frame="{{ f2 }}">',
       `            <div ${ref('Home:RCTView/ToggleTabs:RCTView/Pill:RCTView/Text:RCTText')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
       '              <x-import component-from-global-scope="Mobile.Text" frame="{{ f3 }}">',
-      `                <div ${ref('Home:RCTView/ToggleTabs:RCTView/Pill:RCTView/Text:RCTText')}style="box-sizing: border-box; white-space: pre-wrap">First</div>`,
+      // The text an instance starts with: its wrapper carries the reference, it does not again.
+      '                <div style="box-sizing: border-box; white-space: pre-wrap">First</div>',
       '              </x-import>',
       '            </div>',
       '          </x-import>',
@@ -447,11 +448,11 @@ test('text and nested components are markup inside each x-import: text escaped a
       '</div>',
     ].join('\n'),
   )
-  // The script holds the components' own boxes (styles, references and places) and the one text with `{{`, its `<` escaped.
+  // The script holds the components' own boxes (styles and places; an instance's first box has its reference on the wrapper) and the one text with `{{`, its `<` escaped.
   assert.equal(
     renderValsOf(html),
-    '{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","position":"relative","flexGrow":"1"},"r":"sigma://mobile/ios/screens-home--default#Home:RCTView/ToggleTabs:RCTView","c":[2]}],' +
-      '"f2":[{"s":{"display":"flex","flexDirection":"column","boxSizing":"border-box","borderRadius":"9999px","position":"relative","flexGrow":"1"},"r":"sigma://mobile/ios/screens-home--default#Home:RCTView/ToggleTabs:RCTView/Pill:RCTView","c":[1]}],' +
+    '{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","position":"relative","flexGrow":"1"},"c":[2]}],' +
+      '"f2":[{"s":{"display":"flex","flexDirection":"column","boxSizing":"border-box","borderRadius":"9999px","position":"relative","flexGrow":"1"},"c":[1]}],' +
       '"f3":[1],"t4":"{{ name }} \\u003c/script>"}',
   )
   // No text closes a script early: the page's three scripts are the only ones closed.

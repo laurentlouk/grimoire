@@ -84,7 +84,7 @@ const unionOf = (boxes: readonly Box[]): Box => {
  * margin, on the pixel grid, clamped to the frame and the screenshot; the whole frame when the area
  * covers half of it or more. What its look's pixels are read from.
  */
-const pixelsAround = (area: Box, frame: Box, scale: number, image: { width: number; height: number }): Box => {
+export const pixelsAround = (area: Box, frame: Box, scale: number, image: { width: number; height: number }): Box => {
   const frameRight = frame.x + frame.width
   const frameBottom = frame.y + frame.height
   const left = Math.max(frame.x, area.x)

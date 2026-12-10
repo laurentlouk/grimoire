@@ -19,7 +19,8 @@
 //  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts), so a
 //  reference copied from the canvas leads `sigma_resolve` to the code: an element as its
 //  `data-sigma-ref` attribute, a box a component draws as its frame's `r`, which the bundle writes as
-//  the same attribute.
+//  the same attribute. Where an instance starts, its wrapper `<div>` carries the reference, and the
+//  box or text it starts with does not again: each reference is on one element.
 
 import { assetSize, canvasEscape, styleObject, type FrameItem, type FrameNode, type PlacedNode } from './nodes.ts'
 import { OUTER_PROPERTIES, inlineCss, type CssDeclaration } from './style.ts'
@@ -94,14 +95,14 @@ export class CanvasMarkup {
     else this.host(node, node.css, depth)
   }
 
-  /** A host as an element with the declarations `css`. */
-  private host(node: PlacedNode, css: readonly CssDeclaration[], depth: number): void {
+  /** A host as an element with the declarations `css`; `referenced` false when its instance's wrapper carries its reference. */
+  private host(node: PlacedNode, css: readonly CssDeclaration[], depth: number, referenced = true): void {
     const pad = '  '.repeat(depth)
     const attributes = [
       ...(node.asset === undefined ? [] : [`class="${this.assetClass(node.asset)}"`]),
       ...(node.native === undefined ? [] : [`data-native="${canvasEscape(node.native)}"`]),
       ...(node.note === undefined ? [] : [`data-sigma-note="${canvasEscape(node.note)}"`]),
-      ...refAttribute(node),
+      ...(referenced ? refAttribute(node) : []),
       `style="${canvasEscape(inlineCss(css))}"`,
     ].join(' ')
     const images = (node.images ?? []).map((image) => dcImage(image, this.assetBase))
@@ -155,13 +156,14 @@ export class CanvasMarkup {
     if (node.text !== undefined || node.native !== undefined) {
       // Text and placeholders are markup; at the instance's root, its wrapper places them.
       const css = root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css
-      this.host(node, css, depth)
+      this.host(node, css, depth, !root)
       return [1]
     }
     const frame: FrameNode = { s: root ? styleObject(node.css, OUTER_PROPERTIES, [['position', 'relative'], ['flex-grow', '1']]) : styleObject(node.css) }
     if (node.asset !== undefined) frame.a = { src: node.asset.src, size: assetSize(node.asset), repeat: node.asset.repeat }
     if (node.note !== undefined) frame.z = node.note
-    if (node.ref !== undefined) frame.r = node.ref
+    // At the instance's root the wrapper carries the reference: one element per reference.
+    if (node.ref !== undefined && !root) frame.r = node.ref
     const places: FrameItem[] = []
     for (const image of node.images ?? []) {
       this.lines.push(`${'  '.repeat(depth)}${dcImage(image, this.assetBase)}`)

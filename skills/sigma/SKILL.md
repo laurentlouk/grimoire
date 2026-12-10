@@ -140,7 +140,7 @@ When the user pastes a reference, use the `sigma` MCP tools (`mcp__plugin_grimoi
    - the component and its `file:line`: the nearest owner the app declares;
    - the owners chain, each with its place, or none for a library's;
    - the element as captured: type, testID, text, classes, box, computed style, children;
-   - where the canvas draws it: the artboard, or the component's preview and variant;
+   - where the canvas draws it: the artboard, or the component's preview and variant. With no canvas, one of another platform or an unreadable `sigma.json`, `canvas` is null and `canvasNote` says why;
    - a crop of the screenshot, as an image and a file, only while the feature's capture keeps that picture.
 2. **Read the code at `file:line`** before editing. The canvas, the crop and the style say what it looks like now.
 3. **Edit the code.** The board is read-only. Claude is the only way to change it.

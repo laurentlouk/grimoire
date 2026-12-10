@@ -5929,6 +5929,8 @@ const buildStoryIndex = (manifest) => {
 }
 
 // ── src/sigma/generator/site.ts
+import { rmSync } from 'node:fs'
+
 /** `<` is written as `<`: nothing in the data can end a script tag. */
 const safeJson = (value) => JSON.stringify(value).replace(/</g, '\\u003c')
 
@@ -6010,6 +6012,9 @@ const copyTokenAssets = (site, catalog, appRoot, assetsDir) => {
  * `data/catalog.js`, the same data as a script, for the Design system view
  * (a page opened from disk cannot fetch JSON). No picture is cut for it.
  */
+/** What the board wrote before its picture pages retired (spec D10): removed from a site built over. */
+const RETIRED_SITE_FILES = ['crops', 'screens.js', 'changed.js', 'data/changed.js']
+
 const writeSite = (
   dir,
   catalog,
@@ -6018,6 +6023,8 @@ const writeSite = (
 ) => {
   const manifest = readCaptureManifest(dir)
   const site = path.join(dir, 'site')
+  // A site an older Sigma built keeps its retired picture pages (spec D10) unless they go here.
+  for (const retired of RETIRED_SITE_FILES) rmSync(path.join(site, retired), { force: true, recursive: true })
 
   // The other open PRs that reach the app (gate/others.ts): badges on the states and components.
   const othersFile = path.join(dir, 'others.json')
@@ -6760,8 +6767,8 @@ function hubApp(hub, name) {
 //  Reads the capture (manifest, trees, images), scans the project's components, routes, stories
 //  and tokens into the catalog, and writes `<capture>/site/`: plain static files that open from
 //  disk, the catalog at `site/data/catalog.json` for agents. The board keeps no picture page: the
-//  app's screens and components are its canvas (`sigma init`, spec D10). The asset view comes from the project's bucket snapshot, read from disk:
-//  a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
+//  app's screens and components are its canvas (`sigma init`, spec D10). The asset view comes
+//  from the project's bucket snapshot, read from disk: a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
 //  its pages instead of its stories (catalog/web-catalog.ts), and its tokens read from its @theme.
 //
 //  With a hub, every captured app of its `sigma` block is built so, then the board of them all
@@ -8716,7 +8723,7 @@ const createWsTreeSource = (options) => {
 
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 
@@ -12466,7 +12473,8 @@ const canvasEscape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 //  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts), so a
 //  reference copied from the canvas leads `sigma_resolve` to the code: an element as its
 //  `data-sigma-ref` attribute, a box a component draws as its frame's `r`, which the bundle writes as
-//  the same attribute.
+//  the same attribute. Where an instance starts, its wrapper `<div>` carries the reference, and the
+//  box or text it starts with does not again: each reference is on one element.
 
 
 /**
@@ -12539,14 +12547,14 @@ class CanvasMarkup {
     else this.host(node, node.css, depth)
   }
 
-  /** A host as an element with the declarations `css`. */
-  host(node, css, depth) {
+  /** A host as an element with the declarations `css`; `referenced` false when its instance's wrapper carries its reference. */
+  host(node, css, depth, referenced = true) {
     const pad = '  '.repeat(depth)
     const attributes = [
       ...(node.asset === undefined ? [] : [`class="${this.assetClass(node.asset)}"`]),
       ...(node.native === undefined ? [] : [`data-native="${canvasEscape(node.native)}"`]),
       ...(node.note === undefined ? [] : [`data-sigma-note="${canvasEscape(node.note)}"`]),
-      ...refAttribute(node),
+      ...(referenced ? refAttribute(node) : []),
       `style="${canvasEscape(inlineCss(css))}"`,
     ].join(' ')
     const images = (node.images ?? []).map((image) => dcImage(image, this.assetBase))
@@ -12600,13 +12608,14 @@ class CanvasMarkup {
     if (node.text !== undefined || node.native !== undefined) {
       // Text and placeholders are markup; at the instance's root, its wrapper places them.
       const css = root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css
-      this.host(node, css, depth)
+      this.host(node, css, depth, !root)
       return [1]
     }
     const frame = { s: root ? styleObject(node.css, OUTER_PROPERTIES, [['position', 'relative'], ['flex-grow', '1']]) : styleObject(node.css) }
     if (node.asset !== undefined) frame.a = { src: node.asset.src, size: assetSize(node.asset), repeat: node.asset.repeat }
     if (node.note !== undefined) frame.z = node.note
-    if (node.ref !== undefined) frame.r = node.ref
+    // At the instance's root the wrapper carries the reference: one element per reference.
+    if (node.ref !== undefined && !root) frame.r = node.ref
     const places = []
     for (const image of node.images ?? []) {
       this.lines.push(`${'  '.repeat(depth)}${dcImage(image, this.assetBase)}`)
@@ -15563,9 +15572,10 @@ async function runCanvasPr(options) {
 //
 //  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config> [--name <app name>]
 //      → the board of a capture folder: <capture>/site/ (open index.html from disk: the design
-//        system, the assets, each state's inspect view), the catalog at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
-//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when built,
-//        1 when the build failed, 2 on a bad call.
+//        system, the assets, each state's inspect view), the catalog at
+//        <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
+//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when
+//        built, 1 when the build failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs build --hub <dir>
 //      → every captured app of the hub's sigma block built as above, then the board of them all,
@@ -15611,8 +15621,9 @@ async function runCanvasPr(options) {
 //  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
-//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed file that reaches no state yet may still change what renders (package.json,
-//        a config) is warned about on stderr: the states not captured again keep their old capture.
+//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed
+//        file that reaches no state yet may still change what renders (package.json, a config):
+//        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]
@@ -15632,6 +15643,7 @@ async function runCanvasPr(options) {
 import { basename, dirname, relative, resolve, sep } from 'node:path'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
+export { pixelsAround }
 export {
   alignmentLines,
   alignmentReport,
@@ -16539,4 +16551,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0e233b1930904320136a48514672d396881444e49faa019052eaee87bca3f59b · body 30fcd9aabb665079a196d26a14a205b96de4cbc4947534103869b2220b934744 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 ae4c188acbf31ef89707f3262e9a51b1f2a27abd9e70f05b254d0dccb4a1ac6b · body 63a90658766bfc9ed3f00b1780d5b216b72849291caafe5a0bfbdcd467a9291e · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

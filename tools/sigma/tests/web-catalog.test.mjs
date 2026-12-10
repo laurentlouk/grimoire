@@ -200,6 +200,16 @@ test('sigma build of a web capture writes the board: the catalog and the story d
   )
 })
 
+test('the pixels a look is read from: the instance with a margin on the pixel grid, the whole story area past half of it, clamped to the area and the screenshot', () => {
+  const frame = { x: 0, y: 0, width: 400, height: 800 }
+  // 20 x 10 points at (100, 100), 8 points of margin each side, at 2 pixels a point.
+  assert.deepEqual(sigma.pixelsAround({ x: 100, y: 100, width: 20, height: 10 }, frame, 2, { width: 800, height: 1600 }), { x: 184, y: 184, width: 72, height: 52 })
+  // 400 x 500 of a 400 x 800 area is past half of it: the whole area.
+  assert.deepEqual(sigma.pixelsAround({ x: 0, y: 0, width: 400, height: 500 }, frame, 2, { width: 800, height: 1600 }), { x: 0, y: 0, width: 800, height: 1600 })
+  // At the area's corner the margin stops at its edge, and a screenshot narrower than the area cuts the width.
+  assert.deepEqual(sigma.pixelsAround({ x: 2, y: 2, width: 10, height: 10 }, frame, 3, { width: 50, height: 2400 }), { x: 0, y: 0, width: 50, height: 60 })
+})
+
 test('a build config without the web settings still reads (a React Native app has none)', () => {
   const { tokens, exclude: _exclude, ...rest } = LAYOUT
   const { themeCss: _themeCss, ...nativeTokens } = tokens

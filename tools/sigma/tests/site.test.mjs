@@ -152,6 +152,20 @@ test('writeSite writes the page, the story index and one data file per captured 
   assert.equal(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), expectedIndex(SITE_SETTINGS))
 })
 
+test('writeSite over a site an older Sigma built removes its retired picture pages: the crops, the screens and Changed views and their data', () => {
+  const dir = fixture()
+  const old = ['crops/pillios-0x0x4x4.png', 'screens.js', 'changed.js', 'data/changed.js']
+  for (const file of old) {
+    mkdirSync(path.dirname(path.join(dir, 'site', file)), { recursive: true })
+    writeFileSync(path.join(dir, 'site', file), 'old')
+  }
+  writeSite(dir, CATALOG, { settings: SITE_SETTINGS })
+  const files = listFiles(path.join(dir, 'site'))
+  assert.deepEqual(old.filter((file) => files.includes(file)), [])
+  assert.equal(files.some((file) => file.startsWith('crops')), false)
+  assert.ok(files.includes('index.html'))
+})
+
 test("a story's data names where each owner component is declared, the catalog's file first, so the panel can say file:line", () => {
   const dir = fixture()
   const tree = { ...TREE, root: { ...TREE.root, owners: ['Pill'], children: [{ ...TREE.root, testID: null, owners: ['Pill', 'Text'], children: [] }, { ...TREE.root, testID: null, owners: ['Pill', 'Animated(Anonymous)'], children: [] }] } }

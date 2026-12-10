@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { texturePathIn } from '../catalog/texture-size.ts'
@@ -98,6 +98,9 @@ const copyTokenAssets = (site: string, catalog: Catalog, appRoot: string, assets
  * `data/catalog.js`, the same data as a script, for the Design system view
  * (a page opened from disk cannot fetch JSON). No picture is cut for it.
  */
+/** What the board wrote before its picture pages retired (spec D10): removed from a site built over. */
+const RETIRED_SITE_FILES = ['crops', 'screens.js', 'changed.js', 'data/changed.js']
+
 export const writeSite = (
   dir: string,
   catalog: Catalog,
@@ -113,6 +116,8 @@ export const writeSite = (
 ): void => {
   const manifest = readCaptureManifest(dir)
   const site = path.join(dir, 'site')
+  // A site an older Sigma built keeps its retired picture pages (spec D10) unless they go here.
+  for (const retired of RETIRED_SITE_FILES) rmSync(path.join(site, retired), { force: true, recursive: true })
 
   // The other open PRs that reach the app (gate/others.ts): badges on the states and components.
   const othersFile = path.join(dir, 'others.json')

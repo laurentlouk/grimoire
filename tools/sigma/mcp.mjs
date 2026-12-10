@@ -2273,18 +2273,27 @@ function elementCrop(app, story, tree, node) {
 
 /**
  * Where the app's canvas draws a state on `platform`: the folder `sigma init` wrote, and the file in
- * it (a screen's artboard, a component's preview). Null with no canvas, or one of another platform.
+ * it (a screen's artboard, a component's preview). The canvas is extra to the answer: with none,
+ * one of another platform, a `sigma.json` that cannot be read or a state it does not hold, it is
+ * null, and the note says why.
  */
 function canvasOf(hub, app, platform, stateId) {
+  const none = (why) => ({ canvas: null, canvasNote: why })
   const folder = path.join(hub.design, app.name)
   const file = path.join(folder, 'sigma.json')
-  if (!existsSync(file)) return null
-  const sidecar = readJsonAt(file)
-  if (sidecar.platform !== platform || !Array.isArray(sidecar.states)) return null
-  const state = (sidecar.states).find((entry) => entry.id === stateId)
-  if (state === undefined) return null
-  if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { folder, file: state.artboard } : null
-  return { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }
+  if (!existsSync(file)) return none('no app canvas yet: sigma init writes it')
+  let sidecar
+  try {
+    sidecar = readJsonAt(file)
+  } catch (error) {
+    return none(`sigma.json could not be read: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (sidecar === null || typeof sidecar !== 'object' || !Array.isArray(sidecar.states)) return none('sigma.json could not be read: it holds no states')
+  if (sidecar.platform !== platform) return none(`the canvas is drawn from ${typeof sidecar.platform === 'string' ? sidecar.platform : 'another platform'}`)
+  const state = (sidecar.states).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
+  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
+  if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
+  return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }
 }
 
 function resolveTool(hub, args) {
@@ -2334,7 +2343,7 @@ function resolveTool(hub, args) {
       style: node.style,
       children: node.children.slice(0, 20).map(childName),
     },
-    canvas: canvasOf(hub, app, ref.platform, story.id),
+    ...canvasOf(hub, app, ref.platform, story.id),
     crop: crop === null ? null : { file: crop.file, pixels: crop.pixels },
   }
   return { text: JSON.stringify(answer, null, 2), ...(crop === null ? {} : { image: { data: crop.png.toString('base64'), mimeType: 'image/png' } }) }
@@ -2523,4 +2532,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 81cefa2eb0d5d9ec432e8495e6061d6fe510c724f34904aa57cce035170dfb6b · body d1a2f816793f7a3b64d2e7d8d235413283504edc42ef3f8c79581739cfc9ad1d · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 e1a26b909949c383189a67342647314cc2c3200357679e463bbd4919e24ab42b · body 908ae510bdbedf538cc726b42accfe3cf6fed9310dc7ab674bf67ba7eaad986a · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

@@ -5,8 +5,8 @@
 //  Reads the capture (manifest, trees, images), scans the project's components, routes, stories
 //  and tokens into the catalog, and writes `<capture>/site/`: plain static files that open from
 //  disk, the catalog at `site/data/catalog.json` for agents. The board keeps no picture page: the
-//  app's screens and components are its canvas (`sigma init`, spec D10). The asset view comes from the project's bucket snapshot, read from disk:
-//  a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
+//  app's screens and components are its canvas (`sigma init`, spec D10). The asset view comes
+//  from the project's bucket snapshot, read from disk: a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
 //  its pages instead of its stories (catalog/web-catalog.ts), and its tokens read from its @theme.
 //
 //  With a hub, every captured app of its `sigma` block is built so, then the board of them all

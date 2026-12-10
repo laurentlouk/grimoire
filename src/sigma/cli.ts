@@ -9,9 +9,10 @@
 //
 //  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config> [--name <app name>]
 //      → the board of a capture folder: <capture>/site/ (open index.html from disk: the design
-//        system, the assets, each state's inspect view), the catalog at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
-//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when built,
-//        1 when the build failed, 2 on a bad call.
+//        system, the assets, each state's inspect view), the catalog at
+//        <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
+//        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when
+//        built, 1 when the build failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs build --hub <dir>
 //      → every captured app of the hub's sigma block built as above, then the board of them all,
@@ -57,8 +58,9 @@
 //  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
-//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed file that reaches no state yet may still change what renders (package.json,
-//        a config) is warned about on stderr: the states not captured again keep their old capture.
+//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed
+//        file that reaches no state yet may still change what renders (package.json, a config):
+//        it is warned about on stderr, and the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
 //  node tools/sigma/sigma.mjs init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]
@@ -92,7 +94,7 @@ import { storyId, storyNameFromExport } from './catalog/story-id.ts'
 import { texturePathIn, textureSizeIn } from './catalog/texture-size.ts'
 import { buildTokenInventory, colorId, ownerResolver } from './catalog/token-inventory.ts'
 import { tokensOf } from './catalog/tokens.ts'
-import { buildWebCatalog } from './catalog/web-catalog.ts'
+import { buildWebCatalog, pixelsAround } from './catalog/web-catalog.ts'
 import { evaluateCssLength, fluidTokens, loadWebToolchain, parseThemeTokens } from './catalog/web-theme.ts'
 import { alignmentLines, alignmentReport } from './capture/align.ts'
 import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
@@ -171,6 +173,7 @@ import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, shared
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
 
 // The command's parts, for the tests (which run this built file) and for a caller that builds in-process.
+export { pixelsAround }
 export {
   alignmentLines,
   alignmentReport,
