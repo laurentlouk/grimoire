@@ -639,7 +639,7 @@ const OUT_MARK: Record<string, Mark> = {
   'kept-unplanned': 'extra', unplanned: 'extra', 'outside-declared': 'extra',
   'built-differently': 'other', 'not-built': 'missing', 'task-not-done': 'missing', replanned: 'other',
   'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other', 'polish-fixed': 'done',
-  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other',
+  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other',
   film: 'done', 'not-reached': 'other',
 }
 const markOfItem = (i: OutItem): Mark => (i.group === 'hard' && i.kind === 'replan' ? 'hard' : (OUT_MARK[i.kind] ?? 'missing'))

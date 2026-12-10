@@ -3607,18 +3607,23 @@ async function readRunFolder(runDirArg, { root, recap }) {
 }
 
 // ── src/reel/sigma-screens.ts
-// reel · video out's screens, from Sigma (spec D12, video out's half): `reel facts out --sigma <hub>`.
+// reel · video out's screens, from Sigma (spec D12, video out's half; D13 of the seeing-a-change spec):
+// `reel facts out --sigma <hub>`.
 //
 // For each app of the hub's sigma block, on the run branch's checkout:
 //   1. the app's repository is checked: on the run branch landed.jsonl names, with no uncommitted
 //      change to a tracked file;
-//   2. `sigma states --since <base>` says which captured states the run's changes reach. The base is
-//      the recap's, as `change-review.mjs recap --base <baseBranch>` recorded it;
+//   2. `sigma states --since <base> --preview` says which states show the run's changes first: a
+//      preview, capped, on one platform. The base is the recap's, as `change-review.mjs recap --base
+//      <baseBranch>` recorded it;
 //   3. when some do, the engine waits on the machine (REEL_WAIT_LOCKS), then takes Sigma's gate lock
 //      as Sigma's own gate does (one gate at a time on a machine: /tmp/grimoire-sigma-gate.lock, or
-//      SIGMA_GATE_LOCK_DIR). It runs `sigma recapture --since <base>`, and lets the lock go at the end;
-//   4. the record, <capture>/recaptures/latest.json, gives each state's before and after. Each changed
-//      state is a side-by-side scene (stills). A React Native story's motion clip plays after it.
+//      SIGMA_GATE_LOCK_DIR). It runs `sigma recapture --since <base> --preview`, and lets the lock go
+//      at the end. A preview takes minutes where a whole recapture of a shared component takes hours;
+//   4. the record, <capture>/recaptures/latest.json, gives each state's before and after, taken in the
+//      preview's order. Each changed state is a side-by-side scene (stills). A React Native story's
+//      motion clip plays after it. What the preview reached and did not capture is one row: the gate
+//      captures it before merge.
 // The pictures and clips are copied beside the reel, under screens/; a picture over 16 MB is never
 // shown. Sigma runs through its CLI (tools/sigma/sigma.mjs, or REEL_SIGMA), its files are read, never
 // its code. Each call leads its own process group, held (held.ts) with the gate lock while this process
@@ -3647,6 +3652,20 @@ const sigmaObject = (v) => (typeof v === 'object' && v !== null && !Array.isArra
 const sigmaString = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const sigmaStrings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim() !== '') : [])
 const sigmaCount = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
+/** The states the preview row names, at most; the others are counted. */
+const SIGMA_LEFT_NAMED = 6
+
+/** What a preview recapture reached and did not capture, from its record's `left` and `stale`: each `<id> (<platform>)`, once, in that order. */
+function sigmaLeftOf(record) {
+  const out = []
+  for (const raw of [...(Array.isArray(record.left) ? record.left : []), ...(Array.isArray(record.stale) ? record.stale : [])]) {
+    const s = sigmaObject(raw)
+    const id = sigmaString(s?.id)
+    if (id === null) continue
+    for (const platform of sigmaStrings(s?.platforms)) if (!out.includes(`${id} (${platform})`)) out.push(`${id} (${platform})`)
+  }
+  return out
+}
 const sigmaLastLine = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? ''
 const sigmaReal = (p) => {
   try {
@@ -3949,7 +3968,7 @@ async function sigmaScreens({
       }
 
       // the states the run's changes reach
-      const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', base], hub, env)
+      const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', base, '--preview'], hub, env)
       if (states.code !== 0) {
         none(`sigma states failed (exit ${states.code ?? 'none'}): ${sigmaSaid(states)}`, null)
         continue
@@ -3999,7 +4018,7 @@ async function sigmaScreens({
       const earlier = readJsonObject(join(app.captureDir, 'manifest.json'))
       const earlierStories = Array.isArray(earlier?.stories) ? earlier.stories.map(sigmaObject).filter((x) => x !== null) : null
       const started = Date.now()
-      const run = await sigmaCall(cli, ['recapture', '--hub', hub, '--app', app.name, '--since', base], hub, env, log)
+      const run = await sigmaCall(cli, ['recapture', '--hub', hub, '--app', app.name, '--since', base, '--preview'], hub, env, log)
       if (run.code !== 0) {
         none(`the recapture failed (exit ${run.code ?? 'none'}): ${sigmaSaid(run)}`, null)
         continue
@@ -4027,9 +4046,14 @@ async function sigmaScreens({
         return `screens/${hash}.${ext}`
       }
       const unchanged = []
-      for (const raw of record.states) {
-        const s = sigmaObject(raw)
-        if (s === null) continue
+      // the record's states in the preview's order: what shows the change first is the first scene
+      const order = answer.states.map((x) => sigmaString(sigmaObject(x)?.id))
+      const rank = (s) => {
+        const at = order.indexOf(sigmaString(s.id))
+        return at < 0 ? order.length : at
+      }
+      const recorded = record.states.map(sigmaObject).filter((x) => x !== null)
+      for (const s of recorded.map((x, at) => ({ x, at })).sort((a, b) => rank(a.x) - rank(b.x) || a.at - b.at).map(({ x }) => x)) {
         const id = sigmaString(s.id) ?? '?'
         const platform = sigmaString(s.platform) ?? '?'
         const title = [sigmaString(s.title), sigmaString(s.name)].filter((x) => x !== null).join(' · ') || id
@@ -4082,6 +4106,14 @@ async function sigmaScreens({
         out.push(item(kind, text, { detail, from, screen: { app: app.name, platform, state: id, title, before: beforeFile, after: afterFile, isNew, clip, tall, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null } }))
       }
       if (unchanged.length) out.push(item('unchanged', `${app.name}: ${sigmaCount(unchanged.length, 'state')} captured again, unchanged`, { detail: unchanged.join(', '), from }))
+      const left = sigmaLeftOf(record)
+      if (left.length) {
+        const preview = sigmaObject(record.preview)
+        const cap = typeof preview?.max === 'number' ? `at most ${preview.max} states` : 'a few states'
+        const on = sigmaString(preview?.platform)
+        const named = left.length > SIGMA_LEFT_NAMED ? `${left.slice(0, SIGMA_LEFT_NAMED).join(', ')}, and ${left.length - SIGMA_LEFT_NAMED} more` : left.join(', ')
+        out.push(item('preview-left', `${app.name}: ${sigmaCount(left.length, 'more state')} reached, not captured again`, { detail: `the gate captures them before merge: a preview takes ${cap}${on === null ? '' : `, on ${on}`}. Left: ${named}`, from }))
+      }
       renders()
     }
   } finally {
@@ -4688,7 +4720,7 @@ const OUT_MARK = {
   'kept-unplanned': 'extra', unplanned: 'extra', 'outside-declared': 'extra',
   'built-differently': 'other', 'not-built': 'missing', 'task-not-done': 'missing', replanned: 'other',
   'needs-attention': 'missing', ungated: 'stop', overturned: 'other', 'finding-class': 'hard', advisory: 'other', 'polish-fixed': 'done',
-  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other',
+  changed: 'other', new: 'extra', unchanged: 'done', 'no-change': 'done', 'may-render': 'other', 'preview-left': 'other',
   film: 'done', 'not-reached': 'other',
 }
 const markOfItem = (i) => (i.group === 'hard' && i.kind === 'replan' ? 'hard' : (OUT_MARK[i.kind] ?? 'missing'))
@@ -4975,8 +5007,9 @@ async function factsOutMain(argv, { cwd = process.cwd(), log = (line) => process
 // median per task of this machine's run journals (the workspace's own, and every loop launch Claude
 // Code recorded under <config>/projects/), times each variant's slices, with its spec's risks and
 // non-goals. With --sigma, each variant's screens come from its own worktree: `sigma states --since
-// <base>` names the states it reaches, and the board `sigma capture` left there gives their pictures
-// and clips, copied under screens/. Nothing is captured here, and nothing is guessed.
+// <base> --preview` names the states that show it first, and the board the factory's step 2 left
+// there gives their pictures and clips, copied under screens/. Nothing is captured here, and nothing
+// is guessed.
 
 /** Video in's chapters, in order (spec D8). */
 const IN_CHAPTERS = [
@@ -5216,7 +5249,8 @@ async function inVariantScreens(v, variant, ctx) {
       note('cannot-capture', `${app.name}: no screens`, { cause: SIGMA_KIND_NONE, from: configFile })
       continue
     }
-    const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', ctx.base], hub, ctx.env)
+    // the preview: the states the factory's step 2 captured, a few on one platform (a whole board's reach would name states it left off)
+    const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', ctx.base, '--preview'], hub, ctx.env)
     if (states.code !== 0) {
       note('no-screens', `${app.name}: no screens`, { missing: `sigma states failed (exit ${states.code ?? 'none'}): ${sigmaSaid(states)}` })
       continue
@@ -7486,4 +7520,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b3489b52704027c7d9c596e0b2032de4731bb01a15e8adf70ecdc720a1fbf325 · body 1850cbd747c0e412fd8f5bad27fe5798c4eebdfaae68f01555f6470dcd85c2bc · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 ebe4d75e87723c6aa3dde709457112f8f39136165cc2e3134bf7a371285a0474 · body 1dc8887cf46f443e978cb6fffa29bcb624e5ed1dacd4c54e31371009de512875 · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

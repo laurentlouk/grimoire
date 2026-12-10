@@ -25,7 +25,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | data-model | 7 | 1 | 2 | 4 |
 | debug | 3 | 1 | 1 | 1 |
 | explore | 3 | 1 | 1 | 1 |
-| factory | 5 | 1 | 2 | 2 |
+| factory | 7 | 1 | 2 | 4 |
 | graph | 8 | 1 | 3 | 4 |
 | help | 3 | 1 | 1 | 1 |
 | implement | 10 | 1 | 1 | 8 |
@@ -33,7 +33,7 @@ and no key. Running the cases is manual and paid, and needs the command-line `cl
 | launch-agent | 5 | 1 | 1 | 3 |
 | logs | 7 | 1 | 1 | 5 |
 | manager | 11 | 1 | 1 | 9 |
-| orchestrate | 17 | 1 | 1 | 15 |
+| orchestrate | 18 | 1 | 1 | 16 |
 | prototype | 6 | 1 | 2 | 3 |
 | review | 15 | 1 | 1 | 13 |
 | roast | 12 | 1 | 1 | 10 |

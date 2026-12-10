@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURE_APP, NEEDS_DEPS, SIGMA, fixtureConfig, sigma, stateTreeHash, story, testPng } from './support.mjs'
@@ -89,6 +89,8 @@ const fakeCapture = (dir, calls) => async (args) => {
   const only = new RegExp(args[args.indexOf('--only') + 1])
   const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
   const redrawn = manifest.stories.filter((entry) => only.test(entry.id)).map((entry) => ({ ...entry, image: { hash: `${entry.image.hash}-after`, width: 4, height: 4 } }))
+  // The real store makes its folders: a board put back from main's baseline has no images/ (main keeps no picture).
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
   for (const entry of redrawn) {
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
     writeFileSync(path.join(dir, 'results', 'ios', `${entry.id}.json`), JSON.stringify({ ...entry, versionKey: 'v2' }))
@@ -291,9 +293,9 @@ test('sigma states prints the selection as JSON; sigma recapture without --hub p
       ],
     },
   })
-  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]\n'
+  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
   assert.deepEqual([run(['recapture']).status, run(['recapture']).stderr], [2, usage])
-  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'])
+  assert.deepEqual([run(['states', '--app']).status, run(['states', '--app']).stderr], [2, 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]\n'])
 })
 
 // ── the preview (spec D12, D15) ──
@@ -411,8 +413,89 @@ test('sigma states --preview prints the preview as JSON, on the platform asked f
   // Without --preview, --platform narrows the file reach to one platform.
   const narrowed = JSON.parse(run(['states', '--hub', hub, '--files', PILL, '--platform', 'android']).stdout).mobile
   assert.deepEqual([narrowed.states, narrowed.stale.map((state) => [state.id, state.platforms])], [[], [['atoms-pill--time', ['ios']], ['molecules-toggletabs--first-active', ['ios']]]])
-  const usage = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]]\n'
+  const usage = 'usage: sigma states --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]\n'
   for (const args of [['--platform', 'windows'], ['--states', 'x']]) assert.deepEqual([run(['states', '--hub', hub, ...args]).status, run(['states', '--hub', hub, ...args]).stderr], [2, usage], args.join(' '))
+})
+
+// ── a board that starts from another hub's baseline (spec D13: a prototype's worktree over main's) ──
+
+/** The workspace's hub, with main's baseline of the app recorded as `sigma baseline` writes it (no picture), and a variant's hub over the same app with no board yet. */
+async function baselineAndVariant() {
+  const main = writeHub({ max: 2 })
+  await sigma.runHubBuild({ hub: main.hub })
+  const base = path.join(main.hub, 'sigma', 'captures', 'baseline', 'mobile')
+  for (const part of ['manifest.json', 'results', 'trees']) cpSync(path.join(main.dir, part), path.join(base, part), { recursive: true })
+  copyFileSync(path.join(main.dir, 'site', 'data', 'catalog.json'), path.join(base, 'catalog.json'))
+  writeFileSync(path.join(base, 'baseline.json'), JSON.stringify({ version: 1, app: 'mobile', ref: 'main', commit: 'c0ffee', treeHash: 'tree1', at: '2026-12-03T09:30:00.000Z' }))
+  const variant = writeHub({ max: 2 })
+  rmSync(variant.dir, { recursive: true, force: true })
+  return { main, base, variant }
+}
+
+test("--baseline <hub>: the board starts from that hub's baseline, its before is main's tree with no picture, and the record names the baseline; main's baseline is untouched", { skip: NEEDS_DEPS }, async () => {
+  const { main, base, variant } = await baselineAndVariant()
+  const recorded = readFileSync(path.join(base, 'manifest.json'), 'utf8')
+  const calls = []
+  const report = await sigma.runRecapture({ hub: variant.hub, app: null, since: 'HEAD', files: [PILL], dryRun: false, preview: { named: [] }, baseline: main.hub, capture: fakeCapture(variant.dir, calls), now: () => AT })
+  assert.deepEqual(calls, [['capture', '--hub', variant.hub, '--app', FIXTURE_APP, '--config', path.join(variant.hub, 'sigma', 'mobile', 'capture.json'), '--only', '^(?:atoms-pill--time|atoms-pill--xp)$', '--platform', 'ios']])
+  assert.equal(report.apps[0].captured, true)
+  const record = JSON.parse(readFileSync(path.join(variant.dir, 'recaptures', 'latest.json'), 'utf8'))
+  assert.deepEqual(
+    { states: record.states.map((state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, typeof state.trees.before, state.trees.before === state.trees.after]), baseline: record.baseline, left: record.left },
+    { states: [['atoms-pill--time', null, 'pill1-after', 'string', false]], baseline: { ref: 'main', commit: 'c0ffee', at: '2026-12-03T09:30:00.000Z' }, left: [{ id: 'screens-home--default', platforms: ['ios'], via: [PILL], why: 'screen' }] },
+  )
+  // Before is main's state with no picture (main keeps none: the app canvas shows it); after is the feature's picture; the board is built.
+  assert.deepEqual([existsSync(path.join(variant.dir, 'images', 'pill1.png')), existsSync(path.join(variant.dir, 'images', 'pill1-after.png'))], [false, true])
+  assert.ok(existsSync(path.join(variant.dir, 'site', 'index.html')))
+  assert.equal(readFileSync(path.join(base, 'manifest.json'), 'utf8'), recorded)
+})
+
+/** An earlier recapture's record in the variant's capture folder, as a run before the restore left it. */
+function oldRecord(dir) {
+  mkdirSync(path.join(dir, 'recaptures'), { recursive: true })
+  writeFileSync(path.join(dir, 'recaptures', 'latest.json'), JSON.stringify({ version: 1, at: '2026-12-01T00:00:00.000Z', since: 'HEAD', files: ['old.tsx'], states: [] }))
+}
+
+test("--baseline <hub>: the restore takes away an earlier recapture's record; with nothing to capture again, the restored board is built with none beside it", { skip: NEEDS_DEPS }, async () => {
+  const { main, variant } = await baselineAndVariant()
+  oldRecord(variant.dir)
+  const report = await sigma.runRecapture({ hub: variant.hub, app: null, since: 'HEAD', files: ['docs/notes.md'], dryRun: false, preview: { named: [] }, baseline: main.hub, capture: async () => assert.fail('nothing to capture'), now: () => AT })
+  assert.deepEqual(report.apps.map(({ captured, selection }) => [captured, selection.states.length]), [[false, 0]])
+  assert.equal(existsSync(path.join(variant.dir, 'recaptures', 'latest.json')), false)
+  assert.ok(existsSync(path.join(variant.dir, 'site', 'index.html')))
+})
+
+test('--baseline <hub>: a capture that fails still builds the restored board, with no record from before, and reports its exit code', { skip: NEEDS_DEPS }, async () => {
+  const { main, variant } = await baselineAndVariant()
+  oldRecord(variant.dir)
+  const report = await sigma.runRecapture({ hub: variant.hub, app: null, since: 'HEAD', files: [PILL], dryRun: false, preview: { named: [] }, baseline: main.hub, capture: async () => 1, now: () => AT })
+  assert.deepEqual(report.apps.map(({ name, captured, exit, record }) => ({ name, captured, exit, record })), [{ name: 'mobile', captured: false, exit: 1, record: undefined }])
+  assert.notEqual(report.board, null)
+  assert.ok(existsSync(path.join(variant.dir, 'site', 'index.html')))
+  assert.equal(existsSync(path.join(variant.dir, 'recaptures', 'latest.json')), false)
+})
+
+test('--baseline <hub> in a dry run (sigma states) selects from the baseline and writes nothing; with no baseline recorded the app is skipped with why', { skip: NEEDS_DEPS }, async () => {
+  const { main, variant } = await baselineAndVariant()
+  const states = run(['states', '--hub', variant.hub, '--files', PILL, '--preview', '--baseline', main.hub])
+  assert.equal(states.status, 0, states.stderr)
+  const answer = JSON.parse(states.stdout).mobile
+  assert.deepEqual([answer.preview, answer.states.map((state) => [state.id, state.why, state.added ?? false])], [
+    { platform: 'ios', max: 2, catalog: 'rebuilt' },
+    [
+      ['atoms-pill--time', 'own story', false],
+      ['atoms-pill--xp', 'own story', true],
+    ],
+  ])
+  assert.equal(existsSync(variant.dir), false)
+
+  const bare = writeHub()
+  const none = run(['states', '--hub', variant.hub, '--files', PILL, '--preview', '--baseline', bare.hub])
+  assert.equal(none.status, 0, none.stderr)
+  assert.deepEqual(JSON.parse(none.stdout), { mobile: { changed: [PILL], skipped: `no baseline of mobile is recorded in ${bare.hub}: record main's with sigma baseline --hub ${bare.hub}` } })
+  assert.equal(existsSync(variant.dir), false)
+  const usage = 'usage: sigma recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]\n'
+  assert.deepEqual([run(['recapture', '--hub', variant.hub, '--baseline']).status, run(['recapture', '--hub', variant.hub, '--baseline']).stderr], [2, usage])
 })
 
 test("the hub's preview settings are checked: a cap is a positive whole number, the platform a native one", () => {

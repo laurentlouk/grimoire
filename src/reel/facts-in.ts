@@ -15,8 +15,9 @@
 // median per task of this machine's run journals (the workspace's own, and every loop launch Claude
 // Code recorded under <config>/projects/), times each variant's slices, with its spec's risks and
 // non-goals. With --sigma, each variant's screens come from its own worktree: `sigma states --since
-// <base>` names the states it reaches, and the board `sigma capture` left there gives their pictures
-// and clips, copied under screens/. Nothing is captured here, and nothing is guessed.
+// <base> --preview` names the states that show it first, and the board the factory's step 2 left
+// there gives their pictures and clips, copied under screens/. Nothing is captured here, and nothing
+// is guessed.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -318,7 +319,8 @@ async function inVariantScreens(v: InV, variant: InVariant, ctx: { hub: string |
       note('cannot-capture', `${app.name}: no screens`, { cause: SIGMA_KIND_NONE, from: configFile })
       continue
     }
-    const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', ctx.base], hub, ctx.env)
+    // the preview: the states the factory's step 2 captured, a few on one platform (a whole board's reach would name states it left off)
+    const states = await sigmaCall(cli, ['states', '--hub', hub, '--app', app.name, '--since', ctx.base, '--preview'], hub, ctx.env)
     if (states.code !== 0) {
       note('no-screens', `${app.name}: no screens`, { missing: `sigma states failed (exit ${states.code ?? 'none'}): ${sigmaSaid(states)}` })
       continue

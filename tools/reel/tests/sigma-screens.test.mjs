@@ -5,6 +5,7 @@
 // app of kind none. Real Sigma never runs.
 //   • the fixture capture: one side-by-side scene per changed state, its clip after it, the rest as
 //     rows; Sigma's gate lock held through the recapture only; the files copied beside the reel;
+//   • a preview: the scenes in its order, and what it left to the gate as one row;
 //   • a state with no earlier picture that is not new; a picture over 16 MB, one that cannot be copied;
 //   • no hub, Sigma not set up, an app of kind none, an app named like an option: the chapter says why;
 //   • the gate lock held by a live gate (waited for), by a dead one (broken); a busy machine;
@@ -171,8 +172,8 @@ test('the fixture capture: a side-by-side scene per changed state, its clip afte
   assert.deepEqual(readdirSync(path.join(dir, 'screens')).sort(), ['51174918fc0d1b7e.png', '66c572b45e87e16b.mp4', '6934936a5bdb64a8.png', 'd732b8355aa8d3d6.png'])
   for (const [name, from] of [['51174918fc0d1b7e.png', 'images'], ['6934936a5bdb64a8.png', 'images'], ['d732b8355aa8d3d6.png', 'images'], ['66c572b45e87e16b.mp4', 'clips']]) assert.deepEqual(readFileSync(path.join(dir, 'screens', name)), fixtureBytes(path.join(from, name)))
 
-  // Sigma: the states first, then the recapture under the gate lock (this process's), released after
-  const args = ['--hub', hub, '--app', 'shop', '--since', 'main']
+  // Sigma: the preview's states first, then its recapture under the gate lock (this process's), released after
+  const args = ['--hub', hub, '--app', 'shop', '--since', 'main', '--preview']
   assert.deepEqual(callsOf(calls), [['states', ...args], ['recapture', ...args]])
   assert.equal(calls[0].gate, null)
   assert.equal(calls[1].gate.pid, r.child.pid)
@@ -183,6 +184,52 @@ test('the fixture capture: a side-by-side scene per changed state, its clip afte
   const words = JSON.parse(JSON.stringify(skeleton), (k, v) => (['say', 'heading', 'label', 'sub', 'tab'].includes(k) && v === '' ? 'Words' : v))
   assert.deepEqual(reel.checkReel(words).problems, [])
   assert.ok(reel.planScenes(words, dir).every((t) => (t.stills ?? []).every((s) => existsSync(s.file)) && t.clips.every((c) => existsSync(c.file))))
+})
+
+test("a preview: the scenes follow its order, and what it reached and left to the gate is one row", async () => {
+  // the preview puts the promo code first (its component's own story), then the summary's screen
+  const preview = JSON.stringify({
+    shop: {
+      changed: ['src/cart/Cart.tsx', 'src/checkout/Promo.tsx', 'src/checkout/Summary.tsx'],
+      preview: { platform: 'ios', max: 4, catalog: 'rebuilt' },
+      states: [
+        { ...STATE('checkout--promo', 'src/checkout/Promo.tsx'), why: 'own story', added: true },
+        { ...STATE('checkout--summary', 'src/checkout/Summary.tsx'), why: 'screen' },
+        { ...STATE('cart--full', 'src/cart/Cart.tsx'), why: 'file reach' },
+        { ...STATE('cart--empty', 'src/cart/Cart.tsx'), why: 'file reach' },
+      ],
+      left: [{ ...STATE('cart--saved', 'src/cart/Cart.tsx'), why: 'file reach' }],
+      stale: [STATE('cart--saved', 'src/cart/Cart.tsx'), { id: 'checkout--summary', platforms: ['android'], via: ['src/checkout/Summary.tsx'] }],
+      gone: [],
+      unreached: [],
+      unmapped: [],
+      uncaptured: [],
+    },
+  })
+  const record = JSON.stringify({ preview: { platform: 'ios', max: 4 }, left: [{ ...STATE('cart--saved', 'src/cart/Cart.tsx'), why: 'file reach' }], stale: [STATE('cart--saved', 'src/cart/Cart.tsx'), { id: 'checkout--summary', platforms: ['android'], via: ['src/checkout/Summary.tsx'] }] })
+  const { facts, skeleton } = await screensOut({ hub: makeHub().hub, env: () => ({ FAKE_SIGMA_STATES: preview, FAKE_SIGMA_RECORD: record }) })
+  assert.deepEqual(screensOf(facts), [
+    ['new', 'Checkout · Promo code (shop, ios)', 'a new state, reached by src/checkout/Promo.tsx'],
+    ['changed', 'Checkout · Summary (shop, ios)', 'changed, reached by src/checkout/Summary.tsx'],
+    ['capture-failed', 'Cart · Full (shop, ios)', 'timeout: did not settle: 40 screenshots in 20000 ms without 3 identical in a row'],
+    ['unchanged', 'shop: 1 state captured again, unchanged', 'Cart · Empty (ios)'],
+    ['preview-left', 'shop: 2 more states reached, not captured again', 'the gate captures them before merge: a preview takes at most 4 states, on ios. Left: cart--saved (ios), checkout--summary (android)'],
+    ['cannot-capture', 'watch: no screens', KIND_NONE],
+  ])
+  assert.deepEqual(chapterOf(skeleton).filter((s) => s.kind === 'stills').map((s) => [s.id, s.b.image]), [
+    ['screens-shot-1', 'screens/d732b8355aa8d3d6.png'],
+    ['screens-shot-2', 'screens/6934936a5bdb64a8.png'],
+  ])
+  assert.deepEqual(chapterOf(skeleton).at(-1).rows[2], { mark: 'other', text: 'shop: 2 more states reached, not captured again', why: 'The gate captures them before merge: a preview takes at most 4 states, on ios.' })
+
+  // past six, the rest is counted; a record with no preview settings still says what was left
+  const many = JSON.stringify({ stale: Array.from({ length: 8 }, (_, i) => STATE(`cart--saved-${i + 1}`, 'src/cart/Cart.tsx')) })
+  const long = await screensOut({ hub: makeHub().hub, env: () => ({ FAKE_SIGMA_STATES: preview, FAKE_SIGMA_RECORD: many }) })
+  assert.deepEqual(screensOf(long.facts).find(([kind]) => kind === 'preview-left'), [
+    'preview-left',
+    'shop: 8 more states reached, not captured again',
+    'the gate captures them before merge: a preview takes a few states. Left: cart--saved-1 (ios), cart--saved-2 (ios), cart--saved-3 (ios), cart--saved-4 (ios), cart--saved-5 (ios), cart--saved-6 (ios), and 2 more',
+  ])
 })
 
 test('no earlier picture is not a new state; a picture over 16 MB and one that cannot be copied are named', async () => {

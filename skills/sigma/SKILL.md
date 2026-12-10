@@ -162,8 +162,8 @@ When the user pastes a reference, use the `sigma` MCP tools (`mcp__plugin_grimoi
 ## Recapture what a change reaches
 
 ```sh
-node <plugin root>/tools/sigma/sigma.mjs states --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]]     # as JSON
-node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--dry-run]
+node <plugin root>/tools/sigma/sigma.mjs states --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>]     # as JSON
+node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [--since <git ref>] [--platform ios|android|web] [--preview [--states <id,…>]] [--baseline <hub>] [--dry-run]
 ```
 
 - **The changed files** differ from `--since` (default `HEAD`: the uncommitted ones), new files included. `--files a,b` names them instead.
@@ -185,6 +185,10 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
 - **A failed capture records nothing.** Its exit code is the run's.
 - **A React Native recapture runs on the devices.** Never start one while another capture is running on the simulators.
 - **`--platform`** captures one platform only. What the change reached on the others is stale: it keeps its old capture, off the new board, until a whole capture or the gate takes it.
+- **`--baseline <hub>`** starts each app's board from main's baseline, as that hub recorded it. This is for a worktree whose capture folder is empty, such as a prototype's.
+  - Before is main's, and the record names the baseline.
+  - `states` and `--dry-run` read the baseline where it is, and write nothing.
+  - With no baseline recorded there, the app is skipped, and the output says why.
 
 ### A preview: what shows the change first, in minutes
 
