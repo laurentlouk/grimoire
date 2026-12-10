@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FIXTURES, NEEDS_DEPS, SIGMA, sigma, story, testPng } from './support.mjs'
-import { appRepo, git, hubOver } from './gate-support.mjs'
+import { appRepo, git, hubOver, versionKeyOf } from './gate-support.mjs'
 
 const EXPECTED = path.join(FIXTURES, 'init-expected')
 const AT = '2026-12-10T10:00:00.000Z'
@@ -84,6 +84,8 @@ const initCapture = (dir, app, calls, { trees = TREES, titles = TITLES, failed =
     const [title, name] = titles[id]
     const entry = story(id, title, name, 'ios', { status: 'captured', hash: `${id}-image` })
     stories.push(entry)
+    // The capture's journal: one result per state, stamped with the code version it was made from.
+    json(path.join(dir, 'results', 'ios', `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
     json(path.join(dir, entry.tree), { storyId: id, platform: 'ios', window: WINDOW, root })
     mkdirSync(path.join(dir, 'images'), { recursive: true })
     writeFileSync(path.join(dir, 'images', `${id}-image.png`), testPng(4, 4, () => [0, 0, 255, 255]))
@@ -587,4 +589,147 @@ test('a design folder a stopped run moved aside is put back before the capture, 
   assert.equal(report.status, 'failed')
   assert.deepEqual(readdirSync(design), ['mobile'])
   assert.equal(readFileSync(path.join(design, 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
+})
+
+// ── After init: a recapture rewrites only the states whose tree hash changed (spec D1) ────────────
+
+const PILL = 'components/atoms/pill/pill.tsx'
+const HOME = 'app/home.tsx'
+
+/** Every file under `dir`, with its bytes. */
+const bytesUnder = (dir) => new Map(filesUnder(dir).map((file) => [file, readFileSync(path.join(dir, file))]))
+
+/**
+ * A recapture as `sigma capture --only` writes it on the app's current code: each captured state the
+ * pattern matches drawn again from `trees` (its picture `<id>-after`), each failed one failed again,
+ * journalled under the new code version, and the manifest holding only those, as the journal of
+ * that version gives it.
+ */
+const redraw = (dir, calls, trees) => async (args) => {
+  calls.push(args)
+  const only = new RegExp(args[args.indexOf('--only') + 1])
+  const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+  const redrawn = manifest.stories.filter((entry) => entry.status === 'captured' && only.test(entry.id)).map((entry) => ({ ...entry, image: { hash: `${entry.id}-after`, width: 4, height: 4 } }))
+  for (const entry of redrawn) {
+    mkdirSync(path.join(dir, 'images'), { recursive: true })
+    writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
+    json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: 'v-after' })
+    json(path.join(dir, entry.tree), { storyId: entry.id, platform: 'ios', window: WINDOW, root: trees[entry.id] })
+  }
+  // A state that failed fails again, as it was.
+  const failedAgain = manifest.stories.filter((entry) => entry.status === 'failed' && only.test(entry.id))
+  for (const entry of failedAgain) json(path.join(dir, 'results', 'ios', `${entry.id}.json`), { ...entry, versionKey: 'v-after' })
+  const counts = { captured: redrawn.length, failed: failedAgain.length, quarantined: 0, rendersNothing: 0, clips: 0, clipFailures: 0 }
+  json(path.join(dir, 'manifest.json'), { ...manifest, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories: [...redrawn, ...failedAgain] })
+  return 0
+}
+
+/** main initialised and its board built; then a feature branch. */
+async function initialisedOnFeature() {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, []))
+  await sigma.runHubBuild({ hub })
+  git(app, 'checkout', '-qb', 'pill-red')
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  return { app, hub, dir, design, was: bytesUnder(design) }
+}
+
+const recapture = (hub, files, capture) => sigma.runRecapture({ hub, app: 'mobile', since: 'HEAD', files, dryRun: false, capture, now: () => new Date('2026-12-11T09:00:00.000Z'), fetch: cdnFetch() })
+
+test('a recapture after init rewrites only what a changed tree reaches: every other file of sigma/design/<app>/ is byte for byte as init wrote it', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design, was } = await initialisedOnFeature()
+  // The Pill turns red: its own state's tree changes; the home screen captured again draws the same tree.
+  const trees = structuredClone(TREES)
+  trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
+  writeFileSync(path.join(app, PILL), `${readFileSync(path.join(app, PILL), 'utf8')}\n// red\n`)
+  const calls = []
+  const report = await recapture(hub, [PILL], redraw(dir, calls, trees))
+  // The Pill reaches its two stories and the home screen; the failed one is tried again.
+  assert.deepEqual(calls.map((args) => args[args.indexOf('--only') + 1]), ['^(?:atoms-pill--time|atoms-pill--xp|screens-home--default)$'])
+
+  // Changed by tree hash: before is the hash sigma.json holds, after the new tree's, both computed here.
+  const font = `font ${FONT} ${sha256('inter v1')}`
+  const noise = `asset noise.png ${sha256(readFileSync(path.join(app, 'assets', 'noise.png')))}`
+  const cdn = `image https://cdn.example.com/a.png ${sha256(CDN_A)}`
+  const tree = (id, root) => ({ storyId: id, platform: 'ios', window: WINDOW, root })
+  const pillWas = treeHash(tree('atoms-pill--time', TREES['atoms-pill--time']), [font])
+  const pillIs = treeHash(tree('atoms-pill--time', trees['atoms-pill--time']), [font])
+  const home = treeHash(tree('screens-home--default', TREES['screens-home--default']), [noise, font, cdn])
+  const record = JSON.parse(readFileSync(path.join(dir, 'recaptures', 'latest.json'), 'utf8'))
+  // init kept no picture: before points at the canvas; after is this feature's picture.
+  assert.deepEqual(
+    record.states.map((state) => [state.id, state.before, state.after?.hash ?? null, state.trees, state.canvas ?? null, state.changed]),
+    [
+      ['atoms-pill--time', null, 'atoms-pill--time-after', { before: pillWas, after: pillIs }, 'sigma/design/mobile/system/project/components/Pill/preview.html', true],
+      ['atoms-pill--xp', null, null, { before: null, after: null }, null, true],
+      ['screens-home--default', null, 'screens-home--default-after', { before: home, after: home }, 'sigma/design/mobile/screens/project/screens-home--default.dc.html', false],
+    ],
+  )
+
+  // The canvas: the pill's state alone changed; the files written are exactly those whose bytes differ.
+  const canvas = report.apps[0].canvas
+  const is = bytesUnder(design)
+  assert.deepEqual([...is.keys()], [...was.keys()])
+  const differ = [...is.keys()].filter((file) => !is.get(file).equals(was.get(file)))
+  assert.deepEqual(canvas, { changed: ['atoms-pill--time'], written: differ, removed: [] })
+  assert.equal(differ.includes('system/project/components/Pill/preview.html'), true)
+  assert.equal(differ.includes('screens/project/screens-home--default.dc.html'), false)
+  // sigma.json changes by the pill's tree hash alone: same commit, same time, same states.
+  const sidecar = (bytes) => JSON.parse(bytes.toString('utf8'))
+  const expected = sidecar(was.get('sigma.json'))
+  expected.states.find((state) => state.id === 'atoms-pill--time').treeHash = pillIs
+  assert.deepEqual(sidecar(is.get('sigma.json')), expected)
+  // Every file the pill does not reach is untouched: the screens canvas, the other components, the fonts,
+  // the textures. (The tokens are read from the trees, so a new red is a new colour token: they change.)
+  for (const file of ['screens/project/canvas.json', 'system/project/components/Text/preview.html', 'system/project/components/ToggleTabs/preview.html', 'system/project/fonts/Inter-Regular.ttf', 'system/project/assets/Images/noise.png']) assert.equal(differ.includes(file), false, file)
+  assert.equal(differ.includes('system/project/tokens.json'), true)
+
+  // A second recapture that changes no tree writes nothing.
+  const again = await recapture(hub, [PILL], redraw(dir, [], trees))
+  assert.deepEqual(again.apps[0].canvas, { changed: [], written: [], removed: [] })
+})
+
+test('a pixel-only change counts as changed: a texture replaced under the same name, the tree the same, changes the state and its copy', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir, design, was } = await initialisedOnFeature()
+  writeFileSync(path.join(app, 'assets', 'noise.png'), testPng(8, 4, () => [200, 20, 30, 255]))
+  writeFileSync(path.join(app, HOME), `${readFileSync(path.join(app, HOME), 'utf8')}\n// warmer\n`)
+  const report = await recapture(hub, [HOME], redraw(dir, [], TREES))
+  const record = JSON.parse(readFileSync(path.join(dir, 'recaptures', 'latest.json'), 'utf8'))
+  const font = `font ${FONT} ${sha256('inter v1')}`
+  const cdn = `image https://cdn.example.com/a.png ${sha256(CDN_A)}`
+  const homeTree = { storyId: 'screens-home--default', platform: 'ios', window: WINDOW, root: TREES['screens-home--default'] }
+  const warmer = readFileSync(path.join(app, 'assets', 'noise.png'))
+  assert.deepEqual(
+    record.states.map((state) => [state.id, state.trees.after, state.changed]),
+    [['screens-home--default', treeHash(homeTree, [`asset noise.png ${sha256(warmer)}`, font, cdn]), true]],
+  )
+  assert.notEqual(record.states[0].trees.before, record.states[0].trees.after)
+  const canvas = report.apps[0].canvas
+  assert.deepEqual(canvas.changed, ['screens-home--default'])
+  const is = bytesUnder(design)
+  assert.deepEqual(canvas.written, [...is.keys()].filter((file) => !is.get(file).equals(was.get(file))))
+  // The texture's copy is the new bytes; the pill's preview is as init wrote it.
+  assert.deepEqual(is.get('system/project/assets/Images/noise.png'), warmer)
+  assert.equal(canvas.written.includes('system/project/components/Pill/preview.html'), false)
+})
+
+test('the pictures a recapture takes are its feature’s: in the capture folder while it runs, set aside by name when another feature captures, never in the baseline', { skip: NEEDS_DEPS }, async () => {
+  const { app, hub, dir } = await initialisedOnFeature()
+  const trees = structuredClone(TREES)
+  trees['atoms-pill--time'].children[0].style.backgroundColor = '#ff0000'
+  await recapture(hub, [PILL], redraw(dir, [], trees))
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'pictures.json'), 'utf8')), { version: 1, feature: 'pill-red' })
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time-after.png', 'screens-home--default-after.png'])
+  // Another feature captures: the first one's pictures are set aside under its name, for the refresh to delete.
+  git(app, 'checkout', '-qb', 'home-warmer')
+  await recapture(hub, [HOME], redraw(dir, [], TREES))
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'pictures.json'), 'utf8')), { version: 1, feature: 'home-warmer' })
+  assert.deepEqual(readdirSync(path.join(dir, 'features', 'pill-red', 'images')).sort(), ['atoms-pill--time-after.png', 'screens-home--default-after.png'])
+  assert.deepEqual(readdirSync(path.join(dir, 'images')), ['screens-home--default-after.png'])
+  // Back on the first: its pictures are put back.
+  git(app, 'checkout', '-q', 'pill-red')
+  await recapture(hub, [PILL], redraw(dir, [], trees))
+  assert.deepEqual(readdirSync(path.join(dir, 'features')), ['home-warmer'])
+  assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time-after.png', 'screens-home--default-after.png'])
 })

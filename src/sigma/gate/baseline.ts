@@ -8,16 +8,24 @@
 //    manifest.json   the capture's manifest
 //    catalog.json    the board's catalog (what recapture's selection reads)
 //    results/ trees/ the capture's journal and trees, so a PR's capture can start from them
-//    images/ clips/  the images and clips the manifest names: the Changed view's "before"
+//    tree-hashes.json  each captured state's tree hash (canvas/hash.ts), by `<platform>/<id>`, read
+//                    with main's bytes: what "changed" is measured against (spec D1)
+//  No picture and no clip: main keeps none (spec D1). A PR's pictures live in its own feature's
+//  capture folder (capture/pictures.ts), and the Changed view's "before" is main's canvas.
 //  It refuses an app whose repo is not on the ref, or whose board was not captured from the ref's
 //  commit with a clean tree: a baseline is only ever main's. After a merge, `sigma baseline
 //  --refresh` (refresh.ts) brings it up to main's HEAD, capturing again only what main changed.
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import type { CdnFetch } from '../canvas/cdn.ts'
+import { treeHashesOf } from '../canvas/hash.ts'
+import type { Catalog } from '../catalog/types.ts'
+import { readBuildConfig } from '../config.ts'
+import { readTreeOf } from '../generator/site.ts'
 import { readHub, hubApp, type HubApp } from '../hub.ts'
 import type { RecaptureBaseline } from '../recapture.ts'
-import type { Manifest } from '../types.ts'
+import { byCodePoint, type CollectedTree, type Manifest } from '../types.ts'
 import { repoState } from './repo.ts'
 
 /** `<out>/baseline/<app>/baseline.json`. */
@@ -28,35 +36,47 @@ export type BaselineReport = { apps: ({ name: string; recorded: string } | { nam
 /** Where an app's baseline lives. */
 export const baselineDirOf = (out: string, app: string): string => path.join(out, 'baseline', app)
 
-/** An app's baseline, or null when none was recorded. */
-export function readBaseline(out: string, app: string): { dir: string; info: BaselineInfo; manifest: Manifest } | null {
+/** Each captured state's tree hash, by `<platform>/<id>`. */
+export type TreeHashes = Record<string, string>
+
+/** Where a baseline keeps its tree hashes. */
+export const TREE_HASHES_FILE = 'tree-hashes.json'
+
+/** An app's baseline, or null when none was recorded. `hashes` is empty for one recorded before tree hashes. */
+export function readBaseline(out: string, app: string): { dir: string; info: BaselineInfo; manifest: Manifest; hashes: TreeHashes } | null {
   const dir = baselineDirOf(out, app)
   try {
     const info = JSON.parse(readFileSync(path.join(dir, 'baseline.json'), 'utf8')) as BaselineInfo
     const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Manifest
-    return { dir, info, manifest }
+    const file = path.join(dir, TREE_HASHES_FILE)
+    const hashes = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as TreeHashes) : {}
+    return { dir, info, manifest, hashes }
   } catch {
     return null
   }
 }
 
+/** The `<platform>/<id>` key a state is known by in a baseline's tree hashes. */
+export const stateKey = (story: { platform: string; id: string }): string => `${story.platform}/${story.id}`
+
+/** The tree hash of each captured state of a capture folder, with the app's bytes as they are (canvas/hash.ts). */
+export async function captureTreeHashes(app: HubApp, captureDir: string, manifest: Manifest, catalog: Pick<Catalog, 'tokens'>, fetch: CdnFetch): Promise<TreeHashes> {
+  const treeOf = readTreeOf(captureDir)
+  const trees = new Map<string, CollectedTree>()
+  for (const story of manifest.stories) {
+    if (story.status !== 'captured') continue
+    const tree = treeOf(story)
+    if (tree !== null) trees.set(stateKey(story), tree)
+  }
+  const hashes = await treeHashesOf(app, { assetsDir: readBuildConfig(app.buildConfig).tokens.assetsDir, fonts: catalog.tokens.fonts, trees, fetch })
+  return Object.fromEntries([...hashes].sort(([a], [b]) => byCodePoint(a, b)))
+}
+
 /** What the Changed view says of a baseline. */
 export const recaptureBaselineOf = (info: BaselineInfo): RecaptureBaseline => ({ ref: info.ref, commit: info.commit, at: info.at })
 
-/** Copies the images and clips `manifest` names from one capture folder's to another's, those already there left. */
-export function copyCaptureMedia(manifest: Manifest, from: string, to: string): void {
-  const files = manifest.stories.flatMap((story) => [...(story.image === null ? [] : [path.join('images', `${story.image.hash}.png`)]), ...(story.clip === null ? [] : [path.join('clips', `${story.clip.hash}.mp4`)])])
-  for (const file of new Set(files)) {
-    const source = path.join(from, file)
-    const target = path.join(to, file)
-    if (!existsSync(source) || existsSync(target)) continue
-    mkdirSync(path.dirname(target), { recursive: true })
-    copyFileSync(source, target)
-  }
-}
-
 /** Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board was captured from its commit with a clean tree. */
-export function recordBaseline(app: HubApp, out: string, ref: string, at: string, hubDir: string): BaselineReport['apps'][number] {
+export async function recordBaseline(app: HubApp, out: string, ref: string, at: string, hubDir: string, fetch: CdnFetch): Promise<BaselineReport['apps'][number]> {
   const manifestFile = path.join(app.captureDir, 'manifest.json')
   const catalogFile = path.join(app.captureDir, 'site', 'data', 'catalog.json')
   if (!existsSync(manifestFile) || !existsSync(catalogFile)) return { name: app.name, skipped: `its board is not built: run sigma build --hub ${hubDir} on ${ref} first` }
@@ -66,33 +86,36 @@ export function recordBaseline(app: HubApp, out: string, ref: string, at: string
   if (manifest.commit !== repo.commit || manifest.dirty) {
     return { name: app.name, skipped: `its board was captured from ${manifest.commit.slice(0, 7)}${manifest.dirty ? ' with uncommitted changes' : ''}, not ${ref}'s ${repo.commit.slice(0, 7)}: capture and build it again on ${ref} first` }
   }
+  // Read with main's bytes, before anything is replaced: a later PR's are measured against them.
+  const hashes = await captureTreeHashes(app, app.captureDir, manifest, JSON.parse(readFileSync(catalogFile, 'utf8')) as Pick<Catalog, 'tokens'>, fetch)
   const dir = baselineDirOf(out, app.name)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   copyFileSync(manifestFile, path.join(dir, 'manifest.json'))
   copyFileSync(catalogFile, path.join(dir, 'catalog.json'))
   for (const folder of ['results', 'trees']) if (existsSync(path.join(app.captureDir, folder))) cpSync(path.join(app.captureDir, folder), path.join(dir, folder), { recursive: true })
-  copyCaptureMedia(manifest, app.captureDir, dir)
+  writeFileSync(path.join(dir, TREE_HASHES_FILE), `${JSON.stringify(hashes, null, 2)}\n`)
   const info: BaselineInfo = { version: 1, app: app.name, ref, commit: repo.commit, treeHash: repo.tree, at }
   writeFileSync(path.join(dir, 'baseline.json'), `${JSON.stringify(info, null, 2)}\n`)
   return { name: app.name, recorded: dir }
 }
 
-/** Records main's board (or `ref`'s) as each app's baseline, or the one `app` names. */
-export function runBaseline({ hub: hubDir, app, ref, now }: { hub: string; app: string | null; ref: string; now: () => Date }): BaselineReport {
+/** Records main's board (or `ref`'s) as each app's baseline, or the one `app` names. `fetch` reads the asset CDN's images a tree hash covers: Node's own by default. */
+export async function runBaseline({ hub: hubDir, app, ref, now, fetch: fetchOf }: { hub: string; app: string | null; ref: string; now: () => Date; fetch?: CdnFetch }): Promise<BaselineReport> {
   const hub = readHub(hubDir)
   const apps = app === null ? hub.apps : [hubApp(hub, app)]
   const at = now().toISOString()
-  return { apps: apps.map((entry) => recordBaseline(entry, hub.out, ref, at, hub.hub)) }
+  const reports: BaselineReport['apps'] = []
+  for (const entry of apps) reports.push(await recordBaseline(entry, hub.out, ref, at, hub.hub, fetchOf ?? ((url, init) => fetch(url, init))))
+  return { apps: reports }
 }
 
 /**
- * Puts an app's baseline back in its capture folder: its manifest, journal, trees and catalog, and
- * its images and clips. A recapture then starts from main's capture, so the states a PR does not
- * reach stand as main's, and before is main's.
+ * Puts an app's baseline back in its capture folder: its manifest, journal, trees and catalog. A
+ * recapture then starts from main's capture, so the states a PR does not reach stand as main's. Its
+ * pictures are not touched: they are the feature's (capture/pictures.ts), and main keeps none.
  */
 export function restoreBaseline(baselineDir: string, captureDir: string): void {
-  const manifest = JSON.parse(readFileSync(path.join(baselineDir, 'manifest.json'), 'utf8')) as Manifest
   for (const folder of ['results', 'trees']) {
     rmSync(path.join(captureDir, folder), { recursive: true, force: true })
     if (existsSync(path.join(baselineDir, folder))) cpSync(path.join(baselineDir, folder), path.join(captureDir, folder), { recursive: true })
@@ -100,5 +123,4 @@ export function restoreBaseline(baselineDir: string, captureDir: string): void {
   mkdirSync(path.join(captureDir, 'site', 'data'), { recursive: true })
   copyFileSync(path.join(baselineDir, 'manifest.json'), path.join(captureDir, 'manifest.json'))
   copyFileSync(path.join(baselineDir, 'catalog.json'), path.join(captureDir, 'site', 'data', 'catalog.json'))
-  copyCaptureMedia(manifest, baselineDir, captureDir)
 }

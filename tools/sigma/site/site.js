@@ -344,6 +344,10 @@
         alt: story.title + " / " + story.name,
         draggable: "false",
       });
+      // A picture the capture folder does not keep (main keeps none) reads as such, not as a broken image.
+      img.addEventListener("error", function () {
+        if (img.parentNode) img.parentNode.replaceChild(el("p", { class: "muted no-picture", text: "No picture kept: see the app canvas" }), img);
+      });
       overlay = el("div", { id: "overlay" });
       frame = el("div", { id: "frame" }, [img, overlay]);
       frame.style.aspectRatio = data.image.width + " / " + data.image.height;

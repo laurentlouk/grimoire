@@ -18,6 +18,9 @@
 //     state by state, with a note saying why. Without a baseline it is captured whole, and the
 //     board has no Changed view. A capture of this code that stopped here is resumed, and one that
 //     stops is resumed once before the gate fails (resume.ts).
+//     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
+//     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
+//     its feature's capture folder (capture/pictures.ts), and "before" points at main's canvas.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -29,11 +32,13 @@ import path from 'node:path'
 import { runHubBuild, type HubBuildOthers } from '../build.ts'
 import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
-import { captureResumingOnce, captureSelection, recaptureRecordFile, selectionRecord, writeRecaptureRecord, type RecapturedState, type RecaptureRecord } from '../recapture.ts'
+import type { CdnFetch } from '../canvas/cdn.ts'
+import { readCanvasRecord } from '../canvas/rewrite.ts'
+import { captureResumingOnce, captureSelection, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
 import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
 import { selectAgainstBaseline, selectionNotes } from './against.ts'
-import { copyCaptureMedia, readBaseline, recaptureBaselineOf } from './baseline.ts'
+import { readBaseline, recaptureBaselineOf, stateKey } from './baseline.ts'
 import { lockBlockedMessage, takeGateLock } from './lock.ts'
 import { reachOfFiles, sharedWarning, sharedWithOthers, type GhRunner, type OthersRecord } from './others.ts'
 import { publishBoard, type Exec } from './publish.ts'
@@ -68,13 +73,15 @@ export type GateOptions = {
   log: (line: string) => void
   isAlive?: (pid: number) => boolean
   sleep?: (ms: number) => Promise<void>
+  /** Reads the asset CDN's images a tree hash covers; Node's own by default. */
+  fetch?: CdnFetch
 }
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
 
-/** The Changed record of a PR captured whole: every state that differs from the baseline's, new or gone included, each with the changed files that reach it. */
-function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecord['baseline'] }; current: Manifest; selection: RecaptureSelection; files: string[]; at: string }): RecaptureRecord {
-  const { baseline, current, selection, files } = input
+/** The Changed record of a PR captured whole: every state whose tree hash differs from the baseline's, new or gone included, each with the changed files that reach it. */
+function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecord['baseline'] }; current: Manifest; looks: { before: StateLooks; after: StateLooks }; selection: RecaptureSelection; files: string[]; at: string }): RecaptureRecord {
+  const { baseline, current, looks, selection, files } = input
   const via = new Map([...selection.states, ...selection.gone].map((state) => [state.id, state.via]))
   const keys = new Map<string, { id: string; platform: (typeof PLATFORMS)[number] }>()
   for (const story of [...baseline.manifest.stories, ...current.stories]) keys.set(`${story.platform}/${story.id}`, { id: story.id, platform: story.platform })
@@ -83,10 +90,9 @@ function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecor
     .flatMap((key): RecapturedState[] => {
       const was = baseline.manifest.stories.find((story) => story.id === key.id && story.platform === key.platform)
       const is = current.stories.find((story) => story.id === key.id && story.platform === key.platform)
-      const before = was?.image ?? null
-      const after = is?.image ?? null
-      const changed = !(is?.status === 'captured' && before !== null && after !== null && before.hash === after.hash)
-      return changed ? [{ id: key.id, platform: key.platform, title: is?.title ?? was?.title ?? key.id, name: is?.name ?? was?.name ?? '', via: via.get(key.id) ?? [], before, after, status: is?.status ?? 'missing', changed }] : []
+      const sides = sidesOf(was === undefined ? undefined : looks.before.get(stateKey(key)), is === undefined ? undefined : looks.after.get(stateKey(key)))
+      const changed = !(is?.status === 'captured' && sides.trees.before !== null && sides.trees.before === sides.trees.after)
+      return changed ? [{ id: key.id, platform: key.platform, title: is?.title ?? was?.title ?? key.id, name: is?.name ?? was?.name ?? '', via: via.get(key.id) ?? [], ...sides, status: is?.status ?? 'missing', changed }] : []
     })
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
 }
@@ -133,7 +139,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
     const others: HubBuildOthers = { gh, now }
     // 3–4. Each app captured and built.
     for (const app of apps) {
-      const failure = await gateApp(app, hub.hub, hub.out, others, options, report)
+      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report)
       if (failure !== null) return end('failed', failure)
     }
     // 5. Published.
@@ -167,10 +173,17 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
-async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuildOthers, options: GateOptions, report: GateReport): Promise<string | null> {
+async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport): Promise<string | null> {
   const { capture, now, log } = options
+  const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
   const baseline = readBaseline(out, app.name)
+  // Each state as the baseline holds it: the tree hash it recorded with main's bytes (else its tree's, hashed now), a picture only where this feature's folder keeps one.
+  const canvas = canvasOf(readCanvasRecord(design, app.name), { design, hub: hubDir })
+  const baselineLooks = async (keys: Iterable<string>): Promise<StateLooks> =>
+    baseline === null ? new Map() : looksOf(app, { treesDir: baseline.dir, picturesDir: app.captureDir, manifest: baseline.manifest, keys, recorded: (key) => baseline.hashes[key] ?? null, canvas, fonts: catalogFontsOf(path.join(baseline.dir, 'catalog.json')), fetch: fetchOf })
+  const currentLooks = async (manifest: Manifest, keys: Iterable<string>): Promise<StateLooks> =>
+    looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest, keys, recorded: () => null, canvas: () => null, fonts: catalogFontsOf(path.join(baseline?.dir ?? path.join(app.captureDir, 'site', 'data'), 'catalog.json')), fetch: fetchOf })
   const at = now().toISOString()
   const against = baseline === null ? null : await selectAgainstBaseline(app, hubDir, { dir: baseline.dir, commit: baseline.info.commit, manifest: baseline.manifest })
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
@@ -187,7 +200,9 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
-    writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
+    const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
+    const looks = { before: await baselineLooks(keys), after: await currentLooks(done.after, keys) }
+    writeRecaptureRecord(app.captureDir, selectionRecord({ selection: against.selection, before: done.before, after: done.after, looks, at, since: baseline.info.commit, baseline: recaptureBaselineOf(baseline.info), files: against.files }))
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   } else {
     report.apps.push({ name: app.name, mode: 'whole' })
@@ -202,9 +217,10 @@ async function gateApp(app: HubApp, hubDir: string, out: string, others: HubBuil
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     endCapture(app)
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
-      copyCaptureMedia(baseline.manifest, baseline.dir, app.captureDir)
       const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
-      writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, selection: against.selection, files: against.files, at }))
+      const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
+      const looks = { before: await baselineLooks(keys), after: await currentLooks(current, keys) }
+      writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, looks, selection: against.selection, files: against.files, at }))
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }

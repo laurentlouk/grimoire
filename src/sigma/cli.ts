@@ -164,7 +164,7 @@ import { changesSince, excludeLocally, mergeBase, repoState, textAt } from './ga
 import { selectAgainstBaseline } from './gate/against.ts'
 import { declaredStates } from './declared.ts'
 import type { GhRunner } from './gate/others.ts'
-import { baselineDirOf, copyCaptureMedia, readBaseline, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
+import { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline } from './gate/baseline.ts'
 import { runBaselineRefresh, type RefreshReport } from './gate/refresh.ts'
 import { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers } from './gate/others.ts'
 import { STAMP_FILE, formatStamp, globPattern, matchesGlobs, parseStamp, uiGlobsOf } from './gate/stamp.ts'
@@ -372,7 +372,7 @@ export {
 
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
 export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
-export { baselineDirOf, copyCaptureMedia, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
+export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
@@ -901,7 +901,7 @@ async function baselineMain(args: string[]): Promise<number> {
       }
       return report.apps.some((app) => 'skipped' in app) ? 1 : 0
     }
-    const report = runBaseline({ hub, app: given.get('--app') ?? null, ref, now: () => new Date() })
+    const report = await runBaseline({ hub, app: given.get('--app') ?? null, ref, now: () => new Date() })
     for (const app of report.apps) process.stdout.write('recorded' in app ? `${app.name}: baseline recorded in ${app.recorded}\n` : `${app.name}: skipped: ${app.skipped}\n`)
     return report.apps.some((app) => 'skipped' in app) ? 1 : 0
   } catch (error) {

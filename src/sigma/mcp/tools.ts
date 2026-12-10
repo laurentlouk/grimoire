@@ -115,7 +115,10 @@ const elementSummary = (node: TreeNode, platform: Platform, owner: string | null
 function elementCrop(app: HubApp, story: ManifestStory, tree: CollectedTree, node: TreeNode): { file: string; pixels: { left: number; top: number; width: number; height: number }; png: Buffer } | null {
   if (story.image === null || node.box === null) return null
   if (!IMAGE_HASH.test(story.image.hash)) throw new Error(`${app.name}'s manifest names an image hash that is not hex: ${story.image.hash}`)
-  const raster = decodePng(readFileSync(captureFile(app, path.join('images', `${story.image.hash}.png`))))
+  const picture = captureFile(app, path.join('images', `${story.image.hash}.png`))
+  // Main keeps no picture (spec D1): an element with none is answered without its crop.
+  if (!existsSync(picture)) return null
+  const raster = decodePng(readFileSync(picture))
   const scale = tree.window.scale
   const left = Math.max(0, Math.round(node.box.x * scale))
   const top = Math.max(0, Math.round(node.box.y * scale))

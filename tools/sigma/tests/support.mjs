@@ -3,6 +3,7 @@
 // The tests that read a project need Sigma's dependencies (npm ci --prefix tools/sigma): without
 // them they skip, as the graph's tests do without the parser runtime.
 import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { deflateSync } from 'node:zlib'
 import path from 'node:path'
@@ -276,3 +277,13 @@ export const button = (doc, label) => {
   if (!found) throw new Error(`no button ${label}`)
   return found
 }
+
+/** Keys sorted at every depth, as a state's tree is hashed. */
+const sortedJson = (value) => {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(',')}]`
+  if (value !== null && typeof value === 'object') return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${sortedJson(value[key])}`).join(',')}}`
+  return JSON.stringify(value)
+}
+
+/** A state's tree hash, written apart from Sigma's: its tree, then a line per bundled image, CDN image and font it names (`named`, sorted). */
+export const stateTreeHash = (tree, named = []) => createHash('sha256').update(`${sortedJson(tree)}${[...named].sort().map((line) => `\n${line}`).join('')}`).digest('hex')

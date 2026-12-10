@@ -7,6 +7,11 @@
 //    <dir>/trees/<platform>/<storyId>.json
 //    <dir>/results/<platform>/<storyId>.json   (the journal: one result per story)
 //
+//  `<dir>` is a feature's capture folder, never main's baseline (spec D1): its `images/` and
+//  `clips/` hold the pictures of the feature capturing there, the one `pictures.json` names
+//  (pictures.ts). Other features' pictures are set aside under `features/<name>/`, for
+//  `sigma baseline --refresh` to delete once their feature is done.
+//
 //  Every file is written whole or not at all: into `<file>.tmp`, then renamed into place, so a run
 //  killed mid-write leaves a temp, never a truncated file that would count as stored. A capture
 //  folder has one writer at a time (the capture run), so the temp's name is its file's.
@@ -21,9 +26,9 @@ export type ResultStore = {
   /** Every journalled result of a platform, by story id. */
   list(platform: Platform): StoryResult[]
   write(result: StoryResult): void
-  /** Content-addressed: the same bytes are stored once. */
+  /** Content-addressed: the same bytes are stored once, in the feature's `images/`. */
   writeImage(hash: string, png: Buffer): void
-  /** Content-addressed, like images: `clips/<hash>.mp4`. */
+  /** Content-addressed, like images: the feature's `clips/<hash>.mp4`. */
   writeClip(hash: string, mp4: Buffer): void
   /** Returns the tree file's path relative to the capture folder. */
   writeTree(platform: Platform, id: string, tree: CollectedTree): string

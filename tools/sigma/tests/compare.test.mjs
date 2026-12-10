@@ -82,7 +82,7 @@ test('a capture compared with itself, or with a copy made from another commit, h
   assert.deepEqual(compareCaptures(ref, cap), [])
 }))
 
-test('one image, one token and one tree node altered are reported, and nothing else', () => withDirs((ref, cap) => {
+test('one token and one tree node altered are reported, and a picture changed alone is not: trees decide, never pixels', () => withDirs((ref, cap) => {
   writeCapture(ref, base())
   const changed = base()
   changed.stories[0] = story('atoms-button--primary', 'ios', '9999')
@@ -92,7 +92,6 @@ test('one image, one token and one tree node altered are reported, and nothing e
   writeCapture(cap, { ...changed, cat })
 
   assert.deepEqual(compareCaptures(ref, cap), [
-    { section: 'images', kind: 'changed', key: 'ios/atoms-button--primary', path: 'hash', reference: '1111', capture: '9999' },
     { section: 'trees', kind: 'changed', key: 'ios/screens-home--default', path: 'root.children[0].text', reference: 'Home', capture: 'Welcome' },
     { section: 'tokens.radii', kind: 'changed', key: '4', path: 'onScale', reference: true, capture: false },
   ])
@@ -157,20 +156,25 @@ test('the CLI exits 0 when equal, 1 on an unexplained difference, 0 once it is e
   const same = run(ref, cap)
   assert.deepEqual([same.status, same.stdout], [0, 'No differences\n'])
 
+  // A picture changed alone is no difference; a tree changed is.
+  const repainted = base()
+  repainted.stories[0] = story('atoms-button--primary', 'ios', '9999')
+  writeCapture(cap, repainted)
+  assert.deepEqual([run(ref, cap).status, run(ref, cap).stdout], [0, 'No differences\n'])
   const changed = base()
-  changed.stories[0] = story('atoms-button--primary', 'ios', '9999')
+  changed.trees['trees/ios/screens-home--default.json'] = tree('screens-home--default', 'ios', 'Welcome')
   writeCapture(cap, changed)
   const unexplained = run(ref, cap)
   assert.equal(unexplained.status, 1)
   assert.match(unexplained.stdout, /^1 difference, 1 unexplained\n/)
 
   const explained = path.join(root, 'explained.json')
-  writeFileSync(explained, JSON.stringify([{ section: 'images', key: 'ios/atoms-button--primary', reason: 'known' }]))
+  writeFileSync(explained, JSON.stringify([{ section: 'trees', key: 'ios/screens-home--default', reason: 'known' }]))
   const ok = run(ref, cap, '--explained', explained)
   assert.equal(ok.status, 0)
 
   const json = run(ref, cap, '--json')
-  assert.deepEqual(JSON.parse(json.stdout), [{ section: 'images', kind: 'changed', key: 'ios/atoms-button--primary', path: 'hash', reference: '1111', capture: '9999', explained: null }])
+  assert.deepEqual(JSON.parse(json.stdout), [{ section: 'trees', kind: 'changed', key: 'ios/screens-home--default', path: 'root.children[0].text', reference: 'Home', capture: 'Welcome', explained: null }])
 
   const bad = run(ref)
   assert.deepEqual([bad.status, bad.stderr], [2, 'usage: sigma compare <reference> <capture> [--explained <file>] [--json]\n'])

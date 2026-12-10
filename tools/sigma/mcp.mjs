@@ -287,14 +287,15 @@ function readAnyCaptureConfig(file, hub) {
 //
 //  A capture folder holds `manifest.json` (one record per story and platform), the tree each
 //  record names, and the catalog at `site/data/catalog.json` (or `catalog.json`). Two captures
-//  are equal when they show the same stories, images, trees, platforms and catalog. What a run
-//  stamps on its output is not content and is ignored: the commit, the tree hash, the dirty
-//  flag, the version key, timings, and where a tree file sits.
+//  are equal when they show the same stories, trees, platforms and catalog. "Changed" means a
+//  tree changed, never its pixels (spec D1): a story's picture is not compared, and a baseline
+//  keeps none. What a run stamps on its output is not content and is ignored: the commit, the tree
+//  hash, the dirty flag, the version key, timings, the picture, and where a tree file sits.
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** Story fields a run stamps, never content: compared elsewhere (image, tree) or not at all. */
+/** Story fields a run stamps, never content: compared elsewhere (tree) or not at all (image: pixels never decide). */
 const STORY_SKIP = new Set(['image', 'tree', 'durationMs', 'versionKey', 'capturedAt'])
 /** Platform fields that measure the run, not what it captured. */
 const PLATFORM_SKIP = new Set(['seconds', 'clipSeconds'])
@@ -418,7 +419,6 @@ function compareCaptures(referenceDir, captureDir) {
     const other = capture.stories.find((candidate) => storyKey(candidate) === storyKey(story))
     return other === undefined ? [] : [[story, other]]
   })
-  const images = shared.flatMap(([a, b]) => changes('images', storyKey(a), a.image, b.image))
   const trees = shared.flatMap(([a, b]) => {
     if (a.tree === null || b.tree === null) return []
     const ours = readTree(referenceDir, a)
@@ -442,7 +442,7 @@ function compareCaptures(referenceDir, captureDir) {
   } else if (theirCatalog !== null) {
     catalog = [{ section: 'catalog', kind: 'extra', key: 'catalog.json' }]
   }
-  return [...stories, ...images, ...trees, ...platforms, ...catalog]
+  return [...stories, ...trees, ...platforms, ...catalog]
 }
 
 /** The reason a difference is explained by, or null. */
@@ -2243,7 +2243,10 @@ const elementSummary = (node, platform, owner) => {
 function elementCrop(app, story, tree, node) {
   if (story.image === null || node.box === null) return null
   if (!IMAGE_HASH.test(story.image.hash)) throw new Error(`${app.name}'s manifest names an image hash that is not hex: ${story.image.hash}`)
-  const raster = decodePng(readFileSync(captureFile(app, path.join('images', `${story.image.hash}.png`))))
+  const picture = captureFile(app, path.join('images', `${story.image.hash}.png`))
+  // Main keeps no picture (spec D1): an element with none is answered without its crop.
+  if (!existsSync(picture)) return null
+  const raster = decodePng(readFileSync(picture))
   const scale = tree.window.scale
   const left = Math.max(0, Math.round(node.box.x * scale))
   const top = Math.max(0, Math.round(node.box.y * scale))
@@ -2494,4 +2497,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 ffcd0919cab39a012008dc016023ea3661a703a6307797818cd7366b9a29634a · body 880e771b367be7c804858aade622749d6cb6ee69a247e14eb354105ea5e08c65 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 8c713c9f8594387c45f2ee320f5fc2266a319b7ccca2d5a3018a96f5db231dc3 · body df986f0954d2a425ba9d79c15a791a1c9ef4ac3ca29f25b98c54708eb912a966 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

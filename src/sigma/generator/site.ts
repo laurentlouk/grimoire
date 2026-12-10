@@ -94,7 +94,10 @@ export const writeCrops = (
         result.bytes += statSync(target).size
         continue
       }
-      raster ??= decodePng(readFileSync(path.join(dir, 'images', `${hash}.png`)))
+      // No picture kept (main keeps none, spec D1): no crop; the board shows the element without it.
+      const picture = path.join(dir, 'images', `${hash}.png`)
+      if (raster === null && !existsSync(picture)) break
+      raster ??= decodePng(readFileSync(picture))
       const png = encodePng(cropRaster(raster, cropPixels(crop, raster)))
       mkdirSync(path.dirname(target), { recursive: true })
       writeFileSync(target, png)

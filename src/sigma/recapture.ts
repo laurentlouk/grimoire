@@ -11,8 +11,14 @@
 //  3. A capture of only those (`sigma capture --only ^(?:id|…)$`), into the app's capture folder.
 //     The other states keep their capture, carried into the new code version (out of the change's
 //     reach, it stands for it).
-//  4. Each state's image before and after, recorded in `<capture>/recaptures/latest.json`; the
-//     app's board is rebuilt with a Changed view, and the board of all apps after it.
+//  4. Each state before and after, recorded in `<capture>/recaptures/latest.json`: its tree hash
+//     (canvas/hash.ts), and its picture where the capture folder keeps one. A state changed when its
+//     tree hash did, never its pixels (spec D1); "before" is the hash `sigma.json` records for it,
+//     else its tree's before the capture. The app's board is rebuilt with a Changed view, and the
+//     board of all apps after it.
+//  5. The app's canvas (`sigma/design/<app>/`, written by `sigma init`) is drawn again from the new
+//     trees, and only the files that differ are written (canvas/rewrite.ts).
+//  Its pictures and clips land in the feature's own capture folder (capture/pictures.ts).
 //
 //  With a preview (spec D12), step 2 takes what shows the change first, up to the hub's cap, on one
 //  platform (reach.ts `previewSelection`), from a catalog rebuilt from the code. What it reached and
@@ -42,10 +48,19 @@ import {
   type RecaptureSelection,
   type SelectedState,
 } from './reach.ts'
+import type { CdnFetch } from './canvas/cdn.ts'
+import { treeHashesOf } from './canvas/hash.ts'
+import { canvasPathOf, readCanvasRecord, rewriteCanvas, type CanvasRecord, type CanvasRewrite } from './canvas/rewrite.ts'
+import type { Catalog } from './catalog/types.ts'
 import { createFsStore } from './capture/store.ts'
 import type { GitInfo } from './capture/git.ts'
 import { buildManifest } from './capture/manifest.ts'
-import { PLATFORMS, byCodePoint, type Manifest, type Platform, type StoryStatus } from './types.ts'
+import { featureOf, keptImage, usePicturesOf } from './capture/pictures.ts'
+import { readTreeOf } from './generator/site.ts'
+import { PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platform, type StoryStatus } from './types.ts'
+
+/** A picture a capture folder keeps: its content hash, and its size in pixels. */
+export type RecapturedPicture = { hash: string; width: number; height: number }
 
 /** One recaptured state on one platform, as the Changed view shows it. */
 export type RecapturedState = {
@@ -54,13 +69,65 @@ export type RecapturedState = {
   title: string
   name: string
   via: string[]
-  before: { hash: string; width: number; height: number } | null
-  after: { hash: string; width: number; height: number } | null
+  /** Its picture before and after, when the capture folder keeps one: main keeps none (spec D1). */
+  before: RecapturedPicture | null
+  after: RecapturedPicture | null
+  /** Its tree hash before and after (canvas/hash.ts); null where it had no tree. */
+  trees: { before: string | null; after: string | null }
+  /** Where its before is drawn when no picture of it is kept: its artboard in the app's canvas, from the hub. */
+  canvas?: string
   /** Its status after the recapture; `missing` when the capture did not record it; `gone` when the changed code no longer declares it, so the board dropped it. */
   status: StoryStatus | 'missing' | 'gone'
-  /** False only when it was captured again with the same image. */
+  /** False only when it was captured again with the same tree hash. */
   changed: boolean
 }
+
+/** A state at one side of a change: its tree hash, its picture when one is kept, and where the app's canvas draws it. */
+export type StateLook = { tree: string | null; picture: RecapturedPicture | null; canvas: string | null }
+
+/** The look of each state, by `<platform>/<id>`. */
+export type StateLooks = ReadonlyMap<string, StateLook>
+
+/**
+ * The look of each state of `manifest` that `keys` names (`<platform>/<id>`): its tree hash (the one
+ * `recorded` gives, else its tree's in `treesDir`, hashed with the app's bytes now), its picture when
+ * `picturesDir` keeps it, and its artboard in the app's canvas.
+ */
+export async function looksOf(
+  app: HubApp,
+  input: { treesDir: string; picturesDir: string; manifest: Manifest; keys: Iterable<string>; recorded: (key: string) => string | null; canvas: (id: string, platform: Platform) => string | null; fonts: Catalog['tokens']['fonts']; fetch: CdnFetch },
+): Promise<Map<string, StateLook>> {
+  const wanted = new Set(input.keys)
+  const treeOf = readTreeOf(input.treesDir)
+  const stories = input.manifest.stories.filter((story) => wanted.has(`${story.platform}/${story.id}`))
+  const trees = new Map<string, CollectedTree>()
+  for (const story of stories) {
+    const key = `${story.platform}/${story.id}`
+    if (story.status !== 'captured' || input.recorded(key) !== null) continue
+    const tree = treeOf(story)
+    if (tree !== null) trees.set(key, tree)
+  }
+  const hashed = await treeHashesOf(app, { assetsDir: readBuildConfig(app.buildConfig).tokens.assetsDir, fonts: input.fonts, trees, fetch: input.fetch })
+  return new Map(
+    stories.map((story) => {
+      const key = `${story.platform}/${story.id}`
+      return [key, { tree: story.status === 'captured' ? (input.recorded(key) ?? hashed.get(key) ?? null) : null, picture: keptImage(input.picturesDir, story.image), canvas: input.canvas(story.id, story.platform) }]
+    }),
+  )
+}
+
+/** The fonts a saved catalog declares: what a tree hash matches text to. */
+export const catalogFontsOf = (file: string): Catalog['tokens']['fonts'] => {
+  try {
+    return (JSON.parse(readFileSync(file, 'utf8')) as Partial<Pick<Catalog, 'tokens'>>).tokens?.fonts ?? []
+  } catch {
+    return []
+  }
+}
+
+/** Where the app's canvas draws a state, when `sigma.json` holds it on that platform. */
+export const canvasOf = (record: CanvasRecord | null, hub: { design: string; hub: string }) => (id: string, platform: Platform): string | null =>
+  record === null || record.platform !== platform ? null : canvasPathOf(record, hub.design, hub.hub, id)
 
 /** The main board a gated PR is compared with (gate/baseline.ts): its ref, commit and when it was recorded. */
 export type RecaptureBaseline = { ref: string; commit: string; at: string }
@@ -88,6 +155,8 @@ export type RecaptureRecord = {
 
 export type RecaptureAppReport = {
   name: string
+  /** What the app's canvas rewrite did, when it has one (`sigma init` wrote its sigma.json). */
+  canvas?: CanvasRewrite
   changed: string[]
   selection: RecaptureSelection | null
   /** The changed files no state reaches that may still change what renders; there only when there are some. */
@@ -263,21 +332,27 @@ export async function captureSelection(input: { hub: string; app: HubApp; select
   return { ran: true, exit, before, after: carryOver(app.captureDir, before, readManifestOf(app), selection) }
 }
 
+/** A state's before and after as the record keeps them: pictures where kept, tree hashes, and the canvas when no before picture is. */
+export function sidesOf(was: StateLook | undefined, is: StateLook | undefined): Pick<RecapturedState, 'before' | 'after' | 'trees' | 'canvas'> {
+  const canvas = was !== undefined && was.picture === null && was.tree !== null ? was.canvas : null
+  return { before: was?.picture ?? null, after: is?.picture ?? null, trees: { before: was?.tree ?? null, after: is?.tree ?? null }, ...(canvas === null ? {} : { canvas }) }
+}
+
 /**
  * The Changed view's record of a selection captured: each state reached, before and after (a new
  * one the capture did not take is left out: it is no state of the board), and each gone one, its
- * before main's and no after; by id, then platform.
+ * before main's and no after; by id, then platform. `looks` give each side's tree hash and picture:
+ * a state changed unless it was captured again with the same tree hash.
  */
-export function selectionRecord(input: { selection: RecaptureSelection; before: Manifest; after: Manifest; at: string; since: string | null; baseline?: RecaptureBaseline; files: string[] }): RecaptureRecord {
-  const { selection, before, after } = input
+export function selectionRecord(input: { selection: RecaptureSelection; before: Manifest; after: Manifest; looks: { before: StateLooks; after: StateLooks }; at: string; since: string | null; baseline?: RecaptureBaseline; files: string[] }): RecaptureRecord {
+  const { selection, before, after, looks } = input
   const find = (manifest: Manifest, id: string, platform: Platform) => manifest.stories.find((entry) => entry.id === id && entry.platform === platform)
   const reached = selection.states.flatMap((state) =>
     state.platforms.flatMap((platform): RecapturedState[] => {
       const was = find(before, state.id, platform)
       const is = find(after, state.id, platform)
       if (state.added === true && is === undefined) return []
-      const beforeImage = was?.image ?? null
-      const afterImage = is?.image ?? null
+      const sides = sidesOf(was === undefined ? undefined : looks.before.get(`${platform}/${state.id}`), is === undefined ? undefined : looks.after.get(`${platform}/${state.id}`))
       return [
         {
           id: state.id,
@@ -285,10 +360,9 @@ export function selectionRecord(input: { selection: RecaptureSelection; before: 
           title: is?.title ?? was?.title ?? state.id,
           name: is?.name ?? was?.name ?? '',
           via: state.via,
-          before: beforeImage,
-          after: afterImage,
+          ...sides,
           status: is?.status ?? 'missing',
-          changed: !(is?.status === 'captured' && beforeImage !== null && afterImage !== null && beforeImage.hash === afterImage.hash),
+          changed: !(is?.status === 'captured' && sides.trees.before !== null && sides.trees.before === sides.trees.after),
         },
       ]
     }),
@@ -296,7 +370,7 @@ export function selectionRecord(input: { selection: RecaptureSelection; before: 
   const gone = selection.gone.flatMap((state) =>
     state.platforms.map((platform): RecapturedState => {
       const was = find(before, state.id, platform)
-      return { id: state.id, platform, title: was?.title ?? state.id, name: was?.name ?? '', via: state.via, before: was?.image ?? null, after: null, status: 'gone', changed: true }
+      return { id: state.id, platform, title: was?.title ?? state.id, name: was?.name ?? '', via: state.via, ...sidesOf(was === undefined ? undefined : looks.before.get(`${platform}/${state.id}`), undefined), status: 'gone', changed: true }
     }),
   )
   const states = [...reached, ...gone].sort((a, b) => byCodePoint(a.id, b.id) || PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform))
@@ -331,7 +405,8 @@ async function previewCatalogOf(app: HubApp, layout: SigmaBuildConfig, saved: Pr
  * `sigma capture` with the arguments it is given and returns its exit code; a dry run only selects.
  * `preview`: the preview's selection instead (spec D12), with the states a design names. `platform`:
  * the preview's platform, or, without a preview, the one platform the selection is narrowed to.
- * `catalogOf`: how a preview rebuilds an app's catalog from its code (a test's stand-in).
+ * `catalogOf`: how a preview rebuilds an app's catalog from its code (a test's stand-in). `fetch`:
+ * how the asset CDN's images a tree hash covers are read (Node's own by default).
  */
 export async function runRecapture(options: {
   hub: string
@@ -348,9 +423,11 @@ export async function runRecapture(options: {
   preview?: { named: string[] } | null
   platform?: Platform | null
   catalogOf?: (app: HubApp, layout: SigmaBuildConfig) => Promise<PreviewCatalog>
+  fetch?: CdnFetch
 }): Promise<RecaptureReport> {
   const { since, dryRun, capture, now } = options
   const log = options.log ?? (() => {})
+  const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const hub = readHub(options.hub)
   const apps = options.app === null ? hub.apps : [hubApp(hub, options.app)]
   const reports: RecaptureAppReport[] = []
@@ -390,6 +467,17 @@ export async function runRecapture(options: {
       reports.push({ ...report, captured: false, skipped: 'it has no capture config in the sigma block' })
       continue
     }
+    // The feature's pictures in place; each state before, as the app's canvas records it, else its tree now.
+    const feature = featureOf(app.root)
+    if (feature !== null) usePicturesOf(app.captureDir, feature)
+    const canvasRecord = readCanvasRecord(hub.design, app.name)
+    const fonts = catalogFontsOf(catalogFile)
+    const keys = [...selection.states, ...selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
+    const recorded = (key: string): string | null => {
+      const id = key.slice(key.indexOf('/') + 1)
+      return canvasRecord !== null && key.startsWith(`${canvasRecord.platform}/`) ? (canvasRecord.states.find((state) => state.id === id)?.treeHash ?? null) : null
+    }
+    const beforeLooks = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest, keys, recorded, canvas: canvasOf(canvasRecord, hub), fonts, fetch: fetchOf })
     const started = now()
     const done = await captureSelection({ hub: hub.hub, app, selection, capture, log })
     const ended = now()
@@ -398,16 +486,27 @@ export async function runRecapture(options: {
       reports.push({ ...report, captured: false, exit: done.exit })
       continue
     }
+    const afterLooks = await looksOf(app, { treesDir: app.captureDir, picturesDir: app.captureDir, manifest: done.after, keys, recorded: () => null, canvas: () => null, fonts, fetch: fetchOf })
     const timing: RecaptureTiming = { runSeconds: Math.round((ended.getTime() - started.getTime()) / 100) / 10, metroSeconds: done.after.timing?.metroSeconds ?? null, prepareSeconds: done.after.timing?.prepareSeconds ?? null }
     const record: RecaptureRecord = {
-      ...selectionRecord({ selection, before: done.before, after: done.after, at: ended.toISOString(), since: options.files === null ? since : null, files: changed }),
+      ...selectionRecord({ selection, before: done.before, after: done.after, looks: { before: beforeLooks, after: afterLooks }, at: ended.toISOString(), since: options.files === null ? since : null, files: changed }),
       ...(previewed === undefined ? {} : { preview: { platform: previewed.platform, max: previewed.max }, left: (selection as { left?: LeftState[] }).left ?? [] }),
       ...((selection.stale ?? []).length === 0 ? {} : { stale: selection.stale }),
       timing,
     }
     const file = writeRecaptureRecord(app.captureDir, record)
     rebuilt.push(app.name)
-    reports.push({ ...report, captured: true, exit: done.exit, record: file })
+    // The app's canvas, only where its trees changed (spec D1); none until sigma init wrote it.
+    let canvas: CanvasRewrite | null = null
+    if (canvasRecord !== null) {
+      try {
+        canvas = await rewriteCanvas(app, hub.design, { fetch: fetchOf })
+      } catch (error) {
+        canvas = { skipped: `its canvas could not be drawn again: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      log(`${app.name}: canvas: ${'skipped' in canvas ? canvas.skipped : `${canvas.changed.length === 0 ? 'no state changed' : `changed: ${canvas.changed.join(', ')}`}; ${canvas.written.length} files written, ${canvas.removed.length} removed`}`)
+    }
+    reports.push({ ...report, captured: true, exit: done.exit, record: file, ...(canvas === null ? {} : { canvas }) })
   }
   const board = rebuilt.length === 0 ? null : (await runHubBuild({ hub: hub.hub, only: rebuilt, log, ...(options.others === undefined ? {} : { others: options.others }) })).board
   return { apps: reports, board }
