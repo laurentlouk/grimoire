@@ -8501,13 +8501,138 @@ const metroEnv = (base, overrideConfig, appEnv) => ({
 
 const METRO_READY_MS = 180_000
 
+/** The lockfiles a package manager writes; the first folder up from the app that holds any is the app's. */
+const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']
+
+/** The file, beside the generated config, that keeps the hashes of what the last start depended on. */
+const METRO_INPUTS_FILE = 'metro-inputs.json'
+
+/** The Babel config files Babel reads from the app's root. */
+const BABEL_CONFIGS = ['babel.config.js', 'babel.config.cjs', 'babel.config.mjs', 'babel.config.json', '.babelrc', '.babelrc.js', '.babelrc.cjs', '.babelrc.mjs', '.babelrc.json']
+
+/** The extensions tried, in order, for a local `require` or `import` written without its own. */
+const LOCAL_EXTENSIONS = ['.js', '.cjs', '.mjs', '.ts', '.cts', '.mts', '.json']
+
+const INPUT_NAMES = {
+  overrideConfig: 'the override config',
+  lockfile: "the app's lockfile",
+  metroConfig: "the app's Metro config",
+  babelConfig: "the app's Babel config",
+  metroEnv: "the app's Metro environment",
+}
+
+const sha256 = (text) => createHash('sha256').update(text).digest('hex')
+
 /**
- * Starts Metro for a capture run, cache cleared (the runtime is resolved at bundle time), on its
- * own port. Resolves once Metro is waiting for connections.
+ * The app's lockfiles: those in the first folder that holds any, from the app's root up to its
+ * repository's root (a folder holding `.git`), so a workspace's root lockfile counts. Named with
+ * their contents, so a lockfile replaced by another is a change.
  */
-const startMetro = (cwd, port, env) =>
+const lockfileText = (appRoot) => {
+  for (let dir = path.resolve(appRoot); ; dir = path.dirname(dir)) {
+    const found = LOCKFILES.filter((name) => existsSync(path.join(dir, name)))
+    if (found.length > 0) return found.map((name) => `${name}\0${sha256(readFileSync(path.join(dir, name)))}`).join('\n')
+    if (existsSync(path.join(dir, '.git')) || path.dirname(dir) === dir) return 'no lockfile'
+  }
+}
+
+/** A local specifier (`./x`, `../x`, `/x`) as the file it names: as written, with an extension, or a folder's index. Null when none exists. */
+const localFileOf = (from, specifier) => {
+  const base = path.resolve(path.dirname(from), specifier)
+  const candidates = [base, ...LOCAL_EXTENSIONS.map((extension) => `${base}${extension}`), ...LOCAL_EXTENSIONS.map((extension) => path.join(base, `index${extension}`))]
+  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null
+}
+
+/** The specifiers a file names in `require(…)`, `import … from …`, `import(…)` and a bare `import '…'`. */
+const SPECIFIERS = /\brequire\(\s*(['"])([^'"]+)\1\s*\)|\bfrom\s*(['"])([^'"]+)\3|\bimport\s*\(\s*(['"])([^'"]+)\5\s*\)|\bimport\s+(['"])([^'"]+)\7/g
+
+/**
+ * The files `entries` name and, transitively, the local files they require or import, each once.
+ * A package is not followed: the lockfile stands for it. A specifier that names no file is skipped.
+ */
+const localFiles = (entries) => {
+  const seen = new Set()
+  const queue = entries.filter((entry) => existsSync(entry))
+  while (queue.length > 0) {
+    const file = queue.shift()
+    if (seen.has(file)) continue
+    seen.add(file)
+    for (const match of readFileSync(file, 'utf8').matchAll(SPECIFIERS)) {
+      const specifier = match[2] ?? match[4] ?? match[6] ?? match[8] ?? ''
+      if (!specifier.startsWith('.') && !path.isAbsolute(specifier)) continue
+      const resolved = localFileOf(file, specifier)
+      if (resolved !== null && !seen.has(resolved)) queue.push(resolved)
+    }
+  }
+  return [...seen]
+}
+
+/** Files named by their path from the app's root, with their contents, sorted: a file added, removed or changed is a change. */
+const filesText = (appRoot, files) =>
+  files
+    .map((file) => `${path.relative(appRoot, file)}\0${sha256(readFileSync(file))}`)
+    .sort()
+    .join('\n')
+
+/**
+ * The environment Metro bakes into the bundle: the app's own switches Sigma passes, and every
+ * `EXPO_PUBLIC_` variable, which Expo inlines as it transforms. Sorted, so the order is no change.
+ */
+const bundleEnvText = (env, appEnv) =>
+  Object.entries(env)
+    .filter(([name, value]) => value !== undefined && (name in appEnv || name.startsWith('EXPO_PUBLIC_')))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, value]) => `${name}=${value}`)
+    .join('\n')
+
+const metroInputs = (appRoot, overrideConfig, env, appEnv) => ({
+  overrideConfig: sha256(readFileSync(overrideConfig)),
+  lockfile: sha256(lockfileText(appRoot)),
+  metroConfig: sha256(filesText(appRoot, localFiles([path.join(appRoot, 'metro.config.js')]))),
+  babelConfig: sha256(filesText(appRoot, localFiles(BABEL_CONFIGS.map((name) => path.join(appRoot, name))))),
+  metroEnv: sha256(bundleEnvText(env, appEnv)),
+})
+
+const readInputs = (file) => {
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8'))
+    const keys = Object.keys(INPUT_NAMES)
+    return keys.every((key) => typeof record[key] === 'string') ? (record) : null
+  } catch {
+    return null
+  }
+}
+
+const metroInputsListed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`)
+
+/** Why the cache is cleared, or null when it is kept. */
+const clearReason = (inputs, earlier, force) => {
+  if (force) return 'SIGMA_METRO_CLEAR is set'
+  if (earlier === null) return 'no earlier start is recorded'
+  const changed = (Object.keys(INPUT_NAMES)).filter((key) => inputs[key] !== earlier[key]).map((key) => INPUT_NAMES[key])
+  return changed.length === 0 ? null : `${metroInputsListed(changed)} changed since the last start`
+}
+
+/**
+ * Starts Metro for a capture run on its own port, with the generated config and the app's own
+ * switches in its environment. Resolves once Metro is waiting for connections.
+ *
+ * Metro's cache is cleared only when what it depends on changed since the last start that reached
+ * ready (spec D14): the generated config, the app's lockfile, the app's Metro config or Babel
+ * config (with the local files each requires), or the environment the bundle inlines. Their
+ * hashes are kept beside the generated config. With no record, or `SIGMA_METRO_CLEAR=1`, it is
+ * cleared.
+ */
+const startMetro = (options) =>
   new Promise((resolve, reject) => {
-    const child = spawn('npx', ['expo', 'start', '--clear', '--dev-client', '--port', String(port)], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const { appRoot, port, overrideConfig, baseEnv, appEnv, log } = options
+    const env = metroEnv(baseEnv, overrideConfig, appEnv)
+    const record = path.join(path.dirname(overrideConfig), METRO_INPUTS_FILE)
+    const inputs = metroInputs(appRoot, overrideConfig, env, appEnv)
+    const reason = clearReason(inputs, readInputs(record), baseEnv.SIGMA_METRO_CLEAR === '1')
+    log(reason === null ? `Metro's cache kept: ${metroInputsListed(Object.values(INPUT_NAMES))} are unchanged since the last start` : `Metro's cache cleared: ${reason} (takes a minute)`)
+    const args = ['expo', 'start', ...(reason === null ? [] : ['--clear']), '--dev-client', '--port', String(port)]
+    const child = spawn('npx', args, { cwd: appRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const stop = () => {
       child.kill('SIGTERM')
     }
@@ -8516,15 +8641,27 @@ const startMetro = (cwd, port, env) =>
       reject(new Error(`Metro did not report ready within ${METRO_READY_MS / 1000} s`))
     }, METRO_READY_MS)
     let output = ''
+    let ready = false
     const onData = (chunk) => {
       output += chunk.toString()
-      if (output.includes(`Waiting on http://localhost:${port}`)) {
+      if (!ready && output.includes(`Waiting on http://localhost:${port}`)) {
+        ready = true
         clearTimeout(timer)
+        // Recorded only once Metro is ready: a start that failed is cleared again next time.
+        try {
+          writeFileSync(record, `${JSON.stringify(inputs, null, 2)}\n`)
+        } catch (error) {
+          log(`Metro's cache record not written (${(error).message}): the next start clears it`)
+        }
         resolve({ stop })
       }
     }
     child.stdout?.on('data', onData)
     child.stderr?.on('data', onData)
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(new Error(`Metro could not start (npx expo start): ${error.message}`))
+    })
     child.once('exit', (code) => {
       clearTimeout(timer)
       reject(new Error(`Metro exited (${code}) before it was ready:\n${output.slice(-2000)}`))
@@ -8914,12 +9051,12 @@ const createWsTreeSource = (options) => {
 //  sigma · React Native · a capture run: Metro, each device, every story, the manifest
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Starts Metro itself (the app's config plus Sigma's runtime, its own free port, cache cleared),
-//  relaunches the dev client on it, sends the app the project's values, pins the status bar and
-//  the animations, captures each story until N screenshots in a row match, and writes
-//  `<out>/manifest.json`. The iPhone simulator must be booted and the Android emulator running.
-//  `resume` skips stories already captured from this code; `again` captures again and marks any
-//  story whose image changed as unstable.
+//  Starts Metro itself (the app's config plus Sigma's runtime, its own free port, its cache
+//  cleared only when what it depends on changed), relaunches the dev client on it, sends the app
+//  the project's values, pins the status bar and the animations, captures each story until N
+//  screenshots in a row match, and writes `<out>/manifest.json`. The iPhone simulator must be
+//  booted and the Android emulator running. `resume` skips stories already captured from this
+//  code; `again` captures again and marks any story whose image changed as unstable.
 
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -9149,9 +9286,9 @@ const runCapture = async (options) => {
   if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
-  log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
+  log(`Starting Metro on ${metroPort}…`)
   const metroStarted = Date.now()
-  const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
+  const metro = await startMetro({ appRoot, port: metroPort, overrideConfig, baseEnv: process.env, appEnv: config.metro.env, log })
   const metroMs = Date.now() - metroStarted
   // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
   // route capture may follow in the same process, with its own.
@@ -9505,8 +9642,23 @@ const sendJson = (response, status, value) => {
   response.end(JSON.stringify(value))
 }
 
-/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
-async function startFixtureServer({ sources, port = 0 }) {
+/** The port a port file remembers, or null when it holds none. */
+const rememberedPort = (portFile) => {
+  try {
+    const port = Number(readFileSync(portFile, 'utf8').trim())
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario.
+ * With `portFile`, it first takes the port it had last time, so the seam URLs an app's bundle inlines
+ * stay the same from run to run and Metro keeps its cache (spec D14). A port taken since gives a free
+ * one, and the file remembers whichever it got.
+ */
+async function startFixtureServer({ sources, port = 0, portFile }) {
   const byId = new Map(sources.map((source) => [source.id, source]))
   let scenario = DEFAULT_SCENARIO
   let sets = new Map(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
@@ -9581,12 +9733,27 @@ async function startFixtureServer({ sources, port = 0 }) {
     sockets.add(socket)
     socket.on('close', () => sockets.delete(socket))
   })
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve())
-  })
+  const listen = (on) =>
+    new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(on, '127.0.0.1', () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+  const remembered = portFile === undefined ? null : rememberedPort(portFile)
+  if (remembered === null) await listen(port)
+  else await listen(remembered).catch(() => listen(port))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
+  if (portFile !== undefined && address.port !== remembered) {
+    try {
+      mkdirSync(path.dirname(portFile), { recursive: true })
+      writeFileSync(portFile, `${address.port}\n`)
+    } catch {
+      // Not remembered: the next run takes a free port, and Metro clears its cache for the new URL.
+    }
+  }
   const origin = `http://127.0.0.1:${address.port}`
   return {
     origin,
@@ -9786,7 +9953,8 @@ const runRouteCapture = async (options
   process.on('SIGTERM', onSignal)
 
   try {
-    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    // The port it had last time: the seams' URLs stay the same, so Metro keeps its cache (spec D14).
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed, portFile: path.join(options.cacheDir, 'metro-routes', 'fixture-port') })
     const replaying = fixture
     if (replaying !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${replaying.urlOf(source.id)} (${source.store})`)
     channel = await startRouteChannel()
@@ -9801,9 +9969,9 @@ const runRouteCapture = async (options
       run: { mode: 'routes', channel: open.origin, passThrough: replaying === null ? [] : [replaying.origin], project: routes.project },
     })
     const metroPort = await freePort()
-    log(`Starting Metro on ${metroPort} on the app's own root (cache cleared, takes a minute)…`)
+    log(`Starting Metro on ${metroPort} on the app's own root…`)
     const metroStarted = Date.now()
-    metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, { ...routes.metro.env, ...seams }))
+    metro = await startMetro({ appRoot, port: metroPort, overrideConfig, baseEnv: process.env, appEnv: { ...routes.metro.env, ...seams }, log })
     metroMs = Date.now() - metroStarted
 
     const toStory = (entry) => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })
@@ -16293,6 +16461,7 @@ export {
   sigmaCacheDir,
   spawnProcess,
   startDevServer,
+  startMetro,
   startRouteChannel,
   StateFailedError,
   storyArea,
@@ -17052,4 +17221,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 939acdb07912969e7c5e9e139b539b35daa6cc9ac679b2b2a11cc362ac489079 · body bbc4218450439d04e5526b996708dc6356fd63b22031228db57d54dc37288a89 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 2f0e21aadf70ff7bbc0968e637b60faae78f5987351c20182cfa51a81605492c · body 69fdb29973281ea355745c630fc27d120b1dce4aa95806c1da964dfeb5d18ad5 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

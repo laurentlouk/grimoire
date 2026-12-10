@@ -17,8 +17,10 @@
 //  would on a broken backend, and the capture fails the state, naming the request. A held request
 //  (a still-loading scenario) is never answered; closing the server ends it.
 
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
+import path from 'node:path'
 import type { DataSource } from '../setup/types.ts'
 import { type AnswerSet, DEFAULT_SCENARIO, loadAnswerSet } from './answers.ts'
 import { requestKey } from './keys.ts'
@@ -53,8 +55,23 @@ const sendJson = (response: ServerResponse, status: number, value: unknown): voi
   response.end(JSON.stringify(value))
 }
 
-/** Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario. */
-export async function startFixtureServer({ sources, port = 0 }: { sources: readonly ReplaySource[]; port?: number }): Promise<FixtureServer> {
+/** The port a port file remembers, or null when it holds none. */
+const rememberedPort = (portFile: string): number | null => {
+  try {
+    const port = Number(readFileSync(portFile, 'utf8').trim())
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Starts the fixture server on a free port of 127.0.0.1 (or `port`), serving the default scenario.
+ * With `portFile`, it first takes the port it had last time, so the seam URLs an app's bundle inlines
+ * stay the same from run to run and Metro keeps its cache (spec D14). A port taken since gives a free
+ * one, and the file remembers whichever it got.
+ */
+export async function startFixtureServer({ sources, port = 0, portFile }: { sources: readonly ReplaySource[]; port?: number; portFile?: string }): Promise<FixtureServer> {
   const byId = new Map(sources.map((source) => [source.id, source]))
   let scenario = DEFAULT_SCENARIO
   let sets = new Map<string, AnswerSet>(sources.map((source) => [source.id, loadAnswerSet(source.store, source.kind, DEFAULT_SCENARIO)]))
@@ -129,12 +146,27 @@ export async function startFixtureServer({ sources, port = 0 }: { sources: reado
     sockets.add(socket)
     socket.on('close', () => sockets.delete(socket))
   })
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => resolve())
-  })
+  const listen = (on: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(on, '127.0.0.1', () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+  const remembered = portFile === undefined ? null : rememberedPort(portFile)
+  if (remembered === null) await listen(port)
+  else await listen(remembered).catch(() => listen(port))
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('the fixture server has no port')
+  if (portFile !== undefined && address.port !== remembered) {
+    try {
+      mkdirSync(path.dirname(portFile), { recursive: true })
+      writeFileSync(portFile, `${address.port}\n`)
+    } catch {
+      // Not remembered: the next run takes a free port, and Metro clears its cache for the new URL.
+    }
+  }
   const origin = `http://127.0.0.1:${address.port}`
   return {
     origin,

@@ -25,7 +25,7 @@ import type { SigmaCaptureConfig } from '../../config.ts'
 import { type DataInput, replayedSources } from '../../data/data-config.ts'
 import { type FixtureServer, selectScenario, startFixtureServer, takeMisses } from '../../data/fixture-server.ts'
 import { reverseCommands } from './launch.ts'
-import { freePort, metroOverrideHonoured, type Metro, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
+import { freePort, metroOverrideHonoured, type Metro, startMetro, writeMetroOverride } from './metro.ts'
 import { type RouteChannel, startRouteChannel } from './route-channel.ts'
 import { createRouteSession } from './route-session.ts'
 import { ROUTE_STATE_PREFIX, routePlanOf } from './route-states.ts'
@@ -103,7 +103,8 @@ export const runRouteCapture = async (options: {
   process.on('SIGTERM', onSignal)
 
   try {
-    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed })
+    // The port it had last time: the seams' URLs stay the same, so Metro keeps its cache (spec D14).
+    fixture = replayed.length === 0 ? null : await startFixtureServer({ sources: replayed, portFile: path.join(options.cacheDir, 'metro-routes', 'fixture-port') })
     const replaying = fixture
     if (replaying !== null) for (const source of replayed) log(`replaying ${source.id}: ${source.seam}=${replaying.urlOf(source.id)} (${source.store})`)
     channel = await startRouteChannel()
@@ -118,9 +119,9 @@ export const runRouteCapture = async (options: {
       run: { mode: 'routes', channel: open.origin, passThrough: replaying === null ? [] : [replaying.origin], project: routes.project },
     })
     const metroPort = await freePort()
-    log(`Starting Metro on ${metroPort} on the app's own root (cache cleared, takes a minute)…`)
+    log(`Starting Metro on ${metroPort} on the app's own root…`)
     const metroStarted = Date.now()
-    metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, { ...routes.metro.env, ...seams }))
+    metro = await startMetro({ appRoot, port: metroPort, overrideConfig, baseEnv: process.env, appEnv: { ...routes.metro.env, ...seams }, log })
     metroMs = Date.now() - metroStarted
 
     const toStory = (entry: { id: string; title: string; name: string }): CaptureStory => ({ id: entry.id, title: entry.title, name: entry.name, type: 'story' })

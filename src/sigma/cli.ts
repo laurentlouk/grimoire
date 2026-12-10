@@ -114,7 +114,7 @@ import { createHttpControl } from './drivers/rn/control.ts'
 import { createAndroidDevice, createIosDevice } from './drivers/rn/devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './drivers/rn/discover.ts'
 import { deepLinkCommand, launchCommands, reverseCommands } from './drivers/rn/launch.ts'
-import { freePort, metroEnv, metroOverrideHonoured, metroOverrideSource, runModuleSource, writeMetroOverride } from './drivers/rn/metro.ts'
+import { freePort, metroEnv, metroOverrideHonoured, metroOverrideSource, runModuleSource, startMetro, writeMetroOverride } from './drivers/rn/metro.ts'
 import { prepareAndroid, prepareIos } from './drivers/rn/prepare-device.ts'
 import { createAndroidRecorder, createIosRecorder } from './drivers/rn/record.ts'
 import { CAPTURE_USAGE, commandRunner, createLauncher, parseCaptureArgs, quarantineExclusion, removeLeftScratch, runCapture, scratchFile } from './drivers/rn/run.ts'
@@ -330,6 +330,7 @@ export {
   sigmaCacheDir,
   spawnProcess,
   startDevServer,
+  startMetro,
   startRouteChannel,
   StateFailedError,
   storyArea,

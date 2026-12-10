@@ -10,7 +10,8 @@
 //  it always did.
 
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import path from 'node:path'
@@ -160,13 +161,141 @@ export type Metro = { stop: () => void }
 
 const METRO_READY_MS = 180_000
 
+/** The lockfiles a package manager writes; the first folder up from the app that holds any is the app's. */
+const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']
+
+/** The file, beside the generated config, that keeps the hashes of what the last start depended on. */
+export const METRO_INPUTS_FILE = 'metro-inputs.json'
+
+/** The Babel config files Babel reads from the app's root. */
+const BABEL_CONFIGS = ['babel.config.js', 'babel.config.cjs', 'babel.config.mjs', 'babel.config.json', '.babelrc', '.babelrc.js', '.babelrc.cjs', '.babelrc.mjs', '.babelrc.json']
+
+/** The extensions tried, in order, for a local `require` or `import` written without its own. */
+const LOCAL_EXTENSIONS = ['.js', '.cjs', '.mjs', '.ts', '.cts', '.mts', '.json']
+
+/** What Metro's cache depends on, each as a SHA-256 (spec D14). The keys are in the record's order. */
+type MetroInputs = { overrideConfig: string; lockfile: string; metroConfig: string; babelConfig: string; metroEnv: string }
+
+const INPUT_NAMES: Record<keyof MetroInputs, string> = {
+  overrideConfig: 'the override config',
+  lockfile: "the app's lockfile",
+  metroConfig: "the app's Metro config",
+  babelConfig: "the app's Babel config",
+  metroEnv: "the app's Metro environment",
+}
+
+const sha256 = (text: string | Buffer): string => createHash('sha256').update(text).digest('hex')
+
 /**
- * Starts Metro for a capture run, cache cleared (the runtime is resolved at bundle time), on its
- * own port. Resolves once Metro is waiting for connections.
+ * The app's lockfiles: those in the first folder that holds any, from the app's root up to its
+ * repository's root (a folder holding `.git`), so a workspace's root lockfile counts. Named with
+ * their contents, so a lockfile replaced by another is a change.
  */
-export const startMetro = (cwd: string, port: number, env: Record<string, string | undefined>): Promise<Metro> =>
+const lockfileText = (appRoot: string): string => {
+  for (let dir = path.resolve(appRoot); ; dir = path.dirname(dir)) {
+    const found = LOCKFILES.filter((name) => existsSync(path.join(dir, name)))
+    if (found.length > 0) return found.map((name) => `${name}\0${sha256(readFileSync(path.join(dir, name)))}`).join('\n')
+    if (existsSync(path.join(dir, '.git')) || path.dirname(dir) === dir) return 'no lockfile'
+  }
+}
+
+/** A local specifier (`./x`, `../x`, `/x`) as the file it names: as written, with an extension, or a folder's index. Null when none exists. */
+const localFileOf = (from: string, specifier: string): string | null => {
+  const base = path.resolve(path.dirname(from), specifier)
+  const candidates = [base, ...LOCAL_EXTENSIONS.map((extension) => `${base}${extension}`), ...LOCAL_EXTENSIONS.map((extension) => path.join(base, `index${extension}`))]
+  return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile()) ?? null
+}
+
+/** The specifiers a file names in `require(…)`, `import … from …`, `import(…)` and a bare `import '…'`. */
+const SPECIFIERS = /\brequire\(\s*(['"])([^'"]+)\1\s*\)|\bfrom\s*(['"])([^'"]+)\3|\bimport\s*\(\s*(['"])([^'"]+)\5\s*\)|\bimport\s+(['"])([^'"]+)\7/g
+
+/**
+ * The files `entries` name and, transitively, the local files they require or import, each once.
+ * A package is not followed: the lockfile stands for it. A specifier that names no file is skipped.
+ */
+const localFiles = (entries: string[]): string[] => {
+  const seen = new Set<string>()
+  const queue = entries.filter((entry) => existsSync(entry))
+  while (queue.length > 0) {
+    const file = queue.shift() as string
+    if (seen.has(file)) continue
+    seen.add(file)
+    for (const match of readFileSync(file, 'utf8').matchAll(SPECIFIERS)) {
+      const specifier = match[2] ?? match[4] ?? match[6] ?? match[8] ?? ''
+      if (!specifier.startsWith('.') && !path.isAbsolute(specifier)) continue
+      const resolved = localFileOf(file, specifier)
+      if (resolved !== null && !seen.has(resolved)) queue.push(resolved)
+    }
+  }
+  return [...seen]
+}
+
+/** Files named by their path from the app's root, with their contents, sorted: a file added, removed or changed is a change. */
+const filesText = (appRoot: string, files: string[]): string =>
+  files
+    .map((file) => `${path.relative(appRoot, file)}\0${sha256(readFileSync(file))}`)
+    .sort()
+    .join('\n')
+
+/**
+ * The environment Metro bakes into the bundle: the app's own switches Sigma passes, and every
+ * `EXPO_PUBLIC_` variable, which Expo inlines as it transforms. Sorted, so the order is no change.
+ */
+const bundleEnvText = (env: Record<string, string | undefined>, appEnv: Record<string, string>): string =>
+  Object.entries(env)
+    .filter(([name, value]) => value !== undefined && (name in appEnv || name.startsWith('EXPO_PUBLIC_')))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, value]) => `${name}=${value}`)
+    .join('\n')
+
+const metroInputs = (appRoot: string, overrideConfig: string, env: Record<string, string | undefined>, appEnv: Record<string, string>): MetroInputs => ({
+  overrideConfig: sha256(readFileSync(overrideConfig)),
+  lockfile: sha256(lockfileText(appRoot)),
+  metroConfig: sha256(filesText(appRoot, localFiles([path.join(appRoot, 'metro.config.js')]))),
+  babelConfig: sha256(filesText(appRoot, localFiles(BABEL_CONFIGS.map((name) => path.join(appRoot, name))))),
+  metroEnv: sha256(bundleEnvText(env, appEnv)),
+})
+
+const readInputs = (file: string): MetroInputs | null => {
+  try {
+    const record = JSON.parse(readFileSync(file, 'utf8')) as Partial<MetroInputs>
+    const keys = Object.keys(INPUT_NAMES) as (keyof MetroInputs)[]
+    return keys.every((key) => typeof record[key] === 'string') ? (record as MetroInputs) : null
+  } catch {
+    return null
+  }
+}
+
+const metroInputsListed = (names: string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.slice(-1).join('')}`)
+
+/** Why the cache is cleared, or null when it is kept. */
+const clearReason = (inputs: MetroInputs, earlier: MetroInputs | null, force: boolean): string | null => {
+  if (force) return 'SIGMA_METRO_CLEAR is set'
+  if (earlier === null) return 'no earlier start is recorded'
+  const changed = (Object.keys(INPUT_NAMES) as (keyof MetroInputs)[]).filter((key) => inputs[key] !== earlier[key]).map((key) => INPUT_NAMES[key])
+  return changed.length === 0 ? null : `${metroInputsListed(changed)} changed since the last start`
+}
+
+/**
+ * Starts Metro for a capture run on its own port, with the generated config and the app's own
+ * switches in its environment. Resolves once Metro is waiting for connections.
+ *
+ * Metro's cache is cleared only when what it depends on changed since the last start that reached
+ * ready (spec D14): the generated config, the app's lockfile, the app's Metro config or Babel
+ * config (with the local files each requires), or the environment the bundle inlines. Their
+ * hashes are kept beside the generated config. With no record, or `SIGMA_METRO_CLEAR=1`, it is
+ * cleared.
+ */
+export const startMetro = (options: { appRoot: string; port: number; overrideConfig: string; baseEnv: Record<string, string | undefined>; appEnv: Record<string, string>; log: (line: string) => void }): Promise<Metro> =>
   new Promise((resolve, reject) => {
-    const child: ChildProcess = spawn('npx', ['expo', 'start', '--clear', '--dev-client', '--port', String(port)], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const { appRoot, port, overrideConfig, baseEnv, appEnv, log } = options
+    const env = metroEnv(baseEnv, overrideConfig, appEnv)
+    const record = path.join(path.dirname(overrideConfig), METRO_INPUTS_FILE)
+    const inputs = metroInputs(appRoot, overrideConfig, env, appEnv)
+    const reason = clearReason(inputs, readInputs(record), baseEnv.SIGMA_METRO_CLEAR === '1')
+    log(reason === null ? `Metro's cache kept: ${metroInputsListed(Object.values(INPUT_NAMES))} are unchanged since the last start` : `Metro's cache cleared: ${reason} (takes a minute)`)
+    const args = ['expo', 'start', ...(reason === null ? [] : ['--clear']), '--dev-client', '--port', String(port)]
+    const child: ChildProcess = spawn('npx', args, { cwd: appRoot, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const stop = (): void => {
       child.kill('SIGTERM')
     }
@@ -175,15 +304,27 @@ export const startMetro = (cwd: string, port: number, env: Record<string, string
       reject(new Error(`Metro did not report ready within ${METRO_READY_MS / 1000} s`))
     }, METRO_READY_MS)
     let output = ''
+    let ready = false
     const onData = (chunk: Buffer): void => {
       output += chunk.toString()
-      if (output.includes(`Waiting on http://localhost:${port}`)) {
+      if (!ready && output.includes(`Waiting on http://localhost:${port}`)) {
+        ready = true
         clearTimeout(timer)
+        // Recorded only once Metro is ready: a start that failed is cleared again next time.
+        try {
+          writeFileSync(record, `${JSON.stringify(inputs, null, 2)}\n`)
+        } catch (error) {
+          log(`Metro's cache record not written (${(error as Error).message}): the next start clears it`)
+        }
         resolve({ stop })
       }
     }
     child.stdout?.on('data', onData)
     child.stderr?.on('data', onData)
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      reject(new Error(`Metro could not start (npx expo start): ${error.message}`))
+    })
     child.once('exit', (code) => {
       clearTimeout(timer)
       reject(new Error(`Metro exited (${code}) before it was ready:\n${output.slice(-2000)}`))

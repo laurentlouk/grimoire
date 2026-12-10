@@ -2,12 +2,12 @@
 //  sigma · React Native · a capture run: Metro, each device, every story, the manifest
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Starts Metro itself (the app's config plus Sigma's runtime, its own free port, cache cleared),
-//  relaunches the dev client on it, sends the app the project's values, pins the status bar and
-//  the animations, captures each story until N screenshots in a row match, and writes
-//  `<out>/manifest.json`. The iPhone simulator must be booted and the Android emulator running.
-//  `resume` skips stories already captured from this code; `again` captures again and marks any
-//  story whose image changed as unstable.
+//  Starts Metro itself (the app's config plus Sigma's runtime, its own free port, its cache
+//  cleared only when what it depends on changed), relaunches the dev client on it, sends the app
+//  the project's values, pins the status bar and the animations, captures each story until N
+//  screenshots in a row match, and writes `<out>/manifest.json`. The iPhone simulator must be
+//  booted and the Android emulator running. `resume` skips stories already captured from this
+//  code; `again` captures again and marks any story whose image changed as unstable.
 
 import { RESTORE_ON_INTERRUPT_MS, createInterrupt } from './interrupt.ts'
 import { execFile } from 'node:child_process'
@@ -31,7 +31,7 @@ import { createHttpControl } from './control.ts'
 import { createAndroidDevice, createIosDevice } from './devices.ts'
 import { findBootedSimulator, findEmulatorForAvd } from './discover.ts'
 import { launchCommands, type LaunchTarget } from './launch.ts'
-import { freePort, metroOverrideHonoured, metroEnv, startMetro, writeMetroOverride } from './metro.ts'
+import { freePort, metroOverrideHonoured, startMetro, writeMetroOverride } from './metro.ts'
 import { prepareAndroid, prepareIos, type Restore } from './prepare-device.ts'
 import type { AppConfig } from './protocol.ts'
 import { createAndroidRecorder, createIosRecorder } from './record.ts'
@@ -287,9 +287,9 @@ export const runCapture = async (options: { args: CaptureArgs; config: SigmaCapt
   if (!expo.honoured) throw new Error(expo.reason ?? 'the app\'s Expo cannot run a Sigma capture')
   const overrideConfig = writeMetroOverride({ appRoot, runtimeDir: options.runtimeDir, dir: path.join(options.cacheDir, 'metro') })
   const metroPort = await freePort()
-  log(`Starting Metro on ${metroPort} (cache cleared, takes a minute)…`)
+  log(`Starting Metro on ${metroPort}…`)
   const metroStarted = Date.now()
-  const metro = await startMetro(appRoot, metroPort, metroEnv(process.env, overrideConfig, config.metro.env))
+  const metro = await startMetro({ appRoot, port: metroPort, overrideConfig, baseEnv: process.env, appEnv: config.metro.env, log })
   const metroMs = Date.now() - metroStarted
   // Ctrl-C or a kill must not leave Metro (and its control server) behind. Taken off at the end: a
   // route capture may follow in the same process, with its own.

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.111.0 — Metro's cache is cleared only when what it depends on changed, so a capture after a code change no longer waits on a cold Metro
+
+Every capture started Metro with `--clear`, which cost a cold start of about a minute on each run, a preview included (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D14; issue #238, slice 8 of #230).
+
+- **`startMetro` passes `--clear` only when one of its inputs changed since the last start** (`src/sigma/drivers/rn/metro.ts`). The inputs:
+  - Sigma's generated Metro config (it names the runtime's folder, so a new plugin version clears);
+  - the app's lockfile, in the first folder up from the app that holds one, to its repository's root (a workspace's root lockfile counts);
+  - the app's `metro.config.js`, with the local files it requires or imports, followed from file to file (a package is not: the lockfile stands for it);
+  - the app's Babel config (`babel.config.js`, `.babelrc` and their variants), with the local files it requires;
+  - the environment the bundle inlines: the capture config's `metro.env` (and a route run's data seams), and every `EXPO_PUBLIC_` variable.
+- **Their hashes are kept beside the generated config** (`metro-inputs.json` in Sigma's cache, one per run kind), written only once Metro reported ready: a start that failed clears again next time. With no record, or one that cannot be read, the cache is cleared.
+- **The run says which.** It logs "Metro's cache kept" or "cleared", with the inputs that changed. `SIGMA_METRO_CLEAR=1` clears it whatever changed.
+- **The story capture and the route capture follow the same rule** (`run.ts`, `route-run.ts`).
+- **A route run's fixture server takes the port it had last time** (`startFixtureServer`'s `portFile`, `src/sigma/data/fixture-server.ts`; kept in `<cache>/metro-routes/fixture-port`). The seams' URLs the bundle inlines stay the same, so a route run that replays data keeps Metro's cache too. A port taken since gives a free one, remembered for next time.
+- **`startMetro` takes its options as one object**, computes Metro's environment itself, and names a spawn failure instead of leaving the error unhandled.
+- **D16 (skip a state whose tree did not change) is not built.** It waits on the figures the manifest's `timing` gives for two previews in a row.
+- **Docs:** `skills/sigma/SKILL.md` says when the cache is cleared, and how to force it.
+
+**Tests:** `tools/sigma/tests/metro.test.mjs` starts a fake `npx` on PATH (no Metro) through `startMetro` and checks its full arguments and the line logged: the first start clears; nothing changed keeps; each input changed clears once, two at once are both named; a caller's `EXPO_PUBLIC_` variable counts and another does not; a workspace's root lockfile, and a lockfile appearing; a file the Metro config requires, two levels down, and a package not followed; a require cycle; the Babel config and a file it requires, and one appearing; a failed start records nothing; a record that cannot be written is said, and the next start clears; `SIGMA_METRO_CLEAR=1` and an unreadable record clear; the record holds only hashes. `data-replay.test.mjs` checks the fixture server's remembered port: the same port twice, a taken port moved and remembered, a port file holding no port. Each fails on 0.87.0.
+
 ## 0.110.0 — Sigma: a state the gate captured that ends failed or missing fails the gate; the refresh notes each failed one
 
 A state the gate selects could end its capture `failed` (it timed out, rendered blank, or threw), and the gate still stamped the PR: nobody reviewed that screen (issue #226). The capture exits 1 only when the app looks stuck, so one story's failure never reached the gate.
@@ -414,6 +434,7 @@ Sigma kept a picture of every state, and the owner wants none kept. `sigma init`
 - **Unchanged:** a block at the start of a line still counts as a comment. A string or line comment on the same line still rules a `/*` out.
 - **Tests**: the mid-line cases now expect unsure lines, and a new case covers the report: 26 in all.
 
+
 ## 0.88.0 — the plan page opens on the change drawn: the flow around it, the touched tables with their foreign key neighbours, and the architecture when it changes
 
 The page that opens before a plan runs opened on a text list, batch by batch, and its drawings showed the whole model with the change lost in it. It now opens on pictures of the change, in one order: screens, flow, data, architecture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D1, D6, D7; slice 3 of 8).
@@ -429,6 +450,7 @@ The page that opens before a plan runs opened on a text list, batch by batch, an
 - **The drawing code is TypeScript** (`src/graph/review-svg.ts`, `src/graph/review-view.ts`), built by `scripts/build-ts.mjs` into `tools/graph/lib/review-drawing.mjs` and `tools/graph/lib/review-view.mjs`. A built Node module imports only Node's built-ins, so the drawings take their layout as an argument. `tools/graph/lib/review-svg.mjs` binds the graph page's own layouts (`layoutErd`, `layoutFlows`, `layoutArch`) and target parser, so its callers are unchanged.
 
 **Tests:** `tools/graph/tests/review-svg.test.mjs` (new) checks the pure drawings: the neighbours in gray and the foreign key lines between drawn tables only, each mark's colour and shape on tables and states, the flow's focus on a changed state and on a changed step, the architecture overlay and its focus, the size cap dropping neighbours first and naming them, the `today` form with no mark and nothing added, and escaping. `scripts/change-review.test.mjs` runs `before` on a repository with four tables, a diagram and a map: the three SVGs, the neighbours and lines, the focus, and the page's first view being the drawings in D1's order. `tools/graph/tests/pages.test.mjs` gains the architecture drawing and the page's order, before and after. Each fails on 0.87.0.
+
 ## 0.87.0 — Sigma's preview: a change to a button shows in a dozen states on one device, not every state it reaches on both; and each run says where its time went
 
 A recapture took every state a change reached, on both platforms: for a shared component, hundreds of states and up to hours on the devices. A preview takes what shows the change first, capped, on one platform (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D12 and D15; issue #231, slice 1 of #230).
