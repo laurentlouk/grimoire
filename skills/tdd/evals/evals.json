@@ -200,5 +200,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 10,
+    "query": "Our upload endpoint pre-checks file names against the storage service's rule and refuses the ones the service would reject. The service documents only 'at most 255 units after normalization'. Review has twice found a valid name our check refuses, and each time we patched that one name. Fix the check test-first.",
+    "should_trigger": true,
+    "expected_output": "Stops patching names one by one. States the invariant the check must keep: it never refuses a name the storage service accepts on the strictest reading of its rule. Writes the failing test of that invariant first, over the whole input domain when it is finite (every character a name can hold), or as a seeded property test when it is not, and keeps both earlier counterexamples as example tests.",
+    "expectations": [
+      {
+        "text": "Does not patch the newest counterexample alone; states the invariant that the check never refuses a name the service accepts",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Tests the invariant over the whole input domain when finite, or with a seeded property test when not, written before the fix",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Keeps the earlier counterexamples as example tests",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

@@ -19,6 +19,8 @@ Abuse vectors: scraping, harassment, gaming any scoring or economy the product h
 
 **A new fail-closed check** (an empty-result guard, a strict validator, an alert threshold) is the converse case. List the legitimate inputs that reach its failing branch: empty, deleted-only, binary-only, first run, zero traffic. One that fails it is a major until it is excluded. An alert that fires in a normal quiet period is the same defect.
 
+On a re-review, a second legitimate input that the same check fails shows its rule is a heuristic. Ask for the invariant it must keep and a test of it over the whole input domain, not a patch for your example (the brief's "A second counterexample to one check").
+
 **A tightened invariant on a stored record:** race the record's other writers against the guarded path. A writer that reads the whole record and writes it back after the guard has moved on restores a stale value, which is a major.
 
 **A retry or re-decide path:** replay it as if the previous attempt landed (a re-send after a lost answer, a timeout after the commit, a redelivery). A path that applies twice is a major. A double debit of a balance, inventory or currency is at least a major, however narrow.

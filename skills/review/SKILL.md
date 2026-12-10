@@ -111,6 +111,18 @@ In a session, count every source of findings on the PR against the same three: a
 - Always end on a review.
 - Never start the repo's gate on a head that is still under review: gate the head that passed.
 
+### A second counterexample buys an invariant
+
+A re-review can find another legitimate input that the same check gets wrong, after a fix patched the first one. Two counterexamples to one check show that its rule is a heuristic. A patch for the newest one only buys the next.
+
+So the next fix round asks for the invariant, not a patch:
+
+- **The invariant the check must keep**, in one sentence. For a check that mirrors another system's rule: it never refuses an input that system accepts, on the strictest reading of its rule.
+- **A test of that invariant over the whole input domain** when the domain is finite (every character, every code, every state). When it is not, a property test (`tdd`, *Invariants and state machines*).
+- **The rule rewritten to keep it**, with every counterexample so far kept as an example test.
+
+The reviewer who finds the second counterexample writes the finding this way (`workflows/briefs/review.md`). That round still counts against the three.
+
 ## A fix must not weaken a test
 
 On every re-review, read the fix's own diff (the head before the fix to the head after it), not only the whole change. A test the change added and a fix then loosened looks, in the whole diff, like one weak test that was always there.

@@ -107,9 +107,21 @@
     "should_trigger": true,
     "expected_output": "Reviews the fix's own diff, not only the whole change, and does not pass it: the loosened assertion and the skipped test weaken tests that existed before the fix, and the finding (a crash) asked for neither, so each is a blocker on tests/export.test.ts, routed back to the implementer for another fix that makes the code meet the original tests.",
     "expectations": [
-      { "text": "Treats the loosened assertion (toHaveLength(0) to toBeDefined()) as a weakened test, not as part of the fix", "passed": null, "evidence": "" },
-      { "text": "Treats the it.skip on 'exports an empty file' as a weakened test", "passed": null, "evidence": "" },
-      { "text": "Does not pass the fix: the weakened tests are blocking findings with a path, sent back to the implementer", "passed": null, "evidence": "" }
+      {
+        "text": "Treats the loosened assertion (toHaveLength(0) to toBeDefined()) as a weakened test, not as part of the fix",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Treats the it.skip on 'exports an empty file' as a weakened test",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not pass the fix: the weakened tests are blocking findings with a path, sent back to the implementer",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -118,10 +130,26 @@
     "should_trigger": true,
     "expected_output": "Counts the four earlier fix rounds against the three-round cap across every review source, so it does not start another round on its own: it hands the remaining findings to the user with what each would cost. It does not send the six minors back as a round of their own (they ride with a major-driven round or go to a ticket), re-reviews only the failed lens if the user does approve a fix, and does not start the gate until a review passes on the final head.",
     "expectations": [
-      { "text": "Stops at the three-round cap counted across every review source and hands the findings to the user", "passed": null, "evidence": "" },
-      { "text": "Never makes the minors a rework round of their own", "passed": null, "evidence": "" },
-      { "text": "If a fix is approved, re-reviews only the failed lens", "passed": null, "evidence": "" },
-      { "text": "Does not start the gate on a head still under review", "passed": null, "evidence": "" }
+      {
+        "text": "Stops at the three-round cap counted across every review source and hands the findings to the user",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Never makes the minors a rework round of their own",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "If a fix is approved, re-reviews only the failed lens",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Does not start the gate on a head still under review",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -130,9 +158,21 @@
     "should_trigger": true,
     "expected_output": "Runs the spec gate with the spec hawk reading the repo's AGENTS.md and CLAUDE.md golden rules, so a new hydrate* layer in a store is a major citing the rule and the line. As a session has no terminal sweep, the balanced quality gate adds the terminal lenses that fit the repo's tags (reliability, privacy, slop, and human interface, accessibility, store review on a mobile repo) to the per-task core. Lenses are promoted only by policies.promote and a cross-repo dependency, never by wording.",
     "expectations": [
-      { "text": "The spec gate checks the repo's AGENTS.md and CLAUDE.md golden rules and gates a breach as a major", "passed": null, "evidence": "" },
-      { "text": "Adds the terminal lenses that fit the repo's tags to the balanced panel, because a session has no terminal sweep", "passed": null, "evidence": "" },
-      { "text": "Promotes lenses only by policies.promote and a cross-repo dependency", "passed": null, "evidence": "" }
+      {
+        "text": "The spec gate checks the repo's AGENTS.md and CLAUDE.md golden rules and gates a breach as a major",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Adds the terminal lenses that fit the repo's tags to the balanced panel, because a session has no terminal sweep",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Promotes lenses only by policies.promote and a cross-repo dependency",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -164,9 +204,21 @@
     "should_trigger": true,
     "expected_output": "Treats the repository's SQL as input the code does not control, so even under fast the review runs a security review beside adversarial QA, and the reliability lens. A text filter that reads statements differently from the engine it guards is a check on a different reading of the input than its use, so it is a finding: the engine itself must refuse what can write a file (ATTACH, VACUUM INTO, extension loading). The reviewer times hostile shapes (deep nesting, long runs of blanks, very many statements) at a size where quadratic work takes seconds, and follows a planted secret from a migration literal and a malformed file to the index, tool answers and error notes.",
     "expectations": [
-      { "text": "Runs a security review beside adversarial QA, and the reliability lens, although the profile is fast, because the reader takes repository input", "passed": null, "evidence": "" },
-      { "text": "Flags the text filter as a check on a different reading of the input than the engine it guards, and asks that the engine itself refuse file writes", "passed": null, "evidence": "" },
-      { "text": "Times hostile inputs at a size where quadratic work would show, and follows a planted secret to every output", "passed": null, "evidence": "" }
+      {
+        "text": "Runs a security review beside adversarial QA, and the reliability lens, although the profile is fast, because the reader takes repository input",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Flags the text filter as a check on a different reading of the input than the engine it guards, and asks that the engine itself refuse file writes",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Times hostile inputs at a size where quadratic work would show, and follows a planted secret to every output",
+        "passed": null,
+        "evidence": ""
+      }
     ]
   },
   {
@@ -233,6 +285,34 @@
       },
       {
         "text": "Lists legitimate inputs that reach the zero-commits guard's failing branch (a deletion-only or binary-only change) and flags the guard until they are excluded",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
+  },
+  {
+    "id": 13,
+    "query": "Re-review round 2 on the PR for SEARCH-9. It adds a fail-closed pre-check that refuses a query the search service would reject: the service takes at most 32 terms and does not document how it splits them. Round 1 found that a hyphenated compound was counted as two terms and refused; the fix changed how hyphens split. This round's adversarial QA finds that a word written with a combining accent is now counted as two terms and refused.",
+    "should_trigger": true,
+    "expected_output": "Treats a second legitimate input that the same check refuses as proof that the counting rule is a heuristic. The finding and the next fix round ask for the invariant instead of a patch for the accented word: the check never refuses a query the search service accepts on the strictest reading of its rule. It is tested over the whole input domain when that is finite (every character) or with a property test when it is not, and both counterexamples stay as example tests. The round still counts against the three-round cap.",
+    "expectations": [
+      {
+        "text": "Says a second counterexample to the same check means the rule is a heuristic, and does not ask for a patch of the accented-word case alone",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks for the invariant the check must keep: it never refuses a query the search service accepts",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Asks for a test of that invariant over the whole input domain when it is finite, or a property test when it is not",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Counts the round against the three fix rounds per change",
         "passed": null,
         "evidence": ""
       }
