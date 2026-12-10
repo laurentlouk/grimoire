@@ -4518,7 +4518,10 @@ function outFacts(
   const classList = [...classes.values()].sort((a, b) => rank(a.severity) - rank(b.severity) || b.count - a.count || a.class.localeCompare(b.class))
   const overturnedList = result && Array.isArray(result.overturnedFindings) ? result.overturnedFindings.filter(isObjectish) : null
   const advisoryList = result && Array.isArray(result.advisoryNotes) ? result.advisoryNotes.filter(isObjectish) : null
-  const advisoryCount = advisoryList ? advisoryList.length : reviews.reduce((sum, r) => sum + (numOf(r.advisory) ?? 0), 0)
+  // With no result.json, the review events count the minor/nit findings: `advisory` before 0.100.0,
+  // when each was left for a person, `polish` since, when each buys a fix and few are left.
+  const advisoryCount = advisoryList ? advisoryList.length : reviews.reduce((sum, r) => sum + (numOf(r.polish ?? r.advisory) ?? 0), 0)
+  const polishJournal = !advisoryList && reviews.some((r) => r.polish !== undefined)
   for (const n of needsAttention) push('quality', 'needs-attention', { task: n.id, text: `${label(n.id)}: ${statusWords(n.status)}`, ...lastReason(n.id), from: n.from })
   const ungated = result
     ? listOfStrings(result.ungatedRepos).map((repo) => ({ repo, why: isObjectish(result.ungatedReasons) ? strOf(result.ungatedReasons[repo]) : null, from: RUN_FILES.result }))
@@ -4531,6 +4534,7 @@ function outFacts(
   }
   for (const c of classList) push('quality', 'finding-class', { text: c.class, detail: `${c.severity}, ${c.count} time${c.count === 1 ? '' : 's'}`, from: 'events' })
   if (advisoryList) for (const a of advisoryList) push('quality', 'advisory', { task: strOf(a.task), text: `${strOf(a.task) ?? 'The run'}: ${strOf(a.issue) ?? 'an advisory note'}`, detail: [strOf(a.persona), strOf(a.where)].filter(Boolean).join(' · ') || null, from: RUN_FILES.result })
+  else if (advisoryCount > 0 && polishJournal) push('quality', 'advisory', { text: `${advisoryCount} minor/nit finding${advisoryCount === 1 ? '' : 's'} raised`, missing: `${NO_RESULT}: which ones a fix cleared and which were left for a person is not on disk`, from: 'events' })
   else if (advisoryCount > 0) push('quality', 'advisory', { text: `${advisoryCount} advisory finding${advisoryCount === 1 ? '' : 's'}`, missing: `${NO_RESULT}: their texts are not on disk`, from: 'events' })
   if (!result) push('quality', 'no-result', { text: 'This run was not read back through the skill', missing: `${NO_RESULT}: what needs attention and the ungated repos come from the journal`, from: null })
 
@@ -4576,7 +4580,8 @@ function outFacts(
     const name = number ? `pull request #${number} of ${p.repo}` : `the pull request of ${p.repo}`
     push('call', p.draft ? 'read-draft' : 'merge-pr', { text: p.draft ? `Read the draft ${name}: its work is not gated yet` : `Review and merge ${name}`, detail: p.url, from: result ? RUN_FILES.result : 'events' })
   }
-  if (advisoryCount) push('call', 'triage', { text: `Triage ${theN(advisoryCount, 'advisory note', 'advisory notes')}`, from: advisoryList ? RUN_FILES.result : 'events' })
+  if (advisoryCount && polishJournal) push('call', 'triage', { text: advisoryCount === 1 ? 'Check whether the minor/nit finding was left for a person' : `Check which of the ${advisoryCount} minor/nit findings were left for a person`, from: 'events' })
+  else if (advisoryCount) push('call', 'triage', { text: `Triage ${theN(advisoryCount, 'advisory note', 'advisory notes')}`, from: advisoryList ? RUN_FILES.result : 'events' })
   if (!f.recap) push('call', 'recap', { text: 'Run the recap to see what drifted from the plan', missing: NO_RECAP, from: null })
 
   // ── what the folder lacks ──
@@ -7441,4 +7446,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0b455d68eac7536bdaa9852731829275fae2b9a4e88d0f195df3ef80e934a498 · body f2a04e0740743028daecc3871a7b6f17d739a425dba02bfeadf6b470cc23811e · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 f2aa2a607430c1e10fcd963d0ab9c5bb6ddb76bee5b1bc26833c21fd1d3fb660 · body b27326e87ef36e411053839176be4e99414566e2a36b06ae2d768e9d95d29ecd · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

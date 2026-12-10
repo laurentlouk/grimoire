@@ -190,6 +190,8 @@ const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x
   const guard = calls.find((c) => c.label.startsWith('guard:PROJ-900'))
   ok(!!guard && /diff bbbbbbb\.\.ccccccc/.test(guard.prompt) && /x\.ts:7/.test(guard.prompt), "the guard reads the fix's own diff and the minor it answered")
   ok(result.done.length === 1 && result.advisoryNotes.length === 0, 'landed, nothing left to triage')
+  const st = result.reviewStats
+  ok(st.polishRounds === 1 && st.polishFindings === 1 && st.gatingFindings === 0 && st.leftAtCap === 0 && st.followUps === 0, `reviewStats: one minor/nit-only round, one minor raised, none left (${JSON.stringify(st)})`)
 }
 
 // ══════════════ A3 · a minor in the SPEC stage is fixed and guard-checked too ══════════════
@@ -246,8 +248,11 @@ const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x
     })
   ok(calls.filter((c) => c.label.startsWith('fix:PROJ-900:quality')).length === 3, 'three fix rounds, the cap')
   ok(calls.filter((c) => c.label.startsWith('break-it:PROJ-900')).length === 4, 'each guard RE_REVIEW re-ran the lens')
+  ok(calls.filter((c) => c.label.startsWith('guard:PROJ-900')).length === 3, 'each of the three minor-only fixes was checked by the guard')
   ok(result.done.length === 1 && result.done[0].status === 'DONE', 'a minor left at the cap does not fail the task')
   ok(result.advisoryNotes.length === 1 && result.advisoryNotes[0].where === 'x.ts:7' && result.advisoryNotes[0].issue === 'the wording', 'the minor left at the cap goes to the user')
+  const st = result.reviewStats
+  ok(st.polishRounds === 3 && st.polishFindings === 4 && st.leftAtCap === 1 && st.gatingFindings === 0, `reviewStats: 3 minor-only rounds, the minor raised 4 times, 1 left at the cap (${JSON.stringify(st)})`)
 }
 
 // ══════════════ A6 · a minor on code the change does not touch is a follow-up, not a fix ══════════════
@@ -264,6 +269,58 @@ const GATE_OK = { status: 'DONE', summary: 'green', prUrl: 'https://github.com/x
   ok(result.done.length === 1, 'landed')
   ok(Array.isArray(result.followUps) && result.followUps.length === 1 && result.followUps[0].where === 'old/legacy.ts:40', 'it comes back as a follow-up to file in the tracker')
   ok(result.advisoryNotes.length === 0, 'and it is not parked as an advisory note')
+  ok(result.reviewStats.followUps === 1 && result.reviewStats.polishFindings === 0 && result.reviewStats.polishRounds === 0, `reviewStats: one follow-up, no polish (${JSON.stringify(result.reviewStats)})`)
+}
+
+// ══════════════ A6b · a blocker marked outside the change still gates, and is fixed ══════════════
+// outsideChange drops only a minor/nit: a blocker or major on old code the change relies on is fixed here.
+{
+  let round = 0
+  const { result, calls } = await run('A6b · major marked outsideChange → still gates, fixed, re-reviewed', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) return ++round === 1 ? V('FAIL', [{ severity: 'major', file: 'old/legacy.ts', line: 40, issue: 'the helper the change calls drops the last row', outsideChange: true }]) : V('PASS')
+      return V('PASS')
+    })
+  const fixes = calls.filter((c) => c.label.startsWith('fix:PROJ-900:quality'))
+  ok(fixes.length === 1 && /\[major · [^\]]+\] old\/legacy\.ts:40/.test(fixes[0].prompt), 'the major buys a fix carrying it')
+  ok(calls.filter((c) => c.label.startsWith('break-it:PROJ-900')).length === 2, 'and ends on a re-review')
+  ok(result.done.length === 1 && (result.followUps || []).length === 0 && result.reviewStats.gatingFindings === 1, 'landed once fixed; never a follow-up')
+}
+
+// ══════════════ A6c · a task that fails still files the follow-ups its review found ══════════════
+{
+  const { result } = await run('A6c · QUALITY_FAILED keeps its follow-ups for the tracker', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) return V('FAIL', [{ severity: 'major', file: 'x.ts', line: 1, issue: 'race' }, { severity: 'nit', file: 'old/legacy.ts', line: 40, issue: 'an old typo', outsideChange: true }])
+      return V('PASS')
+    }, { extraArgs: { maxReplans: 0 } })
+  ok(result.needsAttention.some((n) => n.id === 'PROJ-900' && n.status === 'QUALITY_FAILED'), 'the task failed its quality review')
+  ok((result.followUps || []).length === 1 && result.followUps[0].task === 'PROJ-900' && result.followUps[0].where === 'old/legacy.ts:40', `its follow-up still reaches the run's result (${JSON.stringify(result.followUps)})`)
+}
+
+// ══════════════ A6d · "N fixed" counts a minor once it is checked, not when the fix is sent ══════════════
+// A RE_REVIEW that brings the same minor back has not fixed it: it counts once a later round no longer returns it.
+{
+  let round = 0
+  const M1 = { severity: 'minor', file: 'x.ts', line: 7, issue: 'the wording' }
+  const M2 = { severity: 'nit', file: 'x.ts', line: 9, issue: 'a typo' }
+  const { result, logs } = await run('A6d · minor back after a RE_REVIEW → counted fixed only once it is gone', [APP_TASK],
+    (label) => {
+      if (label.startsWith('impl:')) return IMPL_OK
+      if (label.startsWith('fix:')) return FIX_OK
+      if (label.startsWith('guard:')) return { decision: 'RE_REVIEW', reason: 'not addressed yet' }
+      if (label.startsWith('gate:')) return GATE_OK
+      if (label.startsWith('break-it:PROJ-900')) { round++; return V('PASS', round === 1 ? [M1, M2] : round === 2 ? [M1] : []) }
+      return V('PASS')
+    })
+  ok(result.done.length === 1 && result.advisoryNotes.length === 0, 'landed, nothing left')
+  ok(logs.some((l) => /PROJ-900: quality PASS · 2 minor\/nit finding\(s\) fixed/.test(l)), `two distinct findings fixed, not three (${logs.filter((l) => /quality PASS/.test(l)).join(' | ')})`)
 }
 
 // ══════════════ A7 · a polish-only fix that could not be done goes to the user; it never fails reviewed code ══════════════

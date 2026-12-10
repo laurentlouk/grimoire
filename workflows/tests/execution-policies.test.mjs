@@ -200,6 +200,67 @@ const FIX = (head = 'bbbbbbb') => ({ status: 'DONE', summary: 'fixed', commits: 
   eq([result.done.length, result.policies.fast.passed, (result.advisoryNotes || []).length], [1, 1, 0], 'lands as a FAST pass, nothing left to triage')
 }
 
+// ── 9c. FAST: a minor/nit-only round the guard sends back gets ONE re-review of its lens, never STRICT ──
+// A minor never fails reviewed code: no escalation, no booked failure, whatever fast.onFail says.
+const MINOR = (issue = 'the error names the wrong flag') => ({ verdict: 'PASS', findings: [FINDING('minor', 'src/a.ts', issue)], summary: 'PASS' })
+{
+  const { result, labels } = await run('FAST: minor-only, guard RE_REVIEW → re-review of break-it is clean → lands, no STRICT', [S('PROJ-1', ['src/a.ts'])], by({
+    'break-it:PROJ-1': MINOR(),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': GUARD('RE_REVIEW'),
+    'break-it:PROJ-1#1': { verdict: 'PASS', findings: [], summary: 'PASS' },
+  }), { args: ARGS({ policy: 'fast' }) })
+  ok(labels.includes('break-it:PROJ-1#1') && !labels.includes('spec-hawk:PROJ-1#1'), 'one re-review, of the lens that returned the minor only')
+  ok(!labels.some((l) => l.includes('~strict')), 'no STRICT panel paid for a minor')
+  eq([result.done.length, result.policies.fast.escalated, result.policies.fast.failed, (result.advisoryNotes || []).length], [1, 0, 0, 0], 'lands, not escalated, not failed, nothing left')
+}
+{
+  const { result, labels } = await run('FAST: minor-only, guard RE_REVIEW → re-review finds the minor again → lands, the minor left for a person', [S('PROJ-1', ['src/a.ts'])], by({
+    'break-it:PROJ-1': MINOR(),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': GUARD('RE_REVIEW'),
+    'break-it:PROJ-1#1': MINOR(),
+  }), { args: ARGS({ policy: 'fast' }) })
+  ok(!labels.some((l) => l.includes('~strict')) && labels.filter((l) => l.startsWith('fix:')).length === 1, 'no STRICT, no second fix')
+  eq([result.done.length, (result.advisoryNotes || []).map((n) => n.where), result.reviewStats.leftAtCap], [1, ['src/a.ts:3'], 1], 'lands; the minor goes to the user')
+}
+{
+  const { result, labels } = await run("FAST onFail 'fail': a spec minor the guard sends back is never booked as a failure", [S('PROJ-1', ['src/a.ts'])], by({
+    'spec-hawk:PROJ-1': MINOR('the usage line misses the new flag'),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': GUARD('RE_REVIEW'),
+    'spec-hawk:PROJ-1#1': MINOR('the usage line misses the new flag'),
+  }), { args: ARGS({ policy: 'fast', maxReplans: 0, policies: { fast: { onFail: 'fail' } } }) })
+  ok(labels.includes('spec-hawk:PROJ-1#1') && !labels.includes('break-it:PROJ-1#1'), 'the spec lens alone is re-reviewed')
+  eq([result.done.map((d) => d.id), result.needsAttention.length, result.policies.fast.failed, (result.advisoryNotes || []).length], [['PROJ-1'], 0, 0, 1], 'lands, nothing booked, the minor left for a person')
+}
+{
+  const { result, labels } = await run('FAST: minor-only, the guard dies → lands with the minor left, no re-review', [S('PROJ-1', ['src/a.ts'])], by({
+    'break-it:PROJ-1': MINOR(),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': null,
+  }), { args: ARGS({ policy: 'fast' }) })
+  ok(!labels.includes('break-it:PROJ-1#1') && !labels.some((l) => l.includes('~strict')), 'no re-review, no STRICT')
+  eq([result.done.length, result.policies.fast.escalated, (result.advisoryNotes || []).length], [1, 0, 1], 'lands, the minor left for a person')
+}
+{
+  const { labels } = await run('FAST: minor-only, guard RE_REVIEW → the re-review finds a blocker → it gates as usual (STRICT)', [S('PROJ-1', ['src/a.ts'])], by({
+    'break-it:PROJ-1': MINOR(),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': GUARD('RE_REVIEW'),
+    'break-it:PROJ-1#1': VF(FINDING('blocker', 'tests/a.test.ts', 'test weakened: the empty case is skipped')),
+  }), { args: ARGS({ policy: 'fast' }) })
+  ok(labels.includes('break-it:PROJ-1~strict'), 'a blocker the re-review finds escalates to STRICT')
+}
+{
+  const { result, labels } = await run('FAST: minor-only fix BLOCKED → lands, the minor left for a person', [S('PROJ-1', ['src/a.ts'])], by({
+    'break-it:PROJ-1': MINOR(),
+    'fix:PROJ-1:fast#1': { status: 'BLOCKED', summary: 'the wording is a product call' },
+  }), { args: ARGS({ policy: 'fast' }) })
+  ok(!labels.some((l) => l.startsWith('guard:') || l.includes('~strict')), 'no guard, no STRICT')
+  eq([result.done.length, result.policies.fast.failed, (result.advisoryNotes || []).length], [1, 0, 1], 'lands, the minor left for a person')
+}
+
 // ── 10. FAST: the guard says RE_REVIEW → STRICT on the same head, never re-implemented ──
 {
   const { result, labels, calls } = await run('FAST: guard RE_REVIEW escalates to STRICT in place', [S('PROJ-1', ['src/a.ts'])], by({
@@ -252,6 +313,17 @@ const FIX = (head = 'bbbbbbb') => ({ status: 'DONE', summary: 'fixed', commits: 
   eq(result.done.map((d) => d.id), ['PROJ-3'], 'the independent task lands')
   ok(result.blocked.some((b) => b.id === 'PROJ-2'), 'its dependent never ran')
   eq(result.policies.fast.failed, 1, 'counted as a FAST failure')
+}
+
+// ── 12b. a FAST failure still files the follow-ups its review found outside the change ──
+{
+  const { result } = await run("onFail 'fail': the booked failure keeps its follow-ups", [S('PROJ-1', ['src/a.ts'])], by({
+    'spec-hawk:PROJ-1': VF(FINDING('major', 'src/a.ts', 'wrong field'), { ...FINDING('minor', 'src/old.ts', 'an old helper swallows its error'), outsideChange: true }),
+    'fix:PROJ-1:fast#1': FIX(),
+    'guard:PROJ-1:fast': GUARD('RE_REVIEW'),
+  }), { args: ARGS({ policy: 'fast', maxReplans: 0, policies: { fast: { onFail: 'fail' } } }) })
+  eq(result.needsAttention.map((n) => n.status), ['SPEC_FAILED'], 'booked SPEC_FAILED')
+  eq((result.followUps || []).map((n) => [n.task, n.where]), [['PROJ-1', 'src/old.ts:3']], 'its follow-up is still filed')
 }
 
 // ── 13. one DAG, three policies ──

@@ -1132,9 +1132,9 @@ Neither of these hydrates early:
 A run the start-up refuses has paid for this read-only hydration.
 
 **Harness findings in the terminal sweep.** The harness files are `grimoire.config.json`,
-`.claude/`, `AGENTS.md`, the memory and runs directories, and `docs/crystallize/`. A blocker
-or major the terminal sweep finds in one of them does not buy a fix round on the product
-branch. It is kept as an advisory note tagged `harness` and listed in crystallize's header,
+`.claude/`, `AGENTS.md`, the memory and runs directories, and `docs/crystallize/`. A finding
+the terminal sweep makes in one of them, of any severity, does not buy a fix round on the
+product branch. It is kept as an advisory note tagged `harness` and listed in crystallize's header,
 which fixes it in the harness PR. A per-task review still gates a task's own change to such a
 file.
 
@@ -2486,10 +2486,11 @@ policy is the owner's word, floors aside.
 
 **FAST, step by step.**
 
-1. After the precheck, `spec-hawk` and `break-it` judge the same head once. Gating findings are
+1. After the precheck, `spec-hawk` and `break-it` judge the same head once. Their findings are
    verified as everywhere else.
 2. None: the task lands.
-3. Otherwise ONE fix (`fix:<id>:fast#1`) carries every stage's gating findings, spec first.
+3. Otherwise ONE fix (`fix:<id>:fast#1`) carries every stage's findings, minors and nits
+   included, blockers and majors first, spec first.
 4. The guard alone checks it (`guard:<id>:fast`), running `repos[].check` in its own worktree when
    the repo sets one. A guard PASS lands the task.
 5. Anything else, a dead guard included, is a visible FAST failure (`fast` event, `then`), and the
@@ -2503,6 +2504,12 @@ policy is the owner's word, floors aside.
 With `policies.fast.onFail: 'fail'`, the task is booked `SPEC_FAILED` (a spec finding gated) or
 `QUALITY_FAILED` instead, for the replanner. An implementer that blocks during the FAST fix fails
 the same way, without escalating.
+
+A fix that carried only minors and nits never fails the task, nor escalates it:
+- the implementer blocks, or the guard dies: the task lands, the findings left for a person;
+- the guard says RE_REVIEW: the reviewers that raised them review the fixed head once
+  (`<persona>:<id>#1`). Only a blocker or major they find fails or escalates the task, as above.
+  Otherwise it lands, and what they still find is left for a person.
 
 **After the build, routed again (raise-only).** The router classified the declared files. Before
 the panel, the files the implementer changed are classified again.

@@ -138,7 +138,7 @@ Five reviewers each reading the entire branch was the largest single input cost 
 
 ## Harness files in the terminal sweep
 
-A blocker or major on a harness file (the loop's `grimoire.config.json`, `.claude/`, agent rosters, memory, run ledgers) is still worth reporting. But the run routes it to the harness PR instead of fixing it on the product branch. Report it as usual; do not raise its severity to force a product fix.
+A finding on a harness file, of any severity (the loop's `grimoire.config.json`, `.claude/`, agent rosters, memory, run ledgers) is still worth reporting. But the run routes it to the harness PR instead of fixing it on the product branch. Report it as usual; do not raise its severity to force a product fix.
 
 ## What to return
 

@@ -17,7 +17,7 @@ The drift check (`scripts/check-drift.mjs`) holds this file to the engine's cons
 | **Precheck** | yes | yes | yes |
 | **Per-task panel** | `spec-hawk` ∥ `break-it` | `spec-hawk` ∥ the repo's quality core | the repo's, plus `privacy`, `data-integrity` and/or `contract` promoted by the task's files (and a cross-repo dependency) |
 | **Verify findings** | yes | yes | yes |
-| **Fix rounds** | one, carrying every stage's gating findings (spec first) | up to `maxFixAttempts` per stage | up to `maxFixAttempts` per stage |
+| **Fix rounds** | one, carrying every stage's findings, minors and nits included (spec first) | up to `maxFixAttempts` per stage | up to `maxFixAttempts` per stage |
 | **After a fix** | the guard once, plus the repo's `check` command | the guard, then the panel again on RE_REVIEW | the same |
 | **On failure** | escalates to `strict` on the same head (`policies.fast.onFail: 'fail'` stops instead) | the replanner | the replanner |
 | **Terminal sweep, gate** | unchanged, per repo | unchanged | unchanged |
@@ -25,6 +25,7 @@ The drift check (`scripts/check-drift.mjs`) holds this file to the engine's cons
 How a FAST task fails and escalates:
 
 - **A blocked fix does not escalate.** An implementer that blocks (or needs context it cannot get) during the FAST fix fails the task as any blocked fix does. Escalation only follows a review outcome: a guard RE_REVIEW, a dead guard, a failing check.
+- **A minor never fails a FAST task.** A fix that carried only minors and nits never escalates. A guard RE_REVIEW on it buys one re-review of the reviewers that raised them; only a blocker or major they find fails or escalates the task. A dead guard or a blocked fix lands the task, the findings left for a person.
 - **A FAST failure is never silent.** It is journaled (`fast` event, `then: 'escalate'`) and counted in `result.policies.fast`.
 - **Escalation keeps the commits.** The strict panel judges the task's whole range, the fix round already spent counts against its budget, and nothing is re-implemented.
 

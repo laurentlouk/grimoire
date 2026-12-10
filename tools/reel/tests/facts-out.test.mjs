@@ -24,6 +24,7 @@ const ROUGH = '20261202-100000-ledger-rough'
 const ADDED = '20261203-110000-ledger-added'
 const OLD = '20261015-080000-ledger-old'
 const NO_RESULT = '20261016-080000-ledger-noresult'
+const POLISH = '20261210-080000-ledger-polish' // NO_RESULT's run, journaled by 0.100.0: review events count `polish`
 
 const NO_CAUSE = "no cause recorded: the run is older than the journal's causes (0.65.0)"
 const NO_RECAP = 'no recap: run change-review.mjs recap for this run'
@@ -436,6 +437,16 @@ test('a run with no result.json: run.json\'s summary and the events, and what is
     'Run the recap to see what drifted from the plan',
   ])
   assert.deepEqual(sceneOf(skeleton, 'call-1').items, itemsOf(facts, 'call').map((i) => i[2]))
+  assertCards(facts, skeleton, cards)
+})
+
+test('a 0.100.0 journal with no result.json: its review events count `polish`, raised and mostly fixed', async () => {
+  const { facts, skeleton, cards } = await factsOut(path.join(RUNS, POLISH))
+  // the minor/nit findings the reviews raised: read from `polish`, which replaced `advisory` in 0.100.0
+  assert.equal(facts.quality.advisory, 3)
+  // every one of them buys a fix now: the journal does not say which ones a person still has to look at
+  assert.deepEqual(itemsOf(facts, 'quality').find((i) => i[0] === 'advisory'), ['advisory', null, '3 minor/nit findings raised', 'no result.json: which ones a fix cleared and which were left for a person is not on disk'])
+  assert.ok(itemsOf(facts, 'call').map((i) => i[2]).includes('Check which of the 3 minor/nit findings were left for a person'))
   assertCards(facts, skeleton, cards)
 })
 

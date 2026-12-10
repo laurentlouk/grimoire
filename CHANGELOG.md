@@ -21,6 +21,15 @@ A review's minor and nit findings were recorded for a person and never fixed, so
 - **Briefs and roles:** `briefs/review.md`, `briefs/guard.md`, `briefs/verify.md`, `agents/reviewer.md`, `workflows/policies.md` (`fast` in a session), the personas' closing lines, `skills/unslop`, `skills/land`, `skills/orchestrate`, `workflows/README.md`.
 - **Tests:** `workflow-gates` A–A7 (a nit-only terminal FAIL fixed and guard-checked; a minor in a one-reviewer core and in the spec stage; a major and a nit in one fix; a minor left at the cap; a minor outside the change; a polish fix that could not be made), `execution-policies` 9b (FAST with only a minor and a nit), `harness-v06` V4 (a minor verified and overturned). Each failed on 0.102.0. `run-records-redaction` R6 now finds its minor masked where its fix round records it; `render-logs` prints `minor/nit` for the journal's count.
 - **Evals:** `review` evals 1, 3 and 6 now expect minors fixed; eval 15 is a passing review with three minors and a nit outside the change.
+- **From the PR's review:**
+  - A FAST round that carried only minors and nits never fails reviewed code. A guard RE_REVIEW buys one re-review of the reviewers that raised them, never STRICT. A blocker it finds gates as usual. A dead guard leaves the polish for the user, as a fix that could not be made does.
+  - A task that ends `SPEC_FAILED` or `QUALITY_FAILED` keeps the follow-ups its review found, so they still reach the result and the ledger. So does a FAST round that escalated.
+  - Polish left for a person is named in the draft PR body and the final one, under "Left for a person" (`briefs/gate.md`).
+  - "N minor/nit fixed" counts a finding once a guard passes its fix or a later round no longer returns it, not when the fix is sent. The end summary says the findings were "raised".
+  - The terminal sweep routes a finding on a harness file to crystallize whatever its severity. A minor there was left alone before; now that minors are fixed, it would have bought a fix on the product branch.
+  - `orchestrate` files the follow-ups right after the run, with no approval step, then comments on each repo's open PR naming them (orchestrate eval 17).
+  - `reel facts out` reads the journal's `polish` count when there is no `result.json`, and says which of those findings were left is not on disk.
+  - Tests: `execution-policies` 9c (six FAST cases) and 12b; `workflow-gates` A2, A5 and A6 assert `reviewStats` and A5 the guard count, A6b–A6d are new; `run-efficiency-v081` 5b2; `run-durability-delivery` D1b; a `facts-out` test on a new 0.100.0 journal fixture.
 
 ## 0.108.0 — The code-improvement report: Sigma's Design System flags layer breaks, look-alikes and unused components, and changes no code
 
