@@ -52,19 +52,54 @@ describe('settle', () => {
 })
 
 describe('settle on a slow device: by the screenshots taken, not by the clock alone', () => {
-  /** A device whose every screenshot takes `shotMs`: settle with the capture config's 150 ms, 10 s and 3 identical. */
-  const slow = (tags, shotMs) => {
+  /**
+   * A clock of its own: each wait is due at a time, and once everything settle runs is waiting, the
+   * earliest comes due. So a screenshot and the time left for it race as they would on a device.
+   */
+  const virtualClock = () => {
     let t = 0
+    let due = []
+    const tick = () => {
+      if (due.length === 0) return
+      const next = due.reduce((first, entry) => (entry.at < first.at ? entry : first))
+      due = due.filter((entry) => entry !== next)
+      t = next.at
+      next.resolve()
+    }
+    const after = (ms) => {
+      const entry = { at: t + ms }
+      const done = new Promise((resolve) => {
+        entry.resolve = resolve
+      })
+      due.push(entry)
+      setImmediate(tick)
+      return { done, cancel: () => (due = due.filter((other) => other !== entry)) }
+    }
+    return { now: () => t, after }
+  }
+
+  /**
+   * A device whose every screenshot takes `shotMs`, those from `hangsFrom` on never returning:
+   * settle with the capture config's 150 ms, 10 s and 3 identical. `timers` lists each wait settle
+   * set for a screenshot.
+   */
+  const slow = (tags, shotMs, { hangsFrom = Infinity, timers = [] } = {}) => {
+    const clock = virtualClock()
     const shots = [...tags]
+    let taken = 0
     return settle({
       screenshot: async () => {
-        t += shotMs
+        taken += 1
+        if (taken >= hangsFrom) return new Promise(() => {})
+        await clock.after(shotMs).done
         return png(shots.shift() ?? 'end')
       },
-      sleep: async (ms) => {
-        t += ms
+      sleep: (ms) => clock.after(ms).done,
+      now: clock.now,
+      timer: (ms) => {
+        timers.push(ms)
+        return clock.after(ms)
       },
-      now: () => t,
       intervalMs: 150,
       timeoutMs: 10000,
       identical: 3,
@@ -84,9 +119,16 @@ describe('settle on a slow device: by the screenshots taken, not by the clock al
     await assert.rejects(slow(['1', '2', '3', '4', '5', '6', '7'], 6000), { message: 'did not settle: 5 screenshots in 30600 ms without 3 identical in a row' })
   })
 
-  it('stops at 6 times the timeout, however few screenshots: a device that slow is not waited for', async () => {
-    // 25 s a screenshot: the third ends at 75 300 ms, past 60 000.
-    await assert.rejects(slow(['1', '2', '3', '4'], 25000), { message: 'did not settle: 3 screenshots in 75300 ms without 3 identical in a row' })
+  it('stops at 6 times the timeout, however few screenshots, a screenshot still running included: a device that slow is not waited for', async () => {
+    // 25 s a screenshot: the third, begun at 50 300 ms, would end at 75 300; it is cut at 60 000.
+    await assert.rejects(slow(['1', '2', '3', '4'], 25000), { message: 'did not settle: 2 screenshots in 60000 ms without 3 identical in a row' })
+  })
+
+  it('fails at 6 times the timeout when a screenshot call never returns, with the same message: the call is left behind', async () => {
+    const timers = []
+    // 1 s a screenshot; the third never returns. Each is given what is left of the 60 s.
+    await assert.rejects(slow(['1', '2'], 1000, { hangsFrom: 3, timers }), { message: 'did not settle: 2 screenshots in 60000 ms without 3 identical in a row' })
+    assert.deepEqual(timers, [60000, 58850, 57700])
   })
 
   it('fails a fast device on the clock as before: many screenshots, none 3 identical in a row', async () => {

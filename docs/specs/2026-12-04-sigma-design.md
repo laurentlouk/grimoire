@@ -252,7 +252,7 @@ Then, outside v1: comments, flows and motion (the reference project's S6 and S7)
 ## Edge cases and failure modes
 
 - **Non-deterministic screens** (clocks, random, animations, fonts loading late) never settle. The settle loop's timeout fails the state, naming it, as in the reference project's canvas. Replayed data and the frozen clock are the cure, not a looser threshold.
-- **A slow device takes few screenshots.** An emulator under load can take seconds per screenshot, too few in the timeout to see a still screen as still. So the timeout fails a state only once it has also taken the identical count plus two screenshots, and at six times the timeout however few it took. *(issue #228)*
+- **A slow device takes few screenshots.** An emulator under load can take seconds per screenshot, too few in the timeout to see a still screen as still. So the timeout fails a state only once it has also taken the identical count plus two screenshots, and at six times the timeout however few it took, a screenshot call still running included. Its message names the time elapsed, not the timeout. *(issue #228)*
 - **A recording goes stale** when the API changes. A replay miss fails the state, naming the request; the update re-records with consent.
 - **gRPC streams** (the RN app) are harder to record and replay than request/response. Slice 7 measured it: the stream's address is compiled into the native client, so there is no seam, and the screens that use it stay on Storybook states, the board saying so (D7).
 - **A route opened without what it needs** (a session) goes elsewhere, to sign-in. A route state is open only once the app shows the component its file exports by default; else it fails as `redirected`, naming it.
