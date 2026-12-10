@@ -105,15 +105,15 @@ test('an after still to draw is shown as its box, never outlined, its brief name
   const briefs = new Map([['home', '/hub/captures/shop/draw/home/index.json']])
   const { files, outcomes } = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main, mainFrom: 'main at 1a2b3c4', branch, picks: [pickOf('home'), pickOf('cart')], failed: [], briefs }], AT)
   assert.deepEqual(Object.fromEntries(outcomes), {
-    'shop/ios/home': { shown: true, before: 'changes/shop.home.before.dc.html', after: 'changes/shop.home.after.dc.html', w: 390, h: 844, outlined: [], toDraw: true, brief: '/hub/captures/shop/draw/home/index.json' },
-    'shop/ios/cart': { shown: true, before: null, after: 'changes/shop.cart.after.dc.html', w: 390, h: 844, outlined: [], toDraw: false, brief: null },
+    'shop/ios/home': { shown: true, before: 'changes/shop.home.before.dc.html', noBefore: null, after: 'changes/shop.home.after.dc.html', w: 390, h: 844, outlined: [], toDraw: true, brief: '/hub/captures/shop/draw/home/index.json' },
+    'shop/ios/cart': { shown: true, before: null, noBefore: 'main never drew it', after: 'changes/shop.cart.after.dc.html', w: 390, h: 844, outlined: [], toDraw: false, brief: null },
   })
   // both sides as they are: the box Sigma wrote, unmarked; main's own box is never a before
   assert.equal(files.get('shop.home.before.dc.html').toString('utf8'), home)
   assert.equal(files.get('shop.home.after.dc.html').toString('utf8'), homeToDraw)
   assert.equal(files.get('shop.cart.after.dc.html').toString('utf8'), cart)
   assert.equal(files.has('shop.cart.before.dc.html'), false)
-  assert.equal(noteOf(files), "Before: main at 1a2b3c4\nTo draw, by the model pass:\n- Title of home (ios): brief /hub/captures/shop/draw/home/index.json\nBefore not drawn:\n- Title of cart (ios): main's frame of it was never drawn: no before")
+  assert.equal(noteOf(files), "Before: main at 1a2b3c4\nTo draw, by the model pass:\n- Title of home (ios): brief /hub/captures/shop/draw/home/index.json\nNo before:\n- Title of cart (ios): main's frame of it was never drawn")
 
   // a frame with no brief, and briefs Sigma could not list: each says so
   const none = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main, mainFrom: 'main at 1a2b3c4', branch, picks: [pickOf('home')], failed: [], briefs: new Map([['home', null]]) }], AT)
@@ -133,7 +133,17 @@ test('a frame that shares its artboard (a sheet) is taken out alone, sized from 
       .replace(`data-props='{"$preview":{"width":390,"height":844}}'`, `data-props='{"$preview":{"width":390,"height":900}}'`)
   assert.equal(files.get('shop.list--b.before.dc.html').toString('utf8'), alone(list(row('Two'))))
   assert.equal(files.get('shop.list--b.after.dc.html').toString('utf8'), marked(alone(list(row('Two, edited'))), ['<div style="padding: 12px">Two, edited', '<div data-sigma-changed="changed" style="padding: 12px">Two, edited']))
-  assert.deepEqual(outcomes.get('shop/ios/list--b'), { shown: true, before: 'changes/shop.list--b.before.dc.html', after: 'changes/shop.list--b.after.dc.html', w: 390, h: 900, outlined: ['0.0.0'], toDraw: false, brief: null })
+  assert.deepEqual(outcomes.get('shop/ios/list--b'), { shown: true, before: 'changes/shop.list--b.before.dc.html', noBefore: null, after: 'changes/shop.list--b.after.dc.html', w: 390, h: 900, outlined: ['0.0.0'], toDraw: false, brief: null })
+
+  // main's canvas names an artboard that holds no frame of the state: no before, and the note says why
+  const unreadable = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main: app(sheet('')), mainFrom: 'main at 1a2b3c4', branch: app(after), picks: [pickOf('list--b')], failed: [] }], AT)
+  assert.deepEqual([unreadable.outcomes.get('shop/ios/list--b').before, unreadable.outcomes.get('shop/ios/list--b').noBefore], [null, 'unreadable on main'])
+  assert.equal(noteOf(unreadable.files), 'Before: main at 1a2b3c4\nNo before:\n- Title of list--b (ios): on main, its artboard screens/project/list.dc.html holds no frame of it')
+  // with main's canvas not read at all, and with no state of it on main: each says so in a few words
+  const notRead = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main: 'the hub has no main branch', branch: app(after), picks: [pickOf('list--b')], failed: [] }], AT)
+  assert.equal(notRead.outcomes.get('shop/ios/list--b').noBefore, "main's canvas not read")
+  const absent = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main: appFiles([]), mainFrom: 'main at 1a2b3c4', branch: app(after), picks: [pickOf('list--b'), pickOf('list--a', true)], failed: [] }], AT)
+  assert.deepEqual([absent.outcomes.get('shop/ios/list--b').noBefore, absent.outcomes.get('shop/ios/list--a').noBefore], ["not on main's canvas", 'none, a new screen'])
 
   // the canvas names an artboard that holds no frame of the state: left off, with why
   const lost = reel.changesCanvas([{ app: 'shop', rel: 'apps/shop/sigma', main: app(before), mainFrom: 'main at 1a2b3c4', branch: app(sheet('')), picks: [pickOf('list--b')], failed: [] }], AT)

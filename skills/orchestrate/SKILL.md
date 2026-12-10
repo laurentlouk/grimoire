@@ -463,7 +463,9 @@ Video out tells the run as a video, made from its files after the recap. Make it
      - `<folder>` is the feature's design folder: the picked variant's `docs/prototypes/<id>/<variant>.design/` for a factory run, else the spec's `.design/` folder beside it. When the feature has none, give `<workspace>/.grimoire/reels/<runId>-out/design`.
      - Facts out writes the changes canvas there, under `changes/`: main's drawing of each changed screen, from git, beside the branch's, with what changed outlined. The video's frames are drawn from it while it renders, then deleted.
      - The recapture leaves each changed screen's frame "to draw". Facts out prints a `reel: to draw:` line for each, with its brief, and shows it as a row.
-     - When it prints them, run the sigma skill's model pass on those frames: steps 2 and 3 of "The model pass", one subagent per frame, all in one message. Each gets the header and `skills/sigma/draw.md`, verbatim.
+     - When it prints them, run the sigma skill's model pass on those frames: steps 2 and 3 of "The model pass". The printed lines are its step 1's list.
+       - One subagent per frame, all in one message. Each gets the header and `skills/sigma/draw.md`, verbatim.
+       - Frames that share one artboard go to one subagent, in turn: two writers never share a file. That is a page past the file cap, drawn on one sheet.
      - Then run step 1 once more with `--drawn` added. It captures nothing: it reads what the recapture found, and shows each frame as drawn. A frame still to draw stays a row.
      - The recapture is a preview (`--preview`): at most a dozen states on one device, in minutes. The scenes follow its order.
      - What the preview reached and did not capture is one row. The gate captures it before merge.

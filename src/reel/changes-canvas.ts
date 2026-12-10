@@ -10,8 +10,8 @@
 // For each changed screen state of an app, on the platform its canvas draws:
 //   - before: main's frame, read from the app's canvas in git, byte for byte: at the hub's default
 //     branch (origin/HEAD, else origin/main, else main), never its checkout, which may be a feature
-//     branch or hold a canvas commit not merged yet. With none of them, or a frame main never drew,
-//     no before, and a note says why;
+//     branch or hold a canvas commit not merged yet. With none of them, a frame main never drew, or
+//     one its canvas cannot give, no before, and a note says why;
 //   - after: the branch's frame, as `sigma recapture` left the app's canvas in the hub's working tree:
 //     drawn (a model drew it, or its tree came back to one a model drew), or "to draw" with its brief
 //     while the session's model pass still has to draw it. The note names the brief;
@@ -63,11 +63,12 @@ export type CvAppInput = {
 }
 
 /**
- * What became of a state: shown (its artboards in changes/, the size of the after, the outlined
- * element paths, and whether its after is still to draw, with its brief), or why not.
+ * What became of a state: shown (its artboards in changes/, why it has no before when it has none,
+ * the size of the after, the outlined element paths, and whether its after is still to draw, with its
+ * brief), or why not. `noBefore` is a few words a label can carry: the page's note says the rest.
  */
 export type CvOutcome =
-  | { shown: true; before: string | null; after: string; w: number; h: number; outlined: string[]; toDraw: boolean; brief: string | null }
+  | { shown: true; before: string | null; noBefore: string | null; after: string; w: number; h: number; outlined: string[]; toDraw: boolean; brief: string | null }
   | { shown: false; kind: 'component' | 'not-shown'; why: string }
 
 /** The changes canvas: its files, and each pick's outcome by `<app>/<platform>/<id>`. */
@@ -398,7 +399,8 @@ function cvPathOf(el: CvEl, top: CvEl[]): string {
 
 /**
  * The after artboard with what changed since the before outlined: each changed or new element gets
- * `data-sigma-changed`, and the artboard's style draws the outline. Both are drawings a model made:
+ * `data-sigma-changed`, and the artboard's style draws the outline: in its helmet's first style, or
+ * in a helmet of its own when it has none (the render moves every helmet's styles to the head). Both are drawings a model made:
  * a frame still to draw is never given here. Returns the artboard and the outlined paths, in
  * document order, and whether a list too long to pair was compared whole.
  */
@@ -498,7 +500,7 @@ export function changesCanvas(apps: readonly CvAppInput[], { at, synced = null }
     const left: string[] = []
     const coarse: string[] = []
     const toDraw: string[] = []
-    const undrawn: string[] = []
+    const missing: string[] = []
     let y = 0
     for (const failed of input.failed) left.push(`- ${failed.title} (${failed.platform}): its capture failed: ${failed.why}`)
     for (const pick of input.picks) {
@@ -534,9 +536,13 @@ export function changesCanvas(apps: readonly CvAppInput[], { at, synced = null }
       const title = (branchIndex.boards[state.artboard.slice(CV_SCREENS.length + 1)]?.['title'] as string | undefined) ?? pick.title
       const was = main?.platform === pick.platform ? main.states.find((s) => s.id === pick.id && s.kind === 'screen' && s.artboard !== null) : undefined
       const before = was?.artboard && mainIndex ? cvSide(input.main as CvFiles, mainIndex, was.artboard, pick.id) : null
-      // main's frame a model never drew is no before: the dashed box says nothing of how it looked
-      if (before !== null && typeof before !== 'string' && before.toDraw) undrawn.push(`- ${title} (${pick.platform}): main's frame of it was never drawn: no before`)
+      // main's frame a model never drew is no before: the dashed box says nothing of how it looked. A
+      // frame main's canvas lists but cannot give is none either; each is noted, with why
+      if (before !== null && typeof before !== 'string' && before.toDraw) missing.push(`- ${title} (${pick.platform}): main's frame of it was never drawn`)
+      if (typeof before === 'string') missing.push(`- ${title} (${pick.platform}): on main, ${before}`)
       const shownBefore = before !== null && typeof before !== 'string' && !before.toDraw ? before : null
+      const noBefore =
+        shownBefore !== null ? null : typeof input.main === 'string' ? "main's canvas not read" : typeof before === 'string' ? 'unreadable on main' : before !== null ? 'main never drew it' : pick.isNew ? 'none, a new screen' : "not on main's canvas"
       let beforeName: string | null = null
       let outlined: string[] = []
       let afterHtml = after.html
@@ -567,14 +573,14 @@ export function changesCanvas(apps: readonly CvAppInput[], { at, synced = null }
       order.push(afterName)
       sidecar[afterName] = { role: beforeName === null && pick.isNew ? 'new' : 'changed', state: ref, route: null }
       shownHere = true
-      outcomes.set(key, { shown: true, before: beforeName === null ? null : `${CHANGES_DIR}/${beforeName}`, after: `${CHANGES_DIR}/${afterName}`, w: after.w, h: after.h, outlined, toDraw: after.toDraw, brief })
+      outcomes.set(key, { shown: true, before: beforeName === null ? null : `${CHANGES_DIR}/${beforeName}`, noBefore, after: `${CHANGES_DIR}/${afterName}`, w: after.w, h: after.h, outlined, toDraw: after.toDraw, brief })
       y += Math.max(after.h, shownBefore?.h ?? 0) + CV_GAP_Y
     }
     pages.push({ id: page, name: input.app })
     // where the before was read (a ref and its commit), or why there is none: each screen is then shown after only
     const whence = typeof input.main === 'string' ? [`No before: ${input.main}`] : input.mainFrom ? [`Before: ${input.mainFrom}`] : []
     const section = (heading: string, lines: string[]): string[] => (lines.length > 0 ? [heading, ...lines] : [])
-    const lines = [...whence, ...section('To draw, by the model pass:', toDraw), ...section('Before not drawn:', undrawn), ...section('Outlined whole:', coarse), ...section('Left off:', left)]
+    const lines = [...whence, ...section('To draw, by the model pass:', toDraw), ...section('No before:', missing), ...section('Outlined whole:', coarse), ...section('Left off:', left)]
     if (lines.length > 0) notes[`left-${page}`.slice(0, 40)] = { x: 0, y, w: 360, text: lines.join('\n'), page }
     // the systems the artboards link: the branch's, and main's beside it when it differs
     if (shownHere) {

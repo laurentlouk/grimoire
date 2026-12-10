@@ -177,7 +177,9 @@ async function screensOut({ hub = null, run = makeRun(), env = noEnv, beside = n
     assert.equal(drawnRun.code, 0, drawnRun.stderr)
   }
   const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
-  return { r, drawnRun, first, dir, root, lock, calls, changes: path.join(root, DESIGN, 'changes'), facts: read('facts.json'), skeleton: read('skeleton.json'), cards: read('cards.json') }
+  // the same call again: its arguments edited, its environment added to
+  const rerun = (edit = (a) => a, more = {}) => runCli(edit(args), { ...fullEnv, ...more })
+  return { r, drawnRun, first, rerun, dir, root, lock, calls, changes: path.join(root, DESIGN, 'changes'), facts: read('facts.json'), skeleton: read('skeleton.json'), cards: read('cards.json') }
 }
 const noEnv = () => ({})
 
@@ -285,8 +287,8 @@ test('after the model pass, --drawn: the changes canvas in the design folder, a 
     ['cannot-capture', 'watch: no screens', KIND_NONE],
   ])
   const items = facts.items.filter((i) => i.group === 'screens')
-  assert.deepEqual(items[0].screen, { app: 'shop', platform: 'ios', state: 'checkout--summary', title: 'Checkout · Summary', before: `${FROM_REEL}/${SUMMARY.before}`, after: `${FROM_REEL}/${SUMMARY.after}`, outlined: ['0.1.1', '0.2', '0.3.0'], isNew: false, clip: 'screens/66c572b45e87e16b.mp4', tall: false, scene: 'screens-shot-1' })
-  assert.deepEqual(items[1].screen, { app: 'shop', platform: 'ios', state: 'checkout--promo', title: 'Checkout · Promo code', before: null, after: `${FROM_REEL}/${PROMO}`, outlined: [], isNew: true, clip: null, tall: false, scene: 'screens-shot-2' })
+  assert.deepEqual(items[0].screen, { app: 'shop', platform: 'ios', state: 'checkout--summary', title: 'Checkout · Summary', before: `${FROM_REEL}/${SUMMARY.before}`, noBefore: null, after: `${FROM_REEL}/${SUMMARY.after}`, outlined: ['0.1.1', '0.2', '0.3.0'], isNew: false, clip: 'screens/66c572b45e87e16b.mp4', tall: false, scene: 'screens-shot-1' })
+  assert.deepEqual(items[1].screen, { app: 'shop', platform: 'ios', state: 'checkout--promo', title: 'Checkout · Promo code', before: null, noBefore: 'none, a new screen', after: `${FROM_REEL}/${PROMO}`, outlined: [], isNew: true, clip: null, tall: false, scene: 'screens-shot-2' })
   assert.deepEqual(items.slice(0, 2).map((i) => i.missing), [null, null])
   const record = path.join('sigma', 'captures', 'shop', 'recaptures', 'latest.json')
   assert.deepEqual(items.map((i) => i.from.endsWith(i.kind === 'cannot-capture' ? path.join(path.basename(hub), 'grimoire.config.json') : record)), Array(5).fill(true), items.map((i) => i.from).join('\n'))
@@ -381,14 +383,14 @@ test('after the model pass, --drawn: the changes canvas in the design folder, a 
   assert.deepEqual(readFileSync(path.join(dir, 'screens', '66c572b45e87e16b.mp4')), fixtureBytes(path.join('clips', '66c572b45e87e16b.mp4')))
 
   // Sigma: the preview's states first, then its recapture under the gate lock (this process's), released
-  // after; each facts out lists the frames still to draw, --drawn nothing else
+  // after; the list of frames to draw while some are, and nothing once the model pass drew them all
   const args = ['--hub', hub, '--app', 'shop']
   const since = ['--since', 'main', '--preview']
-  assert.deepEqual(callsOf(calls), [['states', ...args, ...since], ['recapture', ...args, ...since], ['to-draw', ...args, '--json'], ['to-draw', ...args, '--json']])
+  assert.deepEqual(callsOf(calls), [['states', ...args, ...since], ['recapture', ...args, ...since], ['to-draw', ...args, '--json']])
   assert.equal(calls[0].gate, null)
   assert.equal(calls[1].gate.pid, r.child.pid)
   assert.equal(calls[1].gate.hub, hub)
-  assert.equal(calls[3].gate, null)
+  assert.equal(calls[2].gate, null)
   assert.ok(!existsSync(lock), 'the gate lock is released')
 
   // with its words, the skeleton holds as a storyboard, its artboards found from it, in the scenes' order
@@ -399,6 +401,44 @@ test('after the model pass, --drawn: the changes canvas in the design folder, a 
     [['a', path.join(changes, SUMMARY.before)], ['b', path.join(changes, SUMMARY.after)]],
     [['b', path.join(changes, PROMO)]],
   ])
+})
+
+test("--drawn reads only its own recapture: another design folder's, or one a recapture ran after, is refused; Sigma's list failing and a clip gone are named", async () => {
+  const { hub } = makeHub()
+  const out = await screensOut({ hub, pass: false, env: () => ({ FAKE_SIGMA_TO_DRAW: 'error' }) })
+  const { root, dir, rerun } = out
+  const factsNow = () => readJson(path.join(dir, 'facts.json'))
+  // Sigma could not list the briefs: the rows and the lines say so, never "no brief"
+  const unknown = 'its brief is not known: sigma to-draw failed (exit 1): sigma to-draw: the hub has no sigma block'
+  assert.deepEqual(out.r.stderr.split('\n').filter((line) => line.startsWith('reel: to draw:')), [`reel: to draw: shop/checkout--summary (ios): ${unknown}`, `reel: to draw: shop/checkout--promo (ios): ${unknown}`])
+  assert.equal(out.facts.items.find((i) => i.text.startsWith('Checkout · Summary')).missing, `its frame is still to draw (${unknown}): run the model pass on it, then facts out again with --drawn`)
+
+  // another design folder than the recapture's: refused, nothing written for it
+  const design = path.join(root, DESIGN)
+  const elsewhere = path.join(root, 'docs', 'specs', 'other.design')
+  const foreign = await rerun((a) => [...a.map((x) => (x === design ? elsewhere : x)), '--drawn'])
+  assert.equal(foreign.code, 0, foreign.stderr)
+  assert.deepEqual(screensOf(factsNow()), [['not-read', 'No before and after', `the last facts out with --sigma here was for ${hub} and ${design}: run it without --drawn for this one first`]])
+  assert.ok(!existsSync(path.join(elsewhere, 'changes')))
+
+  // a recapture ran since the one recorded: refused
+  const recordFile = path.join(hub, 'sigma', 'captures', 'shop', 'recaptures', 'latest.json')
+  const recorded = readJson(recordFile)
+  writeFileSync(recordFile, JSON.stringify({ ...recorded, at: '2099-01-01T00:00:00.000Z' }))
+  const later = await rerun((a) => [...a, '--drawn'])
+  assert.equal(later.code, 0, later.stderr)
+  assert.deepEqual(screensOf(factsNow()), [['not-read', 'No before and after', `a recapture ran since the one facts out recorded (${path.join(realpathSync(hub), 'sigma', 'captures', 'shop', 'recaptures', 'latest.json')}, at 2099-01-01T00:00:00.000Z, not ${recorded.at}): run facts out without --drawn first`]])
+  writeFileSync(recordFile, JSON.stringify(recorded))
+
+  // the model pass drew the frames, and the summary's clip went meanwhile: its scene plays none, and the log says why
+  rmSync(path.join(hub, 'sigma', 'captures', 'shop', 'clips', '66c572b45e87e16b.mp4'))
+  assert.deepEqual(modelPass(hub), ['checkout--promo.dc.html', 'checkout--summary.dc.html'])
+  const drawn = await rerun((a) => [...a, '--drawn'])
+  assert.equal(drawn.code, 0, drawn.stderr)
+  assert.match(drawn.stderr, /reel: the clip of Checkout · Summary \(shop, ios\) could not be copied beside the reel: ENOENT/)
+  const summary = factsNow().items.find((i) => i.text.startsWith('Checkout · Summary'))
+  assert.deepEqual([summary.missing, summary.screen.clip, summary.screen.outlined], [null, null, ['0.1.1', '0.2', '0.3.0']])
+  assert.deepEqual(chapterOf(readJson(path.join(dir, 'skeleton.json'))).map((scene) => scene.id), ['screens-shot-1', 'screens-shot-2', 'screens-1'])
 })
 
 test("a preview: the scenes follow its order, and what it reached and left to the gate is one row", async () => {
@@ -470,6 +510,19 @@ test("no earlier tree is not a new state; a component's own story, no app canvas
   assert.equal(readJson(path.join(own.changes, 'canvas.json')).notes['left-shop'].text, `Before: main at ${shortSha(ownHub, 'main')}\nLeft off:\n- Cart · Full (ios): its capture failed: ${FAILED_WHY}\n- Pill · Primary (ios): ${why}`)
   assert.deepEqual(chapterOf(own.skeleton).filter((s) => s.kind === 'stills').map((s) => s.id), ['screens-shot-1', 'screens-shot-2'])
   assert.deepEqual(chapterOf(own.skeleton).at(-1).rows.find((row) => row.text === 'Pill · Primary (shop, ios)').mark, 'other')
+
+  // main's frame of the summary is still to draw: no before, named on the label and in the note
+  const undrawnHub = makeHub()
+  const mainSummary = path.join(undrawnHub.hub, 'sigma', 'design', 'shop', 'screens', 'project', 'checkout--summary.dc.html')
+  writeFileSync(mainSummary, canvasText('branch', 'checkout--summary.dc.html'))
+  git(undrawnHub.hub, 'commit', '-q', '-am', "main's summary to draw")
+  const undrawn = await screensOut({ hub: undrawnHub.hub })
+  assert.deepEqual(chapterOf(undrawn.skeleton)[0].a, { label: 'Before: main never drew it' })
+  assert.equal(readJson(path.join(undrawn.changes, 'canvas.json')).notes['left-shop'].text, `Before: main at ${shortSha(undrawnHub.hub, 'main')}
+No before:
+- Checkout · Summary (ios): main's frame of it was never drawn
+Left off:
+- Cart · Full (ios): its capture failed: ${FAILED_WHY}`)
 
   // main holds no app canvas: each screen is drawn after only; the hub's app canvas gone: nothing is drawn
   const bare = await screensOut({ hub: makeHub({ canvas: false }).hub })

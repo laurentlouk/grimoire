@@ -3223,8 +3223,8 @@ const CHANGES_DIR = 'changes'
 // For each changed screen state of an app, on the platform its canvas draws:
 //   - before: main's frame, read from the app's canvas in git, byte for byte: at the hub's default
 //     branch (origin/HEAD, else origin/main, else main), never its checkout, which may be a feature
-//     branch or hold a canvas commit not merged yet. With none of them, or a frame main never drew,
-//     no before, and a note says why;
+//     branch or hold a canvas commit not merged yet. With none of them, a frame main never drew, or
+//     one its canvas cannot give, no before, and a note says why;
 //   - after: the branch's frame, as `sigma recapture` left the app's canvas in the hub's working tree:
 //     drawn (a model drew it, or its tree came back to one a model drew), or "to draw" with its brief
 //     while the session's model pass still has to draw it. The note names the brief;
@@ -3569,7 +3569,8 @@ function cvPathOf(el, top) {
 
 /**
  * The after artboard with what changed since the before outlined: each changed or new element gets
- * `data-sigma-changed`, and the artboard's style draws the outline. Both are drawings a model made:
+ * `data-sigma-changed`, and the artboard's style draws the outline: in its helmet's first style, or
+ * in a helmet of its own when it has none (the render moves every helmet's styles to the head). Both are drawings a model made:
  * a frame still to draw is never given here. Returns the artboard and the outlined paths, in
  * document order, and whether a list too long to pair was compared whole.
  */
@@ -3666,7 +3667,7 @@ function changesCanvas(apps, { at, synced = null }) {
     const left = []
     const coarse = []
     const toDraw = []
-    const undrawn = []
+    const missing = []
     let y = 0
     for (const failed of input.failed) left.push(`- ${failed.title} (${failed.platform}): its capture failed: ${failed.why}`)
     for (const pick of input.picks) {
@@ -3702,9 +3703,13 @@ function changesCanvas(apps, { at, synced = null }) {
       const title = (branchIndex.boards[state.artboard.slice(CV_SCREENS.length + 1)]?.['title']) ?? pick.title
       const was = main?.platform === pick.platform ? main.states.find((s) => s.id === pick.id && s.kind === 'screen' && s.artboard !== null) : undefined
       const before = was?.artboard && mainIndex ? cvSide(input.main, mainIndex, was.artboard, pick.id) : null
-      // main's frame a model never drew is no before: the dashed box says nothing of how it looked
-      if (before !== null && typeof before !== 'string' && before.toDraw) undrawn.push(`- ${title} (${pick.platform}): main's frame of it was never drawn: no before`)
+      // main's frame a model never drew is no before: the dashed box says nothing of how it looked. A
+      // frame main's canvas lists but cannot give is none either; each is noted, with why
+      if (before !== null && typeof before !== 'string' && before.toDraw) missing.push(`- ${title} (${pick.platform}): main's frame of it was never drawn`)
+      if (typeof before === 'string') missing.push(`- ${title} (${pick.platform}): on main, ${before}`)
       const shownBefore = before !== null && typeof before !== 'string' && !before.toDraw ? before : null
+      const noBefore =
+        shownBefore !== null ? null : typeof input.main === 'string' ? "main's canvas not read" : typeof before === 'string' ? 'unreadable on main' : before !== null ? 'main never drew it' : pick.isNew ? 'none, a new screen' : "not on main's canvas"
       let beforeName = null
       let outlined = []
       let afterHtml = after.html
@@ -3735,14 +3740,14 @@ function changesCanvas(apps, { at, synced = null }) {
       order.push(afterName)
       sidecar[afterName] = { role: beforeName === null && pick.isNew ? 'new' : 'changed', state: ref, route: null }
       shownHere = true
-      outcomes.set(key, { shown: true, before: beforeName === null ? null : `${CHANGES_DIR}/${beforeName}`, after: `${CHANGES_DIR}/${afterName}`, w: after.w, h: after.h, outlined, toDraw: after.toDraw, brief })
+      outcomes.set(key, { shown: true, before: beforeName === null ? null : `${CHANGES_DIR}/${beforeName}`, noBefore, after: `${CHANGES_DIR}/${afterName}`, w: after.w, h: after.h, outlined, toDraw: after.toDraw, brief })
       y += Math.max(after.h, shownBefore?.h ?? 0) + CV_GAP_Y
     }
     pages.push({ id: page, name: input.app })
     // where the before was read (a ref and its commit), or why there is none: each screen is then shown after only
     const whence = typeof input.main === 'string' ? [`No before: ${input.main}`] : input.mainFrom ? [`Before: ${input.mainFrom}`] : []
     const section = (heading, lines) => (lines.length > 0 ? [heading, ...lines] : [])
-    const lines = [...whence, ...section('To draw, by the model pass:', toDraw), ...section('Before not drawn:', undrawn), ...section('Outlined whole:', coarse), ...section('Left off:', left)]
+    const lines = [...whence, ...section('To draw, by the model pass:', toDraw), ...section('No before:', missing), ...section('Outlined whole:', coarse), ...section('Left off:', left)]
     if (lines.length > 0) notes[`left-${page}`.slice(0, 40)] = { x: 0, y, w: 360, text: lines.join('\n'), page }
     // the systems the artboards link: the branch's, and main's beside it when it differs
     if (shownHere) {
@@ -4618,11 +4623,20 @@ const sigmaImageOf = (v) => {
 /** A path from the reel's folder, with `/`. */
 const sigmaFromReel = (reelDir, file) => relative(reelDir, file).split(sep).join('/')
 
-/** The pass kept beside the reel, for this hub and design folder; null when there is none, or another's. */
-function sigmaPassOf(reelDir, hub, design) {
+/**
+ * The pass kept beside the reel, for this hub and design folder; or why it cannot be read: there is
+ * none, it is another hub's or design folder's, or a recapture ran since (its record is newer).
+ */
+function sigmaPassOf(reelDir, hub, design, root) {
   const raw = readJsonObject(join(reelDir, SIGMA_PASS_FILE))
-  if (raw === null || raw.version !== 1 || raw.hub !== hub || raw.design !== design || !Array.isArray(raw.items) || !Array.isArray(raw.waiting) || !Array.isArray(raw.apps)) return null
-  return raw
+  if (raw === null || raw.version !== 1 || !Array.isArray(raw.items) || !Array.isArray(raw.waiting) || !Array.isArray(raw.apps)) return SIGMA_NO_PASS
+  if (raw.hub !== hub || raw.design !== design) return `the last facts out with --sigma here was for ${sigmaString(raw.hub) ?? 'another hub'} and ${sigmaString(raw.design) ?? 'another design folder'}: run it without --drawn for this one first`
+  const pass = raw
+  for (const app of pass.apps) {
+    const at = sigmaString(readJsonObject(app.record)?.at)
+    if (at !== app.recordAt) return `a recapture ran since the one facts out recorded (${shownPath(app.record, root)}, at ${at ?? 'no time'}, not ${app.recordAt}): run facts out without --drawn first`
+  }
+  return pass
 }
 
 /**
@@ -4673,9 +4687,10 @@ async function sigmaScreens({
   const cli = sigmaString(env.REEL_SIGMA) ?? SIGMA_CLI
   const screens = join(reelDir, 'screens')
   // --drawn: what the last recapture found, and the frames as the model pass drew them since
-  if (drawn && design !== null) {
-    const pass = sigmaPassOf(reelDir, hub, design)
-    if (pass === null) return unread(SIGMA_NO_PASS, null)
+  if (drawn) {
+    if (design === null) return unread(SIGMA_NO_DESIGN, null)
+    const pass = sigmaPassOf(reelDir, hub, design, root)
+    if (typeof pass === 'string') return unread(pass, null)
     const items = pass.items
     const waiting = pass.waiting.flatMap((w) => (items[w.at] ? [{ item: items[w.at], key: w.key, pick: w.pick, clip: w.clip }] : []))
     return sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log, out: items, waiting, apps: pass.apps })
@@ -4692,6 +4707,8 @@ async function sigmaScreens({
   const designRel = (sigmaString(block.design) ?? SIGMA_DESIGN_DEFAULT).replace(/\/+$/, '')
 
   const base = sigmaBaseOf(folder.recap)
+  // an older pass never stands for this run: a run that stops before its canvas leaves none
+  rmSync(join(reelDir, SIGMA_PASS_FILE), { force: true })
   try {
     rmSync(screens, { recursive: true, force: true })
   } catch {
@@ -4874,7 +4891,7 @@ async function sigmaScreens({
         out.push(item('preview-left', `${app.name}: ${sigmaCount(left.length, 'more state')} reached, not captured again`, { detail: `the gate captures them before merge: a preview takes ${cap}${on === null ? '' : `, on ${on}`}. Left: ${named}`, from }))
       }
       renders()
-      if (picks.length > 0) passApps.push({ app: app.name, rel: `${designRel}/${app.name}`, picks, failed })
+      if (picks.length > 0) passApps.push({ app: app.name, rel: `${designRel}/${app.name}`, picks, failed, record: recordFile, recordAt: at })
     }
   } finally {
     gate?.release()
@@ -4904,12 +4921,17 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
   }
   // main's canvas from git, the branch's as the recapture left it, and the briefs of its frames still to draw
   const canvasApps = []
+  const unlisted = new Map() // why Sigma could not list an app's briefs
   for (const app of apps) {
     const main = cvFromGit(hub, app.rel)
-    // each brief as the chapter names a file: from the root when it lies inside it
-    const listed = await sigmaBriefs(cli, hub, app.app, env)
+    const branch = cvFromTree(join(hub, ...app.rel.split('/')))
+    // Sigma lists the briefs only when a frame is still to draw; each as the chapter names a file:
+    // from the root when it lies inside it
+    const waits = [...branch].some(([file, bytes]) => file.endsWith('.dc.html') && bytes.includes(CV_TO_DRAW))
+    const listed = waits ? await sigmaBriefs(cli, hub, app.app, env) : new Map()
+    if (typeof listed === 'string') unlisted.set(app.app, listed)
     const briefs = typeof listed === 'string' ? listed : new Map([...listed].map(([state, brief]) => [state, brief === null ? null : shownPath(brief, root)]))
-    canvasApps.push({ ...app, main: typeof main === 'string' ? main : main.files, mainFrom: typeof main === 'string' ? null : main.from, branch: cvFromTree(join(hub, ...app.rel.split('/'))), briefs })
+    canvasApps.push({ ...app, main: typeof main === 'string' ? main : main.files, mainFrom: typeof main === 'string' ? null : main.from, branch, briefs })
   }
   const dir = join(design, CHANGES_DIR)
   // a run killed mid-write left the canvas beside its place: put right first, so its publish record is read
@@ -4946,7 +4968,8 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
     }
     // a frame still to draw shows nothing of the change: a row, until the model pass draws it
     if (outcome.toDraw) {
-      const brief = outcome.brief === null ? 'no brief: run sigma init again, or capture the state' : `brief ${outcome.brief}`
+      const why = unlisted.get(w.key.slice(0, w.key.indexOf('/')))
+      const brief = outcome.brief !== null ? `brief ${outcome.brief}` : why !== undefined ? `its brief is not known: ${why}` : 'no brief: run sigma init again, or capture the state'
       w.item.missing = `its frame is still to draw (${brief}): run the model pass on it, then facts out again with --drawn`
       toDraw.push(`reel: to draw: ${w.key.slice(0, w.key.indexOf('/'))}/${w.pick.id} (${w.pick.platform}): ${brief}`)
       continue
@@ -4965,7 +4988,7 @@ async function sigmaCanvas({ hub, design, root, reelDir, screens, cli, env, log,
     if (outlined > 0) w.item.detail = `${w.item.detail ?? ''}; ${sigmaCount(outlined, 'element')} outlined`
     shots += 1
     const fromReel = (file) => sigmaFromReel(reelDir, join(design, ...file.split('/')))
-    w.item.screen = { app: w.key.slice(0, w.key.indexOf('/')), platform: w.pick.platform, state: w.pick.id, title: w.pick.title, before: outcome.before === null ? null : fromReel(outcome.before), after: fromReel(outcome.after), outlined: outcome.outlined, isNew: w.pick.isNew, clip, tall: outcome.h > outcome.w * STILLS_PAN_RATIO, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null }
+    w.item.screen = { app: w.key.slice(0, w.key.indexOf('/')), platform: w.pick.platform, state: w.pick.id, title: w.pick.title, before: outcome.before === null ? null : fromReel(outcome.before), noBefore: outcome.noBefore, after: fromReel(outcome.after), outlined: outcome.outlined, isNew: w.pick.isNew, clip, tall: outcome.h > outcome.w * STILLS_PAN_RATIO, scene: shots <= SIGMA_SHOTS ? `screens-shot-${shots}` : null }
   }
   // the frames the session's model pass draws, then --drawn shows
   if (toDraw.length > 0) for (const line of [...toDraw, `reel: draw ${toDraw.length === 1 ? 'it' : 'them'} with the sigma skill's model pass, then run facts out again with --drawn: it captures nothing, and shows the frames as drawn`]) log(line)
@@ -4982,7 +5005,7 @@ function sigmaScenes(items, persona, placed) {
     const s = i.screen
     if (!s || s.scene === null) return []
     placed[i.id] = s.scene
-    const empty = s.isNew ? 'Before: none, a new screen' : "Before: not on main's canvas"
+    const empty = `Before: ${s.noBefore ?? (s.isNew ? 'none, a new screen' : "not on main's canvas")}`
     const stills = { kind: 'stills', id: s.scene, ...words, a: s.before ? { label: 'Before', canvas: s.before } : { label: empty }, b: { label: 'After', canvas: s.after }, ...(s.tall ? { hold: SIGMA_PAN_HOLD } : {}) }
     return s.clip ? [stills, { kind: 'clip', id: s.scene.replace('-shot-', '-motion-'), ...words, clip: s.clip }] : [stills]
   })
@@ -9097,4 +9120,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 7ead876383496d2ce87881777ac554009fb01ed8e63102988102386d94ae3bb3 · body 4b4e9f132c3e8aa3bbc71f40420c3cf69d6e3457a63233eba0e8a2ed26dbefd7 · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 1b2ed2d16c408e08585e9e274103c6ec36083abf68ea075a071d513e105156fa · body f81c2eff7e7b8d0d19c4425ce4e7d922229d6542102b911d4a4303c56286cbdc · from src/reel/held.ts src/reel/chrome.ts src/reel/types.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/design/changes-dir.ts src/reel/changes-canvas.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
