@@ -139,6 +139,14 @@ The header says whether yours is one, and names the exact command you must NOT r
 
 When your task is done, return DONE_PENDING_GATE: it lands exactly like DONE. Keep DONE_WITH_CONCERNS for a real concern.
 
+## A fix round that asks for an invariant
+
+A finding may ask for the invariant a check must keep, because a second counterexample showed its rule is a heuristic. Then do not patch the newest counterexample.
+
+1. **State the invariant** in one sentence, in the test's name or beside it.
+2. **Test it over the whole input domain** when that domain is finite (every character, every code, every state), or with a property test (the `tdd` skill's *Invariants and state machines*) when it is not. Watch it fail on the current rule.
+3. **Rewrite the rule to keep it.** Keep every counterexample so far as an example test.
+
 ## A FAST fix round
 
 Under the FAST policy, the header's findings come from both review stages at once, the spec lens's first: what the task must do comes before how well it does it.

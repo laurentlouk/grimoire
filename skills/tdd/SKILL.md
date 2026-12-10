@@ -35,6 +35,11 @@ Sometimes the code models what another tool writes or an engine stores: a genera
 
 Reading about the tool is not running it. Readers written from the tool's documented behaviour reported false conflicts on schemas the tools themselves had generated in sync.
 
+A check that mirrors another system's rule (a limit, a tokenizer, a validator whose rule is not documented) holds an invariant: it never refuses an input that system accepts.
+
+- Test that invariant over the whole input domain when it is finite (every character, every status code), or with a property test when it is not.
+- Once two counterexamples have each been patched, stop patching. State the invariant, test it, and keep the counterexamples as example tests.
+
 ### When the defect was found on real code
 
 The failing test copies the real case's shape: its chain of calls, its wrappers, its patterns, its sizes. A shortened case can pass while the real one still fails.

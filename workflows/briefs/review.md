@@ -88,6 +88,20 @@ The names:
 - `dead-code` · `missing-test` · `weakened-test` · `silenced-check` · `workaround-comment`
 - `phased-out-pattern` · `missing-property-test`
 
+## A second counterexample to one check
+
+Only on a re-review, when your header has "This round re-reviews a fix". The previous round gated on a legitimate input that a check got wrong, and you find another one the same check gets wrong. Then the check's rule is a heuristic, and a patch for your example buys only the next one.
+
+From round 3 on, your header lists only the previous round's findings: a finding counts as a repeat when the previous round's finding on the same check was already written as an invariant ask.
+
+Write that finding to ask for the invariant, not for a patch:
+
+- the invariant the check must keep, in one sentence (for a check that mirrors another system's rule: it never refuses what that system accepts);
+- a test of it over the whole input domain when that domain is finite, or a property test when it is not;
+- every counterexample so far kept as an example test.
+
+Its severity is the first finding's, and its `class` is the same.
+
 ## Silenced checks, workaround comments, retired patterns
 
 When your header has a "Silenced checks and workaround comments" section, run it once and judge each line.
