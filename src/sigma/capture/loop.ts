@@ -78,6 +78,18 @@ const SELECT_TIMEOUT = /did not render in time/
 const SELECT_ATTEMPTS = 2
 const SELECT_RETRY_MS = 2000
 
+/** The control server's answer when the app did not render a story in time (its 408): the app may be hung on an earlier one. */
+export const isRenderTimeout = (message: string): boolean => SELECT_TIMEOUT.test(message)
+
+/** The story was never on screen: its select timed out, both times asked. */
+const isUnrendered = (result: StoryResult): boolean => result.failure?.class === 'timeout' && isRenderTimeout(result.failure.reason)
+
+/**
+ * Stories in a row that never render before the app is taken as hung on one of them, not as slow:
+ * it is relaunched, and the last one captured again. One alone is left to the end-of-run retry.
+ */
+const HUNG_AFTER = 2
+
 const baseResult = (entry: CaptureStory, deps: CaptureDeps): Omit<StoryResult, 'status' | 'durationMs'> => ({
   id: entry.id,
   title: entry.title,
@@ -123,7 +135,7 @@ const captureStory = async (entry: CaptureStory, deps: CaptureDeps, previous: St
     } catch (error) {
       if (error instanceof StateFailedError) return failed(entry, deps, elapsed(), error.failureClass, error.message)
       const message = error instanceof Error ? error.message : String(error)
-      if (!SELECT_TIMEOUT.test(message)) throw error
+      if (!isRenderTimeout(message)) throw error
       if (attempt >= SELECT_ATTEMPTS) return failed(entry, deps, elapsed(), 'timeout', message)
       await deps.sleep(SELECT_RETRY_MS)
     }
@@ -244,7 +256,9 @@ const MAX_FAILED_RETRIES_IN_A_ROW = 5
 
 /**
  * Captures every story on one device, in id order, journalling each result as it is made so a
- * stopped run resumes where it left off. A story that failed as a slow or loaded device fails
+ * stopped run resumes where it left off. A story that never renders can leave the app hung, so
+ * every story after it would time out too: once HUNG_AFTER stories in a row do not render, the app
+ * is relaunched and the last one captured again. A story that failed as a slow or loaded device fails
  * (RETRIED_AT_END) is captured once more at the end of the run, on its own: the app relaunched
  * before it, unless the story retried just before it was captured. Once several retries in a row
  * fail (MAX_FAILED_RETRIES_IN_A_ROW), the rest are left failed.
@@ -260,6 +274,8 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
 
   const results: StoryResult[] = []
   let silent = 0
+  // Stories in a row whose select timed out: the app may be hung (HUNG_AFTER).
+  let unrendered = 0
   const streak: StoryResult[] = []
   // What the journal held of each story from this code before the run (`--again` compares with it).
   const before = new Map<string, StoryResult | null>()
@@ -285,13 +301,15 @@ export const captureAll = async (deps: CaptureDeps): Promise<StoryResult[]> => {
     } else {
       if (deps.recover && deps.restartEvery && index > 0 && index % deps.restartEvery === 0) await deps.recover()
       result = await captureStory(entry, deps, sameVersion)
-      if (deps.recover && needsRecovery(result)) {
-        // The app stopped answering, or a story threw and may have left an error over the
-        // screen: relaunch, and try the story once more.
+      if (deps.recover && (needsRecovery(result) || (isUnrendered(result) && unrendered + 1 >= HUNG_AFTER))) {
+        // The app stopped answering, a story threw and may have left an error over the screen, or
+        // stories in a row never rendered (the app is hung on one): relaunch, and try the story
+        // once more. One that throws or does not render again leaves the next story a fresh app.
         await deps.recover()
         result = await captureStory(entry, deps, sameVersion)
-        if (result.failure?.class === 'threw') await deps.recover()
-      }
+        if (result.failure?.class === 'threw' || isUnrendered(result)) await deps.recover()
+        unrendered = 0
+      } else unrendered = isUnrendered(result) ? unrendered + 1 : 0
       // A recording that failed leaves the app mid-motion or not answering (a heavy scene can
       // stall it), and on a device that runs such scenes slowly (the emulator) every clip leaves
       // it a little slower: start the next story from a clean app.

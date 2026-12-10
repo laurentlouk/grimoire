@@ -164,6 +164,7 @@ const run = async (setup = {}) => {
     },
   }
   let relaunched = false
+  let hung = false
   const painted = new Set ()
   let changes = 0
   let selected = 0
@@ -183,6 +184,9 @@ const run = async (setup = {}) => {
         selected += 1
         const refused = setup.refused?.[id]
         if (refused) throw refused
+        // A story that never renders leaves the app hung: no story renders until a relaunch.
+        if (setup.hangs?.includes(id)) hung = true
+        if (hung) throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
         if (setup.slowUntilRelaunch?.includes(id) && !relaunched) {
           throw new Error(`select-story-sync '${id}' failed (408): Story "${id}" did not render in time`)
         }
@@ -225,6 +229,7 @@ const run = async (setup = {}) => {
     recover: async () => {
       calls.push('recover')
       relaunched = true
+      hung = false
       if (setup.recovers) selected = 0
     },
     clips: {
@@ -600,8 +605,72 @@ describe('captureAll', () => {
     const { results, calls } = await run({ stories: many, slowSelect: () => true })
 
     assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), many.map((entry) => [entry.id, 'failed', 'timeout']))
-    // Each story asked twice in the run; then five retried, each after a relaunch, and no more.
-    assert.deepEqual(calls.slice(16), many.slice(0, 5).flatMap((entry) => ['recover', `select:${entry.id}`, `select:${entry.id}`]))
+    // In the run, every second story in a row that does not render relaunches the app and is asked
+    // again, then relaunches it once more, as it still does not render.
+    const asked = (entry) => [`select:${entry.id}`, `select:${entry.id}`]
+    const inRun = [0, 2, 4, 6].flatMap((at) => [...asked(many[at]), ...asked(many[at + 1]), 'recover', ...asked(many[at + 1]), 'recover'])
+    assert.deepEqual(calls.slice(0, inRun.length), inRun)
+    // Then five retried at the end, each after a relaunch, and no more.
+    assert.deepEqual(calls.slice(inRun.length), many.slice(0, 5).flatMap((entry) => ['recover', ...asked(entry)]))
+  })
+
+  it('relaunches the app once two stories in a row do not render (one left it hung), and captures the second again: the stories after it are taken in the fresh app', async () => {
+    const many = Array.from({ length: 5 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    const { results, calls } = await run({ stories: many, hangs: ['atoms-row--r1'] })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status, r.failure?.class ?? null]), [
+      ['atoms-row--r0', 'captured', null],
+      ['atoms-row--r1', 'failed', 'timeout'],
+      ['atoms-row--r2', 'captured', null],
+      ['atoms-row--r3', 'captured', null],
+      ['atoms-row--r4', 'captured', null],
+    ])
+    assert.deepEqual(calls, [
+      'select:atoms-row--r0',
+      'tree:atoms-row--r0',
+      // r1 never renders, and leaves the app hung: r2 does not render either.
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r2',
+      'tree:atoms-row--r2',
+      'select:atoms-row--r3',
+      'tree:atoms-row--r3',
+      'select:atoms-row--r4',
+      'tree:atoms-row--r4',
+      // At the end, r1 once more, on its own.
+      'recover',
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+    ])
+  })
+
+  it('relaunches once more when the story retried after the relaunch still does not render: the next story starts in a fresh app', async () => {
+    const many = Array.from({ length: 4 }, (_, at) => story(`atoms-row--r${at}`, `Atoms/Row${at}`, 'R'))
+    const { results, calls } = await run({ stories: many, hangs: ['atoms-row--r1', 'atoms-row--r2'] })
+
+    assert.deepEqual(results.map((r) => [r.id, r.status]), [
+      ['atoms-row--r0', 'captured'],
+      ['atoms-row--r1', 'failed'],
+      ['atoms-row--r2', 'failed'],
+      ['atoms-row--r3', 'captured'],
+    ])
+    assert.deepEqual(calls.slice(0, calls.indexOf('tree:atoms-row--r3') + 1), [
+      'select:atoms-row--r0',
+      'tree:atoms-row--r0',
+      'select:atoms-row--r1',
+      'select:atoms-row--r1',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r2',
+      'select:atoms-row--r2',
+      'recover',
+      'select:atoms-row--r3',
+      'tree:atoms-row--r3',
+    ])
   })
 
   it('captures no story again at the end that failed for what the story does (a page that went elsewhere)', async () => {

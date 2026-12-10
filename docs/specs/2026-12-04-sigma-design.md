@@ -183,6 +183,8 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - A capture that stops is resumed once in the same run before the gate or the refresh fails.
   - Another capture config starts over: the journal does not say which config took a state.
   - At the end of every capture run, each story that failed as a slow or loaded device fails it (a render or a tree that came too late, a screen still blank) is captured once more, on its own, the app relaunched before it. A failure that comes from the story (a network call, a redirect, a throw already retried) is not. Once five retries in a row fail, the rest stay failed: the device is not recovering.
+  - A story that never renders can leave the app hung, so every story after it times out too. Once two stories in a row do not render in time, the app is relaunched and the second is asked again; one that still does not render is relaunched after once more. *(issue #227)*
+  - Each launch probes a story of the run before it sends the project's values. A probe that does not render (the control server's 408) relaunches the app and probes the next story, up to three times, so it does not end the run.
 - **Other open PRs:** at each publish, Sigma lists the repo's open PRs (`gh`) and maps their changed files to the screens and components they reach.
   - Each one carries a badge "also changed in #NNN", linked to the PR.
   - The board shows when this was computed.

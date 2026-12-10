@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.104.0 — Sigma: a story that never renders no longer fails every story after it; a probe that does not render relaunches the app
+
+A React Native story that never renders could leave the app hung, and every story after it then failed with a 408 in the same hung app (issue #227). A timeout was not a silent result, so the loop never relaunched, and the end-of-run retry stopped after five failures in a row. A 408 on the launch's probe story ended the run.
+
+- **Two stories in a row that do not render relaunch the app** (`src/sigma/capture/loop.ts`, `HUNG_AFTER`). The second is asked again in the fresh app. One that still does not render relaunches it once more, so the next story starts clean. A lone story that times out is left to the end-of-run retry, as before.
+- **A probe that does not render relaunches the app and probes the next story** (`createLauncher`, `src/sigma/drivers/rn/run.ts`). It probes the run's own stories, in order, so a story outside `--only` is never asked. Past 3 relaunches it fails, saying no probe rendered. An app not yet connected is still waited for, 30 tries 5 s apart.
+- `isRenderTimeout` (loop.ts) names the control server's 408, for the loop and the launcher.
+
+**Tests:** `capture-loop.test.mjs`: a story that hangs the app costs one relaunch, and the rest are captured; a story retried after the relaunch that still does not render relaunches once more; the "five retries in a row" case now shows the in-run relaunches. `rn-run.test.mjs`: a probe that does not render relaunches and probes the next story; after 3 relaunches the launch fails, naming the last 408.
+
 ## 0.103.0 — roast: a design that adds a caller to an unchanged path reaches that path
 
 Roast's closing sweep looked at what a design changes. A design that puts a new client on an existing path (an agent, a wrapper tool, a script) changes nothing there, so the path was never read. Twice the build found what the old caller's flow guaranteed and the path never checked, once at the cost of a stored-data change found in review (issue #222).
