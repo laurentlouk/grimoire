@@ -5769,12 +5769,16 @@ function inSideMeasured(m, item) {
   }
   const boardsA = Array.isArray(m.designs.a) ? m.designs.a : []
   const boardsB = Array.isArray(m.designs.b) ? m.designs.b : []
+  // each side's artboards by file, looked up once (a design.json's boards are unique keys)
+  const namesA = new Set(boardsA.map((x) => x.board))
+  const byBoardB = new Map()
+  for (const y of boardsB) if (!byBoardB.has(y.board)) byBoardB.set(y.board, y)
   for (const x of boardsA) {
-    const y = boardsB.find((z) => z.board === x.board)
+    const y = byBoardB.get(x.board)
     if (!y) item('side', 'only-a', inBoardText(x), { detail: ['only A designs it', inBoardWhere(x)].filter(Boolean).join(' · '), from: `a.design/${x.board}` })
     else if (x.hash !== y.hash) item('side', 'designed-differs', inBoardText(x), { detail: ['A and B design it differently', inBoardWhere(x)].filter(Boolean).join(' · '), from: `a.design/${x.board}, b.design/${y.board}` })
   }
-  for (const y of boardsB) if (!boardsA.some((x) => x.board === y.board)) item('side', 'only-b', inBoardText(y), { detail: ['only B designs it', inBoardWhere(y)].filter(Boolean).join(' · '), from: `b.design/${y.board}` })
+  for (const y of boardsB) if (!namesA.has(y.board)) item('side', 'only-b', inBoardText(y), { detail: ['only B designs it', inBoardWhere(y)].filter(Boolean).join(' · '), from: `b.design/${y.board}` })
 }
 
 /** Video in's facts, one pure function of what was read. */
@@ -8150,4 +8154,4 @@ export async function main(argv) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 950dbd7d8283111b733293198d9e2b1267ab04ebf2ec7a541db61923a78c7a52 · body 0bb17119f3696ed2b6fa9c876b679d4b54d23995da5d28dc402408b7f2fadd7f · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build
+// grimoire build · sha256 8a62c3f464e57e0acb53969b254fe64c5f885003f569db2a1ab7d82fbba20961 · body 9d1c1b6a6f5768e7698740ff17248bc1e8a6713f069a18ff7ccae9ab94e32a8f · from src/reel/held.ts src/reel/chrome.ts src/reel/timing.ts src/reel/voice.ts src/reel/check.ts src/reel/stage.ts src/reel/scenes.ts src/reel/look.ts src/reel/types.ts src/reel/flows.ts src/reel/run-folder.ts src/reel/sigma-screens.ts src/reel/facts-out.ts src/reel/drawings-in.ts src/reel/facts-in.ts src/reel/film.ts src/reel/narrated.ts src/reel/serve.ts src/reel/cli.ts · do not edit: npm run build

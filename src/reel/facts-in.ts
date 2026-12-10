@@ -432,12 +432,16 @@ function inSideMeasured(m: InMeasured, item: InAdd): void {
   }
   const boardsA = Array.isArray(m.designs.a) ? m.designs.a : []
   const boardsB = Array.isArray(m.designs.b) ? m.designs.b : []
+  // each side's artboards by file, looked up once (a design.json's boards are unique keys)
+  const namesA = new Set(boardsA.map((x) => x.board))
+  const byBoardB = new Map<string, InBoard>()
+  for (const y of boardsB) if (!byBoardB.has(y.board)) byBoardB.set(y.board, y)
   for (const x of boardsA) {
-    const y = boardsB.find((z) => z.board === x.board)
+    const y = byBoardB.get(x.board)
     if (!y) item('side', 'only-a', inBoardText(x), { detail: ['only A designs it', inBoardWhere(x)].filter(Boolean).join(' · '), from: `a.design/${x.board}` })
     else if (x.hash !== y.hash) item('side', 'designed-differs', inBoardText(x), { detail: ['A and B design it differently', inBoardWhere(x)].filter(Boolean).join(' · '), from: `a.design/${x.board}, b.design/${y.board}` })
   }
-  for (const y of boardsB) if (!boardsA.some((x) => x.board === y.board)) item('side', 'only-b', inBoardText(y), { detail: ['only B designs it', inBoardWhere(y)].filter(Boolean).join(' · '), from: `b.design/${y.board}` })
+  for (const y of boardsB) if (!namesA.has(y.board)) item('side', 'only-b', inBoardText(y), { detail: ['only B designs it', inBoardWhere(y)].filter(Boolean).join(' · '), from: `b.design/${y.board}` })
 }
 
 /** Video in's facts, one pure function of what was read. */
