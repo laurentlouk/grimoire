@@ -16,18 +16,27 @@ const densityOf = (file: string): [string, number] => {
 }
 
 /**
- * A bundled image's size in points, by its file name as the app's `require`
- * resolves it (`noise.png` also finds `noise@3x.png`), read from the PNG
- * header under `<appRoot>/<assetsDir>/`. An image it cannot find measures 0 × 0.
+ * Each bundled image under `dir` by the name the app's `require` resolves (`noise.png` also finds
+ * `noise@3x.png`): its lowest-density file, the first by path when two have that density. The
+ * same file whatever order the folder lists them in, for its size and its bytes alike.
  */
-export const textureSizeIn = (appRoot: string, assetsDir: string): ((file: string) => { width: number; height: number }) => {
+const texturesUnder = (dir: string): Map<string, { file: string; density: number }> => {
   const byName = new Map<string, { file: string; density: number }>()
-  for (const file of filesUnder(path.join(appRoot, assetsDir))) {
-    if (!/\.png$/i.test(file)) continue
+  for (const file of filesUnder(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
     const [name, density] = densityOf(path.basename(file))
     const known = byName.get(name)
     if (!known || density < known.density) byName.set(name, { file, density })
   }
+  return byName
+}
+
+/**
+ * A bundled image's size in points, by its file name as the app's `require`
+ * resolves it, read from the PNG header of its file (`texturesUnder`) under
+ * `<appRoot>/<assetsDir>/`. An image it cannot find measures 0 × 0.
+ */
+export const textureSizeIn = (appRoot: string, assetsDir: string): ((file: string) => { width: number; height: number }) => {
+  const byName = new Map([...texturesUnder(path.join(appRoot, assetsDir))].filter(([name]) => /\.png$/i.test(name)))
   return (name) => {
     const found = byName.get(name)
     if (!found) return { width: 0, height: 0 }
@@ -39,8 +48,5 @@ export const textureSizeIn = (appRoot: string, assetsDir: string): ((file: strin
   }
 }
 
-/** Where a bundled image lives under `<appRoot>/<assetsDir>/`, by its file name; null when it is not there. */
-export const texturePathIn = (appRoot: string, assetsDir: string, name: string): string | null => {
-  for (const file of filesUnder(path.join(appRoot, assetsDir))) if (densityOf(path.basename(file))[0] === name) return file
-  return null
-}
+/** Where a bundled image lives under `<appRoot>/<assetsDir>/`, by its file name (`texturesUnder`'s file); null when it is not there. */
+export const texturePathIn = (appRoot: string, assetsDir: string, name: string): string | null => texturesUnder(path.join(appRoot, assetsDir)).get(name)?.file ?? null

@@ -7,12 +7,72 @@
 </head>
 <body style="margin: 0">
 <div id="root" style="display: flex; flex-direction: column; gap: 16px; padding: 16px"></div>
+<template data-variant="Time">
+<div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">
+  <x-import component-from-global-scope="Mobile.Pill" frame="{{ f1 }}">
+    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">
+      <x-import component-from-global-scope="Mobile.Text" frame="{{ f2 }}">
+        <div style="box-sizing: border-box; white-space: pre-wrap; color: #111111; font-size: 14px; font-family: 'Inter', system-ui, sans-serif; font-weight: 400">18:00 14</div>
+      </x-import>
+    </div>
+  </x-import>
+</div>
+</template>
 <script>
+var VALUES = [{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","paddingLeft":"8px","paddingRight":"8px","backgroundColor":"#ffcc00","borderRadius":"9999px","position":"relative","flexGrow":"1"},"c":[1]}],"f2":[1]}];
 (function () {
   var h = React.createElement;
-  var Drawn = window.Mobile.Pill;
-  ReactDOM.createRoot(document.getElementById('root')).render(Drawn.variants.map(function (variant) {
-    return h('div', { key: variant, style: { display: 'flex', flexDirection: 'column', gap: 6 } }, h('div', { style: { font: '12px system-ui, sans-serif', color: '#555555' } }, variant), h(Drawn, { variant: variant }));
+  // A value the markup reads (`{{ f1 }}`), else undefined.
+  function hole(text, values) {
+    var found = /^\{\{ ([A-Za-z0-9_]+) \}\}$/.exec(text.trim());
+    return found ? values[found[1]] : undefined;
+  }
+  function styleOf(text) {
+    var style = {};
+    text.split(';').forEach(function (part) {
+      var at = part.indexOf(':');
+      if (at < 0) return;
+      style[part.slice(0, at).trim().replace(/-([a-z])/g, function (match, letter) {
+        return letter.toUpperCase();
+      })] = part.slice(at + 1).trim();
+    });
+    return style;
+  }
+  function build(node, values, key) {
+    if (node.nodeType === 3) {
+      if (node.nodeValue.trim() === '') return null;
+      var text = hole(node.nodeValue, values);
+      return text === undefined ? node.nodeValue : text;
+    }
+    if (node.nodeType !== 1) return null;
+    var type = node.tagName.toLowerCase();
+    var props = { key: key };
+    Array.prototype.forEach.call(node.attributes, function (attribute) {
+      if (attribute.name === 'style') props.style = styleOf(attribute.value);
+      else if (attribute.name === 'class') props.className = attribute.value;
+      else if (attribute.name === 'component-from-global-scope') {
+        type = attribute.value.split('.').reduce(function (scope, name) {
+          return scope[name];
+        }, window);
+      } else {
+        var value = hole(attribute.value, values);
+        props[attribute.name] = value === undefined ? attribute.value : value;
+      }
+    });
+    var children = [];
+    Array.prototype.forEach.call(node.childNodes, function (child, index) {
+      var built = build(child, values, index);
+      if (built !== null) children.push(built);
+    });
+    return h.apply(null, [type, props].concat(children));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(Array.prototype.map.call(document.querySelectorAll('template[data-variant]'), function (template, index) {
+    var story = [];
+    Array.prototype.forEach.call(template.content.childNodes, function (child, at) {
+      var built = build(child, VALUES[index], at);
+      if (built !== null) story.push(built);
+    });
+    return h('div', { key: index, style: { display: 'flex', flexDirection: 'column', gap: 6 } }, h('div', { style: { font: '12px system-ui, sans-serif', color: '#555555' } }, template.getAttribute('data-variant')), story);
   }));
 })();
 </script>

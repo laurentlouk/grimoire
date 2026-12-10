@@ -7,15 +7,15 @@
 //    tokens.json          the catalog's look as LIST families (never a name-to-value map)
 //    tokens.css           compiled from it, as `/design-sync` writes it: the canvas links it
 //    README.md            what the system is and where it comes from
-//    components/bundle.js one classic script, `window.<Namespace>`: each component drawn from its
-//                         captured stories, or from the tree an artboard gives it
+//    components/bundle.js one classic script, `window.<Namespace>`: each component draws its own
+//                         boxes (its `frame`), and places its children, the markup, in them
 //    components/<Comp>/   README.md (guidelines) and preview.html (`@dsCard group=<level>/<folder>`)
 //    components/Cover/    the cover: the palette as blocks and the name
 //    fonts/, assets/Images/  the app's embedded fonts and bundled images, copied once each
 
 import type { ComponentEntry } from '../catalog/types.ts'
 import type { ColorToken, ScaleToken, TextStyleToken, TokenInventory } from '../catalog/token-inventory.ts'
-import { canvasEscape, scriptJson, type BundleNode } from './nodes.ts'
+import { canvasEscape, scriptJson, type FrameItem } from './nodes.ts'
 import { fontStack } from './style.ts'
 
 /** One component of the system: its design name, its catalog entry, its drawn stories and why the others are not drawn. */
@@ -24,7 +24,13 @@ export type SystemComponent = {
   entry: ComponentEntry
   /** Its folder in the system's groups: `atoms/pill`. */
   group: string
-  variants: { name: string; storyId: string; nodes: BundleNode[]; height: number }[]
+  /**
+   * Its drawn stories: each the markup that mounts it as the story shows it (markup.ts, the system's
+   * files from `../../`), the values that markup reads, the asset rules it needs, and its height.
+   */
+  variants: { name: string; storyId: string; lines: string[]; values: Record<string, unknown>; assetRules: string[]; height: number }[]
+  /** The boxes it draws when it is mounted with no frame: its first drawn story's, styles only; null when none is drawn. */
+  frame: FrameItem[] | null
   /** Stories not drawn, each with why. */
   missing: { name: string; why: string }[]
   source: string | null
@@ -157,6 +163,9 @@ function tokensJson(input: SystemInput, tables: TokenTables): string {
 /** A name as a CSS identifier: `.` escaped, as the page compiles it. */
 const dcCssName = (name: string): string => name.replace(/\./g, '\\.')
 
+/** A font family as a quoted CSS name: no quote, backslash or character that would end the rule. */
+const dcFamilyName = (family: string): string => family.replace(/['"\\;{}<>\n\r]/g, '')
+
 /** `tokens.css`, compiled from `tokens.json` as the page compiles it; line 1 says so. */
 function tokensCss(input: SystemInput, tables: TokenTables): string {
   const lines = [`/* ${input.title} — generated from tokens.json */`, ':root, [data-theme="light"] {', ...tables.colors.map((token) => `  --${dcCssName(token.name)}: ${token.value};`), '}', ':root {']
@@ -167,52 +176,59 @@ function tokensCss(input: SystemInput, tables: TokenTables): string {
     const parts = [`font-family: var(--font-${dcCssName(style.family)})`, `font-size: ${style.fontSize}`, ...(style.lineHeight === undefined ? [] : [`line-height: ${style.lineHeight}`]), `font-weight: ${style.fontWeight}`, ...(style.letterSpacing === undefined ? [] : [`letter-spacing: ${style.letterSpacing}`])]
     lines.push(`.${dcCssName(style.name)} { ${parts.join('; ')}; }`)
   }
-  for (const font of input.fonts) lines.push(`@font-face { font-family: '${font.family}'; src: url('${font.file}'); font-weight: ${font.weight}; font-style: ${font.italic ? 'italic' : 'normal'}; }`)
+  for (const font of input.fonts) lines.push(`@font-face { font-family: '${dcFamilyName(font.family)}'; src: url('${font.file}'); font-weight: ${font.weight}; font-style: ${font.italic ? 'italic' : 'normal'}; }`)
   return `${lines.join('\n')}\n`
 }
 
 /** `components/bundle.js`: one classic script that draws each component and assigns `window.<namespace>`. */
 function bundleJs(input: SystemInput): string {
   const header = { format: 4, namespace: input.namespace, components: input.components.map((component) => ({ name: component.name })) }
-  const data = Object.fromEntries(input.components.map((component) => [component.name, component.variants.map((variant) => [variant.name, variant.nodes])]))
+  const frames = Object.fromEntries(input.components.flatMap((component) => (component.frame === null ? [] : [[component.name, component.frame]])))
   return `/* @ds-bundle: ${JSON.stringify(header)} */
 (function () {
   var script = document.currentScript;
   var base = script && script.src ? new URL('../', script.src).href : '../../';
-  var data = ${scriptJson(data)};
-  function draw(node, key) {
-    var h = window.React.createElement;
-    var props = { key: key, style: Object.assign({}, node.s) };
-    if (node.n) props['data-native'] = node.n;
-    if (node.z) props['data-sigma-note'] = node.z;
-    if (node.a) {
-      props.style.backgroundImage = 'url("' + base + node.a.src + '")';
-      props.style.backgroundSize = node.a.size;
-      props.style.backgroundRepeat = node.a.repeat ? 'repeat' : 'no-repeat';
-      props.style.backgroundPosition = node.a.repeat ? '0 0' : 'center';
-    }
-    var children = (node.i || []).map(function (image, index) {
-      return h('img', { key: 'i' + index, src: image.src, alt: '', style: { position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', objectFit: image.fit } });
+  // Each component's boxes when it is mounted with no frame: its first story's, styles only.
+  var frames = ${scriptJson(frames)};
+  function h() {
+    return window.React.createElement.apply(null, arguments);
+  }
+  // The children elements an x-import holds: its markup, the whitespace between them left out.
+  function content(children) {
+    return window.React.Children.toArray(children).filter(function (child) {
+      return typeof child !== 'string' || child.trim() !== '';
     });
-    if (node.x !== undefined) children.push(node.x);
-    (node.c || []).forEach(function (child, index) {
-      children.push(draw(child, index));
+  }
+  // The boxes a frame names, each holding the next children where a number says how many.
+  function draw(items, children, at) {
+    var drawn = [];
+    items.forEach(function (item) {
+      if (typeof item === 'number') {
+        drawn = drawn.concat(children.slice(at.next, at.next + item));
+        at.next += item;
+        return;
+      }
+      var props = { style: Object.assign({}, item.s) };
+      if (item.z) props['data-sigma-note'] = item.z;
+      if (item.a) {
+        props.style.backgroundImage = 'url("' + base + item.a.src + '")';
+        props.style.backgroundSize = item.a.size;
+        props.style.backgroundRepeat = item.a.repeat ? 'repeat' : 'no-repeat';
+        props.style.backgroundPosition = item.a.repeat ? '0 0' : 'center';
+      }
+      drawn.push(h.apply(null, ['div', props].concat(draw(item.c || [], children, at))));
     });
-    return h('div', props, children.length === 0 ? undefined : children);
+    return drawn;
   }
   function component(name) {
-    var variants = data[name];
     var drawn = function (props) {
-      var found = variants.filter(function (variant) {
-        return variant[0] === props.variant;
-      })[0] || variants[0];
-      var nodes = props.tree ? [props.tree] : found ? found[1] : [];
-      return window.React.createElement(window.React.Fragment, null, nodes.map(draw));
+      var children = content(props.children);
+      var at = { next: 0 };
+      var boxes = draw(props.frame || frames[name] || [children.length], children, at);
+      // Children past the frame's places (added on the canvas) come after its boxes.
+      return h.apply(null, [window.React.Fragment, null].concat(boxes, children.slice(at.next)));
     };
     drawn.displayName = name;
-    drawn.variants = variants.map(function (variant) {
-      return variant[0];
-    });
     return drawn;
   }
   window.${input.namespace} = {
@@ -221,6 +237,63 @@ ${input.components.map((component) => `    ${component.name}: component(${JSON.s
 })();
 `
 }
+
+/** A card's script: each story's markup (its `<template>`) mounted as the canvas mounts it, its values in. */
+const DC_MOUNT = `(function () {
+  var h = React.createElement;
+  // A value the markup reads (\`{{ f1 }}\`), else undefined.
+  function hole(text, values) {
+    var found = /^\\{\\{ ([A-Za-z0-9_]+) \\}\\}$/.exec(text.trim());
+    return found ? values[found[1]] : undefined;
+  }
+  function styleOf(text) {
+    var style = {};
+    text.split(';').forEach(function (part) {
+      var at = part.indexOf(':');
+      if (at < 0) return;
+      style[part.slice(0, at).trim().replace(/-([a-z])/g, function (match, letter) {
+        return letter.toUpperCase();
+      })] = part.slice(at + 1).trim();
+    });
+    return style;
+  }
+  function build(node, values, key) {
+    if (node.nodeType === 3) {
+      if (node.nodeValue.trim() === '') return null;
+      var text = hole(node.nodeValue, values);
+      return text === undefined ? node.nodeValue : text;
+    }
+    if (node.nodeType !== 1) return null;
+    var type = node.tagName.toLowerCase();
+    var props = { key: key };
+    Array.prototype.forEach.call(node.attributes, function (attribute) {
+      if (attribute.name === 'style') props.style = styleOf(attribute.value);
+      else if (attribute.name === 'class') props.className = attribute.value;
+      else if (attribute.name === 'component-from-global-scope') {
+        type = attribute.value.split('.').reduce(function (scope, name) {
+          return scope[name];
+        }, window);
+      } else {
+        var value = hole(attribute.value, values);
+        props[attribute.name] = value === undefined ? attribute.value : value;
+      }
+    });
+    var children = [];
+    Array.prototype.forEach.call(node.childNodes, function (child, index) {
+      var built = build(child, values, index);
+      if (built !== null) children.push(built);
+    });
+    return h.apply(null, [type, props].concat(children));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(Array.prototype.map.call(document.querySelectorAll('template[data-variant]'), function (template, index) {
+    var story = [];
+    Array.prototype.forEach.call(template.content.childNodes, function (child, at) {
+      var built = build(child, VALUES[index], at);
+      if (built !== null) story.push(built);
+    });
+    return h('div', { key: index, style: { display: 'flex', flexDirection: 'column', gap: 6 } }, h('div', { style: { font: '12px system-ui, sans-serif', color: '#555555' } }, template.getAttribute('data-variant')), story);
+  }));
+})();`
 
 /** A component's guidelines: the first sentence is its summary. */
 function componentReadme(component: SystemComponent): string {
@@ -246,10 +319,11 @@ function componentReadme(component: SystemComponent): string {
   return `${lines.join('\n')}\n`
 }
 
-/** A component's card: its captured stories drawn by the bundle, each under its name. */
-function componentPreview(input: SystemInput, component: SystemComponent): string {
+/** A component's card: each captured story mounted as the canvas mounts it, its text as markup, under its name. */
+function componentPreview(component: SystemComponent): string {
+  const group = canvasEscape(component.group)
   if (component.variants.length === 0) {
-    return `<!-- @dsCard group="${component.group}" height=80 -->
+    return `<!-- @dsCard group="${group}" height=80 -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -263,23 +337,22 @@ function componentPreview(input: SystemInput, component: SystemComponent): strin
 `
   }
   const height = Math.min(4000, Math.max(40, Math.ceil(16 + component.variants.reduce((sum, variant) => sum + 18 + 6 + variant.height, 0) + 16 * (component.variants.length - 1) + 16)))
-  return `<!-- @dsCard group="${component.group}" height=${height} -->
+  const rules = [...new Set(component.variants.flatMap((variant) => variant.assetRules))]
+  const templates = component.variants.map((variant) => `<template data-variant="${canvasEscape(variant.name)}">\n${variant.lines.join('\n')}\n</template>`)
+  const values = scriptJson(component.variants.map((variant) => variant.values))
+  return `<!-- @dsCard group="${group}" height=${height} -->
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>${canvasEscape(component.name)}</title>
-</head>
+${rules.length === 0 ? '' : `<style>\n${rules.join('\n')}\n</style>\n`}</head>
 <body style="margin: 0">
 <div id="root" style="display: flex; flex-direction: column; gap: 16px; padding: 16px"></div>
+${templates.join('\n')}
 <script>
-(function () {
-  var h = React.createElement;
-  var Drawn = window.${input.namespace}.${component.name};
-  ReactDOM.createRoot(document.getElementById('root')).render(Drawn.variants.map(function (variant) {
-    return h('div', { key: variant, style: { display: 'flex', flexDirection: 'column', gap: 6 } }, h('div', { style: { font: '12px system-ui, sans-serif', color: '#555555' } }, variant), h(Drawn, { variant: variant }));
-  }));
-})();
+var VALUES = ${values};
+${DC_MOUNT}
 </script>
 </body>
 </html>
@@ -396,7 +469,7 @@ export function systemFiles(input: SystemInput): { path: string; bytes: Buffer }
     text('tokens.json', tokensJson(input, tables)),
     text('tokens.css', tokensCss(input, tables)),
     text('components/bundle.js', bundleJs(input)),
-    ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component)), text(`components/${component.name}/preview.html`, componentPreview(input, component))]),
+    ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
     text('components/Cover/preview.html', coverHtml(input, tables)),
     ...input.fonts.map((font) => ({ path: font.file, bytes: font.bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),

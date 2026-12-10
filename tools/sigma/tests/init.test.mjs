@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { runInNewContext } from 'node:vm'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -102,6 +103,9 @@ const init = (hub, capture, options = {}) => {
   return run.then((report) => ({ report, logs, text: sigma.formatInitReport(report) }))
 }
 
+/** What an artboard's script gives its markup: the JSON `renderVals()` returns, as written. */
+const renderValsOf = (html) => /renderVals\(\) \{\nreturn (.*);\n\}/.exec(html)[1]
+
 const captureArgs = (hub, app) => ['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]
 
 test('sigma init writes the Design System, the screens canvas and sigma.json byte for byte, prints the size report and deletes the run’s pictures', { skip: NEEDS_DEPS }, async () => {
@@ -132,6 +136,10 @@ test('sigma init writes the Design System, the screens canvas and sigma.json byt
     if (!/\.(png|ttf)$/.test(file)) expected = Buffer.from(Object.entries(values).reduce((content, [key, value]) => content.replaceAll(key, value), expected.toString('utf8')))
     assert.equal(readFileSync(path.join(design, file)).equals(expected), true, `${file} differs:\n${readFileSync(path.join(design, file), 'utf8')}`)
   }
+  // The screen's text is markup: none of it is in the script's values.
+  const artboard = readFileSync(path.join(design, 'screens/project/screens-home--default.dc.html'), 'utf8')
+  assert.equal(artboard.includes('>home 12</div>'), true)
+  assert.equal(renderValsOf(artboard).includes('home 12'), false)
   // The copied font and texture are the app's own bytes.
   assert.deepEqual(readFileSync(path.join(design, 'system/project/fonts/Inter-Regular.ttf')), Buffer.from('inter v1'))
   assert.deepEqual(readFileSync(path.join(design, 'system/project/assets/Images/noise.png')), noise)
@@ -323,4 +331,114 @@ test('the gate lock held by a live process blocks sigma init, which writes nothi
   assert.equal(report.status, 'blocked')
   assert.deepEqual(calls, [])
   assert.equal(existsSync(path.join(hub, 'sigma', 'design')), false)
+})
+
+test('text and nested components are markup inside each x-import: text escaped as written, a component in a component a nested x-import, only text the template would read as a hole in the script', { skip: NEEDS_DEPS }, async () => {
+  const app = appRepo()
+  const { hub, dir } = hubOver(app)
+  const plain = (owners, value) => node('RCTText', owners, {}, { text: value })
+  const trees = {
+    'screens-home--default': node('RCTView', ['Home'], {}, {
+      box: { x: 0, y: 0, width: 390, height: 844 },
+      children: [
+        node('RCTView', ['Home', 'ToggleTabs'], { flexDirection: 'row' }, {
+          children: [plain(['Home', 'ToggleTabs'], 'Tabs:'), node('RCTView', ['Home', 'ToggleTabs', 'Pill'], { borderRadius: 9999 }, { children: [plain(['Home', 'ToggleTabs', 'Pill', 'Text'], 'First')] })],
+        }),
+        plain(['Home'], 'a < b & "c" </script>'),
+        plain(['Home'], '{{ name }} </script>'),
+      ],
+    }),
+  }
+  await init(hub, initCapture(dir, app, [], { trees, failed: [] }))
+  const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
+  const body = html.slice(html.indexOf('</helmet>\n') + '</helmet>\n'.length, html.indexOf('\n</x-dc>'))
+  assert.equal(
+    body,
+    [
+      '<div style="width: 390px; height: 844px; position: relative; overflow: hidden; display: flex; flex-direction: column; box-sizing: border-box; flex-shrink: 0; background-color: #ffffff; color: #000000; font-family: system-ui, sans-serif">',
+      '  <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0">',
+      '    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
+      '      <x-import component-from-global-scope="Mobile.ToggleTabs" frame="{{ f1 }}">',
+      '        <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">Tabs:</div>',
+      '        <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
+      '          <x-import component-from-global-scope="Mobile.Pill" frame="{{ f2 }}">',
+      '            <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
+      '              <x-import component-from-global-scope="Mobile.Text" frame="{{ f3 }}">',
+      '                <div style="box-sizing: border-box; white-space: pre-wrap">First</div>',
+      '              </x-import>',
+      '            </div>',
+      '          </x-import>',
+      '        </div>',
+      '      </x-import>',
+      '    </div>',
+      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">a &lt; b &amp; &quot;c&quot; &lt;/script&gt;</div>',
+      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">{{ t4 }}</div>',
+      '  </div>',
+      '</div>',
+    ].join('\n'),
+  )
+  // The script holds the components' own boxes (styles and places) and the one text with `{{`, its `<` escaped.
+  assert.equal(
+    renderValsOf(html),
+    '{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","position":"relative","flexGrow":"1"},"c":[2]}],' +
+      '"f2":[{"s":{"display":"flex","flexDirection":"column","boxSizing":"border-box","borderRadius":"9999px","position":"relative","flexGrow":"1"},"c":[1]}],' +
+      '"f3":[1],"t4":"{{ name }} \\u003c/script>"}',
+  )
+  // No text closes a script early: the page's three scripts are the only ones closed.
+  assert.equal(html.split('</script>').length - 1, 3)
+})
+
+test("the bundle draws a component's own boxes from its frame and places the x-import's children in them, in order; children past its places follow", { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  await init(hub, initCapture(dir, app, []))
+  const bundle = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project', 'components', 'bundle.js'), 'utf8')
+  // A React of plain objects: what the bundle asks it to draw.
+  const Fragment = 'Fragment'
+  const toArray = (children) => [children].flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false)
+  const React = { Fragment, createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Children: { toArray } }
+  const window = { React }
+  runInNewContext(bundle, { window, document: { currentScript: { src: 'https://example.com/ds/components/bundle.js' } }, URL })
+  const el = (name) => ({ type: 'span', props: {}, children: [name] })
+  const drawn = window.Mobile.Pill({ frame: [{ s: { padding: '8px' }, a: { src: 'assets/Images/noise.png', size: '8px 4px', repeat: true }, c: [1, { s: { gap: '4px' }, c: [2] }] }], children: ['\n  ', el('one'), '\n  ', el('two'), el('three'), el('added')] })
+  // Objects made in the bundle's context: compared as data.
+  assert.deepEqual(JSON.parse(JSON.stringify(drawn)), {
+    type: Fragment,
+    props: {},
+    children: [
+      {
+        type: 'div',
+        props: { style: { padding: '8px', backgroundImage: 'url("https://example.com/ds/assets/Images/noise.png")', backgroundSize: '8px 4px', backgroundRepeat: 'repeat', backgroundPosition: '0 0' } },
+        children: [el('one'), { type: 'div', props: { style: { gap: '4px' } }, children: [el('two'), el('three')] }],
+      },
+      el('added'),
+    ],
+  })
+  // With no frame, a component draws its first story's boxes: the Pill's yellow box around its content.
+  const fresh = window.Mobile.Pill({ children: [el('label')] })
+  assert.deepEqual(fresh.children.map((child) => [child.props.style?.backgroundColor, child.children]), [['#ffcc00', [el('label')]]])
+})
+
+test('a half-written design folder a stopped run left beside the app’s is removed before the capture', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  const design = path.join(hub, 'sigma', 'design')
+  mkdirSync(path.join(design, '.mobile.writing-4242', 'system'), { recursive: true })
+  mkdirSync(path.join(design, '.mobile.writing-77'), { recursive: true })
+  const { report } = await init(hub, initCapture(dir, app, []))
+  assert.equal(report.status, 'done')
+  assert.deepEqual(readdirSync(design), ['mobile'])
+})
+
+test('a design folder a stopped run moved aside is put back before the capture, even when the capture then fails', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = hubOver(app)
+  const design = path.join(hub, 'sigma', 'design')
+  // Stopped between moving the old folder aside and moving the new one in: no mobile/, its old copy beside.
+  mkdirSync(path.join(design, '.mobile.old-4242'), { recursive: true })
+  writeFileSync(path.join(design, '.mobile.old-4242', 'sigma.json'), '{"version":1}\n')
+  const { report } = await init(hub, initCapture(dir, app, [], { stops: 2 }))
+  assert.equal(report.status, 'failed')
+  assert.deepEqual(readdirSync(design), ['mobile'])
+  assert.equal(readFileSync(path.join(design, 'mobile', 'sigma.json'), 'utf8'), '{"version":1}\n')
 })

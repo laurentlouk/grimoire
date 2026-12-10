@@ -5,15 +5,16 @@
 //  The files of a Design canvas kept in files (the type's `format.md`), under `screens/project/`:
 //    canvas.json      the index: pages, boards (each with its page), order, notes, designSystems
 //    <state>.dc.html  one artboard per captured screen state: the skeleton the type gives, the
-//                     window's size, the tree's elements as markup, each catalog component's
-//                     instance imported from the system (`<x-import>`), its tree a prop
+//                     window's size, the tree's elements and text as markup, each catalog
+//                     component's instance imported from the system (`<x-import>`, markup.ts)
 //    ds/<folder>/     the system installed: its tokens, stylesheet, bundle, fonts and images
 //  A page is a section of the app: its route files' folder. Past 40 pages, sections merge into
 //  their parent folder, the most at once first, until they fit. Past 512 files, a page's states
 //  share one artboard, side by side, the largest page first, until they fit.
 
-import { assetSize, bundleNode, canvasEscape, scriptJson, type PlacedNode } from './nodes.ts'
-import { OUTER_PROPERTIES, inlineCss, type CssDeclaration } from './style.ts'
+import { CanvasMarkup } from './markup.ts'
+import { canvasEscape, scriptJson, type PlacedNode } from './nodes.ts'
+import { inlineCss } from './style.ts'
 import type { CanvasLimits } from './types.ts'
 
 /** A captured screen state: its title, its section (the route file's folder), its drawn tree and window. */
@@ -108,74 +109,6 @@ export function pagesOf(folders: readonly string[], limit: number, routesDir: st
   return { pageOf, merged }
 }
 
-/** Writes an artboard's markup: elements, imported instances, the values its script gives them. */
-class ArtboardMarkup {
-  readonly lines: string[] = []
-  readonly values: Record<string, unknown> = {}
-  readonly assetRules: string[] = []
-  private readonly assetClasses = new Map<string, string>()
-  private next = 1
-  private readonly namespace: string
-  private readonly folder: string
-  private readonly designName: (componentId: string) => string
-
-  constructor(namespace: string, folder: string, designName: (componentId: string) => string) {
-    this.namespace = namespace
-    this.folder = folder
-    this.designName = designName
-  }
-
-  private value(prefix: string, value: unknown): string {
-    const id = `${prefix}${this.next++}`
-    this.values[id] = value
-    return id
-  }
-
-  private assetClass(asset: NonNullable<PlacedNode['asset']>): string {
-    const rule = `background-image:url('ds/${this.folder}/${asset.src}');background-size:${assetSize(asset)};background-repeat:${asset.repeat ? 'repeat' : 'no-repeat'};background-position:${asset.repeat ? '0 0' : 'center'}`
-    const known = this.assetClasses.get(rule)
-    if (known !== undefined) return known
-    const name = `sigma-asset-${this.assetClasses.size + 1}`
-    this.assetClasses.set(rule, name)
-    this.assetRules.push(`.${name}{${rule}}`)
-    return name
-  }
-
-  /** Live text, as markup; text the template would read as a hole goes through a value. */
-  private text(text: string): string {
-    return text.includes('{{') ? `{{ ${this.value('t', text)} }}` : canvasEscape(text)
-  }
-
-  element(node: PlacedNode, depth: number): void {
-    const pad = '  '.repeat(depth)
-    if (node.instance !== undefined) {
-      const outer: CssDeclaration[] = [['display', 'flex'], ['flex-direction', 'column'], ['box-sizing', 'border-box'], ...node.css.filter(([property]) => OUTER_PROPERTIES.has(property))]
-      const tree = bundleNode(node, OUTER_PROPERTIES, [['position', 'relative'], ['flex-grow', '1']])
-      this.lines.push(`${pad}<div style="${canvasEscape(inlineCss(outer))}">`)
-      this.lines.push(`${pad}  <x-import component-from-global-scope="${this.namespace}.${this.designName(node.instance.component)}" tree="{{ ${this.value('i', tree)} }}"></x-import>`)
-      this.lines.push(`${pad}</div>`)
-      return
-    }
-    const attributes = [
-      ...(node.asset === undefined ? [] : [`class="${this.assetClass(node.asset)}"`]),
-      ...(node.native === undefined ? [] : [`data-native="${canvasEscape(node.native)}"`]),
-      ...(node.note === undefined ? [] : [`data-sigma-note="${canvasEscape(node.note)}"`]),
-      `style="${canvasEscape(inlineCss(node.css))}"`,
-    ].join(' ')
-    const images = (node.images ?? []).map((image) => `<img src="${canvasEscape(image.src)}" alt="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: ${image.fit}">`)
-    const children = node.children ?? []
-    if (images.length === 0 && children.length === 0) {
-      this.lines.push(`${pad}<div ${attributes}>${node.text === undefined ? '' : this.text(node.text)}</div>`)
-      return
-    }
-    this.lines.push(`${pad}<div ${attributes}>`)
-    for (const image of images) this.lines.push(`${pad}  ${image}`)
-    if (node.text !== undefined) this.lines.push(`${pad}  ${this.text(node.text)}`)
-    for (const child of children) this.element(child, depth + 1)
-    this.lines.push(`${pad}</div>`)
-  }
-}
-
 /** A frame: the window the state was captured in, its tree inside. */
 const dcFrameCss = (width: number, height: number): string =>
   inlineCss([
@@ -194,7 +127,7 @@ const dcFrameCss = (width: number, height: number): string =>
 
 /** An artboard: the type's skeleton, the system linked, `states` side by side (one, unless a page shares it). */
 function artboardHtml(input: ScreensInput, title: string, states: readonly ScreenState[], designName: (componentId: string) => string): { html: string; width: number; height: number } {
-  const markup = new ArtboardMarkup(input.namespace, input.folder, designName)
+  const markup = new CanvasMarkup(input.namespace, designName, `ds/${input.folder}/`)
   const sized = states.map((state) => ({ state, width: dcFrameSize(state.width), height: dcFrameSize(state.height) }))
   const sheet = sized.length > 1
   const width = sized.reduce((sum, entry) => sum + entry.width, 0) + GAP_X * (sized.length - 1)

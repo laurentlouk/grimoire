@@ -2,18 +2,18 @@
 //  sigma · canvas · a captured tree drawn as elements, cut where a component starts
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Each host element of a tree becomes a drawn node (style.ts). A node where a catalog component
-//  starts is marked as that component's instance: the outermost catalog component in its owner
-//  chain, so a ToggleTabs drawn with its Pills is one ToggleTabs. A screen's artboard imports the
-//  instance from the Design System (spec D2: components are imported, never copied); the system
-//  draws a component's stories from the instances its own stories show.
+//  Each host element of a tree becomes a drawn node (style.ts). A node where catalog components
+//  start is marked with those components, outermost first: each catalog owner its parent's owner
+//  chain does not hold yet. So a ToggleTabs drawn with its Pills is a ToggleTabs holding Pills, each
+//  imported from the Design System inside the other (spec D2: components are imported, never
+//  copied; markup.ts writes them).
 
 import type { ComponentEntry } from '../catalog/types.ts'
 import type { TreeNode } from '../types.ts'
 import { OUTER_PROPERTIES, camelCss, cssOfStyle, fitOf, gradientCss, isNativeOnly, isTextHost, nativeLabel, type CanvasFontFace, type CssDeclaration, type DrawnNode } from './style.ts'
 
-/** A drawn node, with where a catalog component starts. */
-export type PlacedNode = Omit<DrawnNode, 'children'> & { children?: PlacedNode[]; instance?: { component: string }; measured?: { width: number; height: number } }
+/** A drawn node, with the catalog components that start at it (ids, outermost first). */
+export type PlacedNode = Omit<DrawnNode, 'children'> & { children?: PlacedNode[]; instances?: string[]; measured?: { width: number; height: number } }
 
 /** A bundled image as the system holds it. */
 export type SystemAsset = { src: string; width: number; height: number }
@@ -30,13 +30,14 @@ export type DrawContext = {
   notes: string[]
 }
 
-/** The owner chain up to its outermost catalog component, and that component; null when no owner is one. */
-const dcOutermost = (owners: readonly string[], context: DrawContext): { key: string; component: ComponentEntry } | null => {
+/** Each catalog component of an owner chain, outermost first, keyed by the chain up to it. */
+const dcCatalogChain = (owners: readonly string[], context: DrawContext): { key: string; component: ComponentEntry }[] => {
+  const chain: { key: string; component: ComponentEntry }[] = []
   for (let index = 0; index < owners.length; index++) {
     const component = context.componentNamed(owners[index] as string)
-    if (component !== null) return { key: owners.slice(0, index + 1).join('\u0001'), component }
+    if (component !== null) chain.push({ key: owners.slice(0, index + 1).join('\u0001'), component })
   }
-  return null
+  return chain
 }
 
 /** The innermost catalog component of an owner chain: the one whose source drew the element. */
@@ -85,11 +86,11 @@ const dcPlaceholder = (node: TreeNode, context: DrawContext): PlacedNode => {
   return { css, text: `${nativeLabel(node.type)} · native`, native: node.type }
 }
 
-/** Draws `node` and what it holds; `parentKey` is the owner chain of the component its parent belongs to. */
-export function drawTree(node: TreeNode, context: DrawContext, parentKey: string | null = null): PlacedNode {
-  const outermost = dcOutermost(node.owners, context)
-  const key = outermost?.key ?? null
-  const instance = outermost !== null && key !== parentKey ? { component: outermost.component.id } : null
+/** Draws `node` and what it holds; `parentKeys` are the catalog components its parent is inside. */
+export function drawTree(node: TreeNode, context: DrawContext, parentKeys: ReadonlySet<string> = new Set()): PlacedNode {
+  const chain = dcCatalogChain(node.owners, context)
+  const keys = new Set(chain.map((entry) => entry.key))
+  const started = chain.filter((entry) => !parentKeys.has(entry.key)).map((entry) => entry.component.id)
   let drawn: PlacedNode
   if (isNativeOnly(node.type)) drawn = dcPlaceholder(node, context)
   else if (isTextHost(node)) drawn = { css: cssOfStyle(node.style, true, context.fonts), text: node.text ?? '' }
@@ -97,7 +98,7 @@ export function drawTree(node: TreeNode, context: DrawContext, parentKey: string
     const css = cssOfStyle(node.style, false, context.fonts)
     const fill = (node.gradients ?? []).find((gradient) => gradient.paint === 'fill')
     if (fill !== undefined) css.push(['background-image', gradientCss(fill)])
-    drawn = { css, children: node.children.map((child) => drawTree(child, context, key)) }
+    drawn = { css, children: node.children.map((child) => drawTree(child, context, keys)) }
   }
   if (node.images !== undefined && node.images.length > 0 && drawn.native === undefined) drawn.images = node.images.map((src) => ({ src, fit: fitOf(node.style['resizeMode']) }))
   if (node.asset !== undefined && drawn.native === undefined) {
@@ -107,41 +108,31 @@ export function drawTree(node: TreeNode, context: DrawContext, parentKey: string
   }
   const note = drawn.native === undefined ? dcSizeSetByCode(node, context) : null
   if (note !== null) drawn.note = note
-  if (instance !== null) drawn.instance = instance
+  if (started.length > 0) drawn.instances = started
   if (node.box !== null) drawn.measured = { width: node.box.width, height: node.box.height }
   return drawn
 }
 
-/** The topmost nodes that start an instance of `componentId`, in document order. */
-export function instancesOf(root: PlacedNode, componentId: string): PlacedNode[] {
-  if (root.instance?.component === componentId) return [root]
+/** The topmost nodes where an instance of `componentId` starts, in document order, each with where in its `instances`. */
+export function instancesOf(root: PlacedNode, componentId: string): { node: PlacedNode; at: number }[] {
+  const at = root.instances?.indexOf(componentId) ?? -1
+  if (at >= 0) return [{ node: root, at }]
   return (root.children ?? []).flatMap((child) => instancesOf(child, componentId))
 }
 
-/** A drawn node as the system's bundle holds it: short keys, React style objects. */
-export type BundleNode = {
-  s: Record<string, string>
-  x?: string
-  c?: BundleNode[]
-  i?: { src: string; fit: string }[]
-  a?: { src: string; size: string; repeat: boolean }
-  n?: string
-  z?: string
-}
+/**
+ * What a component draws itself in one instance, as its bundle takes it: its own boxes as React
+ * style objects (`s`), a bundled image painted on one (`a`), a note (`z`), and in `c` the places
+ * the instance's content goes, a number each: how many of its children elements go there.
+ */
+export type FrameNode = { s: Record<string, string>; c?: FrameItem[]; a?: { src: string; size: string; repeat: boolean }; z?: string }
+export type FrameItem = FrameNode | number
 
-/** `node` as the bundle holds it; `root` declarations are left out of the top node (an imported instance's wrapper carries them). */
-export function bundleNode(node: PlacedNode, drop: ReadonlySet<string> = new Set(), add: readonly CssDeclaration[] = []): BundleNode {
+/** A node's declarations as a React style object; `drop` left out, `add` after. */
+export function styleObject(css: readonly CssDeclaration[], drop: ReadonlySet<string> = new Set(), add: readonly CssDeclaration[] = []): Record<string, string> {
   const style: Record<string, string> = {}
-  for (const [property, value] of [...node.css.filter(([property]) => !drop.has(property)), ...add]) style[camelCss(property)] = value
-  return {
-    s: style,
-    ...(node.text === undefined ? {} : { x: node.text }),
-    ...(node.children === undefined || node.children.length === 0 ? {} : { c: node.children.map((child) => bundleNode(child)) }),
-    ...(node.images === undefined ? {} : { i: node.images }),
-    ...(node.asset === undefined ? {} : { a: { src: node.asset.src, size: assetSize(node.asset), repeat: node.asset.repeat } }),
-    ...(node.native === undefined ? {} : { n: node.native }),
-    ...(node.note === undefined ? {} : { z: node.note }),
-  }
+  for (const [property, value] of [...css.filter(([property]) => !drop.has(property)), ...add]) style[camelCss(property)] = value
+  return style
 }
 
 /** A bundled image's CSS `background-size`: one tile when it repeats, else as its resize mode fits it. */

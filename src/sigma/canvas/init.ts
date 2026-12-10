@@ -13,7 +13,8 @@
 //     fonts they name, and where each component and screen is declared, given to the writer
 //     (writer.ts), which returns the files.
 //  6. The files land in `<design>/<app>/`, whole or not at all: written in a folder beside it,
-//     then put in its place, as the capture store writes a file.
+//     then put in its place, as the capture store writes a file. What a run that stopped mid-swap
+//     left there is put right before the capture: the old folder back, the half-written one gone.
 //  7. The size report: the files and bytes written against the pictures the capture took, which
 //     are then deleted. A failed capture keeps them, for `--resume`.
 
@@ -113,6 +114,23 @@ const initDefaultLine = (text: string): number => {
   return at < 0 ? 1 : at + 1
 }
 
+/**
+ * What a run stopped mid-write left beside `target`: a half-written `.<name>.writing-*` folder is
+ * removed; when `target` is gone and a `.<name>.old-*` folder holds it, it is put back first (the
+ * first by name), and any other old copy removed.
+ */
+function initRecover(target: string): void {
+  const parent = path.dirname(target)
+  const name = path.basename(target)
+  if (!existsSync(parent)) return
+  const left = readdirSync(parent).sort()
+  for (const entry of left.filter((entry) => entry.startsWith(`.${name}.writing-`))) rmSync(path.join(parent, entry), { recursive: true, force: true })
+  const olds = left.filter((entry) => entry.startsWith(`.${name}.old-`))
+  const [first] = olds
+  if (!existsSync(target) && first !== undefined) renameSync(path.join(parent, first), target)
+  for (const entry of olds) rmSync(path.join(parent, entry), { recursive: true, force: true })
+}
+
 /** Writes `files` as the folder `target`, whole or not at all: beside it first, then swapped into its place. */
 function initWriteWhole(target: string, files: readonly { path: string; bytes: Buffer }[], pid: number): void {
   const parent = path.dirname(target)
@@ -140,6 +158,8 @@ function initWriteWhole(target: string, files: readonly { path: string; bytes: B
 /** Captures one app whole and writes its design files; its entry, else why it failed. */
 async function initApp(app: HubApp, hub: { hub: string; design: string }, options: InitOptions): Promise<InitApp> {
   const { capture, log, now } = options
+  // A run that stopped while it swapped the folder in left it beside its place: put right first.
+  initRecover(path.join(hub.design, app.name))
   const version = await codeVersionOf(app, hub.hub)
   const resume = options.resume || resumes(app, version.versionKey)
   const at = now().toISOString()
