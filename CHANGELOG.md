@@ -1,17 +1,18 @@
 # Changelog
 
-## 0.100.0 — Sigma: a state the gate captured that ends failed fails the gate; the refresh notes each one
+## 0.100.0 — Sigma: a state the gate captured that ends failed or missing fails the gate; the refresh notes each failed one
 
 A state the gate selects could end its capture `failed` (it timed out, rendered blank, or threw), and the gate still stamped the PR: nobody reviewed that screen (issue #226). The capture exits 1 only when the app looks stuck, so one story's failure never reached the gate.
 
 - **`sigma gate` fails on a failed state.** After the capture's end-of-run retry, each state the gate captured that ends `failed` is named, one line each, with its class and reason, and no stamp is written. Against the baseline, those are the states the PR reaches; captured whole, every state.
-- **`--allow-failed <id>`** (repeatable) lets a state known to be flaky end failed. The gate notes it, and the board shows it failed. An id that did not fail is noted too.
-- **A state the PR reaches that main's baseline holds failed is noted:** the PR's capture of it has no before to compare with.
+- **A state the PR reaches that the capture does not find fails the gate the same way,** named `missing`: a state main's board held, and a new story the capture does not take. The board shows it missing, as before.
+- **`--allow-failed <id>`** (repeatable) lets a state known to be flaky end failed or missing. The gate notes it, and the board shows it so. An id that did not fail is noted too.
+- **A state the PR reaches that main's baseline holds failed is noted:** the PR's capture of it has no before to compare with. Captured whole, only the states the PR's files reach are noted, and a state that blocks the gate is named in the failure alone.
 - **`sigma baseline --refresh` notes each state it captured that ends failed.** The baseline records it failed, with no tree, so the next gate has no before for it.
 - **The app canvas never keeps a stale artboard for a failed state.** The refresh draws the canvas from the baseline, where the state is failed: its artboard is removed, and its page notes "Not captured, so not drawn" with the failure. This was already so; a test now holds it.
 - `failedStates` (`src/sigma/capture/manifest.ts`) lists a manifest's failed states, for the gate and the refresh.
 
-**Tests:** `gate.test.mjs`: a reached state that ends failed fails the gate with its reason; two are named one line each; `--allow-failed` stamps with notes; a whole capture fails on a failed state; a state failed on main the PR does not reach does not fail it; a reached state main's baseline holds failed is noted; the CLI takes `--allow-failed` repeated and refuses it without a value. `gate-baseline.test.mjs`: the refresh notes a failed state against the baseline and captured whole. `canvas-commit.test.mjs`: a refresh whose capture fails a screen removes its artboard and notes the failure; the PR it gates whose capture fails the fixture's known failed story again now passes `--allow-failed`. `capture-manifest.test.mjs`: `failedStates`.
+**Tests:** `gate.test.mjs`: a reached state that ends failed fails the gate with its reason; two are named one line each; `--allow-failed` stamps with notes; a whole capture fails on a failed state; a state failed on main the PR does not reach does not fail it; a reached state main's baseline holds failed is noted, and one that fails again is named in the failure alone, also captured whole; a reached state the capture does not find fails as missing, a new story too, `--allow-failed` lets one through, and an unreached one passes; the CLI takes `--allow-failed` repeated and refuses it without a value. `gate-baseline.test.mjs`: the refresh notes a failed state against the baseline and captured whole. `canvas-commit.test.mjs`: a refresh whose capture fails a screen removes its artboard and notes the failure; the PR it gates whose capture fails the fixture's known failed story again now passes `--allow-failed`. `capture-manifest.test.mjs`: `failedStates`.
 
 ## 0.109.0 — Reviews fix every finding, minors and nits included
 

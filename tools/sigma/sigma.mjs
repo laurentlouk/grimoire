@@ -15392,8 +15392,9 @@ function uiGlobsOf(entry, buildConfig) {
 //     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
 //     its feature's capture folder (capture/pictures.ts), and "before" points at main's canvas.
 //     A state the run captured that ends failed, after the capture's end-of-run retry (capture/loop.ts),
-//     fails the gate, each named with why: nobody could review it. `--allow-failed <id>` lets a state
-//     known to be flaky through, with a note. One main's baseline holds failed is noted: no before.
+//     fails the gate, each named with why: nobody could review it. So does one the PR reaches that
+//     the capture never found (missing). `--allow-failed <id>` lets a state known to be flaky through,
+//     with a note. One the PR reaches that main's baseline holds failed is noted: no before.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -15419,28 +15420,50 @@ function wholeRecord(input) {
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
 }
 
+/** Why the capture never found a state, as the gate names it. */
+const NOT_FOUND = 'the capture did not find it'
+
+/** The `<platform>/<id>` keys of the selected states. */
+const keysOfStates = (states) => new Set(states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+
+/** The states the gate captured that nobody can review: those `after` holds failed among `keys`, and each selected one `after` lacks on a platform; by id, then platform. */
+function unreviewedOf(after, keys, selected) {
+  const failed = failedStates(after, keys).map((state) => ({ ...state, ended: 'failed' }))
+  const missing = selected.flatMap((state) =>
+    state.platforms.filter((platform) => !after.stories.some((story) => story.id === state.id && story.platform === platform)).map((platform) => ({ key: `${platform}/${state.id}`, id: state.id, why: NOT_FOUND, ended: 'missing' })),
+  )
+  const order = (key) => PLATFORMS.indexOf(key.slice(0, key.indexOf('/')))
+  return [...failed, ...missing].sort((a, b) => byCodePoint(a.id, b.id) || order(a.key) - order(b.key))
+}
+
 /**
- * Why the gate fails on the states its capture left failed (after the capture's end-of-run retry), or
- * null when there are none, or each is allowed: those are noted, and their ids added to `used`.
+ * Why the gate fails on the states nobody can review (failed after the capture's end-of-run retry,
+ * or missing), or null when there are none, or each is allowed: those are noted, and their ids
+ * added to `used`.
  */
-function failedVerdict(app, failed, allowed, notes) {
-  for (const state of failed.filter((entry) => allowed.ids.has(entry.id))) {
+function unreviewedVerdict(app, unreviewed, allowed, notes) {
+  for (const state of unreviewed.filter((entry) => allowed.ids.has(entry.id))) {
     allowed.used.add(state.id)
-    notes.push(`${app}: ${state.key} ended failed (${state.why}), allowed by --allow-failed: the board shows it failed, and nobody reviews it`)
+    notes.push(`${app}: ${state.key} ended ${state.ended} (${state.why}), allowed by --allow-failed: the board shows it ${state.ended}, and nobody reviews it`)
   }
-  const blocking = failed.filter((entry) => !allowed.ids.has(entry.id))
+  const blocking = unreviewed.filter((entry) => !allowed.ids.has(entry.id))
   if (blocking.length === 0) return null
   const one = blocking.length === 1
   return [
-    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended failed, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
-    ...blocking.map((state) => `  ${state.key}: ${state.why}`),
+    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended failed or missing, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    ...blocking.map((state) => `  ${state.key}: ${state.ended === 'missing' ? `missing: ${state.why}` : state.why}`),
     `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
   ].join('\n')
 }
 
-/** The notes on the states the gate captured that main's baseline holds failed: there is no before to compare them with. */
-const failedOnMain = (app, baseline, keys) =>
-  failedStates(baseline, keys).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
+/**
+ * The notes on the states the PR reaches that main's baseline holds failed, so they have no before
+ * to compare with; those that block the gate say so in its failure instead.
+ */
+function failedOnMain(app, baseline, reached, unreviewed, allowed) {
+  const blocking = new Set(unreviewed.filter((state) => !allowed.has(state.id)).map((state) => state.key))
+  return failedStates(baseline, new Set([...reached].filter((key) => !blocking.has(key)))).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
+}
 
 /** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
 function branchFiles(app, baselineCommit) {
@@ -15536,8 +15559,8 @@ async function gateApp(app, hubDir, out, design, others, options, report, allowe
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
-  // The states this run captured that ended failed: checked once the board is built, so it shows them.
-  let failed
+  // The states this run captured that nobody can review (failed, or missing): checked once the board is built, so it shows them.
+  let unreviewed
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -15548,9 +15571,9 @@ async function gateApp(app, hubDir, out, design, others, options, report, allowe
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
-    const captured = new Set(against.selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
-    report.notes.push(...failedOnMain(app.name, baseline.manifest, captured))
-    failed = failedStates(done.after, captured)
+    const reached = keysOfStates(against.selection.states)
+    unreviewed = unreviewedOf(done.after, reached, against.selection.states)
+    report.notes.push(...failedOnMain(app.name, baseline.manifest, reached, unreviewed, allowed.ids))
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
     const looks = { before: await baselineLooks(keys), after: await currentLooks(done.after, keys) }
@@ -15569,8 +15592,10 @@ async function gateApp(app, hubDir, out, design, others, options, report, allowe
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     endCapture(app)
     const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
-    if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, new Set(current.stories.map(stateKey))))
-    failed = failedStates(current)
+    // Every state is captured; those the PR's files reach, when reach could tell, are the ones a missing state or a "no before" note is about.
+    const selected = against?.selection?.states ?? []
+    unreviewed = unreviewedOf(current, undefined, selected)
+    if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, (against?.selection ?? null) === null ? new Set(current.stories.map(stateKey)) : keysOfStates(selected), unreviewed, allowed.ids))
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
       const looks = { before: await baselineLooks(keys), after: await currentLooks(current, keys) }
@@ -15578,7 +15603,7 @@ async function gateApp(app, hubDir, out, design, others, options, report, allowe
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
-  const verdict = failedVerdict(app.name, failed, allowed, report.notes)
+  const verdict = unreviewedVerdict(app.name, unreviewed, allowed, report.notes)
   if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')
@@ -16050,7 +16075,6 @@ export {
   buildCatalog,
   buildImportGraph,
   buildManifest,
-  failedStates,
   buildStoryIndex,
   buildTokenInventory,
   changedFiles,
@@ -16089,6 +16113,7 @@ export {
   elementPaths,
   encodePng,
   evaluateCssLength,
+  failedStates,
   findBootedSimulator,
   findDeclarations,
   findEmulatorForAvd,
@@ -16951,4 +16976,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 b03162bd1f14bac0f8033f3a57dc797b283ba2d88917731d0ba2ae72acf39f14 · body 18aeb99a687f4b1cb9e3e153423fb896383610a20e443efc71cccdbc3b7f3fb9 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 66619734cf0c7822cc90c203a853f0575257099e74c0b1bd32c13610511cad0d · body c5b71d29e9bfa5dc2969858804f4dd0d147fa44fc748c5bcbddfa3427731d0c4 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
