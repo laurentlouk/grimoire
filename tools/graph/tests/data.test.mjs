@@ -1443,11 +1443,33 @@ const kvTable = (e) => [`${e.name}@${e.line} ${e.billing} stream=${e.stream} who
   ]), [
     'data[0] (a): after: a GSI needs its partition',
     'data[1] (b): after: an LSI needs its sort',
-    'data[2] (c): after: an index\'s projection "SOME" is not valid',
-    'data[3] (d): after: a table\'s billing "FREE" is not valid',
+    'data[2] (c): after: an index\'s projection "SOME" is not valid: it takes one of ALL, KEYS_ONLY, INCLUDE',
+    'data[3] (d): after: a table\'s billing "FREE" is not valid: it takes one of PAY_PER_REQUEST, PROVISIONED',
     'data[4] (e): after: a TTL changes whether it is enabled ({ enabled })',
     'data[5] (f): a key has nothing to change: its columns are what it is (remove it and add the new one)',
   ], 'and is refused when it says what the element has not, or leaves out what it needs')
+  // an attribute whose value fails its check says what it takes, so a hand-written delta needs no trip
+  // through the validator's source (#221: a GSI's partition written as a string, not a list)
+  eq(errs([
+    ch('p', 'add', 'app:dynamodb/loans/index:ByMember', { after: { kind: 'gsi', partition: 'memberId', projection: 'KEYS_ONLY' } }),
+    ch('p5', 'add', 'app:dynamodb/loans/index:Wide', { after: { kind: 'gsi', partition: ['a', 'b', 'c', 'd', 'e'] } }),
+    ch('s', 'add', 'app:dynamodb/loans/index:ByDue', { after: { kind: 'lsi', sort: 'dueAt' } }),
+    ch('k', 'change', 'app:dynamodb/loans/index:ByBook', { after: { kind: 'global' } }),
+    ch('st', 'change', 'app:dynamodb/loans', { after: { stream: 'ALL_IMAGES' } }),
+    ch('tk', 'change', 'app:dynamodb/loans', { after: { kind: 'collection' } }),
+    ch('ttl', 'change', 'app:dynamodb/loans/key:ttl(expiresAt)', { after: { enabled: 'yes' } }),
+    ch('col', 'change', 'app:dynamodb/loans.memberId', { after: { nullable: 'no', generated: 'always' } }),
+  ]), [
+    'data[0] (p): after: a GSI\'s partition "memberId" is not valid: it takes a list of 1 to 4 attribute names, such as ["owner_id"]',
+    'data[1] (p5): after: a GSI\'s partition ["a","b","c","d","e"] is not valid: it takes a list of 1 to 4 attribute names, such as ["owner_id"]',
+    'data[2] (s): after: an LSI\'s sort "dueAt" is not valid: it takes a list of up to 4 attribute names, such as ["created_at"]',
+    'data[3] (k): after: an index\'s kind "global" is not valid: it takes one of gsi, lsi',
+    'data[4] (st): after: a table\'s stream "ALL_IMAGES" is not valid: it takes one of NEW_IMAGE, OLD_IMAGE, NEW_AND_OLD_IMAGES, KEYS_ONLY, or null',
+    'data[5] (tk): after: a table\'s kind "collection" is not valid: it takes one of table, view',
+    'data[6] (ttl): after: a TTL\'s enabled "yes" is not valid: it takes true or false',
+    'data[7] (col): after: a column\'s nullable "no" is not valid: it takes true or false',
+    'data[7] (col): after: a column\'s generated "always" is not valid: it takes one of virtual, stored, or null',
+  ], 'an attribute that fails its check says what it takes: a key a list of attribute names, a projection, kind, billing or stream one of its values')
   const s = deltaStates({ data: [
     ch('ttl-off', 'remove', 'app:dynamodb/loans/key:ttl(expiresAt)'),
     ch('by-branch', 'add', 'app:dynamodb/loans/index:ByBranch', { after: { kind: 'gsi', partition: ['branchId'], projection: 'KEYS_ONLY' } }),

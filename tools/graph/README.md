@@ -2783,7 +2783,7 @@ Ids are unique across every list.
 
 For a key-value table:
 
-- a GSI or an LSI: `{ kind: gsi | lsi, partition?, sort?, projection?: ALL | KEYS_ONLY | INCLUDE, include? }`. An addition states its kind and a GSI's partition or an LSI's sort.
+- a GSI or an LSI: `{ kind: gsi | lsi, partition?: [attr, …], sort?: [attr, …], projection?: ALL | KEYS_ONLY | INCLUDE, include?: [attr, …] }`. An addition states its kind and a GSI's partition or an LSI's sort. A key is a list of attribute names, never a string: a partition holds 1 to 4 (`["owner_id"]`), a sort up to 4.
 - a TTL: `{ enabled }`;
 - the table's own: `{ billing?: PAY_PER_REQUEST | PROVISIONED, stream?: a view type or null }` (a `change` of the table; an `add` may state them beside its `fields`, `keys` and `indexes`).
 
@@ -2803,6 +2803,7 @@ Validation names every problem at once:
 - an unknown op or key;
 - a target outside the grammar;
 - an `after` missing or holding what the element has not;
+- an attribute whose value fails its check, with what it takes (`a GSI's partition "owner_id" is not valid: it takes a list of 1 to 4 attribute names, such as ["owner_id"]`);
 - a missing `why`;
 - a duplicate id.
 
