@@ -20,7 +20,11 @@ export type Role = 'today' | 'new' | 'changed'
 export type BoardMeta = { role: Role; state: string | null; route: string | null }
 /** The canvas a folder was last synced with: its slug, its version, and each canvas file's sha256 then (git's form). */
 export type CanvasRecord = { slug: string; version: string; synced: Record<string, string> }
-export type Sidecar = { schema: 1; spec: string | null; canvas: CanvasRecord | null; assets: Record<string, string>; boards: Record<string, BoardMeta> }
+/**
+ * D2's shape, and `assetHashes`: each uploaded asset's sha256 when it was uploaded, so a file changed
+ * since is uploaded again rather than shown from its stale blob.
+ */
+export type Sidecar = { schema: 1; spec: string | null; canvas: CanvasRecord | null; assets: Record<string, string>; assetHashes?: Record<string, string>; boards: Record<string, BoardMeta> }
 export type CanvasIndex = { v: number; boards: Record<string, Record<string, unknown>>; order: string[] } & Record<string, unknown>
 
 export const INDEX_FILE = 'canvas.json'
@@ -155,6 +159,10 @@ export function readSidecar(raw: unknown, boards: ReadonlySet<string> | null): {
     if (!file.startsWith(`${ASSETS_DIR}/`) || posix.normalize(file) !== file) faults.push(fault(`${where}: not a file under assets/`))
     const id = assets[file]
     if (typeof id !== 'string' || !BLOB_ID.test(id)) faults.push(fault(`${where}: the blob id must be letters, digits, ".", "_" or "-"`))
+  }
+  const hashes = raw['assetHashes']
+  if (hashes !== undefined && !(isRecord(hashes) && Object.entries(hashes).every(([file, hash]) => file.startsWith(`${ASSETS_DIR}/`) && typeof hash === 'string' && SHA256.test(hash)))) {
+    faults.push(fault('assetHashes must map a file under assets/ to the sha256 it had when uploaded'))
   }
   const metas = raw['boards']
   if (!isRecord(metas)) faults.push(fault('boards must be an object'))

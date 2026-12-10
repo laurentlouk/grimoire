@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
 
 let PASS = 0, FAIL = 0
 const eq = (a, b, m) => { const s = JSON.stringify(a) === JSON.stringify(b); if (s) PASS++; else FAIL++; console.log(`   ${s ? '✓' : '✗ FAIL:'} ${m}${s ? '' : `\n      got:  ${JSON.stringify(a)}\n      want: ${JSON.stringify(b)}`}`) }
@@ -70,6 +71,7 @@ console.log('check')
     ['an asset key outside assets/', (d) => editJson(d, 'design.json', (s) => { s.assets['leaf.svg'] = 'b-leaf' }), ['design.json: assets["leaf.svg"]: not a file under assets/']],
     ['a mapped asset missing', (d) => editJson(d, 'design.json', (s) => { s.assets['assets/gone.png'] = 'b-gone' }), ['design.json: assets["assets/gone.png"]: missing']],
     ['a blob id with a slash', (d) => editJson(d, 'design.json', (s) => { s.assets['assets/leaf.svg'] = 'a/b' }), ['design.json: assets["assets/leaf.svg"]: the blob id must be letters, digits, ".", "_" or "-"']],
+    ['an asset hash not a sha256', (d) => editJson(d, 'design.json', (s) => { s.assetHashes = { 'assets/leaf.svg': 'x' } }), ['design.json: assetHashes must map a file under assets/ to the sha256 it had when uploaded']],
     ['a canvas record with no synced', (d) => editJson(d, 'design.json', (s) => { s.canvas = { slug: 's', version: 'v1' } }), ['design.json: canvas must be null or { slug, version, synced: { <file>: <sha256> } }']],
   ]
   for (const [what, edit, faults] of cases) {
@@ -156,7 +158,9 @@ console.log('pack and record')
   const r2 = cli('pack', dir, out, '--blobs', join(TMP, 'blobs-a.json'))
   eq([r2.code, json(r2).upload, json(r2).ready], [0, [], true], 'with every blob: nothing to upload, ready')
   eq(JSON.parse(read(dir, 'design.json')).assets, { 'assets/leaf.svg': 'b-leaf', 'assets/today-reminders.png': 'b-today' }, 'the blob ids are recorded in design.json')
-  eq(read(dir, 'design.json'), before.replace('"assets": {}', '"assets": {\n    "assets/leaf.svg": "b-leaf",\n    "assets/today-reminders.png": "b-today"\n  }'), 'design.json changes by its assets only')
+  const sha = (f) => createHash('sha256').update(readFileSync(join(dir, f))).digest('hex')
+  eq(JSON.parse(read(dir, 'design.json')).assetHashes, { 'assets/leaf.svg': sha('assets/leaf.svg'), 'assets/today-reminders.png': sha('assets/today-reminders.png') }, 'with the sha256 of each file uploaded')
+  eq(Object.keys(JSON.parse(read(dir, 'design.json'))), Object.keys(JSON.parse(before)).concat('assetHashes'), 'design.json changes by its assets and their hashes only')
   eq(read(out, 'project/Main.dc.html'), read(dir, 'Main.dc.html').replace('url(assets/leaf.svg)', 'url(/_blob/b-leaf)'), 'a css url() points at its blob')
   eq(read(out, 'project/Today.dc.html'), read(dir, 'Today.dc.html').replace('src="assets/today-reminders.png"', 'src="/_blob/b-today"'), 'an img src points at its blob')
   eq(read(out, 'project/canvas.json'), read(dir, 'canvas.json'), 'canvas.json goes as it is')
@@ -187,7 +191,7 @@ function published() {
   const { dir, out } = published()
   const before = snapshot(dir)
   const r = cli('unpack', out, dir, '--version', 'v1')
-  eq([r.code, json(r)], [0, { folder: dir, version: 'v1', changed: [], added: [], removed: [], pruned: false, downloads: [] }], 'nothing changed on the canvas: nothing written')
+  eq([r.code, json(r)], [0, { folder: dir, version: 'v1', changed: [], added: [], removed: [], downloads: [] }], 'nothing changed on the canvas: nothing written')
   eq(snapshot(dir), before, 'pack then unpack round-trips the folder byte for byte')
   const fromFiles = cli('unpack', join(out, 'project'), dir, '--version', 'v1')
   eq([fromFiles.code, snapshot(dir)], [0, before], 'the canvas files may be given with or without their project/ folder')
@@ -200,7 +204,7 @@ function published() {
     .replace('<h1 ', '<img src="/_blob/n-photo7" alt="A fern" style="width: 100%">\n<h1 ')
   write(out, 'project/Main.dc.html', canvasMain)
   const r = cli('unpack', out, dir, '--version', 'v2')
-  eq([r.code, json(r)], [0, { folder: dir, version: 'v2', changed: ['Main.dc.html'], added: [], removed: [], pruned: false, downloads: [{ blob: 'n-photo7', url: '/_blob/n-photo7', file: 'assets/n-photo7' }] }], 'a hand edit is a changed file, a new blob a download')
+  eq([r.code, json(r)], [0, { folder: dir, version: 'v2', changed: ['Main.dc.html'], added: [], removed: [], downloads: [{ blob: 'n-photo7', url: '/_blob/n-photo7', file: 'assets/n-photo7' }] }], 'a hand edit is a changed file, a new blob a download')
   const main = read(dir, 'Main.dc.html')
   eq([main.includes('<button style="order: -1; min-height: 44px;'), main.includes('src="assets/n-photo7"'), main.includes('url(assets/leaf.svg)')], [true, true, true], 'the edit is in git, the new blob as its file, the known blob as its path')
   const sidecar = JSON.parse(read(dir, 'design.json'))
@@ -210,7 +214,7 @@ function published() {
   eq(cli('check', dir).code, 0, 'once downloaded, the folder passes')
 }
 {
-  // --blobs names a new blob's file; a canvas artboard added and one removed
+  // --blobs names a new blob's file; an artboard the canvas added, and one it removed
   const { dir, out } = published()
   write(out, 'project/Main.dc.html', read(out, 'project/Main.dc.html').replace('<h1 ', '<img src="/_blob/n-photo7" alt="">\n<h1 '))
   write(out, 'project/Later.dc.html', '<x-dc></x-dc>\n')
@@ -218,10 +222,21 @@ function published() {
   editJson(out, 'project/canvas.json', (c) => { delete c.boards['Today.dc.html']; c.boards['Later.dc.html'] = { x: 0, y: 0, w: 390, h: 844 }; c.order = ['Later.dc.html', 'Main.dc.html'] })
   writeFileSync(join(TMP, 'names.json'), JSON.stringify({ '/_blob/n-photo7': 'assets/fern.jpg' }))
   const r = cli('unpack', out, dir, '--blobs', join(TMP, 'names.json'))
-  eq([r.code, json(r)], [0, { folder: dir, version: 'v1', changed: ['Main.dc.html', 'canvas.json'], added: ['Later.dc.html'], removed: ['Today.dc.html'], pruned: false, downloads: [{ blob: 'n-photo7', url: '/_blob/n-photo7', file: 'assets/fern.jpg' }] }], 'named blob, added and removed artboards')
-  eq([read(dir, 'Main.dc.html').includes('src="assets/fern.jpg"'), existsSync(join(dir, 'Today.dc.html'))], [true, true], 'the name is used; a removed artboard stays until --prune')
-  eq(json(cli('unpack', out, dir, '--prune')).pruned, true, '--prune deletes it')
-  eq(existsSync(join(dir, 'Today.dc.html')), false, 'gone from git')
+  eq([r.code, json(r)], [0, { folder: dir, version: 'v1', changed: ['Main.dc.html', 'canvas.json'], added: ['Later.dc.html'], removed: ['Today.dc.html'], downloads: [{ blob: 'n-photo7', url: '/_blob/n-photo7', file: 'assets/fern.jpg' }] }], 'named blob, added and removed artboards')
+  eq([read(dir, 'Main.dc.html').includes('src="assets/fern.jpg"'), existsSync(join(dir, 'Today.dc.html')), Object.keys(JSON.parse(read(dir, 'design.json')).boards)], [true, false, ['Main.dc.html']], 'the name is used; the removed artboard is deleted, its role with it')
+  write(dir, 'assets/fern.jpg', 'bytes')
+  eq(cli('check', dir).code, 0, 'the folder passes check after the pull')
+  replace(dir, 'Main.dc.html', '>Reminders<', '>Watering<')
+  const again = cli('unpack', out, dir)
+  eq([again.code, json(again).changed, json(again).removed, read(dir, 'Main.dc.html').includes('>Watering<')], [0, [], [], true], 'after it, an edit in git and an unchanged canvas pull cleanly')
+}
+{
+  // the canvas removed a file git changed: both sides touched it
+  const { dir, out } = published()
+  replace(dir, 'Today.dc.html', '<title>Reminders today</title>', '<title>Reminders now</title>')
+  rmSync(join(out, 'project', 'Today.dc.html'))
+  const r = cli('unpack', out, dir)
+  eq([r.code, json(r).both], [3, ['Today.dc.html']], 'a removal over an edit in git is a double change')
 }
 {
   // the version guard: git and the canvas both changed since v1
@@ -230,8 +245,8 @@ function published() {
   write(out, 'project/Main.dc.html', read(out, 'project/Main.dc.html').replace('>Snooze<', '>Later<'))
   const before = snapshot(dir)
   const r = cli('unpack', out, dir, '--version', 'v2')
-  eq([r.code, json(r)], [3, { refused: 'git and the canvas both changed since v1', git: ['Main.dc.html'], canvas: ['Main.dc.html'] }], 'a double change is refused')
-  eq(r.err, 'design unpack: git and the canvas both changed since v1. Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.\n', 'and says how to go on')
+  eq([r.code, json(r)], [3, { refused: 'git and the canvas both changed Main.dc.html since v1', both: ['Main.dc.html'], git: ['Main.dc.html'], canvas: ['Main.dc.html'] }], 'a double change is refused')
+  eq(r.err, 'design unpack: git and the canvas both changed Main.dc.html since v1. Show the owner both sides, then run unpack again with --theirs to keep the canvas\'s.\n', 'and says how to go on')
   eq(snapshot(dir), before, 'nothing written')
   const theirs = cli('unpack', out, dir, '--version', 'v2', '--theirs')
   eq([theirs.code, json(theirs).changed, read(dir, 'Main.dc.html').includes('>Later<'), read(dir, 'Main.dc.html').includes('>Watering<')], [0, ['Main.dc.html'], true, false], '--theirs takes the canvas\'s')
@@ -242,6 +257,26 @@ function published() {
   replace(dir, 'Main.dc.html', '>Reminders<', '>Watering<')
   const r = cli('unpack', out, dir, '--version', 'v1')
   eq([r.code, json(r).changed, read(dir, 'Main.dc.html').includes('>Watering<')], [0, [], true], 'a change in git alone is kept, never overwritten by the older canvas')
+}
+{
+  // git and the canvas changed different files: each side's change is kept
+  const { dir, out } = published()
+  replace(dir, 'Main.dc.html', '>Reminders<', '>Watering<')
+  editJson(out, 'project/canvas.json', (c) => { c.boards['Main.dc.html'].x = 520 })
+  const r = cli('unpack', out, dir, '--version', 'v2')
+  eq([r.code, json(r).changed, read(dir, 'Main.dc.html').includes('>Watering<'), JSON.parse(read(dir, 'canvas.json')).boards['Main.dc.html'].x], [0, ['canvas.json'], true, 520], 'a frame moved on the canvas and a word changed in git: both kept')
+}
+{
+  // an asset changed in git after its upload is uploaded again
+  const { dir } = published()
+  eq(Object.keys(JSON.parse(read(dir, 'design.json')).assetHashes ?? {}), ['assets/leaf.svg', 'assets/today-reminders.png'], 'pack --blobs records each uploaded file\'s sha256')
+  write(dir, 'assets/today-reminders.png', 'a newer baseline')
+  const r = cli('pack', dir, join(TMP, 'out-stale'))
+  eq([r.code, json(r).upload, json(r).ready], [0, [{ file: 'assets/today-reminders.png', path: join(dir, 'assets/today-reminders.png') }], false], 'its bytes changed since the upload: listed to upload again')
+  eq(read(join(TMP, 'out-stale'), 'project/Today.dc.html').includes('/_blob/'), false, 'and the copy does not point at the stale blob')
+  writeFileSync(join(TMP, 'blobs-new.json'), JSON.stringify({ 'assets/today-reminders.png': 'b-today2' }))
+  const again = cli('pack', dir, join(TMP, 'out-stale'), '--blobs', join(TMP, 'blobs-new.json'))
+  eq([json(again).ready, read(join(TMP, 'out-stale'), 'project/Today.dc.html').includes('/_blob/b-today2')], [true, true], 'the new upload is used')
 }
 {
   // pack's guard: the canvas moved past the recorded version, and git changed too

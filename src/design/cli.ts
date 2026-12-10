@@ -8,15 +8,16 @@
 //       per state the app's Sigma catalog does not hold. Exit 0 ok, 1 faults.
 //   node scripts/design.mjs pack <folder> <out> [--blobs <map.json>] [--live <version>]
 //       check, then the copy to publish at <out>/project/, each asset with a blob named /_blob/<id>, and the assets
-//       with no blob yet to upload. --blobs { "assets/<file>": "<id>" } records the uploads in design.json first.
+//       with no blob yet (or changed since its upload) to upload. --blobs { "assets/<file>": "<id>" } records the
+//       uploads in design.json first, with each file's sha256.
 //       --live: the canvas's version now; refused (exit 3) when it moved past design.json's and git changed too.
 //   node scripts/design.mjs record <folder> --slug <slug> --version <version>
 //       after a publish: the canvas, its version and each file's hash, in design.json.
-//   node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs] [--prune]
+//   node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]
 //       the canvas's files, as read_file gave them, back into the folder: each /_blob/<id> as its file (design.json,
 //       else --blobs { "<id>": "assets/<file>" }, else assets/<id>), the new ones listed to download. Writes only
-//       what the canvas changed. Git and the canvas both changed: refused (exit 3), unless --theirs after the owner
-//       saw both. --prune deletes a file the canvas removed.
+//       what the canvas changed, a file it removed deleted. A file git and the canvas both changed: refused (exit 3),
+//       unless --theirs after the owner saw both.
 // pack, record and unpack print JSON. Exit 2: a usage error. Plain Node, no dependencies.
 
 import { resolve } from 'node:path'
@@ -28,12 +29,12 @@ const USAGE = [
   'usage: node scripts/design.mjs check <folder> [--hub <hub>] [--json]',
   '       node scripts/design.mjs pack <folder> <out> [--blobs <map.json>] [--live <version>]',
   '       node scripts/design.mjs record <folder> --slug <slug> --version <version>',
-  '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs] [--prune]',
+  '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]',
 ].join('\n')
 
 type Parsed = { positional: string[]; values: Map<string, string>; switches: Set<string> }
 const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version'])
-const SWITCHES = new Set(['--json', '--theirs', '--prune'])
+const SWITCHES = new Set(['--json', '--theirs'])
 
 /** The arguments, or a usage error: a flag's value never starts with "-". */
 function parseArgs(argv: readonly string[]): Parsed {
@@ -89,12 +90,11 @@ export function main(argv: readonly string[]): number {
       return 0
     }
     if (command === 'unpack') {
-      allowed(2, ['--blobs', '--version', '--theirs', '--prune'])
+      allowed(2, ['--blobs', '--version', '--theirs'])
       print(unpack(first ?? '', second ?? '', {
         blobs: args.values.get('--blobs') ?? null,
         version: args.values.get('--version') ?? null,
         theirs: args.switches.has('--theirs'),
-        prune: args.switches.has('--prune'),
       }))
       return 0
     }

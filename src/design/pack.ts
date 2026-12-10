@@ -8,8 +8,9 @@
 //              → record --slug --version
 //    pull:     list_files + read_file each canvas file into a folder → unpack → read_asset each download
 //  The version guard: design.json records the canvas's version and each file's hash at the last sync.
-//  When git and the canvas both changed since then, unpack refuses (unless --theirs, after the owner
-//  saw both sides), and pack --live refuses (pull first). A conflict is never merged silently.
+//  When git and the canvas both changed one file since then, unpack refuses (unless --theirs, after the
+//  owner saw both sides); a file changed on one side only takes that side. pack --live refuses when the
+//  canvas moved past the recorded version and git changed too (pull first). A conflict is never merged.
 
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -78,8 +79,8 @@ export type PackResult = { folder: string; out: string; files: string[]; upload:
 
 /**
  * A copy of the folder to publish, at `<out>/project/<file>`: each asset that has a blob named by it,
- * and the list of assets with no blob yet. `blobs` maps `assets/<file>` to the ids the uploads gave,
- * recorded in design.json first. `live`, the canvas's version now, refuses when it moved past the
+ * and the list of assets with no blob yet, or whose bytes changed since their upload. `blobs` maps
+ * `assets/<file>` to the ids the uploads gave, recorded in design.json first with each file's hash. `live`, the canvas's version now, refuses when it moved past the
  * recorded one and git changed too.
  */
 export function pack(folderArg: string, outArg: string, options: { blobs?: string | null; live?: string | null } = {}): PackResult {
@@ -93,31 +94,39 @@ export function pack(folderArg: string, outArg: string, options: { blobs?: strin
     const git = differing(gitHashes(folder), sidecar.canvas.synced)
     if (git.length > 0) throw new DesignError(`the canvas is at ${options.live}, design.json records ${sidecar.canvas.version}, and git changed too`, 3, { git })
   }
+  // each asset's bytes now; an upload recorded with other bytes is stale, and goes again
+  const current = Object.fromEntries(assetFiles(folder).map((file) => [file, sha256(readFileSync(join(folder, file)))]))
+  const merged = { ...sidecar.assets }
+  const hashes = { ...(sidecar.assetHashes ?? {}) }
   if (options.blobs != null) {
-    const assets = new Set(assetFiles(folder))
-    const merged = { ...sidecar.assets }
     for (const [file, value] of Object.entries(readMap(options.blobs))) {
       const id = blobIdOf(value)
-      if (!assets.has(file)) throw new DesignError(`--blobs: ${file} is not a file of ${ASSETS_DIR}/`, 2)
+      if (current[file] === undefined) throw new DesignError(`--blobs: ${file} is not a file of ${ASSETS_DIR}/`, 2)
       if (!BLOB_ID.test(id)) throw new DesignError(`--blobs: ${file}: ${value} is not a blob id`, 2)
       merged[file] = id
+      hashes[file] = current[file]
     }
-    sidecar.assets = sortedRecord(merged)
-    saveSidecar(folder, sidecar)
   }
+  // a blob recorded with no hash (a pull's download) is taken as the file it was saved to
+  for (const file of Object.keys(merged)) if (hashes[file] === undefined && current[file] !== undefined) hashes[file] = current[file]
+  sidecar.assets = sortedRecord(merged)
+  if (Object.keys(hashes).length > 0) sidecar.assetHashes = sortedRecord(hashes)
+  saveSidecar(folder, sidecar)
+  const stale = new Set(Object.keys(current).filter((file) => merged[file] === undefined || hashes[file] !== current[file]))
+  const published = Object.fromEntries(Object.entries(merged).filter(([file]) => !stale.has(file)))
   const project = join(out, 'project')
   rmSync(project, { recursive: true, force: true })
   const files: string[] = []
   for (const file of canvasFiles(folder)) {
     const source = readFileSync(join(folder, file))
     const copied = isTextFile(file)
-      ? rewriteToBlobs(file, source.toString('utf8'), sidecar.assets)
+      ? rewriteToBlobs(file, source.toString('utf8'), published)
       : source
     mkdirSync(dirname(join(project, file)), { recursive: true })
     writeFileSync(join(project, file), copied)
     files.push(`project/${file}`)
   }
-  const upload = assetFiles(folder).filter((file) => !(file in sidecar.assets)).map((file) => ({ file, path: join(folder, file) }))
+  const upload = [...stale].sort().map((file) => ({ file, path: join(folder, file) }))
   const result: PackResult = { folder, out, files: files.sort(), upload, ready: upload.length === 0 }
   writeFileSync(join(out, 'pack.json'), `${JSON.stringify(result, null, 2)}\n`)
   return result
@@ -148,17 +157,17 @@ export type UnpackResult = {
   changed: string[]
   added: string[]
   removed: string[]
-  pruned: boolean
   downloads: { blob: string; url: string; file: string }[]
 }
 
 /**
  * The canvas's files (as read_file gave them, under `canvasArg` or its `project/`) written back into
  * the folder. Each `/_blob/<id>` becomes its file: through design.json, else `blobs` (`{ "<id>": "assets/<file>" }`),
- * else `assets/<id>`, listed to download. Only what the canvas changed since the last sync is written,
- * so a change in git alone is kept. Both sides changed: refused (code 3), unless `theirs`.
+ * else `assets/<id>`, listed to download. Only what the canvas changed since the last sync is written
+ * (a file it removed is deleted), so a change in git alone is kept. A file both sides changed is
+ * refused (code 3), unless `theirs`.
  */
-export function unpack(canvasArg: string, folderArg: string, options: { blobs?: string | null; version?: string | null; theirs?: boolean; prune?: boolean } = {}): UnpackResult {
+export function unpack(canvasArg: string, folderArg: string, options: { blobs?: string | null; version?: string | null; theirs?: boolean } = {}): UnpackResult {
   const given = resolve(canvasArg)
   const folder = resolve(folderArg)
   const source = existsSync(join(given, 'project')) && statSync(join(given, 'project')).isDirectory() ? join(given, 'project') : given
@@ -202,28 +211,27 @@ export function unpack(canvasArg: string, folderArg: string, options: { blobs?: 
   const gitNow = gitHashes(folder)
   const gitChanged = differing(gitNow, base)
   const canvasChanged = differing(canvasHashes, base)
-  if (gitChanged.length > 0 && canvasChanged.length > 0 && options.theirs !== true) {
-    throw new DesignError(`git and the canvas both changed since ${recorded.version}`, 3, { git: gitChanged, canvas: canvasChanged })
+  const both = gitChanged.filter((file) => canvasChanged.includes(file))
+  if (both.length > 0 && options.theirs !== true) {
+    throw new DesignError(`git and the canvas both changed ${both.join(', ')} since ${recorded.version}`, 3, { both, git: gitChanged, canvas: canvasChanged })
   }
 
   const changed: string[] = []
   const added: string[] = []
+  const removed: string[] = []
   for (const file of canvasChanged) {
     const bytes = canvasSide.get(file)
-    if (bytes === undefined) continue
     const target = join(folder, file)
+    if (bytes === undefined) {
+      if (existsSync(target)) { rmSync(target); removed.push(file) }
+      continue
+    }
     if (existsSync(target) && readFileSync(target).equals(bytes)) continue
     ;(existsSync(target) ? changed : added).push(file)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, bytes)
   }
-  const removed = Object.keys(gitNow).filter((file) => !canvasSide.has(file) && file in base).sort()
-  if (options.prune === true) for (const file of removed) rmSync(join(folder, file))
-
-  // the synced hashes: the canvas as read; a file it removed and git keeps stays at its old hash
-  const synced: Record<string, string> = { ...canvasHashes }
-  if (options.prune !== true) for (const file of removed) if (base[file] !== undefined) synced[file] = base[file]
-  sidecar.canvas = { slug: recorded.slug, version: options.version ?? recorded.version, synced: sortedRecord(synced) }
+  sidecar.canvas = { slug: recorded.slug, version: options.version ?? recorded.version, synced: sortedRecord(canvasHashes) }
   sidecar.assets = Object.keys(assets).length === Object.keys(sidecar.assets).length ? sidecar.assets : sortedRecord(assets)
   // an artboard the canvas's index no longer lists has no role left
   const index: unknown = JSON.parse(readFileSync(join(folder, INDEX_FILE), 'utf8'))
@@ -234,5 +242,5 @@ export function unpack(canvasArg: string, folderArg: string, options: { blobs?: 
   }
   saveSidecar(folder, sidecar)
   const downloads = [...newBlobs].filter(([, file]) => !existsSync(join(folder, file))).map(([blob, file]) => ({ blob, url: `${BLOB_PREFIX}${blob}`, file }))
-  return { folder, version: sidecar.canvas.version, changed: changed.sort(), added: added.sort(), removed, pruned: options.prune === true && removed.length > 0, downloads }
+  return { folder, version: sidecar.canvas.version, changed: changed.sort(), added: added.sort(), removed: removed.sort(), downloads }
 }

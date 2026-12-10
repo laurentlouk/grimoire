@@ -153,6 +153,10 @@ function readSidecar(raw, boards) {
     const id = assets[file]
     if (typeof id !== 'string' || !BLOB_ID.test(id)) faults.push(fault(`${where}: the blob id must be letters, digits, ".", "_" or "-"`))
   }
+  const hashes = raw['assetHashes']
+  if (hashes !== undefined && !(isRecord(hashes) && Object.entries(hashes).every(([file, hash]) => file.startsWith(`${ASSETS_DIR}/`) && typeof hash === 'string' && SHA256.test(hash)))) {
+    faults.push(fault('assetHashes must map a file under assets/ to the sha256 it had when uploaded'))
+  }
   const metas = raw['boards']
   if (!isRecord(metas)) faults.push(fault('boards must be an object'))
   else for (const key of Object.keys(metas).sort()) {
@@ -403,8 +407,9 @@ function checkFolder(folderArg, hub = null) {
 //              → record --slug --version
 //    pull:     list_files + read_file each canvas file into a folder → unpack → read_asset each download
 //  The version guard: design.json records the canvas's version and each file's hash at the last sync.
-//  When git and the canvas both changed since then, unpack refuses (unless --theirs, after the owner
-//  saw both sides), and pack --live refuses (pull first). A conflict is never merged silently.
+//  When git and the canvas both changed one file since then, unpack refuses (unless --theirs, after the
+//  owner saw both sides); a file changed on one side only takes that side. pack --live refuses when the
+//  canvas moved past the recorded version and git changed too (pull first). A conflict is never merged.
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
@@ -465,8 +470,8 @@ function readMap(file) {
 
 /**
  * A copy of the folder to publish, at `<out>/project/<file>`: each asset that has a blob named by it,
- * and the list of assets with no blob yet. `blobs` maps `assets/<file>` to the ids the uploads gave,
- * recorded in design.json first. `live`, the canvas's version now, refuses when it moved past the
+ * and the list of assets with no blob yet, or whose bytes changed since their upload. `blobs` maps
+ * `assets/<file>` to the ids the uploads gave, recorded in design.json first with each file's hash. `live`, the canvas's version now, refuses when it moved past the
  * recorded one and git changed too.
  */
 function pack(folderArg, outArg, options = {}) {
@@ -480,31 +485,39 @@ function pack(folderArg, outArg, options = {}) {
     const git = differing(gitHashes(folder), sidecar.canvas.synced)
     if (git.length > 0) throw new DesignError(`the canvas is at ${options.live}, design.json records ${sidecar.canvas.version}, and git changed too`, 3, { git })
   }
+  // each asset's bytes now; an upload recorded with other bytes is stale, and goes again
+  const current = Object.fromEntries(assetFiles(folder).map((file) => [file, sha256(readFileSync(join(folder, file)))]))
+  const merged = { ...sidecar.assets }
+  const hashes = { ...(sidecar.assetHashes ?? {}) }
   if (options.blobs != null) {
-    const assets = new Set(assetFiles(folder))
-    const merged = { ...sidecar.assets }
     for (const [file, value] of Object.entries(readMap(options.blobs))) {
       const id = blobIdOf(value)
-      if (!assets.has(file)) throw new DesignError(`--blobs: ${file} is not a file of ${ASSETS_DIR}/`, 2)
+      if (current[file] === undefined) throw new DesignError(`--blobs: ${file} is not a file of ${ASSETS_DIR}/`, 2)
       if (!BLOB_ID.test(id)) throw new DesignError(`--blobs: ${file}: ${value} is not a blob id`, 2)
       merged[file] = id
+      hashes[file] = current[file]
     }
-    sidecar.assets = sortedRecord(merged)
-    saveSidecar(folder, sidecar)
   }
+  // a blob recorded with no hash (a pull's download) is taken as the file it was saved to
+  for (const file of Object.keys(merged)) if (hashes[file] === undefined && current[file] !== undefined) hashes[file] = current[file]
+  sidecar.assets = sortedRecord(merged)
+  if (Object.keys(hashes).length > 0) sidecar.assetHashes = sortedRecord(hashes)
+  saveSidecar(folder, sidecar)
+  const stale = new Set(Object.keys(current).filter((file) => merged[file] === undefined || hashes[file] !== current[file]))
+  const published = Object.fromEntries(Object.entries(merged).filter(([file]) => !stale.has(file)))
   const project = join(out, 'project')
   rmSync(project, { recursive: true, force: true })
   const files = []
   for (const file of canvasFiles(folder)) {
     const source = readFileSync(join(folder, file))
     const copied = isTextFile(file)
-      ? rewriteToBlobs(file, source.toString('utf8'), sidecar.assets)
+      ? rewriteToBlobs(file, source.toString('utf8'), published)
       : source
     mkdirSync(dirname(join(project, file)), { recursive: true })
     writeFileSync(join(project, file), copied)
     files.push(`project/${file}`)
   }
-  const upload = assetFiles(folder).filter((file) => !(file in sidecar.assets)).map((file) => ({ file, path: join(folder, file) }))
+  const upload = [...stale].sort().map((file) => ({ file, path: join(folder, file) }))
   const result = { folder, out, files: files.sort(), upload, ready: upload.length === 0 }
   writeFileSync(join(out, 'pack.json'), `${JSON.stringify(result, null, 2)}\n`)
   return result
@@ -532,8 +545,9 @@ function record(folderArg, slug, version) {
 /**
  * The canvas's files (as read_file gave them, under `canvasArg` or its `project/`) written back into
  * the folder. Each `/_blob/<id>` becomes its file: through design.json, else `blobs` (`{ "<id>": "assets/<file>" }`),
- * else `assets/<id>`, listed to download. Only what the canvas changed since the last sync is written,
- * so a change in git alone is kept. Both sides changed: refused (code 3), unless `theirs`.
+ * else `assets/<id>`, listed to download. Only what the canvas changed since the last sync is written
+ * (a file it removed is deleted), so a change in git alone is kept. A file both sides changed is
+ * refused (code 3), unless `theirs`.
  */
 function unpack(canvasArg, folderArg, options = {}) {
   const given = resolve(canvasArg)
@@ -579,28 +593,27 @@ function unpack(canvasArg, folderArg, options = {}) {
   const gitNow = gitHashes(folder)
   const gitChanged = differing(gitNow, base)
   const canvasChanged = differing(canvasHashes, base)
-  if (gitChanged.length > 0 && canvasChanged.length > 0 && options.theirs !== true) {
-    throw new DesignError(`git and the canvas both changed since ${recorded.version}`, 3, { git: gitChanged, canvas: canvasChanged })
+  const both = gitChanged.filter((file) => canvasChanged.includes(file))
+  if (both.length > 0 && options.theirs !== true) {
+    throw new DesignError(`git and the canvas both changed ${both.join(', ')} since ${recorded.version}`, 3, { both, git: gitChanged, canvas: canvasChanged })
   }
 
   const changed = []
   const added = []
+  const removed = []
   for (const file of canvasChanged) {
     const bytes = canvasSide.get(file)
-    if (bytes === undefined) continue
     const target = join(folder, file)
+    if (bytes === undefined) {
+      if (existsSync(target)) { rmSync(target); removed.push(file) }
+      continue
+    }
     if (existsSync(target) && readFileSync(target).equals(bytes)) continue
     ;(existsSync(target) ? changed : added).push(file)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, bytes)
   }
-  const removed = Object.keys(gitNow).filter((file) => !canvasSide.has(file) && file in base).sort()
-  if (options.prune === true) for (const file of removed) rmSync(join(folder, file))
-
-  // the synced hashes: the canvas as read; a file it removed and git keeps stays at its old hash
-  const synced = { ...canvasHashes }
-  if (options.prune !== true) for (const file of removed) if (base[file] !== undefined) synced[file] = base[file]
-  sidecar.canvas = { slug: recorded.slug, version: options.version ?? recorded.version, synced: sortedRecord(synced) }
+  sidecar.canvas = { slug: recorded.slug, version: options.version ?? recorded.version, synced: sortedRecord(canvasHashes) }
   sidecar.assets = Object.keys(assets).length === Object.keys(sidecar.assets).length ? sidecar.assets : sortedRecord(assets)
   // an artboard the canvas's index no longer lists has no role left
   const index = JSON.parse(readFileSync(join(folder, INDEX_FILE), 'utf8'))
@@ -611,7 +624,7 @@ function unpack(canvasArg, folderArg, options = {}) {
   }
   saveSidecar(folder, sidecar)
   const downloads = [...newBlobs].filter(([, file]) => !existsSync(join(folder, file))).map(([blob, file]) => ({ blob, url: `${BLOB_PREFIX}${blob}`, file }))
-  return { folder, version: sidecar.canvas.version, changed: changed.sort(), added: added.sort(), removed, pruned: options.prune === true && removed.length > 0, downloads }
+  return { folder, version: sidecar.canvas.version, changed: changed.sort(), added: added.sort(), removed: removed.sort(), downloads }
 }
 
 // ── src/design/cli.ts
@@ -624,15 +637,16 @@ function unpack(canvasArg, folderArg, options = {}) {
 //       per state the app's Sigma catalog does not hold. Exit 0 ok, 1 faults.
 //   node scripts/design.mjs pack <folder> <out> [--blobs <map.json>] [--live <version>]
 //       check, then the copy to publish at <out>/project/, each asset with a blob named /_blob/<id>, and the assets
-//       with no blob yet to upload. --blobs { "assets/<file>": "<id>" } records the uploads in design.json first.
+//       with no blob yet (or changed since its upload) to upload. --blobs { "assets/<file>": "<id>" } records the
+//       uploads in design.json first, with each file's sha256.
 //       --live: the canvas's version now; refused (exit 3) when it moved past design.json's and git changed too.
 //   node scripts/design.mjs record <folder> --slug <slug> --version <version>
 //       after a publish: the canvas, its version and each file's hash, in design.json.
-//   node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs] [--prune]
+//   node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]
 //       the canvas's files, as read_file gave them, back into the folder: each /_blob/<id> as its file (design.json,
 //       else --blobs { "<id>": "assets/<file>" }, else assets/<id>), the new ones listed to download. Writes only
-//       what the canvas changed. Git and the canvas both changed: refused (exit 3), unless --theirs after the owner
-//       saw both. --prune deletes a file the canvas removed.
+//       what the canvas changed, a file it removed deleted. A file git and the canvas both changed: refused (exit 3),
+//       unless --theirs after the owner saw both.
 // pack, record and unpack print JSON. Exit 2: a usage error. Plain Node, no dependencies.
 
 
@@ -640,11 +654,11 @@ const USAGE = [
   'usage: node scripts/design.mjs check <folder> [--hub <hub>] [--json]',
   '       node scripts/design.mjs pack <folder> <out> [--blobs <map.json>] [--live <version>]',
   '       node scripts/design.mjs record <folder> --slug <slug> --version <version>',
-  '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs] [--prune]',
+  '       node scripts/design.mjs unpack <canvas files> <folder> [--version <version>] [--blobs <map.json>] [--theirs]',
 ].join('\n')
 
 const VALUED = new Set(['--hub', '--blobs', '--live', '--slug', '--version'])
-const SWITCHES = new Set(['--json', '--theirs', '--prune'])
+const SWITCHES = new Set(['--json', '--theirs'])
 
 /** The arguments, or a usage error: a flag's value never starts with "-". */
 function parseArgs(argv) {
@@ -700,12 +714,11 @@ export function main(argv) {
       return 0
     }
     if (command === 'unpack') {
-      allowed(2, ['--blobs', '--version', '--theirs', '--prune'])
+      allowed(2, ['--blobs', '--version', '--theirs'])
       print(unpack(first ?? '', second ?? '', {
         blobs: args.values.get('--blobs') ?? null,
         version: args.values.get('--version') ?? null,
         theirs: args.switches.has('--theirs'),
-        prune: args.switches.has('--prune'),
       }))
       return 0
     }
@@ -722,4 +735,4 @@ export function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2))
-// grimoire build · sha256 9e69e1dde6d8e0e7e6b05ba274cc86d0e8eac0ad4550f6df0f8e5339b71862b9 · body 84d87ebed3cb02cc402e60f01716aebc4fd468e383195204af62fa4447bba28f · from src/design/canvas.ts src/design/check.ts src/design/pack.ts src/design/cli.ts · do not edit: npm run build
+// grimoire build · sha256 5e3021bdd70c2adb070ceadd998fe181503665cd0b929507643993055abd409f · body 877cbedad73f85aeb244c4a2165b86a67ff2e4682a8e860e2f3cf11fc39cbbf1 · from src/design/canvas.ts src/design/check.ts src/design/pack.ts src/design/cli.ts · do not edit: npm run build
