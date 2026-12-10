@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.103.0 — roast: a design that adds a caller to an unchanged path reaches that path
+
+Roast's closing sweep looked at what a design changes. A design that puts a new client on an existing path (an agent, a wrapper tool, a script) changes nothing there, so the path was never read. Twice the build found what the old caller's flow guaranteed and the path never checked, once at the cost of a stored-data change found in review (issue #222).
+
+- **`skills/roast/SKILL.md`,** "Sweep what the design reaches": the sweep also covers each existing path the design gives a new caller, and that is a third kind of hit that needs more than "it still runs". The new "A new caller reaches the path it calls":
+  1. read the path end to end, with the cascades it triggers;
+  2. list what the old caller's flow guarantees that the path never checks (call order, values never reused, fields always sent, filters, client-side limits);
+  3. record each as a `reach` hit, `unaffected` only when the new caller keeps it too, otherwise `change` with the check in the path itself;
+  4. put the stored data a check needs (an index) in the delta at design time.
+
+**Evals:** `roast` 12 (a bulk tool on existing create and delete endpoints: the endpoints are read end to end, the web app's guarantees listed, each a `change` reach hit with the check in the server, and the index it needs in the delta's data).
+
 ## 0.102.0 — delta: an attribute that fails its check says what it takes
 
 A GSI's partition written as a string was refused with `a GSI's partition "…" is not valid`, and only the validator's source said a key is a list (issue #221). Now every attribute check in `tools/graph/lib/data/delta.mjs` carries the text of what it takes, and the error names it:
