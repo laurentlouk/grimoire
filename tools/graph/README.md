@@ -2983,6 +2983,11 @@ One indexer runs per index at a time (a lock next to it). A second one does not 
 
   So once work is merged into main and main's index has it, a worktree that picks it up copies instead of parsing. The incremental index that follows makes the result match the working tree either way: re-basing changes the cost, never the answers. `graph_status` names the base, in `meta('base')`.
 - The base's index is refreshed by its own checkout (its sessions, its hook, `refresh --root`), never from a worktree.
+- *A repository read from another checkout.* In a project of several repositories, one repository's branch may live in a worktree beside the checkout the config names. `graph.mjs changes --checkout <repo>=<dir>` (repeatable, one per repository), the `graph_changes` tool's `checkout` list, and `scripts/change-review.mjs --checkout` read it from there:
+  - its index is its own, `checkouts/<key>/graph.db` beside the hub's, one per set of checkouts, seeded from the hub's index (or from `baseOf()`'s when the hub has none); the hub's index is left as it was;
+  - `graph_changes`'s answer opens with each checkout it read, its branch and head;
+  - a value without `<repo>=`, a repository named twice, one the config does not have, or a directory that is not there is a usage error: exit 2 from the commands, an error result from the tool;
+  - writing a new one removes the indexes under `checkouts/` neither used nor indexed for 14 days (`pruneCheckouts`), unless an indexer holds one.
 
 The build loop's lanes live under `.worktrees/`, which is not indexed. The run branch they merge into is.
 

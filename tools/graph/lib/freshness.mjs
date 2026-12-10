@@ -122,6 +122,7 @@ export async function seed(project) {
   if (existsSync(project.dbPath)) return false
   // A repository read from another checkout (project.checkouts) starts from the hub's own index: the
   // other repositories' files are the same files, and the moved one's are re-hashed by the next index.
+  // When the hub has no index, it falls back to baseOf(), as any checkout does.
   const own = project.checkouts && project.checkouts.length && project.hubDbPath && project.hubDbPath !== project.dbPath && existsSync(project.hubDbPath) ? project.hubDbPath : null
   const base = own ? null : baseOf(project)
   if (!own && !base) return false
@@ -142,6 +143,33 @@ export async function seed(project) {
     }
     return true
   } catch (e) { if (e.code === 'EEXIST') return false; throw e } finally { rmSync(tmp, { force: true }) }
+}
+
+// The indexes of moved checkouts (loadProject's checkouts: <graph dir>/checkouts/<key>/) are one per
+// set of checkouts, so they pile up. call() marks the one it reads as used (its `used` file), and
+// writing a new one removes those neither used nor indexed for CHECKOUT_MAX_AGE: every folder named
+// as a key, other than the project's own, whose `used` and `graph.db` are both older, and no indexer
+// holds. Anything else in checkouts/ is left alone. → the names removed.
+export const CHECKOUT_MAX_AGE = 14 * 86_400_000
+export function markUsed(project) {
+  if (!(project.checkouts && project.checkouts.length)) return
+  try { writeFileSync(path.join(path.dirname(project.dbPath), 'used'), '') } catch {}
+}
+export function pruneCheckouts(project, { now = Date.now(), maxAgeMs = CHECKOUT_MAX_AGE } = {}) {
+  if (!(project.checkouts && project.checkouts.length)) return []
+  const own = path.dirname(project.dbPath)
+  const dir = path.dirname(own)
+  const removed = []
+  let names = []
+  try { names = readdirSync(dir) } catch { return removed }
+  for (const n of names) {
+    const d = path.join(dir, n)
+    if (d === own || !/^[0-9a-f]{12}$/.test(n)) continue
+    const last = Math.max(...['used', 'graph.db'].map((f) => { try { return statSync(path.join(d, f)).mtimeMs } catch { return 0 } }))
+    if (now - last < maxAgeMs || existsSync(path.join(d, 'index.lock'))) continue
+    try { rmSync(d, { recursive: true, force: true }); removed.push(n) } catch {}
+  }
+  return removed
 }
 
 // Files that differ between two commits of a repo; Infinity when it cannot tell (no commit, one

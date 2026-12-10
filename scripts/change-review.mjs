@@ -33,7 +33,8 @@
 // --checkout <repo>=<dir> (repeatable) reads that repository from the checkout its branch lives in (a
 // worktree beside the hub's configured checkout), with an index of its own (graph project.mjs), so
 // the hub's index and its configured checkouts are left alone. Every report names each checkout it
-// read, its branch and head (`checkouts`), so a recap of the wrong branch shows.
+// read, its branch and head (`checkouts`), so a recap of the wrong branch shows. A malformed value, a
+// repository given twice, one the config does not have, or a directory that is not there exits 2.
 // Reports live in <root>/.grimoire/changes/<id>/{before,recap}.{json,md,html} (and ack.json); `list`
 // prints them newest first, with what is still to acknowledge (what grimoire-live reads).
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync } from 'node:fs'
@@ -517,11 +518,21 @@ async function main() {
   const root = path.resolve(opt('root') || '.')
   for (const k of ['base', 'delta']) if (opt(k) && opt(k).startsWith('-')) { console.error(`change-review: --${k} never starts with -`); process.exit(2) }
   if (cmd === 'before' || cmd === 'recap') {
-    // --checkout <repo>=<dir>, repeatable: split at the first =; the repository and the directory are checked by loadProject
-    const pairs = many('checkout')
-    const bad = pairs.find((x) => !/^[^=]+=./.test(x))
-    if (bad !== undefined || a.some((x, i) => x === '--checkout' && (!a[i + 1] || a[i + 1].startsWith('--')))) { console.error(`change-review: --checkout <repo>=<dir>, the repository's name as grimoire.config.json has it (got ${JSON.stringify(bad ?? '')})`); process.exit(2) }
-    const checkouts = pairs.length ? Object.fromEntries(pairs.map((x) => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)])) : null
+    // --checkout <repo>=<dir>, repeatable, one per repository. Every way it can be wrong is a usage
+    // error (exit 2), checked here before any work: no <repo>=, a repository named twice, one the
+    // config does not have, a directory that is not there (project.mjs parseCheckouts, loadProject).
+    let checkouts = null
+    try {
+      const { parseCheckouts, loadProject } = await import(path.join(GRAPH, 'project.mjs'))
+      const given = many('checkout')
+      if (a.some((x, i) => x === '--checkout' && (!a[i + 1] || a[i + 1].startsWith('--')))) given.push('')
+      checkouts = parseCheckouts(given)
+      if (checkouts) loadProject(root, { checkouts })
+    } catch (e) {
+      if (e.code !== 'EBADCHECKOUT') throw e
+      console.error(`change-review: ${e.message}`)
+      process.exit(2)
+    }
     const { report, dir, page, pageWhy } = await makeReport(cmd, { root, delta: opt('delta'), base: opt('base'), tasksFile: opt('tasks'), resultFile: opt('result'), id: opt('id'), title: opt('title'), checkouts })
     const k = report.counts
     console.log(`${cmd} ${report.id}: ${k.changes} planned change(s)${cmd === 'recap' ? ` · ${k['planned-built']} built as planned · ${k.pending} pending · ${k['built-differently']} built differently · ${report.drift.length} drift item(s)` : ''} · ${k.unacked} to acknowledge`)

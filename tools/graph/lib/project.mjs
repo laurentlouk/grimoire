@@ -68,15 +68,33 @@ export function loadProject(rootArg, { checkouts = null } = {}) {
   }
 }
 
+// A usage error about a checkout (code EBADCHECKOUT): the CLIs answer it with exit 2, as a malformed flag.
+export const badCheckout = (message) => Object.assign(new Error(message), { code: 'EBADCHECKOUT' })
+
+// --checkout values (<repo>=<dir>, split at the first =), as the CLIs and the graph_changes tool take
+// them → { <repo>: <dir> }, or null for none. A value without <repo>=, or a repository named twice,
+// is a usage error: never the last one silently kept.
+export function parseCheckouts(values) {
+  const list = values === undefined || values === null ? [] : Array.isArray(values) ? values : [values]
+  const out = Object.create(null)
+  for (const v of list) {
+    const m = typeof v === 'string' ? /^([^=]+)=([\s\S]+)$/.exec(v) : null
+    if (!m) throw badCheckout(`--checkout <repo>=<dir>, the repository's name as grimoire.config.json has it (got ${JSON.stringify(v ?? '')})`)
+    if (m[1] in out) throw badCheckout(`--checkout names ${m[1]} twice: give each repository one checkout`)
+    out[m[1]] = m[2]
+  }
+  return list.length ? out : null
+}
+
 // The checkouts given in place of the configured ones: Map(name → real path). A name the config does
-// not have, or a path that is no directory, is refused rather than read from the configured checkout.
+// not have, or a path that is no directory, is a usage error rather than read from the configured checkout.
 function movedCheckouts(repos, checkouts) {
   const out = new Map()
   for (const [name, dir] of Object.entries(checkouts || {})) {
-    if (!repos.some((r) => r.name === name)) throw new Error(`no repository ${JSON.stringify(name)} in grimoire.config.json (repos: ${repos.map((r) => r.name).join(', ')})`)
+    if (!repos.some((r) => r.name === name)) throw badCheckout(`no repository ${JSON.stringify(name)} in grimoire.config.json (repos: ${repos.map((r) => r.name).join(', ')})`)
     let real = null
     try { real = typeof dir === 'string' && dir && statSync(dir).isDirectory() ? realpathSync(dir) : null } catch {}
-    if (!real) throw new Error(`the checkout of ${name} is not a directory: ${dir}`)
+    if (!real) throw badCheckout(`the checkout of ${name} is not a directory: ${dir}`)
     out.set(name, real)
   }
   return out

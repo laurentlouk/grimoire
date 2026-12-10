@@ -12,7 +12,7 @@
 //      (who, when, the change's hash) and the report's ack.json; `list` shows what is left
 //    • the change drawn: `before` writes the flow, the tables (with their foreign key neighbours) and
 //      the architecture as SVGs beside the report, and its page opens on them
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, readdirSync, utimesSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -343,11 +343,49 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
 
       // refused: a repository the config does not name, a directory that is not there, a pair without =
       const unknown = run('recap', '--delta', DELTA, '--checkout', `api=${W}`)
-      ok(unknown.status === 1 && /no repository "api" in grimoire\.config\.json \(repos: shop\)/.test(unknown.stderr), `an unknown repository is refused, with the ones there are (${unknown.stderr.trim()})`)
+      ok(unknown.status === 2 && /no repository "api" in grimoire\.config\.json \(repos: shop\)/.test(unknown.stderr), `an unknown repository is refused, with the ones there are (${unknown.stderr.trim()})`)
       const gone = run('recap', '--delta', DELTA, '--checkout', `shop=${path.join(W, 'nowhere')}`)
-      ok(gone.status === 1 && /the checkout of shop is not a directory/.test(gone.stderr), `a directory that is not there is refused (${gone.stderr.trim()})`)
+      ok(gone.status === 2 && /the checkout of shop is not a directory/.test(gone.stderr), `a directory that is not there is refused (${gone.stderr.trim()})`)
       const bare = run('recap', '--delta', DELTA, '--checkout', W)
       ok(bare.status === 2 && /--checkout <repo>=<dir>/.test(bare.stderr), `a value without <repo>= is refused as a usage error (${bare.stderr.trim()})`)
+      const twice = run('recap', '--delta', DELTA, '--checkout', `shop=${W}`, '--checkout', `shop=${SHOP}`)
+      ok(twice.status === 2 && /--checkout names shop twice/.test(twice.stderr), `a repository given twice is refused, not the last one kept (${twice.stderr.trim()})`)
+
+      // the graph itself: graph.mjs changes --checkout, and the graph_changes tool's `checkout`
+      const gc = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--delta', DELTA, '--base', 'main', '--checkout', `shop=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(gc.status === 0 && /planned and built {2}d-note/.test(gc.stdout) && gc.stdout.includes(`Checkout: shop read from ${W} (feat @ ${featHead}), in place of the configured one`), `graph.mjs changes --checkout reads the worktree and says so (${(gc.stdout + gc.stderr).trim().slice(0, 300)})`)
+      const gcBad = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--checkout', `api=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(gcBad.status === 2 && /no repository "api"/.test(gcBad.stderr), `graph.mjs changes: an unknown repository is a usage error (${gcBad.stderr.trim()})`)
+      const { call, TOOLS } = await import('../tools/graph/lib/commands.mjs')
+      const param = TOOLS.find((t) => t.name === 'graph_changes').params.checkout
+      eq([param && param.type, param && param.items && param.items.type], ['array', 'string'], 'the graph_changes tool takes checkout: a list of <repo>=<dir>')
+      const viaTool = await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W}`] }, { root: P })
+      ok(/planned and built {2}d-note/.test(viaTool) && viaTool.includes(`Checkout: shop read from ${W}`), `graph_changes with checkout, as the MCP server calls it, reads the worktree (${viaTool.slice(0, 300)})`)
+      const toolBad = await call('graph_changes', { delta: DELTA, checkout: [`shop=${W}`, `shop=${SHOP}`] }, { root: P }).then(() => null, (e) => e)
+      ok(toolBad && toolBad.code === 'EBADCHECKOUT' && /--checkout names shop twice/.test(toolBad.message), `graph_changes refuses a repository given twice (${toolBad && toolBad.message})`)
+
+      // a new checkouts index prunes those unused for 14 days; one used since, and its own, stay
+      const CK = path.join(P, '.grimoire/graph/checkouts')
+      const inUse = readdirSync(CK).filter((d) => /^[0-9a-f]{12}$/.test(d))
+      ok(inUse.length === 1 && existsSync(path.join(CK, inUse[0], 'used')), `the worktree's index is the one under checkouts/, marked as used (${inUse.join(', ')})`)
+      const day = 86_400_000, t = Date.now()
+      for (const [name, age] of [['aaaaaaaaaaaa', 15 * day], ['bbbbbbbbbbbb', 13 * day]]) {
+        mkdirSync(path.join(CK, name), { recursive: true })
+        writeFileSync(path.join(CK, name, 'graph.db'), '')
+        writeFileSync(path.join(CK, name, 'used'), '')
+        for (const f of ['graph.db', 'used']) utimesSync(path.join(CK, name, f), new Date(t - age), new Date(t - age))
+      }
+      mkdirSync(path.join(CK, 'notes'), { recursive: true })
+      utimesSync(path.join(CK, 'notes'), new Date(t - 30 * day), new Date(t - 30 * day))
+      const W2 = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt2-')))
+      try {
+        git(SHOP, 'worktree', 'add', '-q', '-b', 'feat2', W2)
+        const second = run('recap', '--delta', DELTA, '--base', 'main', '--id', 'second', '--checkout', `shop=${W2}`)
+        ok(second.status === 0, `a recap on a second worktree runs (${(second.stdout + second.stderr).trim().slice(0, 200)})`)
+        const left = readdirSync(CK).sort()
+        eq([left.includes('aaaaaaaaaaaa'), left.includes('bbbbbbbbbbbb'), left.includes(inUse[0]), left.includes('notes'), left.filter((d) => /^[0-9a-f]{12}$/.test(d)).length], [false, true, true, true, 3],
+          'writing a new one removes the index unused for 15 days, keeps the one used 13 days ago and the first worktree\'s, and leaves what is not an index alone')
+      } finally { rmSync(W2, { recursive: true, force: true }) }
     } finally {
       rmSync(P, { recursive: true, force: true })
       rmSync(W, { recursive: true, force: true })

@@ -8,11 +8,12 @@
 // (the branch it is based on, else the main checkout: freshness.mjs), and every index run re-bases
 // onto it when that saves parsing, so a worktree only re-parses what its branch changed.
 import { existsSync, statSync, lstatSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import path from 'node:path'
-import { loadProject, scanRepo, listPaths, resolveInputPaths } from './project.mjs'
+import { loadProject, scanRepo, listPaths, resolveInputPaths, parseCheckouts } from './project.mjs'
 import { openStore, SCHEMA_VERSION } from './store.mjs'
 import { runIndex } from './run.mjs'
-import { seed } from './freshness.mjs'
+import { seed, markUsed, pruneCheckouts } from './freshness.mjs'
 import { candidates, inspect, asideOf, MAX_BYTES, SOURCE } from './data/registry.mjs'
 import { resolveBase, modelAt, treeAt, blobs } from './data/base.mjs'
 import { extractAside } from './data/readers/code-aside.mjs'
@@ -32,6 +33,11 @@ import { currentFlows, flowsAt, diffFlows, flowsDeltaStates, flowsDeltaLines } f
 import { branchReach, reachDeltaStates, reachDeltaLines } from './reach-change.mjs'
 
 const FRESH_MS = Number(process.env.GRIMOIRE_GRAPH_FRESH_MS ?? 15_000)
+// The repositories graph_changes read from another checkout, one line each, ahead of its answer.
+function checkoutLines(project) {
+  const git = (dir, a) => { const r = spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() || null : null }
+  return project.checkouts.map((c) => `Checkout: ${c.name} read from ${c.abs} (${git(c.abs, ['symbolic-ref', '-q', '--short', 'HEAD']) || 'detached'} @ ${git(c.abs, ['rev-parse', '--short', 'HEAD']) || 'no commit'}), in place of the configured one\n`).join('')
+}
 let lastFresh = 0
 
 const symbolParam = { type: 'string', description: 'A name (`area`), a qualified name (`Circle.area`, `Circle::area`), `path/to/file.ext:line`, or `#id` from an earlier answer.' }
@@ -155,7 +161,7 @@ export const TOOLS = [
   {
     name: 'graph_changes',
     description: 'The data model of this branch against its base, element by element: stores, tables, columns, keys, indexes and foreign keys added, removed or modified (before → after), each with the path:line that declares it on its side, a key-value table\'s item fields too (`<table>.<field path>`, what each bound type stores there), and possible renames (a removed and an added element of the same shape), flagged and never decided. The base is read through git at its commit, nothing checked out: `base` when given, else baseBranch in grimoire.config.json, else the branch the index is based on, else main, compared at its merge base with HEAD. The branch side is the working tree as indexed. With `delta` (a design\'s docs/specs/<date>-<topic>.delta.json): each change it proposes with its state against the code (planned and built, pending, built differently: planned → built), its acknowledgement (acknowledged, stale once edited since, or not), then the branch\'s changes no change of the delta covers (unplanned), and a summary. The architecture follows, when the project saves diagrams (docs/architecture/*.architecture.json) or the delta proposes architecture changes: the diagrams against the base (components, connections, boundaries added, removed or modified), the check\'s findings on this index and not on the base checkout\'s (a new link no line draws, a module no component covers, a new external service by import, a drawn line the code no longer shows; with no base checkout index, only the diagram files are compared and it says so), and with `delta` each architecture change\'s state against the diagrams and the impact no change covers (unplanned). `repo` leaves the architecture out.',
-    params: { base: { type: 'string', description: 'A branch, tag or commit to compare against (default: baseBranch, else the base branch, else main).' }, delta: { type: 'string', description: 'A design\'s delta beside the specs, as a path relative to the project root: docs/specs/<date>-<topic>.delta.json (or <repo folder>/docs/specs/… for a repository\'s own). Only such a file is read.' }, repo: repoParam },
+    params: { base: { type: 'string', description: 'A branch, tag or commit to compare against (default: baseBranch, else the base branch, else main).' }, delta: { type: 'string', description: 'A design\'s delta beside the specs, as a path relative to the project root: docs/specs/<date>-<topic>.delta.json (or <repo folder>/docs/specs/… for a repository\'s own). Only such a file is read.' }, repo: repoParam, checkout: { type: 'array', items: { type: 'string' }, description: 'Read a repository from another checkout than grimoire.config.json names, such as the worktree its branch lives in: `<repo>=<dir>`, one per repository. Its index is kept apart from the hub\'s, and the answer opens with each checkout read, its branch and head.' } },
     run: async (g, a, ctx) => {
       const base = resolveBase(ctx.project, { explicit: a.base || null, repo: a.repo || null })
       // the refine files' equivalences group both sides alike (a diff compares the code), and their
@@ -318,12 +324,18 @@ export function staleness(project, db) {
 }
 
 // checkouts: { <repo name>: <dir> }, repositories read from another checkout than the config names
-// (project.mjs), with an index of their own; the callers that pass it: change-review --checkout
+// (project.mjs), with an index of their own: change-review --checkout passes it here. graph_changes
+// also takes them as its own `checkout` argument (graph.mjs changes --checkout, the MCP tool); its
+// answer then opens with the checkouts it read. A malformed or unknown one throws (code EBADCHECKOUT).
 export async function call(name, args = {}, { root, checkouts = null, log = () => {} } = {}) {
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) throw new Error(`unknown tool ${name}`)
-  const project = loadProject(root, { checkouts })
+  const own = name === 'graph_changes' ? parseCheckouts(args.checkout) : null
+  const project = loadProject(root, { checkouts: checkouts || own })
   if (!project.enabled) return 'The code graph is disabled for this project (grimoire.config.json: graph.enabled = false). Use Grep/Glob/Read.'
+  const moved = project.checkouts.length > 0
+  const isNew = moved && !existsSync(project.dbPath)
+  checkouts = moved ? Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs])) : null
   await seed(project).catch((e) => log(`could not seed from the base checkout: ${e.message}`))
 
   if (tool.index) {
@@ -335,7 +347,11 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
   }
 
   if (!existsSync(project.dbPath)) return 'The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).'
-  let note = ''
+  if (moved) {
+    markUsed(project)
+    if (isNew) for (const n of pruneCheckouts(project)) log(`removed the index of checkouts unused for 14 days: ${n}`)
+  }
+  let note = own && moved ? checkoutLines(project) : ''
   if (Date.now() - lastFresh >= FRESH_MS) {
     const probe = await openStore(project.dbPath, { readOnly: true })
     const stale = staleness(project, probe)
