@@ -80,15 +80,17 @@ export const DATA_COLLAPSE = 60 // a store with more tables starts collapsed: na
 // .html (VIEWS):
 //   discovery  what exists today: the schemas and data models, the architecture, the user flows; no
 //              overlay, no delta
-//   before     one run's plan before it applies (opts.review: change-review.mjs's before report): its
-//              batches, then the data model, the architecture and the user flows with the plan's
-//              delta drawn over them, and the user flows rules as the plan would leave them
+//   before     one run's plan before it applies (opts.review: change-review.mjs's before report, with
+//              its drawings): the change drawn first (screens, flow, data, architecture; its batches
+//              folded under them), then the data model, the architecture and the user flows with the
+//              plan's delta drawn over them, and the user flows rules as the plan would leave them
 //   after      what one run built and what drifted (opts.review: its recap report): the drift
-//              explained, then the same tabs with the delta's states and the branch's changes
+//              explained, then planned against built drawn, then the same tabs with the delta's states
+//              and the branch's changes
 export const VIEWS = {
   graph: { title: 'Code graph', doc: 'grimoire code graph' },
   discovery: { title: 'Discovery', doc: 'grimoire discovery: schemas, models, architecture, user flows', tabs: ['data', 'architecture', 'flows'], first: 'data' },
-  before: { title: 'Before it runs', doc: 'grimoire: before it runs', tabs: ['review', 'data', 'architecture', 'flows'], first: 'review', review: 'The plan, batch by batch' },
+  before: { title: 'Before it runs', doc: 'grimoire: before it runs', tabs: ['review', 'data', 'architecture', 'flows'], first: 'review', review: 'The change, drawn' },
   after: { title: 'Built and drifted', doc: 'grimoire: built and drifted', tabs: ['review', 'data', 'architecture', 'flows'], first: 'review', review: 'Built, and what drifted' },
 }
 export async function renderGraph(project, opts = {}) {
@@ -996,6 +998,8 @@ svg.flows .conn.d-unpl{stroke:var(--t-worker);stroke-width:2.2}svg.flows .conn.d
 .review h2{margin:4px 0}.review h3{margin:22px 0 8px}.review h4{margin:12px 0 6px;font-size:13.5px}.rvbatch{border:1px solid var(--line);border-radius:12px;padding:10px 16px;margin:12px 0;background:var(--panel)}
 .rvlist{list-style:none;padding:0;margin:0}.rvlist>li{padding:7px 0;border-top:1px solid var(--line)}.rvlist>li:first-child{border-top:0}.rvdetail{margin:4px 0 2px 14px;padding:0;list-style:none;font-size:12.5px}.rvtasks{margin:4px 0 8px;padding-left:18px}
 .pill.rv-ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}.pill.rv-warn{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}.pill.rv-muted{background:var(--hover);color:var(--muted)}
+.rvdraw{margin:8px 0 4px}.rvplace h3{margin:18px 0 6px}.rvplace h3 .linkbtn{font-weight:400;font-size:12.5px}.rvfig{margin:0 0 12px}.rvfig figcaption{font-size:12.5px;margin-top:4px}.rvsvg{overflow:auto;max-height:78vh;border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:4px}
+.rvfold{border:1px solid var(--line);border-radius:12px;padding:8px 16px;margin:18px 0;background:var(--panel)}.rvfold>summary{cursor:pointer;font-weight:600;padding:4px 0}.rvfold[open]>summary{margin-bottom:6px}
 .card.rv-ok b{color:var(--ok)}.card.rv-warn b{color:var(--warn)}.rvdrift{border-left:3px solid var(--warn);padding-left:12px}.rvpart h4 .linkbtn{font-weight:400;font-size:12.5px}
 :is(svg.flows,.fleg) .c-cyan{--c:var(--t-cloud)}:is(svg.flows,.fleg) .c-emerald{--c:var(--t-database)}:is(svg.flows,.fleg) .c-violet{--c:var(--t-backend)}:is(svg.flows,.fleg) .c-amber{--c:var(--t-messagebus)}:is(svg.flows,.fleg) .c-rose{--c:var(--t-security)}:is(svg.flows,.fleg) .c-orange{--c:var(--t-cli)}:is(svg.flows,.fleg) .c-slate{--c:var(--muted)}.fleg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;background:var(--c)}.fleg{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin:6px 0}
 svg.arch .bound rect{fill:color-mix(in srgb,var(--hover) 60%,transparent);stroke:var(--line);stroke-width:1.3;stroke-dasharray:7 5}

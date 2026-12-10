@@ -105,8 +105,11 @@ try {
     ok(pg.ctl('data-delta') && pg.ctl('data-delta').attrs['aria-pressed'] === 'true', 'the Data tab opens with the plan drawn over the schemas')
     const dg = diagrams('run-1', 'before')
     for (const d of dg) keep(d.file, d.svg)
-    eq(dg.map((d) => [d.kind, d.file, svgOk(d.svg)]), [['flows', 'before.flows-shop.svg', true], ['tables', 'before.tables.svg', true]], 'its diagrams beside it: the user flows map with the plan over it, and the table it changes, each a standalone SVG')
-    const [fl, tb] = dg
+    eq(dg.map((d) => [d.kind, d.file, svgOk(d.svg)]), [['flows', 'before.flows-shop.svg', true], ['tables', 'before.tables.svg', true], ['arch', 'before.arch.svg', true]], 'its diagrams beside it: the user flows map with the plan over it, the table it changes, and the architecture it changes, each a standalone SVG')
+    const [fl, tb, ar] = dg
+    ok(/<g class="m-prop" data-id="queue"/.test(ar.svg) && />\+2 components</.test(ar.svg) && /a-queue: add/.test(ar.svg), 'the architecture: the proposed component, the rest of the diagram counted')
+    const p0 = await stubPage(html, ''), rv = p0.find((n) => n.attrs && n.attrs.class === 'review')
+    eq([rv.kids[1].attrs.class, p0.all((n) => n.attrs && n.attrs['data-place']).map((n) => n.attrs['data-place']), rv.kids.some((n) => n.tagName === 'DETAILS')], ['rvdraw', ['screens', 'flow', 'data', 'architecture'], true], 'the page opens on the change drawn: screens, flow, data, architecture; the batches folded under them')
     ok(/class="m-prop"/.test(fl.svg) && /class="m-chg"/.test(fl.svg) && /proposed, not built/.test(fl.svg) && /f-one-tap: add/.test(fl.svg), 'the map: the proposed step and state as ghosts, the state to change, each change named in its tooltip')
     ok(/>orders</.test(tb.svg) && /class="row-add"/.test(tb.svg) && />note</.test(tb.svg) && />PK id</.test(tb.svg) && /d-note: add/.test(tb.svg), 'the table: its columns as they are, and the planned column marked to add')
     eq([fl.alt, tb.alt], ['shop: what a buyer goes through, user flows: 2 proposed, not built; 1 to change', 'orders: 1 to add'], 'each with a description for a surface that draws no SVG')
@@ -140,7 +143,10 @@ try {
     ok(pg.ctl('flows-overlay').attrs['aria-pressed'] === 'true' && /not in the plan/.test(pg.text()), 'the User flows tab draws what was built against the plan')
     const dg = diagrams('run-1', 'recap')
     for (const d of dg) keep(d.file, d.svg)
-    eq(dg.map((d) => [d.kind, d.file, svgOk(d.svg)]), [['flows', 'recap.flows-shop.svg', true], ['tables', 'recap.tables.svg', true]], 'its diagrams: what was built, over the map and on the table')
+    eq(dg.map((d) => [d.kind, d.file, svgOk(d.svg)]), [['flows', 'recap.flows-shop.svg', true], ['tables', 'recap.tables.svg', true], ['arch', 'recap.arch.svg', true]], 'its diagrams: what was built, over the map, on the table and on the architecture')
+    const p0 = await stubPage(html, ''), rv = p0.find((n) => n.attrs && n.attrs.class === 'review')
+    const order = rv.kids.map((n) => (n.attrs && n.attrs.class) || n.tagName.toLowerCase())
+    ok(order.indexOf('rvdraw') > order.findIndex((c) => c === 'section') && order.indexOf('rvdraw') < order.indexOf('rvfold'), `the after page: the drift first, then planned against built drawn, the batches folded (${order.join(' ')})`)
     const [fl, tb] = dg
     ok(/class="m-built"/.test(fl.svg) && /class="m-diff"/.test(fl.svg) && /class="m-unpl"/.test(fl.svg) && /class="m-prop"/.test(fl.svg), 'the map: built as planned, built differently, not in the plan, and the step still to build')
     ok(/class="row-built"/.test(tb.svg) && />note</.test(tb.svg), 'the table: the planned column, built')
