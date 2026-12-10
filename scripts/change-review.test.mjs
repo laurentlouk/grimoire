@@ -363,6 +363,25 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
       ok(/planned and built {2}d-note/.test(viaTool) && viaTool.includes(`Checkout: shop read from ${W}`), `graph_changes with checkout, as the MCP server calls it, reads the worktree (${viaTool.slice(0, 300)})`)
       const toolBad = await call('graph_changes', { delta: DELTA, checkout: [`shop=${W}`, `shop=${SHOP}`] }, { root: P }).then(() => null, (e) => e)
       ok(toolBad && toolBad.code === 'EBADCHECKOUT' && /--checkout names shop twice/.test(toolBad.message), `graph_changes refuses a repository given twice (${toolBad && toolBad.message})`)
+      const both = await call('graph_changes', { delta: DELTA, checkout: [`shop=${W}`] }, { root: P, checkouts: { shop: W } }).then(() => null, (e) => e)
+      ok(both && both.code === 'EBADCHECKOUT' && /checkout given twice/.test(both.message), `a checkout from the caller and one as the argument is refused, not one silently kept (${both && both.message})`)
+      const notTaken = await call('graph_status', { checkout: [`shop=${W}`] }, { root: P }).then(() => null, (e) => e)
+      ok(notTaken && notTaken.code === 'EBADCHECKOUT' && /graph_status takes no checkout/.test(notTaken.message), `a tool without checkout refuses it (${notTaken && notTaken.message})`)
+      const cliNotTaken = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'status', '--checkout', `shop=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(cliNotTaken.status === 2 && /status takes no --checkout/.test(cliNotTaken.stderr), `graph.mjs status --checkout is a usage error (${cliNotTaken.stderr.trim()})`)
+      const cliBare = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--root', P, '--checkout'], { encoding: 'utf8', env })
+      ok(cliBare.status === 2 && /--checkout needs <repo>=<dir>/.test(cliBare.stderr), `a trailing --checkout says what it needs (${cliBare.stderr.trim()})`)
+
+      // a stale checkout index is refreshed before the answer, and the answer still names the checkout
+      writeFileSync(path.join(W, 'src', 'extra.js'), 'export function extraThing() { return 1 }\n')
+      const gcStale = spawnSync(process.execPath, ['--no-warnings', GRAPH, 'changes', '--delta', DELTA, '--base', 'main', '--checkout', `shop=${W}`, '--root', P], { encoding: 'utf8', env })
+      ok(gcStale.status === 0 && gcStale.stdout.includes(`Checkout: shop read from ${W} (feat @ ${featHead})`), `after a refresh, the answer still opens with the checkout (${(gcStale.stdout + gcStale.stderr).trim().slice(0, 300)})`)
+
+      // one process (a long-lived MCP server): a checkout call does not spare the hub its staleness probe
+      writeFileSync(path.join(SHOP, 'src', 'later.js'), 'export function laterThing() { return 2 }\n')
+      await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W}`] }, { root: P })
+      const hubAfter = await call('graph_search', { query: 'laterThing' }, { root: P })
+      ok(/later\.js/.test(hubAfter), `the hub's own call right after probes its own index and sees the new file (${hubAfter.slice(0, 200)})`)
 
       // a new checkouts index prunes those unused for 14 days; one used since, and its own, stay
       const CK = path.join(P, '.grimoire/graph/checkouts')
@@ -373,7 +392,7 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
         mkdirSync(path.join(CK, name), { recursive: true })
         writeFileSync(path.join(CK, name, 'graph.db'), '')
         writeFileSync(path.join(CK, name, 'used'), '')
-        for (const f of ['graph.db', 'used']) utimesSync(path.join(CK, name, f), new Date(t - age), new Date(t - age))
+        for (const f of ['graph.db', 'used', '.']) utimesSync(path.join(CK, name, f), new Date(t - age), new Date(t - age))
       }
       mkdirSync(path.join(CK, 'notes'), { recursive: true })
       utimesSync(path.join(CK, 'notes'), new Date(t - 30 * day), new Date(t - 30 * day))
@@ -386,11 +405,53 @@ console.log('\n5 · a repository\'s branch read from the checkout it lives in (-
         eq([left.includes('aaaaaaaaaaaa'), left.includes('bbbbbbbbbbbb'), left.includes(inUse[0]), left.includes('notes'), left.filter((d) => /^[0-9a-f]{12}$/.test(d)).length], [false, true, true, true, 3],
           'writing a new one removes the index unused for 15 days, keeps the one used 13 days ago and the first worktree\'s, and leaves what is not an index alone')
       } finally { rmSync(W2, { recursive: true, force: true }) }
+
+      // one process: a hub call, then within seconds a checkout the hub's index was just seeded into
+      const W3 = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-wt3-')))
+      try {
+        rmSync(W3, { recursive: true, force: true })
+        git(SHOP, 'worktree', 'add', '-q', '-b', 'feat3', W3, 'feat')
+        const hubFirst = await call('graph_changes', { delta: DELTA, base: 'main' }, { root: P })
+        ok(/pending {2}d-note/.test(hubFirst), `the hub's call answers from main (${hubFirst.slice(0, 200)})`)
+        const third = await call('graph_changes', { delta: DELTA, base: 'main', checkout: [`shop=${W3}`] }, { root: P })
+        ok(/planned and built {2}d-note/.test(third) && third.includes(`Checkout: shop read from ${W3} (feat3 @ ${featHead})`), `a new checkout index is probed and refreshed, never answered from the hub's seed, and names the checkout (${third.slice(0, 300)})`)
+
+        // the set's index removed between the seed and the read (a concurrent prune): built again
+        const { loadProject } = await import('../tools/graph/lib/project.mjs')
+        const { openIndex } = await import('../tools/graph/lib/commands.mjs')
+        const pj = loadProject(P, { checkouts: { shop: W3 } })
+        rmSync(path.dirname(pj.dbPath), { recursive: true, force: true })
+        const db = await openIndex(pj, () => {})
+        ok(db && existsSync(pj.dbPath), 'an index removed under the reader is seeded and indexed again, then opened')
+        if (db) db.close()
+      } finally { rmSync(W3, { recursive: true, force: true }) }
     } finally {
       rmSync(P, { recursive: true, force: true })
       rmSync(W, { recursive: true, force: true })
     }
   }
+}
+
+console.log('\n5b · pruning never takes an index being written')
+{
+  const { pruneCheckouts } = await import('../tools/graph/lib/freshness.mjs')
+  const CK = realpathSync(mkdtempSync(path.join(tmpdir(), 'grimoire-ck-')))
+  try {
+    const day = 86_400_000, t = Date.now(), old = new Date(t - 20 * day)
+    const mk = (name, files, { dirAge = null, fileAge = null } = {}) => {
+      const d = path.join(CK, name); mkdirSync(d, { recursive: true })
+      for (const f of files) { writeFileSync(path.join(d, f), ''); if (fileAge) utimesSync(path.join(d, f), fileAge, fileAge) }
+      if (dirAge) utimesSync(d, dirAge, dirAge)
+    }
+    mk('111111111111', ['graph.db.seed.1.x.tmp'])
+    mk('222222222222', ['graph.db.seed.2.y.tmp'], { dirAge: old })
+    mk('333333333333', ['graph.db', 'used'], { dirAge: old, fileAge: old })
+    mk('444444444444', ['graph.db', 'used', 'index.lock'], { dirAge: old, fileAge: old })
+    mk('555555555555', [], { dirAge: old })
+    const removed = pruneCheckouts({ checkouts: [{ name: 'shop', abs: CK }], dbPath: path.join(CK, 'ffffffffffff', 'graph.db') }, { now: t })
+    eq([removed.sort(), readdirSync(CK).sort()], [['333333333333', '555555555555'], ['111111111111', '222222222222', '444444444444']],
+      'a fresh folder holding only a seed\'s .tmp is kept, so is an old folder whose .tmp is fresh and one an indexer holds; an old index and an old empty folder go')
+  } finally { rmSync(CK, { recursive: true, force: true }) }
 }
 
 console.log(`\n${PASS} passed, ${FAIL} failed`)

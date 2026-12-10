@@ -398,6 +398,8 @@ if (!tool) {
 }
 const args = {}
 let root = null
+// the list options some command takes (--checkout): any other command refuses them, never ignores them
+const ARRAY_KEYS = new Set(TOOLS.flatMap((t) => Object.keys(t.params).filter((k) => t.params[k].type === 'array')))
 const positional = []
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
@@ -406,7 +408,12 @@ for (let i = 0; i < argv.length; i++) {
   const next = argv[i + 1]
   const val = next === undefined || next.startsWith('--') ? true : (i++, next)
   if (key === 'root') root = val
-  else if (tool.params[key]?.type === 'array') args[key] = [...(args[key] || []), val] // repeatable: --checkout a=x --checkout b=y
+  else if (ARRAY_KEYS.has(key) && tool.params[key]?.type !== 'array') { console.error(`graph: ${cmd} takes no --${key}`); process.exit(2) }
+  else if (tool.params[key]?.type === 'array') {
+    // repeatable: --checkout a=x --checkout b=y
+    if (val === true) { console.error(`graph: --${key} needs ${key === 'checkout' ? '<repo>=<dir>' : 'a value'}`); process.exit(2) }
+    args[key] = [...(args[key] || []), val]
+  }
   else args[key] = tool.params[key]?.type === 'integer' ? Number(val) : val
 }
 for (const [k, v] of (tool.required || Object.keys(tool.params).filter((k) => tool.params[k].type === 'string')).map((k, i) => [k, positional[i]])) if (v !== undefined && args[k] === undefined) args[k] = v

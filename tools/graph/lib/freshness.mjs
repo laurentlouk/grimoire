@@ -148,12 +148,23 @@ export async function seed(project) {
 // The indexes of moved checkouts (loadProject's checkouts: <graph dir>/checkouts/<key>/) are one per
 // set of checkouts, so they pile up. call() marks the one it reads as used (its `used` file), and
 // writing a new one removes those neither used nor indexed for CHECKOUT_MAX_AGE: every folder named
-// as a key, other than the project's own, whose `used` and `graph.db` are both older, and no indexer
-// holds. Anything else in checkouts/ is left alone. → the names removed.
+// as a key, other than the project's own, no indexer holds, and whose latest sign of life is older.
+// That is the newest of the folder itself, its `used`, its graph.db and any .tmp a seed or an index is
+// writing, so a set being seeded (a fresh folder, a .tmp, no graph.db yet) is never taken. Anything
+// else in checkouts/ is left alone. → the names removed.
 export const CHECKOUT_MAX_AGE = 14 * 86_400_000
+// Marks the set's index as used, creating its folder, before the seed writes it: a prune that runs
+// meanwhile sees it alive. call() marks it before seeding and again before reading.
 export function markUsed(project) {
   if (!(project.checkouts && project.checkouts.length)) return
-  try { writeFileSync(path.join(path.dirname(project.dbPath), 'used'), '') } catch {}
+  const dir = path.dirname(project.dbPath)
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'used'), '') } catch {}
+}
+const mtime = (p) => { try { return statSync(p).mtimeMs } catch { return 0 } }
+function lastAlive(d) {
+  let files = []
+  try { files = readdirSync(d).filter((f) => f.endsWith('.tmp')) } catch {}
+  return Math.max(mtime(d), ...['used', 'graph.db', ...files].map((f) => mtime(path.join(d, f))))
 }
 export function pruneCheckouts(project, { now = Date.now(), maxAgeMs = CHECKOUT_MAX_AGE } = {}) {
   if (!(project.checkouts && project.checkouts.length)) return []
@@ -165,8 +176,9 @@ export function pruneCheckouts(project, { now = Date.now(), maxAgeMs = CHECKOUT_
   for (const n of names) {
     const d = path.join(dir, n)
     if (d === own || !/^[0-9a-f]{12}$/.test(n)) continue
-    const last = Math.max(...['used', 'graph.db'].map((f) => { try { return statSync(path.join(d, f)).mtimeMs } catch { return 0 } }))
-    if (now - last < maxAgeMs || existsSync(path.join(d, 'index.lock'))) continue
+    if (now - lastAlive(d) < maxAgeMs || existsSync(path.join(d, 'index.lock'))) continue
+    // checked again just before removing: an indexer or a reader may have started meanwhile
+    if (existsSync(path.join(d, 'index.lock')) || now - lastAlive(d) < maxAgeMs) continue
     try { rmSync(d, { recursive: true, force: true }); removed.push(n) } catch {}
   }
   return removed

@@ -202,7 +202,7 @@ export function markdown(r) {
 
 // ── the project's side: the graph, the delta, the maps ─────────────────────────────────────────
 async function gather(root, { delta: deltaArg, base, checkouts = null }) {
-  const { loadProject } = await import(path.join(GRAPH, 'project.mjs'))
+  const { loadProject, checkoutState } = await import(path.join(GRAPH, 'project.mjs'))
   const { scanDeltas, confinedDelta } = await import(path.join(GRAPH, 'docs.mjs'))
   const { parseDelta, changeHash } = await import(path.join(GRAPH, 'data', 'delta.mjs'))
   const { call } = await import(path.join(GRAPH, 'commands.mjs'))
@@ -227,15 +227,14 @@ async function gather(root, { delta: deltaArg, base, checkouts = null }) {
     rules = readFlows(project.architectureDir).filter((d) => d.doc).flatMap((d) => (analyze(d.doc, idx, docRoots(project)).rules || []).map((x) => ({ map: d.file, ...x })))
   }
   const baseLine = /against the model and the branch against ([^:]+):/.exec(answer) || /against (\S+ @ \S+)/.exec(answer)
-  return { project, file, delta: parsed.delta, answer, read, items, rules, base: base || (baseLine ? baseLine[1] : null), checkouts: checkoutsRead(project) }
+  return { project, file, delta: parsed.delta, answer, read, items, rules, base: base || (baseLine ? baseLine[1] : null), checkouts: checkoutsRead(project, checkoutState) }
 }
 
 // Each repository's checkout as this report read it: [{ repo, path, branch, head, given }], `given`
 // when --checkout named it in place of the configured one; branch null when detached.
-function checkoutsRead(project) {
+function checkoutsRead(project, checkoutState) {
   const given = new Set((project.checkouts || []).map((c) => c.name))
-  const git = (dir, args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() || null : null }
-  return project.repos.map((r) => ({ repo: r.name, path: r.abs, branch: git(r.abs, ['symbolic-ref', '-q', '--short', 'HEAD']), head: git(r.abs, ['rev-parse', '--short', 'HEAD']), given: given.has(r.name) }))
+  return project.repos.map((r) => ({ repo: r.name, path: r.abs, ...checkoutState(r.abs), given: given.has(r.name) }))
 }
 // One checkout in words: `<branch> @ <head>`, and whether --checkout gave it.
 export const checkoutText = (c) => `${c.branch || 'detached'} @ ${c.head || 'no commit'}${c.given ? ', given with --checkout' : ''}`

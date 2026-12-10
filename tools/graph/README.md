@@ -2985,9 +2985,12 @@ One indexer runs per index at a time (a lock next to it). A second one does not 
 - The base's index is refreshed by its own checkout (its sessions, its hook, `refresh --root`), never from a worktree.
 - *A repository read from another checkout.* In a project of several repositories, one repository's branch may live in a worktree beside the checkout the config names. `graph.mjs changes --checkout <repo>=<dir>` (repeatable, one per repository), the `graph_changes` tool's `checkout` list, and `scripts/change-review.mjs --checkout` read it from there:
   - its index is its own, `checkouts/<key>/graph.db` beside the hub's, one per set of checkouts, seeded from the hub's index (or from `baseOf()`'s when the hub has none); the hub's index is left as it was;
-  - `graph_changes`'s answer opens with each checkout it read, its branch and head;
+  - a new one is always probed for staleness before its first answer, so it never answers with the hub's code; each index keeps its own probe time, so in one long-lived process a probe of the hub never spares a set its own, nor the reverse;
+  - `graph_changes`'s answer opens with each checkout it read, its branch and head, after a refresh too;
   - a value without `<repo>=`, a repository named twice, one the config does not have, or a directory that is not there is a usage error: exit 2 from the commands, an error result from the tool;
-  - writing a new one removes the indexes under `checkouts/` neither used nor indexed for 14 days (`pruneCheckouts`), unless an indexer holds one.
+  - so is a checkout given both by the caller and as the argument, and one given to any other tool or command (`graph.mjs status --checkout`);
+  - writing a new one removes the indexes under `checkouts/` neither used nor indexed for 14 days (`pruneCheckouts`), unless an indexer holds one. A set's latest sign of life counts its folder, `used`, `graph.db` and any `.tmp` being written, so a set being seeded is never taken, and the lock is checked again just before removing;
+  - a set whose index is removed while a call reads it is seeded and indexed again (`openIndex`), or the call says it could not be.
 
 The build loop's lanes live under `.worktrees/`, which is not indexed. The run branch they merge into is.
 

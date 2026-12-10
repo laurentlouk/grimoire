@@ -200,3 +200,10 @@ export function gitHead(repo) {
   const r = spawnSync('git', ['-C', repo.abs, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
   return r.status === 0 ? r.stdout.trim() : null
 }
+
+// A checkout's branch and short head, as a report names it: { branch, head }, branch null when
+// detached, head null before the first commit (graph_changes' checkout lines, change-review).
+export function checkoutState(dir) {
+  const git = (args) => { const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.trim() || null : null }
+  return { branch: git(['symbolic-ref', '-q', '--short', 'HEAD']), head: git(['rev-parse', '--short', 'HEAD']) }
+}
