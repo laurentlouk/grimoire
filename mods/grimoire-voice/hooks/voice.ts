@@ -479,8 +479,40 @@ export type Heard =
 
 const of = <T extends ListenerEvent['type']>(events: readonly ListenerEvent[], type: T) => events.filter((e): e is Extract<ListenerEvent, { type: T }> => e.type === type)
 
+// The hesitations a recognizer writes down, in English and French ("uh", "um", "euh", "heu",
+// "hmm"), dropped from a spoken answer before it is sent, by Apple's recognizer as by Parakeet.
+// - Each goes with the comma, ellipsis or dash after it, and with a comma before it.
+// - "um" and "hum" are words too (German "um 5 Uhr", Portuguese "um", English "hum"): they go only
+//   when a comma, an ellipsis or a dash follows, as a recognizer writes a hesitation.
+// - Not "er", "mm", "ah", "eh", "ben" or "bah": a word in German, a unit, or meaningful.
+// - A word joined to it by a hyphen keeps it: "uh-huh" and "mm-hmm" mean yes.
+// - A hesitation that opened a sentence leaves the next word capitalized, unless that word has a
+//   capital already inside it ("iPhone").
+const WORDISH = String.raw`[\p{L}\p{N}'’-]`
+const ALWAYS = String.raw`u+h+m*|u+m{2,}|e+r+m+|e+u+h+m*|h+e+u+|h+m+|m{3,}`
+const SET_OFF = String.raw`um|hum`
+const SET_OFF_BY = String.raw`\s*(?:,|…|\.{3}|—|–|-(?=\s))`
+const HESITATION = new RegExp(String.raw`(,\s*)?(?<!${WORDISH})(?:(?:${ALWAYS})(?!${WORDISH})|(?:${SET_OFF})(?=${SET_OFF_BY}))(${SET_OFF_BY})?`, 'giu')
+const GAP = '\u0002'
+const CAPITAL = '\u0001'
+
+export function withoutHesitations(text: string): string {
+  const s = String(text ?? '')
+  return s
+    .replace(HESITATION, (_m, before: string | undefined, _after, offset: number) => {
+      const prefix = s.slice(0, offset).trimEnd()
+      return GAP + (before === undefined && (prefix === '' || /[.!?]$/.test(prefix)) ? CAPITAL : '')
+    })
+    .replace(new RegExp(String.raw`${CAPITAL}\s*(\p{Ll})(?=\p{Ll}*(?:[^\p{L}]|$))`, 'gu'), (_m, c: string) => c.toUpperCase())
+    .replaceAll(CAPITAL, '')
+    .replace(new RegExp(String.raw`^[\s${GAP}]*`, 'u'), '')
+    .replace(new RegExp(String.raw`[\s${GAP}]*${GAP}(?=\s*(?:[,.!?;:…]|$))`, 'gu'), '')
+    .replace(new RegExp(String.raw`[\s${GAP}]*${GAP}[\s${GAP}]*`, 'gu'), ' ')
+    .trim()
+}
+
 export function heard(events: readonly ListenerEvent[]): Heard {
-  const text = of(events, 'utterance').map((e) => String(e.text ?? '').trim()).filter(Boolean).at(-1)
+  const text = of(events, 'utterance').map((e) => withoutHesitations(String(e.text ?? '')).trim()).filter(Boolean).at(-1)
   if (text) return { kind: 'sent', text }
   const code = of(events, 'end').map((e) => e.code).at(-1)
   const why = of(events, 'error').map((e) => String(e.message ?? '')).at(-1)

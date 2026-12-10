@@ -87,6 +87,7 @@ Claude is told about voice in two ways. A system section asks for the 🔊 parag
 
 After each reply, while voice is on with `/talk`, a small app, the listener, turns your answer into text on your Mac. It sends it as your prompt, as if you had typed it, once you stop for 2.5 seconds. Pauses are counted from your last new word, so noise and breathing do not hold the answer open. Fillers alone ("um", "uh") send nothing.
 
+- **Hesitations are left out of what is sent.** "uh", "uhm", "hmm", "erm", "euh" and "heu" go wherever they are, with the comma or ellipsis after them. "um" and "hum" go only when a comma, an ellipsis or a dash follows them, since they are words too ("um 5 Uhr", "hum a tune"). "Uh, I think so" is sent as "I think so", and "Euh, je pense que oui" as "Je pense que oui". "uh-huh" and "mm-hmm" stay.
 - **A sentence left open waits longer.** When your last word is a conjunction, a preposition, an article or a particle ("like", "as in", "because", "the"), as Apple's on-device language tagger reads it, the listener waits 5 seconds instead.
   - `/talk pause` changes both.
   - If half a sentence still gets through, Claude is asked to answer only "Go on." and do nothing else, so you can finish.
