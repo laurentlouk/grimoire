@@ -2,7 +2,7 @@
 //  sigma · the manifest of a capture folder, and what the run's summary says about it
 // ════════════════════════════════════════════════════════════════════════════
 
-import { type Manifest, type ManifestStory, PLATFORMS, type Platform, type RunTiming } from '../types.ts'
+import { type Manifest, type ManifestStory, PLATFORMS, type Platform, type RunTiming, byCodePoint } from '../types.ts'
 import type { GitInfo } from './git.ts'
 import type { StoryResult } from './types.ts'
 
@@ -37,6 +37,19 @@ export const buildManifest = (input: { git: GitInfo; devices: Partial<Record<Pla
 
   return { version: 1, commit: input.git.commit, treeHash: input.git.treeHash, dirty: input.git.dirty, platforms, stories, ...(input.timing === undefined ? {} : { timing: input.timing }) }
 }
+
+/** A state a capture left failed: its `<platform>/<id>` key, its id, and why (`<class>: <reason>`). */
+export type FailedState = { key: string; id: string; why: string }
+
+/**
+ * The states of `manifest` that ended failed (after the capture's end-of-run retry, loop.ts), or only
+ * those `keys` names (`<platform>/<id>`): by id, then platform.
+ */
+export const failedStates = (manifest: Manifest, keys?: ReadonlySet<string>): FailedState[] =>
+  manifest.stories
+    .filter((story) => story.status === 'failed' && (keys === undefined || keys.has(`${story.platform}/${story.id}`)))
+    .sort((a, b) => byCodePoint(a.id, b.id) || PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform))
+    .map((story) => ({ key: `${story.platform}/${story.id}`, id: story.id, why: story.failure === null ? 'no reason recorded' : `${story.failure.class}: ${story.failure.reason}` }))
 
 /**
  * Runs of consecutive stories (in run order, on one platform) that all show the same image: a

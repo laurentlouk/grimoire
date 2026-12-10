@@ -21,6 +21,9 @@
 //     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
 //     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
 //     its feature's capture folder (capture/pictures.ts), and "before" points at main's canvas.
+//     A state the run captured that ends failed, after the capture's end-of-run retry (capture/loop.ts),
+//     fails the gate, each named with why: nobody could review it. `--allow-failed <id>` lets a state
+//     known to be flaky through, with a note. One main's baseline holds failed is noted: no before.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -34,6 +37,7 @@ import { readBuildConfig } from '../config.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import type { CdnFetch } from '../canvas/cdn.ts'
 import { readCanvasRecord } from '../canvas/rewrite.ts'
+import { failedStates, type FailedState } from '../capture/manifest.ts'
 import { captureResumingOnce, captureSelection, canvasOf, catalogFontsOf, looksOf, recaptureRecordFile, selectionRecord, sidesOf, writeRecaptureRecord, type RecapturedState, type RecaptureRecord, type StateLooks } from '../recapture.ts'
 import { someFiles, type RecaptureSelection } from '../reach.ts'
 import { PLATFORMS, byCodePoint, type Manifest } from '../types.ts'
@@ -75,6 +79,8 @@ export type GateOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Reads the asset CDN's images a tree hash covers; Node's own by default. */
   fetch?: CdnFetch
+  /** The ids of states known to be flaky: one the capture leaves failed is noted, and does not fail the gate. */
+  allowFailed?: readonly string[]
 }
 
 type RepoGroup = { start: RepoState; apps: HubApp[] }
@@ -96,6 +102,29 @@ function wholeRecord(input: { baseline: { manifest: Manifest; at: RecaptureRecor
     })
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
 }
+
+/**
+ * Why the gate fails on the states its capture left failed (after the capture's end-of-run retry), or
+ * null when there are none, or each is allowed: those are noted, and their ids added to `used`.
+ */
+function failedVerdict(app: string, failed: readonly FailedState[], allowed: { ids: ReadonlySet<string>; used: Set<string> }, notes: string[]): string | null {
+  for (const state of failed.filter((entry) => allowed.ids.has(entry.id))) {
+    allowed.used.add(state.id)
+    notes.push(`${app}: ${state.key} ended failed (${state.why}), allowed by --allow-failed: the board shows it failed, and nobody reviews it`)
+  }
+  const blocking = failed.filter((entry) => !allowed.ids.has(entry.id))
+  if (blocking.length === 0) return null
+  const one = blocking.length === 1
+  return [
+    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended failed, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    ...blocking.map((state) => `  ${state.key}: ${state.why}`),
+    `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
+  ].join('\n')
+}
+
+/** The notes on the states the gate captured that main's baseline holds failed: there is no before to compare them with. */
+const failedOnMain = (app: string, baseline: Manifest, keys: ReadonlySet<string>): string[] =>
+  failedStates(baseline, keys).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
 
 /** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
 function branchFiles(app: HubApp, baselineCommit: string | null): string[] {
@@ -137,11 +166,13 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
   if (!lock.taken) return end('blocked', lockBlockedMessage(options.lockDir, lock.holder))
   try {
     const others: HubBuildOthers = { gh, now }
-    // 3–4. Each app captured and built.
+    const allowed = { ids: new Set(options.allowFailed ?? []), used: new Set<string>() }
+    // 3–4. Each app captured and built; a state its capture left failed fails the gate, unless allowed.
     for (const app of apps) {
-      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report)
+      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report, allowed)
       if (failure !== null) return end('failed', failure)
     }
+    for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
     // 5. Published.
     const branch = [...repos.values()][0]?.start.branch ?? 'board'
     log(`publishing the board (${hub.publish.target})`)
@@ -173,7 +204,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
-async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport): Promise<string | null> {
+async function gateApp(app: HubApp, hubDir: string, out: string, design: string, others: HubBuildOthers, options: GateOptions, report: GateReport, allowed: { ids: ReadonlySet<string>; used: Set<string> }): Promise<string | null> {
   const { capture, now, log } = options
   const fetchOf: CdnFetch = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
@@ -189,6 +220,8 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
+  // The states this run captured that ended failed: checked once the board is built, so it shows them.
+  let failed: FailedState[]
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -199,6 +232,9 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    const captured = new Set(against.selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+    report.notes.push(...failedOnMain(app.name, baseline.manifest, captured))
+    failed = failedStates(done.after, captured)
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
     const looks = { before: await baselineLooks(keys), after: await currentLooks(done.after, keys) }
@@ -216,14 +252,18 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     endCapture(app)
+    const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
+    if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, new Set(current.stories.map(stateKey))))
+    failed = failedStates(current)
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
-      const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8')) as Manifest
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
       const looks = { before: await baselineLooks(keys), after: await currentLooks(current, keys) }
       writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, looks, selection: against.selection, files: against.files, at }))
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
+  const verdict = failedVerdict(app.name, failed, allowed, report.notes)
+  if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')
   if (!existsSync(othersFile)) return null

@@ -7968,6 +7968,16 @@ const buildManifest = (input) => {
 }
 
 /**
+ * The states of `manifest` that ended failed (after the capture's end-of-run retry, loop.ts), or only
+ * those `keys` names (`<platform>/<id>`): by id, then platform.
+ */
+const failedStates = (manifest, keys) =>
+  manifest.stories
+    .filter((story) => story.status === 'failed' && (keys === undefined || keys.has(`${story.platform}/${story.id}`)))
+    .sort((a, b) => byCodePoint(a.id, b.id) || PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform))
+    .map((story) => ({ key: `${story.platform}/${story.id}`, id: story.id, why: story.failure === null ? 'no reason recorded' : `${story.failure.class}: ${story.failure.reason}` }))
+
+/**
  * Runs of consecutive stories (in run order, on one platform) that all show the same image: a
  * sign the app was stuck on one screen (an error left over every story captured after it), not
  * that the stories look alike. Hidden or empty stories that are far apart share a blank image
@@ -15381,6 +15391,9 @@ function uiGlobsOf(entry, buildConfig) {
 //     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
 //     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
 //     its feature's capture folder (capture/pictures.ts), and "before" points at main's canvas.
+//     A state the run captured that ends failed, after the capture's end-of-run retry (capture/loop.ts),
+//     fails the gate, each named with why: nobody could review it. `--allow-failed <id>` lets a state
+//     known to be flaky through, with a note. One main's baseline holds failed is noted: no before.
 //  4. Each board is built with the other open PRs (others.ts) badged; what the branch shares with
 //     them is a warning that never blocks.
 //  5. The board of all apps is published where setup said (publish.ts).
@@ -15405,6 +15418,29 @@ function wholeRecord(input) {
     })
   return { version: 1, at: input.at, since: baseline.at?.commit ?? null, ...(baseline.at === undefined ? {} : { baseline: baseline.at }), files, states }
 }
+
+/**
+ * Why the gate fails on the states its capture left failed (after the capture's end-of-run retry), or
+ * null when there are none, or each is allowed: those are noted, and their ids added to `used`.
+ */
+function failedVerdict(app, failed, allowed, notes) {
+  for (const state of failed.filter((entry) => allowed.ids.has(entry.id))) {
+    allowed.used.add(state.id)
+    notes.push(`${app}: ${state.key} ended failed (${state.why}), allowed by --allow-failed: the board shows it failed, and nobody reviews it`)
+  }
+  const blocking = failed.filter((entry) => !allowed.ids.has(entry.id))
+  if (blocking.length === 0) return null
+  const one = blocking.length === 1
+  return [
+    `${app}: ${blocking.length} ${one ? 'state' : 'states'} the gate captured ended failed, so nobody reviews ${one ? 'it' : 'them'}: no stamp`,
+    ...blocking.map((state) => `  ${state.key}: ${state.why}`),
+    `Fix ${one ? 'its' : 'their'} capture, or pass --allow-failed <id> for a state known to be flaky.`,
+  ].join('\n')
+}
+
+/** The notes on the states the gate captured that main's baseline holds failed: there is no before to compare them with. */
+const failedOnMain = (app, baseline, keys) =>
+  failedStates(baseline, keys).map((state) => `${app}: main's baseline holds ${state.key} failed (${state.why}): the PR's capture of it has no before to compare with`)
 
 /** The files the branch changes in the app: since the baseline's commit, else since it left main; none when git cannot say. */
 function branchFiles(app, baselineCommit) {
@@ -15446,11 +15482,13 @@ async function runGate(options) {
   if (!lock.taken) return end('blocked', lockBlockedMessage(options.lockDir, lock.holder))
   try {
     const others = { gh, now }
-    // 3–4. Each app captured and built.
+    const allowed = { ids: new Set(options.allowFailed ?? []), used: new Set() }
+    // 3–4. Each app captured and built; a state its capture left failed fails the gate, unless allowed.
     for (const app of apps) {
-      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report)
+      const failure = await gateApp(app, hub.hub, hub.out, hub.design, others, options, report, allowed)
       if (failure !== null) return end('failed', failure)
     }
+    for (const id of allowed.ids) if (!allowed.used.has(id)) report.notes.push(`--allow-failed ${id}: no state the gate captured with that id ended failed`)
     // 5. Published.
     const branch = [...repos.values()][0]?.start.branch ?? 'board'
     log(`publishing the board (${hub.publish.target})`)
@@ -15482,7 +15520,7 @@ async function runGate(options) {
 }
 
 /** Captures and builds one app; null when it went well, else why the gate fails. */
-async function gateApp(app, hubDir, out, design, others, options, report) {
+async function gateApp(app, hubDir, out, design, others, options, report, allowed) {
   const { capture, now, log } = options
   const fetchOf = options.fetch ?? ((url, init) => fetch(url, init))
   const captureConfig = app.captureConfig ?? ''
@@ -15498,6 +15536,8 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
   // A capture of this code that stopped here is resumed, not started over (resume.ts).
   const { versionKey } = await codeVersionOf(app, hubDir)
   const resume = resumes(app, versionKey)
+  // The states this run captured that ended failed: checked once the board is built, so it shows them.
+  let failed
   if (baseline !== null && against?.mode === 'recapture') {
     report.apps.push({ name: app.name, mode: 'recapture' })
     log(`${app.name}: against the baseline ${baseline.info.ref} at ${baseline.info.commit.slice(0, 7)}: capturing again what the PR reaches`)
@@ -15508,6 +15548,9 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
     if (done.exit !== 0) return `${app.name}: the capture failed (exit ${done.exit}): no stamp`
     endCapture(app)
     report.notes.push(...selectionNotes(app.name, against.selection, { who: 'the PR', code: 'the code at HEAD', board: "main's board", kept: "main's capture", on: 'this board' }))
+    const captured = new Set(against.selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))
+    report.notes.push(...failedOnMain(app.name, baseline.manifest, captured))
+    failed = failedStates(done.after, captured)
     // Recorded even when the PR reaches nothing, so the PR's board says so.
     const keys = [...against.selection.states, ...against.selection.gone].flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`))
     const looks = { before: await baselineLooks(keys), after: await currentLooks(done.after, keys) }
@@ -15525,14 +15568,18 @@ async function gateApp(app, hubDir, out, design, others, options, report) {
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hubDir, '--app', app.root, '--config', captureConfig], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): no stamp`
     endCapture(app)
+    const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
+    if (baseline !== null) report.notes.push(...failedOnMain(app.name, baseline.manifest, new Set(current.stories.map(stateKey))))
+    failed = failedStates(current)
     if (baseline !== null && against !== null && against.mode === 'whole' && against.files !== null && against.selection !== null) {
-      const current = JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))
       const keys = [...baseline.manifest.stories, ...current.stories].map(stateKey)
       const looks = { before: await baselineLooks(keys), after: await currentLooks(current, keys) }
       writeRecaptureRecord(app.captureDir, wholeRecord({ baseline: { manifest: baseline.manifest, at: recaptureBaselineOf(baseline.info) }, current, looks, selection: against.selection, files: against.files, at }))
     }
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   }
+  const verdict = failedVerdict(app.name, failed, allowed, report.notes)
+  if (verdict !== null) return verdict
   // The other open PRs, and what this branch shares with them.
   const othersFile = path.join(app.captureDir, 'others.json')
   if (!existsSync(othersFile)) return null
@@ -15641,7 +15688,9 @@ function commitCanvas(hub, apps, branch, changed) {
 //     the change reaches that the capture does not find is left off the board, with a note; so is a
 //     state the baseline never captured, and one no file is tied to keeps its capture, with a note
 //     (against.ts, selectionNotes). A capture of this code that stopped is resumed, and one that
-//     stops is resumed once (resume.ts).
+//     stops is resumed once (resume.ts). A state it captured that ends failed is recorded failed,
+//     with no tree, and noted: the next gate has no before for it, and the canvas notes it in place
+//     of its artboard (canvas/screens.ts).
 //  4. The board is built (without a recapture's record or other PRs: it is main's) and recorded as the
 //     baseline (baseline.ts), which refuses it unless it is the ref's HEAD, clean.
 //  5. The safety net of "commit the canvas?" (spec D6), for each app refreshed or already current:
@@ -15656,6 +15705,14 @@ function commitCanvas(hub, apps, branch, changed) {
 //  quarantine file, or a file of its repo outside the app's root (the capture's code version leaves
 //  it out too). After one, capture the app whole on main and record the baseline again.
 
+
+/**
+ * The notes on the states a refresh captured that ended failed (after the capture's end-of-run
+ * retry): the baseline records each with no tree, so a gate has no before for it, and the canvas
+ * draws a note in place of its artboard (canvas/screens.ts).
+ */
+const endedFailed = (app, manifest, keys) =>
+  failedStates(manifest, keys).map((state) => `${app}: ${state.key} ended failed (${state.why}): the baseline records it failed, with no tree. A PR that reaches it has no before to compare with, and the canvas draws a note saying why, not an artboard.`)
 
 /** Why an app cannot be refreshed, else its baseline and the ref's HEAD commit. */
 function checkApp(app, out, hubDir, ref) {
@@ -15694,6 +15751,7 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
     notes.push(...selectionNotes(app.name, against.selection, { who: ref, code: `${ref}'s code`, board: 'the baseline', kept: "the baseline's capture", on: 'it' }))
     const missed = new Set(untaken(against.selection, done.after).map((state) => state.id))
     if (missed.size > 0) notes.push(`${app.name}: the capture did not find ${someFiles([...missed])}, which ${ref} changed since the baseline: left off it until a capture finds it`)
+    notes.push(...endedFailed(app.name, done.after, new Set(against.selection.states.flatMap((state) => state.platforms.map((platform) => `${platform}/${state.id}`)))))
     entry = {
       name: app.name,
       refreshed: baseline.dir,
@@ -15715,6 +15773,7 @@ async function refreshApp(app, baseline, to, hub, options, notes) {
     const exit = await captureResumingOnce({ capture, args: ['capture', '--hub', hub.hub, '--app', app.root, '--config', app.captureConfig ?? ''], resume, log, name: app.name })
     if (exit !== 0) return `${app.name}: the capture failed (exit ${exit}): its baseline stays at ${from.slice(0, 7)}`
     endCapture(app)
+    notes.push(...endedFailed(app.name, JSON.parse(readFileSync(path.join(app.captureDir, 'manifest.json'), 'utf8'))))
     entry = { name: app.name, refreshed: baseline.dir, from, to, mode: 'whole' }
   }
   await runHubBuild({ hub: hub.hub, only: [app.name], log })
@@ -15991,6 +16050,7 @@ export {
   buildCatalog,
   buildImportGraph,
   buildManifest,
+  failedStates,
   buildStoryIndex,
   buildTokenInventory,
   changedFiles,
@@ -16599,19 +16659,21 @@ const captureCommand = (captureArgs) =>
     spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
   })
 
-const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>]\n'
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...\n'
 
 /** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
 async function gateMain(args) {
   const given = new Map()
+  const allowFailed = []
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--allow-failed'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(GATE_USAGE)
       return 2
     }
-    given.set(flag, value)
+    if (flag === '--allow-failed') allowFailed.push(value)
+    else given.set(flag, value)
   }
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
@@ -16627,6 +16689,7 @@ async function gateMain(args) {
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
+      allowFailed,
       capture: captureCommand,
       gh: realGh,
       exec: realExec,
@@ -16888,4 +16951,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 cae710e6ed0a645ab4beda79b13c0fde27eaf2930466dfd92af6642d5de28f7c · body de9ee12772b736f93d3c0928c2b388f837b560bf78d8d7063b828755709dfe01 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 b03162bd1f14bac0f8033f3a57dc797b283ba2d88917731d0ba2ae72acf39f14 · body 18aeb99a687f4b1cb9e3e153423fb896383610a20e443efc71cccdbc3b7f3fb9 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/style.ts src/sigma/canvas/improve.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

@@ -188,6 +188,11 @@ The owner's goal is larger than a component gallery: **replace Figma in the long
   - After three such relaunches in a row each followed by another story that did not render, the run stops relaunching for them, with a note. The end-of-run retry takes them. Once five stories in a row get an answer from the app (any result but a render timeout), it relaunches for them again, with a note.
   - A relaunch is judged by the story right after it. Another relaunch in between (every few stories, after a clip) drops the verdict. A next story that ended empty, threw or returned no tree counts as helped: the app answered.
   - Each launch probes a story of the run before it sends the project's values. A probe that does not render (the control server's 408) relaunches the app and probes the next story, up to three times per launch, so it does not end the run. Past them the launch fails, and so does the run. A relaunched app gets all its tries to connect.
+- **A state the gate captured that ends failed fails the gate.** *(issue #226)*
+  - After the end-of-run retry, the gate names each such state and why, and writes no stamp. Nobody could review that screen.
+  - `--allow-failed <id>` lets a state known to be flaky through. The gate notes it, and the board shows it failed.
+  - A state the PR reaches that main's baseline holds failed is noted: it has no before.
+  - The refresh records a state that ends failed as failed, with no tree, and notes it. The canvas draws no artboard for it, only a note saying why, never main's old artboard.
 - **Other open PRs:** at each publish, Sigma lists the repo's open PRs (`gh`) and maps their changed files to the screens and components they reach.
   - Each one carries a badge "also changed in #NNN", linked to the PR.
   - The board shows when this was computed.

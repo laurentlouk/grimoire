@@ -101,7 +101,7 @@ import { createAwsBucket, listAssetSnapshot } from './capture/asset-snapshot.ts'
 import { createClipRecording } from './capture/clip.ts'
 import { readGitInfo } from './capture/git.ts'
 import { StateFailedError, TreeTimeoutError, captureAll, levelOf } from './capture/loop.ts'
-import { buildManifest, clipReport, repeatedImageRuns } from './capture/manifest.ts'
+import { buildManifest, clipReport, failedStates, repeatedImageRuns } from './capture/manifest.ts'
 import { MAX_MOTION_SECONDS, parseMotion } from './capture/motion.ts'
 import { loadQuarantine } from './capture/quarantine.ts'
 import { SettleTimeoutError, imageHash, settle } from './capture/settle.ts'
@@ -187,6 +187,7 @@ export {
   buildCatalog,
   buildImportGraph,
   buildManifest,
+  failedStates,
   buildStoryIndex,
   buildTokenInventory,
   changedFiles,
@@ -795,19 +796,21 @@ const captureCommand = (captureArgs: string[]): Promise<number> =>
     spawn(process.execPath, [fileURLToPath(import.meta.url), ...captureArgs], { stdio: 'inherit' }).on('close', (code) => done(code ?? 1))
   })
 
-const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>]\n'
+const GATE_USAGE = 'usage: sigma gate --hub <dir> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...\n'
 
 /** `sigma gate`: the PR's board captured, published and stamped (spec D12). */
 async function gateMain(args: string[]): Promise<number> {
   const given = new Map<string, string>()
+  const allowFailed: string[] = []
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at] ?? ''
     const value = args[at + 1]
-    if (!['--hub', '--app', '--lock-wait'].includes(flag) || value === undefined || value.startsWith('--')) {
+    if (!['--hub', '--app', '--lock-wait', '--allow-failed'].includes(flag) || value === undefined || value.startsWith('--')) {
       process.stderr.write(GATE_USAGE)
       return 2
     }
-    given.set(flag, value)
+    if (flag === '--allow-failed') allowFailed.push(value)
+    else given.set(flag, value)
   }
   const hub = given.get('--hub')
   const lockWait = Number(given.get('--lock-wait') ?? '0')
@@ -823,6 +826,7 @@ async function gateMain(args: string[]): Promise<number> {
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
+      allowFailed,
       capture: captureCommand,
       gh: realGh,
       exec: realExec,

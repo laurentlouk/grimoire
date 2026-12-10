@@ -214,7 +214,7 @@ A recapture takes every state a change reaches, on both platforms: for a shared 
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs baseline --hub <hub> [--app <name>] [--ref main] [--refresh [--lock-wait <seconds>]]
-node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock-wait <seconds>] [--allow-failed <id>]...
 ```
 
 1. **Record main's baseline once.** On main, capture and build each app, then run `baseline`. It refuses a repo not on main, and a board not captured from main's commit.
@@ -222,6 +222,7 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - **After each merge, refresh it** with `baseline --refresh`, on main with a clean tree. It captures again only what main changed since the baseline, then records main's HEAD. It takes the gate's lock, so pass `--lock-wait`.
    - A baseline already at main's HEAD is left as it is. A merge that reaches no state captures nothing.
    - It captures the app whole only when reach cannot decide, and says why, as the gate does.
+   - A state it captured that ends failed is recorded failed, with a note naming it and why. The next gate has no before for it. The canvas drops its artboard and notes the failure in its place.
    - After a change to the hub's capture config or quarantine file, capture main whole and record the baseline again: no reach sees those.
    - **It is the canvas's safety net** (see "Commit the canvas", below). It draws each app's canvas again from main's baseline, by tree hash, then commits what changed in the hub, once.
    - **It deletes the pictures of each done feature.** How "done" is decided:
@@ -240,6 +241,9 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
    - Without a baseline the PR is captured whole, with no record of before and after.
    - A capture that stops (the app stopped answering on a loaded machine) is resumed once before the gate fails. A gate run again on the same code resumes it rather than starting over, unless the capture config changed. A story that timed out is captured once more at the end of the run, on its own.
+   - **A state the gate captured that ends failed fails the gate,** after the end-of-run retry. It names each state and why, and writes no stamp: nobody could review that screen.
+   - `--allow-failed <id>` lets a state known to be flaky end failed. The gate notes it, and the board shows it failed. Name it only for a known flake, never to get a stamp.
+   - A state the PR reaches that main's baseline holds failed is noted: it has no before to compare with.
    - A state the PR reaches that the capture does not find is shown missing.
    - A state changed when its tree hash differs from the baseline's, never its pixels.
    - The record holds each state before and after, naming the baseline and its date. Before has no picture: main keeps none.

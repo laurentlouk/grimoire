@@ -168,6 +168,26 @@ export const stoppingCapture = (dir, app, calls, { stops = [], suffix = 'pr', st
   }
 }
 
+/**
+ * `capture`, after which each state `failures` names (`id` → its reason) ended failed, as the capture
+ * leaves a state that failed again at the end-of-run retry: its result and manifest entry failed, with
+ * no image and no tree. A state the run did not take is left as it was.
+ */
+export const failingCapture = (dir, capture, failures) => async (args) => {
+  const exit = await capture(args)
+  const fail = (entry) => (failures[entry.id] === undefined ? entry : { ...entry, status: 'failed', image: null, tree: null, failure: { class: 'timeout', reason: failures[entry.id] } })
+  const manifestFile = path.join(dir, 'manifest.json')
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
+  const stories = manifest.stories.map(fail)
+  for (const entry of stories) {
+    const file = path.join(dir, 'results', entry.platform, `${entry.id}.json`)
+    if (failures[entry.id] !== undefined && existsSync(file)) json(file, fail(JSON.parse(readFileSync(file, 'utf8'))))
+  }
+  const counts = { ...manifest.platforms.ios.counts, captured: stories.filter((entry) => entry.status === 'captured').length, failed: stories.filter((entry) => entry.status === 'failed').length }
+  json(manifestFile, { ...manifest, platforms: { ios: { ...manifest.platforms.ios, counts } }, stories })
+  return exit
+}
+
 /** A gh that answers `answer` (a list of PRs, as `gh pr list --json` prints them) and records its calls. */
 export const fakeGh = (prs, calls = []) => async (args, cwd) => {
   calls.push({ args, cwd })
