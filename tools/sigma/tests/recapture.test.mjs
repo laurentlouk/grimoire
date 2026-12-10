@@ -89,6 +89,8 @@ const fakeCapture = (dir, calls) => async (args) => {
   const only = new RegExp(args[args.indexOf('--only') + 1])
   const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
   const redrawn = manifest.stories.filter((entry) => only.test(entry.id)).map((entry) => ({ ...entry, image: { hash: `${entry.image.hash}-after`, width: 4, height: 4 } }))
+  // The real store makes its folders: a board put back from main's baseline has no images/ (main keeps no picture).
+  mkdirSync(path.join(dir, 'images'), { recursive: true })
   for (const entry of redrawn) {
     writeFileSync(path.join(dir, 'images', `${entry.image.hash}.png`), testPng(4, 4, () => [255, 0, 0, 255]))
     writeFileSync(path.join(dir, 'results', 'ios', `${entry.id}.json`), JSON.stringify({ ...entry, versionKey: 'v2' }))
@@ -417,12 +419,12 @@ test('sigma states --preview prints the preview as JSON, on the platform asked f
 
 // ── a board that starts from another hub's baseline (spec D13: a prototype's worktree over main's) ──
 
-/** The workspace's hub, with main's baseline of the app recorded as `sigma baseline` writes it, and a variant's hub over the same app with no board yet. */
+/** The workspace's hub, with main's baseline of the app recorded as `sigma baseline` writes it (no picture), and a variant's hub over the same app with no board yet. */
 async function baselineAndVariant() {
   const main = writeHub({ max: 2 })
   await sigma.runHubBuild({ hub: main.hub })
   const base = path.join(main.hub, 'sigma', 'captures', 'baseline', 'mobile')
-  for (const part of ['manifest.json', 'results', 'trees', 'images']) cpSync(path.join(main.dir, part), path.join(base, part), { recursive: true })
+  for (const part of ['manifest.json', 'results', 'trees']) cpSync(path.join(main.dir, part), path.join(base, part), { recursive: true })
   copyFileSync(path.join(main.dir, 'site', 'data', 'catalog.json'), path.join(base, 'catalog.json'))
   writeFileSync(path.join(base, 'baseline.json'), JSON.stringify({ version: 1, app: 'mobile', ref: 'main', commit: 'c0ffee', treeHash: 'tree1', at: '2026-12-03T09:30:00.000Z' }))
   const variant = writeHub({ max: 2 })
@@ -430,7 +432,7 @@ async function baselineAndVariant() {
   return { main, base, variant }
 }
 
-test("--baseline <hub>: the board starts from that hub's baseline, its before is main's, and the record names the baseline; main's baseline is untouched", { skip: NEEDS_DEPS }, async () => {
+test("--baseline <hub>: the board starts from that hub's baseline, its before is main's tree with no picture, and the record names the baseline; main's baseline is untouched", { skip: NEEDS_DEPS }, async () => {
   const { main, base, variant } = await baselineAndVariant()
   const recorded = readFileSync(path.join(base, 'manifest.json'), 'utf8')
   const calls = []
@@ -439,11 +441,11 @@ test("--baseline <hub>: the board starts from that hub's baseline, its before is
   assert.equal(report.apps[0].captured, true)
   const record = JSON.parse(readFileSync(path.join(variant.dir, 'recaptures', 'latest.json'), 'utf8'))
   assert.deepEqual(
-    { states: record.states.map((state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null]), baseline: record.baseline, left: record.left },
-    { states: [['atoms-pill--time', 'pill1', 'pill1-after']], baseline: { ref: 'main', commit: 'c0ffee', at: '2026-12-03T09:30:00.000Z' }, left: [{ id: 'screens-home--default', platforms: ['ios'], via: [PILL], why: 'screen' }] },
+    { states: record.states.map((state) => [state.id, state.before?.hash ?? null, state.after?.hash ?? null, typeof state.trees.before, state.trees.before === state.trees.after]), baseline: record.baseline, left: record.left },
+    { states: [['atoms-pill--time', null, 'pill1-after', 'string', false]], baseline: { ref: 'main', commit: 'c0ffee', at: '2026-12-03T09:30:00.000Z' }, left: [{ id: 'screens-home--default', platforms: ['ios'], via: [PILL], why: 'screen' }] },
   )
-  // The before picture came with the baseline, and the board is built.
-  assert.ok(existsSync(path.join(variant.dir, 'images', 'pill1.png')))
+  // Before is main's state with no picture (main keeps none: the app canvas shows it); after is the feature's picture; the board is built.
+  assert.deepEqual([existsSync(path.join(variant.dir, 'images', 'pill1.png')), existsSync(path.join(variant.dir, 'images', 'pill1-after.png'))], [false, true])
   assert.ok(existsSync(path.join(variant.dir, 'site', 'index.html')))
   assert.equal(readFileSync(path.join(base, 'manifest.json'), 'utf8'), recorded)
 })
