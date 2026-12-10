@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.88.1 — unslop's scan stops guessing: a block comment that code leaves open is listed as unsure, for the reader to judge
+
+0.86.1 and 0.86.2 taught the scan to guess whether a `/*` that code opens and leaves open starts a block comment. Each guess fixed one input and broke another. A regex, a multi-line string or a stray `*/` could still make lines count as comments. A rule meant to stop that also hid real comments after a path, in every language with a block syntax. One line cannot tell these apart, so the scan no longer tries.
+
+- **Such a line is counted as code and listed as unsure.** The JSON carries `unsureLines` per file and `unsure` in the totals. The text report ends with the unsure lines, to read.
+- **The guesses are gone:** the `/`-before rule, and the re-count that undid an opener left unclosed at the end of the file.
+- **The skill** reads each unsure line and judges it like any other comment.
+- **Unchanged:** a block at the start of a line still counts as a comment. A string or line comment on the same line still rules a `/*` out.
+- **Tests**: the mid-line cases now expect unsure lines, and a new case covers the report: 26 in all.
+
 ## 0.88.0 — the plan page opens on the change drawn: the flow around it, the touched tables with their foreign key neighbours, and the architecture when it changes
 
 The page that opens before a plan runs opened on a text list, batch by batch, and its drawings showed the whole model with the change lost in it. It now opens on pictures of the change, in one order: screens, flow, data, architecture (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D1, D6, D7; slice 3 of 8).

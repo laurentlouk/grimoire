@@ -31,6 +31,7 @@ A comment that restates the code goes stale the day the code changes. A name, a 
    - It counts, per file and per module: comment lines, doc comments, commented-out code, numbered narration ("Step 2"), TODO markers, lint and type suppressions, and casts that silence the type checker.
    - It ranks modules by recent changes times what there is to clean.
    - It never judges a comment. You read every comment in scope; the counts only say where to start.
+   - It never guesses either. A line where code opens a block comment and leaves it open could be a comment, a regex or a multi-line string. The scan counts it as code and lists it as unsure. Read each unsure line, and judge it like any other comment.
 2. **Read the declared shape.** Before any edit, learn the architecture the project already chose, and write the shape note ([below](#the-shape-note)).
 3. **Pass 1: comments.** Give each comment in scope one verdict ([below](#pass-1-comments)).
 4. **Pass 2: slop.** Remove what the code around it does not do ([below](#pass-2-slop)).

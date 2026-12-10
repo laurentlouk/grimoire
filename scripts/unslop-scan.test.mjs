@@ -70,7 +70,7 @@ eq(pick(scanText('x = 1\nquery = """\nselect 1\n"""\n', 'python'), ['code', 'com
 // 5b. Ruby: =begin and =end open and close a block only at the start of a line
 eq(pick(scanText(['# a comment', '=begin', 'block text', 'x = 1 =end', '=end', 'puts 1', ''].join('\n'), 'ruby'), ['code', 'comment']), { code: 1, comment: 5 }, 'Ruby: =begin … =end at the line start is a block comment, an =end inside a line does not close it')
 
-// 5c. a block comment opened after code and left open: the next lines are comment lines
+// 5c. a "/*" that code opens and leaves open: never guessed, counted as code and listed as unsure
 const MID = [
   'const a = 1; /* opens here',
   'still inside',
@@ -81,24 +81,11 @@ const MID = [
   'const e = 3 /* closed */',
   'const f = 4',
 ].join('\n')
-eq(pick(scanText(MID, 'slash'), ['code', 'comment']), { code: 6, comment: 2 }, 'a /* after code opens a block; one in a string, after a line comment or closed on its line does not')
-
-// 5d. what is no block comment: a "/*" after a "/" (a regex), and one that reaches the end of the file unclosed
+eq(pick(scanText(MID, 'slash'), ['code', 'comment', 'unsureLines']), { code: 8, comment: 0, unsureLines: [1] }, 'a /* code leaves open is unsure, its lines code; one in a string, after a line comment or closed on its line is not unsure')
 const REGEX = ["const trimmed = s.replace(/\\/*$/, '')", 'const next = 1', 'const last = 2'].join('\n')
-eq(pick(scanText(REGEX, 'slash'), ['code', 'comment']), { code: 3, comment: 0 }, 'a /* after a "/" on its line (a regex) opens no block')
-const UNCLOSED = [
-  'const a = 1; /* a real block',
-  'still inside',
-  '*/',
-  'const sql = `',
-  '  select * from t /* hint',
-  '`',
-  'const more = `',
-  '  x /* again',
-  '`',
-  'export const end = 2',
-].join('\n')
-eq(pick(scanText(UNCLOSED, 'slash'), ['code', 'comment']), { code: 8, comment: 2 }, 'openers that reach the end of the file unclosed are undone, one after the other; a block that closes still counts')
+const STRINGS = ['const sql = `', '  select * from t /* hint', '`', 'const more = `', '  x /* again', '`', 'export const end = 2'].join('\n')
+eq([REGEX, STRINGS].map((t) => pick(scanText(t, 'slash'), ['code', 'comment', 'unsureLines'])), [{ code: 3, comment: 0, unsureLines: [1] }, { code: 7, comment: 0, unsureLines: [2, 5] }], 'a regex or a multi-line string holding /* never swallows the lines after it: each opener is listed as unsure')
+eq([scanText('x = 1 --[[ open\nstill\n]]', 'lua').unsureLines, scanText('/* a\nb */\nconst c = 1', 'slash').unsureLines], [[1], []], 'every block syntax gets the same rule; a block at the line start is no guess')
 
 // 6. ranking modules
 const f = (path, comment, signals) => ({ path, code: 100, comment, doc: 0, commentedOut: signals, narration: 0, markers: 0, suppressions: 0, escapes: 0 })
@@ -141,6 +128,10 @@ eq(JSON.parse(cli(join(ROOT, 'src'), 'src/a.ts', '--json').out).files.map((x) =>
 
 const text = cli(ROOT, '--top', '1')
 eq([text.code, /^unslop scan · 3 files · \d+ code and comment lines · 3 skipped$/m.test(text.out), /Modules, by rank/.test(text.out), (text.out.match(/^ {2}\S/gm) || []).length], [0, true, true, 2], 'text report: a summary line, then --top modules and files')
+write('src/open.ts', 'export const a = 1 /* left open\nexport const b = 2\n')
+const unsureText = cli(ROOT, '--top', '1').out
+const unsureJson = JSON.parse(cli(ROOT, '--json').out)
+eq([/^Unsure, counted as code: 1 line\(s\)/m.test(unsureText), /^ {2}src\/open\.ts: line 1$/m.test(unsureText), unsureJson.totals.unsure, unsureJson.files.find((f) => f.path === 'src/open.ts')?.unsureLines], [true, true, 1, [1]], 'the report lists the unsure lines for the reader; the JSON carries them per file and in total')
 
 const NOT_GIT = mkdtempSync(join(tmpdir(), 'unslop-scan-plain-'))
 eq([cli(ROOT, '--top', '0').code, cli(ROOT, '--bogus').code, cli(ROOT, '--base').code, cli(NOT_GIT).code], [2, 2, 2, 2], 'a bad --top, an unknown flag, a missing value, or no git repository: exit 2')
