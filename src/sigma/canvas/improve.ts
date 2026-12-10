@@ -7,9 +7,11 @@
 //    layer        its file imports a component of a higher level (an atom using a molecule). The
 //                 config's level order is the rank, low to high: atoms first. `other`, `routes` and
 //                 a level the config does not name have no rank: never flagged, nor a reason to flag
-//    look-alike   components whose first drawn story renders the same tree: the same boxes with the
+//    look-alike   components whose reference story renders the same tree: the same boxes with the
 //                 same styles, and in them the same components and hosts with the same styles, text
-//                 aside (its words differ from story to story). One flag names them all. A component
+//                 aside (its words differ from story to story), and where the story places the
+//                 component aside (its position, margins and size). The reference story is the one
+//                 named Default, else the first that draws it. One flag names them all. A component
 //                 whose boxes carry only the layout every box gets (a bare wrapper), or that draws no
 //                 box of its own, or has no captured story, is compared with nothing
 //    unused       nothing imports it, stories and tests aside (the issue's rule: an import, not a
@@ -17,9 +19,10 @@
 //                 hooks, the app's entry) and from route pages, which the framework loads; a component
 //                 imported only by components nothing uses is unused too, a cycle of them included.
 //                 Route pages (level `routes`, or a file under the routes folder) are never flagged.
-//                 Only static imports count (catalog/usage.ts): `require()`, `import()` (as in
-//                 `React.lazy`) and `export { X } from` do not, and a file that only exports an import
-//                 again passes it on
+//                 An import is static, or `import()` / `require()` of a literal path (catalog/usage.ts);
+//                 a computed path and `export { X } from` are not, and a file that only exports an
+//                 import again passes it on. Stories, config and native code are not imports: a
+//                 component only they reach is flagged, and its flag says so
 //  Each flag is written on the README of each component it names and listed in the system's
 //  (system.ts). A report only: Sigma changes no code, and each fix is a change the owner chooses.
 
@@ -27,6 +30,7 @@ import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
 import { byCodePoint } from '../types.ts'
 import type { FrameItem, PlacedNode } from './nodes.ts'
+import { OUTER_PROPERTIES } from './style.ts'
 
 export type ImprovementKind = 'layer' | 'look-alike' | 'unused'
 
@@ -35,12 +39,15 @@ export type Improvement = { kind: ImprovementKind; components: string[]; text: s
 
 /**
  * What the report reads of a component: its design name, its catalog entry, the boxes it draws with
- * no frame, and what its first drawn story renders (`renderedLookOf`), null when no story draws it.
+ * no frame, and what its reference story renders (`renderedLookOf`), null when no story draws it.
  */
 export type ImprovementInput = { name: string; entry: ComponentEntry; frame: FrameItem[] | null; look: string | null }
 
 /** How a flag is labelled in a README. */
 export const IMPROVEMENT_LABEL: Record<ImprovementKind, string> = { layer: 'Layer', 'look-alike': 'Look-alike', unused: 'Unused' }
+
+/** What every Unused flag ends with: what is not an import. */
+const NOT_A_USE = 'a component only stories, config or native code reach counts as unused.'
 
 /** What every report section says first. */
 export const IMPROVEMENTS_NOTE = "Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice."
@@ -55,9 +62,12 @@ const LAYOUT_DEFAULTS: Record<string, string> = { display: 'flex', flexDirection
 const stylesABox = (frame: readonly FrameItem[]): boolean =>
   frame.some((item) => typeof item !== 'number' && (Object.entries(item.s).some(([key, value]) => LAYOUT_DEFAULTS[key] !== value) || item.a !== undefined || stylesABox(item.c ?? [])))
 
-/** What a placed node renders, its words and references aside: its styles, hosts, images and the components it starts. */
-const shapeOf = (node: PlacedNode, startsAfter: number, designName: (id: string) => string): unknown => ({
-  css: node.css,
+/**
+ * What a placed node renders, its words and references aside: its styles, hosts, images and the
+ * components it starts. At the instance's root (`root`), what places it in the story is aside too.
+ */
+const shapeOf = (node: PlacedNode, startsAfter: number, designName: (id: string) => string, root = false): unknown => ({
+  css: root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property)) : node.css,
   instances: (node.instances ?? []).slice(startsAfter).map(designName),
   text: node.text !== undefined,
   native: node.native ?? null,
@@ -71,7 +81,7 @@ const shapeOf = (node: PlacedNode, startsAfter: number, designName: (id: string)
  * (`at`: where the component starts in its node's `instances`; the components started inside it on the
  * same node count, the ones around it do not).
  */
-export const renderedLookOf = (instance: { node: PlacedNode; at: number }, designName: (id: string) => string): string => canonicalJson(shapeOf(instance.node, instance.at + 1, designName))
+export const renderedLookOf = (instance: { node: PlacedNode; at: number }, designName: (id: string) => string): string => canonicalJson(shapeOf(instance.node, instance.at + 1, designName, true))
 
 /** `A`, `A and B`, `A, B and C`. */
 const listed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
@@ -121,7 +131,10 @@ export function codeImprovements(components: readonly ImprovementInput[], layout
     .filter((component) => !used.has(component.entry.id))
     .map((component) => {
       const importers = [...new Set(component.entry.usedBy.flatMap((use) => use.componentIds))].map((id) => byId.get(id)?.name ?? id).sort(byCodePoint)
-      const text = importers.length === 0 ? `nothing imports ${component.name}, stories and tests aside.` : `only components nothing uses import ${component.name} (${listed(importers)}), stories and tests aside.`
+      const text =
+        importers.length === 0
+          ? `nothing imports ${component.name}, stories and tests aside; ${NOT_A_USE}`
+          : `only components nothing uses import ${component.name} (${listed(importers)}), stories and tests aside; ${NOT_A_USE}`
       return { kind: 'unused' as const, components: [component.name], text }
     })
 

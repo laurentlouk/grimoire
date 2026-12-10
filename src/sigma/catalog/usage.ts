@@ -15,20 +15,43 @@ export type ImportOptions = {
 /** The alias symbol an import binds, resolved to the symbol it stands for. */
 const resolved = (project: Project, symbol: TS.Symbol): TS.Symbol => (symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
 
-/** True when `node` sits in an export specifier (`export { X }`) or an export assignment (`export default X`). */
-const inExport = (node: TS.Node): boolean => {
-  for (let at: TS.Node | undefined = node.parent; at !== undefined; at = at.parent) {
-    if (ts.isExportSpecifier(at) || ts.isExportAssignment(at)) return true
-    if (ts.isStatement(at)) return false
-  }
-  return false
+/**
+ * True when the identifier is what an export passes on, as it is: an export specifier (`export { X }`)
+ * or the whole expression of `export default X`. A read inside a larger expression
+ * (`export default memo(X)`, `export default () => <X />`) is a use.
+ */
+const passedOn = (identifier: TS.Identifier): boolean => {
+  let node: TS.Node = identifier
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent
+  const parent = node.parent
+  return ts.isExportSpecifier(parent) || (ts.isExportAssignment(parent) && parent.expression === node)
+}
+
+/**
+ * The symbols a call loads when it is `import('<literal>')` or `require('<literal>')`: every value the
+ * module exports, resolved as a static import is. None for any other call, or a path that is not a
+ * literal or does not resolve to a file of the project.
+ */
+export const dynamicImportTargets = (project: Project, call: TS.CallExpression): TS.Symbol[] => {
+  const isLoad = call.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(call.expression) && call.expression.text === 'require')
+  const literal = call.arguments[0]
+  if (!isLoad || call.arguments.length !== 1 || literal === undefined || !ts.isStringLiteralLike(literal)) return []
+  const from = call.getSourceFile().fileName
+  const found = ts.resolveModuleName(literal.text, from, project.program.getCompilerOptions(), ts.sys).resolvedModule
+  const module = found === undefined ? undefined : project.program.getSourceFile(found.resolvedFileName)
+  const symbol = module === undefined ? undefined : project.checker.getSymbolAtLocation(module)
+  if (symbol === undefined) return []
+  return project.checker.getExportsOfModule(symbol).flatMap((exported) => {
+    const target = resolved(project, exported)
+    return target.flags & ts.SymbolFlags.Value ? [target] : []
+  })
 }
 
 /**
  * The symbols a file imports (value imports only), resolved through barrels to where they are declared.
  * A namespace import (`import * as Ui`) imports each member the file reads through it (`Ui.Button`,
- * `<Ui.Button />`). Only static imports count: `require()`, `import()` (as in `React.lazy`) and
- * `export { X } from` do not.
+ * `<Ui.Button />`). `import('<literal>')` (as in `React.lazy`) and `require('<literal>')` import every
+ * value the module exports. A path that is not a literal, and `export { X } from`, import nothing.
  */
 export const valueImports = (project: Project, file: string, options: ImportOptions = {}): Set<TS.Symbol> => {
   const source = project.source(file)
@@ -54,8 +77,6 @@ export const valueImports = (project: Project, file: string, options: ImportOpti
       if (local) named.push({ local, text: name.text })
     }
   }
-  if (named.length === 0 && namespaces.length === 0) return symbols
-
   // Where each import is read: only the identifiers that spell one of their names are asked about.
   const wanted = new Set([...named, ...namespaces].map((entry) => entry.text))
   const reads = new Map<TS.Symbol, TS.Identifier[]>()
@@ -71,6 +92,7 @@ export const valueImports = (project: Project, file: string, options: ImportOpti
       return
     }
     if (ts.isIdentifier(node) && wanted.has(node.text)) read(project.checker.getSymbolAtLocation(node), node)
+    if (ts.isCallExpression(node)) for (const target of dynamicImportTargets(project, node)) symbols.add(target)
     ts.forEachChild(node, visit)
   }
   visit(source)
@@ -79,7 +101,7 @@ export const valueImports = (project: Project, file: string, options: ImportOpti
   for (const { local } of named) {
     const at = reads.get(local) ?? []
     // Read only to be exported again: passed on, not used.
-    if (passOn && at.length > 0 && at.every(inExport)) continue
+    if (passOn && at.length > 0 && at.every(passedOn)) continue
     symbols.add(resolved(project, local))
   }
   for (const { local } of namespaces) {

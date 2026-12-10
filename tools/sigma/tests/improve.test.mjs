@@ -80,7 +80,8 @@ const drawn = (owner, style, inside = text([owner, 'Text'], 'one', { x: 4, y: 4,
 const ROUNDED = { borderRadius: 4, padding: 4 }
 
 const TREES = { 'atoms-chip--default': drawn('Chip', ROUNDED), 'atoms-tag--default': drawn('Tag', ROUNDED) }
-const titlesOf = (trees) => Object.fromEntries(Object.keys(trees).map((id) => [id, [`Atoms/${id.slice('atoms-'.length, id.indexOf('--')).replace(/^./, (c) => c.toUpperCase())}`, 'Default']]))
+const capital = (word) => word.replace(/^./, (c) => c.toUpperCase())
+const titlesOf = (trees) => Object.fromEntries(Object.keys(trees).map((id) => [id, [`Atoms/${capital(id.slice('atoms-'.length, id.indexOf('--')))}`, capital(id.slice(id.indexOf('--') + 2))]]))
 
 /** The lines of a README's "Code improvements" section; null when it has none. */
 const improvementsOf = (readme) => {
@@ -94,7 +95,9 @@ const improvementsOf = (readme) => {
 const NOTE = "Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice."
 const LAYER = '- **Layer:** Badge, in atoms, imports Card, in molecules: a higher layer.'
 const LOOK_ALIKE = '- **Look-alike:** Chip and Tag draw the same tree: likely duplicates.'
-const UNUSED = '- **Unused:** nothing imports Spare, stories and tests aside.'
+/** What every Unused flag ends with: what does not count as a use. */
+const NOT_A_USE = 'a component only stories, config or native code reach counts as unused.'
+const UNUSED = `- **Unused:** nothing imports Spare, stories and tests aside; ${NOT_A_USE}`
 
 const systemOf = (hub) => path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project')
 const readmeOf = (hub, name) => readFileSync(path.join(systemOf(hub), ...(name === null ? [] : ['components', name]), 'README.md'), 'utf8')
@@ -123,7 +126,7 @@ test('a fixture with one layer break, one pair of look-alikes and one unused com
   for (const [file, content] of code) assert.equal(readFileSync(path.join(app, file), 'utf8'), content, file)
 })
 
-test('look-alikes render the same tree: three that do are one flag; one that draws no box of its own, two bare wrappers, and two wrappers around different components are none', { skip: NEEDS_DEPS }, async () => {
+test('look-alikes render the same tree, from the Default story, wherever it is placed: three that do are one flag; one that draws no box of its own, two bare wrappers, and two wrappers around different components are none', { skip: NEEDS_DEPS }, async () => {
   const bare = (name) => ['atoms', name, '<div><Text>{label}</Text></div>']
   const app = oneOfEachApp({
     components: [
@@ -137,11 +140,17 @@ test('look-alikes render the same tree: three that do are one flag; one that dra
     ],
     stories: ['Pip', 'Nub', 'Plain', 'Simple', 'Ring', 'Halo'],
     used: ['Pip', 'Nub', 'Plain', 'Simple', 'Ring', 'Halo'],
+    files: {
+      // Tag's first story is Disabled: its Default story is the one compared.
+      '.storybook/stories/atoms/tag.stories.tsx': STORY('atoms', 'Tag').replace('export const Default', 'export const Disabled = { args: { label: "off" } };\n\nexport const Default'),
+    },
   })
   const { hub, dir } = initHub(app)
   const trees = {
     ...TREES,
-    'atoms-pip--default': drawn('Pip', ROUNDED),
+    'atoms-tag--disabled': drawn('Tag', { borderRadius: 12, padding: 4, backgroundColor: '#eeeeee' }),
+    // Pip's story places it apart from the others: where it sits is not what it draws.
+    'atoms-pip--default': drawn('Pip', { ...ROUNDED, marginTop: 12, alignSelf: 'center', width: 60 }),
     // Nub draws only its text, through Text: the same content as Chip's, and no box of its own.
     'atoms-nub--default': node('RCTView', [], {}, { box: WINDOW_BOX, children: [text(['Nub', 'Text'], 'one', { x: 4, y: 4, width: 32, height: 16 })] }),
     'atoms-plain--default': drawn('Plain', {}),
@@ -154,19 +163,32 @@ test('look-alikes render the same tree: three that do are one flag; one that dra
   for (const name of ['Nub', 'Plain', 'Simple', 'Ring', 'Halo', 'Dot']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
 })
 
-test('a use is an import read: through a barrel, the alias, or a namespace; a file that only exports an import again uses nothing, and a component only unused ones import is unused too', { skip: NEEDS_DEPS }, async () => {
+test('a use is an import read: through a barrel, the alias, a namespace, `import()` or `require()` of a literal, or inside a default export; a file that only exports an import again uses nothing, and a component only unused ones import is unused too', { skip: NEEDS_DEPS }, async () => {
   const app = oneOfEachApp({
     components: [
       ['atoms', 'Glow', '<div>{label}</div>', ''],
       ['atoms', 'Beacon', '<div>{label}</div>', ''],
       ['atoms', 'Hush', '<div>{label}</div>', ''],
       ['atoms', 'Lone', '<div>{label}</div>', ''],
+      ['atoms', 'Lazy', '<Deep label={label} />', 'import { Deep } from "../deep";\n\n'],
+      ['atoms', 'Deep', '<div>{label}</div>', ''],
+      ['atoms', 'Req', '<div>{label}</div>', ''],
+      ['atoms', 'Shiny', '<div>{label}</div>', ''],
+      ['atoms', 'Wrapped', '<div>{label}</div>', ''],
+      ['atoms', 'Muted', '<div>{label}</div>', ''],
     ],
     files: {
       // Spare, unused, is now Lone's only importer.
       'components/atoms/spare/spare.tsx': 'import { Lone } from "../lone";\n\nexport const Spare = ({ label }: { label: string }) => <Lone label={label} />;\n',
       // A kit that passes Hush on: nobody imports the kit, so nothing uses Hush.
       'utils/kit.ts': 'import { Hush } from "../components/atoms/hush";\n\nexport { Hush };\n',
+      // Loaded on demand (as React.lazy does), and through require(): Lazy, Deep under it, and Req are used.
+      'utils/lazy.ts': 'const lazy = (load: () => Promise<unknown>) => load;\n\nexport const LazyPanel = lazy(() => import("../components/atoms/lazy"));\n',
+      'utils/req.ts': 'declare const require: (name: string) => unknown;\n\nexport const loaded = require("../components/atoms/req");\n',
+      // Read inside a default export: a use. Exported as the default, alone: passed on, as Hush is.
+      'utils/panel.tsx': 'import { Shiny } from "../components/atoms/shiny";\n\nexport default () => <Shiny label="s" />;\n',
+      'utils/memo.tsx': 'import { Wrapped } from "../components/atoms/wrapped";\n\nconst memo = (component: unknown) => component;\n\nexport default memo(Wrapped);\n',
+      'utils/default-kit.ts': 'import { Muted } from "../components/atoms/muted";\n\nexport default Muted;\n',
     },
     homeImports: ['import { Glow } from "@/components/atoms/glow";', 'import * as Beacons from "../components/atoms/beacon";'],
     homeElements: ['<Glow label="g" />', '<Beacons.Beacon label="b" />'],
@@ -177,11 +199,12 @@ test('a use is an import read: through a barrel, the alias, or a namespace; a fi
     NOTE,
     LAYER,
     LOOK_ALIKE,
-    '- **Unused:** nothing imports Hush, stories and tests aside.',
-    '- **Unused:** only components nothing uses import Lone (Spare), stories and tests aside.',
+    `- **Unused:** nothing imports Hush, stories and tests aside; ${NOT_A_USE}`,
+    `- **Unused:** only components nothing uses import Lone (Spare), stories and tests aside; ${NOT_A_USE}`,
+    `- **Unused:** nothing imports Muted, stories and tests aside; ${NOT_A_USE}`,
     UNUSED,
   ])
-  for (const name of ['Glow', 'Beacon']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
+  for (const name of ['Glow', 'Beacon', 'Lazy', 'Deep', 'Req', 'Shiny', 'Wrapped']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
 })
 
 /** A catalog entry as the report reads it. */

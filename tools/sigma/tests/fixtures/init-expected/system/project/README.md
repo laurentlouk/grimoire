@@ -26,6 +26,6 @@ Grouped by the code's own folders, level first.
 
 Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice.
 
-- **Unused:** nothing imports Star, stories and tests aside.
-- **Unused:** nothing imports Orphan, stories and tests aside.
-- **Unused:** nothing imports Themed, stories and tests aside.
+- **Unused:** nothing imports Star, stories and tests aside; a component only stories, config or native code reach counts as unused.
+- **Unused:** nothing imports Orphan, stories and tests aside; a component only stories, config or native code reach counts as unused.
+- **Unused:** nothing imports Themed, stories and tests aside; a component only stories, config or native code reach counts as unused.

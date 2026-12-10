@@ -171,6 +171,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     const before = notes.length
     let frame: FrameItem[] | null = null
     let look: string | null = null
+    let fromDefault = false
     for (const variant of entry.variants) {
       const own = notes.length
       const tree = input.trees.get(variant.storyId)
@@ -185,10 +186,13 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       if (found.length === 0) markup.element(drawn, 0)
       for (const { node, at } of found) markup.instance(node, at, 0)
       const mounted = markup.mounted.find((mount) => mount.component === entry.id)?.frame
-      // The first story that mounts it gives its default boxes, and what the report compares.
-      if (frame === null && mounted !== undefined && found[0] !== undefined) {
+      // Its reference story gives its default boxes, and what the report compares: the story named
+      // Default, else the first that mounts it.
+      const isDefault = variant.exportName === 'Default' || variant.name.toLowerCase() === 'default'
+      if ((frame === null || (isDefault && !fromDefault)) && mounted !== undefined && found[0] !== undefined) {
         frame = frameWithoutRefs(mounted)
         look = renderedLookOf(found[0], designName)
+        fromDefault = isDefault
       }
       const height = found.length === 0 ? (drawn.measured?.height ?? 0) : found.reduce((sum, { node }) => sum + (node.measured?.height ?? 0), 0)
       variants.push({ name: variant.name, storyId: variant.storyId, lines: markup.lines, values: markup.values, assetRules: markup.assetRules, height })

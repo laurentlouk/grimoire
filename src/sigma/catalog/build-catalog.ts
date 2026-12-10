@@ -17,7 +17,7 @@ import { textureSizeIn } from './texture-size.ts'
 import { buildTokenInventory, ownerResolver } from './token-inventory.ts'
 import { tokensOf } from './tokens.ts'
 import type { AssetSnapshot, Catalog, CatalogLevel, ComponentEntry, UnmatchedStory, Variant, VariantCapture } from './types.ts'
-import { importsByFile } from './usage.ts'
+import { dynamicImportTargets, importsByFile } from './usage.ts'
 
 const normalizeName = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, '')
 
@@ -142,10 +142,16 @@ export const componentEntries = (
   const entryOf = new Map(entries.map((e, i) => [(found[i] as FoundComponent).symbol, e]))
   const entriesIn = (file: string) => entries.filter((e) => e.file === file)
 
-  /** Components referenced under `node`, through imports and same-file references. */
+  /** Components referenced under `node`, through imports, same-file references and `import()` / `require()` of a literal. */
   const referencedIn = (node: TS.Node): Set<ComponentEntry> => {
     const referenced = new Set<ComponentEntry>()
     const visit = (child: TS.Node): void => {
+      if (ts.isCallExpression(child)) {
+        for (const target of dynamicImportTargets(project, child)) {
+          const entry = entryOf.get(target)
+          if (entry) referenced.add(entry)
+        }
+      }
       if (ts.isIdentifier(child)) {
         const symbol = project.checker.getSymbolAtLocation(child)
         if (symbol) {
