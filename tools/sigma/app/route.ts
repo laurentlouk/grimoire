@@ -1,6 +1,7 @@
-import { Dimensions, PixelRatio, Platform } from "react-native";
+import { Platform } from "react-native";
 import type { TrackedRoot } from "./app-root";
 import { collectTree } from "./collector";
+import { windowMetrics } from "./window";
 import { configOf, createConfigStore } from "./config";
 import type { Fiber } from "./fiber";
 import type { StoryGuard } from "./guard";
@@ -157,16 +158,10 @@ export const collectRouteTree = async (input: {
   const hostRoot = input.root();
   if (hostRoot === null) throw new Error("the app has rendered nothing yet: no React root holds anything");
   const start = appRootFiber(hostRoot);
-  const window = Dimensions.get("window");
   const tree: CollectedTree = {
     storyId: stateId,
     platform: appPlatform(),
-    window: {
-      width: window.width,
-      height: window.height,
-      scale: PixelRatio.get(),
-      fontScale: PixelRatio.getFontScale(),
-    },
+    window: windowMetrics(),
     root: await collectTree(start, { measure: measureHostFiber, assetHosts }),
   };
   return {

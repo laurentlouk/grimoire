@@ -44,10 +44,15 @@ export type CollectedGradient =
     });
 
 export type BundledAsset = {
-  /** The image's file name in the app (`noisy-texture-100x100.png`). */
+  /** The image's file name in the app (`noisy-texture-100x100.png`), its density suffix (`@3x`) left out. */
   file: string;
   /** React Native's `resizeMode`: `repeat` tiles it. */
   resizeMode: string;
+  /**
+   * The folder Metro serves it from, relative to Metro's root (`src/images`), as the address names
+   * it. Absent when the address names none (a release build's file).
+   */
+  dir?: string;
 };
 
 const round = (value: number): number => Math.round(value * 1e6) / 1e6;
@@ -221,10 +226,31 @@ const uriOf = (source: unknown): string | null => {
   return typeof uri === "string" ? uri : null;
 };
 
+/** `noise@3x.png` → `noise.png`: the name the app's `require` gives. */
+const withoutDensity = (file: string): string =>
+  file.replace(/@[0-9.]+x(\.[A-Za-z]+)$/, "$1");
+
+/**
+ * The folder of a Metro asset address, relative to Metro's root: Android's
+ * `unstable_path` (`./src/images/noise.png`), else the path after `/assets/`
+ * (`http://host/assets/src/images/noise@3x.png?…`). Null for any other address.
+ */
+const metroDirOf = (uri: string): string | null => {
+  const local = metroPathOf(uri);
+  const served = /^https?:\/\/[^/]+\/assets\/([^?#]*)/.exec(uri)?.[1];
+  const file = local ?? (served === undefined ? null : decodeURIComponent(served));
+  if (file === null) return null;
+  const parts = file.replace(/^\.\//, "").split("/");
+  parts.pop();
+  return parts.join("/");
+};
+
 /**
  * The app's own image an `Image` draws: a Metro asset address in development
  * (`…/assets/…/noise.png?platform=ios`) or a file in a release build. A remote
  * image (user content, the asset CDN) is not the app's design and gives null.
+ * The file is named as the app requires it, and the folder Metro serves it
+ * from is kept, so the canvas finds it wherever the app keeps it.
  */
 export const bundledAssetOf = (
   source: unknown,
@@ -237,8 +263,89 @@ export const bundledAssetOf = (
   if (isRemote) return null;
   const file = IMAGE_FILE.exec(metroPathOf(uri) ?? uri)?.[1];
   if (!file) return null;
+  const dir = isMetroAsset || metroPathOf(uri) !== null ? metroDirOf(uri) : null;
   return {
-    file,
+    file: withoutDensity(file),
     resizeMode: typeof resizeMode === "string" ? resizeMode : "cover",
+    ...(dir === null || dir === "" ? {} : { dir }),
+  };
+};
+
+/** A react-native-svg element's drawing attributes, by their svg names in camel case; stops under `stops`. */
+export type SvgAttributes = { [name: string]: string | number | GradientStop[] };
+
+/** The attributes an svg element draws with, kept as the code gave them. */
+const SVG_ATTRIBUTES = [
+  "x", "y", "dx", "dy", "width", "height", "rx", "ry", "cx", "cy", "r", "fx", "fy",
+  "x1", "y1", "x2", "y2", "d", "points", "fill", "fillOpacity", "fillRule",
+  "stroke", "strokeWidth", "strokeOpacity", "strokeLinecap", "strokeLinejoin",
+  "strokeDasharray", "strokeDashoffset", "strokeMiterlimit", "opacity",
+  "transform", "clipPath", "clipRule", "mask", "id", "viewBox",
+  "preserveAspectRatio", "gradientUnits", "gradientTransform", "patternUnits",
+  "patternContentUnits", "patternTransform", "maskUnits", "maskContentUnits",
+  "clipPathUnits", "href", "xlinkHref", "fontSize", "fontWeight", "fontFamily",
+  "fontStyle", "textAnchor", "letterSpacing", "color", "content",
+] as const;
+
+/** react-native-svg's element components, by the name React sees. */
+export const SVG_COMPONENTS: ReadonlySet<string> = new Set([
+  "Svg", "G", "Path", "Rect", "Circle", "Ellipse", "Line", "Polygon",
+  "Polyline", "Text", "TSpan", "TextPath", "Use", "Image", "Symbol", "Defs",
+  "LinearGradient", "RadialGradient", "ClipPath", "Mask", "Pattern", "Marker",
+]);
+
+/**
+ * An svg element's drawing attributes, from the props it was rendered with:
+ * strings and finite numbers as given, a dash array as its numbers, a 6-number
+ * transform as a `matrix()`. A paint react-native-svg has already turned into
+ * its native form (an object) is left out. A gradient keeps its stops.
+ */
+export const svgAttributesOf = (
+  name: string,
+  props: Record<string, unknown>,
+): SvgAttributes => {
+  const attributes: SvgAttributes = {};
+  for (const key of SVG_ATTRIBUTES) {
+    const value = props[key];
+    const as = key === "xlinkHref" ? "href" : key;
+    if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) attributes[as] = value;
+    else if (key === "strokeDasharray" && Array.isArray(value) && value.every((n) => typeof n === "number")) attributes[as] = value.join(" ");
+    else if (key === "transform" && Array.isArray(value) && value.length === 6 && value.every((n) => typeof n === "number")) attributes[as] = `matrix(${value.join(" ")})`;
+  }
+  const gradient = svgGradientOf(name, props);
+  if (gradient) attributes.stops = gradient.gradient.stops;
+  return attributes;
+};
+
+/** A text input's hint and value, as its props gave them. */
+export type TextInputState = {
+  placeholder?: string;
+  placeholderTextColor?: string;
+  value?: string;
+  defaultValue?: string;
+  secureTextEntry?: boolean;
+  multiline?: boolean;
+};
+
+/**
+ * A text input host's hint and value: `placeholder` and its colour, `value`
+ * (else the `text` the host holds), `defaultValue`, `secureTextEntry`,
+ * `multiline`. Each only when the props give it.
+ */
+export const textInputOf = (props: Record<string, unknown>): TextInputState => {
+  const text = (key: string): string | undefined =>
+    typeof props[key] === "string" ? (props[key] as string) : undefined;
+  const held = text("text");
+  const value = text("value") ?? (held === "" ? undefined : held);
+  const placeholder = text("placeholder");
+  const placeholderTextColor = text("placeholderTextColor");
+  const defaultValue = text("defaultValue");
+  return {
+    ...(placeholder === undefined ? {} : { placeholder }),
+    ...(placeholderTextColor === undefined ? {} : { placeholderTextColor }),
+    ...(value === undefined ? {} : { value }),
+    ...(defaultValue === undefined ? {} : { defaultValue }),
+    ...(typeof props.secureTextEntry === "boolean" ? { secureTextEntry: props.secureTextEntry } : {}),
+    ...(typeof props.multiline === "boolean" ? { multiline: props.multiline } : {}),
   };
 };

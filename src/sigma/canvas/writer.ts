@@ -22,7 +22,7 @@ import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type Tr
 import { CanvasMarkup } from './markup.ts'
 import { drawTree, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
-import { canvasFaceOf, type CanvasFontFace } from './style.ts'
+import { canvasFaceOf, fontExtentOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
 import type { CanvasFile, CanvasInput, CanvasOutput, CanvasState, CdnMissing } from './types.ts'
 
@@ -68,7 +68,7 @@ export function treeHashOf(tree: CollectedTree, input: Pick<CanvasInput, 'assets
     }
     if (node.asset !== undefined) {
       const held = input.assets.get(node.asset.file)
-      lines.add(`asset ${node.asset.file} ${held === null || held === undefined ? 'missing' : dcSha256(held.bytes)}`)
+      lines.add(`asset ${node.asset.file} ${held === undefined || typeof held === 'string' ? 'missing' : dcSha256(held.bytes)}`)
     }
     const family = node.style['fontFamily']
     if (typeof family === 'string' && family !== '') {
@@ -110,7 +110,11 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   }
 
   // Fonts and bundled images, copied once each.
-  const fonts: CanvasFontFace[] = catalog.tokens.fonts.map((font) => ({ file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs }))
+  const fonts: CanvasFontFace[] = catalog.tokens.fonts.map((font) => {
+    const bytes = input.fonts.get(font.file)
+    const extent = bytes instanceof Buffer ? fontExtentOf(bytes) : null
+    return { file: font.file, family: font.family, weight: font.weight, italic: font.italic, registeredAs: font.registeredAs, ...(extent === null ? {} : { extent }) }
+  })
   const fontNames = new Set<string>()
   const systemFonts = catalog.tokens.fonts.flatMap((font) => {
     const bytes = input.fonts.get(font.file)
@@ -124,7 +128,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     const why = input.fonts.get(font.file)
     return typeof why === 'string' ? [`${font.file}: ${why}`] : why === undefined ? [`${font.file}: not read`] : []
   })
-  const images = [...input.assets].flatMap(([name, held]) => (held === null ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
+  const images = [...input.assets].flatMap(([name, held]) => (typeof held === 'string' ? [] : [{ name, ...held }])).sort((a, b) => byCodePoint(a.name, b.name))
   // The asset CDN's images: one file per content, named by its hash; the rest, picture slots.
   const cdnFiles = new Map<string, Buffer>()
   const cdnPaths = new Map<string, string>()
@@ -140,12 +144,14 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   }
   const cdn = [...cdnFiles].map(([name, bytes]) => ({ name, bytes })).sort((a, b) => byCodePoint(a.name, b.name))
   const context: DrawContext = {
+    platform,
     fonts,
     componentNamed: (owner) => byName.get(dcInnerName(owner)) ?? null,
     designName,
     asset: (file) => {
       const held = input.assets.get(file)
-      return held === null || held === undefined ? null : { src: `assets/Images/${file}`, width: held.width, height: held.height }
+      if (held === undefined) return 'not read'
+      return typeof held === 'string' ? held : { src: `assets/Images/${file}`, width: held.width, height: held.height }
     },
     image: (address) => cdnPaths.get(address) ?? null,
     notes,

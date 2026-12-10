@@ -44,8 +44,8 @@ export type CanvasInput = {
   routesDir: string
   /** The library's level folders, in order: the system's groups follow them. */
   levels: readonly string[]
-  /** Each bundled image the trees name, by its file name: its bytes and size in points, null when the app holds no such file. */
-  assets: ReadonlyMap<string, { bytes: Buffer; width: number; height: number } | null>
+  /** Each bundled image the trees name, by its file name: its bytes and size in points, or why it is not drawn (the folders looked in). */
+  assets: ReadonlyMap<string, { bytes: Buffer; width: number; height: number } | string>
   /** Each font file the catalog declares (from the app root): its bytes, or why it is not copied (missing, past `MAX_FONT_BYTES`). */
   fonts: ReadonlyMap<string, Buffer | string>
   /** Each asset CDN address the trees load, read once: its bytes, or why it is not copied (another host, a failed fetch, too large). */

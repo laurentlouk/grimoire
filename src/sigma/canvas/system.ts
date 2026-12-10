@@ -281,6 +281,11 @@ const DC_MOUNT = `(function () {
         props[attribute.name] = value === undefined ? attribute.value : value;
       }
     });
+    // An svg drawing is mounted whole: its elements keep their own names and attributes.
+    if (type === 'svg') {
+      props.dangerouslySetInnerHTML = { __html: node.innerHTML };
+      return h(type, props);
+    }
     var children = [];
     Array.prototype.forEach.call(node.childNodes, function (child, index) {
       var built = build(child, values, index);

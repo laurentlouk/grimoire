@@ -7,10 +7,13 @@
 //      Yoga's defaults, on every element; `box-sizing: border-box`, as Yoga sizes boxes;
 //    • every style key the browser has an equivalent for, numbers as px, in one fixed order;
 //    • a text element (`RCTText`) as one block of live text, in the app's font when it embeds it;
-//    • a host with no HTML equivalent (a map, a video, a picker, a switch, an svg drawing) as a
-//      labelled placeholder: the measured box is used here only, for its size.
-//  The measured box never places an element. A size the style gives as a number the component's
-//  source never writes is a size set by code at run time: kept as it was measured, and noted.
+//    • a host with no HTML equivalent (a map, a video, a picker, a switch) as a labelled placeholder
+//      of its measured size; an svg drawing is an inline `<svg>` (svg.ts) when the capture kept its
+//      attributes;
+//    • every element at its measured size (`pinnedCss`), so the drawing matches the device where the
+//      browser's flow and Yoga's would part; the flow still places it among its siblings.
+//  A size the style gives as a number the component's source never writes is a size set by code at
+//  run time: kept as it was measured, and noted.
 
 import { parseCssColor } from '../css-color.ts'
 import type { CollectedGradient, TreeNode } from '../types.ts'
@@ -19,7 +22,29 @@ import type { CollectedGradient, TreeNode } from '../types.ts'
 export type CssDeclaration = [string, string]
 
 /** A font the app embeds, as the catalog declares it. */
-export type CanvasFontFace = { file: string; family: string; weight: number; italic: boolean; registeredAs: string[] }
+export type CanvasFontFace = {
+  file: string
+  family: string
+  weight: number
+  italic: boolean
+  registeredAs: string[]
+  /** Its ascender plus its descender, per em, as its `hhea` table gives them: the height of a line with no leading. */
+  extent?: number
+}
+
+/** A TrueType or OpenType font's ascender plus descender per em (`hhea`), or null when its tables cannot be read. */
+export const fontExtentOf = (bytes: Buffer): number | null => {
+  if (bytes.length < 12) return null
+  const count = bytes.readUInt16BE(4)
+  const tables = new Map<string, number>()
+  for (let at = 0; at < count && 12 + at * 16 + 16 <= bytes.length; at++) tables.set(bytes.toString('latin1', 12 + at * 16, 16 + at * 16), bytes.readUInt32BE(12 + at * 16 + 8))
+  const head = tables.get('head')
+  const hhea = tables.get('hhea')
+  if (head === undefined || hhea === undefined || head + 20 > bytes.length || hhea + 8 > bytes.length) return null
+  const units = bytes.readUInt16BE(head + 18)
+  if (units === 0) return null
+  return (bytes.readInt16BE(hhea + 4) - bytes.readInt16BE(hhea + 6)) / units
+}
 
 /** What a node is drawn as. */
 export type DrawnNode = {
@@ -36,6 +61,8 @@ export type DrawnNode = {
   asset?: { src: string; repeat: boolean; width: number; height: number; fit: string }
   /** A native-only host: its type, drawn as a labelled placeholder. */
   native?: string
+  /** An svg drawing, as inline `<svg>` markup, drawn inside the element (svg.ts). */
+  svg?: string
   /** Why the element is approximate (`size set by code`). */
   note?: string
 }
@@ -204,8 +231,37 @@ const dcFraction = (value: string): number => (value.trim().endsWith('%') ? Numb
 const dcStopsOf = (gradient: CollectedGradient): string =>
   gradient.stops.map((stop) => `${(stop.opacity < 1 ? dcWithOpacity(stop.color, stop.opacity) : null) ?? dcColor(stop.color) ?? 'transparent'} ${Math.round(stop.offset * 10000) / 100}%`).join(', ')
 
-/** A fill gradient as a CSS background image. */
-export const gradientCss = (gradient: CollectedGradient): string => {
+/** An inline svg as a CSS image, offline: a data address. */
+const dcSvgImage = (markup: string): string => `url("data:image/svg+xml,${encodeURIComponent(markup).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29')}")`
+
+/**
+ * A linear gradient given in the element's unit square, as iOS draws one (a `CAGradientLayer`'s start
+ * and end points): its colour lines square to the gradient in that unit square, then stretched with
+ * it to the element's box. An svg in a unit view box, stretched, draws exactly that.
+ */
+const dcUnitGradient = (gradient: CollectedGradient & { kind: 'linear' }): string => {
+  const stops = gradient.stops
+    .map((stop) => `<stop offset="${Math.round(stop.offset * 1e6) / 1e6}" stop-color="${dcColor(stop.color) ?? '#000000'}"${stop.opacity < 1 ? ` stop-opacity="${stop.opacity}"` : ''}/>`)
+    .join('')
+  const at = (value: string): number => Math.round(dcFraction(value) * 1e6) / 1e6
+  return dcSvgImage(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" preserveAspectRatio="none"><linearGradient id="g" x1="${at(gradient.x1)}" y1="${at(gradient.y1)}" x2="${at(gradient.x2)}" y2="${at(gradient.y2)}">${stops}</linearGradient><rect width="1" height="1" fill="url(#g)"/></svg>`)
+}
+
+/**
+ * A fill gradient as a CSS background image. On iOS, a linear one in the element's unit square is
+ * drawn stretched with it (`dcUnitGradient`); elsewhere, as a CSS angle.
+ */
+export const gradientCss = (gradient: CollectedGradient, platform: 'ios' | 'android' | null = null): string => {
+  if (gradient.kind === 'linear' && gradient.units !== 'userSpaceOnUse' && gradient.transform === null) {
+    const [x1, y1, x2, y2] = [gradient.x1, gradient.y1, gradient.x2, gradient.y2].map(dcFraction) as [number, number, number, number]
+    // Along one side, the box's stretch changes nothing: a CSS gradient, its stops where the points put them.
+    if ((x1 === x2) !== (y1 === y2)) {
+      const [from, to, angle] = y1 === y2 ? (x2 > x1 ? [x1, x2, 90] : [1 - x1, 1 - x2, 270]) : y2 > y1 ? [y1, y2, 180] : [1 - y1, 1 - y2, 0]
+      if (from === 0 && to === 1) return `linear-gradient(${angle}deg, ${dcStopsOf(gradient)})`
+      return `linear-gradient(${angle}deg, ${dcStopsOf({ ...gradient, stops: gradient.stops.map((stop) => ({ ...stop, offset: from + stop.offset * (to - from) })) })})`
+    }
+    if (platform === 'ios') return dcUnitGradient(gradient as CollectedGradient & { kind: 'linear' })
+  }
   if (gradient.kind === 'linear') {
     const dx = dcFraction(gradient.x2) - dcFraction(gradient.x1)
     const dy = dcFraction(gradient.y2) - dcFraction(gradient.y1)
@@ -227,7 +283,7 @@ export const canvasFaceOf = (fonts: readonly CanvasFontFace[], family: string, w
 export const fontStack = (family: string): string => `'${family.replace(/['"\\;{}<>]/g, '')}', system-ui, sans-serif`
 
 /** The font declarations of a text element: the face the app embeds for it, its weight and slant. */
-const dcFontCss = (style: Record<string, unknown>, fonts: readonly CanvasFontFace[]): CssDeclaration[] => {
+export const textFontCss = (style: Record<string, unknown>, fonts: readonly CanvasFontFace[]): CssDeclaration[] => {
   const family = style['fontFamily']
   if (typeof family !== 'string' || family === '') return []
   const weight = Number.parseInt(String(style['fontWeight'] ?? '400'), 10) || 400
@@ -235,6 +291,28 @@ const dcFontCss = (style: Record<string, unknown>, fonts: readonly CanvasFontFac
   if (face === null) return [['font-family', fontStack(family)]]
   return [['font-family', fontStack(face.family)], ['font-weight', String(face.weight)], ...(face.italic ? [['font-style', 'italic'] as CssDeclaration] : [])]
 }
+
+/**
+ * Where iOS sets a line taller than its font: the glyphs a quarter of the leading lower than the
+ * browser's half-and-half split puts them (measured against device screenshots by sigma fidelity).
+ * Drawn as that much more padding at the top; only for a face whose metrics the system holds.
+ */
+export const textBaselineCss = (style: Record<string, unknown>, fonts: readonly CanvasFontFace[]): CssDeclaration[] => {
+  const lineHeight = style['lineHeight']
+  const family = style['fontFamily']
+  if (typeof lineHeight !== 'number' || typeof family !== 'string') return []
+  const size = typeof style['fontSize'] === 'number' ? style['fontSize'] : DC_FONT_SIZE
+  const face = canvasFaceOf(fonts, family, Number.parseInt(String(style['fontWeight'] ?? '400'), 10) || 400, style['fontStyle'] === 'italic')
+  if (face === null || face.extent === undefined) return []
+  const shift = (lineHeight - face.extent * size) / 4
+  if (shift < 0.01) return []
+  const padding = [style['paddingTop'], style['paddingVertical'], style['padding']].find((value) => value !== undefined)
+  if (padding !== undefined && typeof padding !== 'number') return []
+  return [['padding-top', `${Math.round(((padding ?? 0) + shift) * 1000) / 1000}px`]]
+}
+
+/** React Native's text size when the style gives none, on both platforms. */
+const DC_FONT_SIZE = 14
 
 /** The style keys of React Native's flexbox that the column default and Yoga's defaults stand in for. */
 const dcLayoutDefaults = (style: Record<string, unknown>, text: boolean): CssDeclaration[] => {
@@ -274,7 +352,7 @@ export const cssOfStyle = (style: Record<string, unknown>, text: boolean, fonts:
     const ink = dcWithOpacity(shadowColor, shadowOpacity)
     if (ink !== null) declarations.push(['box-shadow', `${dcPx(offset['width']) ?? '0px'} ${dcPx(offset['height']) ?? '0px'} ${dcPx(style['shadowRadius']) ?? '0px'} ${ink}`])
   }
-  if (text) declarations.push(...dcFontCss(style, fonts))
+  if (text) declarations.push(...(typeof style['fontSize'] === 'number' ? [] : [['font-size', `${DC_FONT_SIZE}px`] as CssDeclaration]), ...textFontCss(style, fonts))
   // The last declaration of a property wins, as in CSS: kept once, at its first place.
   const last = new Map<string, string>()
   for (const [property, value] of declarations) last.set(property, value)
@@ -284,6 +362,46 @@ export const cssOfStyle = (style: Record<string, unknown>, text: boolean, fonts:
     seen.add(property)
     return [[property, last.get(property) ?? '']]
   })
+}
+
+/** The properties a measured size replaces: the size itself, its bounds, and how flex would grow or shrink it. */
+const DC_SIZED = new Set(['width', 'height', 'min-width', 'max-width', 'min-height', 'max-height', 'aspect-ratio', 'flex-grow', 'flex-shrink', 'flex-basis'])
+
+/**
+ * What a React Native transform does to the boxes the device measures: nothing (absent, or every step
+ * an identity: a zero translation, a scale of 1, a turn of 0), a move (translations only: sizes and
+ * what is inside keep their measures), or a warp (a scale, turn or skew: every box inside is measured
+ * warped).
+ */
+export const transformKind = (transform: unknown): 'none' | 'move' | 'warp' => {
+  if (transform === undefined || transform === null || transform === 'none') return 'none'
+  if (!Array.isArray(transform)) return 'warp'
+  let kind: 'none' | 'move' = 'none'
+  for (const step of transform) {
+    if (typeof step !== 'object' || step === null) return 'warp'
+    for (const [name, value] of Object.entries(step as Record<string, unknown>)) {
+      const amount = typeof value === 'number' ? value : typeof value === 'string' ? Number.parseFloat(value) : Number.NaN
+      if (!Number.isFinite(amount)) return 'warp'
+      if (/^translate[XY]?$/.test(name)) {
+        if (amount !== 0) kind = 'move'
+      } else if (/^scale[XY]?$/.test(name)) {
+        if (amount !== 1) return 'warp'
+      } else if (/^(rotate[XYZ]?|skew[XY]?)$/.test(name)) {
+        if (amount !== 0) return 'warp'
+      } else if (name !== 'perspective') return 'warp'
+    }
+  }
+  return kind
+}
+
+/**
+ * An element's declarations at the size the device measured it: its width and height, nothing to
+ * grow or shrink it. An element scaled or turned keeps its own, as its box is measured warped.
+ */
+export const pinnedCss = (css: readonly CssDeclaration[], box: { width: number; height: number } | null, style: Record<string, unknown>): CssDeclaration[] => {
+  if (box === null || transformKind(style['transform']) === 'warp' || style['display'] === 'none') return [...css]
+  const round = (value: number): number => Math.round(value * 1000) / 1000
+  return [...css.filter(([property]) => !DC_SIZED.has(property)), ['flex-shrink', '0'], ['width', `${round(box.width)}px`], ['height', `${round(box.height)}px`]]
 }
 
 /** How a React Native `resizeMode` fits an image. */

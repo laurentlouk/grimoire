@@ -11,8 +11,6 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
-  Dimensions,
-  PixelRatio,
   Platform,
   StatusBar,
   View,
@@ -20,6 +18,7 @@ import {
 import { addons } from "storybook/internal/preview-api";
 import type { Decorator } from "@storybook/react";
 import { collectTree } from "./collector";
+import { windowMetrics } from "./window";
 import {
   configOf,
   createConfigStore,
@@ -113,18 +112,12 @@ const collectStoryTree = async (
 ): Promise<{ tree: CollectedTree; remoteImages: string[] }> => {
   const handle = resolveCurrentFiber(fiberOfRef(root));
   const start = portal ? appRootFiber(handle) : handle;
-  const window = Dimensions.get("window");
   return {
     remoteImages: remoteImageUris(start, assetHosts),
     tree: {
       storyId,
       platform: appPlatform(),
-      window: {
-        width: window.width,
-        height: window.height,
-        scale: PixelRatio.get(),
-        fontScale: PixelRatio.getFontScale(),
-      },
+      window: windowMetrics(),
       root: await collectTree(start, {
         measure: measureHostFiber,
         hiddenOwners: ["StoryBoundary"],

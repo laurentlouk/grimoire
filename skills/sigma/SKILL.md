@@ -37,7 +37,8 @@ node <plugin root>/tools/sigma/sigma.mjs setup --hub <hub> --answers '<json>'
 
 ```sh
 node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> --dry-run    # the plan; nothing is captured or written
-node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--resume] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs init --hub <hub> [--app <name>] [--resume] [--fidelity] [--lock-wait <seconds>]
+node <plugin root>/tools/sigma/sigma.mjs fidelity --hub <hub> [--app <name>] [--state <id>]… [--json]
 ```
 
 Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canvas-design.md` in the plugin.
@@ -50,11 +51,31 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
     - A screen that wasn't captured is named in a note on its page.
     - The canvas opens on its first page that has a screen drawn.
   - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it.
-- **The elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system. A map, a video, a picker or a switch is a labelled placeholder of its measured size.
+- **The elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system.
+- **Each element is drawn where the device measured it.**
+  - Every box has its measured width and height.
+  - Where a native host pads what it holds past its style (a safe area view), that inset is drawn as padding.
+  - Where the flow would put a child elsewhere than the device did, the child gets the margin, or the top and left, that puts it there.
+  - A box scaled or turned keeps its style's geometry: its measures are warped.
+- **What the device draws natively is drawn from what the capture kept:**
+  - a react-native-svg drawing as inline `<svg>`, its ids prefixed per drawing;
+  - a text input as its value (dots when secure), else its hint in the hint's colour;
+  - a masked view whose mask is text over a gradient, an svg or a picture as that text filled with it;
+  - on iOS, an expo linear gradient in its box's unit square, stretched with it, as iOS draws it;
+  - a line taller than its font with its glyphs where iOS sets them, from the font file's metrics.
+- **A map, a video, a picker or a switch is a labelled placeholder** of its measured size. Over another element's text it is a bare outline.
+- **Bundled pictures are found wherever the bundler resolves them:** the folder Metro served them from, the assets folder, then any folder of the app (dot folders such as `.storybook` included). One not found is left out with a note naming the folders looked in.
+- **The app's fonts are those it loads anywhere:** expo-font's config, `useFonts` and `loadAsync` maps in any source file, `react-native.config` asset folders, and the native font folders.
 - **A screen's text is markup,** inside each `<x-import>`, and so is a component nested in another. Editing a text on the canvas edits markup. A component's own boxes come from its `frame` prop.
 - **Each image the app loads from its asset CDN is copied into the system,** once per content, as `assets/cdn/<hash>.<ext>`: a canvas loads no image from another host. Init fetches only the CDN host the capture config names. An image it cannot copy (another host, a failed fetch, past 8 MB) is a picture slot, listed in the report and under `missingImages` in `sigma.json`.
 - **Past 40 pages or 512 files,** folders merge into their parent, then a page shares one artboard. The report says which.
 - **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures.
+- **`--fidelity` measures each screen artboard against the device first,** before the pictures go. `sigma fidelity` measures them while a capture folder still holds its screenshots.
+  - Each artboard is drawn offline in Chromium at the device's density. Any address that is not a file fails it.
+  - It is compared pixel by pixel with the screenshot of the same state. The status bar and the home indicator are left out, from the safe area's insets.
+  - A pixel differs when a channel differs by more than 2 of 255. Each differing pixel goes to a named category, with its threshold: native blur or shadow, text anti-aliasing (iOS CoreText against Chrome), an animation sampled mid-frame.
+  - What no category explains is printed as boxes in points. A state matches when nothing is unexplained and each category holds.
+  - The screenshots serve the measure only: nothing keeps or draws them.
 - **Files are written whole or not at all.** A capture that stops keeps its pictures: run init again with `--resume`.
 - **Commit the design folder.** Setup stops when git ignores it, naming the rule: remove the rule, or set another `design` folder.
 
@@ -73,6 +94,13 @@ node <plugin root>/tools/sigma/sigma.mjs capture --hub <hub> --app <app root> --
 - **A story that never renders can leave the app hung.** Once two stories in a row do not render in time, the app is relaunched and the second is asked again. A story the run skips (quarantined, or resumed) neither counts nor breaks the row: it never touches the app. After 3 relaunches in a row that did not help, the run stops relaunching for them and says so: the end-of-run retry takes them. Once 5 stories in a row get an answer from the app, it relaunches for them again. Each launch probes a story of the run; one that does not render relaunches the app and probes the next, up to 3 times.
 - **A story with motion records a clip after its still.** Its `parameters.designCanvas.motion` is `{ duration, trigger: 'mount' }`, at most 8 s. The clip is `<capture>/clips/<hash>.mp4`, named in the manifest, and video out plays it. A web page records none.
 - **Never start a capture while another one uses the simulators or Metro.**
+- **What a tree keeps beyond styles and boxes,** for the canvas to draw it as the device does:
+  - `svg`: each react-native-svg element's drawing attributes, as the code wrote them (geometry, `d`, paints, opacity, transform, clip paths, `viewBox`, gradient stops);
+  - `input`: a text input's `placeholder`, `placeholderTextColor`, `value`, `defaultValue`, `secureTextEntry`, `multiline`;
+  - `role: 'mask'` on a masked view's first child, the element it masks with;
+  - `asset.dir`: the folder Metro served a bundled picture from, its file named without its density;
+  - `window.insets`: the safe area's insets, from react-native-safe-area-context.
+  A capture from before these fields draws as before for them: capture again to get them.
 
 ## Capture a web app
 

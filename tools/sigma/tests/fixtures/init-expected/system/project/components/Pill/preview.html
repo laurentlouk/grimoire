@@ -8,9 +8,9 @@
 <body style="margin: 0">
 <div id="root" style="display: flex; flex-direction: column; gap: 16px; padding: 16px"></div>
 <template data-variant="Time">
-<div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">
+<div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0; width: 60px; height: 20px">
   <x-import component-from-global-scope="Mobile.Pill" frame="{{ f1 }}">
-    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">
+    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0; width: 44px; height: 20px">
       <x-import component-from-global-scope="Mobile.Text" frame="{{ f2 }}">
         <div style="box-sizing: border-box; white-space: pre-wrap; color: #111111; font-size: 14px; font-family: 'Inter', system-ui, sans-serif; font-weight: 400">18:00 14</div>
       </x-import>
@@ -59,6 +59,11 @@ var VALUES = [{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"b
         props[attribute.name] = value === undefined ? attribute.value : value;
       }
     });
+    // An svg drawing is mounted whole: its elements keep their own names and attributes.
+    if (type === 'svg') {
+      props.dangerouslySetInnerHTML = { __html: node.innerHTML };
+      return h(type, props);
+    }
     var children = [];
     Array.prototype.forEach.call(node.childNodes, function (child, index) {
       var built = build(child, values, index);

@@ -16,7 +16,9 @@
 //  6. The files land in `<design>/<app>/`, whole or not at all: written in a folder beside it,
 //     then put in its place, as the capture store writes a file. What a run that stopped mid-swap
 //     left there is put right before the capture: the old folder back, the half-written one gone.
-//  7. The size report: the files and bytes written against the pictures the capture took, which
+//  7. With `--fidelity`, each screen artboard is drawn offline and measured against the screenshot
+//     the capture took of it (fidelity.ts), before the pictures go.
+//  8. The size report: the files and bytes written against the pictures the capture took, which
 //     are then deleted. A failed capture keeps them, for `--resume`.
 
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -27,7 +29,9 @@ import { repoState } from '../gate/repo.ts'
 import { codeVersionOf, endCapture, markCapture, prepareWholeCapture, resumes } from '../gate/resume.ts'
 import { hubApp, readHub, type HubApp } from '../hub.ts'
 import { captureResumingOnce } from '../recapture.ts'
+import { installedChromium, loadPlaywright } from '../deps.ts'
 import type { CdnFetch } from './cdn.ts'
+import { formatFidelity, measureApp, type FidelityReport } from './fidelity.ts'
 import { canvasInputOf } from './input.ts'
 import { CANVAS_LIMITS, type CanvasLimits, type CanvasReport } from './types.ts'
 import { canvasPlatformOf, writeCanvas } from './writer.ts'
@@ -44,6 +48,8 @@ export type InitApp =
       /** The pictures the capture took, deleted: images and clips. */
       pictures: { files: number; bytes: number }
       canvas: CanvasReport
+      /** With `--fidelity`: each screen artboard measured against its screenshot. */
+      fidelity?: FidelityReport
     }
   | { name: string; planned: string }
   | { name: string; skipped: string }
@@ -74,6 +80,8 @@ export type InitOptions = {
   sleep?: (ms: number) => Promise<void>
   /** Fetches an asset CDN image; Node's own by default. */
   fetch?: CdnFetch
+  /** Measures each screen artboard against the capture's screenshot before the pictures are deleted. */
+  fidelity?: boolean
 }
 
 /** Why an app is not written: not a native app, nothing captures it, or its repo is not main's clean code. */
@@ -167,6 +175,12 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   const output = writeCanvas(await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS }))
   const target = path.join(hub.design, app.name)
   initWriteWhole(target, output.files, options.pid)
+  let fidelity: FidelityReport | undefined
+  if (options.fidelity === true) {
+    const playwright = await loadPlaywright({ log })
+    if (installedChromium(playwright) === null) throw new Error("--fidelity draws the artboards in Playwright's Chromium, which is not installed: run sigma install-browser first")
+    fidelity = await measureApp(app, target, { playwright })
+  }
 
   // The pictures the capture took: measured, then deleted (spec D1).
   const pictures = [path.join(app.captureDir, 'images'), path.join(app.captureDir, 'clips')]
@@ -181,6 +195,7 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
     bytes: output.files.reduce((sum, file) => sum + file.bytes.length, 0),
     pictures: measured,
     canvas: output.report,
+    ...(fidelity === undefined ? {} : { fidelity }),
   }
 }
 
@@ -258,6 +273,7 @@ export function formatInitReport(report: InitReport): string {
       for (const merge of canvas.merged) lines.push(`${app.name}: past the page cap, ${merge.from.join(', ')} merged into ${merge.into}`)
       for (const sheet of canvas.sheets) lines.push(`${app.name}: past the file cap, the page ${sheet} drawn on one artboard`)
       for (const note of canvas.notes) lines.push(`${app.name}: note: ${note}`)
+      if (app.fidelity !== undefined) lines.push(...formatFidelity(app.fidelity).trimEnd().split('\n').map((line) => `${app.name}: fidelity: ${line}`))
     }
   }
   return lines.length === 0 ? '' : `${lines.join('\n')}\n`

@@ -145,6 +145,7 @@ import { buildImportGraph, dependentsOf, narrowToPlatform, onlyPattern, previewS
 import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
 import { formatInitReport, runInit } from './canvas/init.ts'
+import { FIDELITY_CATEGORIES, ARTBOARD_SCRIPT, FIDELITY_TOLERANCE, drawFrame, fidelityRegions, formatFidelity, launchForFidelity, measureApp, measureFidelity, runFidelity } from './canvas/fidelity.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
 import { CANVAS_LIMITS } from './canvas/types.ts'
 import { changedFiles, runRecapture } from './recapture.ts'
@@ -379,6 +380,7 @@ export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseli
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
+export { FIDELITY_CATEGORIES, ARTBOARD_SCRIPT, FIDELITY_TOLERANCE, drawFrame, fidelityRegions, formatFidelity, launchForFidelity, measureApp, measureFidelity, runFidelity }
 export { deleteDonePictures, featureDone, featureFolder, featureOf, runCanvasPr, useFeaturePictures }
 export { STAMP_FILE, formatStamp, gateLockDir, globPattern, lockHolderText, matchesGlobs, parseStamp, processAlive, takeGateLock, uiGlobsOf }
 
@@ -996,7 +998,7 @@ async function canvasMain(args: string[]): Promise<number> {
   }
 }
 
-const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]\n'
+const INIT_USAGE = 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--fidelity] [--lock-wait <seconds>]\n'
 
 /** `sigma init`: each app captured whole once, its Design System and screens written as Claude Design files. */
 async function initMain(args: string[]): Promise<number> {
@@ -1004,7 +1006,7 @@ async function initMain(args: string[]): Promise<number> {
   const switches = new Set<string>()
   for (let at = 0; at < args.length; at++) {
     const flag = args[at] ?? ''
-    if (flag === '--resume' || flag === '--dry-run') {
+    if (flag === '--resume' || flag === '--dry-run' || flag === '--fidelity') {
       switches.add(flag)
       continue
     }
@@ -1028,6 +1030,7 @@ async function initMain(args: string[]): Promise<number> {
       app: given.get('--app') ?? null,
       resume: switches.has('--resume'),
       dryRun: switches.has('--dry-run'),
+      fidelity: switches.has('--fidelity'),
       lockWait,
       lockDir: gateLockDir(process.env),
       pid: process.pid,
@@ -1047,6 +1050,44 @@ async function initMain(args: string[]): Promise<number> {
   }
 }
 
+const FIDELITY_USAGE = 'usage: sigma fidelity --hub <dir> [--app <name>] [--state <id>]… [--json]\n'
+
+/** `sigma fidelity`: each screen artboard drawn offline and measured against the device's screenshot of its state. */
+async function fidelityMain(args: string[]): Promise<number> {
+  let hub: string | undefined
+  let app: string | null = null
+  let json = false
+  const states: string[] = []
+  for (let at = 0; at < args.length; at++) {
+    const flag = args[at] ?? ''
+    if (flag === '--json') {
+      json = true
+      continue
+    }
+    const value = args[at + 1]
+    if (!['--hub', '--app', '--state'].includes(flag) || value === undefined || value.startsWith('--')) {
+      process.stderr.write(FIDELITY_USAGE)
+      return 2
+    }
+    if (flag === '--hub') hub = value
+    else if (flag === '--app') app = value
+    else states.push(value)
+    at += 1
+  }
+  if (hub === undefined) {
+    process.stderr.write(FIDELITY_USAGE)
+    return 2
+  }
+  try {
+    const report = await runFidelity({ hub, app, states, log: (line) => process.stderr.write(`sigma fidelity: ${line}\n`) })
+    process.stdout.write(json ? `${JSON.stringify(report, null, 2)}\n` : formatFidelity(report))
+    return report.states.length > 0 && report.states.every((state) => state.matches) && report.skipped.length === 0 ? 0 : 1
+  } catch (error) {
+    process.stderr.write(`sigma fidelity: ${error instanceof Error ? error.message : String(error)}\n`)
+    return 1
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
   if (command === 'install-browser') return installBrowserMain(rest)
@@ -1058,6 +1099,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'discover') return discoverMain(rest)
   if (command === 'setup') return setupMain(rest)
   if (command === 'init') return initMain(rest)
+  if (command === 'fidelity') return fidelityMain(rest)
   if (command === 'recapture') return recaptureMain(rest, false)
   if (command === 'states') return recaptureMain(rest, true)
   if (command === 'baseline') return baselineMain(rest)
@@ -1065,7 +1107,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === 'gate') return gateMain(rest)
   if (command === 'record') return runRecordCommand(rest, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) })
   process.stderr.write(
-    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
+    `usage: sigma <command>\n\ncommands:\n  align            measured boxes checked against a capture's screenshots\n  assets           the asset bucket listed into its snapshot\n  baseline         main's board recorded as the baseline a PR is compared with, or brought up to main's HEAD\n  build            the board of a capture folder, from the project's code\n  canvas           what a PR's gate capture changes on each app's canvas, written and committed in the hub after a yes\n  capture          every story of a React Native app on its devices, or every page of a web app in Chromium\n  compare          two capture folders compared by content\n  discover         every app of a hub, read from its files\n  fidelity         each screen artboard drawn offline and measured against the device's screenshot\n  gate             a PR's board captured against the baseline, published, and stamped on its committed tree\n  init             each app's Design System and screens written as Claude Design files, from one whole capture\n  install-browser  Playwright's Chromium, downloaded after a yes\n  recapture        only the states a change reaches captured again, and the board's before and after\n  record           a data source's answers recorded once from a dev backend, after the owner's yes\n  setup            the hub's sigma files drafted from a discovery, after its questions\n  states           the captured states a change reaches, per app\n`,
   )
   return 2
 }

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.105.0 — Sigma writes the canvas: a screen drawn as it looks on the device, and measured against it
+
+A screen artboard lost much of what the device drew: bundled pictures left out, react-native-svg drawings as grey "Vector · native" boxes, text inputs with no hint, masked gradient text, fonts loaded outside the root layout, and content shifted by the safe area (issue #281, part of #249). Each is now drawn from what the capture records. A new measure, `sigma fidelity`, draws each artboard offline and compares it with the device's screenshot of the same state.
+
+- **Bundled pictures** are found wherever the bundler resolves them: the folder Metro served them from (`asset.dir`, new in the capture), the assets folder, then any folder of the app, dot folders included. The file is named without its density (`hero@3x.png` is `hero.png`). One not found is left out with a note naming the folders looked in (`src/sigma/catalog/texture-size.ts`).
+- **react-native-svg drawings** are inline `<svg>`. The capture keeps each element's drawing attributes as the code wrote them (`svg`: geometry, `d`, paints, opacity, transform, clip paths, `viewBox`, gradient stops). Each drawing's ids are prefixed, so two drawings never share one (`src/sigma/canvas/svg.ts`).
+- **Text inputs** draw their value, dots when secure, else their hint in its colour (`input`, new in the capture).
+- **A masked view** whose mask is text over a gradient, an svg or a picture is that text filled with it (`background-clip: text`). The capture marks the mask (`role: 'mask'`); an older capture's first child stands in.
+- **The app's fonts** are those it loads anywhere: `useFonts` and `loadAsync` maps in any source file, `react-native.config` asset folders, the native font folders, as well as expo-font's config (`src/sigma/catalog/declared-tokens.ts`).
+- **Each element lands where the device measured it** (`src/sigma/canvas/nodes.ts`):
+  - every box at its measured size;
+  - a native inset (a safe area view's padding) drawn as padding;
+  - a child the flow would put elsewhere given the margin, or the top and left, that puts it where the device did;
+  - a box scaled or turned, and what it holds, keeps its style's geometry.
+- **iOS drawing:** an expo linear gradient in its box's unit square, stretched with it, as `CAGradientLayer` draws it. A line taller than its font sets its glyphs a quarter of the leading lower than the browser's half split, from the font file's `hhea` metrics.
+- **A placeholder** for a host with nothing to draw keeps its measured box, and over another element's text is a bare outline.
+- **`sigma fidelity --hub <hub> [--app] [--state]… [--json]`, and `sigma init --fidelity`** before init deletes the pictures (`src/sigma/canvas/fidelity.ts`).
+  - Each screen artboard is drawn in headless Chromium at the device's density, offline: an address that is not a file fails it.
+  - It is compared with the screenshot of its state, the status bar and home indicator left out. The insets are the capture's (`window.insets`, new), else those a full-window safe area view holds its children at.
+  - A pixel differs past 2 of 255 on a channel. Each goes to a named category with its threshold: native blur or shadow, text anti-aliasing (iOS CoreText against Chrome, 25% of the text's pixels), an animation sampled mid-frame. The rest is printed as boxes in points.
+  - The screenshots serve the measure only: nothing keeps or draws them.
+- **Measured on a real app's 27 iOS screen states, from its existing capture:** 48.46% of pixels differed with 0.99.2's canvas, 7.08% with this one. 3.41% is unexplained, and 2.45 points of it are in boxes that capture could not draw (svg, text inputs, masked text). Those need a new device capture, which records the new fields.
+- **Tests:** `canvas-device.test.mjs` (the issue's six cases drawn with no native placeholder and nothing left out, the full artboard asserted; the geometry from measured boxes), `canvas-fidelity.test.mjs` (the measure's categories, insets and boxes; `init --fidelity` in Chromium against a drawn screenshot), the app's jest tests for the new capture fields (`tools/sigma/app/__tests__/collector-paint.test.tsx`, run by `sigma:verify` in an app).
+
 ## 0.104.0 — Sigma: a story that never renders no longer fails every story after it; a probe that does not render relaunches the app
 
 A React Native story that never renders could leave the app hung, and every story after it then failed with a 408 in the same hung app (issue #227). A timeout was not a silent result, so the loop never relaunched, and the end-of-run retry stopped after five failures in a row. A 408 on the launch's probe story ended the run.

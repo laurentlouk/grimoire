@@ -137,7 +137,7 @@ function artboardHtml(input: ScreensInput, title: string, states: readonly Scree
   if (sheet) markup.lines.push(`<div style="${canvasEscape(inlineCss([['width', `${width}px`], ['height', `${height}px`], ['display', 'flex'], ['flex-direction', 'row'], ['align-items', 'flex-start'], ['gap', `${GAP_X}px`]]))}">`)
   for (const entry of sized) {
     const depth = sheet ? 1 : 0
-    markup.lines.push(`${'  '.repeat(depth)}<div style="${canvasEscape(dcFrameCss(entry.width, entry.height))}">`)
+    markup.lines.push(`${'  '.repeat(depth)}<div data-sigma-state="${canvasEscape(entry.state.id)}" style="${canvasEscape(dcFrameCss(entry.width, entry.height))}">`)
     markup.element(entry.state.node, depth + 1)
     markup.lines.push(`${'  '.repeat(depth)}</div>`)
   }

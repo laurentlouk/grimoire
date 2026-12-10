@@ -8,7 +8,8 @@
 //    • text, as escaped literal text in the element it is set in, editable on the canvas;
 //    • a nested catalog instance, as a nested `x-import`;
 //    • a native-only placeholder and a CDN image, as elements: the image's copy in the system, or a
-//      picture slot where it is not copied (a canvas loads no image from another host).
+//      picture slot where it is not copied (a canvas loads no image from another host);
+//    • an svg drawing, as an inline `<svg>` in its element.
 //  What markup cannot say is the instance's own boxes: the hosts the component itself renders
 //  around that content. They go to the component as one prop, `frame`: their styles, and in each
 //  the number of content elements placed there, in document order (nodes.ts `FrameItem`). That is
@@ -98,6 +99,10 @@ export class CanvasMarkup {
     ].join(' ')
     const images = (node.images ?? []).map((image) => dcImage(image, this.assetBase))
     const children = node.children ?? []
+    if (node.svg !== undefined) {
+      this.lines.push(`${pad}<div ${attributes}>${node.svg}</div>`)
+      return
+    }
     if (images.length === 0 && children.length === 0) {
       this.lines.push(`${pad}<div ${attributes}>${node.text === undefined ? '' : this.text(node.text)}</div>`)
       return
@@ -144,9 +149,10 @@ export class CanvasMarkup {
       this.instance(node, 0, depth)
       return [1]
     }
-    if (node.text !== undefined || node.native !== undefined) {
-      // Text and placeholders are markup; at the instance's root, its wrapper places them.
-      const css = root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (node.native !== undefined && (property === 'width' || property === 'height'))) : node.css
+    if (node.text !== undefined || node.native !== undefined || node.svg !== undefined) {
+      // Text, placeholders and svg drawings are markup; at the instance's root, its wrapper places them.
+      const sized = node.native !== undefined || node.svg !== undefined
+      const css = root ? node.css.filter(([property]) => !OUTER_PROPERTIES.has(property) || (sized && (property === 'width' || property === 'height'))) : node.css
       this.host(node, css, depth)
       return [1]
     }

@@ -6,14 +6,14 @@
 //  writer's (writer.ts `treeHashOf`): the tree, canonical, then a line per bundled image, asset CDN
 //  image and font the tree names, with the sha256 of its bytes. So an image or a font replaced under
 //  the same name counts as a change. This file reads those bytes, the same way for every caller:
-//    • a bundled image the trees name, from the app's assets folder (its size in points too);
+//    • a bundled image the trees name, wherever the app keeps it (texture-size.ts `bundledImageFinder`);
 //    • a font the catalog declares, from the app root, up to `MAX_FONT_BYTES`;
 //    • an asset CDN image the trees load, fetched once each, only from the hosts the capture config
 //      names (cdn.ts). A config that does not read names no host: no image is fetched.
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { textureSizeIn, texturePathIn } from '../catalog/texture-size.ts'
+import { bundledImageFinder } from '../catalog/texture-size.ts'
 import type { FontToken } from '../catalog/token-inventory.ts'
 import type { HubApp } from '../hub.ts'
 import type { CollectedTree, TreeNode } from '../types.ts'
@@ -50,13 +50,13 @@ function cdnHostsOf(file: string | null): string[] {
  */
 export async function treeHashInputs(app: HubApp, input: { assetsDir: string; fonts: readonly FontToken[]; trees: Iterable<CollectedTree>; fetch: CdnFetch }): Promise<TreeHashInputs> {
   const trees = [...input.trees]
-  const sizeOf = textureSizeIn(app.root, input.assetsDir)
-  const assets = new Map<string, { bytes: Buffer; width: number; height: number } | null>()
+  const find = bundledImageFinder(app.root, input.assetsDir)
+  const assets = new Map<string, { bytes: Buffer; width: number; height: number } | string>()
   for (const tree of trees) {
     for (const node of hashNodes(tree.root)) {
       if (node.asset === undefined || assets.has(node.asset.file)) continue
-      const file = texturePathIn(app.root, input.assetsDir, node.asset.file)
-      assets.set(node.asset.file, file === null ? null : { bytes: readFileSync(file), ...sizeOf(node.asset.file) })
+      const found = find(node.asset)
+      assets.set(node.asset.file, typeof found === 'string' ? found : { bytes: readFileSync(found.file), width: found.width, height: found.height })
     }
   }
   const addresses = trees.flatMap((tree) => hashNodes(tree.root).flatMap((node) => node.images ?? []))

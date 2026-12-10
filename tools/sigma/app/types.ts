@@ -1,4 +1,4 @@
-import type { BundledAsset, CollectedGradient } from "./paint";
+import type { BundledAsset, CollectedGradient, SvgAttributes, TextInputState } from "./paint";
 
 /**
  * Shared shapes of a Sigma capture on React Native.
@@ -35,6 +35,12 @@ export type TreeNode = {
   gradients?: CollectedGradient[];
   /** The app's own image the element draws (a texture). Absent when none. */
   asset?: BundledAsset;
+  /** A react-native-svg element's drawing attributes (`RNSVG*` hosts). Absent elsewhere. */
+  svg?: SvgAttributes;
+  /** A text input's hint and value. Absent on other hosts. */
+  input?: TextInputState;
+  /** Its role in its parent: `mask`, the element a masked view masks with. */
+  role?: "mask";
   /** Concatenated text of the element's text children, when it has any. */
   text: string | null;
   /** Composite components from the story root down to this element. */
@@ -50,6 +56,8 @@ export type WindowMetrics = {
   /** Pixels per point. */
   scale: number;
   fontScale: number;
+  /** The safe area's insets in points (the status bar, the home indicator), when the app can read them. */
+  insets?: { top: number; right: number; bottom: number; left: number };
 };
 
 export type CollectedTree = {

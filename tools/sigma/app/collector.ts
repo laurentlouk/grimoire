@@ -11,10 +11,14 @@ import {
 import { assetImageUris, assetUrisOfSource } from "./issues";
 import {
   type CollectedGradient,
+  SVG_COMPONENTS,
+  type SvgAttributes,
   bundledAssetOf,
   expoGradientOf,
   gradientRefOf,
+  svgAttributesOf,
   svgGradientOf,
+  textInputOf,
 } from "./paint";
 import type { Box, TreeNode } from "./types";
 
@@ -49,6 +53,8 @@ type WalkState = {
   pendingGradient: CollectedGradient | null;
   /** The svg being walked: the gradients it defines and what refers to them. */
   svg: SvgScope | null;
+  /** The drawing attributes of a react-native-svg element seen above, waiting for its `RNSVG*` host. */
+  pendingSvg: SvgAttributes | null;
 };
 
 type SvgScope = {
@@ -59,6 +65,15 @@ type SvgScope = {
 
 /** react-native-svg's root host element (`RNSVGSvgView`, `RNSVGSvgViewAndroid`). */
 const isSvgRoot = (type: string): boolean => /^RNSVGSvgView/.test(type);
+
+/** A react-native-svg host element (`RNSVGRect`, `RNSVGGroup`, …). */
+const isSvgHost = (type: string): boolean => /^RNSVG/.test(type);
+
+/** A text input host (`RCTSinglelineTextInputView`, `RCTMultilineTextInputView`, `AndroidTextInput`). */
+const isTextInputHost = (type: string): boolean => /TextInput/.test(type);
+
+/** react-native-masked-view's host: its first child is the mask (`maskElement`), the rest what it masks. */
+const isMaskedViewHost = (type: string): boolean => /MaskedView$/.test(type);
 
 /** Notes which gradients an element's `fill` / `stroke` refers to. */
 const noteRefs = (props: Record<string, unknown>, svg: SvgScope | null) => {
@@ -132,6 +147,13 @@ export const collectTree = async (
       const asset = bundledAssetOf(props.source, props.resizeMode);
       if (asset) node.asset = asset;
       if (state.pendingGradient) node.gradients = [state.pendingGradient];
+      if (isSvgHost(node.type)) {
+        // The element component's props, as the code wrote them; else the host's own (geometry is
+        // passed through as given, paints arrive in their native form and are left out).
+        const svg = state.pendingSvg ?? svgAttributesOf("", props);
+        if (Object.keys(svg).length > 0 || isSvgRoot(node.type)) node.svg = svg;
+      }
+      if (isTextInputHost(node.type)) node.input = textInputOf(props);
       noteRefs(props, state.svg);
       const text = textOf(fiber, isTextHost(node.type));
       node.text = text === "" ? null : text;
@@ -145,7 +167,10 @@ export const collectTree = async (
         insideInterop: false,
         pendingGradient: null,
         svg: ownSvg ?? state.svg,
+        pendingSvg: null,
       });
+      const [mask] = node.children;
+      if (isMaskedViewHost(node.type) && mask) mask.role = "mask";
       if (ownSvg && ownSvg.defs.length > 0)
         node.gradients = ownSvg.defs.map(({ id, gradient }) => ({
           ...gradient,
@@ -165,6 +190,10 @@ export const collectTree = async (
       if (svgGradient) state.svg?.defs.push(svgGradient);
       const expoGradient =
         !state.svg && name === "LinearGradient" ? expoGradientOf(props) : null;
+      const svgElement =
+        name !== null && SVG_COMPONENTS.has(name) && (state.svg !== null || name === "Svg")
+          ? svgAttributesOf(name, props)
+          : null;
       const isOwner =
         name !== null &&
         !isInterop &&
@@ -180,6 +209,7 @@ export const collectTree = async (
         insideInterop: isInterop || state.insideInterop,
         pendingGradient: expoGradient ?? state.pendingGradient,
         svg: state.svg,
+        pendingSvg: svgElement ?? state.pendingSvg,
       });
     }
 
@@ -211,6 +241,7 @@ export const collectTree = async (
     insideInterop: false,
     pendingGradient: null,
     svg: null,
+    pendingSvg: null,
   });
   if (!root) throw new Error("collectTree: no host element under the root");
   return root;

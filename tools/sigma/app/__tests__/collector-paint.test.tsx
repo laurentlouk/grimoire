@@ -1,9 +1,11 @@
 import React from "react";
-import { Image, View } from "react-native";
+import { Image, Text, TextInput, View, requireNativeComponent } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, {
+  ClipPath,
   Defs,
   LinearGradient as SvgLinearGradient,
+  Path,
   RadialGradient as SvgRadialGradient,
   Rect,
   Stop,
@@ -199,11 +201,109 @@ describe("collectTree and paints", () => {
         (id) => nodes.find((n) => n.testID === id)?.asset,
       ),
     ).toEqual([
-      { file: "noisy-texture-100x100.png", resizeMode: "repeat" },
+      { file: "noisy-texture-100x100.png", resizeMode: "repeat", dir: "assets/images" },
       { file: "noise-tv.png", resizeMode: "cover" },
       // Metro hands Android the file in its `unstable_path` query.
-      { file: "noisy-texture-100x100.png", resizeMode: "stretch" },
+      { file: "noisy-texture-100x100.png", resizeMode: "stretch", dir: "assets/images" },
       undefined,
+    ]);
+  });
+
+  it("names a picture at a density by the name the app requires, with the folder Metro serves it from", async () => {
+    await render(
+      <View testID="paint-root">
+        <Image
+          testID="hero"
+          source={{ uri: "http://localhost:8081/assets/src/media/hero@3x.png?platform=ios&hash=1a2b" }}
+          resizeMode="contain"
+        />
+      </View>,
+    );
+
+    const hero = nodesOf(await collect()).find((n) => n.testID === "hero");
+
+    expect(hero?.asset).toEqual({ file: "hero.png", resizeMode: "contain", dir: "src/media" });
+  });
+
+  it("keeps each svg element's drawing attributes as the code wrote them: geometry, paths, paints, clip paths, gradient stops", async () => {
+    await render(
+      <View testID="paint-root">
+        <Svg testID="ring" width={320} height={48} viewBox="0 0 320 48">
+          <Defs>
+            <SvgRadialGradient id="glow" cx="50%" cy="50%" r="50%">
+              <Stop offset="0" stopColor="#ff00aa" />
+              <Stop offset="1" stopColor="#00ccff" stopOpacity={0.5} />
+            </SvgRadialGradient>
+            <ClipPath id="round">
+              <Rect width="320" height="48" rx="12" />
+            </ClipPath>
+          </Defs>
+          <Rect x="1" y="1" width="318" height="46" rx="12" fill="none" stroke="url(#glow)" strokeWidth={2} clipPath="url(#round)" />
+          <Path d="M4 12h16" stroke="#ffffff" strokeLinecap="round" />
+        </Svg>
+      </View>,
+    );
+
+    const ring = nodesOf(await collect()).find((n) => n.testID === "ring") as TreeNode;
+    const kept = nodesOf(ring).map((n) => [n.type, n.svg]);
+
+    expect(kept[0]).toEqual([expect.stringMatching(/^RNSVGSvgView/), expect.objectContaining({ viewBox: "0 0 320 48", width: 320, height: 48 })]);
+    expect(kept.find(([type]) => type === "RNSVGRadialGradient")?.[1]).toEqual(
+      expect.objectContaining({
+        id: "glow",
+        cx: "50%",
+        cy: "50%",
+        r: "50%",
+        stops: [
+          { offset: 0, color: "#ff00aa", opacity: 1 },
+          { offset: 1, color: "#00ccff", opacity: 0.5 },
+        ],
+      }),
+    );
+    expect(kept.find(([type]) => type === "RNSVGClipPath")?.[1]).toEqual(expect.objectContaining({ id: "round" }));
+    expect(kept.filter(([type]) => type === "RNSVGRect").map(([, svg]) => svg)).toEqual([
+      expect.objectContaining({ width: "320", height: "48", rx: "12" }),
+      expect.objectContaining({ x: "1", y: "1", width: "318", height: "46", rx: "12", fill: "none", stroke: "url(#glow)", strokeWidth: 2, clipPath: "url(#round)" }),
+    ]);
+    expect(kept.find(([type]) => type === "RNSVGPath")?.[1]).toEqual(expect.objectContaining({ d: "M4 12h16", stroke: "#ffffff", strokeLinecap: "round" }));
+  });
+
+  it("keeps a text input's hint, its colour, its value and whether it is secure", async () => {
+    await render(
+      <View testID="paint-root">
+        <TextInput testID="phone" placeholder="type your number…" placeholderTextColor="#8a8aa0" />
+        <TextInput testID="secret" value="hunter2" secureTextEntry />
+        <TextInput testID="note" defaultValue="hello" multiline />
+      </View>,
+    );
+
+    const nodes = nodesOf(await collect());
+
+    expect(["phone", "secret", "note"].map((id) => nodes.find((n) => n.testID === id)?.input)).toEqual([
+      { placeholder: "type your number…", placeholderTextColor: "#8a8aa0" },
+      { value: "hunter2", secureTextEntry: true },
+      expect.objectContaining({ defaultValue: "hello", multiline: true }),
+    ]);
+  });
+
+  it("marks a masked view's first child, the element it masks with", async () => {
+    const MaskedHost = requireNativeComponent("RNCMaskedView") as unknown as React.ComponentType<{ testID?: string; children?: React.ReactNode }>;
+    await render(
+      <View testID="paint-root">
+        <MaskedHost testID="title">
+          <View testID="mask">
+            <Text>Hello</Text>
+          </View>
+          <LinearGradient testID="fill" colors={["#ffc5ed", "#fbff31"]} />
+        </MaskedHost>
+      </View>,
+    );
+
+    const title = nodesOf(await collect()).find((n) => n.testID === "title") as TreeNode;
+
+    expect(title.children.map((child) => [child.testID, child.role])).toEqual([
+      ["mask", "mask"],
+      ["fill", undefined],
     ]);
   });
 });

@@ -39,10 +39,33 @@ export type CollectedGradient =
   | (GradientBase & { kind: 'radial'; cx: string; cy: string; rx: string; ry: string; fx: string | null; fy: string | null })
 
 export type BundledAsset = {
-  /** The image's file name in the app (`noise.png`). */
+  /** The image's file name in the app (`noise.png`), its density suffix (`@3x`) left out. */
   file: string
   /** React Native's `resizeMode`: `repeat` tiles it. */
   resizeMode: string
+  /**
+   * The folder the bundler serves it from, relative to the bundler's root (`src/images`), as its
+   * address names it. Absent when the address names none (an older capture, a release build).
+   */
+  dir?: string
+}
+
+/**
+ * A react-native-svg element's drawing attributes, by their svg names in camel case (`strokeWidth`,
+ * `viewBox`), as the code gave them: geometry, `d`, paints (`url(#id)` kept), opacity, a string
+ * `transform`, `clipPath`, `id`. A gradient's colour stops are under `stops`.
+ */
+export type SvgAttributes = { [name: string]: string | number | GradientStop[] }
+
+/** A text input's hint and value, as its props gave them. */
+export type TextInputState = {
+  placeholder?: string
+  placeholderTextColor?: string
+  /** `value`, or the text the input holds when it has no `value`. */
+  value?: string
+  defaultValue?: string
+  secureTextEntry?: boolean
+  multiline?: boolean
 }
 
 /** One host element of the rendered story. */
@@ -60,6 +83,12 @@ export type TreeNode = {
   gradients?: CollectedGradient[]
   /** The app's own image the element draws (a texture). Absent when none. */
   asset?: BundledAsset
+  /** A react-native-svg element's drawing attributes (`RNSVG*` hosts). Absent elsewhere. */
+  svg?: SvgAttributes
+  /** A text input's hint and value. Absent on other hosts. */
+  input?: TextInputState
+  /** Its role in its parent: `mask`, the element a masked view (`RNCMaskedView`) masks with. */
+  role?: 'mask'
   /** Concatenated text of the element's text children, when it has any. */
   text: string | null
   /** Composite components from the story root down to this element. */
@@ -80,6 +109,8 @@ export type WindowMetrics = {
   /** Pixels per point. */
   scale: number
   fontScale: number
+  /** On a device: the safe area's insets in points (the status bar, the home indicator), when the app could read them. */
+  insets?: { top: number; right: number; bottom: number; left: number }
   /** On the web: the browser window the page was laid out in, in CSS pixels (`width` and `height` are the whole page's). */
   viewport?: { width: number; height: number }
 }

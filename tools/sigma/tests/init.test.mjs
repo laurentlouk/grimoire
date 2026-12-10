@@ -363,7 +363,7 @@ test('--dry-run prints the plan and writes, captures and locks nothing; an app n
   const branch = run('--dry-run')
   assert.deepEqual([branch.status, branch.stdout], [1, 'mobile: skipped: its repo is on feature, not main: check out main, then run sigma init\n'])
   const bad = run('--dry-run', '--lock-wait')
-  assert.deepEqual([bad.status, bad.stderr], [2, 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--lock-wait <seconds>]\n'])
+  assert.deepEqual([bad.status, bad.stderr], [2, 'usage: sigma init --hub <dir> [--app <name>] [--resume] [--dry-run] [--fidelity] [--lock-wait <seconds>]\n'])
 })
 
 test('a capture that stops is resumed once; one that stops again writes nothing and keeps its pictures, and --resume picks it up', { skip: NEEDS_DEPS }, async () => {
@@ -423,24 +423,24 @@ test('text and nested components are markup inside each x-import: text escaped a
   assert.equal(
     body,
     [
-      '<div style="width: 390px; height: 844px; position: relative; overflow: hidden; display: flex; flex-direction: column; box-sizing: border-box; flex-shrink: 0; background-color: #ffffff; color: #000000; font-family: system-ui, sans-serif">',
-      '  <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0">',
+      '<div data-sigma-state="screens-home--default" style="width: 390px; height: 844px; position: relative; overflow: hidden; display: flex; flex-direction: column; box-sizing: border-box; flex-shrink: 0; background-color: #ffffff; color: #000000; font-family: system-ui, sans-serif">',
+      '  <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0; width: 390px; height: 844px">',
       '    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
       '      <x-import component-from-global-scope="Mobile.ToggleTabs" frame="{{ f1 }}">',
-      '        <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">Tabs:</div>',
+      '        <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap; font-size: 14px">Tabs:</div>',
       '        <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
       '          <x-import component-from-global-scope="Mobile.Pill" frame="{{ f2 }}">',
       '            <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
       '              <x-import component-from-global-scope="Mobile.Text" frame="{{ f3 }}">',
-      '                <div style="box-sizing: border-box; white-space: pre-wrap">First</div>',
+      '                <div style="box-sizing: border-box; white-space: pre-wrap; font-size: 14px">First</div>',
       '              </x-import>',
       '            </div>',
       '          </x-import>',
       '        </div>',
       '      </x-import>',
       '    </div>',
-      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">a &lt; b &amp; &quot;c&quot; &lt;/script&gt;</div>',
-      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">{{ t4 }}</div>',
+      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap; font-size: 14px">a &lt; b &amp; &quot;c&quot; &lt;/script&gt;</div>',
+      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap; font-size: 14px">{{ t4 }}</div>',
       '  </div>',
       '</div>',
     ].join('\n'),

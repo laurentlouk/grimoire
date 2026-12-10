@@ -150,8 +150,69 @@ const faceOf = (file: string): Omit<DeclaredFontFace, 'registeredAs'> => {
   return { file, family, weight, italic }
 }
 
-/** `./assets/…` or `../assets/…` → `assets/…`. */
+/** `./assets/…` or `../assets/…` → `assets/…`: a path the app config gives from the app root. */
 const repoPath = (file: string): string => path.posix.normalize(file).replace(/^(\.\.\/)+|^\.\//, '')
+
+/** A path a source file requires, from the app root: resolved from the file's own folder. */
+const requiredPath = (fromFile: string, spec: string): string => (spec.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(fromFile.split(path.sep).join('/')), spec)) : repoPath(spec))
+
+/** The font file a module of the app's dependencies holds for `name` (`@expo-google-fonts/inter` → `…/Inter_400Regular.ttf`), from the app root; null when none. */
+type PackageFontFinder = (module: string, name: string) => string | null
+
+/** The fonts each name of a `useFonts` / `loadAsync` map loads, in `file`: the require it gives, or the import its identifier names. */
+const fontMapsOf = (file: TS.SourceFile, findInPackage: PackageFontFinder | null): Map<string, string[]> => {
+  const registered = new Map<string, string[]>()
+  const imports = new Map<string, string>()
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || !statement.importClause) continue
+    const from = statement.moduleSpecifier.text
+    if (statement.importClause.name) imports.set(statement.importClause.name.text, from)
+    const bindings = statement.importClause.namedBindings
+    if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) imports.set(element.name.text, `${from}\u0000${(element.propertyName ?? element.name).text}`)
+  }
+  const fontOfIdentifier = (name: string): string | null => {
+    const from = imports.get(name)
+    if (from === undefined) return null
+    const [module = '', exported] = from.split('\u0000')
+    if (exported === undefined) return FONT_FILE.test(module) ? requiredPath(file.fileName, module) : null
+    return module.startsWith('.') || findInPackage === null ? null : findInPackage(module, exported)
+  }
+  const add = (name: string, font: string) => registered.set(font, [...(registered.get(font) ?? []), name])
+  const visit = (node: TS.Node, inLoader: boolean): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : ''
+      if (name === 'useFonts' || name === 'loadAsync') {
+        for (const argument of node.arguments) visit(argument, true)
+        return
+      }
+    }
+    if (ts.isPropertyAssignment(node)) {
+      const name = nameOf(node.name)
+      const requires: TS.StringLiteral[] = []
+      stringLiteralsUnder(node.initializer, requires)
+      const font = requires.find((literal) => FONT_FILE.test(literal.text))
+      if (name !== null && font) {
+        add(name, requiredPath(file.fileName, font.text))
+        return
+      }
+      const value = tokenUnwrap(node.initializer)
+      const found = name !== null && inLoader && ts.isIdentifier(value) ? fontOfIdentifier(value.text) : null
+      if (name !== null && found !== null) {
+        add(name, found)
+        return
+      }
+    }
+    if (inLoader && ts.isShorthandPropertyAssignment(node)) {
+      const found = fontOfIdentifier(node.name.text)
+      if (found !== null) add(node.name.text, found)
+      return
+    }
+    ts.forEachChild(node, (child) => visit(child, inLoader))
+  }
+  visit(file, false)
+  return registered
+}
 
 /** Every string literal under `node`. */
 const stringLiteralsUnder = (node: TS.Node, found: TS.StringLiteral[]): void => {
@@ -173,28 +234,78 @@ export const fontFacesOf = (appConfig: TS.SourceFile, rootLayout: TS.SourceFile 
       .map(repoPath),
   )
 
-  const registered = new Map<string, string[]>()
-  const visit = (node: TS.Node): void => {
-    if (ts.isPropertyAssignment(node)) {
-      const name = nameOf(node.name)
-      const requires: TS.StringLiteral[] = []
-      stringLiteralsUnder(node.initializer, requires)
-      const font = requires.find((literal) => FONT_FILE.test(literal.text))
-      if (name !== null && font) {
-        const file = repoPath(font.text)
-        files.add(file)
-        registered.set(file, [...(registered.get(file) ?? []), name])
-        return
-      }
-    }
-    ts.forEachChild(node, visit)
-  }
-  if (rootLayout) visit(rootLayout)
+  return facesOf(files, rootLayout ? [rootLayout] : [], null)
+}
 
+/** The faces of `files` and of the fonts the maps of `sources` load, each with the names it is registered under. */
+const facesOf = (files: Set<string>, sources: readonly TS.SourceFile[], findInPackage: PackageFontFinder | null): DeclaredFontFace[] => {
+  const registered = new Map<string, string[]>()
+  for (const source of sources) {
+    for (const [file, names] of fontMapsOf(source, findInPackage)) {
+      files.add(file)
+      registered.set(file, [...new Set([...(registered.get(file) ?? []), ...names])])
+    }
+  }
   return [...files].sort().map((file) => ({
     ...faceOf(file),
     registeredAs: registered.get(file) ?? [],
   }))
+}
+
+/** Folders the app's own source and fonts are never looked for in. */
+const NOT_SOURCE = new Set(['node_modules', 'build', 'dist', 'Pods', 'DerivedData', 'coverage'])
+
+/** Every file under `dir` (relative to `root`) whose name `keep` accepts, but in `NOT_SOURCE` and dot folders. */
+const appFilesOf = (root: string, dir: string, keep: (name: string) => boolean, skip: ReadonlySet<string> = NOT_SOURCE): string[] => {
+  const full = path.join(root, dir)
+  if (!existsSync(full)) return []
+  return readdirSync(full, { withFileTypes: true }).flatMap((entry) => {
+    const at = dir === '' ? entry.name : `${dir}/${entry.name}`
+    if (entry.isDirectory()) return skip.has(entry.name) || entry.name.startsWith('.') ? [] : appFilesOf(root, at, keep, skip)
+    return keep(entry.name) ? [at] : []
+  })
+}
+
+/**
+ * Every font the app loads: the `expo-font` plugin's list in the app config; each `useFonts` /
+ * `Font.loadAsync` map in its source, by the names it registers (a require, a font file imported, or
+ * a font package's export, found in its node_modules folder); the folders `react-native.config.js`
+ * lists as assets; the fonts its native projects bundle (`android/app/src/main/assets/fonts`, `ios/`),
+ * when no font of the same file name is already listed.
+ */
+const appFontsOf = (appRoot: string, files: TokenFiles): DeclaredFontFace[] => {
+  const found = new Set<string>()
+  const appConfig = files.appConfig ? parseSource(appRoot, files.appConfig) : null
+  if (appConfig) {
+    const literals: TS.StringLiteral[] = []
+    stringLiteralsUnder(appConfig, literals)
+    for (const literal of literals) if (FONT_FILE.test(literal.text)) found.add(repoPath(literal.text))
+  }
+  const loaders = appFilesOf(appRoot, '', (name) => /\.[cm]?[jt]sx?$/.test(name) && !/\.d\.ts$/.test(name), new Set([...NOT_SOURCE, 'ios', 'android']))
+    .filter((file) => /useFonts|loadAsync/.test(readFileSync(path.join(appRoot, file), 'utf8')))
+    .flatMap((file) => parseSource(appRoot, file) ?? [])
+  const layout = files.rootLayout ? parseSource(appRoot, files.rootLayout) : null
+  if (layout && !loaders.some((source) => source.fileName === layout.fileName)) loaders.push(layout)
+  const findInPackage: PackageFontFinder = (module, name) => {
+    const [first] = appFilesOf(appRoot, `node_modules/${module}`, (file) => FONT_FILE.test(file) && file.replace(FONT_FILE, '') === name, new Set())
+    return first ?? null
+  }
+  const rnConfig = ['react-native.config.js', 'react-native.config.cjs'].map((file) => parseSource(appRoot, file)).find((source) => source !== null) ?? null
+  if (rnConfig) {
+    const literals: TS.StringLiteral[] = []
+    stringLiteralsUnder(rnConfig, literals)
+    for (const literal of literals) {
+      const dir = repoPath(literal.text).replace(/\/+$/, '')
+      if (dir === '' || !existsSync(path.join(appRoot, dir)) || FONT_FILE.test(dir)) continue
+      for (const file of appFilesOf(appRoot, dir, (name) => FONT_FILE.test(name))) found.add(file)
+    }
+  }
+  const named = new Set([...found].map((file) => path.posix.basename(file)))
+  const native = [...appFilesOf(appRoot, 'android/app/src/main/assets/fonts', (name) => FONT_FILE.test(name)), ...appFilesOf(appRoot, 'ios', (name) => FONT_FILE.test(name))]
+  const faces = facesOf(found, loaders, findInPackage)
+  const loaded = new Set([...named, ...faces.map((face) => path.posix.basename(face.file))])
+  const extra = native.filter((file) => !loaded.has(path.posix.basename(file)))
+  return extra.length === 0 ? faces : facesOf(new Set([...faces.map((face) => face.file), ...extra]), loaders, findInPackage)
 }
 
 /** The colours under the Tailwind config's `theme.extend.colors` (and `theme.colors`). */
@@ -281,7 +392,6 @@ const parseSource = (appRoot: string, file: string): TS.SourceFile | null => {
 /** The declared tokens of the app at `appRoot`, from the files the build config names. */
 export const readDeclaredTokens = (appRoot: string, files: TokenFiles): DeclaredTokens => {
   const text = files.textStyles ? parseSource(appRoot, files.textStyles.file) : null
-  const appConfig = files.appConfig ? parseSource(appRoot, files.appConfig) : null
   const tailwind = files.tailwindConfig ? parseSource(appRoot, files.tailwindConfig) : null
   const constantsDir = files.constantsDir
   const constantFiles =
@@ -297,7 +407,7 @@ export const readDeclaredTokens = (appRoot: string, files: TokenFiles): Declared
   })
   return {
     textStyles: text && files.textStyles ? textStylesOf(text, files.textStyles.file, files.textStyles.export) : [],
-    fonts: appConfig ? fontFacesOf(appConfig, files.rootLayout ? parseSource(appRoot, files.rootLayout) : null) : [],
+    fonts: appFontsOf(appRoot, files),
     tailwindColors: tailwind && files.tailwindConfig ? tailwindColorsOf(tailwind, files.tailwindConfig) : [],
     constantColors: constants.flatMap((c) => c.colors),
     ramps: constants.flatMap((c) => c.ramps),
