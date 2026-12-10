@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.115.0 — Prototypes' designs and measured deltas: video in draws what each variant changed
+
+A prototype's variants were shown by their screens and their decisions alone. Now each variant's branch is measured into a delta, and video in draws it (spec `docs/specs/2026-12-09-seeing-a-change-design.md`, D11; issue #237, slice 7 of #230).
+
+- **`graph changes --base <ref> --json [--spec <file>]`** (`tools/graph/lib/commands.mjs`, new `lib/measured.mjs`). A branch's data, architecture and user flows changes against a base, with no delta, as a delta: every change has `origin: "measured"`.
+  - A table carries its whole shape: fields, keys, indexes and foreign keys. A diagram's change names its file in `why`.
+  - A `measured` block names the base, each repository's revisions, the repositories skipped, and what the delta's words cannot state (`left`). With `--repo`, the diagrams and maps are left out, and `left` says so.
+  - It refuses `--delta`. The text answer is unchanged.
+  - It is never read from a stale index. A base that does not resolve, a refresh that fails, an index another run holds, or a base with no merge base (an orphan branch, a shallow clone) prints nothing on stdout, says why on stderr and exits 1.
+- **The delta format** (`tools/graph/lib/data/delta.mjs`) accepts the `measured` origin and the `measured` block, and holds them together:
+  - a measured change is never acknowledged, and sits only in a measured delta, which holds nothing else;
+  - `graph changes --delta` refuses a measured delta, since it is no design;
+  - `delta-append.mjs` appends no measured change, and nothing into a measured delta.
+- **The prototype skill** (`skills/prototype/SKILL.md`) measures each variant that built a slice, in its worktree, against `prototype.json`'s `base`, into `docs/prototypes/<id>/<a|b>.delta.json`. Designs go to both variants or neither.
+- **`scripts/prototype.mjs check`** validates the deltas and the designs. Once a variant built a slice, its delta must be there, hold as a measured delta, and be measured against the base for its own spec. A design folder must pass `design.mjs check` and name its variant's spec. A missing delta or design is named, with how to make it. A B's delta or design with no B is refused.
+- **Video in** (`src/reel/facts-in.ts`, new `src/reel/drawings-in.ts`) draws each delta as the change review does, under `drawings/`, in 0.113.0's shapes: each drawing's today form, then the change.
+  - what both deltas change alike, in what A and B share;
+  - what only one changes, in that variant's chapter;
+  - side by side, A's drawing of each table set, diagram and map beside B's of the same, in one scene; one only a variant has is shown alone and says so.
+  - A table the shared chapter drew is drawn whole in a variant's chapter, with what both change to it, so a card is never a part of its table.
+  - A design's planned delta in a variant's place is refused: it is a plan, not a measure.
+  - Each variant lists its designed screens from its design folder, and side by side names the artboards the two design differently. A delta that is missing or invalid is said, never guessed.
+- **Docs:** the graph's README documents the measured delta; the factory skill and the narrator's brief say what the drawings show.
+
+**Tests:** `tools/graph/tests/changes-json.test.mjs` builds a git repository whose branch adds a table, a column, a component and a user flow, and checks the whole JSON, `--repo`, `--delta` refused (and a measured delta given to it), a bad base, a base with no merge base, a refresh that fails, a busy index and an empty branch. It also checks the measured invariants in `validateDelta` and `appendChanges`. `scripts/prototype.test.mjs` checks the deltas and the designs: missing, invalid, measured elsewhere, planned or acknowledged, and a B's with no B. `tools/reel/tests/facts-in.test.mjs` checks each chapter's drawings in full, side by side paired by diagram, a shared table drawn whole, the storyboard's stills, and a delta missing, invalid, planned or empty. The prototype skill's evals gain the measuring step.
+
 ## 0.114.0 — Sigma writes the canvas with a model: each screen and each component story drawn from the code and the screenshot, measured against it
 
 `sigma init` no longer draws a screen or a component from its tree alone: the result was far from the device. It keeps the structure, and a model draws each frame (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D2 amended; issue #283).

@@ -85,6 +85,8 @@ For each variant that built something:
    - The chapters follow D8: the summary, the ask, what A and B share, A, B, side by side, the one-way doors, the bill, and your call.
    - What A and B share opens on the drawings of the spec's change review: `.grimoire/changes/<id>/before.json`, or the one `--review` names. Each is two beats: today, then with the change. With no review, it has none.
    - The bill is the median task of this machine's run journals, times each variant's slices. It prints what it lacks.
+   - It draws each variant's measured delta (`a.delta.json`, `b.delta.json`) under `<dir>/drawings/`, as the review's are: today, then with the change. What both change goes to what they share; the rest to each variant, and side by side.
+   - It lists each variant's designed screens from `a.design/` and `b.design/`, where they exist.
 2. Dispatch the narrator once, as one Agent call:
    - `subagent_type: "general-purpose"`, `model: "sonnet"`;
    - the prompt: a header naming the plugin root, `<dir>/skeleton.json`, `<dir>/facts.json` and `<dir>/reel.json`, then `<plugin root>/skills/factory/narrate.md`, verbatim.

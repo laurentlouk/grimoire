@@ -20,6 +20,12 @@
 // is guessed. The shared chapter opens on the drawings of the spec's delta both variants share (spec
 // 2026-12-09 D8): the change review's (scripts/change-review.mjs before), --review or else
 // <root>/.grimoire/changes/<id>/before.json, each today then with the change, as html scenes.
+//
+// Each variant's measured delta (<v>.delta.json, `graph changes --json`, spec 2026-12-09 D11) is
+// drawn the same way (drawings-in.ts), under drawings/: what both deltas change alike in the shared
+// chapter, what only one changes in its own chapter, and side by side A's drawing of each kind beside
+// B's. A variant's design folder (<v>.design/) lists its designed screens, and side by side the
+// artboards the two design differently. A delta that is missing, or does not hold as one, is said.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -30,6 +36,8 @@ import { readJsonObject, shownPath } from './run-folder.ts'
 import type { Json } from './run-folder.ts'
 import { SIGMA_CLI, SIGMA_KIND_NONE, sigmaAppsOf, sigmaBaseOf, sigmaBytes, sigmaCall, sigmaConfigOf, sigmaHashOf, sigmaImageOf, sigmaObject, sigmaSaid, sigmaString, sigmaStrings } from './sigma-screens.ts'
 import { STILLS_MAX_BYTES, STILLS_PAN_RATIO } from './scenes.ts'
+import { measureIn, sideScene } from './drawings-in.ts'
+import type { InBoard, InDrawn, InMeasured, InRead } from './drawings-in.ts'
 import type { Mark, Reel, Scene, StatsScene, StatusScene, Tone } from './types.ts'
 
 /** Where an item shows: a chapter's group. */
@@ -44,7 +52,7 @@ export type InShot = { variant: InV; app: string; platform: string; state: strin
  * `detail`: what else is known; `missing`: what the folder lacks to say more; `from`: the file it came
  * from, relative to the prototype folder (or the root).
  */
-export type InItem = { id: string; group: InGroup; kind: string; decision: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; screen?: InShot; pair?: { a: InShot; b: InShot }; drawing?: Drawing; door?: { choice: string; rejected: { name: string; why: string }[] } }
+export type InItem = { id: string; group: InGroup; kind: string; decision: string | null; text: string; cause: string | null; detail: string | null; missing: string | null; from: string | null; screen?: InShot; pair?: { a: InShot; b: InShot }; drawing?: Drawing; drawings?: { a: Drawing | null; b: Drawing | null }; door?: { choice: string; rejected: { name: string; why: string }[] } }
 
 type InDecision = { id: string; question: string; answer: string; options: { option: string; rejected: string }[]; kind: string; ref: string | null; checked: string[]; confidence: string | null; oneWay: boolean; owner: boolean }
 type InEntry = { lead: string; rest: string | null }
@@ -101,7 +109,7 @@ const IN_SHOWN = 8
 /** Stills scenes a chapter shows at most (two screens each), and clips after them. */
 const IN_PAIRS = 3
 const IN_CLIPS = 2
-/** Drawings the shared chapter shows at most, two beats each; the rest are rows. */
+/** Drawings a chapter shows at most, two beats each (side by side: A-and-B pairs, one beat each); the rest are rows. */
 export const IN_DRAWINGS = 4
 /** What video in's today beat says when nothing of a drawing is there today. */
 const IN_NONE = { caption: 'today', text: 'None of it is there today: the change adds all of it.' }
@@ -393,6 +401,49 @@ const inSourceLine = (d: InDecision): string => `${d.kind}${d.ref ? ` · ${d.ref
 const inRecLine = (d: InDecision): string => `A recommendation, ${d.confidence ?? 'no'} confidence${d.checked.length ? `; checked: ${d.checked.join(', ')}` : ''}${d.owner ? '; only you could settle it' : ''}`
 const inByDoubt = (a: InDecision, b: InDecision): number => (a.kind === 'recommendation' ? (IN_CONFIDENCE_RANK[a.confidence ?? ''] ?? 2) : 3) - (b.kind === 'recommendation' ? (IN_CONFIDENCE_RANK[b.confidence ?? ''] ?? 2) : 3)
 
+/** A designed artboard in words: the state it stands for, else its file. */
+const inBoardText = (b: InBoard): string => `Designed: ${b.board.replace(/\.dc\.html$/, '')} (${b.role})`
+/** Where a designed artboard stands: its route and the state it stands for, as its design.json says. */
+const inBoardWhere = (b: InBoard): string | null => [b.route, b.state].filter((x) => x !== null).join(' · ') || null
+
+type InAdd = (group: InGroup, kind: string, text: string, fields?: Partial<Omit<InItem, 'id' | 'group' | 'kind' | 'text'>>) => InItem
+
+/** A set of drawn changes as items: the changes in words, then each drawing, or why none is drawn. */
+function inDrawnItems(group: InGroup, drawn: InDrawn, what: string, from: string, item: InAdd): void {
+  item(group, 'measured', `${what[0]!.toUpperCase()}${what.slice(1)}: ${drawn.changes}`, { detail: 'measured on the branch against the base', from })
+  for (const d of drawn.reads) item(group, d.drawing ? 'drawing' : 'no-drawing', d.text, { detail: d.detail, missing: d.missing, from: d.from, ...(d.drawing ? { drawing: d.drawing } : {}) })
+  if (drawn.why) item(group, 'no-drawing', `${what[0]!.toUpperCase()}${what.slice(1)}: not drawn`, { missing: drawn.why, from })
+}
+
+/** Side by side: A's drawing of each table set, diagram and map beside B's of the same, then the designed artboards that differ or only one has. */
+function inSideMeasured(m: InMeasured, item: InAdd): void {
+  const drawn = (reads: InRead[] | undefined) => (reads ?? []).flatMap((r) => (r.drawing ? [{ name: r.name, drawing: r.drawing }] : []))
+  const a = drawn(m.drawn.a?.reads)
+  const b = drawn(m.drawn.b?.reads)
+  const word: Record<string, string> = { tables: 'The tables', arch: 'The architecture', flows: 'The user flows' }
+  for (const name of [...new Set([...a, ...b].map((d) => d.name))]) {
+    const x = a.find((d) => d.name === name)?.drawing ?? null
+    const y = b.find((d) => d.name === name)?.drawing ?? null
+    const kind = (x ?? y)!.kind
+    // a diagram or map by its title, as its drawing's caption names it
+    const title = kind === 'tables' ? '' : `, ${(x ?? y)!.change.title.replace(/^[AB]: /, '').replace(/, as it changes$/, '')}`
+    const them = kind === 'tables' ? 'them' : 'it'
+    item('side', 'drawn', `${word[kind] ?? 'The drawing'}${title}: ${x && y ? 'A beside B' : x ? `only A changes ${them}` : `only B changes ${them}`}`, { detail: [x ? `A: ${x.change.alt}` : null, y ? `B: ${y.change.alt}` : null].filter(Boolean).join(' · '), from: 'a.delta.json, b.delta.json', drawings: { a: x, b: y } })
+  }
+  const boardsA = Array.isArray(m.designs.a) ? m.designs.a : []
+  const boardsB = Array.isArray(m.designs.b) ? m.designs.b : []
+  // each side's artboards by file, looked up once (a design.json's boards are unique keys)
+  const namesA = new Set(boardsA.map((x) => x.board))
+  const byBoardB = new Map<string, InBoard>()
+  for (const y of boardsB) if (!byBoardB.has(y.board)) byBoardB.set(y.board, y)
+  for (const x of boardsA) {
+    const y = byBoardB.get(x.board)
+    if (!y) item('side', 'only-a', inBoardText(x), { detail: ['only A designs it', inBoardWhere(x)].filter(Boolean).join(' · '), from: `a.design/${x.board}` })
+    else if (x.hash !== y.hash) item('side', 'designed-differs', inBoardText(x), { detail: ['A and B design it differently', inBoardWhere(x)].filter(Boolean).join(' · '), from: `a.design/${x.board}, b.design/${y.board}` })
+  }
+  for (const y of boardsB) if (!namesA.has(y.board)) item('side', 'only-b', inBoardText(y), { detail: ['only B designs it', inBoardWhere(y)].filter(Boolean).join(' · '), from: `b.design/${y.board}` })
+}
+
 /** Video in's facts, one pure function of what was read. */
 export function inFacts(read: {
   id: string
@@ -409,6 +460,8 @@ export function inFacts(read: {
   /** The change review the shared drawings come from (shown path), and its drawings (readDrawings). */
   review?: string | null
   drawings?: readonly DrawingRead[]
+  /** Each variant's measured delta and designs, drawn (drawings-in.ts measureIn). */
+  measured?: InMeasured
 }): InFacts {
   const { id, decisions, variants } = read
   const items: InItem[] = []
@@ -441,9 +494,11 @@ export function inFacts(read: {
   const capTok = inNum(caps?.maxOutputTokens)
   item('ask', 'cap', capMin !== null && capTok !== null ? `Each variant capped at ${minutesStat(capMin).value} ${minutesStat(capMin).unit} and ${tokensStat(capTok).value}${tokensStat(capTok).unit ?? ''} output tokens` : 'The cap is not recorded', { from: 'prototype.json' })
 
-  // what A and B share: the spec's drawings, then what a source settled
+  // what A and B share: the spec's drawings, then what a source settled, then what both branches changed alike, drawn
   for (const d of read.drawings ?? []) item('shared', d.drawing ? 'drawing' : 'no-drawing', d.text, { detail: d.detail, missing: d.missing, from: d.from, ...(d.drawing ? { drawing: d.drawing } : {}) })
   for (const d of sourced) item('shared', d.kind, `${d.question} → ${d.answer}`, { decision: d.id, detail: inSourceLine(d), from: `decisions.json#${d.id}` })
+  const m = read.measured ?? null
+  if (m?.drawn.shared) inDrawnItems('shared', m.drawn.shared, 'what A and B both change', 'a.delta.json, b.delta.json', item)
 
   // each variant: how far it got, its recommendations (B: its runner-ups), its screens
   for (const v of ['a', 'b'] as const) {
@@ -471,6 +526,20 @@ export function inFacts(read: {
       for (const shot of screens.shots) item(v, 'screen', `${shot.title} (${shot.app}, ${shot.platform})`, { screen: shot })
       for (const n of screens.notes) item(v, n.kind, n.text, { cause: n.cause, missing: n.missing, from: n.from })
     }
+    if (m) {
+      const design = m.designs[v]
+      if (typeof design === 'string') item(v, 'no-design', `${v.toUpperCase()}: its designed screens could not be read`, { missing: design, from: `${v}.design/design.json` })
+      else for (const board of design ?? []) item(v, 'designed', inBoardText(board), { detail: inBoardWhere(board), from: `${v}.design/${board.board}` })
+      const delta = v === 'a' ? m.deltas.a : m.deltas.b
+      const drawn = m.drawn[v]
+      if (delta === null) continue
+      if (delta.parts === null) {
+        const why = delta.missing ?? `${delta.file} does not hold as a delta: ${delta.problems.join('; ')}`
+        if (!delta.nothing) missing.push({ what: delta.file, why })
+        item(v, 'no-delta', `${v.toUpperCase()}: what its branch changed is not measured`, { missing: why, from: delta.file })
+      } else if (drawn && drawn.changes !== 'no change') inDrawnItems(v, drawn, `what only ${v.toUpperCase()} changes`, delta.file, item)
+      else item(v, 'no-change', `${v.toUpperCase()}: ${m.drawn.shared ? 'no change of its own: what it changes, B changes too' : 'its branch changes no table, diagram or user flow'}`, { detail: delta.left ? `${inPlural(delta.left, 'change')} the delta's words cannot state` : null, from: delta.file })
+    }
   }
 
   // side by side: the screens both reach, what differs, and what only one reaches
@@ -488,6 +557,7 @@ export function inFacts(read: {
     for (const d of recs) if (b.differsOn.includes(d.id) && d.options[0]) item('side', 'differs', d.question, { decision: d.id, detail: `A: ${d.answer} · B: ${d.options[0].option}`, from: `decisions.json#${d.id}` })
     for (const sa of shotsA) if (!shotsB.some((x) => key(x) === key(sa))) item('side', 'only-a', `${sa.title} (${sa.app}, ${sa.platform})`, { detail: 'only A reaches it' })
     for (const sb of shotsB) if (!shotsA.some((x) => key(x) === key(sb))) item('side', 'only-b', `${sb.title} (${sb.app}, ${sb.platform})`, { detail: 'only B reaches it' })
+    if (m) inSideMeasured(m, item)
   }
 
   // the one-way doors: recommendations least sure first, then what a source settled
@@ -557,6 +627,7 @@ const IN_MARK: Record<string, Mark> = {
   none: 'done', 'one-way': 'stop',
   basis: 'done', 'no-basis': 'missing', risk: 'hard', 'out-of-scope': 'missing', slice: 'extra',
   drawing: 'other', 'no-drawing': 'missing',
+  designed: 'done', 'no-design': 'missing', measured: 'extra', 'no-delta': 'missing', 'no-change': 'other', drawn: 'other', 'designed-differs': 'other',
 }
 const inMarkOf = (i: InItem, facts: InFacts): Mark => {
   if (i.group === 'shared') return IN_MARK[i.kind] === undefined || i.decision ? 'done' : IN_MARK[i.kind]!
@@ -618,6 +689,26 @@ export function inStoryboard(facts: InFacts, svgs: ReadonlyMap<string, string> =
     shown.filter((i) => i.screen!.clip).slice(0, IN_CLIPS).forEach((i, n) => scenes.push({ kind: 'clip', id: `${g}-motion-${n + 1}`, ...persona(g), ...words, label: '', heading: '', clip: i.screen!.clip! }))
     return scenes
   }
+  /** A group's drawings, each today then with the change (facts-out.ts drawingScenes), at most IN_DRAWINGS. */
+  const drawnScenes = (g: InGroup): Scene[] =>
+    of(g)
+      .filter((i) => i.drawing)
+      .slice(0, IN_DRAWINGS)
+      .flatMap((i, n) => {
+        const beats = drawingScenes(i.drawing!, (image) => svgs.get(image) ?? null, { id: `${g}-draw-${n + 1}`, persona: IN_PERSONA[g], none: IN_NONE })
+        if (beats[0]?.id) placed[i.id] = beats[0].id
+        return beats
+      })
+  /** Side by side: A's change beside B's, a scene for each kind either changes. */
+  const sideDrawnScenes = (): Scene[] =>
+    of('side')
+      .filter((i) => i.drawings)
+      .slice(0, IN_DRAWINGS)
+      .map((i, n) => {
+        const id = `side-draw-${n + 1}`
+        placed[i.id] = id
+        return sideScene(i.drawings!, (image) => svgs.get(image) ?? null, { id, persona: IN_PERSONA.side })
+      })
   const sideScenes = (): Scene[] => {
     const pairs = of('side').filter((i) => i.pair).slice(0, IN_PAIRS)
     return pairs.flatMap((i, n): Scene[] => {
@@ -687,26 +778,19 @@ export function inStoryboard(facts: InFacts, svgs: ReadonlyMap<string, string> =
         ]
       case 'shared': {
         // the drawings both variants share, each today then with the change; then the rest as rows
-        const drawn = of('shared')
-          .filter((i) => i.drawing)
-          .slice(0, IN_DRAWINGS)
-          .flatMap((i, n) => {
-            const beats = drawingScenes(i.drawing!, (image) => svgs.get(image) ?? null, { id: `shared-draw-${n + 1}`, persona: IN_PERSONA.shared, none: IN_NONE })
-            if (beats[0]?.id) placed[i.id] = beats[0].id
-            return beats
-          })
+        const drawn = drawnScenes('shared')
         const rest = of('shared').filter((i) => !placed[i.id])
         if (rest.length) return [...drawn, ...status('shared', rest)]
         return [...drawn, ...(facts.decisions.sourced ? [] : [{ kind: 'status' as const, id: 'shared-1', ...persona('shared'), ...words, label: '', heading: '', rows: [{ mark: 'missing' as const, text: 'No decision had a source: every answer is a recommendation' }] }])]
       }
       case 'a':
       case 'b': {
-        const shots = shotScenes(chapter)
+        const shots = [...shotScenes(chapter), ...drawnScenes(chapter)]
         const rest = of(chapter).filter((i) => !placed[i.id])
         return [...shots, ...(rest.length || !shots.length ? status(chapter, rest) : [])]
       }
       case 'side': {
-        const shots = sideScenes()
+        const shots = [...sideScenes(), ...sideDrawnScenes()]
         const rest = of('side').filter((i) => !placed[i.id])
         return [...shots, ...(rest.length || !shots.length ? status('side', rest) : [])]
       }
@@ -828,6 +912,8 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
   const reviewFile = review ?? join(root, '.grimoire', 'changes', id, 'before.json')
   rmSync(join(out, 'drawings'), { recursive: true, force: true })
   const drawings = existsSync(reviewFile) ? readDrawings(reviewFile, { reelDir: out, root, what: 'the review' }) : []
+  // each variant's measured delta, drawn beside them (drawings-in.ts)
+  const measured = await measureIn(dir, { root, out, built: { a: a.variant?.built ?? null, b: b.variant === null ? undefined : b.variant.built } })
   const facts = inFacts({
     id,
     dir,
@@ -842,8 +928,10 @@ export async function factsInMain(argv: readonly string[], { cwd = process.cwd()
     sigma: hub,
     review: existsSync(reviewFile) ? shownPath(reviewFile, root) : null,
     drawings,
+    measured,
   })
-  const { skeleton, placed } = inStoryboard(facts, drawingSvgs(drawings))
+  const measuredReads = [measured.drawn.shared, measured.drawn.a, measured.drawn.b].flatMap((d) => d?.reads ?? [])
+  const { skeleton, placed } = inStoryboard(facts, drawingSvgs([...drawings, ...measuredReads]))
   const cards = inCards(facts, skeleton, placed)
   mkdirSync(out, { recursive: true })
   inWriteJson(join(out, 'facts.json'), facts)

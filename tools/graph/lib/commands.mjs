@@ -21,13 +21,14 @@ import { parseDelta } from './data/delta.mjs'
 import { readRefines, groupingFor } from './data/check.mjs'
 import { docRoots } from './docs.mjs'
 import { loadIndex } from './arch.mjs'
-import { archScope, archImpact, archLines, archDeltaStates, archDeltaLines } from './arch-change.mjs'
+import { archScope, archImpact, archLines, archDeltaStates, archDeltaLines, diffDiagrams } from './arch-change.mjs'
+import { measuredDelta } from './measured.mjs'
 import { changeImpact, readDiff } from './change.mjs'
 import { diffModels } from './data/diff.mjs'
 import { overview } from './overview.mjs'
 import { routesTool } from './route-graph.mjs'
 import { configAnswer, configDeclPaths } from './config.mjs'
-import { Graph, sql, baseText, FOOTER, DATA_FOOTER, CHANGES_FOOTER, DELTA_FOOTER, ARCH_CHANGES_FOOTER, ARCH_DELTA_FOOTER } from './query.mjs'
+import { Graph, sql, clean, baseText, FOOTER, DATA_FOOTER, CHANGES_FOOTER, DELTA_FOOTER, ARCH_CHANGES_FOOTER, ARCH_DELTA_FOOTER } from './query.mjs'
 import { currentFlows, flowsAt, diffFlows, flowsDeltaStates, flowsDeltaLines } from './flows-change.mjs'
 import { branchReach, reachDeltaStates, reachDeltaLines } from './reach-change.mjs'
 
@@ -219,8 +220,8 @@ export const TOOLS = [
   },
   {
     name: 'graph_changes',
-    description: 'The data model of this branch against its base, element by element: stores, tables, columns, keys, indexes and foreign keys added, removed or modified (before → after), each with the path:line that declares it on its side, a key-value table\'s item fields too (`<table>.<field path>`, what each bound type stores there), and possible renames (a removed and an added element of the same shape), flagged and never decided. The base is read through git at its commit, nothing checked out: `base` when given, else baseBranch in grimoire.config.json, else the branch the index is based on, else main, compared at its merge base with HEAD. The branch side is the working tree as indexed. With `delta` (a design\'s docs/specs/<date>-<topic>.delta.json): each change it proposes with its state against the code (planned and built, pending, built differently: planned → built), its acknowledgement (acknowledged, stale once edited since, or not), then the branch\'s changes no change of the delta covers (unplanned), and a summary. The architecture follows, when the project saves diagrams (docs/architecture/*.architecture.json) or the delta proposes architecture changes: the diagrams against the base (components, connections, boundaries added, removed or modified), the check\'s findings on this index and not on the base checkout\'s (a new link no line draws, a module no component covers, a new external service by import, a drawn line the code no longer shows; with no base checkout index, only the diagram files are compared and it says so), and with `delta` each architecture change\'s state against the diagrams and the impact no change covers (unplanned). `repo` leaves the architecture out.',
-    params: { base: { type: 'string', description: 'A branch, tag or commit to compare against (default: baseBranch, else the base branch, else main).' }, delta: { type: 'string', description: 'A design\'s delta beside the specs, as a path relative to the project root: docs/specs/<date>-<topic>.delta.json (or <repo folder>/docs/specs/… for a repository\'s own). Only such a file is read.' }, repo: repoParam, checkout: { type: 'array', items: { type: 'string' }, description: 'Read a repository from another checkout than grimoire.config.json names, such as the worktree its branch lives in: `<repo>=<dir>`, one per repository. Its index is kept apart from the hub\'s, and the answer opens with each checkout read, its branch and head.' } },
+    description: 'The data model of this branch against its base, element by element: stores, tables, columns, keys, indexes and foreign keys added, removed or modified (before → after), each with the path:line that declares it on its side, a key-value table\'s item fields too (`<table>.<field path>`, what each bound type stores there), and possible renames (a removed and an added element of the same shape), flagged and never decided. The base is read through git at its commit, nothing checked out: `base` when given, else baseBranch in grimoire.config.json, else the branch the index is based on, else main, compared at its merge base with HEAD. The branch side is the working tree as indexed. With `delta` (a design\'s docs/specs/<date>-<topic>.delta.json): each change it proposes with its state against the code (planned and built, pending, built differently: planned → built), its acknowledgement (acknowledged, stale once edited since, or not), then the branch\'s changes no change of the delta covers (unplanned), and a summary. The architecture follows, when the project saves diagrams (docs/architecture/*.architecture.json) or the delta proposes architecture changes: the diagrams against the base (components, connections, boundaries added, removed or modified), the check\'s findings on this index and not on the base checkout\'s (a new link no line draws, a module no component covers, a new external service by import, a drawn line the code no longer shows; with no base checkout index, only the diagram files are compared and it says so), and with `delta` each architecture change\'s state against the diagrams and the impact no change covers (unplanned). `repo` leaves the architecture out. With `json`, the same changes come back as a delta of their own (lib/measured.mjs): every change with origin "measured", the data model\'s, the diagrams\' and the user flows maps\' against the base, and `measured` naming the base and what the delta\'s words cannot state. That is how a prototype variant\'s delta is measured from its branch.',
+    params: { base: { type: 'string', description: 'A branch, tag or commit to compare against (default: baseBranch, else the base branch, else main).' }, delta: { type: 'string', description: 'A design\'s delta beside the specs, as a path relative to the project root: docs/specs/<date>-<topic>.delta.json (or <repo folder>/docs/specs/… for a repository\'s own). Only such a file is read.' }, repo: repoParam, checkout: { type: 'array', items: { type: 'string' }, description: 'Read a repository from another checkout than grimoire.config.json names, such as the worktree its branch lives in: `<repo>=<dir>`, one per repository. Its index is kept apart from the hub\'s, and the answer opens with each checkout read, its branch and head.' }, json: { type: 'boolean', default: false, description: 'Answer with the branch\'s changes as a delta (JSON, origin "measured"), not as text. Takes no delta.' }, spec: { type: 'string', description: 'With json: the spec the measured delta belongs to, as its `spec` (default: "measured against <base>").' } },
     run: async (g, a, ctx) => {
       const base = resolveBase(ctx.project, { explicit: a.base || null, repo: a.repo || null })
       // the refine files' equivalences group both sides alike (a diff compares the code), and their
@@ -260,6 +261,27 @@ export const TOOLS = [
         const branch = base.error ? null : branchReach(g, ctx.project, base)
         return `\n\n${reachDeltaLines(reachDeltaStates(delta.reach, branch), { against: !!branch }).join('\n')}`
       }
+      // the JSON form: the branch's changes as a delta of their own (measured.mjs), with no delta given
+      if (a.json) {
+        if (a.delta) throw new Error('json measures the branch against its base: it takes no delta')
+        if (base.error) throw new Error(base.error)
+        const lone = base.repos.filter((r) => r.noMergeBase).map((r) => r.name)
+        if (lone.length) throw new Error(`${base.ref} and HEAD have no merge base in ${lone.join(', ')} (an orphan branch, or a shallow clone: fetch its history): a measured delta needs one`)
+        const at = await modelAt(ctx.project, base, eq)
+        const diff = clean(diffModels(at.model, g.currentModel(base.repos.map((r) => r.name), eq)))
+        const notes = at.failed.map((f) => ({ part: 'data', target: `${f.repo}:${f.key}`, why: `at the base, ${f.extractor} failed: ${f.error}` }))
+        let diagrams = null, flows = null
+        if (a.repo) notes.push({ part: 'architecture', target: '', why: 'repo was given: the diagrams and the user flows maps span the repositories' })
+        else {
+          const scope = archScope(ctx.project, base)
+          if (scope.at.why) { if (scope.current.length) notes.push({ part: 'architecture', target: '', why: `the diagrams at the base: ${scope.at.why}` }) } else diagrams = diffDiagrams(scope.at.list, scope.current)
+          const fat = flowsAt(ctx.project, base), current = currentFlows(ctx.project)
+          if (fat.list) flows = { before: fat.list, after: current }
+          else if (current.length) notes.push({ part: 'flows', target: '', why: `the maps at the base: ${fat.why}` })
+        }
+        const spec = a.spec ? String(a.spec) : `measured against ${base.ref}`
+        return JSON.stringify(clean(measuredDelta({ spec, base, diff, diagrams, flows, notes })), null, 2)
+      }
       if (!a.delta) {
         if (base.error) throw new Error(base.error)
         return g.changes(base, await modelAt(ctx.project, base, eq), eq) + refined() + await arch(null) + flows(null)
@@ -267,6 +289,7 @@ export const TOOLS = [
       const file = confinedDelta(ctx.project, String(a.delta))
       if (base.error && a.base) throw new Error(base.error)
       const { delta } = parseDelta(file.text)
+      if (delta && delta.measured !== undefined) throw new Error(`${String(a.delta)} is a measured delta (graph changes --json): it states what a branch holds, not a design to check a branch against`)
       return g.delta(file, base.error ? { why: base.error } : { base, at: await modelAt(ctx.project, base, eq) }, a.repo || null, eq) + refined() + (delta ? await arch(delta) + flows(delta) + reach(delta) : '')
     },
     footer: CHANGES_FOOTER,
@@ -394,7 +417,10 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
   const own = tool.params.checkout ? parseCheckouts(args.checkout) : null
   if (own && checkouts) throw badCheckout('checkout given twice, by the caller and as the tool\'s argument: give it once')
   const project = loadProject(root, { checkouts: checkouts || own })
-  if (!project.enabled) return 'The code graph is disabled for this project (grimoire.config.json: graph.enabled = false). Use Grep/Glob/Read.'
+  // the JSON form answers JSON or fails: a sentence in its place would be read as the answer
+  const json = name === 'graph_changes' && args.json === true
+  const say = (text) => { if (json) throw new Error(text); return text }
+  if (!project.enabled) return say('The code graph is disabled for this project (grimoire.config.json: graph.enabled = false). Use Grep/Glob/Read.')
   const moved = project.checkouts.length > 0
   const isNew = moved && !existsSync(project.dbPath)
   checkouts = moved ? Object.fromEntries(project.checkouts.map((c) => [c.name, c.abs])) : null
@@ -412,7 +438,7 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
   // a set's index missing here was never built (its seed found nothing); one that was there and is gone is openIndex's
   if (!existsSync(project.dbPath) && (!moved || isNew)) {
     dropUnbuilt(project) // the folder markUsed made for a set nothing seeded
-    return 'The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).'
+    return say('The code graph has not been built for this project yet: call graph_index first (or answer with Grep/Glob/Read).')
   }
   if (moved) {
     markUsed(project)
@@ -430,6 +456,9 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
     lastFresh.set(project.dbPath, Date.now())
     if (Object.keys(stale).length) {
       const r = await runIndex(project.root, { checkouts, onLog: log })
+      // the JSON form is a measure: never taken from a stale index
+      if (json && r.error) throw new Error(`the index could not be refreshed (${r.error}): a measured delta is never read from a stale index`)
+      if (json && r.busy) throw new Error('another index of this project is running: measure again once it has finished, since a measured delta is never read from a stale index')
       if (r.error) note += `(refresh failed, answering from the previous index: ${r.error})\n`
       else if (r.busy) note += '(another index is running; answering from the previous index)\n'
     }
@@ -441,6 +470,7 @@ export async function call(name, args = {}, { root, checkouts = null, log = () =
     const fresh = name === 'graph_status' ? staleness(project, db) : null
     const ctx = { fresh, project, arch: false }
     const text = await tool.run(g, args, ctx)
+    if (json) { if (note) log(note.trim()); return text }
     const footer = name === 'graph_changes' ? (args.delta ? (ctx.arch ? ARCH_DELTA_FOOTER : DELTA_FOOTER) : ctx.arch ? ARCH_CHANGES_FOOTER : CHANGES_FOOTER) : tool.footer || FOOTER
     return `${own && moved ? checkoutLines(project) : ''}${note}${text}\n\n${footer}`
   } finally { db.close() }
