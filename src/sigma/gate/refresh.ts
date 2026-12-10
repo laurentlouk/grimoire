@@ -20,7 +20,7 @@
 //     state the baseline never captured, and one no file is tied to keeps its capture, with a note
 //     (against.ts, selectionNotes). A capture of this code that stopped is resumed, and one that
 //     stops is resumed once (resume.ts).
-//  4. The board is built (without a Changed view or other PRs: it is main's) and recorded as the
+//  4. The board is built (without a recapture's record or other PRs: it is main's) and recorded as the
 //     baseline (baseline.ts), which refuses it unless it is the ref's HEAD, clean.
 //  5. The safety net of "commit the canvas?" (spec D6), for each app refreshed or already current:
 //     its canvas (`sigma/design/<app>/`, once `sigma init` wrote it) is drawn again from main's
@@ -111,7 +111,7 @@ async function refreshApp(app: HubApp, baseline: Baseline, to: string, hub: { hu
   const version = await codeVersionOf(app, hub.hub)
   const resume = resumes(app, version.versionKey)
   const at = now().toISOString()
-  // main's board, not a PR's: no Changed view, no other PRs.
+  // main's board, not a PR's: no record of before and after, no other PRs.
   rmSync(recaptureRecordFile(app.captureDir), { force: true })
   rmSync(path.join(app.captureDir, 'others.json'), { force: true })
   let entry: RefreshedApp

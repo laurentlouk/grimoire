@@ -10,13 +10,13 @@
 //     BLOCKED, naming the holder.
 //  3. Per app, against main's baseline (baseline.ts) when there is one: the capture folder is reset
 //     to the baseline and only what the PR reaches is captured again (against.ts, recapture.ts), so
-//     the Changed view is the PR against main. Files added, deleted and renamed go through the same
+//     the record is the PR against main. Files added, deleted and renamed go through the same
 //     reach as modified ones: a new story is captured as new, a state whose story or route is gone
 //     is dropped, and a file that reaches no rendered state (a test, a doc) is ignored. Only when
 //     reach cannot decide (a changed file no state reaches that may still change what renders:
 //     package.json, a Babel config, an image) is the PR captured whole, compared with the baseline
-//     state by state, with a note saying why. Without a baseline it is captured whole, and the
-//     board has no Changed view. A capture of this code that stopped here is resumed, and one that
+//     state by state, with a note saying why. Without a baseline it is captured whole, with no
+//     record of before and after. A capture of this code that stopped here is resumed, and one that
 //     stops is resumed once before the gate fails (resume.ts).
 //     A state changed when its tree hash differs from the one the baseline recorded (canvas/hash.ts),
 //     never its pixels (spec D1). The baseline keeps no picture: the PR's pictures and clips land in
@@ -206,7 +206,7 @@ async function gateApp(app: HubApp, hubDir: string, out: string, design: string,
     await runHubBuild({ hub: hubDir, only: [app.name], log, others })
   } else {
     report.apps.push({ name: app.name, mode: 'whole' })
-    if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)`)
+    if (baseline === null) report.notes.push(`${app.name}: no baseline: captured whole, with no before and after (record one with sigma baseline on main)`)
     else if (against?.files === null) report.notes.push(`${app.name}: git cannot compare with the baseline's commit ${baseline.info.commit.slice(0, 7)}: captured whole`)
     else if (against !== null && against.mode === 'whole') report.notes.push(`${app.name}: the PR changes ${someFiles(against.unaccounted)}, which no captured state is known to reach and which may still change what renders: captured whole`)
     log(`${app.name}: capturing it whole${resume ? ', resuming the capture of this code that stopped' : ''}`)

@@ -136,7 +136,7 @@ function writeFixtureCapture(dir) {
   return manifest
 }
 
-test('sigma build writes the board of a capture: the page with the project settings, the catalog, the story data, the crops', { skip: NEEDS_DEPS }, () => {
+test('sigma build writes the board of a capture: the page with the project settings, the catalog, the story data, and no crops or screens view', { skip: NEEDS_DEPS }, () => {
   const dir = temp()
   writeFixtureCapture(dir)
   const site = { title: 'Acme board', sampleText: 'Acme', storiesDir: 'stories/', assetFolders: [{ folder: 'coin', label: 'Coins' }] }
@@ -145,7 +145,7 @@ test('sigma build writes the board of a capture: the page with the project setti
   const r = run(['build', dir, '--app', FIXTURE_APP, '--config', configFile])
   assert.equal(r.stderr, '')
   assert.equal(r.status, 0)
-  assert.equal(r.stdout, `crops: 1 written, 0 already there, ${(readFileSync(path.join(dir, 'site', 'crops', readdirSync(path.join(dir, 'site', 'crops'))[0])).length / 1e6).toFixed(1)} MB\n${path.join(dir, 'site', 'index.html')}\n`)
+  assert.equal(r.stdout, `${path.join(dir, 'site', 'index.html')}\n`)
 
   assert.equal(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), sigma.indexHtml({ ...site, rem: 14, app: path.basename(dir) }))
   const catalog = JSON.parse(readFileSync(path.join(dir, 'site', 'data', 'catalog.json'), 'utf8'))
@@ -155,14 +155,13 @@ test('sigma build writes the board of a capture: the page with the project setti
   assert.deepEqual(
     pill.variants.map((v) => ({ storyId: v.storyId, captures: v.captures })),
     [
-      { storyId: 'atoms-pill--time', captures: { ios: { status: 'captured', imageHash: 'pillios', crop: { x: 0, y: 0, width: 4, height: 4, scale: 1 }, cropImage: 'crops/pillios-0x0x4x4.png' } } },
+      { storyId: 'atoms-pill--time', captures: { ios: { status: 'captured', imageHash: 'pillios' } } },
       { storyId: 'atoms-pill--xp', captures: {} },
     ],
   )
-  assert.deepEqual(readdirSync(path.join(dir, 'site')).sort(), ['assets.js', 'canvas.js', 'crops', 'data', 'design-system.js', 'index.html', 'motion.js', 'screens.js', 'site.css', 'site.js', 'tokens.js'])
+  assert.deepEqual(readdirSync(path.join(dir, 'site')).sort(), ['assets.js', 'canvas.js', 'data', 'design-system.js', 'index.html', 'motion.js', 'site.css', 'site.js', 'tokens.js'])
   assert.deepEqual(readdirSync(path.join(dir, 'site', 'data')).sort(), ['catalog.js', 'catalog.json', 'stories.js', 'story'])
   assert.deepEqual(readdirSync(path.join(dir, 'site', 'data', 'story', 'ios')), ['atoms-pill--time.js'])
-  assert.ok(existsSync(path.join(dir, 'site', 'crops', 'pillios-0x0x4x4.png')))
 })
 
 test('runBuild reads the asset snapshot and the project builders module the config names', { skip: NEEDS_DEPS }, async () => {

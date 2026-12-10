@@ -4,10 +4,11 @@
 //
 //  Reads the capture (manifest, trees, images), scans the project's components, routes, stories
 //  and tokens into the catalog, and writes `<capture>/site/`: plain static files that open from
-//  disk, the catalog at `site/data/catalog.json` for agents, and each variant's component crop
-//  under `site/crops/`. The asset view comes from the project's bucket snapshot, read from disk:
-//  a build needs no access to the bucket. A web app's capture (platform `web`) is catalogued from
-//  its pages instead of its stories (catalog/web-catalog.ts), and its tokens read from its @theme.
+//  disk, the catalog at `site/data/catalog.json` for agents. The board keeps no picture page: the
+//  app's screens and components are its canvas (`sigma init`, spec D10). The asset view comes
+//  from the project's bucket snapshot, read from disk: a build needs no access to the bucket. A
+//  web app's capture (platform `web`) is catalogued from its pages instead of its stories
+//  (catalog/web-catalog.ts), and its tokens read from its @theme.
 //
 //  With a hub, every captured app of its `sigma` block is built so, then the board of them all
 //  (generator/board.ts) is written in the block's `out` folder.
@@ -22,7 +23,7 @@ import type { AssetSnapshot, Catalog } from './catalog/types.ts'
 import { readBuildConfig, type SigmaBuildConfig } from './config.ts'
 import { loadTypeScript } from './deps.ts'
 import { writeBoard, type BoardApp } from './generator/board.ts'
-import { readCaptureManifest, readTreeOf, writeCrops, writeSite } from './generator/site.ts'
+import { readCaptureManifest, readTreeOf, writeSite } from './generator/site.ts'
 import { listOpenPrs, othersFor, type GhRunner, type ListedPrs } from './gate/others.ts'
 import { repoState } from './gate/repo.ts'
 import { readHub, type HubApp } from './hub.ts'
@@ -39,7 +40,6 @@ export type BuildResult = {
   catalog: Catalog
   /** `<capture>/site/index.html`. */
   index: string
-  crops: { written: number; existing: number; bytes: number }
 }
 
 /** What the other open PRs are, for a built catalog: the record `<capture>/others.json` holds (gate/others.ts). */
@@ -85,8 +85,7 @@ export async function runBuild({
     })
     if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
     writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
-    const crops = writeCrops(dir, catalog)
-    return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
+    return { catalog, index: path.join(dir, 'site', 'index.html') }
   }
   const toolchain = loadToolchain(root)
   const assets = config.assets
@@ -102,8 +101,7 @@ export async function runBuild({
   })
   if (othersOf !== undefined) writeOthers(dir, await othersOf(catalog))
   writeSite(dir, catalog, { settings, app: { root, assetsDir: config.tokens.assetsDir, skipAtRoot: config.skipAtRoot } })
-  const crops = writeCrops(dir, catalog)
-  return { catalog, index: path.join(dir, 'site', 'index.html'), crops }
+  return { catalog, index: path.join(dir, 'site', 'index.html') }
 }
 
 /**
@@ -119,9 +117,6 @@ export async function catalogFromCode(app: HubApp, config: SigmaBuildConfig): Pr
   }
   return buildCatalog({ root: app.root, layout: config, toolchain: loadToolchain(app.root), manifest, treeOf: readTreeOf(dir) })
 }
-
-/** A recapture record a gate wrote against main's baseline (recapture.ts `baseline`). */
-const isGatedRecord = (value: unknown): boolean => typeof value === 'object' && value !== null && typeof (value as Record<string, unknown>)['baseline'] === 'object' && (value as Record<string, unknown>)['baseline'] !== null
 
 const writeOthers = (dir: string, record: unknown): void => writeFileSync(path.join(dir, 'others.json'), `${JSON.stringify(record, null, 2)}\n`)
 
@@ -182,7 +177,6 @@ export async function runHubBuild({ hub: hubDir, only, log = () => {}, others }:
             ...(others === undefined ? {} : { othersOf: othersOfApp(app, others, listedByRepo) }),
           })
     const manifest = readCaptureManifest(app.captureDir)
-    const recaptureFile = path.join(app.captureDir, 'recaptures', 'latest.json')
     apps.push({ name: app.name, index })
     shown.push({
       name: app.name,
@@ -191,8 +185,6 @@ export async function runHubBuild({ hub: hubDir, only, log = () => {}, others }:
       site: path.relative(hub.out, index).split(path.sep).join('/'),
       catalog,
       states: manifest.stories.filter((story) => story.status === 'captured').length,
-      changed: existsSync(recaptureFile),
-      pr: existsSync(recaptureFile) && isGatedRecord(JSON.parse(readFileSync(recaptureFile, 'utf8'))),
     })
   }
   if (shown.length === 0) {

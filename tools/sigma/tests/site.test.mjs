@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { catalogOf, FIXTURE_APP, FIXTURE_MANIFEST, NEEDS_DEPS, openSite, SCREENS_APP, SCREENS_MANIFEST, sigma, SITE_SETTINGS, texts } from './support.mjs'
+import { catalogOf, FIXTURE_APP, FIXTURE_MANIFEST, NEEDS_DEPS, openSite, sigma, SITE_SETTINGS, texts } from './support.mjs'
 
 const { indexHtml, storyDataScript, writeSite } = sigma
 
@@ -56,7 +56,7 @@ const CATALOG = {
       variants: [
         {
           storyId: 'atoms-pill--time', name: 'Time', exportName: 'Time', storyFile: '.storybook/stories/atoms/pill.stories.tsx', args: {},
-          captures: { ios: { status: 'captured', imageHash: 'h1', crop: null, cropImage: null } },
+          captures: { ios: { status: 'captured', imageHash: 'h1' } },
         },
       ],
       hasStory: true, composes: [], usedBy: [], tokens: { classes: [], styles: [], colors: [] },
@@ -86,7 +86,6 @@ const expectedIndex = (settings) => `<!doctype html>
 <script src="canvas.js"></script>
 <script src="tokens.js"></script>
 <script src="design-system.js"></script>
-<script src="screens.js"></script>
 <script src="assets.js"></script>
 <script src="site.js"></script>
 </body>
@@ -125,7 +124,6 @@ test('writeSite writes the page, the story index and one data file per captured 
     'design-system.js',
     'index.html',
     'motion.js',
-    'screens.js',
     'site.css',
     'site.js',
     'tokens.js',
@@ -152,6 +150,20 @@ test('writeSite writes the page, the story index and one data file per captured 
   assert.ok(story.includes('"label":"design-canvas-root"'))
   assert.ok(!story.includes('</script>'))
   assert.equal(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), expectedIndex(SITE_SETTINGS))
+})
+
+test('writeSite over a site an older Sigma built removes its retired picture pages: the crops, the screens and Changed views and their data', () => {
+  const dir = fixture()
+  const old = ['crops/pillios-0x0x4x4.png', 'screens.js', 'changed.js', 'data/changed.js']
+  for (const file of old) {
+    mkdirSync(path.dirname(path.join(dir, 'site', file)), { recursive: true })
+    writeFileSync(path.join(dir, 'site', file), 'old')
+  }
+  writeSite(dir, CATALOG, { settings: SITE_SETTINGS })
+  const files = listFiles(path.join(dir, 'site'))
+  assert.deepEqual(old.filter((file) => files.includes(file)), [])
+  assert.equal(files.some((file) => file.startsWith('crops')), false)
+  assert.ok(files.includes('index.html'))
 })
 
 test("a story's data names where each owner component is declared, the catalog's file first, so the panel can say file:line", () => {
@@ -241,10 +253,4 @@ test("the views say what the build config's site settings say: the title, the as
   assert.ok(
     texts(orphan.querySelectorAll('.ds-panel p.muted')).includes('No story. A new variant enters the design system as a story in src/stories and shows here after the next capture.'),
   )
-
-  const screens = catalogOf({ root: SCREENS_APP, manifest: SCREENS_MANIFEST })
-  const screen = openSite(screens, SCREENS_MANIFEST, `#/screens?focus=${encodeURIComponent('app/(app)/notifications.tsx')}&panel=1`, settings)
-  assert.deepEqual(texts(screen.querySelectorAll('.ds-panel p.muted')), [
-    'No story renders this screen yet. A screen enters the canvas as a story in src/stories that renders it, and shows here after the next capture.',
-  ])
 })

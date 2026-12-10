@@ -25,8 +25,6 @@ const APPS = [
     site: 'mobile/site/index.html',
     catalog: { components: [component('components/button.tsx', 'Button'), component('components/card.tsx', 'Card')], screens: { screens: [{ id: 'app/index.tsx' }] } },
     states: 12,
-    changed: false,
-    pr: false,
   },
   {
     name: 'site',
@@ -35,8 +33,6 @@ const APPS = [
     site: '../site-captures/site/index.html',
     catalog: { components: [component('components/button.tsx', 'Button')], screens: { screens: [{ id: 'src/app/page.tsx' }, { id: 'src/app/about/page.tsx' }] } },
     states: 4,
-    changed: true,
-    pr: false,
   },
 ]
 
@@ -44,8 +40,8 @@ test("the board's index keys every component by app and source file, so two apps
   assert.deepEqual(sigma.boardIndex(APPS), {
     version: 1,
     apps: [
-      { name: 'mobile', kind: 'react-native', platforms: ['ios', 'android'], site: 'mobile/site/index.html', catalog: 'mobile/site/data/catalog.json', states: 12, components: 2, screens: 1, changed: false, pr: false },
-      { name: 'site', kind: 'web-next', platforms: ['web'], site: '../site-captures/site/index.html', catalog: '../site-captures/site/data/catalog.json', states: 4, components: 1, screens: 2, changed: true, pr: false },
+      { name: 'mobile', kind: 'react-native', platforms: ['ios', 'android'], site: 'mobile/site/index.html', catalog: 'mobile/site/data/catalog.json', states: 12, components: 2, screens: 1 },
+      { name: 'site', kind: 'web-next', platforms: ['web'], site: '../site-captures/site/index.html', catalog: '../site-captures/site/data/catalog.json', states: 4, components: 1, screens: 2 },
     ],
     components: [
       { key: 'mobile:components/button.tsx#Button', app: 'mobile', name: 'Button', file: 'components/button.tsx' },
@@ -65,7 +61,7 @@ const openBoard = (hash) => {
   return dom.window
 }
 
-test('the board opens on the first app’s screens, one tab per app and one link per section', { skip: NEEDS_DEPS }, () => {
+test('the board opens on the first app’s design system, one tab per app and one link per section', { skip: NEEDS_DEPS }, () => {
   const win = openBoard('')
   const doc = win.document
   assert.equal(doc.querySelector('title').textContent, 'Acme · Sigma')
@@ -74,31 +70,34 @@ test('the board opens on the first app’s screens, one tab per app and one link
     ['site Web', 'false'],
   ])
   assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => [node.textContent, node.getAttribute('href'), node.getAttribute('aria-current')]), [
-    ['Screens', '#/mobile/screens', 'page'],
-    ['Design system', '#/mobile/design-system', null],
+    ['Design system', '#/mobile/design-system', 'page'],
     ['Assets', '#/mobile/assets', null],
   ])
-  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/screens')
+  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/design-system')
 })
 
 test("switching app or section points the frame at that app's board, and the address keeps it", { skip: NEEDS_DEPS }, () => {
   const win = openBoard('#/site/design-system')
   const doc = win.document
   assert.equal(doc.querySelector('iframe').getAttribute('src'), '../site-captures/site/index.html#/design-system')
-  // A recaptured app has a Changed section; the other has none.
-  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => node.textContent), ['Screens', 'Design system', 'Assets', 'Changed'])
+  // Every app has the same two sections: no Screens or Changed section, a recaptured app's neither.
+  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => node.textContent), ['Design system', 'Assets'])
   assert.deepEqual([...doc.querySelectorAll('.board-apps button')].map((node) => node.getAttribute('aria-selected')), ['false', 'true'])
   doc.querySelector('.board-apps button').dispatchEvent(new win.MouseEvent('click', { bubbles: true }))
   assert.equal(win.location.hash, '#/mobile/design-system')
   win.dispatchEvent(new win.HashChangeEvent('hashchange'))
   assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/design-system')
-  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => node.textContent), ['Screens', 'Design system', 'Assets'])
+  assert.deepEqual([...doc.querySelectorAll('.board-views a')].map((node) => node.textContent), ['Design system', 'Assets'])
+  // The retired sections' old addresses, and an unknown app, land on a design system.
   win.location.hash = '#/mobile/changed'
   win.dispatchEvent(new win.HashChangeEvent('hashchange'))
-  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/screens')
-  win.location.hash = '#/nobody/screens'
+  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/design-system')
+  win.location.hash = '#/site/screens'
   win.dispatchEvent(new win.HashChangeEvent('hashchange'))
-  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/screens')
+  assert.equal(doc.querySelector('iframe').getAttribute('src'), '../site-captures/site/index.html#/design-system')
+  win.location.hash = '#/nobody/assets'
+  win.dispatchEvent(new win.HashChangeEvent('hashchange'))
+  assert.equal(doc.querySelector('iframe').getAttribute('src'), 'mobile/site/index.html#/design-system')
 })
 
 /** A capture of one story of the fixture app, in `dir`. */

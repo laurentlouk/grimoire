@@ -4,8 +4,8 @@
 //
 //  `sigma build --hub` builds each app's board where it always lives (`<capture>/site/`), then
 //  writes, in the hub's `out` folder:
-//  - `index.html`: one tab per app and one link per section (screens, design system, assets),
-//    showing that app's board in a frame. Static, opens from disk.
+//  - `index.html`: one tab per app and one link per section (design system, assets), showing that
+//    app's board in a frame. Static, opens from disk. The app's screens are its canvas (spec D10).
 //  - `board.js`: the page's script.
 //  - `board.json`: for agents, every app (its board, its catalog) and every component keyed by app
 //    and source file (`<app>:<file>#<export>`), so two apps' same-named components never merge.
@@ -24,15 +24,11 @@ export type BoardApp = {
   catalog: { components: { id: string; name: string; file: string }[]; screens: { screens: unknown[] } }
   /** Captured states. */
   states: number
-  /** Whether it was recaptured: its board has a Changed view. */
-  changed: boolean
-  /** Whether that Changed view is a PR's, against main's baseline (`sigma gate`): the board opens on it. */
-  pr: boolean
 }
 
 export type BoardIndex = {
   version: 1
-  apps: { name: string; kind: string; platforms: Platform[]; site: string; catalog: string; states: number; components: number; screens: number; changed: boolean; pr: boolean }[]
+  apps: { name: string; kind: string; platforms: Platform[]; site: string; catalog: string; states: number; components: number; screens: number }[]
   components: { key: string; app: string; name: string; file: string }[]
 }
 
@@ -48,8 +44,6 @@ export const boardIndex = (apps: readonly BoardApp[]): BoardIndex => ({
     states: app.states,
     components: app.catalog.components.length,
     screens: app.catalog.screens.screens.length,
-    changed: app.changed,
-    pr: app.pr,
   })),
   components: apps.flatMap((app) => app.catalog.components.map((component) => ({ key: `${app.name}:${component.id}`, app: app.name, name: component.name, file: component.file }))),
 })
@@ -79,7 +73,7 @@ iframe { flex: 1; width: 100%; border: 0; }
 </style>
 </head>
 <body>
-<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site, changed: app.changed, pr: app.pr })) }).replace(/</g, '\\u003c')};</script>
+<script>window.SIGMA_BOARD=${JSON.stringify({ title, apps: index.apps.map((app) => ({ name: app.name, platforms: app.platforms, site: app.site })) }).replace(/</g, '\\u003c')};</script>
 <script src="board.js"></script>
 </body>
 </html>

@@ -226,6 +226,7 @@ Before writing an artboard, read the type's own rules: `list_types` finds the De
    - Fill each one: `node <plugin root>/scripts/design.mjs today <folder> --hub <hub> --app <app> --state <id> --changed Main.dc.html`.
    - It copies the state's artboard and installs the app's design system under `ds/<folder>/`, with its record in `canvas.json`. It records the copy's source and the state's tree hash in `design.json`. It creates the folder when it is new.
    - `--changed` starts the changed artboard as a second copy of today. Name the first one `Main.dc.html`. For a second state, name its copy after the screen.
+   - The copy keeps each element's `data-sigma-ref`. Those references name the app's main capture, so they still resolve with `sigma_resolve` to the code as it is today.
    - Never edit a `today` artboard by hand. When `check --hub` says it is stale, run `today` again.
    - When `today` says to run `sigma init`, the app has no canvas yet. Run it as the sigma skill says, or draw no `today` artboard and say why in a note on the canvas.
    - With no Sigma in the project, there is no `today` artboard. A note on the canvas says why.

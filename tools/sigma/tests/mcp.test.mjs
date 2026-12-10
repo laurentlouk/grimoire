@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FIXTURE_APP, NEEDS_DEPS, fixtureConfig, sigma, story, testPng } from './support.mjs'
+import { init, initApp, initCapture, initHub, renderValsOf } from './canvas-support.mjs'
 
 const MCP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'mcp.mjs')
 
@@ -132,6 +133,9 @@ describe('the sigma MCP server', { skip: NEEDS_DEPS }, () => {
         style: { paddingHorizontal: 8, borderRadius: 999, backgroundColor: '#ff0000' },
         children: ['Text:RCTText "Time"'],
       },
+      // No sigma init yet: no canvas draws it, and the answer says why.
+      canvas: null,
+      canvasNote: 'no app canvas yet: sigma init writes it',
       crop: { file: cropFile, pixels: { left: 2, top: 2, width: 4, height: 2 } },
     })
     assert.equal(result.content[1].type, 'image')
@@ -218,6 +222,80 @@ describe('the sigma MCP server', { skip: NEEDS_DEPS }, () => {
     assert.deepEqual(Object.keys(lines[0]), ['ts', 'tool', 'ok', 'ms'])
     assert.ok(lines.some((line) => line.tool === 'sigma_resolve' && line.ok === false))
   })
+})
+
+/** Every `sigma://` reference an artboard or preview carries: its elements' attributes and the boxes its script's values draw. */
+const refsIn = (html) => {
+  const unescape = (text) => text.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  const attributes = [...html.matchAll(/ data-sigma-ref="([^"]*)"/g)].map((match) => unescape(match[1]))
+  const values = [...renderValsOf(html).matchAll(/"r":"((?:[^"\\]|\\.)*)"/g)].map((match) => JSON.parse(`"${match[1]}"`))
+  return { attributes, values }
+}
+
+test('a reference copied from a canvas element resolves to the component that draws it and its file:line, and names where the canvas draws it', { skip: NEEDS_DEPS }, async () => {
+  const app = initApp()
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, []))
+  const design = path.join(hub, 'sigma', 'design', 'mobile')
+  const home = 'sigma://mobile/ios/screens-home--default#'
+  const artboard = readFileSync(path.join(design, 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
+  // Each element of the screen carries its reference: the elements as markup, the boxes a component draws in the script's values.
+  assert.deepEqual(refsIn(artboard), {
+    // An instance's reference is on its wrapper only, never again on the box or text it starts with.
+    attributes: [`${home}Home:RCTView`, `${home}Home:RCTView/Feed:RCTView`, `${home}Home:RCTView/RCTSwitch`, `${home}Home:RCTView/Pill:RCTView`, `${home}Home:RCTView/Pill:RCTView/Text:RCTText`],
+    values: [`${home}Home:RCTView/Feed:RCTView/RCTImageView`],
+  })
+  // A component's preview in the Design System carries its story's references.
+  const preview = readFileSync(path.join(design, 'system', 'project', 'components', 'Pill', 'preview.html'), 'utf8')
+  assert.deepEqual([...new Set([...preview.matchAll(/ data-sigma-ref="([^"]*)"/g), ...preview.matchAll(/"r":"([^"]*)"/g)].map((match) => match[1]))].sort(), ['sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView', 'sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView/Text:RCTText'])
+  // The bundle a design mounts with no frame names no state.
+  assert.equal(readFileSync(path.join(design, 'system', 'project', 'components', 'bundle.js'), 'utf8').includes('sigma://'), false)
+
+  const server = startServer(hub)
+  try {
+    const resolve = async (ref) => {
+      const result = await server.call('sigma_resolve', { ref, crop: false })
+      assert.equal(result.isError, undefined, result.content[0].text)
+      return JSON.parse(result.content[0].text)
+    }
+    const canvas = { folder: design, file: 'screens/project/screens-home--default.dc.html' }
+    const text = await resolve(`${home}Home:RCTView/Pill:RCTView/Text:RCTText`)
+    assert.deepEqual([text.component, text.element.text, text.canvas], [{ name: 'Text', at: 'components/atoms/text/text.tsx:8', catalogId: null }, 'home 12', canvas])
+    const pill = await resolve(`${home}Home:RCTView/Pill:RCTView`)
+    assert.deepEqual([pill.component, pill.element.type, pill.canvas], [{ name: 'Pill', at: 'components/atoms/pill/pill.tsx:14', catalogId: null }, 'RCTView', canvas])
+    // Every reference the artboard carries resolves to an element of the captured tree.
+    const all = refsIn(artboard)
+    for (const ref of [...all.attributes, ...all.values]) assert.equal((await resolve(ref)).element.path, ref.slice(home.length))
+    // A component's story resolves to the system's preview of that component.
+    const story = await resolve('sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView')
+    assert.deepEqual([story.component.name, story.canvas, story.canvasNote], ['Pill', { folder: design, file: 'system/project/components/Pill/preview.html', component: 'Pill', variant: 'Time' }, null])
+
+    // The canvas is extra: a sigma.json of another platform, or one that cannot be read, gives none, and says why.
+    const sidecar = path.join(design, 'sigma.json')
+    const kept = readFileSync(sidecar, 'utf8')
+    writeFileSync(sidecar, JSON.stringify({ ...JSON.parse(kept), platform: 'android' }))
+    const other = await resolve(`${home}Home:RCTView/Pill:RCTView`)
+    assert.deepEqual([other.component.name, other.canvas, other.canvasNote], ['Pill', null, 'the canvas is drawn from android'])
+    writeFileSync(sidecar, '{ not json')
+    const corrupt = await resolve(`${home}Home:RCTView/Pill:RCTView`)
+    assert.deepEqual([corrupt.component.name, corrupt.canvas], ['Pill', null])
+    assert.match(corrupt.canvasNote, /^sigma\.json could not be read: /)
+    // A sigma.json that lacks the state, or names no artboard or no component for it, gives none too.
+    const states = JSON.parse(kept).states
+    const withStates = (edit) => writeFileSync(sidecar, JSON.stringify({ ...JSON.parse(kept), states: edit(states.map((state) => ({ ...state }))) }))
+    const noteOf = async (ref) => {
+      const answer = await resolve(ref)
+      return [answer.canvas, answer.canvasNote]
+    }
+    withStates((all) => all.filter((state) => state.id !== 'screens-home--default'))
+    assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas does not hold screens-home--default: run sigma init again'])
+    withStates((all) => all.map((state) => (state.id === 'screens-home--default' ? { ...state, artboard: '' } : state)))
+    assert.deepEqual(await noteOf(`${home}Home:RCTView/Pill:RCTView`), [null, 'the canvas names no artboard for screens-home--default'])
+    withStates((all) => all.map((state) => (state.id === 'atoms-pill--time' ? { ...state, component: 7 } : state)))
+    assert.deepEqual(await noteOf('sigma://mobile/ios/atoms-pill--time#RCTView/Pill:RCTView'), [null, 'the canvas names no component for atoms-pill--time'])
+  } finally {
+    server.stop()
+  }
 })
 
 test('the MCP server on a hub with no sigma block says so on every tool', { skip: NEEDS_DEPS }, async () => {

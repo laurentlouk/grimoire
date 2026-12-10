@@ -1,13 +1,11 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, unlinkSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cropPixels } from '../catalog/crop.ts'
 import { texturePathIn } from '../catalog/texture-size.ts'
-import type { Catalog, Crop, Variant } from '../catalog/types.ts'
+import type { Catalog } from '../catalog/types.ts'
 import type { SigmaBuildConfig } from '../config.ts'
 import { flattenTree } from '../inspect.ts'
 import { findDeclarations } from '../sources.ts'
-import { cropRaster, decodePng, encodePng, type Raster } from '../png.ts'
 import type { CollectedTree, Manifest, ManifestStory } from '../types.ts'
 import { buildStoryIndex } from './story-index.ts'
 
@@ -27,8 +25,12 @@ export type SiteSettings = SigmaBuildConfig['site'] & {
 
 const escapeHtml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** The page: the project's title, its settings inline, then the data and the views; the other open PRs once listed, and the Changed view once the app was recaptured. */
-export const indexHtml = (settings: SiteSettings, options: { changed?: boolean; others?: boolean } = {}): string => `<!doctype html>
+/**
+ * The page: the project's title, its settings inline, then the data and the views (the design system,
+ * the assets, each state's inspect view); the other open PRs once listed. The screens and the Changed
+ * view retired: the app's canvas and the changes canvas show them (spec D10).
+ */
+export const indexHtml = (settings: SiteSettings, options: { others?: boolean } = {}): string => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -45,9 +47,8 @@ export const indexHtml = (settings: SiteSettings, options: { changed?: boolean; 
 <script src="canvas.js"></script>
 <script src="tokens.js"></script>
 <script src="design-system.js"></script>
-<script src="screens.js"></script>
 <script src="assets.js"></script>
-${options.others ? '<script src="data/others.js"></script>\n' : ''}${options.changed ? '<script src="data/changed.js"></script>\n<script src="changed.js"></script>\n' : ''}<script src="site.js"></script>
+${options.others ? '<script src="data/others.js"></script>\n' : ''}<script src="site.js"></script>
 </body>
 </html>
 `
@@ -59,58 +60,6 @@ export const readTreeOf =
   (dir: string) =>
   (story: ManifestStory): CollectedTree | null =>
     story.tree === null ? null : (JSON.parse(readFileSync(path.join(dir, story.tree), 'utf8')) as CollectedTree)
-
-/**
- * Writes the cropped screenshots the catalog names under `<dir>/site/crops/`,
- * so the canvas loads small component images, not full screens. The file
- * names hold the screenshot's hash and the rectangle: one that exists is
- * already right; ones nothing names any more are removed. Returns how many were written and their total size.
- */
-export const writeCrops = (
-  dir: string,
-  catalog: {
-    components: { variants: Pick<Variant, 'captures'>[] }[]
-  },
-): { written: number; existing: number; bytes: number } => {
-  /** Per screenshot, the crops wanted of it: file name to rectangle. */
-  const wanted = new Map<string, Map<string, Crop>>()
-  for (const component of catalog.components)
-    for (const variant of component.variants)
-      for (const capture of Object.values(variant.captures)) {
-        if (!capture.imageHash || !capture.crop || !capture.cropImage) continue
-        const forImage = wanted.get(capture.imageHash) ?? new Map<string, Crop>()
-        forImage.set(capture.cropImage, capture.crop)
-        wanted.set(capture.imageHash, forImage)
-      }
-
-  const site = path.join(dir, 'site')
-  const result = { written: 0, existing: 0, bytes: 0 }
-  for (const [hash, crops] of wanted) {
-    let raster: Raster | null = null
-    for (const [file, crop] of crops) {
-      const target = path.join(site, file)
-      if (existsSync(target)) {
-        result.existing += 1
-        result.bytes += statSync(target).size
-        continue
-      }
-      // No picture kept (main keeps none, spec D1): no crop; the board shows the element without it.
-      const picture = path.join(dir, 'images', `${hash}.png`)
-      if (raster === null && !existsSync(picture)) break
-      raster ??= decodePng(readFileSync(picture))
-      const png = encodePng(cropRaster(raster, cropPixels(crop, raster)))
-      mkdirSync(path.dirname(target), { recursive: true })
-      writeFileSync(target, png)
-      result.written += 1
-      result.bytes += png.length
-    }
-  }
-  // A crop no variant names any more (the component changed shape) goes.
-  const keep = new Set([...wanted.values()].flatMap((crops) => [...crops.keys()].map((file) => path.basename(file))))
-  const cropsDir = path.join(site, 'crops')
-  if (existsSync(cropsDir)) for (const file of readdirSync(cropsDir)) if (!keep.has(file)) unlinkSync(path.join(cropsDir, file))
-  return result
-}
 
 /** The browser side, beside the built file: `tools/sigma/site/`. */
 const SITE_SOURCE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'site')
@@ -141,14 +90,18 @@ const copyTokenAssets = (site: string, catalog: Catalog, appRoot: string, assets
   }
 }
 
+/** What the board wrote before its picture pages retired (spec D10): removed from a site built over. */
+const RETIRED_SITE_FILES = ['crops', 'screens.js', 'changed.js', 'data/changed.js']
+
 /**
  * Turns a capture folder (manifest, trees, images) into `<dir>/site/`: plain
  * static files that open from disk. The story index is one script; each
  * story's inspect data is its own script, loaded when the story is opened.
  * The catalog goes out twice: `data/catalog.json` for agents, and
- * `data/catalog.js`, the same data as a script, for the Screens and Design
- * system views (a page opened from disk cannot fetch JSON).
+ * `data/catalog.js`, the same data as a script, for the Design system view
+ * (a page opened from disk cannot fetch JSON). No picture is cut for it.
  */
+
 export const writeSite = (
   dir: string,
   catalog: Catalog,
@@ -164,21 +117,19 @@ export const writeSite = (
 ): void => {
   const manifest = readCaptureManifest(dir)
   const site = path.join(dir, 'site')
+  // A site an older Sigma built keeps its retired picture pages (spec D10) unless they go here.
+  for (const retired of RETIRED_SITE_FILES) rmSync(path.join(site, retired), { force: true, recursive: true })
 
-  // A recapture's record (recapture.ts): each state it captured again, before and after.
-  const recaptured = path.join(dir, 'recaptures', 'latest.json')
-  const changed = existsSync(recaptured)
   // The other open PRs that reach the app (gate/others.ts): badges on the states and components.
   const othersFile = path.join(dir, 'others.json')
   const others = existsSync(othersFile)
-  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { changed, others }))
+  writeSiteFile(path.join(site, 'index.html'), indexHtml(options.settings, { others }))
   if (others) writeSiteFile(path.join(site, 'data', 'others.js'), `window.SIGMA_OTHERS=${safeJson(JSON.parse(readFileSync(othersFile, 'utf8')))};\n`)
   if (options.app) copyTokenAssets(site, catalog, options.app.root, options.app.assetsDir)
-  for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'screens.js', 'assets.js', ...(changed ? ['changed.js'] : [])]) {
+  for (const asset of ['site.css', 'site.js', 'motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'assets.js']) {
     mkdirSync(site, { recursive: true })
     copyFileSync(path.join(SITE_SOURCE, asset), path.join(site, asset))
   }
-  if (changed) writeSiteFile(path.join(site, 'data', 'changed.js'), `window.SIGMA_CHANGED=${safeJson(JSON.parse(readFileSync(recaptured, 'utf8')))};\n`)
   writeSiteFile(path.join(site, 'data', 'stories.js'), `window.CANVAS_STORIES=${safeJson(buildStoryIndex(manifest))};\n`)
 
   writeSiteFile(path.join(site, 'data', 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`)

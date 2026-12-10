@@ -1,6 +1,6 @@
 // grimoire · tests for `sigma gate` (spec D12): a dirty tree refused, the machine lock, a PR captured
-// against main's baseline (only what it reaches) or whole, the board built with its Changed view and
-// the other open PRs, published, and the stamp written only for the tree the run started on.
+// against main's baseline (only what it reaches) or whole, its record of before and after, the board
+// built with the other open PRs, published, and the stamp written only for the tree the run started on.
 //   Run:  node tools/sigma/tests/gate.test.mjs
 // The capture and gh are fakes: no device, no browser, no GitHub.
 import { test } from 'node:test'
@@ -69,7 +69,7 @@ const gateOptions = (overrides) => ({
   ...overrides,
 })
 
-test('a PR on a baseline: only what it reaches is captured again, the board shows it against main, the other open PRs are badged and warned about, and the stamp is the committed tree', { skip: NEEDS_DEPS }, async () => {
+test('a PR on a baseline: only what it reaches is captured again, its record shows it against main, the other open PRs are badged and warned about, and the stamp is the committed tree', { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, out, mainCommit } = await prOnBaseline()
   const calls = []
   const ghCalls = []
@@ -77,7 +77,7 @@ test('a PR on a baseline: only what it reaches is captured again, the board show
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json'), '--only', '^(?:atoms-pill--time|molecules-toggletabs--first-active)$', '--platform', 'ios']])
   assert.deepEqual(ghCalls.map((call) => call.cwd), [git(app, 'rev-parse', '--show-toplevel')])
-  // The Changed view: against main's baseline, changed by tree hash; main's pictures are not this
+  // The record of before and after: against main's baseline, changed by tree hash; main's pictures are not this
   // feature's, so before has none, and after is the PR's picture.
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(
@@ -112,7 +112,8 @@ test('a PR on a baseline: only what it reaches is captured again, the board show
     },
   )
   assert.match(readFileSync(path.join(dir, 'site', 'index.html'), 'utf8'), /<script src="data\/others.js"><\/script>/)
-  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => [entry.name, entry.changed, entry.pr]), [['mobile', true, true]])
+  // The board of all apps has no Changed section to open on (spec D10): the record is the changes canvas's.
+  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => [entry.name, 'changed' in entry, 'pr' in entry]), [['mobile', false, false]])
   // The warning, never blocking.
   assert.deepEqual(report.warnings, [
     'warning (not blocking): mobile shares with other open PRs:\n  #12 Pill padding (https://github.example/acme/app/pull/12): states atoms-pill--time, molecules-toggletabs--first-active; components components/atoms/pill/pill.tsx#Pill, components/molecules/toggle-tabs/toggle-tabs.tsx#ToggleTabs, components/organisms/feed/feed.tsx#Feed, components/organisms/feed/feed.tsx#FeedItem\n',
@@ -178,7 +179,7 @@ test('a failed capture fails the gate: no stamp', { skip: NEEDS_DEPS }, async ()
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
 })
 
-test('without a baseline the PR is captured whole, its board has no Changed view, and it is stamped', { skip: NEEDS_DEPS }, async () => {
+test('without a baseline the PR is captured whole, with no before and after, and it is stamped', { skip: NEEDS_DEPS }, async () => {
   const app = appRepo()
   const { hub, dir, out } = hubOver(app)
   git(app, 'checkout', '-qb', 'first')
@@ -189,8 +190,8 @@ test('without a baseline the PR is captured whole, its board has no Changed view
   assert.equal(report.status, 'stamped', report.message)
   assert.deepEqual(calls, [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]])
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
-  assert.deepEqual(report.notes, ['mobile: no baseline: captured whole, and the board has no Changed view (record one with sigma baseline on main)'])
-  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => [entry.changed, entry.pr]), [[false, false]])
+  assert.deepEqual(report.notes, ['mobile: no baseline: captured whole, with no before and after (record one with sigma baseline on main)'])
+  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => ['changed' in entry, 'pr' in entry]), [[false, false]])
   assert.equal(sigma.parseStamp(readFileSync(path.join(app, '.sigma-green'), 'utf8')).tree, git(app, 'rev-parse', 'HEAD^{tree}'))
 })
 
@@ -501,7 +502,7 @@ test('changesSince and textAt read a path git would quote (a non-ASCII letter, a
   assert.deepEqual([ACCENT, QUOTE, TAB].map((file) => sigma.textAt(app, main, file)), [ACCENT, QUOTE, TAB].map((file) => `export const before = ${JSON.stringify(file)}\n`))
 })
 
-test('a story the PR deletes: its state is dropped from the board and shown gone against the baseline, and nothing is captured', { skip: NEEDS_DEPS }, async () => {
+test('a story the PR deletes: its state is dropped from the board and recorded gone against the baseline, and nothing is captured', { skip: NEEDS_DEPS }, async () => {
   const TABS_STORIES = '.storybook/stories/molecules/toggle-tabs-story.stories.tsx'
   const { app, hub, dir, out } = await prOnBaseline({ change: (root) => rmSync(path.join(root, TABS_STORIES)) })
   const calls = []
@@ -514,7 +515,8 @@ test('a story the PR deletes: its state is dropped from the board and shown gone
   // The board keeps main's Pill and no longer holds the tabs.
   assert.deepEqual(readJson(path.join(dir, 'manifest.json')).stories.map((story) => [story.id, story.image.hash]), [['atoms-pill--time', 'atoms-pill--time@main']])
   assert.deepEqual(readdirSync(path.join(dir, 'results', 'ios')), ['atoms-pill--time.json'])
-  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => [entry.name, entry.changed, entry.pr]), [['mobile', true, true]])
+  // The board of all apps has no Changed section to open on (spec D10): the record is the changes canvas's.
+  assert.deepEqual(readJson(path.join(out, 'board.json')).apps.map((entry) => [entry.name, 'changed' in entry, 'pr' in entry]), [['mobile', false, false]])
   assert.equal(sigma.parseStamp(readFileSync(path.join(app, '.sigma-green'), 'utf8')).tree, git(app, 'rev-parse', 'HEAD^{tree}'))
 })
 
@@ -553,7 +555,7 @@ test('a file the PR adds that no state reaches and that may still change what re
   assert.deepEqual(report.apps, [{ name: 'mobile', mode: 'whole' }])
   assert.deepEqual(report.notes, ['mobile: the PR changes babel.config.js, which no captured state is known to reach and which may still change what renders: captured whole'])
   assert.deepEqual(calls, [captureArgs(hub, app)])
-  // Its Changed view still compares every state with main's baseline.
+  // Its record still compares every state with main's baseline.
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual([record.baseline.commit, record.files], [mainCommit, ['babel.config.js', PILL]])
   assert.deepEqual(record.states.map(recorded), [
@@ -592,7 +594,7 @@ test('a PR that modifies a file no captured state is known to reach (package.jso
   assert.deepEqual(report.apps, [{ name: 'mobile', mode: 'whole' }])
   assert.deepEqual(report.notes, ['mobile: the PR changes package.json, which no captured state is known to reach and which may still change what renders: captured whole'])
   assert.deepEqual(calls.slice(1), [['capture', '--hub', hub, '--app', app, '--config', path.join(hub, 'sigma', 'mobile', 'capture.json')]])
-  // Its Changed view still compares every state with main's baseline.
+  // Its record still compares every state with main's baseline.
   const record = readJson(path.join(dir, 'recaptures', 'latest.json'))
   assert.deepEqual(record.baseline, { ref: 'main', commit: mainCommit, at: '2026-12-03T09:30:00.000Z' })
   assert.deepEqual(record.files, ['.gitignore', 'README.md', PILL, 'package.json'])

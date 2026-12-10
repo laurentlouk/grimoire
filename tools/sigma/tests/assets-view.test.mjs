@@ -49,9 +49,9 @@ const frameOf = (doc, id) => {
   return found
 }
 
-test('is a third view in the navigation, and the platform switch is not there: assets have no platform', { skip: NEEDS_DEPS }, () => {
+test('is a view in the navigation beside the design system, and the platform switch is not there: assets have no platform', { skip: NEEDS_DEPS }, () => {
   const doc = openSite('#/assets')
-  assert.deepEqual(texts(doc.querySelectorAll('nav.views a')), ['Screens', 'Design system', 'Assets'])
+  assert.deepEqual(texts(doc.querySelectorAll('nav.views a')), ['Design system', 'Assets'])
   assert.equal(doc.querySelector('nav.views a[aria-current="page"]')?.textContent, 'Assets')
   assert.equal(doc.querySelector('[aria-label="Platform"]'), null)
 })

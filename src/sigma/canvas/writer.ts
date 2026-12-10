@@ -8,6 +8,7 @@
 //    screens/project/…  the Design canvas (screens.ts), with the system installed
 //    sigma.json         per state: its artboard (a screen) or its component and variant, the hash
 //                       of its tree, and the file:line of what draws it
+//  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts).
 //  A state's tree hash covers its tree and the content of each bundled image, asset CDN image and
 //  font it names: one replaced under the same name or address changes it (spec, edge cases).
 //  Each asset CDN image is copied once into the system, as `assets/cdn/<sha256-16>.<ext>`: the same
@@ -18,9 +19,10 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
+import { elementRefs } from '../refs.ts'
 import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type TreeNode } from '../types.ts'
 import { CanvasMarkup } from './markup.ts'
-import { drawTree, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
+import { drawTree, frameWithoutRefs, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
 import { canvasFaceOf, type CanvasFontFace } from './style.ts'
 import { systemFiles, type SystemComponent } from './system.ts'
@@ -150,6 +152,11 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     image: (address) => cdnPaths.get(address) ?? null,
     notes,
   }
+  // Each tree drawn with its elements' references: what a copy from the canvas resolves (refs.ts).
+  const contextOf = (storyId: string, tree: CollectedTree): DrawContext => {
+    const refs = elementRefs(input.app, platform, storyId, tree)
+    return { ...context, refOf: (node) => refs.get(node) }
+  }
   const storyOf = (id: string): ManifestStory | undefined => input.stories.find((story) => story.id === id)
   const states: CanvasState[] = []
   const hashOf = (tree: CollectedTree): string => treeHashOf(tree, input, fonts)
@@ -168,13 +175,14 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         missing.push({ name: variant.name, why: dcWhyMissing(storyOf(variant.storyId), platform) })
         continue
       }
-      const drawn = drawTree(tree.root, context)
+      const drawn = drawTree(tree.root, contextOf(variant.storyId, tree))
       // The story mounts the component as an artboard would; a story that never shows it is drawn whole.
       const found = instancesOf(drawn, entry.id)
       const markup = new CanvasMarkup(namespace, designName, '../../')
       if (found.length === 0) markup.element(drawn, 0)
       for (const { node, at } of found) markup.instance(node, at, 0)
-      frame ??= markup.mounted.find((mount) => mount.component === entry.id)?.frame ?? null
+      const mounted = markup.mounted.find((mount) => mount.component === entry.id)?.frame
+      frame ??= mounted === undefined ? null : frameWithoutRefs(mounted)
       const height = found.length === 0 ? (drawn.measured?.height ?? 0) : found.reduce((sum, { node }) => sum + (node.measured?.height ?? 0), 0)
       variants.push({ name: variant.name, storyId: variant.storyId, lines: markup.lines, values: markup.values, assetRules: markup.assetRules, height })
       states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(tree), notes: [...new Set(notes.slice(own))] })
@@ -197,7 +205,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
         continue
       }
       const before = notes.length
-      screenStates.push({ id: variant.storyId, title, folder: section, node: drawTree(tree.root, context), width: tree.window.width, height: tree.window.height })
+      screenStates.push({ id: variant.storyId, title, folder: section, node: drawTree(tree.root, contextOf(variant.storyId, tree)), width: tree.window.width, height: tree.window.height })
       screenNotes.set(variant.storyId, [...new Set(notes.slice(before))])
     }
   }

@@ -2,9 +2,11 @@
 //  sigma · MCP tools: a copied reference resolved to the code, and what a change reaches
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Every tool reads the hub (its `sigma` block, hub.ts), each app's capture folder and its built
-//  board (`<capture>/site/data/catalog.json`), and the app's source as it is now. None writes,
-//  except a resolved element's crop, saved in `sigma-crops` under the OS temp folder and nowhere else.
+//  Every tool reads the hub (its `sigma` block, hub.ts), each app's capture folder, its catalog
+//  (`<capture>/site/data/catalog.json`), the `sigma.json` of its canvas (`<design>/<app>/`), and the
+//  app's source as it is now. A reference is the one each element of the app's canvas carries
+//  (refs.ts). None writes, except a resolved element's crop of a picture a feature's capture still
+//  holds, saved in `sigma-crops` under the OS temp folder and nowhere else.
 //
 //  A manifest is data, not a path to follow: a tree it names must lie inside the capture folder, an
 //  image hash must be hex (the content address a capture writes). A file that is not JSON is named
@@ -29,16 +31,16 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'sigma_resolve',
     description:
-      'Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from the board with "Copy for Claude"; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children) and a crop of the captured screenshot. Read the file at file:line before editing.',
+      "Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from an element of the app's canvas, its data-sigma-ref; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children), where the canvas draws it (canvas: the artboard, or the component's preview; null with no canvas, one of another platform or an unreadable sigma.json, and canvasNote says why), and a crop of the captured screenshot while a feature's capture still holds it. Read the file at file:line before editing.",
     params: {
-      ref: { type: 'string', description: 'The reference, as copied from the board.' },
+      ref: { type: 'string', description: 'The reference, as copied from the canvas.' },
       crop: { type: 'boolean', description: 'Include the crop of the screenshot as an image (default true).' },
     },
     required: ['ref'],
   },
   {
     name: 'sigma_find',
-    description: "Search the board: components by name (each app's catalog), and captured elements by text, testID or owner component, each with its reference for sigma_resolve.",
+    description: "Search the apps: components by name (each app's catalog), and captured elements by text, testID or owner component, each with its reference for sigma_resolve, the one its element on the canvas carries.",
     params: {
       query: { type: 'string', description: 'A component name, a text shown on screen, or a testID; case-insensitive, part of it is enough.' },
       app: { type: 'string', description: 'Only this app of the sigma block.' },
@@ -134,6 +136,37 @@ function elementCrop(app: HubApp, story: ManifestStory, tree: CollectedTree, nod
   return { file, pixels: { left, top, width, height }, png }
 }
 
+/** A state of an app canvas's `sigma.json`: a screen's artboard, or a component's variant. */
+type CanvasStateLike = { id: string; kind: 'screen'; artboard: string } | { id: string; kind: 'component'; component: string; variant: string }
+
+type CanvasPlace = { folder: string; file: string; component?: string; variant?: string }
+
+/**
+ * Where the app's canvas draws a state on `platform`: the folder `sigma init` wrote, and the file in
+ * it (a screen's artboard, a component's preview). The canvas is extra to the answer: with none,
+ * one of another platform, a `sigma.json` that cannot be read or a state it does not hold, it is
+ * null, and the note says why.
+ */
+function canvasOf(hub: Hub, app: HubApp, platform: Platform, stateId: string): { canvas: CanvasPlace | null; canvasNote: string | null } {
+  const none = (why: string): { canvas: null; canvasNote: string } => ({ canvas: null, canvasNote: why })
+  const folder = path.join(hub.design, app.name)
+  const file = path.join(folder, 'sigma.json')
+  if (!existsSync(file)) return none('no app canvas yet: sigma init writes it')
+  let sidecar: { platform?: unknown; states?: unknown }
+  try {
+    sidecar = readJsonAt<{ platform?: unknown; states?: unknown }>(file)
+  } catch (error) {
+    return none(`sigma.json could not be read: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (sidecar === null || typeof sidecar !== 'object' || !Array.isArray(sidecar.states)) return none('sigma.json could not be read: it holds no states')
+  if (sidecar.platform !== platform) return none(`the canvas is drawn from ${typeof sidecar.platform === 'string' ? sidecar.platform : 'another platform'}`)
+  const state = (sidecar.states as CanvasStateLike[]).find((entry) => entry !== null && typeof entry === 'object' && entry.id === stateId)
+  if (state === undefined) return none(`the canvas does not hold ${stateId}: run sigma init again`)
+  if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { canvas: { folder, file: state.artboard }, canvasNote: null } : none(`the canvas names no artboard for ${stateId}`)
+  if (typeof state.component !== 'string' || state.component === '') return none(`the canvas names no component for ${stateId}`)
+  return { canvas: { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }, canvasNote: null }
+}
+
 function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
   const ref = parseRef(typeof args['ref'] === 'string' ? args['ref'] : '')
   const app = hubApp(hub, ref.app)
@@ -181,6 +214,7 @@ function resolveTool(hub: Hub, args: Record<string, unknown>): ToolAnswer {
       style: node.style,
       children: node.children.slice(0, 20).map(childName),
     },
+    ...canvasOf(hub, app, ref.platform, story.id),
     crop: crop === null ? null : { file: crop.file, pixels: crop.pixels },
   }
   return { text: JSON.stringify(answer, null, 2), ...(crop === null ? {} : { image: { data: crop.png.toString('base64'), mimeType: 'image/png' as const } }) }

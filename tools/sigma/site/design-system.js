@@ -3,8 +3,9 @@
  *
  * Reads window.CANVAS_CATALOG (the same data as catalog.json). First the
  * Tokens panel (tokens.js), then one panel per level (atoms, molecules, …); in it one dashed frame per component holding
- * every variant stacked, each shown at its natural size, cropped to the
- * component (`site/crops/`). Components with no story are listed by name.
+ * every variant stacked, each a link to its inspect view, or its clip when it
+ * has one. No picture is cut for it: the app's Design System canvas draws the
+ * components (sigma init). Components with no story are listed by name.
  * Plain script, runs from file://. Called by site.js with its helpers (ctx).
  */
 (function () {
@@ -76,19 +77,15 @@
     return KIT.hashFor("design-system", focus, panel);
   }
 
-  /*
-   * The variants of a component on `platform`: with a cropped image (`shown`),
-   * or, skipped with no still, with a clip alone (`motionOnly`).
-   */
+  /* The variants of a component on `platform`: captured (`shown`), and with a clip (`motion`). */
   function shownVariants(component, platform) {
     return component.variants.map(function (variant) {
       var capture = variant.captures[platform];
-      var shown = !!(capture && capture.status === "captured" && capture.crop);
       return {
         variant: variant,
         capture: capture || null,
-        shown: shown,
-        motionOnly: !shown && !!(capture && capture.clip),
+        shown: !!(capture && capture.status === "captured"),
+        motion: !!(capture && capture.clip),
       };
     });
   }
@@ -98,11 +95,7 @@
     var width = component.name.length * 8 + 40;
     var height = FRAME_HEAD + FRAME_PAD;
     shownVariants(component, platform).forEach(function (entry) {
-      var size = entry.shown
-        ? entry.capture.crop
-        : entry.motionOnly
-          ? entry.capture.clip.window
-          : { width: 150, height: 36 };
+      var size = entry.motion ? entry.capture.clip.window : { width: 150, height: 36 };
       var w = size.width;
       var h = size.height;
       width = Math.max(width, w);
@@ -458,7 +451,7 @@
     var body;
     var href = "#/story/" + platform + "/" + variant.storyId;
     var inspectTitle = "Inspect " + variant.name + " on " + platformName;
-    if (entry.motionOnly) {
+    if (entry.motion) {
       body = MOTION.only(ctx, {
         clip: entry.capture.clip,
         href: href,
@@ -467,26 +460,12 @@
         lazy: lazy,
       });
     } else if (entry.shown) {
-      var crop = entry.capture.crop;
-      var img = el("img", {
-        alt: component.name + " / " + variant.name + " on " + platformName,
-        width: String(crop.width),
-        height: String(crop.height),
-        style: "width:" + crop.width + "px;height:" + crop.height + "px",
+      body = el("a", {
+        class: "variant-inspect",
+        href: href,
+        title: inspectTitle,
+        text: "Inspect on " + platformName,
       });
-      lazy(img, entry.capture.cropImage);
-      body = el(
-        "a",
-        { class: "variant-image", href: href, title: inspectTitle },
-        [img],
-      );
-      if (entry.capture.clip)
-        body = MOTION.attach(ctx, {
-          link: body,
-          clip: entry.capture.clip,
-          crop: crop,
-          label: component.name + " / " + variant.name + " on " + platformName,
-        });
     } else {
       body = el("div", {
         class: "variant-missing",

@@ -52,6 +52,7 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
   - `sigma.json`: per state, its artboard or component, the hash of its tree, and the `file:line` that draws it.
 - **The elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system. A map, a video, a picker or a switch is a labelled placeholder of its measured size.
 - **A screen's text is markup,** inside each `<x-import>`, and so is a component nested in another. Editing a text on the canvas edits markup. A component's own boxes come from its `frame` prop.
+- **Each element carries its reference** in `data-sigma-ref`: an artboard's elements, and a component's variants in the Design System. A component's default drawing has none. See "Copy for Claude".
 - **Each image the app loads from its asset CDN is copied into the system,** once per content, as `assets/cdn/<hash>.<ext>`: a canvas loads no image from another host. Init fetches only the CDN host the capture config names. An image it cannot copy (another host, a failed fetch, past 8 MB) is a picture slot, listed in the report and under `missingImages` in `sigma.json`.
 - **Past 40 pages or 512 files,** folders merge into their parent, then a page shares one artboard. The report says which.
 - **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures.
@@ -116,13 +117,14 @@ node <plugin root>/tools/sigma/sigma.mjs build --hub <hub>
 ```
 
 - **It reads the hub's `sigma` block.** Each captured app is built where its capture lives (`<capture>/site/`). An app not captured yet is named and left out.
-- **The board of all apps** is `<out>/index.html`: one tab per app, and its screens, design system, assets, and Changed once recaptured.
+- **The board of all apps** is `<out>/index.html`: one tab per app, with its design system and its assets.
+- **The board draws no pictures of screens.** Screens are browsed on the app's canvas, and before and after on the changes canvas. It cuts no crops either.
 - **`<out>/board.json`** is for agents. It keys every component by app and source file, `<app>:<file>#<export>`, so two apps' `Button` never merge.
 - **Each build lists the other open PRs** with `gh`, and badges what they reach (see "The gate").
 
 ## Copy for Claude
 
-Every element of the board has a reference. The inspect panel shows it, with a **Copy for Claude** button.
+Every element of the canvas carries a reference, in its `data-sigma-ref` attribute: copy it from there. The board's inspect panel shows the same reference, with a **Copy for Claude** button.
 
 ```text
 sigma://<app>/<platform>/<state>#<element path>  Button · components/molecules/button/button.tsx:32 · RCTView 402×44 pt
@@ -138,11 +140,12 @@ When the user pastes a reference, use the `sigma` MCP tools (`mcp__plugin_grimoi
    - the component and its `file:line`: the nearest owner the app declares;
    - the owners chain, each with its place, or none for a library's;
    - the element as captured: type, testID, text, classes, box, computed style, children;
-   - a crop of the screenshot, as an image and a file.
-2. **Read the code at `file:line`** before editing. The crop and the style say what it looks like now.
+   - where the canvas draws it: the artboard, or the component's preview and variant. With no canvas, one of another platform or an unreadable `sigma.json`, `canvas` is null and `canvasNote` says why;
+   - a crop of the screenshot, as an image and a file, only while the feature's capture keeps that picture.
+2. **Read the code at `file:line`** before editing. The canvas, the crop and the style say what it looks like now.
 3. **Edit the code.** The board is read-only. Claude is the only way to change it.
 4. **`sigma_states`** with the changed files says which states the change reaches.
-5. **Recapture** (below), and point the user at the Changed view.
+5. **Recapture** (below). The app's canvas is rewritten where the change reached.
 
 - **`sigma_find`** finds a component by name, or an element by its text, testID or owner, each with its reference. Use it when a reference no longer resolves: the screen changed since it was copied.
 - **`sigma_status`** lists each app, its capture and board, and its last recapture, with where each run's time went.
@@ -161,9 +164,9 @@ node <plugin root>/tools/sigma/sigma.mjs recapture --hub <hub> [--app <name>] [-
   - every state, for a token file (the Tailwind config, a theme stylesheet).
 - **The others keep their capture.** Out of the change's reach, they are carried into the new code version.
 - **A warning names a changed file that reaches no state but may still change what renders** (`package.json`, a config). The others' capture may then be stale: capture the app whole, or run the gate.
-- **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt, with a **Changed** view: each state before and after.
+- **Before and after** are recorded in `<capture>/recaptures/latest.json`. The boards are rebuilt. The changes canvas and the review video show before and after: the board does not.
 - **Changed means the tree changed,** never the pixels. A state changed when its tree hash differs: the tree, plus the bytes of each bundled image, font and asset CDN image it names. So an image replaced under the same name counts.
-- **Main keeps no picture.** A before with no picture says "No picture kept: see the app canvas", with the state's file in `sigma/design/<app>/`.
+- **Main keeps no picture.** A state's before is its file in `sigma/design/<app>/`.
 - **The app's canvas is rewritten where its trees changed,** once `sigma init` wrote it. Only the files whose bytes differ are written; every other file stays byte for byte. Leave them uncommitted: `land` offers to commit the PR's canvas before the merge, and the refresh after it draws main's back (see "Commit the canvas", below).
 - **Pictures and clips belong to the feature that took them:** the app repo's branch, by its exact name. A detached HEAD's are its commit's.
   - They sit in the capture folder's `images/` and `clips/` while that feature captures. `pictures.json` names it.
@@ -225,13 +228,13 @@ node <plugin root>/tools/sigma/sigma.mjs gate --hub <hub> [--app <name>] [--lock
    - One gate runs per machine, behind the lock `/tmp/grimoire-sigma-gate.lock` (`SIGMA_GATE_LOCK_DIR` moves it). `--lock-wait` queues behind a running gate.
    - Past the wait it prints `BLOCKED`, naming the holder. Report that; never break a live holder's lock.
    - With a baseline, only the states the PR reaches are captured again. The others stand as main's.
-   - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and shown removed with its before. A test or a doc reaches nothing and costs nothing.
+   - Added, deleted and renamed files count as modified ones do. A new story or route is captured as new. A state whose story or route the PR removes is dropped, and recorded removed with its before. A test or a doc reaches nothing and costs nothing.
    - The PR is captured whole only when it changes a file no state reaches through an import that may still change what renders (`package.json`, a config, an image no import names). Docs, tests and repository meta never count. The gate notes why.
-   - Without a baseline the PR is captured whole, and its board has no Changed view.
+   - Without a baseline the PR is captured whole, with no record of before and after.
    - A capture that stops (the app stopped answering on a loaded machine) is resumed once before the gate fails. A gate run again on the same code resumes it rather than starting over, unless the capture config changed. A story that timed out is captured once more at the end of the run, on its own.
    - A state the PR reaches that the capture does not find is shown missing.
    - A state changed when its tree hash differs from the baseline's, never its pixels.
-   - The board opens on **Changed in this PR**: each state before and after, naming the baseline and its date. Before has no picture: main keeps none.
+   - The record holds each state before and after, naming the baseline and its date. Before has no picture: main keeps none.
    - The board is published where setup said: local, Vercel (the owner's `vercel` CLI) or S3 (the owner's `aws` CLI).
    - The stamp is written only when every repo's committed tree is still the one the run started on, and clean.
 4. **Open the PR** with `cd /abs/path/to/the/worktree && gh pr create …`.

@@ -9,7 +9,6 @@ import { assetBuilderFacts, type AssetBuilders } from './asset-builders.ts'
 import { buildAssetCatalog } from './assets.ts'
 import { captureClipOf, windowResolver } from './clip.ts'
 import { barrelNameOf, declarationNode, findComponents, type FoundComponent } from './components.ts'
-import { cropFileName, cropOf } from './crop.ts'
 import { readDeclaredTokens } from './declared-tokens.ts'
 import { isStoryFile, isTestFile, openProject, type Project } from './project.ts'
 import { buildScreens } from './screens.ts'
@@ -73,24 +72,12 @@ const matchStoryFile = (
   }
 }
 
-const variantCaptureOf = (
-  manifest: Manifest | undefined,
-  id: string,
-  platform: Platform,
-  entry: ComponentEntry,
-  treeOf: BuildCatalogOptions['treeOf'],
-  windowOf: ReturnType<typeof windowResolver>,
-): VariantCapture | undefined => {
+const variantCaptureOf = (manifest: Manifest | undefined, id: string, platform: Platform, windowOf: ReturnType<typeof windowResolver>): VariantCapture | undefined => {
   const story = manifest?.stories.find((s) => s.id === id && s.platform === platform)
   if (!story) return undefined
-  const imageHash = story.status === 'captured' ? (story.image?.hash ?? null) : null
-  const tree = imageHash === null ? null : (treeOf?.(story) ?? null)
-  const crop = tree === null ? null : cropOf(tree, [entry.name, entry.exportName])
   return {
     status: story.status,
-    imageHash,
-    crop,
-    cropImage: crop === null || imageHash === null ? null : cropFileName(imageHash, crop),
+    imageHash: story.status === 'captured' ? (story.image?.hash ?? null) : null,
     ...captureClipOf(story, windowOf),
   }
 }
@@ -228,7 +215,7 @@ export type BuildCatalogOptions = {
   toolchain: Toolchain
   /** The capture whose images and statuses the variants point at. */
   manifest?: Manifest
-  /** The element tree of a captured story, to crop its screenshot to the component. */
+  /** The element tree of a captured story: its window, its screens' modals, its tokens. */
   treeOf?: (story: ManifestStory) => CollectedTree | null
 }
 
@@ -260,7 +247,7 @@ export const buildCatalog = ({ root, layout, toolchain, manifest, treeOf, assets
       }
       const captures: Variant['captures'] = {}
       for (const platform of PLATFORMS) {
-        const capture = variantCaptureOf(manifest, story.storyId, platform, entry, treeOf, windowOf)
+        const capture = variantCaptureOf(manifest, story.storyId, platform, windowOf)
         if (capture) captures[platform] = capture
       }
       const name = manifest?.stories.find((s) => s.id === story.storyId)?.name ?? story.name

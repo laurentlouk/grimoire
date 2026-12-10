@@ -482,11 +482,15 @@ body:has(.ds-viewport) {
   display: block;
   line-height: 0;
 }
-.variant-image img {
-  display: block;
-  max-width: none;
+/* A captured variant: a link to its inspect view. The app's Design System canvas draws it. */
+.variant-inspect {
+  display: inline-block;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 8px 10px;
 }
-/* Motion: a variant with a clip keeps its still; the clip plays over it. */
+/* Motion: a variant with a clip shows the clip, its first frame until it plays. */
 .variant-media {
   position: relative;
   flex: none;
@@ -655,60 +659,6 @@ body:has(.ds-viewport) {
   white-space: nowrap;
 }
 
-/* Screens */
-.sc-frames {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 32px;
-}
-.sc-frame-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sc-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 40px;
-}
-.sc-variants,
-.sc-modals-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 20px;
-}
-.sc-modals {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-left: 40px;
-  border-left: 1px dashed #3a3a46;
-}
-.sc-modals-head {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-}
-.sc-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  align-items: flex-start;
-}
-.sc-modal-title {
-  font-size: 12px;
-  color: #fff;
-}
-.sc-screen {
-  border-radius: 6px;
-  overflow: hidden;
-  outline: 1px solid var(--line);
-}
-.sc-screen:hover {
-  outline-color: var(--accent);
-}
 .variant-row .muted {
   margin-left: 8px;
 }
@@ -913,78 +863,11 @@ body:has(.ds-viewport) {
   overflow-wrap: anywhere;
 }
 
-/* ---------------------------------------------------------------- changed */
-.changed-title {
-  margin: 16px 20px 0;
-  font-size: 16px;
-}
-.changed-meta,
-.others-note {
-  margin: 12px 20px;
-}
+/* ---------------------------------------------------------------- other open PRs */
 /* Another open PR changes this too (sigma gate, sigma build): a link to it. */
 .badge.also-changed {
   color: var(--warn);
   border-color: var(--warn);
   text-decoration: none;
   white-space: nowrap;
-}
-.changed-list {
-  display: grid;
-  gap: 16px;
-  padding: 0 20px 24px;
-}
-.changed-state {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 12px 14px;
-  background: var(--panel);
-}
-.changed-state header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.changed-state h3 {
-  margin: 0;
-  font-size: 14px;
-}
-.changed-badge {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-}
-.changed-badge.changed,
-.changed-badge.new {
-  color: var(--hover);
-  border-color: var(--hover);
-}
-.changed-badge.failed,
-.changed-badge.missing {
-  color: var(--bad);
-  border-color: var(--bad);
-}
-.changed-shots {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  align-items: start;
-}
-.changed-shot {
-  margin: 0;
-}
-/* Before and after side by side, each at half the width; a long page is cut at its top. */
-.changed-shot img {
-  display: block;
-  width: 100%;
-  max-height: 720px;
-  object-fit: cover;
-  object-position: top;
-  border: 1px solid var(--line);
-}
-.changed-shot figcaption {
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 4px;
 }
