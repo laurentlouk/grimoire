@@ -65,7 +65,7 @@ test('a line with no voice renders silent, with its reason and its captions at a
   const none = { ...process.env, GRIMOIRE_VOICE_HOME: temp('no-voice'), XDG_CACHE_HOME: temp('cache') }
   const silent = reel.planScenes(storyboard(), FIXTURES)
   const result = await reel.voiceScenes(silent, { env: none, work: temp('work') })
-  assert.match(result.why, /^Kokoro is not installed \(no .*kokoro\/installed\.json\): run \/talk setup/)
+  assert.match(result.why, /^Kokoro is not installed \(no .*kokoro\/installed\.json\): run \/talk setup kokoro for its voices$/)
   const lines = silent.filter((t) => t.scene.say)
   assert.equal(lines.length, 4)
   for (const t of lines) {

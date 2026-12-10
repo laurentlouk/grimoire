@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // grimoire-voice · installs an engine into the user's voice folder, after their yes: the natural
-// voice (Kokoro, the default), or the ears (Parakeet, `--engine parakeet`), which write down what
-// the listener heard.
+// voice (Kitten, the default), Kokoro's voices (`--engine kokoro`), or the ears (Parakeet,
+// `--engine parakeet`), which write down what the listener heard.
 //
-//   node engine/setup.mjs [--engine kokoro|parakeet] [--home <voice folder>] [--base <download URL>]
+//   node engine/setup.mjs [--engine kitten|kokoro|parakeet] [--home <voice folder>] [--base <download URL>]
 //
 // The voice folder is ~/.claude/grimoire-voice unless --home or GRIMOIRE_VOICE_HOME names another;
 // the models come from the engine's pinned source unless --base or GRIMOIRE_VOICE_MODELS_URL names a
@@ -11,10 +11,11 @@
 // SHA-256 before it is moved into place.
 //
 // What it does, each step skipped when already done:
-//   1. finds uv (kokoro-onnx 0.6.1 needs Python below 3.14, which uv provides);
+//   1. finds uv (kokoro-onnx 0.6.1 and spaCy need Python below 3.14, which uv provides);
 //   2. makes a Python 3.13 environment in <engine>/.venv and installs the pinned packages;
 //   3. downloads each model into a temporary file beside its place, checks it, then renames it;
-//   4. proves the environment works: Kokoro lists its voices into kokoro/voices.txt, Parakeet loads
+//   4. proves the environment works: Kitten says a word and lists its voices into kitten/voices.txt
+//      (engine/kitten-say.py --check), Kokoro lists its voices into kokoro/voices.txt, Parakeet loads
 //      its models (engine/parakeet-hear.py --check);
 //   5. writes <engine>/installed.json, so a finished install is not repeated.
 //
@@ -53,10 +54,36 @@ export const PARAKEET_MODELS = [
 // The transcriber the listener runs, beside this file.
 export const HEAR_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'parakeet-hear.py')
 
+// The natural voice: KittenTTS 2 Mini (Apache 2.0), its 8-bit ONNX model and English voices, at a
+// pinned commit of its repository. The code that runs it is ours (engine/kitten-say.py); the English
+// lexicon and tagger it reads with (misaki, spaCy and spaCy's small English model, its wheel pinned by
+// sum) are installed beside the runtime. Two files are renamed on the way in (`from` is their path in
+// the repository): the pronouncing dictionary, and the speller for the words no dictionary has.
+export const KITTEN_PACKAGES = [
+  'numpy==2.5.5',
+  'onnxruntime==1.32.0',
+  'misaki==0.9.4',
+  'num2words==0.5.14',
+  'spacy==3.8.21',
+  'en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85',
+]
+export const KITTEN_BASE = 'https://huggingface.co/KittenML/kitten-tts-2-mini/resolve/8e89ae2a718ee4bb893c67d67657e520e6112faf/'
+export const KITTEN_MODELS = [
+  { name: 'kitten_tts_2_mini.onnx', bytes: 82711386, sha256: 'fa821c1cdd8f7fbfdbd5d1cae0a767673871d62696b85af7db059a9bd26b42d2' },
+  { name: 'voices_en.npz', bytes: 5747328, sha256: '5c18573d075f53f6f218c2056dfc84ad10e976e81e23d55e5a7a6adc6e9135a4' },
+  { name: 'vocab.json', bytes: 1324, sha256: 'b007200ac2a7973ac25c509f8346815076b9d9f33758cb0bfe4de99e2f58f851' },
+  { name: 'cmu.json', from: 'g2p/cmu_misaki_us.json', bytes: 3418388, sha256: 'ae564e1a76df3501058a5ec99d135d016759c9475042fb6c3811374daee1ef04' },
+  { name: 'speller.safetensors', from: 'g2p/g2p_bart_en_us/model.safetensors', bytes: 3011692, sha256: 'dc4a02e62d4fcb4bb4097ecf00db89b8e1a12a549a52ab6adfbba220b80a55c5' },
+  { name: 'speller.json', from: 'g2p/g2p_bart_en_us/config.json', bytes: 1257, sha256: '8deb3537fb29c63cd9f20d75515ae06e4c92f1b6db0703a2d45bca95b33a53a4' },
+]
+// The natural voice's runner, beside this file.
+export const SAY_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'kitten-say.py')
+
 // Each engine: its folder in the voice folder, what it installs, how it proves it works, and how it
 // is named to the person.
 export const ENGINES = {
-  kokoro: { folder: 'kokoro', packages: PACKAGES, base: BASE, models: MODELS, title: 'The natural voice' },
+  kitten: { folder: 'kitten', packages: KITTEN_PACKAGES, base: KITTEN_BASE, models: KITTEN_MODELS, title: 'The natural voice' },
+  kokoro: { folder: 'kokoro', packages: PACKAGES, base: BASE, models: MODELS, title: 'Kokoro' },
   parakeet: { folder: 'parakeet', packages: PARAKEET_PACKAGES, base: PARAKEET_BASE, models: PARAKEET_MODELS, title: 'Parakeet' },
 }
 
@@ -125,14 +152,14 @@ const isAlive = (pid) => {
 let downloading = null
 
 /**
- * Installs an engine (`kokoro`, the natural voice, or `parakeet`, the ears) into `home`. Resolves
+ * Installs an engine (`kitten`, the natural voice, `kokoro`, or `parakeet`, the ears) into `home`. Resolves
  * `{ isInstalled: true, isRepeated }` (isRepeated false when it was already there), or rejects with
  * an Error whose message says why, for the person. `fetch`, `run`, `which` and `log` are the world it
  * touches, replaced in tests; `models` too.
  */
-export async function setup({ home, engine = 'kokoro', base, models, fetch = globalThis.fetch, run = runCommand, which = findCommand, log = (line) => console.log(line) }) {
+export async function setup({ home, engine = 'kitten', base, models, fetch = globalThis.fetch, run = runCommand, which = findCommand, log = (line) => console.log(line) }) {
   const spec = ENGINES[engine]
-  if (!spec) throw new Error(`There is no engine called ${engine}: kokoro or parakeet.`)
+  if (!spec) throw new Error(`There is no engine called ${engine}: kitten, kokoro or parakeet.`)
   base ??= spec.base
   models ??= spec.models
   const at = paths(home, spec.folder)
@@ -156,7 +183,7 @@ export async function setup({ home, engine = 'kokoro', base, models, fetch = glo
     log(`Making a Python ${PYTHON} environment with uv.`)
     await must(`Making the Python ${PYTHON} environment`, uv, ['venv', '--python', PYTHON, at.venv])
   }
-  log(`Installing ${spec.packages.join(' and ').replaceAll('==', ' ')} with uv.`)
+  log(`Installing ${spec.packages.map((p) => p.split(/[ =@]/)[0]).join(', ')} with uv.`)
   await must('Installing the Python packages', uv, ['pip', 'install', '--python', at.python, ...spec.packages])
 
   for (const model of models) await download(model, at.models, base, fetch, log)
@@ -170,13 +197,18 @@ export async function setup({ home, engine = 'kokoro', base, models, fetch = glo
     return { isInstalled: true, isRepeated: true }
   }
 
+  // Kitten says a word and spells one no dictionary has, Kokoro reads its voices file: each lists its
+  // voices, which proves the environment and the files.
   log('Checking the environment and listing the voices.')
-  const listed = await must('Reading the voices', at.python, ['-I', '-c', LIST_VOICES, path.join(at.models, 'voices-v1.0.bin')])
-  const voices = listed.stdout.split('\n').map((v) => v.trim()).filter((v) => /^[a-z]{2}_[a-z]+$/.test(v))
+  const listed =
+    engine === 'kitten'
+      ? await must('Checking the natural voice', at.python, ['-I', SAY_SCRIPT, '--check', '--home', home])
+      : await must('Reading the voices', at.python, ['-I', '-c', LIST_VOICES, path.join(at.models, 'voices-v1.0.bin')])
+  const voices = listed.stdout.split('\n').map((v) => v.trim()).filter((v) => (engine === 'kitten' ? /^[a-z]+$/ : /^[a-z]{2}_[a-z]+$/).test(v))
   if (voices.length === 0) throw new Error('Reading the voices failed: the voices file lists none.')
   await writeFile(at.voices, `${voices.join('\n')}\n`)
   await writeFile(at.marker, `${JSON.stringify({ ...pins, voices: voices.length, installedAt: new Date().toISOString() }, null, 2)}\n`)
-  log(`The natural voice is installed: ${voices.length} voices.`)
+  log(`${spec.title} is installed: ${voices.length} voices.`)
   return { isInstalled: true, isRepeated: true }
 }
 
@@ -184,7 +216,7 @@ async function isInstalled(at, models, pins, engine) {
   try {
     const mark = JSON.parse(await readFile(at.marker, 'utf8'))
     const same = mark.python === pins.python && JSON.stringify(mark.packages) === JSON.stringify(pins.packages) && models.every((m) => mark.models?.[m.name] === m.sha256)
-    return same && existsSync(at.python) && (engine !== 'kokoro' || existsSync(at.voices)) && models.every((m) => existsSync(path.join(at.models, m.name)))
+    return same && existsSync(at.python) && (engine === 'parakeet' || existsSync(at.voices)) && models.every((m) => existsSync(path.join(at.models, m.name)))
   } catch {
     return false
   }
@@ -206,7 +238,7 @@ async function download(model, dir, base, fetch, log) {
   }
 
   const part = path.join(dir, `.${model.name}.${process.pid}.part`)
-  const url = new URL(model.name, base.endsWith('/') ? base : `${base}/`)
+  const url = new URL(model.from ?? model.name, base.endsWith('/') ? base : `${base}/`)
   const failed = async (why) => {
     downloading = null
     await rm(part, { force: true })
@@ -258,7 +290,7 @@ async function download(model, dir, base, fetch, log) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const { values } = parseArgs({ options: { home: { type: 'string' }, base: { type: 'string' }, engine: { type: 'string', default: 'kokoro' } } })
+  const { values } = parseArgs({ options: { home: { type: 'string' }, base: { type: 'string' }, engine: { type: 'string', default: 'kitten' } } })
   const home = values.home ?? process.env.GRIMOIRE_VOICE_HOME ?? path.join(homedir(), '.claude', 'grimoire-voice')
   const base = values.base ?? process.env.GRIMOIRE_VOICE_MODELS_URL ?? ENGINES[values.engine]?.base
   // Stopped mid-download (the session that started it closed), the part is deleted, never used.

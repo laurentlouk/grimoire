@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.94.0 — grimoire-voice's natural voice is Grace, from KittenTTS 2 Mini; Kokoro stays one command away
+
+The natural voice that reads replies is now Grace, one of the 11 English voices of KittenTTS 2 Mini (KittenML, Apache 2.0). It is a smaller model than Kokoro: about 300 MB installed against 430, and an 80 MB model against 310. grimoire-voice 0.4.0 runs it with code of its own.
+
+- **`/talk setup`** offers Kitten, into `~/.claude/grimoire-voice/kitten`. Someone Kokoro already reads to is asked once whether to switch; "No, keep Kokoro" keeps it, and is not asked again. A no from before this release asks nothing.
+- **`/talk setup kokoro`** installs Kokoro beside it, its 54 voices, and makes it read. grimoire's video engine still speaks with Kokoro, and its hint now names this command.
+- **`/talk use`** switches between the two once both are installed: `/talk use bf_emma` (or `emma`) to Kokoro, `/talk use grace` back to Kitten. `/talk voices` lists the voices of the one that reads, Kitten's by gender with what each sounds like (grace, a soothing nurse), and says when the other is installed too. Each engine keeps its own voice (`voice`, `kittenVoice`).
+- **`engine/setup.mjs --engine kitten`**, the default now: `uv`, Python 3.13 with numpy, onnxruntime, misaki 0.9.4, num2words and spaCy 3.8.21, and spaCy's small English model from its wheel, pinned by SHA-256. Then six files from the model's repository at one pinned commit, each checked against its size and SHA-256; two are renamed on the way in (`from`). The install is proved by the runner itself (`--check`): it says a word, spells a word no dictionary has, and lists the voices.
+- **`engine/kitten-say.py`** is grimoire's own runner:
+  - it writes links, emails, times ("9 a.m.", "10:30 pm"), versions, units, decimals and a few symbols out in words, and splits sentences without stopping after a title (Mr., Dr.);
+  - the English lexicon turns each sentence into phonemes; a word it lacks goes to a pronouncing dictionary, then to a tiny speller model, one encoder and one decoder layer run in numpy from its weights;
+  - the phonemes are folded onto the model's alphabet;
+  - the first sentence is made alone, so the voice starts soon; the rest is read as one flow, in lines of up to 350 phonemes, as the model was trained;
+  - each line's silence is trimmed by the model's own timing of its phonemes.
+
+  It plays with `afplay`, or writes the lines for the listener to play (`--queue`), as Kokoro's runner does. `--out` writes a wav, and `--phonemes` prints what the model would be given.
+- **Checked against the model's own pipeline**: the speller gave the same phonemes on 23 hard words, the phonemes matched on 9 of 10 test sentences (the tenth reads "1,234" in words), and one sentence's sound matched (correlation 0.992). On an M1 Max the model loads in about 2.5 s, a first sentence takes 0.7 s, and the rest of a short reply 1.1 s.
+- **Tests**:
+  - `hooks/register.test.tsx` (119): Kitten installed on a yes, with its argv and runner; the switch question for a Kokoro user, and its no; `/talk voices` and `/talk use` across the two engines; `/talk setup kokoro` asked, installed, refused and failed; `/talk setup` switching back without a download; the voice list's helpers.
+  - `engine/setup.test.mjs` (15): Kitten's install in a faked world, its files fetched from their paths and renamed, its check failing it, and its pins.
+  - `engine/kitten-say.test.mjs` (4, with `GRIMOIRE_VOICE_TEST_KITTEN`): the text rules, the phonemes, a reply made into a wav, and an unknown voice, against a real install.
+
 ## 0.93.0 — grimoire-voice writes down your answers with Parakeet, on your Mac; and `/talk off` no longer stops Claude's work
 
 Apple's on-device recognizer wrote answers down with mistakes: names, technical words, a swallowed word. grimoire-voice 0.3.0 adds a second pass, opt-in. Once you pause, the answer's sound goes to NVIDIA's Parakeet TDT 0.6B v3 (CC BY 4.0), run on the Mac, and its text is sent in place of Apple's.
