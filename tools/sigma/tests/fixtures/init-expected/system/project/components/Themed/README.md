@@ -6,3 +6,9 @@ Themed, from components/themed.tsx.
 - Folder: `other`
 - Import: `import { Themed } from '@/components/themed'`
 - Stories: none
+
+## Code improvements
+
+Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice.
+
+- **Unused:** no file imports Themed, stories and tests aside.

@@ -6,17 +6,20 @@
 //    design-system.json   the index, `"editing": "code"`: synced from code, read-only on its page
 //    tokens.json          the catalog's look as LIST families (never a name-to-value map)
 //    tokens.css           compiled from it, as `/design-sync` writes it: the canvas links it
-//    README.md            what the system is and where it comes from
+//    README.md            what the system is and where it comes from, and the code-improvement
+//                         report (improve.ts): each flag, listed
 //    components/bundle.js one classic script, `window.<Namespace>`: each component draws its own
 //                         boxes (its `frame`), each with its element's reference, and places its
 //                         children, the markup, in them
-//    components/<Comp>/   README.md (guidelines) and preview.html (`@dsCard group=<level>/<folder>`)
+//    components/<Comp>/   README.md (guidelines, and the report's flags on it) and preview.html
+//                         (`@dsCard group=<level>/<folder>`)
 //    components/Cover/    the cover: the palette as blocks and the name
 //    fonts/, assets/Images/  the app's embedded fonts and bundled images, copied once each
 //    assets/cdn/             the images the app loads from its asset CDN, one file per content
 
 import type { ComponentEntry } from '../catalog/types.ts'
 import type { ColorToken, ScaleToken, TextStyleToken, TokenInventory } from '../catalog/token-inventory.ts'
+import { improvementsSection, type Improvement } from './improve.ts'
 import { canvasEscape, scriptJson, type FrameItem } from './nodes.ts'
 import { fontStack } from './style.ts'
 
@@ -58,6 +61,8 @@ export type SystemInput = {
   images: { name: string; bytes: Buffer }[]
   /** Copied asset CDN images: their name under `assets/cdn/` (`<sha256-16>.png`, one per content), with their bytes. */
   cdn: { name: string; bytes: Buffer }[]
+  /** The code-improvement report's flags (improve.ts), each on the components it names. */
+  improvements: Improvement[]
 }
 
 /** A token name as the page reads one: `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`. */
@@ -301,7 +306,7 @@ const DC_MOUNT = `(function () {
 })();`
 
 /** A component's guidelines: the first sentence is its summary. */
-function componentReadme(component: SystemComponent): string {
+function componentReadme(component: SystemComponent, improvements: readonly Improvement[]): string {
   const { entry } = component
   const summary = entry.description?.trim() || `${component.name}, from ${entry.file}.`
   const importLine = entry.import.named === null ? `import ${entry.name} from '${entry.import.from}'` : `import { ${entry.import.named} } from '${entry.import.from}'`
@@ -321,6 +326,7 @@ function componentReadme(component: SystemComponent): string {
     if (entry.inheritsExternalProps) lines.push('- It also takes the props of the library type its props extend.')
   }
   if (component.notes.length > 0) lines.push('', '## Notes', '', ...component.notes.map((note) => `- ${note}`))
+  lines.push(...improvementsSection(improvements.filter((improvement) => improvement.components.includes(component.name))))
   return `${lines.join('\n')}\n`
 }
 
@@ -415,7 +421,7 @@ ${dots.join('\n')}
 `
 }
 
-/** The system's README: what it is, where it comes from, what it holds and what it left out. */
+/** The system's README: what it is, where it comes from, what it holds, what it left out, and what the code could improve. */
 function systemReadme(input: SystemInput, tables: TokenTables): string {
   const groups = new Map<string, string[]>()
   for (const component of input.components) groups.set(component.group, [...(groups.get(component.group) ?? []), component.name])
@@ -437,6 +443,7 @@ function systemReadme(input: SystemInput, tables: TokenTables): string {
   ]
   const notSynced = [...input.fontsLeftOut, ...(undrawn.length === 0 ? [] : [`Components with no captured story, shown as a note: ${undrawn.join(', ')}.`])]
   if (notSynced.length > 0) lines.push('', '## Not synced', '', ...notSynced.map((line) => `- ${line}`))
+  lines.push(...improvementsSection(input.improvements))
   return `${lines.join('\n')}\n`
 }
 
@@ -478,7 +485,7 @@ export function systemFiles(input: SystemInput): { path: string; bytes: Buffer }
     text('tokens.json', tokensJson(input, tables)),
     text('tokens.css', tokensCss(input, tables)),
     text('components/bundle.js', bundleJs(input)),
-    ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
+    ...input.components.flatMap((component) => [text(`components/${component.name}/README.md`, componentReadme(component, input.improvements)), text(`components/${component.name}/preview.html`, componentPreview(component))]),
     text('components/Cover/preview.html', coverHtml(input, tables)),
     ...input.fonts.map((font) => ({ path: font.file, bytes: font.bytes })),
     ...input.images.map((image) => ({ path: `assets/Images/${image.name}`, bytes: image.bytes })),

@@ -9,6 +9,7 @@
 //    sigma.json         per state: its artboard (a screen) or its component and variant, the hash
 //                       of its tree, and the file:line of what draws it
 //  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts).
+//  The system's READMEs carry the code-improvement report (improve.ts): flags, never a code change.
 //  A state's tree hash covers its tree and the content of each bundled image, asset CDN image and
 //  font it names: one replaced under the same name or address changes it (spec, edge cases).
 //  Each asset CDN image is copied once into the system, as `assets/cdn/<sha256-16>.<ext>`: the same
@@ -21,6 +22,7 @@ import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
 import { elementRefs } from '../refs.ts'
 import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type TreeNode } from '../types.ts'
+import { codeImprovements } from './improve.ts'
 import { CanvasMarkup } from './markup.ts'
 import { drawTree, frameWithoutRefs, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
@@ -210,7 +212,9 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     }
   }
 
-  const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn })
+  // The code-improvement report: flags on the components, never a change to the code (spec D9).
+  const improvements = codeImprovements(components, input.levels)
+  const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn, improvements })
   if (system.length > input.limits.systemFiles) throw new Error(`the system would hold ${system.length} files, past the ${input.limits.systemFiles} a Design System holds`)
   const bundle = system.find((file) => file.path === 'components/bundle.js')
   if (bundle !== undefined && bundle.bytes.length > 6 * 1024 * 1024) throw new Error(`the system's bundle would be ${bundle.bytes.length} bytes, past the 6 MB a bundle holds`)

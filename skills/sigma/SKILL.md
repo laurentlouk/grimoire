@@ -53,6 +53,11 @@ Run it after setup, once per hub. Its spec is `docs/specs/2026-12-10-sigma-canva
 - **The elements are real,** not pictures: flexbox, live text in the app's fonts, components imported from the system. A map, a video, a picker or a switch is a labelled placeholder of its measured size.
 - **A screen's text is markup,** inside each `<x-import>`, and so is a component nested in another. Editing a text on the canvas edits markup. A component's own boxes come from its `frame` prop.
 - **Each element carries its reference** in `data-sigma-ref`: an artboard's elements, and a component's variants in the Design System. A component's default drawing has none. See "Copy for Claude".
+- **The Design System flags what the code could improve,** in each component's README and in the system's:
+  - **Layer:** a component whose file imports one of a higher level, in the config's level order (an atom using a molecule).
+  - **Look-alike:** components that draw the same boxes: likely duplicates. A component that draws no box of its own is compared with nothing.
+  - **Unused:** no file imports it, stories and tests aside.
+  - It is a report only. Sigma changes no code: each fix is the owner's choice.
 - **Each image the app loads from its asset CDN is copied into the system,** once per content, as `assets/cdn/<hash>.<ext>`: a canvas loads no image from another host. Init fetches only the CDN host the capture config names. An image it cannot copy (another host, a failed fetch, past 8 MB) is a picture slot, listed in the report and under `missingImages` in `sigma.json`.
 - **Past 40 pages or 512 files,** folders merge into their parent, then a page shares one artboard. The report says which.
 - **It prints the size report:** the files and bytes written, against the pictures the capture took. Then it deletes those pictures.

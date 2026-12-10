@@ -11,3 +11,9 @@ Star, from components/atoms/icon/star.tsx.
 
 - `color?`: `string | undefined`, default `"#FFC5ED"`
 - It also takes the props of the library type its props extend.
+
+## Code improvements
+
+Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice.
+
+- **Unused:** no file imports Star, stories and tests aside.

@@ -21,3 +21,11 @@ Grouped by the code's own folders, level first.
 ## Not synced
 
 - Components with no captured story, shown as a note: Star, Text, Orphan, ToggleTabs, Feed, FeedItem, Themed.
+
+## Code improvements
+
+Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice.
+
+- **Unused:** no file imports Star, stories and tests aside.
+- **Unused:** no file imports Orphan, stories and tests aside.
+- **Unused:** no file imports Themed, stories and tests aside.
