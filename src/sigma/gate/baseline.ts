@@ -11,7 +11,7 @@
 //    tree-hashes.json  each captured state's tree hash (canvas/hash.ts), by `<platform>/<id>`, read
 //                    with main's bytes: what "changed" is measured against (spec D1)
 //  No picture and no clip: main keeps none (spec D1). A PR's pictures live in its own feature's
-//  capture folder (capture/pictures.ts), and the Changed view's "before" is main's canvas.
+//  capture folder (capture/pictures.ts), and a change's "before" is main's canvas.
 //  It refuses an app whose repo is not on the ref, or whose board was not captured from the ref's
 //  commit with a clean tree: a baseline is only ever main's. After a merge, `sigma baseline
 //  --refresh` (refresh.ts) brings it up to main's HEAD, capturing again only what main changed.
@@ -72,7 +72,7 @@ export async function captureTreeHashes(app: HubApp, captureDir: string, manifes
   return Object.fromEntries([...hashes].sort(([a], [b]) => byCodePoint(a, b)))
 }
 
-/** What the Changed view says of a baseline. */
+/** What a recapture's record says of a baseline. */
 export const recaptureBaselineOf = (info: BaselineInfo): RecaptureBaseline => ({ ref: info.ref, commit: info.commit, at: info.at })
 
 /** Records one app's board as its baseline, refused (with why) unless its repo is on `ref` and the board was captured from its commit with a clean tree. */

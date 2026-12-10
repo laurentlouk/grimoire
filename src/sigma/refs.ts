@@ -1,8 +1,10 @@
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · element references: what the board's "copy for Claude" button copies
+//  sigma · element references: what each element of the app's canvas carries
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  A reference names one element of one captured state:
+//  A reference names one element of one captured state. `sigma init` writes it on every element it
+//  draws, in the screens canvas and the Design System's previews (`data-sigma-ref`, canvas/markup.ts),
+//  and the inspect view of the board shows it; `sigma_resolve` turns it into file:line (mcp/tools.ts):
 //
 //      sigma://<app>/<platform>/<state id>#<element path>
 //
@@ -76,6 +78,11 @@ export function elementPaths(tree: CollectedTree): Map<TreeNode, string> {
   }
   visit(tree.root, null, segmentName(tree.root, null))
   return paths
+}
+
+/** The reference of every element of the tree of `state`, in tree order. */
+export function elementRefs(app: string, platform: Platform, state: string, tree: CollectedTree): Map<TreeNode, string> {
+  return new Map([...elementPaths(tree)].map(([node, path]) => [node, formatRef({ app, platform, state, path })]))
 }
 
 /** The element an element path names in the tree, or null when it names none. */

@@ -16,6 +16,10 @@
 //  read it as a hole (`{{`).
 //  A node outside every instance is a `<div>` with its style; one where instances start is wrapped
 //  in a `<div>` that places it, since an `x-import` keeps only its position and size.
+//  Every element drawn carries the `sigma://` reference of the tree element it draws (refs.ts), so a
+//  reference copied from the canvas leads `sigma_resolve` to the code: an element as its
+//  `data-sigma-ref` attribute, a box a component draws as its frame's `r`, which the bundle writes as
+//  the same attribute.
 
 import { assetSize, canvasEscape, styleObject, type FrameItem, type FrameNode, type PlacedNode } from './nodes.ts'
 import { OUTER_PROPERTIES, inlineCss, type CssDeclaration } from './style.ts'
@@ -28,6 +32,9 @@ const dcImage = (image: NonNullable<PlacedNode['images']>[number], base: string)
   image.src === null
     ? `<div data-picture-slot${image.fit === 'contain' ? '="contain"' : ''} style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background-color: #e6e6e6; color: #555555; font-family: sans-serif; font-size: 12px">${canvasEscape(image.label)}</div>`
     : `<img src="${canvasEscape(`${base}${image.src}`)}" alt="" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: ${image.fit}">`
+
+/** The element's reference as an attribute, when it has one. */
+const refAttribute = (node: PlacedNode): string[] => (node.ref === undefined ? [] : [`data-sigma-ref="${canvasEscape(node.ref)}"`])
 
 /** Consecutive places merged: `[1, 1, {…}, 2]` → `[2, {…}, 2]`. */
 const dcMergePlaces = (items: readonly FrameItem[]): FrameItem[] => {
@@ -94,6 +101,7 @@ export class CanvasMarkup {
       ...(node.asset === undefined ? [] : [`class="${this.assetClass(node.asset)}"`]),
       ...(node.native === undefined ? [] : [`data-native="${canvasEscape(node.native)}"`]),
       ...(node.note === undefined ? [] : [`data-sigma-note="${canvasEscape(node.note)}"`]),
+      ...refAttribute(node),
       `style="${canvasEscape(inlineCss(css))}"`,
     ].join(' ')
     const images = (node.images ?? []).map((image) => dcImage(image, this.assetBase))
@@ -117,7 +125,7 @@ export class CanvasMarkup {
     const ids = (node.instances ?? []).slice(from)
     const pad = (level: number): string => '  '.repeat(depth + level)
     const place: CssDeclaration[] = [['display', 'flex'], ['flex-direction', 'column'], ['box-sizing', 'border-box'], ...node.css.filter(([property]) => OUTER_PROPERTIES.has(property))]
-    this.lines.push(`${pad(0)}<div style="${canvasEscape(inlineCss(place))}">`)
+    this.lines.push(`${pad(0)}<div ${[...refAttribute(node), `style="${canvasEscape(inlineCss(place))}"`].join(' ')}>`)
     const frames = ids.map((component, index) => {
       const id = this.value('f', [1])
       const mount = { component, frame: [1] as FrameItem[] }
@@ -153,6 +161,7 @@ export class CanvasMarkup {
     const frame: FrameNode = { s: root ? styleObject(node.css, OUTER_PROPERTIES, [['position', 'relative'], ['flex-grow', '1']]) : styleObject(node.css) }
     if (node.asset !== undefined) frame.a = { src: node.asset.src, size: assetSize(node.asset), repeat: node.asset.repeat }
     if (node.note !== undefined) frame.z = node.note
+    if (node.ref !== undefined) frame.r = node.ref
     const places: FrameItem[] = []
     for (const image of node.images ?? []) {
       this.lines.push(`${'  '.repeat(depth)}${dcImage(image, this.assetBase)}`)

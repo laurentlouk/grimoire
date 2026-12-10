@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.107.0 — Sigma's board retires its picture pages: every canvas element carries its `sigma://` reference, and `sigma_resolve` resolves it
+
+The board drew screens, a Changed view and component crops from pictures that `sigma init` no longer keeps. Now the canvas is where an element is pointed at: each one carries its reference, and the board keeps only what reads the code (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D10; issue #255, slice 6 of #249).
+
+- **Each canvas element carries its reference** in `data-sigma-ref`: an artboard's host elements and each instance's wrapper, and a component's own boxes, drawn by `bundle.js` from its frame's `r`. A component's variants in the Design System carry their story's references. Its default drawing, with no frame, carries none.
+- **`sigma_resolve` resolves a reference copied from the canvas** to the component and its file:line, as it did a board link, and names where the canvas draws it (`canvas`: the artboard, or the component's preview and variant). The crop of the screenshot stays, only while the feature's capture keeps the picture.
+- **Retired:** the board's Screens view (`tools/sigma/site/screens.js`), its Changed view (`changed.js`, `data/changed.js`), and the component crops (`src/sigma/catalog/crop.ts`, `site/crops/`, the catalog's `crop` and `cropImage`). `sigma build` prints only the page it wrote. The board of all apps has no `changed` or `pr` per app, and opens on the first app's design system. An old `#/screens` or `#/changed` address lands there.
+- **Kept:** the story inspect view with Copy for Claude, the Design System and Assets views, the other open PRs' badges, `site/data/catalog.json` (the gate, the baseline, `design.mjs` and the videos read it), and `recaptures/latest.json` (the videos read it).
+- **The Design System view** links each captured variant to its inspect view, and plays a clip over its whole window.
+- **The web catalog** still tells two looks apart by the pixels each component paints: the rectangle is computed where the look is deduplicated, and no file is cut.
+- **`skills/sigma/SKILL.md`** says where references come from, what the board still shows, and that the record of before and after is the changes canvas's and the videos', not the board's.
+
+**Tests:** a reference copied from each element of the fixture's home artboard and Pill preview resolves to its component and file:line, with where the canvas draws it; `bundle.js` holds no reference. `sigma init`'s fixture output carries the references. The board and the app's board show two views, an old address lands on the design system, and no build writes `screens.js`, `changed.js` or `crops/`. The crop tests and the Screens view's tests are deleted.
+
 ## 0.106.0 — Sigma: a still screen on a slow device settles by the screenshots it takes, not by the clock alone
 
 On a loaded emulator, still screens failed with `did not settle: N screenshots in 10000 ms`, N from 1 to 7: each screenshot took seconds, too few in the timeout to see three identical ones (issue #228).

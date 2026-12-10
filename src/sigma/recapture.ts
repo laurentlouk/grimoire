@@ -14,8 +14,9 @@
 //  4. Each state before and after, recorded in `<capture>/recaptures/latest.json`: its tree hash
 //     (canvas/hash.ts), and its picture where the capture folder keeps one. A state changed when its
 //     tree hash did, never its pixels (spec D1); "before" is the hash `sigma.json` records for it,
-//     else its tree's before the capture. The app's board is rebuilt with a Changed view, and the
-//     board of all apps after it.
+//     else its tree's before the capture. The app's board is rebuilt, and the board of all apps
+//     after it. The record is what the changes canvas and the review video show (the board's Changed
+//     view retired, spec D10).
 //  5. The app's canvas (`sigma/design/<app>/`, written by `sigma init`) is drawn again from the new
 //     trees, and only the files that differ are written (canvas/rewrite.ts).
 //  Its pictures and clips land in the feature's own capture folder (capture/pictures.ts).
@@ -62,7 +63,7 @@ import { PLATFORMS, byCodePoint, type CollectedTree, type Manifest, type Platfor
 /** A picture a capture folder keeps: its content hash, and its size in pixels. */
 export type RecapturedPicture = { hash: string; width: number; height: number }
 
-/** One recaptured state on one platform, as the Changed view shows it. */
+/** One recaptured state on one platform, as the record keeps it. */
 export type RecapturedState = {
   id: string
   platform: Platform
@@ -339,7 +340,7 @@ export function sidesOf(was: StateLook | undefined, is: StateLook | undefined): 
 }
 
 /**
- * The Changed view's record of a selection captured: each state reached, before and after (a new
+ * The record of a selection captured: each state reached, before and after (a new
  * one the capture did not take is left out: it is no state of the board), and each gone one, its
  * before main's and no after; by id, then platform. `looks` give each side's tree hash and picture:
  * a state changed unless it was captured again with the same tree hash.

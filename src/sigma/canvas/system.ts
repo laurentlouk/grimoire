@@ -8,7 +8,8 @@
 //    tokens.css           compiled from it, as `/design-sync` writes it: the canvas links it
 //    README.md            what the system is and where it comes from
 //    components/bundle.js one classic script, `window.<Namespace>`: each component draws its own
-//                         boxes (its `frame`), and places its children, the markup, in them
+//                         boxes (its `frame`), each with its element's reference, and places its
+//                         children, the markup, in them
 //    components/<Comp>/   README.md (guidelines) and preview.html (`@dsCard group=<level>/<folder>`)
 //    components/Cover/    the cover: the palette as blocks and the name
 //    fonts/, assets/Images/  the app's embedded fonts and bundled images, copied once each
@@ -30,7 +31,7 @@ export type SystemComponent = {
    * files from `../../`), the values that markup reads, the asset rules it needs, and its height.
    */
   variants: { name: string; storyId: string; lines: string[]; values: Record<string, unknown>; assetRules: string[]; height: number }[]
-  /** The boxes it draws when it is mounted with no frame: its first drawn story's, styles only; null when none is drawn. */
+  /** The boxes it draws when it is mounted with no frame: its first drawn story's, with no reference; null when none is drawn. */
   frame: FrameItem[] | null
   /** Stories not drawn, each with why. */
   missing: { name: string; why: string }[]
@@ -213,6 +214,7 @@ function bundleJs(input: SystemInput): string {
       }
       var props = { style: Object.assign({}, item.s) };
       if (item.z) props['data-sigma-note'] = item.z;
+      if (item.r) props['data-sigma-ref'] = item.r;
       if (item.a) {
         props.style.backgroundImage = 'url("' + base + item.a.src + '")';
         props.style.backgroundSize = item.a.size;

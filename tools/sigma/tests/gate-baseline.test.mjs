@@ -33,7 +33,7 @@ async function builtOnMain() {
   return { app, hub, dir, out }
 }
 
-test("main's board is recorded as the baseline: what the Changed view and a recapture need, and which commit it is", { skip: NEEDS_DEPS }, async () => {
+test("main's board is recorded as the baseline: what a recapture and its record need, and which commit it is", { skip: NEEDS_DEPS }, async () => {
   const { app, hub, dir, out } = await builtOnMain()
   const report = await sigma.runBaseline({ hub, app: null, ref: 'main', now: () => AT })
   const base = path.join(out, 'baseline', 'mobile')
@@ -140,7 +140,7 @@ test('--refresh after a merge captures again only what main changed, and records
     'ios/molecules-toggletabs--first-active': stateTreeHash(stateTree('molecules-toggletabs--first-active', 'main2')),
   })
   assert.equal(existsSync(path.join(base, 'images')), false)
-  // main's board has no Changed view: it is compared with nothing.
+  // main's board has no record of before and after: it is compared with nothing.
   assert.equal(existsSync(path.join(dir, 'recaptures', 'latest.json')), false)
   assert.equal(existsSync(path.join(dir, 'site', 'data', 'changed.js')), false)
 })

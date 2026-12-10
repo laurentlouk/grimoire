@@ -126,23 +126,23 @@ test('the web catalog extracts components from the pages: one variant per look, 
   )
   assert.deepEqual(catalog.components[0].import, { from: '@/components/button', named: 'Button' }, 'the alias maps to src/')
   const [join, later] = catalog.components[0].variants
-  const crop = { x: 0, y: 2, width: 26, height: 24, scale: 1 }
   assert.deepEqual(join, {
     storyId: 'en-about--40x60',
     name: '/[lng]/about · en · 40×60',
     exportName: 'Button',
     storyFile: 'src/app/[lng]/about/page.tsx',
     args: {},
-    captures: { web: { status: 'captured', imageHash: hashOf('en-about--40x60'), crop, cropImage: sigma.cropFileName(hashOf('en-about--40x60'), crop) } },
+    captures: { web: { status: 'captured', imageHash: hashOf('en-about--40x60') } },
     seenIn: [
       { storyId: 'en-about--40x60', count: 1 },
       { storyId: 'terms--40x60', count: 1 },
     ],
   })
-  assert.deepEqual({ name: later.name, seenIn: later.seenIn, crop: later.captures.web.crop }, {
+  // The second button looks different (its pixels and its tree): its own variant, with no crop either.
+  assert.deepEqual({ name: later.name, seenIn: later.seenIn, captures: later.captures }, {
     name: '/[lng]/about · en · 40×60 (2)',
     seenIn: [{ storyId: 'en-about--40x60', count: 1 }],
-    crop: { x: 18, y: 2, width: 22, height: 24, scale: 1 },
+    captures: { web: { status: 'captured', imageHash: hashOf('en-about--40x60') } },
   })
   assert.deepEqual(catalog.summary, { components: 3, withStory: 3, withoutStory: 0, stories: 3, unmatchedStories: 0, byLevel: { other: { components: 3, withStory: 3 } } })
 })
@@ -179,8 +179,8 @@ test('the web catalog names colours after the @theme, and resolves fluid tokens 
   assert.deepEqual(tokens.radii.map((radius) => [radius.value, radius.onScale]), [[8, true]])
 })
 
-test('sigma build of a web capture writes the board: the catalog, the story data, the crops', { skip: NEEDS_DEPS }, async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } = await import('node:fs')
+test('sigma build of a web capture writes the board: the catalog and the story data, no crops', { skip: NEEDS_DEPS }, async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const dir = mkdtempSync(path.join(tmpdir(), 'sigma-web-build-'))
   mkdirSync(path.join(dir, 'trees', 'web'), { recursive: true })
@@ -195,8 +195,8 @@ test('sigma build of a web capture writes the board: the catalog, the story data
   const result = await sigma.runBuild({ captureDir: dir, appRoot: WEB_APP, config })
   const catalog = JSON.parse(readFileSync(path.join(dir, 'site', 'data', 'catalog.json'), 'utf8'))
   assert.deepEqual(
-    { components: catalog.components.map((component) => component.name), crops: readdirSync(path.join(dir, 'site', 'crops')).length, written: result.crops.written, story: existsSync(path.join(dir, 'site', 'data', 'story', 'web', 'en-about--40x60.js')) },
-    { components: ['Button', 'Container', 'Heading'], crops: 4, written: 4, story: true },
+    { components: catalog.components.map((component) => component.name), crops: existsSync(path.join(dir, 'site', 'crops')), index: result.index, story: existsSync(path.join(dir, 'site', 'data', 'story', 'web', 'en-about--40x60.js')) },
+    { components: ['Button', 'Container', 'Heading'], crops: false, index: path.join(dir, 'site', 'index.html'), story: true },
   )
 })
 

@@ -1,6 +1,6 @@
 /*
- * Sigma: the pannable, zoomable canvas the Screens and the Design
- * system views are made of. A view hands `create` what is its own (what to
+ * Sigma: the pannable, zoomable canvas the Design system and the Assets
+ * views are made of. A view hands `create` what is its own (what to
  * draw, what its side panel says, its address); this file keeps the rest: pan
  * and zoom, search, the platform switch, selection, the panel and the way back
  * from a story. Plain script, runs from file://. Called by site.js with its
@@ -30,7 +30,7 @@
     };
   }
 
-  /* `#/screens` or `#/screens?focus=<id>&panel=1` */
+  /* `#/design-system` or `#/design-system?focus=<id>&panel=1` */
   function hashFor(view, focus, panel) {
     return (
       "#/" +

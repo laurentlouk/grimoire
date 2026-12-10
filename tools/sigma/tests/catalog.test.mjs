@@ -1,5 +1,5 @@
 // grimoire · tests for `sigma build`'s catalog: every component of the fixture app, its props,
-// stories, captures, crops, clips, composition and usage, and the stories no component claims.
+// stories, captures, clips, composition and usage, and the stories no component claims.
 //   Run:  node tools/sigma/tests/catalog.test.mjs
 // Reads tests/fixtures/app with the TypeScript compiler API: skipped without Sigma's dependencies
 // (npm ci --prefix tools/sigma).
@@ -111,14 +111,10 @@ const PILL = {
         ios: {
           status: 'captured',
           imageHash: 'pilltimeios',
-          crop: null,
-          cropImage: null,
         },
         android: {
           status: 'failed',
           imageHash: null,
-          crop: null,
-          cropImage: null,
         },
       },
     },
@@ -132,8 +128,6 @@ const PILL = {
         ios: {
           status: 'quarantined',
           imageHash: null,
-          crop: null,
-          cropImage: null,
         },
       },
     },
@@ -286,8 +280,6 @@ const TOGGLE_TABS = {
         ios: {
           status: 'captured',
           imageHash: 'tabsios',
-          crop: null,
-          cropImage: null,
         },
       },
     },
@@ -442,7 +434,7 @@ test('is the same with no capture, only without capture statuses', { skip: NEEDS
 
 const box = (x, y, width, height) => ({ x, y, width, height })
 
-test('crops each captured variant to what its component paints, and names the cropped image', { skip: NEEDS_DEPS }, () => {
+test('a captured variant names its picture and cuts no crop of it, its tree known or not: the app canvas draws the component', { skip: NEEDS_DEPS }, () => {
   const tree = () => ({
     storyId: 'atoms-pill--time',
     platform: 'ios',
@@ -458,22 +450,17 @@ test('crops each captured variant to what its component paints, and names the cr
       children: [{ type: 'RCTText', testID: null, className: null, style: {}, text: '18:00', owners: ['Pill', 'Text'], box: box(100, 300, 60, 20), children: [] }],
     },
   })
-  const cropped = catalogOf({ root: ROOT, manifest: FIXTURE_MANIFEST, treeOf: (story) => (story.id === 'atoms-pill--time' ? tree() : null) })
+  const catalog = catalogOf({ root: ROOT, manifest: FIXTURE_MANIFEST, treeOf: (story) => (story.id === 'atoms-pill--time' ? tree() : null) })
 
-  const pill = cropped.components.find((c) => c.name === 'Pill')
+  const pill = catalog.components.find((c) => c.name === 'Pill')
   assert.deepEqual(
     pill?.variants.map((v) => v.captures),
     [
       {
-        ios: {
-          status: 'captured',
-          imageHash: 'pilltimeios',
-          crop: { x: 92, y: 292, width: 76, height: 36, scale: 2 },
-          cropImage: 'crops/pilltimeios-184x584x152x72.png',
-        },
-        android: { status: 'failed', imageHash: null, crop: null, cropImage: null },
+        ios: { status: 'captured', imageHash: 'pilltimeios' },
+        android: { status: 'failed', imageHash: null },
       },
-      { ios: { status: 'quarantined', imageHash: null, crop: null, cropImage: null } },
+      { ios: { status: 'quarantined', imageHash: null } },
     ],
   )
 })

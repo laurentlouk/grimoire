@@ -3,20 +3,11 @@
   "use strict";
 
   var board = window.SIGMA_BOARD;
+  /* An app's sections. Its screens, and before and after, are its canvases (sigma init, the changes canvas). */
   var VIEWS = [
-    ["screens", "Screens"],
     ["design-system", "Design system"],
     ["assets", "Assets"],
-    ["changed", "Changed"],
   ];
-  /* An app's sections: Changed only once it was recaptured, "Changed in this PR" once gated against main's baseline. */
-  function viewsOf(app) {
-    return VIEWS.filter(function (view) {
-      return view[0] !== "changed" || app.changed;
-    }).map(function (view) {
-      return view[0] === "changed" && app.pr ? ["changed", "Changed in this PR"] : view;
-    });
-  }
   var PLATFORM_NAMES = { ios: "iOS", android: "Android", web: "Web" };
 
   function el(tag, props, children) {
@@ -32,28 +23,20 @@
     return node;
   }
 
-  /*
-   * The app and section the address names; else a PR board opens on the first gated app's
-   * "Changed in this PR", and any other on the first app's screens.
-   */
+  /* The app and section the address names; else the first app's design system. */
   function current() {
     var match = /^#\/([^/]+)\/([a-z-]+)$/.exec(location.hash);
     var name = match ? decodeURIComponent(match[1]) : null;
     var named = board.apps.filter(function (entry) {
       return entry.name === name;
     })[0];
-    var gated = board.apps.filter(function (entry) {
-      return entry.pr;
-    })[0];
-    var app = named || gated || board.apps[0];
+    var app = named || board.apps[0];
     var view =
-      match && app.name === name && viewsOf(app).some(function (entry) {
+      match && app.name === name && VIEWS.some(function (entry) {
         return entry[0] === match[2];
       })
         ? match[2]
-        : app.pr
-          ? "changed"
-          : "screens";
+        : "design-system";
     return { app: app, view: view };
   }
 
@@ -85,7 +68,7 @@
       apps.appendChild(tab);
     });
     views.textContent = "";
-    viewsOf(at.app).forEach(function (view) {
+    VIEWS.forEach(function (view) {
       var link = el("a", { href: "#/" + encodeURIComponent(at.app.name) + "/" + view[0], text: view[1] });
       if (view[0] === at.view) link.setAttribute("aria-current", "page");
       views.appendChild(link);

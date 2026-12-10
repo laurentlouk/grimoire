@@ -12,8 +12,8 @@ import type { ComponentEntry } from '../catalog/types.ts'
 import type { TreeNode } from '../types.ts'
 import { OUTER_PROPERTIES, camelCss, cssOfStyle, fitOf, gradientCss, isNativeOnly, isTextHost, nativeLabel, type CanvasFontFace, type CssDeclaration, type DrawnNode } from './style.ts'
 
-/** A drawn node, with the catalog components that start at it (ids, outermost first). */
-export type PlacedNode = Omit<DrawnNode, 'children'> & { children?: PlacedNode[]; instances?: string[]; measured?: { width: number; height: number } }
+/** A drawn node, with the catalog components that start at it (ids, outermost first), and the reference of the element it draws (refs.ts). */
+export type PlacedNode = Omit<DrawnNode, 'children'> & { children?: PlacedNode[]; instances?: string[]; measured?: { width: number; height: number }; ref?: string }
 
 /** A bundled image as the system holds it. */
 export type SystemAsset = { src: string; width: number; height: number }
@@ -30,6 +30,8 @@ export type DrawContext = {
   image: (address: string) => string | null
   /** Notes on the tree, collected as it is drawn (`Pill: size set by code (width 187.5)`). */
   notes: string[]
+  /** The `sigma://` reference of an element of the tree being drawn (refs.ts), carried by what draws it. */
+  refOf?: (node: TreeNode) => string | undefined
 }
 
 /** Each catalog component of an owner chain, outermost first, keyed by the chain up to it. */
@@ -118,6 +120,8 @@ export function drawTree(node: TreeNode, context: DrawContext, parentKeys: Reado
   if (note !== null) drawn.note = note
   if (started.length > 0) drawn.instances = started
   if (node.box !== null) drawn.measured = { width: node.box.width, height: node.box.height }
+  const ref = context.refOf?.(node)
+  if (ref !== undefined) drawn.ref = ref
   return drawn
 }
 
@@ -130,10 +134,22 @@ export function instancesOf(root: PlacedNode, componentId: string): { node: Plac
 
 /**
  * What a component draws itself in one instance, as its bundle takes it: its own boxes as React
- * style objects (`s`), a bundled image painted on one (`a`), a note (`z`), and in `c` the places
- * the instance's content goes, a number each: how many of its children elements go there.
+ * style objects (`s`), a bundled image painted on one (`a`), a note (`z`), the reference of the
+ * element the box draws (`r`), and in `c` the places the instance's content goes, a number each:
+ * how many of its children elements go there.
  */
-export type FrameNode = { s: Record<string, string>; c?: FrameItem[]; a?: { src: string; size: string; repeat: boolean }; z?: string }
+export type FrameNode = { s: Record<string, string>; c?: FrameItem[]; a?: { src: string; size: string; repeat: boolean }; z?: string; r?: string }
+
+/** A frame with no reference: what a component draws mounted with no frame names no state. */
+export const frameWithoutRefs = (items: readonly FrameItem[]): FrameItem[] =>
+  items.map((item) => {
+    if (typeof item === 'number') return item
+    const copy: FrameNode = { s: item.s }
+    if (item.a !== undefined) copy.a = item.a
+    if (item.z !== undefined) copy.z = item.z
+    if (item.c !== undefined) copy.c = frameWithoutRefs(item.c)
+    return copy
+  })
 export type FrameItem = FrameNode | number
 
 /** A node's declarations as a React style object; `drop` left out, `add` after. */

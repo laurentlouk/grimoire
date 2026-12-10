@@ -237,15 +237,14 @@ export const testPng = (width, height, pixel) => {
 
 const siteSource = (file) => readFileSync(path.join(SITE_DIR, file), 'utf8')
 
-/** The site, as a browser would run it from disk, opened at `hash`, with `settings` as the build config gives them, and a recapture's record when `changed` is one. */
-export const openSite = (catalog, manifest, hash, settings = SITE_SETTINGS, changed = null, others = null) => {
+/** The site, as a browser would run it from disk, opened at `hash`, with `settings` as the build config gives them, and the other open PRs when `others` lists them. */
+export const openSite = (catalog, manifest, hash, settings = SITE_SETTINGS, others = null) => {
   const { JSDOM } = createRequire(path.join(NODE_MODULES, 'package.json'))('jsdom')
   const dom = new JSDOM('<!doctype html><div id="app"></div>', { url: `file:///captures/site/index.html${hash}`, runScripts: 'outside-only' })
   const win = dom.window
   win.SIGMA_SITE = JSON.parse(JSON.stringify(settings))
   win.CANVAS_STORIES = JSON.parse(JSON.stringify(sigma.buildStoryIndex(manifest)))
   win.CANVAS_CATALOG = JSON.parse(JSON.stringify(catalog))
-  if (changed !== null) win.SIGMA_CHANGED = JSON.parse(JSON.stringify(changed))
   if (others !== null) win.SIGMA_OTHERS = JSON.parse(JSON.stringify(others))
   win.scrollTo = () => undefined
   // jsdom plays no media: record what the site asks of a video.
@@ -258,7 +257,7 @@ export const openSite = (catalog, manifest, hash, settings = SITE_SETTINGS, chan
   media.pause = function () {
     media.calls.push(`pause ${this.getAttribute('src')}`)
   }
-  for (const file of ['motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'screens.js', 'assets.js', ...(changed !== null ? ['changed.js'] : []), 'site.js']) win.eval(siteSource(file))
+  for (const file of ['motion.js', 'canvas.js', 'tokens.js', 'design-system.js', 'assets.js', 'site.js']) win.eval(siteSource(file))
   return win.document
 }
 

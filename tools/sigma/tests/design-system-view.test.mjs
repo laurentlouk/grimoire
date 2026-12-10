@@ -56,14 +56,14 @@ describe('design system canvas', { skip: NEEDS_DEPS }, () => {
     assert.deepEqual(texts(doc.querySelectorAll('#ds-level-molecules .ds-nostory h3')), ['No story yet (1)'])
   })
 
-  test("stacks every variant in the component's frame, each at the size of its crop", () => {
+  test("stacks every variant in the component's frame, a captured one linking to its inspect view: no picture is cut for it", () => {
     const doc = openSite('#/design-system')
     const pill = frame(doc, 'Pill')
     assert.deepEqual(texts(pill.querySelectorAll('.variant-label')), ['Time', 'Experience'])
-    const image = pill.querySelector('img')
-    assert.equal(image?.getAttribute('src'), 'crops/pilltimeios-184x584x152x72.png')
-    assert.equal(image?.getAttribute('style'), 'width:76px;height:36px')
-    assert.equal(pill.querySelector('a.variant-image')?.getAttribute('href'), '#/story/ios/atoms-pill--time')
+    // The app's Design System canvas draws the component (sigma init): the board cuts no crop.
+    assert.equal(pill.querySelector('img'), null)
+    const inspect = pill.querySelector('a.variant-inspect')
+    assert.deepEqual([inspect?.textContent, inspect?.getAttribute('href')], ['Inspect on iOS', '#/story/ios/atoms-pill--time'])
     assert.equal(pill.querySelector('.variant-missing')?.textContent, 'Not captured: quarantined')
   })
 
@@ -176,23 +176,21 @@ describe('design system canvas', { skip: NEEDS_DEPS }, () => {
 })
 
 describe('views navigation', { skip: NEEDS_DEPS }, () => {
-  test('is in the screens, the design system and the assets, each marking where you are', () => {
-    const screens = openSite('#/screens')
-    const designSystem = openSite('#/design-system')
+  test('is in the design system and the assets, each marking where you are; the screens and Changed views are retired, their old addresses land on the design system', () => {
+    const assets = openSite('#/assets')
     assert.deepEqual(
-      [...screens.querySelectorAll('nav.views a')].map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('aria-current')]),
+      [...assets.querySelectorAll('nav.views a')].map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('aria-current')]),
       [
-        ['Screens', '#/screens', 'page'],
         ['Design system', '#/design-system', null],
-        ['Assets', '#/assets', null],
+        ['Assets', '#/assets', 'page'],
       ],
     )
-    assert.equal(designSystem.querySelector('nav.views a[aria-current="page"]')?.textContent, 'Design system')
+    for (const hash of ['', '#/screens', '#/changed', '#/design-system']) assert.equal(openSite(hash).querySelector('nav.views a[aria-current="page"]')?.textContent, 'Design system', hash)
   })
 
   test('brings a story opened from the canvas back to it, on the component you were at', async () => {
     const doc = openSite(`#/design-system?focus=${encodeURIComponent(PILL)}&panel=1`)
-    click(doc, frame(doc, 'Pill').querySelector('a.variant-image'))
+    click(doc, frame(doc, 'Pill').querySelector('a.variant-inspect'))
     doc.defaultView.dispatchEvent(new doc.defaultView.HashChangeEvent('hashchange'))
     await new Promise((resolve) => setTimeout(resolve, 50))
     const back = doc.querySelector('.story header a')

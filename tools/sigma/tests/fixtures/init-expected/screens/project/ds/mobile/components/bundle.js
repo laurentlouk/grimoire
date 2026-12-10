@@ -24,6 +24,7 @@
       }
       var props = { style: Object.assign({}, item.s) };
       if (item.z) props['data-sigma-note'] = item.z;
+      if (item.r) props['data-sigma-ref'] = item.r;
       if (item.a) {
         props.style.backgroundImage = 'url("' + base + item.a.src + '")';
         props.style.backgroundSize = item.a.size;

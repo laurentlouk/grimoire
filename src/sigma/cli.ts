@@ -8,8 +8,8 @@
 //        1 when one is not, 2 on a bad call. --json prints the list, each with its reason.
 //
 //  node tools/sigma/sigma.mjs build <capture> --app <app root> --config <build config> [--name <app name>]
-//      → the board of a capture folder: <capture>/site/ (open index.html from disk), the catalog
-//        at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
+//      → the board of a capture folder: <capture>/site/ (open index.html from disk: the design
+//        system, the assets, each state's inspect view), the catalog at <capture>/site/data/catalog.json. The config lays the project out (config.ts); the name
 //        (default: the config's folder) starts every element reference (refs.ts). Exit 0 when built,
 //        1 when the build failed, 2 on a bad call.
 //
@@ -57,8 +57,7 @@
 //  node tools/sigma/sigma.mjs recapture --hub <dir> [--app <name>] [--since <git ref>] [--files <a,b,…>] [--dry-run]
 //      → per app of the sigma block: the files changed since the ref (default HEAD: uncommitted),
 //        the states their imports reach, captured again alone (`capture --only`), each before and
-//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt with a Changed
-//        view. A changed file that reaches no state yet may still change what renders (package.json,
+//        after recorded in <capture>/recaptures/latest.json, and the boards rebuilt. A changed file that reaches no state yet may still change what renders (package.json,
 //        a config) is warned about on stderr: the states not captured again keep their old capture.
 //        Exit 0, 1 when a capture or the run failed, 2 on a bad call.
 //
@@ -86,7 +85,6 @@ import { runBuild, runHubBuild } from './build.ts'
 import { loadAssetBuilders, unionLiterals } from './catalog/asset-builders.ts'
 import { buildAssetCatalog } from './catalog/assets.ts'
 import { buildCatalog } from './catalog/build-catalog.ts'
-import { cropFileName, cropOf, cropPixels } from './catalog/crop.ts'
 import { colorConstantsOf, fontFacesOf, readDeclaredTokens, tailwindColorsOf, textStylesOf } from './catalog/declared-tokens.ts'
 import { openProject } from './catalog/project.ts'
 import { areaCandidateOf, groupsOf, isRouteFile, routePathOf } from './catalog/routes.ts'
@@ -132,7 +130,7 @@ import { parseWebCaptureArgs, runWebCapture, WEB_CAPTURE_USAGE } from './drivers
 import { parseCssColor } from './css-color.ts'
 import { createWsTreeSource, missingHookMessage } from './drivers/rn/tree-source.ts'
 import { boardHtml, boardIndex, writeBoard } from './generator/board.ts'
-import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeCrops, writeSite } from './generator/site.ts'
+import { indexHtml, readCaptureManifest, readTreeOf, storyDataScript, writeSite } from './generator/site.ts'
 import { buildStoryIndex } from './generator/story-index.ts'
 import { flattenTree } from './inspect.ts'
 import { componentNamesOf, devicesOf, discoverApp, discoverHub, discoverPages, formatDiscovery, listDeviceInventory, parseAvds, parseSimctlDevices, readHubConfig } from './setup/discover.ts'
@@ -208,9 +206,6 @@ export {
   createInterrupt,
   createRouteSession,
   createWsTreeSource,
-  cropFileName,
-  cropOf,
-  cropPixels,
   cropRaster,
   defaultExportName,
   decodePng,
@@ -347,7 +342,6 @@ export {
   webCollectorScript,
   webTreeNode,
   writeBoard,
-  writeCrops,
   writeMetroOverride,
   writeSite,
 }
@@ -456,8 +450,7 @@ async function buildMain(args: string[]): Promise<number> {
     const config = readBuildConfig(configFile)
     // An app's name defaults to its build config's folder, as setup lays the hub out (sigma/<name>/build.json).
     const result = await runBuild({ captureDir: capture, appRoot: app, config, name: name ?? basename(dirname(resolve(configFile))), log })
-    const { crops } = result
-    process.stdout.write(`crops: ${crops.written} written, ${crops.existing} already there, ${(crops.bytes / 1e6).toFixed(1)} MB\n${result.index}\n`)
+    process.stdout.write(`${result.index}\n`)
     return 0
   } catch (error) {
     process.stderr.write(`sigma build: ${error instanceof Error ? error.message : String(error)}\n`)

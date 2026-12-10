@@ -342,8 +342,8 @@ test('a native-only host is a labelled placeholder of its measured size, placed 
   const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
   const placeholders = html.split('\n').filter((line) => line.includes('data-native'))
   assert.deepEqual(placeholders, [
-    '    <div data-native="AIRMap" style="display: flex; align-items: center; justify-content: center; position: absolute; flex-shrink: 0; top: 10px; left: 20px; box-sizing: border-box; width: 300px; height: 150px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Map · native</div>',
-    '    <div data-native="RNCPicker" style="display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0; align-self: center; box-sizing: border-box; width: 44px; height: 44px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Picker · native</div>',
+    '    <div data-native="AIRMap" data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView/AIRMap" style="display: flex; align-items: center; justify-content: center; position: absolute; flex-shrink: 0; top: 10px; left: 20px; box-sizing: border-box; width: 300px; height: 150px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Map · native</div>',
+    '    <div data-native="RNCPicker" data-sigma-ref="sigma://mobile/ios/screens-home--default#Home:RCTView/RNCPicker" style="display: flex; align-items: center; justify-content: center; position: relative; flex-shrink: 0; align-self: center; box-sizing: border-box; width: 44px; height: 44px; overflow: hidden; border: 1px dashed #8a8a8a; background-color: #f2f2f2; color: #555555; font-family: system-ui, sans-serif; font-size: 11px">Picker · native</div>',
   ])
   assert.deepEqual(report.apps[0].canvas.notes, ['RNCPicker: not measured, drawn at 44 × 44'])
 })
@@ -420,36 +420,38 @@ test('text and nested components are markup inside each x-import: text escaped a
   await init(hub, initCapture(dir, app, [], { trees, failed: [] }))
   const html = readFileSync(path.join(hub, 'sigma', 'design', 'mobile', 'screens', 'project', 'screens-home--default.dc.html'), 'utf8')
   const body = html.slice(html.indexOf('</helmet>\n') + '</helmet>\n'.length, html.indexOf('\n</x-dc>'))
+  // Each element carries the reference of the one it draws: an instance's wrapper and its content alike.
+  const ref = (elementPath) => `data-sigma-ref="sigma://mobile/ios/screens-home--default#${elementPath}" `
   assert.equal(
     body,
     [
       '<div style="width: 390px; height: 844px; position: relative; overflow: hidden; display: flex; flex-direction: column; box-sizing: border-box; flex-shrink: 0; background-color: #ffffff; color: #000000; font-family: system-ui, sans-serif">',
-      '  <div style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0">',
-      '    <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
+      `  <div ${ref('Home:RCTView')}style="display: flex; flex-direction: column; position: relative; box-sizing: border-box; flex-shrink: 0">`,
+      `    <div ${ref('Home:RCTView/ToggleTabs:RCTView')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
       '      <x-import component-from-global-scope="Mobile.ToggleTabs" frame="{{ f1 }}">',
-      '        <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">Tabs:</div>',
-      '        <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
+      `        <div ${ref('Home:RCTView/ToggleTabs:RCTView/RCTText')}style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">Tabs:</div>`,
+      `        <div ${ref('Home:RCTView/ToggleTabs:RCTView/Pill:RCTView')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
       '          <x-import component-from-global-scope="Mobile.Pill" frame="{{ f2 }}">',
-      '            <div style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">',
+      `            <div ${ref('Home:RCTView/ToggleTabs:RCTView/Pill:RCTView/Text:RCTText')}style="display: flex; flex-direction: column; box-sizing: border-box; position: relative; flex-shrink: 0">`,
       '              <x-import component-from-global-scope="Mobile.Text" frame="{{ f3 }}">',
-      '                <div style="box-sizing: border-box; white-space: pre-wrap">First</div>',
+      `                <div ${ref('Home:RCTView/ToggleTabs:RCTView/Pill:RCTView/Text:RCTText')}style="box-sizing: border-box; white-space: pre-wrap">First</div>`,
       '              </x-import>',
       '            </div>',
       '          </x-import>',
       '        </div>',
       '      </x-import>',
       '    </div>',
-      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">a &lt; b &amp; &quot;c&quot; &lt;/script&gt;</div>',
-      '    <div style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">{{ t4 }}</div>',
+      `    <div ${ref('Home:RCTView/RCTText')}style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">a &lt; b &amp; &quot;c&quot; &lt;/script&gt;</div>`,
+      `    <div ${ref('Home:RCTView/RCTText[1]')}style="position: relative; box-sizing: border-box; flex-shrink: 0; white-space: pre-wrap">{{ t4 }}</div>`,
       '  </div>',
       '</div>',
     ].join('\n'),
   )
-  // The script holds the components' own boxes (styles and places) and the one text with `{{`, its `<` escaped.
+  // The script holds the components' own boxes (styles, references and places) and the one text with `{{`, its `<` escaped.
   assert.equal(
     renderValsOf(html),
-    '{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","position":"relative","flexGrow":"1"},"c":[2]}],' +
-      '"f2":[{"s":{"display":"flex","flexDirection":"column","boxSizing":"border-box","borderRadius":"9999px","position":"relative","flexGrow":"1"},"c":[1]}],' +
+    '{"f1":[{"s":{"display":"flex","flexDirection":"row","boxSizing":"border-box","position":"relative","flexGrow":"1"},"r":"sigma://mobile/ios/screens-home--default#Home:RCTView/ToggleTabs:RCTView","c":[2]}],' +
+      '"f2":[{"s":{"display":"flex","flexDirection":"column","boxSizing":"border-box","borderRadius":"9999px","position":"relative","flexGrow":"1"},"r":"sigma://mobile/ios/screens-home--default#Home:RCTView/ToggleTabs:RCTView/Pill:RCTView","c":[1]}],' +
       '"f3":[1],"t4":"{{ name }} \\u003c/script>"}',
   )
   // No text closes a script early: the page's three scripts are the only ones closed.

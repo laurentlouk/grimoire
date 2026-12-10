@@ -1932,10 +1932,12 @@ const onlyPattern = (ids) => `^(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\
 
 // ── src/sigma/refs.ts
 // ════════════════════════════════════════════════════════════════════════════
-//  sigma · element references: what the board's "copy for Claude" button copies
+//  sigma · element references: what each element of the app's canvas carries
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  A reference names one element of one captured state:
+//  A reference names one element of one captured state. `sigma init` writes it on every element it
+//  draws, in the screens canvas and the Design System's previews (`data-sigma-ref`, canvas/markup.ts),
+//  and the inspect view of the board shows it; `sigma_resolve` turns it into file:line (mcp/tools.ts):
 //
 //      sigma://<app>/<platform>/<state id>#<element path>
 //
@@ -2005,6 +2007,11 @@ function elementPaths(tree) {
   }
   visit(tree.root, null, segmentName(tree.root, null))
   return paths
+}
+
+/** The reference of every element of the tree of `state`, in tree order. */
+function elementRefs(app, platform, state, tree) {
+  return new Map([...elementPaths(tree)].map(([node, path]) => [node, formatRef({ app, platform, state, path })]))
 }
 
 /** The element an element path names in the tree, or null when it names none. */
@@ -2145,9 +2152,11 @@ function findDeclarations(root, names, options = {}) {
 //  sigma · MCP tools: a copied reference resolved to the code, and what a change reaches
 // ════════════════════════════════════════════════════════════════════════════
 //
-//  Every tool reads the hub (its `sigma` block, hub.ts), each app's capture folder and its built
-//  board (`<capture>/site/data/catalog.json`), and the app's source as it is now. None writes,
-//  except a resolved element's crop, saved in `sigma-crops` under the OS temp folder and nowhere else.
+//  Every tool reads the hub (its `sigma` block, hub.ts), each app's capture folder, its catalog
+//  (`<capture>/site/data/catalog.json`), the `sigma.json` of its canvas (`<design>/<app>/`), and the
+//  app's source as it is now. A reference is the one each element of the app's canvas carries
+//  (refs.ts). None writes, except a resolved element's crop of a picture a feature's capture still
+//  holds, saved in `sigma-crops` under the OS temp folder and nowhere else.
 //
 //  A manifest is data, not a path to follow: a tree it names must lie inside the capture folder, an
 //  image hash must be hex (the content address a capture writes). A file that is not JSON is named
@@ -2160,16 +2169,16 @@ const TOOLS = [
   {
     name: 'sigma_resolve',
     description:
-      'Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from the board with "Copy for Claude"; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children) and a crop of the captured screenshot. Read the file at file:line before editing.',
+      "Resolve a Sigma element reference (sigma://<app>/<platform>/<state>#<element path>, copied from an element of the app's canvas, its data-sigma-ref; any text after it is ignored) to the code: the component that renders the element and its file:line (the nearest owner the app declares), the owners chain, the element as captured (type, testID, text, classes, box, computed style, children), where the canvas draws it (the artboard, or the component's preview), and a crop of the captured screenshot while a feature's capture still holds it. Read the file at file:line before editing.",
     params: {
-      ref: { type: 'string', description: 'The reference, as copied from the board.' },
+      ref: { type: 'string', description: 'The reference, as copied from the canvas.' },
       crop: { type: 'boolean', description: 'Include the crop of the screenshot as an image (default true).' },
     },
     required: ['ref'],
   },
   {
     name: 'sigma_find',
-    description: "Search the board: components by name (each app's catalog), and captured elements by text, testID or owner component, each with its reference for sigma_resolve.",
+    description: "Search the apps: components by name (each app's catalog), and captured elements by text, testID or owner component, each with its reference for sigma_resolve, the one its element on the canvas carries.",
     params: {
       query: { type: 'string', description: 'A component name, a text shown on screen, or a testID; case-insensitive, part of it is enough.' },
       app: { type: 'string', description: 'Only this app of the sigma block.' },
@@ -2262,6 +2271,22 @@ function elementCrop(app, story, tree, node) {
   return { file, pixels: { left, top, width, height }, png }
 }
 
+/**
+ * Where the app's canvas draws a state on `platform`: the folder `sigma init` wrote, and the file in
+ * it (a screen's artboard, a component's preview). Null with no canvas, or one of another platform.
+ */
+function canvasOf(hub, app, platform, stateId) {
+  const folder = path.join(hub.design, app.name)
+  const file = path.join(folder, 'sigma.json')
+  if (!existsSync(file)) return null
+  const sidecar = readJsonAt(file)
+  if (sidecar.platform !== platform || !Array.isArray(sidecar.states)) return null
+  const state = (sidecar.states).find((entry) => entry.id === stateId)
+  if (state === undefined) return null
+  if (state.kind === 'screen') return typeof state.artboard === 'string' && state.artboard !== '' ? { folder, file: state.artboard } : null
+  return { folder, file: `system/project/components/${state.component}/preview.html`, component: state.component, variant: state.variant }
+}
+
 function resolveTool(hub, args) {
   const ref = parseRef(typeof args['ref'] === 'string' ? args['ref'] : '')
   const app = hubApp(hub, ref.app)
@@ -2309,6 +2334,7 @@ function resolveTool(hub, args) {
       style: node.style,
       children: node.children.slice(0, 20).map(childName),
     },
+    canvas: canvasOf(hub, app, ref.platform, story.id),
     crop: crop === null ? null : { file: crop.file, pixels: crop.pixels },
   }
   return { text: JSON.stringify(answer, null, 2), ...(crop === null ? {} : { image: { data: crop.png.toString('base64'), mimeType: 'image/png' } }) }
@@ -2497,4 +2523,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 8c713c9f8594387c45f2ee320f5fc2266a319b7ccca2d5a3018a96f5db231dc3 · body df986f0954d2a425ba9d79c15a791a1c9ef4ac3ca29f25b98c54708eb912a966 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 81cefa2eb0d5d9ec432e8495e6061d6fe510c724f34904aa57cce035170dfb6b · body d1a2f816793f7a3b64d2e7d8d235413283504edc42ef3f8c79581739cfc9ad1d · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build

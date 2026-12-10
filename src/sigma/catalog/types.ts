@@ -22,20 +22,9 @@ export type PropEntry = {
 
 export type CaptureStatus = 'captured' | 'failed' | 'quarantined'
 
-/** The part of a screenshot that shows the component, in points of the window. */
-export type Crop = {
-  x: number
-  y: number
-  width: number
-  height: number
-  /** Pixels per point: the cropped image is `width * scale` pixels wide. */
-  scale: number
-}
-
 /**
  * The clip of an animated story (`designCanvas.motion`): the whole screen
- * moving, H.264 at half the device pixels. Drawn at `window` points, it lines
- * up with the screenshot, so a crop (in points) applies to it as to the still.
+ * moving, H.264 at half the device pixels, drawn at `window` points.
  */
 export type CaptureClip = {
   /** Relative to `site/`: `../clips/<hash>.mp4`. */
@@ -50,13 +39,9 @@ export type VariantCapture = {
   status: CaptureStatus
   /** Content hash of the screenshot (`images/<hash>.png`); null unless captured. */
   imageHash: string | null
-  /** What shows the component; null unless captured with a tree. */
-  crop: Crop | null
-  /** The cropped image, relative to `site/` (`crops/<hash>-<pixels>.png`); null with `crop`. */
-  cropImage: string | null
   /**
    * The story's clip, when it has one. A skipped story (a loop with no still)
-   * has `status: "quarantined"`, no crop, and its clip: the clip is the story.
+   * has `status: "quarantined"` and its clip: the clip is the story.
    */
   clip?: CaptureClip
 }
