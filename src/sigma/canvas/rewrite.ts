@@ -16,7 +16,12 @@
 //     same name) changes the hash, so it counts.
 //  3. Each file whose bytes differ is written whole (a temp, renamed into place); each file the
 //     writer no longer writes is removed; every other file is left untouched, `sigma.json` last.
-//  The files are written into the hub's working tree; committing them is `land`'s (spec D6).
+//     Without writing (`write: false`), it says the same and touches nothing: what `sigma canvas
+//     --pr` reports before the owner's yes.
+//  The files are written into the hub's working tree; committing them is canvas/commit.ts's, after
+//  `land`'s question or `sigma baseline --refresh` (spec D6). The capture folder it draws from is the
+//  app's (a recapture, a PR's gate) or main's baseline (the refresh): both hold a manifest, a journal
+//  and trees.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -72,11 +77,22 @@ function rewriteWhole(file: string, bytes: Buffer): void {
   renameSync(temp, file)
 }
 
+/** A rewrite, and the kind of each state it names: a screen (an artboard) or a component. */
+export type CanvasChanges = { rewrite: CanvasRewrite; kinds: ReadonlyMap<string, CanvasState['kind']> }
+
 /** Draws the app again from its capture folder, and writes only the files that differ from its design folder. */
 export async function rewriteCanvas(app: HubApp, design: string, options: { fetch: CdnFetch; limits?: CanvasLimits }): Promise<CanvasRewrite> {
+  return (await canvasChanges(app, design, options)).rewrite
+}
+
+/**
+ * Draws the app again from `app.captureDir`, and writes only the files that differ from its design
+ * folder; with `write: false`, says which it would write and remove, and touches nothing.
+ */
+export async function canvasChanges(app: HubApp, design: string, options: { fetch: CdnFetch; limits?: CanvasLimits; write?: boolean }): Promise<CanvasChanges> {
   const record = readCanvasRecord(design, app.name)
-  if (record === null) return { skipped: `no ${path.join(designDirOf(design, app.name), 'sigma.json')}: run sigma init on main first` }
-  if (record.version !== 1) return { skipped: `its sigma.json is version ${record.version}, not one this Sigma writes: run sigma init on main` }
+  if (record === null) return { rewrite: { skipped: `no ${path.join(designDirOf(design, app.name), 'sigma.json')}: run sigma init on main first` }, kinds: new Map() }
+  if (record.version !== 1) return { rewrite: { skipped: `its sigma.json is version ${record.version}, not one this Sigma writes: run sigma init on main` }, kinds: new Map() }
   const onBoard = new Set(readCaptureManifest(app.captureDir).stories.filter((story) => story.platform === record.platform).map((story) => story.id))
   const drawnBefore = new Set(record.states.map((state) => state.id))
   const also = createFsStore(app.captureDir)
@@ -90,21 +106,24 @@ export async function rewriteCanvas(app: HubApp, design: string, options: { fetc
   const is = new Map(drawn.map((state) => [state.id, state.treeHash]))
   const changed = [...new Set([...was.keys(), ...is.keys()])].filter((id) => was.get(id) !== is.get(id)).sort(byCodePoint)
 
+  const kinds = new Map<string, CanvasState['kind']>([...record.states, ...drawn].map((state) => [state.id, state.kind]))
+
   const dir = designDirOf(design, app.name)
+  const write = options.write !== false
   const produced = new Set(output.files.map((file) => file.path))
   const written: string[] = []
   // sigma.json last: until it is written, the next run still sees what this one did not finish.
   for (const file of [...output.files.filter((entry) => entry.path !== 'sigma.json'), ...(sidecar === undefined ? [] : [sidecar])]) {
     const at = path.join(dir, file.path)
     if (existsSync(at) && readFileSync(at).equals(file.bytes)) continue
-    rewriteWhole(at, file.bytes)
+    if (write) rewriteWhole(at, file.bytes)
     written.push(file.path)
   }
   const removed = designFilesUnder(dir).filter((file) => !produced.has(file))
-  for (const file of removed) {
+  for (const file of write ? removed : []) {
     rmSync(path.join(dir, file), { force: true })
     // A folder the removal empties goes with it.
     for (let folder = path.dirname(path.join(dir, file)); folder.startsWith(`${dir}${path.sep}`) && readdirSync(folder).length === 0; folder = path.dirname(folder)) rmSync(folder, { recursive: true })
   }
-  return { changed, written: written.sort(byCodePoint), removed }
+  return { rewrite: { changed, written: written.sort(byCodePoint), removed }, kinds }
 }

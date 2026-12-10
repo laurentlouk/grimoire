@@ -35,7 +35,22 @@ Work in this order. Every `gh` call names its repository (`-R <owner>/<repo>`).
 6. **Watch it until it lands.** After each push, read the checks, the new threads and the mergeable state again. Look again when the checks would have finished, not sooner.
    - When the host already watches the PR (an auto-fix or steward feature), leave the CI fixes and conflicts to it. Do the parts it does not: the description and the thread list.
    - Stop when the PR is merged or closed, or when the user says stop.
-7. **After the merge,** the next step is `crystallize`, while the review threads are fresh.
+7. **Before the merge, offer to commit the app's canvas.** Only in a Sigma hub whose apps `sigma init` wrote (`sigma/design/<app>/sigma.json`). Do it while you watch, as soon as the PR is ready (green, mergeable, no open thread), and before the person merges.
+   1. With the app repo at the PR's head, run `node <plugin root>/tools/sigma/sigma.mjs canvas --hub <hub> --pr <head branch>`. The plugin root is the directory two levels above this `SKILL.md`.
+   2. Ask only when a line says `the canvas changes on …`. Take the number from that line: never estimate it. On `no gate capture`, `does not change` or `skipped`, do not ask. Report the line.
+   3. Ask with AskUserQuestion, this way:
+
+      | Field | Value |
+      | --- | --- |
+      | `header` | `Canvas` |
+      | `question` | `The app's canvas changes on <N screens>. Commit it to the hub now?`, with Sigma's own count (screens, components). |
+      | `options` | `Commit it`: Sigma writes them from the gate's capture and makes one local hub commit. `Not now`: nothing is written. |
+      | `multiSelect` | `false` |
+
+   4. **Commit it:** run the same command with `--write --commit`, and report its commit line. Pushing the hub is the owner's: never push it.
+   5. **Not now:** write nothing. The refresh after the merge draws the canvas from main.
+   6. With the merge command, name the safety net: `sigma baseline --hub <hub> --refresh` on main after the merge.
+8. **After the merge,** the next step is `crystallize`, while the review threads are fresh.
 
 ## A stack of pull requests
 
@@ -68,6 +83,7 @@ A stack is PRs that each target the branch of the one below: #3 into #2's branch
 ```
 PR:          <url> · <state> · mergeable: <yes | no | unknown> · review: <decision>
 Done:        <commits pushed, threads resolved, checks fixed, conflicts resolved>
+Canvas:      <committed <sha7> in the hub | not now | not offered: <Sigma's line>>
 Waiting on:  <a person's review | a check | a decision from you>
 Next:        <a person merges | crystallize once it is merged>
 ```

@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { readGitInfo, type GitInfo } from '../capture/git.ts'
-import { featureOf, usePicturesOf } from '../capture/pictures.ts'
+import { useFeaturePictures } from '../capture/pictures.ts'
 import type { RunFn, StoryResult } from '../capture/types.ts'
 import { readAnyCaptureConfig } from '../config.ts'
 import { quarantineExclusion } from '../drivers/rn/run.ts'
@@ -68,8 +68,7 @@ export function resumes(app: HubApp, versionKey: string): boolean {
 /** Marks the capture about to start in the app's folder: of the code `versionKey`, with its capture config; its feature's pictures put in place first. */
 export function markCapture(app: HubApp, versionKey: string, at: string): void {
   if (app.captureConfig === null) return
-  const feature = featureOf(app.root)
-  if (feature !== null) usePicturesOf(app.captureDir, feature)
+  useFeaturePictures(app.root, app.captureDir)
   const mark: CaptureMark = { version: 1, versionKey, config: configHash(app.captureConfig), at }
   mkdirSync(app.captureDir, { recursive: true })
   writeFileSync(markFile(app.captureDir), `${JSON.stringify(mark, null, 2)}\n`)

@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { NEEDS_DEPS, SIGMA, sigma, stateTreeHash } from './support.mjs'
-import { appRepo, fakeCapture, fakeGh, git, hubOver, readJson, stateTree, stoppingCapture, writeCapture } from './gate-support.mjs'
+import { appRepo, fakeCapture, fakeGh, featureFolderOf, git, hubOver, readJson, stateTree, stoppingCapture, writeCapture } from './gate-support.mjs'
 
 const MAIN_AT = new Date('2026-12-03T09:30:00.000Z')
 const AT = new Date('2026-12-04T10:00:00.000Z')
@@ -312,7 +312,7 @@ test('a gate whose capture stops twice fails; the next run of the same code resu
   assert.deepEqual(first, [args, 'took atoms-pill--time', [...args, '--resume']])
   assert.equal(existsSync(path.join(app, '.sigma-green')), false)
   // What the stopped capture took is in its feature's capture folder, never the baseline.
-  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 1, feature: 'pill-colour' })
+  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 2, feature: 'pill-colour' })
   assert.deepEqual(readdirSync(path.join(dir, 'images')), ['atoms-pill--time@pr.png'])
   assert.equal(existsSync(path.join(out, 'baseline', 'mobile', 'images')), false)
   const second = []
@@ -560,10 +560,10 @@ test('a file the PR adds that no state reaches and that may still change what re
     ['atoms-pill--time', 'atoms-pill--time@main', 'atoms-pill--time@pr', 'captured', true, [PILL]],
     ['molecules-toggletabs--first-active', 'molecules-toggletabs--first-active@main', 'molecules-toggletabs--first-active@pr', 'captured', true, [PILL]],
   ])
-  // main's pictures are set aside under its feature, for the refresh to delete; the PR's are the ones in place.
-  assert.deepEqual(readdirSync(path.join(dir, 'features', 'main', 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main.png'])
+  // main's pictures are set aside under its feature (the refresh never deletes main's); the PR's are the ones in place.
+  assert.deepEqual(readdirSync(path.join(dir, 'features', featureFolderOf('main'), 'images')).sort(), ['atoms-pill--time@main.png', 'molecules-toggletabs--first-active@main.png'])
   assert.deepEqual(readdirSync(path.join(dir, 'images')).sort(), ['atoms-pill--time@pr.png', 'molecules-toggletabs--first-active@pr.png'])
-  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 1, feature: 'pill-colour' })
+  assert.deepEqual(readJson(path.join(dir, 'pictures.json')), { version: 2, feature: 'pill-colour' })
 })
 
 test('a PR that modifies a file no captured state is known to reach (package.json) is captured whole, saying why; docs and repo meta never force it', { skip: NEEDS_DEPS }, async () => {
