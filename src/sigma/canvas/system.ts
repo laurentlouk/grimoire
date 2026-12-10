@@ -36,6 +36,8 @@ export type SystemComponent = {
   variants: { name: string; storyId: string; lines: string[]; values: Record<string, unknown>; assetRules: string[]; height: number }[]
   /** The boxes it draws when it is mounted with no frame: its first drawn story's, with no reference; null when none is drawn. */
   frame: FrameItem[] | null
+  /** What the story that gave `frame` renders, as the code-improvement report compares it (improve.ts `renderedLookOf`); null when none is drawn. */
+  look: string | null
   /** Stories not drawn, each with why. */
   missing: { name: string; why: string }[]
   source: string | null

@@ -22,7 +22,7 @@ import type { ComponentEntry } from '../catalog/types.ts'
 import { canonicalJson } from '../data/keys.ts'
 import { elementRefs } from '../refs.ts'
 import { PLATFORMS, byCodePoint, type CollectedTree, type ManifestStory, type TreeNode } from '../types.ts'
-import { codeImprovements } from './improve.ts'
+import { codeImprovements, renderedLookOf } from './improve.ts'
 import { CanvasMarkup } from './markup.ts'
 import { drawTree, frameWithoutRefs, instancesOf, type DrawContext, type FrameItem } from './nodes.ts'
 import { screensFiles, type ScreenState } from './screens.ts'
@@ -170,6 +170,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
     const missing: SystemComponent['missing'] = []
     const before = notes.length
     let frame: FrameItem[] | null = null
+    let look: string | null = null
     for (const variant of entry.variants) {
       const own = notes.length
       const tree = input.trees.get(variant.storyId)
@@ -184,13 +185,17 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
       if (found.length === 0) markup.element(drawn, 0)
       for (const { node, at } of found) markup.instance(node, at, 0)
       const mounted = markup.mounted.find((mount) => mount.component === entry.id)?.frame
-      frame ??= mounted === undefined ? null : frameWithoutRefs(mounted)
+      // The first story that mounts it gives its default boxes, and what the report compares.
+      if (frame === null && mounted !== undefined && found[0] !== undefined) {
+        frame = frameWithoutRefs(mounted)
+        look = renderedLookOf(found[0], designName)
+      }
       const height = found.length === 0 ? (drawn.measured?.height ?? 0) : found.reduce((sum, { node }) => sum + (node.measured?.height ?? 0), 0)
       variants.push({ name: variant.name, storyId: variant.storyId, lines: markup.lines, values: markup.values, assetRules: markup.assetRules, height })
       states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(tree), notes: [...new Set(notes.slice(own))] })
     }
     const own = [...new Set(notes.slice(before).filter((note) => note.startsWith(`${name}: `)).map((note) => note.slice(name.length + 2)))]
-    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, missing, source: input.sources.get(entry.id) ?? null, notes: own }
+    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, look, missing, source: input.sources.get(entry.id) ?? null, notes: own }
   })
 
   // The screens: one state per captured screen story or route state.
@@ -213,7 +218,7 @@ export function writeCanvas(input: CanvasInput): CanvasOutput {
   }
 
   // The code-improvement report: flags on the components, never a change to the code (spec D9).
-  const improvements = codeImprovements(components, input.levels)
+  const improvements = codeImprovements(components, { levels: input.levels, routesDir: input.routesDir })
   const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn, improvements })
   if (system.length > input.limits.systemFiles) throw new Error(`the system would hold ${system.length} files, past the ${input.limits.systemFiles} a Design System holds`)
   const bundle = system.find((file) => file.path === 'components/bundle.js')

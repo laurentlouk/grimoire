@@ -2823,33 +2823,93 @@ const registers = (registration, route) => {
 }
 
 // ── src/sigma/catalog/usage.ts
-/** The symbols a file imports (value imports only), resolved through barrels to where they are declared. */
-const valueImports = (project, file) => {
+/** The alias symbol an import binds, resolved to the symbol it stands for. */
+const resolved = (project, symbol) => (symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
+
+/** True when `node` sits in an export specifier (`export { X }`) or an export assignment (`export default X`). */
+const inExport = (node) => {
+  for (let at = node.parent; at !== undefined; at = at.parent) {
+    if (ts.isExportSpecifier(at) || ts.isExportAssignment(at)) return true
+    if (ts.isStatement(at)) return false
+  }
+  return false
+}
+
+/**
+ * The symbols a file imports (value imports only), resolved through barrels to where they are declared.
+ * A namespace import (`import * as Ui`) imports each member the file reads through it (`Ui.Button`,
+ * `<Ui.Button />`). Only static imports count: `require()`, `import()` (as in `React.lazy`) and
+ * `export { X } from` do not.
+ */
+const valueImports = (project, file, options = {}) => {
+  const source = project.source(file)
   const symbols = new Set()
-  for (const statement of project.source(file).statements) {
+  const named = []
+  const namespaces = []
+  for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement)) continue
     const clause = statement.importClause
     if (!clause || clause.isTypeOnly) continue
     const names = []
     if (clause.name) names.push(clause.name)
-    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-      for (const element of clause.namedBindings.elements) if (!element.isTypeOnly) names.push(element.name)
+    const bindings = clause.namedBindings
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const element of bindings.elements) if (!element.isTypeOnly) names.push(element.name)
+    }
+    if (bindings && ts.isNamespaceImport(bindings)) {
+      const local = project.checker.getSymbolAtLocation(bindings.name)
+      if (local) namespaces.push({ local, text: bindings.name.text })
     }
     for (const name of names) {
-      const symbol = project.checker.getSymbolAtLocation(name)
-      if (!symbol) continue
-      symbols.add(symbol.flags & ts.SymbolFlags.Alias ? project.checker.getAliasedSymbol(symbol) : symbol)
+      const local = project.checker.getSymbolAtLocation(name)
+      if (local) named.push({ local, text: name.text })
+    }
+  }
+  if (named.length === 0 && namespaces.length === 0) return symbols
+
+  // Where each import is read: only the identifiers that spell one of their names are asked about.
+  const wanted = new Set([...named, ...namespaces].map((entry) => entry.text))
+  const reads = new Map()
+  const read = (symbol, identifier) => {
+    if (symbol) reads.set(symbol, [...(reads.get(symbol) ?? []), identifier])
+  }
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node)) return
+    // `export { X }` names the import it passes on through its local target, not its own symbol.
+    if (ts.isExportSpecifier(node)) {
+      const identifier = node.propertyName ?? node.name
+      if (ts.isIdentifier(identifier) && wanted.has(identifier.text) && node.parent.parent.moduleSpecifier === undefined) read(project.checker.getExportSpecifierLocalTargetSymbol(node), identifier)
+      return
+    }
+    if (ts.isIdentifier(node) && wanted.has(node.text)) read(project.checker.getSymbolAtLocation(node), node)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+
+  const passOn = options.reexports === false
+  for (const { local } of named) {
+    const at = reads.get(local) ?? []
+    // Read only to be exported again: passed on, not used.
+    if (passOn && at.length > 0 && at.every(inExport)) continue
+    symbols.add(resolved(project, local))
+  }
+  for (const { local } of namespaces) {
+    for (const identifier of reads.get(local) ?? []) {
+      const access = identifier.parent
+      if (!access || !ts.isPropertyAccessExpression(access) || access.expression !== identifier) continue
+      const member = project.checker.getSymbolAtLocation(access.name)
+      if (member) symbols.add(resolved(project, member))
     }
   }
   return symbols
 }
 
-/** For every non-test, non-story file: the symbols it imports. */
+/** For every non-test, non-story file: the symbols it imports and uses (a re-export alone is no use). */
 const importsByFile = (project) => {
   const imports = new Map()
   for (const file of project.files) {
     if (isTestFile(file) || isStoryFile(file)) continue
-    imports.set(file, valueImports(project, file))
+    imports.set(file, valueImports(project, file, { reexports: false }))
   }
   return imports
 }
@@ -12046,14 +12106,23 @@ async function readCdnImages(addresses, hosts, fetch) {
 // ════════════════════════════════════════════════════════════════════════════
 //
 //  From what the catalog knows of each component (its level, what its file imports, who imports it)
-//  and the boxes the canvas draws for it, three kinds of flag (spec D9):
-//    layer        its file imports a component of a higher level (an atom using a molecule), in the
-//                 order the config names the levels. `other`, and a level the config does not name,
-//                 have no rank: they are never flagged, nor a reason to flag
-//    look-alike   components that draw the same boxes (their frame, compared whole): likely
-//                 duplicates. One flag names them all. A component that draws no box of its own
-//                 (only its children, or no captured story) is compared with nothing
-//    unused       no file imports it, stories and tests aside (the catalog's `usedBy`)
+//  and what the canvas draws for it, three kinds of flag (spec D9):
+//    layer        its file imports a component of a higher level (an atom using a molecule). The
+//                 config's level order is the rank, low to high: atoms first. `other`, `routes` and
+//                 a level the config does not name have no rank: never flagged, nor a reason to flag
+//    look-alike   components whose first drawn story renders the same tree: the same boxes with the
+//                 same styles, and in them the same components and hosts with the same styles, text
+//                 aside (its words differ from story to story). One flag names them all. A component
+//                 whose boxes carry only the layout every box gets (a bare wrapper), or that draws no
+//                 box of its own, or has no captured story, is compared with nothing
+//    unused       nothing imports it, stories and tests aside (the issue's rule: an import, not a
+//                 screen, is the use). Uses start from the files that are no component (screens,
+//                 hooks, the app's entry) and from route pages, which the framework loads; a component
+//                 imported only by components nothing uses is unused too, a cycle of them included.
+//                 Route pages (level `routes`, or a file under the routes folder) are never flagged.
+//                 Only static imports count (catalog/usage.ts): `require()`, `import()` (as in
+//                 `React.lazy`) and `export { X } from` do not, and a file that only exports an import
+//                 again passes it on
 //  Each flag is written on the README of each component it names and listed in the system's
 //  (system.ts). A report only: Sigma changes no code, and each fix is a change the owner chooses.
 
@@ -12064,16 +12133,43 @@ const IMPROVEMENT_LABEL = { layer: 'Layer', 'look-alike': 'Look-alike', unused: 
 /** What every report section says first. */
 const IMPROVEMENTS_NOTE = "Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice."
 
-/** True when a frame holds a box of the component's own, not only places for its children. */
-const drawsABox = (frame) => frame.some((item) => typeof item !== 'number')
+/** The level the web catalog gives a route's page: the framework loads it, nothing imports it. */
+const ROUTE_PAGE_LEVEL = 'routes'
+
+/** The layout every box of a frame gets (canvas/nodes.ts): a box with only these is a bare wrapper. */
+const LAYOUT_DEFAULTS = { display: 'flex', flexDirection: 'column', boxSizing: 'border-box', position: 'relative', flexGrow: '1', flexShrink: '0' }
+
+/** True when a frame holds a box of the component's own with a style beyond the layout every box gets. */
+const stylesABox = (frame) =>
+  frame.some((item) => typeof item !== 'number' && (Object.entries(item.s).some(([key, value]) => LAYOUT_DEFAULTS[key] !== value) || item.a !== undefined || stylesABox(item.c ?? [])))
+
+/** What a placed node renders, its words and references aside: its styles, hosts, images and the components it starts. */
+const shapeOf = (node, startsAfter, designName) => ({
+  css: node.css,
+  instances: (node.instances ?? []).slice(startsAfter).map(designName),
+  text: node.text !== undefined,
+  native: node.native ?? null,
+  asset: node.asset?.src ?? null,
+  images: (node.images ?? []).map((image) => image.src),
+  children: (node.children ?? []).map((child) => shapeOf(child, 0, designName)),
+})
+
+/**
+ * What one instance of a component renders, as a key two look-alikes share: the instance's whole tree
+ * (`at`: where the component starts in its node's `instances`; the components started inside it on the
+ * same node count, the ones around it do not).
+ */
+const renderedLookOf = (instance, designName) => canonicalJson(shapeOf(instance.node, instance.at + 1, designName))
 
 /** `A`, `A and B`, `A, B and C`. */
 const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1] ?? ''}`)
 
 /** The report's flags: layer breaks, then look-alikes, then unused components, each kind in the components' order. */
-function codeImprovements(components, levels) {
+function codeImprovements(components, layout) {
   const byId = new Map(components.map((component) => [component.entry.id, component]))
-  const rank = (level) => levels.indexOf(level)
+  const rank = (level) => layout.levels.indexOf(level)
+  const routesDir = layout.routesDir.replace(/\/+$/, '')
+  const isRoute = (entry) => entry.level === ROUTE_PAGE_LEVEL || (routesDir !== '' && entry.file.startsWith(`${routesDir}/`))
 
   const layers = components.flatMap((component) => {
     const own = rank(component.entry.level)
@@ -12091,13 +12187,28 @@ function codeImprovements(components, levels) {
 
   const alike = new Map()
   for (const component of components) {
-    if (component.frame === null || !drawsABox(component.frame)) continue
-    const key = canonicalJson(component.frame)
-    alike.set(key, [...(alike.get(key) ?? []), component.name])
+    if (component.look === null || component.frame === null || !stylesABox(component.frame)) continue
+    alike.set(component.look, [...(alike.get(component.look) ?? []), component.name])
   }
-  const lookAlikes = [...alike.values()].filter((names) => names.length > 1).map((names) => ({ kind: 'look-alike', components: names, text: `${listed(names)} draw the same boxes: likely duplicates.` }))
+  const lookAlikes = [...alike.values()].filter((names) => names.length > 1).map((names) => ({ kind: 'look-alike', components: names, text: `${listed(names)} draw the same tree: likely duplicates.` }))
 
-  const unused = components.filter((component) => component.entry.usedBy.length === 0).map((component) => ({ kind: 'unused', components: [component.name], text: `no file imports ${component.name}, stories and tests aside.` }))
+  // Used: a route page, a component a file that is no component imports, and what a used one imports.
+  const used = new Set(components.filter((component) => isRoute(component.entry) || component.entry.usedBy.some((use) => use.componentIds.length === 0)).map((component) => component.entry.id))
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const component of components) {
+      if (used.has(component.entry.id) || !component.entry.usedBy.some((use) => use.componentIds.some((id) => used.has(id)))) continue
+      used.add(component.entry.id)
+      grew = true
+    }
+  }
+  const unused = components
+    .filter((component) => !used.has(component.entry.id))
+    .map((component) => {
+      const importers = [...new Set(component.entry.usedBy.flatMap((use) => use.componentIds))].map((id) => byId.get(id)?.name ?? id).sort(byCodePoint)
+      const text = importers.length === 0 ? `nothing imports ${component.name}, stories and tests aside.` : `only components nothing uses import ${component.name} (${listed(importers)}), stories and tests aside.`
+      return { kind: 'unused', components: [component.name], text }
+    })
 
   return [...layers, ...lookAlikes, ...unused]
 }
@@ -13523,6 +13634,7 @@ function writeCanvas(input) {
     const missing = []
     const before = notes.length
     let frame = null
+    let look = null
     for (const variant of entry.variants) {
       const own = notes.length
       const tree = input.trees.get(variant.storyId)
@@ -13537,13 +13649,17 @@ function writeCanvas(input) {
       if (found.length === 0) markup.element(drawn, 0)
       for (const { node, at } of found) markup.instance(node, at, 0)
       const mounted = markup.mounted.find((mount) => mount.component === entry.id)?.frame
-      frame ??= mounted === undefined ? null : frameWithoutRefs(mounted)
+      // The first story that mounts it gives its default boxes, and what the report compares.
+      if (frame === null && mounted !== undefined && found[0] !== undefined) {
+        frame = frameWithoutRefs(mounted)
+        look = renderedLookOf(found[0], designName)
+      }
       const height = found.length === 0 ? (drawn.measured?.height ?? 0) : found.reduce((sum, { node }) => sum + (node.measured?.height ?? 0), 0)
       variants.push({ name: variant.name, storyId: variant.storyId, lines: markup.lines, values: markup.values, assetRules: markup.assetRules, height })
       states.push({ id: variant.storyId, kind: 'component', component: name, variant: variant.name, source: input.sources.get(entry.id) ?? null, treeHash: hashOf(tree), notes: [...new Set(notes.slice(own))] })
     }
     const own = [...new Set(notes.slice(before).filter((note) => note.startsWith(`${name}: `)).map((note) => note.slice(name.length + 2)))]
-    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, missing, source: input.sources.get(entry.id) ?? null, notes: own }
+    return { name, entry, group: entry.group === '' ? entry.level : `${entry.level}/${entry.group}`, variants, frame, look, missing, source: input.sources.get(entry.id) ?? null, notes: own }
   })
 
   // The screens: one state per captured screen story or route state.
@@ -13566,7 +13682,7 @@ function writeCanvas(input) {
   }
 
   // The code-improvement report: flags on the components, never a change to the code (spec D9).
-  const improvements = codeImprovements(components, input.levels)
+  const improvements = codeImprovements(components, { levels: input.levels, routesDir: input.routesDir })
   const system = systemFiles({ app: input.app, title: systemTitle, namespace, commit: input.commit, platform, at: input.at, tokens: catalog.tokens, components, fonts: systemFonts, fontsLeftOut, images, cdn, improvements })
   if (system.length > input.limits.systemFiles) throw new Error(`the system would hold ${system.length} files, past the ${input.limits.systemFiles} a Design System holds`)
   const bundle = system.find((file) => file.path === 'components/bundle.js')
@@ -15923,6 +16039,9 @@ export {
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
 export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
 export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
+
+// The code-improvement report (spec D9): what the Design System flags.
+export { codeImprovements }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }
@@ -16628,4 +16747,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 0bb1d7e399477d747fe977a0ab5175ab700affc9b2757dd8e97dc7c81e24183b · body 414019ffe1f82e9182a50a6b4dacad5a3f6ff96e7a44aa87c267a62d4a7cc0b1 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/improve.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 d851fa41f6e6ccf2320de8a3b644ea13003b7c8db8bca0542df07c8dd2f4ba1f · body 26f94fafaa99b44b79575e09608d3edc7846d94abea969823f5aa099d6c607a1 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/improve.ts src/sigma/canvas/style.ts src/sigma/canvas/nodes.ts src/sigma/canvas/markup.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

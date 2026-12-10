@@ -11,4 +11,4 @@ Themed, from components/themed.tsx.
 
 Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice.
 
-- **Unused:** no file imports Themed, stories and tests aside.
+- **Unused:** nothing imports Themed, stories and tests aside.

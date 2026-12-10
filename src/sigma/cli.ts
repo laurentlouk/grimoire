@@ -146,6 +146,7 @@ import { PLATFORMS, type Platform, type RunTiming } from './types.ts'
 import { hubApp, readHub } from './hub.ts'
 import { formatInitReport, runInit } from './canvas/init.ts'
 import { namespaceOf, treeHashOf, writeCanvas } from './canvas/writer.ts'
+import { codeImprovements } from './canvas/improve.ts'
 import { CANVAS_LIMITS } from './canvas/types.ts'
 import { changedFiles, runRecapture } from './recapture.ts'
 import { loadToolchain, paletteOf, scalesOf } from './toolchain.ts'
@@ -376,6 +377,9 @@ export {
 // The gate (spec D12): the machine lock, the stamp, the baseline, other open PRs, the publish.
 export { changesSince, declaredStates, excludeLocally, mergeBase, publishBoard, repoState, runGate, selectAgainstBaseline, textAt, urlSlug }
 export { baselineDirOf, readBaseline, recordBaseline, restoreBaseline, runBaseline, runBaselineRefresh }
+
+// The code-improvement report (spec D9): what the Design System flags.
+export { codeImprovements }
 export { GH_PR_LIST, listOpenPrs, othersFor, reachOfFiles, sharedWarning, sharedWithOthers }
 // Sigma writes the canvas (spec 2026-12-10): the app's Design System and screens as Claude Design files.
 export { CANVAS_LIMITS, designIgnoredBy, formatInitReport, namespaceOf, runInit, treeHashOf, writeCanvas }

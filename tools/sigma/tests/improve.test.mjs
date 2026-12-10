@@ -1,5 +1,5 @@
 // grimoire · tests for the code-improvement report (spec D9): from the catalog, the Design System
-// flags a layer that imports a higher one, look-alikes (components that draw the same boxes) and
+// flags a layer that imports a higher one, look-alikes (components that render the same tree) and
 // unused components, on each component's README and in the system's. It changes no code.
 //   Run:  node tools/sigma/tests/improve.test.mjs
 // Needs Sigma's dependencies (npm ci --prefix tools/sigma); skips without them.
@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { NEEDS_DEPS } from './support.mjs'
+import { NEEDS_DEPS, sigma } from './support.mjs'
 import { appRepo, git } from './gate-support.mjs'
 import { filesUnder, init, initCapture, initHub, node, text } from './canvas-support.mjs'
 
@@ -30,10 +30,12 @@ export const Default = { args: { label: "one" } };
 /**
  * The fixture app's components replaced by one of each case, every other one used:
  *   Badge, an atom whose file imports Card, a molecule: a layer that imports a higher one;
- *   Chip and Tag, two atoms drawn with the same boxes: look-alikes;
- *   Spare, an atom no file imports: unused.
+ *   Chip and Tag, two atoms drawn with the same tree: look-alikes;
+ *   Spare, an atom nothing imports: unused.
+ * `more` adds components (each `[level, name, body, imports]`), stories, files, and the home screen's
+ * imports and elements.
  */
-function oneOfEachApp() {
+function oneOfEachApp(more = {}) {
   const app = appRepo()
   for (const gone of ['components/atoms/pill', 'components/atoms/icon', 'components/molecules', 'components/organisms', 'components/themed.tsx', '.storybook/stories']) rmSync(path.join(app, gone), { recursive: true, force: true })
   const component = (level, name, body, imports = '') => {
@@ -41,28 +43,26 @@ function oneOfEachApp() {
     write(app, `${folder}/${name.toLowerCase()}.tsx`, `${imports}export const ${name} = ({ label }: { label: string }) => ${body};\n`)
     write(app, `${folder}/index.ts`, `export * from "./${name.toLowerCase()}";\n`)
   }
+  const withText = 'import { Text } from "../text";\n\n'
   component('molecules', 'Card', '<div className="p-4">{label}</div>')
   component('atoms', 'Badge', '<Card label={label} />', 'import { Card } from "../../molecules/card";\n\n')
-  component('atoms', 'Chip', '<div className="rounded p-1"><Text>{label}</Text></div>', 'import { Text } from "../text";\n\n')
-  component('atoms', 'Tag', '<div className="rounded p-1"><Text>{label}</Text></div>', 'import { Text } from "../text";\n\n')
+  component('atoms', 'Chip', '<div className="rounded p-1"><Text>{label}</Text></div>', withText)
+  component('atoms', 'Tag', '<div className="rounded p-1"><Text>{label}</Text></div>', withText)
   component('atoms', 'Spare', '<div>{label}</div>')
-  write(app, '.storybook/stories/atoms/chip.stories.tsx', STORY('atoms', 'Chip'))
-  write(app, '.storybook/stories/atoms/tag.stories.tsx', STORY('atoms', 'Tag'))
+  for (const [level, name, body, imports] of more.components ?? []) component(level, name, body, imports ?? withText)
+  for (const name of ['Chip', 'Tag', ...(more.stories ?? [])]) write(app, `.storybook/stories/atoms/${name.toLowerCase()}.stories.tsx`, STORY('atoms', name))
+  for (const [file, content] of Object.entries(more.files ?? {})) write(app, file, content)
+  const imports = ['Badge', 'Chip', 'Tag', ...(more.used ?? [])].map((name) => `import { ${name} } from "../components/atoms/${name.toLowerCase()}";`)
+  const elements = ['Badge', 'Chip', 'Tag', ...(more.used ?? [])].map((name) => `      <${name} label="x" />`)
   write(
     app,
     'app/home.tsx',
-    `import { Badge } from "../components/atoms/badge";
-import { Card } from "../components/molecules/card";
-import { Chip } from "../components/atoms/chip";
-import { Tag } from "../components/atoms/tag";
+    `${[...imports, 'import { Card } from "../components/molecules/card";', ...(more.homeImports ?? [])].join('\n')}
 
 export default function Home() {
   return (
     <div>
-      <Badge label="b" />
-      <Card label="c" />
-      <Chip label="x" />
-      <Tag label="y" />
+${[...elements, '      <Card label="c" />', ...(more.homeElements ?? []).map((element) => `      ${element}`)].join('\n')}
     </div>
   );
 }
@@ -73,15 +73,14 @@ export default function Home() {
   return app
 }
 
-/** A story's tree: the component's own box, rounded and padded, around a text it draws through Text. */
-const drawn = (owner, label) =>
-  node('RCTView', [], {}, {
-    box: { x: 0, y: 0, width: 390, height: 40 },
-    children: [node('RCTView', [owner], { borderRadius: 4, padding: 4 }, { box: { x: 0, y: 0, width: 40, height: 24 }, children: [text([owner, 'Text'], label, { x: 4, y: 4, width: 32, height: 16 })] })],
-  })
+const WINDOW_BOX = { x: 0, y: 0, width: 390, height: 40 }
+/** A story's tree: the component's own box, of `style`, around `inside` (a text drawn through Text by default). */
+const drawn = (owner, style, inside = text([owner, 'Text'], 'one', { x: 4, y: 4, width: 32, height: 16 })) =>
+  node('RCTView', [], {}, { box: WINDOW_BOX, children: [node('RCTView', [owner], style, { box: { x: 0, y: 0, width: 40, height: 24 }, children: [inside] })] })
+const ROUNDED = { borderRadius: 4, padding: 4 }
 
-const TREES = { 'atoms-chip--default': drawn('Chip', 'one'), 'atoms-tag--default': drawn('Tag', 'two') }
-const TITLES = { 'atoms-chip--default': ['Atoms/Chip', 'Default'], 'atoms-tag--default': ['Atoms/Tag', 'Default'] }
+const TREES = { 'atoms-chip--default': drawn('Chip', ROUNDED), 'atoms-tag--default': drawn('Tag', ROUNDED) }
+const titlesOf = (trees) => Object.fromEntries(Object.keys(trees).map((id) => [id, [`Atoms/${id.slice('atoms-'.length, id.indexOf('--')).replace(/^./, (c) => c.toUpperCase())}`, 'Default']]))
 
 /** The lines of a README's "Code improvements" section; null when it has none. */
 const improvementsOf = (readme) => {
@@ -92,25 +91,25 @@ const improvementsOf = (readme) => {
   return (end < 0 ? rest : rest.slice(0, end)).split('\n').filter((line) => line !== '')
 }
 
-const LAYER = '- **Layer:** Badge, in atoms, imports Card, in molecules: a higher layer.'
-const LOOK_ALIKE = '- **Look-alike:** Chip and Tag draw the same boxes: likely duplicates.'
 const NOTE = "Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice."
-const UNUSED = '- **Unused:** no file imports Spare, stories and tests aside.'
+const LAYER = '- **Layer:** Badge, in atoms, imports Card, in molecules: a higher layer.'
+const LOOK_ALIKE = '- **Look-alike:** Chip and Tag draw the same tree: likely duplicates.'
+const UNUSED = '- **Unused:** nothing imports Spare, stories and tests aside.'
+
+const systemOf = (hub) => path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project')
+const readmeOf = (hub, name) => readFileSync(path.join(systemOf(hub), ...(name === null ? [] : ['components', name]), 'README.md'), 'utf8')
 
 test('a fixture with one layer break, one pair of look-alikes and one unused component gets exactly those three flags, on each component and in the system, and no code changes', { skip: NEEDS_DEPS }, async () => {
   const app = oneOfEachApp()
   const { hub, dir } = initHub(app)
   const code = new Map(filesUnder(app).filter((file) => !file.startsWith('.git/') && !file.startsWith('node_modules')).map((file) => [file, readFileSync(path.join(app, file), 'utf8')]))
-  const { report } = await init(hub, initCapture(dir, app, [], { trees: TREES, titles: TITLES, failed: [] }))
+  const { report } = await init(hub, initCapture(dir, app, [], { trees: TREES, titles: titlesOf(TREES), failed: [] }))
   assert.equal(report.status, 'done', JSON.stringify(report))
 
-  const system = path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project')
-  assert.deepEqual(improvementsOf(readFileSync(path.join(system, 'README.md'), 'utf8')), [NOTE, LAYER, LOOK_ALIKE, UNUSED])
-
-  const components = readdirSync(path.join(system, 'components'), { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'Cover').map((entry) => entry.name).sort()
+  assert.deepEqual(improvementsOf(readmeOf(hub, null)), [NOTE, LAYER, LOOK_ALIKE, UNUSED])
+  const components = readdirSync(path.join(systemOf(hub), 'components'), { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'Cover').map((entry) => entry.name).sort()
   assert.deepEqual(components, ['Badge', 'Card', 'Chip', 'Spare', 'Tag', 'Text'])
-  const flagged = Object.fromEntries(components.map((name) => [name, improvementsOf(readFileSync(path.join(system, 'components', name, 'README.md'), 'utf8'))]))
-  assert.deepEqual(flagged, {
+  assert.deepEqual(Object.fromEntries(components.map((name) => [name, improvementsOf(readmeOf(hub, name))])), {
     Badge: [NOTE, LAYER],
     Card: null,
     Chip: [NOTE, LOOK_ALIKE],
@@ -124,13 +123,100 @@ test('a fixture with one layer break, one pair of look-alikes and one unused com
   for (const [file, content] of code) assert.equal(readFileSync(path.join(app, file), 'utf8'), content, file)
 })
 
-test('a component with nothing to flag has no section, and a component that draws no box of its own is no look-alike', { skip: NEEDS_DEPS }, async () => {
-  const app = oneOfEachApp()
+test('look-alikes render the same tree: three that do are one flag; one that draws no box of its own, two bare wrappers, and two wrappers around different components are none', { skip: NEEDS_DEPS }, async () => {
+  const bare = (name) => ['atoms', name, '<div><Text>{label}</Text></div>']
+  const app = oneOfEachApp({
+    components: [
+      ['atoms', 'Pip', '<div className="rounded p-1"><Text>{label}</Text></div>'],
+      ['atoms', 'Nub', '<Text>{label}</Text>'],
+      bare('Plain'),
+      bare('Simple'),
+      ['atoms', 'Ring', '<div className="border"><Text>{label}</Text></div>'],
+      ['atoms', 'Dot', '<div />', ''],
+      ['atoms', 'Halo', '<div className="border"><Dot label={label} /></div>', 'import { Dot } from "../dot";\n\n'],
+    ],
+    stories: ['Pip', 'Nub', 'Plain', 'Simple', 'Ring', 'Halo'],
+    used: ['Pip', 'Nub', 'Plain', 'Simple', 'Ring', 'Halo'],
+  })
   const { hub, dir } = initHub(app)
-  // Chip and Tag draw only their text: no box of their own to compare.
-  const bare = (owner, label) => node('RCTView', [], {}, { box: { x: 0, y: 0, width: 390, height: 40 }, children: [text([owner], label, { x: 0, y: 0, width: 32, height: 16 })] })
-  await init(hub, initCapture(dir, app, [], { trees: { 'atoms-chip--default': bare('Chip', 'one'), 'atoms-tag--default': bare('Tag', 'two') }, titles: TITLES, failed: [] }))
-  const system = path.join(hub, 'sigma', 'design', 'mobile', 'system', 'project')
-  assert.deepEqual(improvementsOf(readFileSync(path.join(system, 'README.md'), 'utf8')).slice(1), [LAYER, UNUSED])
-  assert.equal(improvementsOf(readFileSync(path.join(system, 'components', 'Chip', 'README.md'), 'utf8')), null)
+  const trees = {
+    ...TREES,
+    'atoms-pip--default': drawn('Pip', ROUNDED),
+    // Nub draws only its text, through Text: the same content as Chip's, and no box of its own.
+    'atoms-nub--default': node('RCTView', [], {}, { box: WINDOW_BOX, children: [text(['Nub', 'Text'], 'one', { x: 4, y: 4, width: 32, height: 16 })] }),
+    'atoms-plain--default': drawn('Plain', {}),
+    'atoms-simple--default': drawn('Simple', {}),
+    'atoms-ring--default': drawn('Ring', { borderWidth: 1 }),
+    'atoms-halo--default': drawn('Halo', { borderWidth: 1 }, node('RCTView', ['Halo', 'Dot'], { width: 4, height: 4 }, { box: { x: 4, y: 4, width: 4, height: 4 } })),
+  }
+  await init(hub, initCapture(dir, app, [], { trees, titles: titlesOf(trees), failed: [] }))
+  assert.deepEqual(improvementsOf(readmeOf(hub, null)), [NOTE, LAYER, '- **Look-alike:** Chip, Pip and Tag draw the same tree: likely duplicates.', UNUSED])
+  for (const name of ['Nub', 'Plain', 'Simple', 'Ring', 'Halo', 'Dot']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
+})
+
+test('a use is an import read: through a barrel, the alias, or a namespace; a file that only exports an import again uses nothing, and a component only unused ones import is unused too', { skip: NEEDS_DEPS }, async () => {
+  const app = oneOfEachApp({
+    components: [
+      ['atoms', 'Glow', '<div>{label}</div>', ''],
+      ['atoms', 'Beacon', '<div>{label}</div>', ''],
+      ['atoms', 'Hush', '<div>{label}</div>', ''],
+      ['atoms', 'Lone', '<div>{label}</div>', ''],
+    ],
+    files: {
+      // Spare, unused, is now Lone's only importer.
+      'components/atoms/spare/spare.tsx': 'import { Lone } from "../lone";\n\nexport const Spare = ({ label }: { label: string }) => <Lone label={label} />;\n',
+      // A kit that passes Hush on: nobody imports the kit, so nothing uses Hush.
+      'utils/kit.ts': 'import { Hush } from "../components/atoms/hush";\n\nexport { Hush };\n',
+    },
+    homeImports: ['import { Glow } from "@/components/atoms/glow";', 'import * as Beacons from "../components/atoms/beacon";'],
+    homeElements: ['<Glow label="g" />', '<Beacons.Beacon label="b" />'],
+  })
+  const { hub, dir } = initHub(app)
+  await init(hub, initCapture(dir, app, [], { trees: TREES, titles: titlesOf(TREES), failed: [] }))
+  assert.deepEqual(improvementsOf(readmeOf(hub, null)), [
+    NOTE,
+    LAYER,
+    LOOK_ALIKE,
+    '- **Unused:** nothing imports Hush, stories and tests aside.',
+    '- **Unused:** only components nothing uses import Lone (Spare), stories and tests aside.',
+    UNUSED,
+  ])
+  for (const name of ['Glow', 'Beacon']) assert.equal(improvementsOf(readmeOf(hub, name)), null, name)
+})
+
+/** A catalog entry as the report reads it. */
+const entry = (name, level, { file = `components/${level}/${name.toLowerCase()}.tsx`, composes = [], usedBy = [] } = {}) => ({ id: `${file}#${name}`, name, level, file, composes, usedBy })
+const COMPONENT = (e) => ({ name: e.name, entry: e, frame: null, look: null })
+const LAYOUT = { levels: ['atoms', 'molecules', 'organisms'], routesDir: 'src/app' }
+const used = [{ file: 'src/screens/home.tsx', componentIds: [] }]
+
+test('the levels rank low to high in the config’s order; `other`, a level it does not name and a route page are never a layer break', { skip: NEEDS_DEPS }, () => {
+  const card = entry('Card', 'molecules', { usedBy: used })
+  const list = entry('List', 'organisms', { usedBy: used })
+  const flags = sigma.codeImprovements(
+    [
+      entry('Badge', 'atoms', { composes: [card.id, list.id], usedBy: used }),
+      entry('Panel', 'organisms', { composes: [card.id], usedBy: used }),
+      entry('Loose', 'other', { file: 'components/loose.tsx', composes: [list.id], usedBy: used }),
+      entry('Widget', 'widgets', { composes: [list.id], usedBy: used }),
+      entry('Page', 'routes', { file: 'src/app/page.tsx', composes: [list.id] }),
+      card,
+      list,
+    ].map(COMPONENT),
+    LAYOUT,
+  )
+  assert.deepEqual(flags.map((flag) => [flag.kind, flag.components, flag.text]), [['layer', ['Badge'], 'Badge, in atoms, imports Card, in molecules and List, in organisms: a higher layer.']])
+})
+
+test('a route page is never unused: the framework loads it, by its level or by its file under the routes folder; what it imports is used, a cycle nothing else imports is not', { skip: NEEDS_DEPS }, () => {
+  const page = entry('Page', 'routes', { file: 'src/app/page.tsx' })
+  const layout = entry('Shell', 'other', { file: 'src/app/(group)/shell.tsx' })
+  const ping = entry('Ping', 'atoms', { usedBy: [{ file: 'components/atoms/pong.tsx', componentIds: ['components/atoms/pong.tsx#Pong'] }] })
+  const pong = entry('Pong', 'atoms', { usedBy: [{ file: 'components/atoms/ping.tsx', componentIds: [ping.id] }] })
+  const hero = entry('Hero', 'atoms', { usedBy: [{ file: page.file, componentIds: [page.id] }] })
+  const flags = sigma.codeImprovements([page, layout, ping, pong, hero].map(COMPONENT), LAYOUT)
+  assert.deepEqual(flags.map((flag) => [flag.kind, flag.components]), [
+    ['unused', ['Ping']],
+    ['unused', ['Pong']],
+  ])
 })

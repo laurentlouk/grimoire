@@ -16,4 +16,4 @@ Star, from components/atoms/icon/star.tsx.
 
 Sigma flags what the code's arrangement could improve. It changes no code: each fix is the owner's choice.
 
-- **Unused:** no file imports Star, stories and tests aside.
+- **Unused:** nothing imports Star, stories and tests aside.

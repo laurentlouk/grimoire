@@ -5,14 +5,15 @@
 The Design System `sigma init` writes now says what the code's arrangement could improve, on each component it concerns (spec `docs/specs/2026-12-10-sigma-canvas-design.md`, D9; issue #257, slice 8 of #249).
 
 - **Three flags, from the catalog and the canvas** (`src/sigma/canvas/improve.ts`):
-  - **Layer:** a component whose file imports one of a higher level, in the order the build config names the levels (an atom using a molecule). `other`, and a level the config does not name, have no rank.
-  - **Look-alike:** components that draw the same boxes (their frame, compared whole): likely duplicates. One flag names them all. A component that draws no box of its own, or has no captured story, is compared with nothing.
-  - **Unused:** no file imports it, stories and tests aside (the catalog's `usedBy`).
+  - **Layer:** a component whose file imports one of a higher level. The build config's level order is the rank, low to high: atoms first. `other`, route pages and a level the config does not name are never flagged.
+  - **Look-alike:** components whose first drawn story renders the same tree: the same boxes and styles, with the same components and hosts in them, text aside. One flag names them all. A bare wrapper, a component that draws no box of its own, and one with no captured story are compared with nothing.
+  - **Unused:** nothing imports it, stories and tests aside, the issue's rule (recorded under D9 in the spec). A component that only unused components import is unused too, a cycle of them included. A route page is never unused.
+- **What counts as an import** (`src/sigma/catalog/usage.ts`): a namespace import now counts each member read through it (`<Ui.Button />`). A file that only exports an import again (`import { X } from './x'; export { X }`) no longer counts as a use. `require()`, `import()` and `export { X } from` do not count, as `skills/sigma/SKILL.md` says.
 - **Where they show:** a "Code improvements" section on the README of each component a flag names, and every flag listed in the system's README. A component with none has no section.
 - **A report only.** Sigma changes no code: each fix is a change the owner chooses.
 - **`skills/sigma/SKILL.md`** says what the Design System flags.
 
-**Tests:** `tools/sigma/tests/improve.test.mjs`, on the fixture app rewritten to hold one of each (an atom importing a molecule, two atoms drawing the same boxes, an atom no file imports): exactly those three flags, on exactly those four components and in the system's README, and the app's code unchanged. Two atoms that draw only their text are no look-alikes. `sigma init`'s fixture output gains the flags of the fixture app's three unused components.
+**Tests:** `tools/sigma/tests/improve.test.mjs`, on the fixture app rewritten to hold one of each (an atom importing a molecule, two atoms drawing the same tree, an atom nothing imports): exactly those three flags, on exactly those four components and in the system's README, and the app's code unchanged. Three look-alikes are one flag; a component that draws no box of its own, two bare wrappers, and two wrappers around different components are none. A barrel, the alias and a namespace import mark a use; a file that only re-exports does not; a component only an unused one imports is flagged. The levels' rank, `other`, an unnamed level and route pages, and a cycle of unused components, are checked on `codeImprovements` directly. `sigma init`'s fixture output gains the flags of the fixture app's three unused components.
 
 ## 0.100.0 — Sigma's board retires its picture pages: every canvas element carries its `sigma://` reference, and `sigma_resolve` resolves it
 
