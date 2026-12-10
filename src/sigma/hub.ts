@@ -4,8 +4,9 @@
 //
 //  The block (written by `sigma setup`, setup/types.ts `SigmaBlock`) lists each app by its repo's
 //  name in grimoire.config.json's `repos` (`.` for the hub itself), its build config and capture
-//  config (from the hub), and the folder captures land in (`out`). The board of all apps, the MCP
-//  tools and recapture all start here.
+//  config (from the hub), the folder captures land in (`out`), and the folder `sigma init` writes each
+//  app's Design System and screens canvas in (`design`, tracked by git). The board of all apps, the
+//  MCP tools and recapture all start here.
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -31,7 +32,11 @@ export type HubApp = {
   exclude: string[]
 }
 
-export type Hub = { hub: string; out: string; apps: HubApp[]; publish: PublishTarget; title: string; preview: PreviewSettings }
+/** Where `sigma init` writes the apps' design files when the block names no folder (spec D3). */
+export const DEFAULT_DESIGN = 'sigma/design'
+
+/** `design`: the folder each app's design files go in (`<design>/<app>/`), absolute. */
+export type Hub = { hub: string; out: string; design: string; apps: HubApp[]; publish: PublishTarget; title: string; preview: PreviewSettings }
 
 const objectOf = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
 
@@ -84,6 +89,8 @@ export function readHub(hubDir: string): Hub {
     }),
   )
   const out = path.resolve(hub, typeof block['out'] === 'string' ? block['out'] : 'sigma/captures')
+  if (block['design'] !== undefined && (typeof block['design'] !== 'string' || block['design'] === '')) return invalid('design must be a folder of the hub, as a string')
+  const design = path.resolve(hub, typeof block['design'] === 'string' ? block['design'] : DEFAULT_DESIGN)
   if (!Array.isArray(block['apps'])) return invalid('it has no apps list')
   const apps = block['apps'].map((value, index): HubApp => {
     const entry = objectOf(value) ?? {}
@@ -103,7 +110,7 @@ export function readHub(hubDir: string): Hub {
   })
   if (apps.length === 0) return invalid('it lists no app')
   const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
+  return { hub, out, design, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
 }
 
 /** The hub's app named `name`. */

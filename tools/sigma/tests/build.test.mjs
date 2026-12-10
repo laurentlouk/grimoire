@@ -85,6 +85,7 @@ test('sigma with no command names every command', () => {
           '  compare          two capture folders compared by content',
           '  discover         every app of a hub, read from its files',
           "  gate             a PR's board captured against the baseline, published, and stamped on its committed tree",
+          "  init             each app's Design System and screens written as Claude Design files, from one whole capture",
           "  install-browser  Playwright's Chromium, downloaded after a yes",
           "  recapture        only the states a change reaches captured again, and the board's before and after",
           "  record           a data source's answers recorded once from a dev backend, after the owner's yes",

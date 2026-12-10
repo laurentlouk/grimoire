@@ -1281,12 +1281,16 @@ function formatDiscovery(discovery) {
 //
 //  The block (written by `sigma setup`, setup/types.ts `SigmaBlock`) lists each app by its repo's
 //  name in grimoire.config.json's `repos` (`.` for the hub itself), its build config and capture
-//  config (from the hub), and the folder captures land in (`out`). The board of all apps, the MCP
-//  tools and recapture all start here.
+//  config (from the hub), the folder captures land in (`out`), and the folder `sigma init` writes each
+//  app's Design System and screens canvas in (`design`, tracked by git). The board of all apps, the
+//  MCP tools and recapture all start here.
 
 
 /** A preview's settings when the block names none. */
 const PREVIEW_DEFAULTS = { max: 12, platform: 'ios' }
+
+/** Where `sigma init` writes the apps' design files when the block names no folder (spec D3). */
+const DEFAULT_DESIGN = 'sigma/design'
 
 const objectOf = (value) => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : null)
 
@@ -1339,6 +1343,8 @@ function readHub(hubDir) {
     }),
   )
   const out = path.resolve(hub, typeof block['out'] === 'string' ? block['out'] : 'sigma/captures')
+  if (block['design'] !== undefined && (typeof block['design'] !== 'string' || block['design'] === '')) return invalid('design must be a folder of the hub, as a string')
+  const design = path.resolve(hub, typeof block['design'] === 'string' ? block['design'] : DEFAULT_DESIGN)
   if (!Array.isArray(block['apps'])) return invalid('it has no apps list')
   const apps = block['apps'].map((value, index) => {
     const entry = objectOf(value) ?? {}
@@ -1358,7 +1364,7 @@ function readHub(hubDir) {
   })
   if (apps.length === 0) return invalid('it lists no app')
   const title = typeof block['title'] === 'string' && block['title'] !== '' ? block['title'] : path.basename(hub)
-  return { hub, out, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
+  return { hub, out, design, apps, publish: publishTargetOf(block['publish'], invalid), title, preview: previewOf(block['preview'], invalid) }
 }
 
 /** The hub's app named `name`. */
@@ -2488,4 +2494,4 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     process.stderr.write(`[sigma] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
   }
 })
-// grimoire build · sha256 f6c377ee01f732ec3f520314c53d3030bb4544d757f986016048cbef99e290c3 · body 05d981cfbb7bd92d11c7468caaf41a216b00e86adbc48380f234a862dadb444e · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
+// grimoire build · sha256 ffcd0919cab39a012008dc016023ea3661a703a6307797818cd7366b9a29634a · body 880e771b367be7c804858aade622749d6cb6ee69a247e14eb354105ea5e08c65 · from src/sigma/config.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/hub.ts src/sigma/png.ts src/sigma/types.ts src/sigma/reach.ts src/sigma/refs.ts src/sigma/sources.ts src/sigma/mcp/tools.ts src/sigma/mcp/server.ts · do not edit: npm run build
