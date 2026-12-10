@@ -35,9 +35,9 @@ The owner watches it, then picks A, B or neither. Help the owner choose; never c
 - **What A and B share** opens on the spec's drawings: each one today, then with the change. Say what the change adds or moves, from the caption and `facts.json`.
 - Then it holds the decisions a source settled. Say they hold whichever variant is picked.
 - **A and B** show each variant's screens, how far it got, and its recommendations. A recommendation is the team's call where no source settled the question: say so plainly.
-- **The drawings** show what a variant's branch changed, measured from its code: its tables, its architecture, its user flows. What A and B both change is drawn in what they share. Say what each drawing adds or changes, in the owner's words.
+- **Each variant's drawings** show what its branch changed, measured from its code: its tables, its architecture, its user flows. Each is today, then with the change. What A and B both change is drawn in what they share. Say what each drawing adds or changes, in the owner's words.
 - **B's runner-ups** are where B differs from A. Name what B does instead.
-- **Side by side** sets A's drawing of each kind beside B's. Name what differs; where only one changes it, say which.
+- **Side by side** sets A's change of each kind beside B's, in one scene. Name what differs; where only one changes it, say which.
 - **The one-way doors** are hard to undo once built. Say what each one locks in.
 - **The bill** is an estimate from this machine's past runs. Call it an estimate. Name the risks and what is out of scope.
 - **Your call** asks for A, B or neither. Say that the pick is a question in the session, and that nothing is built before it.
