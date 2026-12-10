@@ -375,8 +375,47 @@ test('five 24 × 24 icons left out fail the element check by their references, t
   assert.match(text, /  elements that paint: 1 of 6 under 25\.00% of their box differing/)
 })
 
+/** A hairline (1 pt, grey) and a divider (2 pt, lighter) across the screen. */
+const THIN = [
+  { x: 24, y: 200, width: 342, height: 1, color: '#c8c8c8' },
+  { x: 24, y: 400, width: 342, height: 2, color: '#dddddd' },
+]
+const thinTree = () => node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, { box: { x: 0, y: 0, width: 390, height: 844 }, children: THIN.map(({ color, ...box }) => node('RCTView', ['Home', 'Rule'], { height: box.height, backgroundColor: color }, { box })) })
+const thinDrawing = (refs, offset) =>
+  [
+    `<div data-sigma-state="${HOME}" data-sigma-ref="${refs[0]}" style="width: 390px; height: 844px; position: relative; background-color: #ffffff">`,
+    ...THIN.map((line, at) => `  <div data-sigma-ref="${refs[at + 1]}" style="position: absolute; left: ${line.x}px; top: ${line.y + (offset ?? 0)}px; width: ${line.width}px; height: ${line.height}px${offset === null ? '' : `; background-color: ${line.color}`}"></div>`),
+    '</div>',
+  ].join('\n')
+
+test('a hairline and a divider drawn half a point or a point off pass the element check; left out, each is named by its reference', { skip: NEEDS_DEPS || needsChromium() }, async () => {
+  const { hub, dir, design, artboard } = await initialised({ [HOME]: thinTree(), [PILL]: TREES[PILL] })
+  const refs = briefIn(dir, HOME).tree.map((line) => line.ref)
+  assert.equal(refs.length, 3)
+  drawFrameIn(artboard, HOME, thinDrawing(refs, 0))
+  writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
+  const compare = () => {
+    const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
+    return { status, ...JSON.parse(stdout) }
+  }
+  for (const offset of [0, 0.5, 1, -0.5, -1]) {
+    redrawFrame(artboard, HOME, thinDrawing(refs, offset))
+    const off = compare()
+    assert.deepEqual([off.status, off.passes, off.elements.checked, off.elements.over], [0, true, 3, []], `drawn ${offset} pt off`)
+  }
+  // Left out: under the target, each a region under the limit; their own boxes are what fail.
+  redrawFrame(artboard, HOME, thinDrawing(refs, null))
+  const left = compare()
+  assert.deepEqual([left.status, left.under, left.regionsOver, left.texts.missing], [1, true, [], []])
+  assert.deepEqual(
+    left.elements.over.map((finding) => [finding.ref, finding.paints, finding.box]),
+    THIN.map(({ color: _color, ...box }, at) => [refs[at + 1], 'fill', box]),
+  )
+  assert.equal(left.elements.over.every((finding) => finding.share > 0.9), true)
+})
+
 test('a text no one sees is missing: faded out, transparent or hidden; runs adjacent in one line with no space between are one word', { skip: NEEDS_DEPS || needsChromium() }, async () => {
-  const rows = ['Hello there', 'Faded', 'Clear', 'Gone']
+  const rows = ['Hello there', 'Faded', 'Clear', 'Gone', 'Wide', 'Deep']
   const tree = node('RCTView', ['Home'], { flex: 1, backgroundColor: '#ffffff' }, {
     box: { x: 0, y: 0, width: 390, height: 844 },
     children: rows.map((value, at) => text(['Home', 'Text'], value, { x: 24, y: 100 + at * 40, width: 200, height: 20 })),
@@ -393,14 +432,17 @@ test('a text no one sees is missing: faded out, transparent or hidden; runs adja
       row(1, '; opacity: 0', 'Faded'),
       row(2, '; color: transparent', 'Clear'),
       row(3, '; visibility: hidden', 'Gone'),
+      // A colour in another space: opaque with no alpha given, transparent after a slash.
+      row(4, '; color: color(srgb 0.07 0.07 0.07)', 'Wide'),
+      row(5, '; color: color(display-p3 0.07 0.07 0.07 / 0)', 'Deep'),
       '</div>',
     ].join('\n'),
   )
   writeFileSync(path.join(dir, 'images', `${HOME}-image.png`), await rendered(design, artboard, HOME))
   const [status, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', HOME, '--json')
   const result = JSON.parse(stdout)
-  assert.deepEqual([status, result.differing, result.texts.checked, result.texts.misplaced], [1, 0, 4, []])
-  assert.deepEqual(result.texts.missing.map((finding) => [finding.ref, finding.text]), [1, 2, 3].map((at) => [refs[at + 1], rows[at]]))
+  assert.deepEqual([status, result.differing, result.texts.checked, result.texts.misplaced], [1, 0, 6, []])
+  assert.deepEqual(result.texts.missing.map((finding) => [finding.ref, finding.text]), [1, 2, 3, 5].map((at) => [refs[at + 1], rows[at]]))
 })
 
 test('runs glued in the drawing join with no space: `Hel` then `lo` reads Hello, and a run after a space or in another block is a word apart', () => {
@@ -438,6 +480,11 @@ test('the region limit holds on a dense paragraph: fourteen lines 18 points apar
   const [, stdout] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', state, '--json')
   const result = JSON.parse(stdout)
   assert.deepEqual([result.texts, result.regionsOver, result.elements.over], [{ checked: 2, missing: [], misplaced: [] }, [], []])
+  // Only the share is over: said to be glyph drift, so the model stops redrawing. It still fails.
+  assert.deepEqual([result.under, result.passes, result.shareOnly], [false, false, true])
+  const [status, text] = cli('compare-artboard', '--hub', hub, '--app', 'mobile', '--state', state)
+  assert.equal(status, 1)
+  assert.match(text, /\n  only the share is over: every text, region and element passes\. It is likely glyph drift: the browser and the device space the same type apart along a line\. Stop redrawing, and report the share\n/)
   // The texts in place grow no region; and even counted, the paragraph's edges stay under the limit.
   assert.equal(result.largestRegion < 100, true)
   const drawn = sigma.decodePng(await rendered(design, artboard, state, tree.window))
@@ -543,6 +590,55 @@ test('a line redacted for a secret: any name holding secret, password, token, an
   assert.deepEqual(excerpt.slice(1, 1 + secrets.length), redacted(2, secrets.length))
   assert.deepEqual(excerpt.slice(1 + secrets.length, 1 + secrets.length + kept.length), kept.map((line, at) => `${2 + secrets.length + at}: ${line}`))
   assert.deepEqual(excerpt.slice(1 + secrets.length + kept.length, 4 + secrets.length + kept.length), redacted(2 + secrets.length + kept.length, 3))
+  assert.equal(excerpt.join('\n').includes(value), false)
+})
+
+test('a secret redacted wherever it sits: a typed declaration, a default after ?? or ||, a key and value in one string, a URL with a password, more secret words, an Authorization header of any scheme or on the next line', () => {
+  // Every value built at runtime: no test file holds a literal that reads as a key.
+  const value = ['Zq8', 'vR2m', 'Lx7t', 'Pw4k', 'Nb9s'].join('')
+  const dollar = '$'
+  const cases = [
+    [`const apiSecret: string = "${value}";`, true],
+    [`const authKey: string = "${value}";`, true],
+    [`  private readonly clientSecret: Readonly<Record<string, string>> | undefined = '${value}';`, true],
+    [`let dbPassword: string | null = \`${value}\`;`, true],
+    [`const sessionToken = "${value}" as const;`, true],
+    [`const hook = \`/hook?secret=${value}&v=1\`;`, true],
+    [`const query = "api_key=${value}";`, true],
+    [`const token = process.env.TOKEN ?? "${value}";`, true],
+    [`const fallback = process.env.API_KEY || '${value}';`, true],
+    [`const key = config.signingKey ?? '${value}';`, true],
+    [`const appSecrets = "${value}";`, true],
+    [`const passphrase = "${value}";`, true],
+    [`const signingKey = "${value}";`, true],
+    [`const signing_key = "${value}";`, true],
+    [`const masterKey = "${value}";`, true],
+    [`  pw: "${value}",`, true],
+    [`const DATABASE_URL = "postgres://admin:${value}@db.example.com/app";`, true],
+    [`  Authorization: "${value}",`, true],
+    [`  'Authorization': 'Custom ${value}',`, true],
+    ['  headers: { Authorization:', false],
+    [`    \`Bearer ${value}\` },`, true],
+    ["  request.setHeader('authorization',", false],
+    [`    'ApiKey ${value}');`, true],
+    // Kept: no literal, a short one, a label, an interpolation, a URL with no password, another header.
+    ['const pwInput = useRef(null);', false],
+    ['const token = process.env.TOKEN ?? "";', false],
+    ['const signingKeyLabel = "Signing key";', false],
+    ['const authorization = header;', false],
+    ['const color: string = "#ffffff";', false],
+    ['const profile = "https://example.com/@someone";', false],
+    [`const DATABASE_URL = \`postgres://admin:${dollar}{process.env.DB_PW}@db\`;`, false],
+    ["  'Content-Type':", false],
+    ["    'application/json',", false],
+    [`const hook = \`/hook?page=${dollar}{page}&secret=${dollar}{secret}\`;`, false],
+  ]
+  const source = ['export function Panel() {', ...cases.map(([line]) => line), '  return null;', '}'].join('\n')
+  const excerpt = sigma.excerptOf(source, 1).split('\n').slice(1, 1 + cases.length)
+  assert.deepEqual(
+    excerpt.map((line, at) => [cases[at][0], line.endsWith(sigma.REDACTED_LINE)]),
+    cases.map(([line, secret]) => [line, secret]),
+  )
   assert.equal(excerpt.join('\n').includes(value), false)
 })
 

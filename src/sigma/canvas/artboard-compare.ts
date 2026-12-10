@@ -18,11 +18,13 @@
 //    4. every text of the captured tree is looked for as live, visible text in the drawing, in the
 //       tree's order, and roughly where the capture measured it (`ARTBOARD_TEXT_SLACK`);
 //    5. each element that paints (a fill, an image, an asset, a gradient) is looked at in its own
-//       box: past `ARTBOARD_ELEMENT_LIMIT` of it differing, it is missing or wrong. The glyphs of a
+//       box: past `ARTBOARD_ELEMENT_LIMIT` of it differing, a pixel counting only when the drawing
+//       holds its colour nowhere within `ARTBOARD_ELEMENT_SLACK`, it is missing or wrong. The glyphs of a
 //       text in place, and a picture slot the system holds no file for, count in neither this nor
 //       the regions: they are what a drawing cannot match pixel for pixel;
 //    6. it prints the share of differing pixels against `ARTBOARD_TARGET`, each text missing or out
-//       of place by its reference, each element past its limit, each region past
+//       of place by its reference, each element past its limit, a line when the share alone fails
+//       (`shareOnly`), each region past
 //       `ARTBOARD_REGION_LIMIT`, the differing regions in points, and writes an overlay for the model
 //       to look at: the screenshot faded, the differing pixels in magenta, the rows left out tinted.
 //       The overlay is in the brief's folder, replaced on the next run, and deleted by `sigma init
@@ -90,19 +92,32 @@ export const ARTBOARD_REGION_LIMIT = 2000
 /**
  * The share of an element's own box that may differ, for an element that paints (a fill, an image,
  * an asset, a gradient): an icon left out is a small block, under the region limit and lost in the
- * share, but most of its own box differs. Measured on the fixtures (model-canvas.test.mjs), the
+ * share, but most of its own box differs. A pixel counts only when the drawing holds its colour
+ * nowhere within `ARTBOARD_ELEMENT_SLACK`. Measured on the fixtures (model-canvas.test.mjs), the
  * largest share of an element's box that differs, by CoreText then by Chromium:
- * - the sign-in screen drawn as captured: 0.45%, then 0;
- * - a line moved, a word changed, every element nudged: 0.34% to 0.45%, then at most 0.41%;
+ * - the sign-in screen drawn as captured: 0.06%, then 0;
+ * - a line moved, a word changed, every element nudged: at most 0.36%, then at most 0.33%;
+ * - a 1 pt hairline and a 2 pt divider drawn 0.5 or 1 pt off: under the limit (their own boxes
+ *   counted pixel for pixel would differ by a third to all of it);
  * - the button left out: 98.12% of its box, both;
  * - five 24 × 24 icons left out: over 90% of each box, where each is 576 pt² and the five together
- *   about 0.88% of the frame, under the region limit and the share target.
+ *   about 0.88% of the frame, under the region limit and the share target;
+ * - the hairline and the divider left out: over 90% of each box, both under every other check.
  * So 25%: far over what a faithful drawing leaves, far under an element left out.
  */
 export const ARTBOARD_ELEMENT_LIMIT = 0.25
 
 /** The smallest box, in square points, the element check looks at: under it, a pixel or two is all its box holds. */
 export const ARTBOARD_ELEMENT_MIN = 16
+
+/**
+ * How far, in points, the element check looks for a differing pixel's colour in the drawing. A pixel
+ * of the screenshot whose colour the drawing holds this near is drawn, a little off; one it does not
+ * is missing or wrong. So a hairline or a divider drawn half a point or a point off passes, where
+ * its own box would differ by half or all of it, and one left out still fails: its colour is
+ * nowhere near.
+ */
+export const ARTBOARD_ELEMENT_SLACK = 1
 
 /** A text of the captured tree the drawing does not hold in place: its reference, its text, its box in the frame, and where it was drawn when it was. */
 export type TextFinding = { ref: string; text: string; box: Box; drawn?: Box }
@@ -147,6 +162,12 @@ export type ArtboardCompare = {
   regionLimit: number
   /** Whether the frame passes: drawn, under the target, every text in place, no element and no region past its limit. */
   passes: boolean
+  /**
+   * Whether the share is all that fails: a frame drawn, every text in place, no element and no
+   * region past its limit, the share over. Dense text does this however it is drawn: the browser and
+   * the device space the same type apart along a line. It still fails; redrawing will not help.
+   */
+  shareOnly: boolean
 }
 
 /** A differing region: its box in points, and its differing pixels in square points. */
@@ -281,7 +302,40 @@ export function diffArtboard(input: { drawn: Raster; shot: Raster; scale: number
       }
     }
   }
-  return { compared, differing, regions: acRegions(marks, width, height, scale), overlay: { width, height, rgba: overlay }, elements: acElementShares(input.elements ?? [], marks, counted, width, height, scale) }
+  const elements = input.elements ?? []
+  const unexplained = elements.length === 0 ? marks : acUnexplained(marks, drawn, shot, Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale)), tolerance)
+  return { compared, differing, regions: acRegions(marks, width, height, scale), overlay: { width, height, rgba: overlay }, elements: acElementShares(elements, unexplained, counted, width, height, scale) }
+}
+
+/** The marked pixels whose screenshot colour the drawing holds nowhere within `reach` pixels: what is missing or wrong, not merely off. */
+function acUnexplained(marks: Uint8Array, drawn: Raster, shot: Raster, reach: number, tolerance: number): Uint8Array {
+  const { width, height } = shot
+  const out = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (marks[y * width + x] !== 1) continue
+      const at = (y * width + x) * 4
+      const r = shot.rgba[at] ?? 0
+      const g = shot.rgba[at + 1] ?? 0
+      const b = shot.rgba[at + 2] ?? 0
+      let found = false
+      for (let dy = -reach; dy <= reach && !found; dy++) {
+        const yy = y + dy
+        if (yy < 0 || yy >= drawn.height) continue
+        for (let dx = -reach; dx <= reach; dx++) {
+          const xx = x + dx
+          if (xx < 0 || xx >= drawn.width) continue
+          const d = (yy * drawn.width + xx) * 4
+          if (Math.abs((drawn.rgba[d] ?? 0) - r) <= tolerance && Math.abs((drawn.rgba[d + 1] ?? 0) - g) <= tolerance && Math.abs((drawn.rgba[d + 2] ?? 0) - b) <= tolerance) {
+            found = true
+            break
+          }
+        }
+      }
+      if (!found) out[y * width + x] = 1
+    }
+  }
+  return out
 }
 
 /** Sums over a mask, so the sum over any box is four reads. */
@@ -491,8 +545,11 @@ export const ARTBOARD_SCRIPT = (state: string): string => `(async () => {
     const parts = (/\(([^)]*)\)/.exec(color) || [])[1]
     if (color === 'transparent') return 0
     if (!parts) return 1
-    const values = parts.split(/[\s,/]+/).filter(Boolean)
-    return values.length === 4 || values.length === 5 ? Number.parseFloat(values[values.length - 1]) / (values[values.length - 1].endsWith('%') ? 100 : 1) : 1
+    // The alpha is after a slash (\`color(srgb 0 0 0 / 0.5)\`, \`rgb(0 0 0 / 50%)\`), or the fourth of four comma-separated values (\`rgba(0, 0, 0, 0.5)\`).
+    const slash = parts.split('/')
+    const commas = parts.split(',')
+    const alpha = slash.length === 2 ? slash[1].trim() : commas.length === 4 ? commas[3].trim() : null
+    return alpha === null ? 1 : Number.parseFloat(alpha) / (alpha.endsWith('%') ? 100 : 1)
   }
   const visible = (element) => {
     const style = getComputedStyle(element)
@@ -721,6 +778,7 @@ export async function compareArtboard(options: { hub: string; app: string; state
     regionsOver,
     regionLimit: ARTBOARD_REGION_LIMIT,
     passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
   }
 }
 
@@ -758,6 +816,7 @@ export function formatArtboardCompare(result: ArtboardCompare): string {
   if (drawn.width !== shot.width || drawn.height !== shot.height) lines.push(`  size: drawn ${drawn.width} × ${drawn.height} px, screenshot ${shot.width} × ${shot.height} px: what the drawing does not cover differs`)
   lines.push(result.regions.length === 0 ? '  regions: none' : `  regions, in points, the most differing first: ${result.regions.map(acBox).join('; ')}`)
   lines.push(`  overlay: ${result.overlay}`)
+  if (result.shareOnly) lines.push('  only the share is over: every text, region and element passes. It is likely glyph drift: the browser and the device space the same type apart along a line. Stop redrawing, and report the share')
   lines.push(`  ${result.passes ? 'passes' : 'fails'}`)
   return `${lines.join('\n')}\n`
 }

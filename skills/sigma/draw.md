@@ -89,7 +89,7 @@ It draws your frame in Chromium at the device's size and density, and compares i
 - **The share** of pixels that differ, against the target, 1.5%.
 - **The texts:** each text of the tree, looked for in your drawing, in order, in its box grown by 8 points. A text missing or out of its box is named with its `ref`. A text no one sees (transparent, hidden, an opacity near 0) is missing.
 - **The regions** that differ, in points, the largest first. A region past 2,000 square points of difference is a block you left out, whatever the share.
-- **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon is the usual one.
+- **The elements that paint:** each element of the tree with a fill, an image, an asset or a gradient. One with more than 25% of its own box differing is named with its `ref`, what it paints and its box: you left it out, or drew it wrong. An icon, a hairline or a divider is the usual one. Drawn a point off, it is not named.
 - **The overlay** at `overlay`: the screenshot faded, what differs in magenta, the rows left out tinted.
 - **Its verdict:** `passes`, exit `0`, when the share is under the target, every text is in place, and no region and no element that paints is past its limit. Otherwise `fails`, exit `1`. A frame still marked to draw always fails. Exit `2` is a bad call.
 
@@ -105,7 +105,7 @@ The first compare, after your first drawing, is round 1. Each round:
 
 Stop as soon as a run passes: under the target, every text in place, no region and no element past its limit. Otherwise stop after the fourth round.
 
-A frame of dense text, many long lines, can stay over the share with every text in place and nothing else named. Along a long line, Chromium's glyph advances drift from the device's by fractions of a point, and no spacing fixes it. Say so in your report, with the share.
+**When the compare says only the share is over** (the line `only the share is over`, `shareOnly` in JSON), stop at once, whatever the round. Every text, region and element passes, so it is likely glyph drift: along a long line, Chromium's glyph advances drift from the device's by fractions of a point, and no spacing fixes it. Redrawing burns rounds for nothing. Report the share.
 
 ## Return
 

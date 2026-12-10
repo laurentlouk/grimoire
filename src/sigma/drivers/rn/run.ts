@@ -103,7 +103,7 @@ export const quarantineExclusion = (appRoot: string, quarantineFile: string | nu
   return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/')
 }
 
-/** How long a relaunched app may take to show its first story: this many tries, this far apart. */
+/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet): this many tries, this far apart. */
 const APP_WAIT_TRIES = 30
 const APP_WAIT_MS = 5000
 /**
@@ -192,12 +192,10 @@ export const createLauncher = (deps: {
             continue
           }
         }
-        if (attempt >= APP_WAIT_TRIES) {
-          if (!isRenderTimeout(message)) throw error
-          throw new Error(
-            `The app showed no story in ${APP_WAIT_TRIES} tries, ${APP_WAIT_MS / 1000} s apart: it never connected to Storybook's control server, so its bundle may still be building or the app did not open (last: ${message})`,
-          )
-        }
+        // Any other answer (no app connected, the server down) is waited for up to APP_WAIT_TRIES, then
+        // ends the launch as it came. A time-out never ends it here: it relaunches first, past
+        // COLD_WAIT_TRIES (under APP_WAIT_TRIES) before a story, at once after one.
+        if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }

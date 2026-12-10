@@ -236,14 +236,25 @@ export function briefOf(input: {
   }
 }
 
-/** A token or a key by its known form, a credential in an `Authorization` header, a private key's armour. */
+/**
+ * A token or a key by its known form; a credential in an `Authorization` header, of any scheme or
+ * none; a URL with a password in it (`scheme://user:password@host`).
+ */
 const SECRET_LINES: readonly RegExp[] = [
   ...SECRET_PATTERNS.map((pattern) => new RegExp(pattern.source, pattern.flags.replace('g', ''))),
   /\bauthorization\b["']?\s*[:=]?\s*["'`]?\s*(?:bearer|basic|token|digest)\s+(?!\$\{)[A-Za-z0-9._~+/=-]{8,}/i,
+  /\bauthorization\b["']?\s*[:=,]\s*(["'`])\s*(?:[A-Za-z][\w-]*\s+)?(?!\$\{)[A-Za-z0-9._~+/=-]{8,}/i,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"`]+:(?!\$\{)[^\s@/'"`]+@[^\s'"`]/i,
 ]
 
-/** The words of a name that say it holds a secret, alone or in sequence; `auth` only as a whole word (never `author`). */
-const SECRET_WORDS: readonly (readonly string[])[] = [['secret'], ['password'], ['passwd'], ['pwd'], ['token'], ['apikey'], ['api', 'key'], ['private', 'key'], ['privatekey'], ['auth'], ['credential'], ['credentials']]
+/**
+ * The words of a name that say it holds a secret, alone or in sequence; `auth` and `pw` only as
+ * whole words (never `author`).
+ */
+const SECRET_WORDS: readonly (readonly string[])[] = [
+  ['secret'], ['secrets'], ['password'], ['passwd'], ['pwd'], ['pw'], ['passphrase'], ['token'], ['apikey'], ['api', 'key'], ['private', 'key'], ['privatekey'],
+  ['signing', 'key'], ['signingkey'], ['master', 'key'], ['masterkey'], ['auth'], ['authorization'], ['credential'], ['credentials'],
+]
 
 /** A name's words: split at camelCase, snake_case, kebab-case and dots, lower-cased. `stripeSecretKey` → stripe, secret, key. */
 const nameWords = (name: string): string[] =>
@@ -260,18 +271,49 @@ export function secretName(name: string): boolean {
   return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word)))
 }
 
-/** A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``. */
-const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*[:=]\s*(["'`])((?:(?!\3).)*)\3/g
+/**
+ * A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``, `name: Type = "…"` (a type
+ * with generics, unions, arrays), and `name = other ?? "…"` or `|| "…"`, a default.
+ */
+const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()\s'"]+?\s*)?[:=]\s*(?:[\w$.]+(?:\[[^\]]*\])?\s*(?:\?\?|\|\|)\s*)?(["'`])((?:(?!\3).)*)\3/g
+
+/** A default given to a name: `name ?? "…"`, `name || '…'`; the name is the one the default stands in for. */
+const DEFAULTED_LITERAL = /([A-Za-z_$][\w$.]*)\s*(?:\?\?|\|\|)\s*(["'`])((?:(?!\2).)*)\2/g
+
+/** Any literal: its text. */
+const STRING_LITERAL = /(["'`])((?:\\.|(?!\1).)*)\1/g
+
+/** A key and a value inside one string: `secret=…`, `api_key: …` in a query or a config line. */
+const KEY_VALUE = /([A-Za-z_][\w.-]*)\s*[=:]\s*([^\s&"'`;,]+)/g
+
+/** A line that ends on a name holding a secret, its value on the next line: `Authorization:`, `setHeader('authorization',`. */
+const DANGLING_NAME = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*[:=,]\s*$/
 
 /** Whether a literal could be a secret: 8 characters or more, none of them a space, no interpolation. */
 const secretLiteral = (literal: string): boolean => literal.length >= 8 && !/\s/.test(literal) && !literal.includes('${')
+
+/** A literal's text, less a scheme word before it (`Bearer …`, `ApiKey …`). */
+const unschemed = (literal: string): string => literal.replace(/^\s*[A-Za-z][\w-]*\s+(?=\S)/, '')
 
 /** Whether a line of source looks like it holds a secret. */
 export function secretLine(line: string): boolean {
   if (SECRET_LINES.some((pattern) => pattern.test(line))) return true
   for (const match of line.matchAll(NAMED_LITERAL)) if (secretName(match[2] ?? '') && secretLiteral(match[4] ?? '')) return true
+  for (const match of line.matchAll(DEFAULTED_LITERAL)) if (secretName(match[1] ?? '') && secretLiteral(match[3] ?? '')) return true
+  for (const literal of line.matchAll(STRING_LITERAL)) {
+    for (const pair of (literal[2] ?? '').matchAll(KEY_VALUE)) if (secretName(pair[1] ?? '') && secretLiteral(pair[2] ?? '')) return true
+  }
   return false
 }
+
+/** Whether a line ends on a name holding a secret, so its value is on the next line. */
+const danglingSecret = (line: string): boolean => {
+  const match = DANGLING_NAME.exec(line)
+  return match !== null && secretName(match[2] ?? '')
+}
+
+/** Whether the line after a dangling secret name holds its value: a literal that could be a secret, a scheme word before it or not. */
+const secretValueLine = (line: string): boolean => [...line.matchAll(STRING_LITERAL)].some((literal) => secretLiteral(unschemed(literal[2] ?? '')))
 
 /** What a redacted line of source says instead. */
 export const REDACTED_LINE = '<redacted: it looks like a secret>'
@@ -337,17 +379,16 @@ export function excerptOf(text: string, line: number): string {
     const from = back >= start + EXCERPT_HEAD ? back : end - room + 1
     picked = [...range(start, start + EXCERPT_HEAD - 1), -1, ...range(from, Math.min(end, from + room - 1))]
   }
+  // Read over every line of the declaration, so a key's armour or a value on the line after its name is known whatever is picked.
+  const secret = new Set<number>()
   let armour = false
-  return picked
-    .map((index) => {
-      if (index < 0) return '…'
-      const content = lines[index] as string
-      if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content)) armour = true
-      const secret = armour || secretLine(content)
-      if (/-----END [A-Z ]*PRIVATE KEY-----/.test(content)) armour = false
-      return `${index + 1}: ${secret ? REDACTED_LINE : content}`
-    })
-    .join('\n')
+  for (let index = start; index <= end; index++) {
+    const content = lines[index] as string
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content)) armour = true
+    if (armour || secretLine(content) || (index > start && danglingSecret(lines[index - 1] as string) && secretValueLine(content))) secret.add(index)
+    if (/-----END [A-Z ]*PRIVATE KEY-----/.test(content)) armour = false
+  }
+  return picked.map((index) => (index < 0 ? '…' : `${index + 1}: ${secret.has(index) ? REDACTED_LINE : (lines[index] as string)}`)).join('\n')
 }
 
 /** The model pass's folder in an app's capture folder. */

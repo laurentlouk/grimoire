@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 
 /** Every file under `dir`, by path. */
@@ -127,16 +127,36 @@ const scanCodeLoadedImages = (appRoot: string): Map<string, Found[]> => {
   return byName
 }
 
-/** The scan of each app's code, once per run: every caller in one command reads the same. */
-const codeLoadedScans = new Map<string, Map<string, Found[]>>()
+/** What the scan of an app's code read: each source file and the tsconfig, with its size and time of change. Listing it reads no file. */
+const scanSignatureOf = (root: string): string =>
+  [...sourcesUnder(root), path.join(root, 'tsconfig.json')]
+    .map((file) => {
+      try {
+        const stat = statSync(file)
+        return `${file}\0${stat.size}\0${stat.mtimeMs}`
+      } catch {
+        return `${file}\0-`
+      }
+    })
+    .join('\n')
+
+/**
+ * The scan of each app's code, kept with what it read: every caller in one run reads it once, and a
+ * long-lived host scans again once a source file is added, removed or changed.
+ */
+const codeLoadedScans = new Map<string, { signature: string; images: Map<string, Found[]> }>()
+
+/** Drops every kept scan: the next lookup reads the code again. */
+export const resetCodeLoadedImages = (): void => codeLoadedScans.clear()
 
 const codeLoadedImagesIn = (appRoot: string): Map<string, Found[]> => {
   const key = path.resolve(appRoot)
+  const signature = scanSignatureOf(key)
   const known = codeLoadedScans.get(key)
-  if (known !== undefined) return known
-  const scanned = scanCodeLoadedImages(key)
-  codeLoadedScans.set(key, scanned)
-  return scanned
+  if (known !== undefined && known.signature === signature) return known.images
+  const images = scanCodeLoadedImages(key)
+  codeLoadedScans.set(key, { signature, images })
+  return images
 }
 
 /** One of `files`, the first, with the others named from the app root when there are any. */
@@ -150,16 +170,19 @@ const pickedOf = (root: string, files: readonly Found[]): BundledImage => {
  * `<appRoot>/<assetsDir>/` first (`texturesUnder`), else where the app's code loads it from
  * (`codeLoadedImagesIn`). A name with several files is the one the code loads by its exact path
  * when only one of them is; else the first, with the others in `among`. Only files inside the app,
- * as the disk resolves it. The assets folder is read once, when this is called; the code once a run.
+ * as the disk resolves it. The assets folder is read once, when this is called; the code once a run, and again when it changed.
  */
 export const bundledImagesIn = (appRoot: string, assetsDir: string): ((name: string) => BundledImage | null) => {
   const root = path.resolve(appRoot)
   const real = diskPathOf(root)
   const underAssets = texturesUnder(path.join(root, assetsDir))
+  // The code's scan, checked against the disk once for this lookup, when a name first needs it.
+  let loadedHere: Map<string, Found[]> | null = null
+  const loadedImages = (): Map<string, Found[]> => (loadedHere ??= codeLoadedImagesIn(root))
   return (name) => {
     const held = (underAssets.get(name) ?? []).filter((entry) => insideApp(real, entry.file))
     if (held.length === 1) return held[0] as Found
-    const loaded = codeLoadedImagesIn(root).get(name) ?? []
+    const loaded = loadedImages().get(name) ?? []
     if (held.length === 0) return loaded.length === 0 ? null : pickedOf(root, loaded)
     const loadedFiles = new Set(loaded.map((entry) => diskPathOf(entry.file)))
     const exact = held.filter((entry) => loadedFiles.has(diskPathOf(entry.file)))

@@ -539,6 +539,23 @@ test('sigma init --only on code no capture took: every other state of the canvas
   assert.deepEqual([refused.report.status, refusedCalls], ['failed', []])
   assert.equal(refused.report.message, 'mobile: --only would drop atoms-pill--time from the canvas: the capture folder holds no captured tree of it to carry through. Capture it too (--only screens-home--default,atoms-pill--time), or run sigma init whole: nothing written')
   assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
+
+  // A capture on another platform than the canvas's carries none of its states: refused, never dropped.
+  writeFileSync(path.join(dir, 'trees', 'ios', 'atoms-pill--time.json'), JSON.stringify({ storyId: 'atoms-pill--time', platform: 'ios', window: WINDOW, root: TREES['atoms-pill--time'] }))
+  const android = async () => {
+    const id = 'screens-home--default'
+    const entry = story(id, TITLES[id][0], TITLES[id][1], 'android', { status: 'captured', hash: `${id}-android` })
+    json(path.join(dir, 'results', 'android', `${id}.json`), { ...entry, versionKey: versionKeyOf(app) })
+    json(path.join(dir, entry.tree), { storyId: id, platform: 'android', window: WINDOW, root: trees[id] })
+    writeFileSync(path.join(dir, 'images', `${id}-android.png`), testPng(4, 4, () => [0, 255, 0, 255]))
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+    json(path.join(dir, 'manifest.json'), { ...manifest, stories: [entry] })
+    return 0
+  }
+  const other = await init(hub, android, { only: ['screens-home--default'] })
+  assert.equal(other.report.status, 'failed')
+  assert.equal(other.report.message, 'mobile: the canvas was drawn from ios, and this capture took android: --only cannot carry atoms-pill--time through. Capture on ios, or run sigma init whole: nothing written')
+  assert.deepEqual(readFileSync(path.join(design, 'system/project/components/Pill/preview.html')), preview)
 })
 
 test('--dry-run prints the plan and writes, captures and locks nothing; an app not on main’s clean code is skipped with why', () => {

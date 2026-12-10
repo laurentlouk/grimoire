@@ -246,7 +246,15 @@ async function initApp(app: HubApp, hub: { hub: string; design: string }, option
   // The states `--only` left out, as the journal holds them: those this capture did not take again.
   const onBoard = new Set(manifest.stories.filter((story) => story.platform === platform).map((story) => story.id))
   const carried = only === null ? null : carriedThrough(app, hub.design, only)
-  const also = carried === null || carried.platform !== platform ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
+  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never dropped unsaid.
+  const stranded = carried === null || carried.platform === null || carried.platform === platform ? [] : carried.carried.map((result) => result.id)
+  if (stranded.length > 0) {
+    return {
+      name: app.name,
+      failed: `${app.name}: the canvas was drawn from ${carried?.platform}, and this capture took ${platform}: --only cannot carry ${initListed(stranded)} through. Capture on ${carried?.platform}, or run sigma init whole: nothing written`,
+    }
+  }
+  const also = carried === null ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
   const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also })
   // What a model already drew from these same trees stays drawn, or comes back from the hub's history.
   const previous = previousCanvasOf(hub.design, app.name, platform)

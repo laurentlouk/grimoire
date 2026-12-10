@@ -3706,16 +3706,36 @@ const scanCodeLoadedImages = (appRoot) => {
   return byName
 }
 
-/** The scan of each app's code, once per run: every caller in one command reads the same. */
+/** What the scan of an app's code read: each source file and the tsconfig, with its size and time of change. Listing it reads no file. */
+const scanSignatureOf = (root) =>
+  [...sourcesUnder(root), path.join(root, 'tsconfig.json')]
+    .map((file) => {
+      try {
+        const stat = statSync(file)
+        return `${file}\0${stat.size}\0${stat.mtimeMs}`
+      } catch {
+        return `${file}\0-`
+      }
+    })
+    .join('\n')
+
+/**
+ * The scan of each app's code, kept with what it read: every caller in one run reads it once, and a
+ * long-lived host scans again once a source file is added, removed or changed.
+ */
 const codeLoadedScans = new Map()
+
+/** Drops every kept scan: the next lookup reads the code again. */
+const resetCodeLoadedImages = () => codeLoadedScans.clear()
 
 const codeLoadedImagesIn = (appRoot) => {
   const key = path.resolve(appRoot)
+  const signature = scanSignatureOf(key)
   const known = codeLoadedScans.get(key)
-  if (known !== undefined) return known
-  const scanned = scanCodeLoadedImages(key)
-  codeLoadedScans.set(key, scanned)
-  return scanned
+  if (known !== undefined && known.signature === signature) return known.images
+  const images = scanCodeLoadedImages(key)
+  codeLoadedScans.set(key, { signature, images })
+  return images
 }
 
 /** One of `files`, the first, with the others named from the app root when there are any. */
@@ -3729,16 +3749,19 @@ const pickedOf = (root, files) => {
  * `<appRoot>/<assetsDir>/` first (`texturesUnder`), else where the app's code loads it from
  * (`codeLoadedImagesIn`). A name with several files is the one the code loads by its exact path
  * when only one of them is; else the first, with the others in `among`. Only files inside the app,
- * as the disk resolves it. The assets folder is read once, when this is called; the code once a run.
+ * as the disk resolves it. The assets folder is read once, when this is called; the code once a run, and again when it changed.
  */
 const bundledImagesIn = (appRoot, assetsDir) => {
   const root = path.resolve(appRoot)
   const real = diskPathOf(root)
   const underAssets = texturesUnder(path.join(root, assetsDir))
+  // The code's scan, checked against the disk once for this lookup, when a name first needs it.
+  let loadedHere = null
+  const loadedImages = () => (loadedHere ??= codeLoadedImagesIn(root))
   return (name) => {
     const held = (underAssets.get(name) ?? []).filter((entry) => insideApp(real, entry.file))
     if (held.length === 1) return held[0]
-    const loaded = codeLoadedImagesIn(root).get(name) ?? []
+    const loaded = loadedImages().get(name) ?? []
     if (held.length === 0) return loaded.length === 0 ? null : pickedOf(root, loaded)
     const loadedFiles = new Set(loaded.map((entry) => diskPathOf(entry.file)))
     const exact = held.filter((entry) => loadedFiles.has(diskPathOf(entry.file)))
@@ -9440,7 +9463,7 @@ const quarantineExclusion = (appRoot, quarantineFile) => {
   return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/')
 }
 
-/** How long a relaunched app may take to show its first story: this many tries, this far apart. */
+/** How long a launch waits on answers that are not a story nor a time-out (no app connected yet): this many tries, this far apart. */
 const APP_WAIT_TRIES = 30
 const APP_WAIT_MS = 5000
 /**
@@ -9521,12 +9544,10 @@ const createLauncher = (deps
             continue
           }
         }
-        if (attempt >= APP_WAIT_TRIES) {
-          if (!isRenderTimeout(message)) throw error
-          throw new Error(
-            `The app showed no story in ${APP_WAIT_TRIES} tries, ${APP_WAIT_MS / 1000} s apart: it never connected to Storybook's control server, so its bundle may still be building or the app did not open (last: ${message})`,
-          )
-        }
+        // Any other answer (no app connected, the server down) is waited for up to APP_WAIT_TRIES, then
+        // ends the launch as it came. A time-out never ends it here: it relaunches first, past
+        // COLD_WAIT_TRIES (under APP_WAIT_TRIES) before a story, at once after one.
+        if (attempt >= APP_WAIT_TRIES) throw error
         await deps.sleep(APP_WAIT_MS)
       }
     }
@@ -12896,14 +12917,25 @@ function briefOf(input
   }
 }
 
-/** A token or a key by its known form, a credential in an `Authorization` header, a private key's armour. */
+/**
+ * A token or a key by its known form; a credential in an `Authorization` header, of any scheme or
+ * none; a URL with a password in it (`scheme://user:password@host`).
+ */
 const SECRET_LINES = [
   ...SECRET_PATTERNS.map((pattern) => new RegExp(pattern.source, pattern.flags.replace('g', ''))),
   /\bauthorization\b["']?\s*[:=]?\s*["'`]?\s*(?:bearer|basic|token|digest)\s+(?!\$\{)[A-Za-z0-9._~+/=-]{8,}/i,
+  /\bauthorization\b["']?\s*[:=,]\s*(["'`])\s*(?:[A-Za-z][\w-]*\s+)?(?!\$\{)[A-Za-z0-9._~+/=-]{8,}/i,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"`]+:(?!\$\{)[^\s@/'"`]+@[^\s'"`]/i,
 ]
 
-/** The words of a name that say it holds a secret, alone or in sequence; `auth` only as a whole word (never `author`). */
-const SECRET_WORDS = [['secret'], ['password'], ['passwd'], ['pwd'], ['token'], ['apikey'], ['api', 'key'], ['private', 'key'], ['privatekey'], ['auth'], ['credential'], ['credentials']]
+/**
+ * The words of a name that say it holds a secret, alone or in sequence; `auth` and `pw` only as
+ * whole words (never `author`).
+ */
+const SECRET_WORDS = [
+  ['secret'], ['secrets'], ['password'], ['passwd'], ['pwd'], ['pw'], ['passphrase'], ['token'], ['apikey'], ['api', 'key'], ['private', 'key'], ['privatekey'],
+  ['signing', 'key'], ['signingkey'], ['master', 'key'], ['masterkey'], ['auth'], ['authorization'], ['credential'], ['credentials'],
+]
 
 /** A name's words: split at camelCase, snake_case, kebab-case and dots, lower-cased. `stripeSecretKey` → stripe, secret, key. */
 const nameWords = (name) =>
@@ -12920,18 +12952,49 @@ function secretName(name) {
   return SECRET_WORDS.some((sequence) => words.some((_, at) => sequence.every((word, offset) => words[at + offset] === word)))
 }
 
-/** A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``. */
-const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*[:=]\s*(["'`])((?:(?!\3).)*)\3/g
+/**
+ * A name given a literal: `name = "…"`, `name: '…'`, `"name": \`…\``, `name: Type = "…"` (a type
+ * with generics, unions, arrays), and `name = other ?? "…"` or `|| "…"`, a default.
+ */
+const NAMED_LITERAL = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*(?::\s*[\w$.<>,|&\[\]()\s'"]+?\s*)?[:=]\s*(?:[\w$.]+(?:\[[^\]]*\])?\s*(?:\?\?|\|\|)\s*)?(["'`])((?:(?!\3).)*)\3/g
+
+/** A default given to a name: `name ?? "…"`, `name || '…'`; the name is the one the default stands in for. */
+const DEFAULTED_LITERAL = /([A-Za-z_$][\w$.]*)\s*(?:\?\?|\|\|)\s*(["'`])((?:(?!\2).)*)\2/g
+
+/** Any literal: its text. */
+const STRING_LITERAL = /(["'`])((?:\\.|(?!\1).)*)\1/g
+
+/** A key and a value inside one string: `secret=…`, `api_key: …` in a query or a config line. */
+const KEY_VALUE = /([A-Za-z_][\w.-]*)\s*[=:]\s*([^\s&"'`;,]+)/g
+
+/** A line that ends on a name holding a secret, its value on the next line: `Authorization:`, `setHeader('authorization',`. */
+const DANGLING_NAME = /(["']?)([A-Za-z_$][\w$.-]*)\1\s*[:=,]\s*$/
 
 /** Whether a literal could be a secret: 8 characters or more, none of them a space, no interpolation. */
 const secretLiteral = (literal) => literal.length >= 8 && !/\s/.test(literal) && !literal.includes('${')
+
+/** A literal's text, less a scheme word before it (`Bearer …`, `ApiKey …`). */
+const unschemed = (literal) => literal.replace(/^\s*[A-Za-z][\w-]*\s+(?=\S)/, '')
 
 /** Whether a line of source looks like it holds a secret. */
 function secretLine(line) {
   if (SECRET_LINES.some((pattern) => pattern.test(line))) return true
   for (const match of line.matchAll(NAMED_LITERAL)) if (secretName(match[2] ?? '') && secretLiteral(match[4] ?? '')) return true
+  for (const match of line.matchAll(DEFAULTED_LITERAL)) if (secretName(match[1] ?? '') && secretLiteral(match[3] ?? '')) return true
+  for (const literal of line.matchAll(STRING_LITERAL)) {
+    for (const pair of (literal[2] ?? '').matchAll(KEY_VALUE)) if (secretName(pair[1] ?? '') && secretLiteral(pair[2] ?? '')) return true
+  }
   return false
 }
+
+/** Whether a line ends on a name holding a secret, so its value is on the next line. */
+const danglingSecret = (line) => {
+  const match = DANGLING_NAME.exec(line)
+  return match !== null && secretName(match[2] ?? '')
+}
+
+/** Whether the line after a dangling secret name holds its value: a literal that could be a secret, a scheme word before it or not. */
+const secretValueLine = (line) => [...line.matchAll(STRING_LITERAL)].some((literal) => secretLiteral(unschemed(literal[2] ?? '')))
 
 /** What a redacted line of source says instead. */
 const REDACTED_LINE = '<redacted: it looks like a secret>'
@@ -12997,17 +13060,16 @@ function excerptOf(text, line) {
     const from = back >= start + EXCERPT_HEAD ? back : end - room + 1
     picked = [...range(start, start + EXCERPT_HEAD - 1), -1, ...range(from, Math.min(end, from + room - 1))]
   }
+  // Read over every line of the declaration, so a key's armour or a value on the line after its name is known whatever is picked.
+  const secret = new Set()
   let armour = false
-  return picked
-    .map((index) => {
-      if (index < 0) return '…'
-      const content = lines[index]
-      if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content)) armour = true
-      const secret = armour || secretLine(content)
-      if (/-----END [A-Z ]*PRIVATE KEY-----/.test(content)) armour = false
-      return `${index + 1}: ${secret ? REDACTED_LINE : content}`
-    })
-    .join('\n')
+  for (let index = start; index <= end; index++) {
+    const content = lines[index]
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(content)) armour = true
+    if (armour || secretLine(content) || (index > start && danglingSecret(lines[index - 1]) && secretValueLine(content))) secret.add(index)
+    if (/-----END [A-Z ]*PRIVATE KEY-----/.test(content)) armour = false
+  }
+  return picked.map((index) => (index < 0 ? '…' : `${index + 1}: ${secret.has(index) ? REDACTED_LINE : (lines[index])}`)).join('\n')
 }
 
 /** The model pass's folder in an app's capture folder. */
@@ -15635,7 +15697,15 @@ async function initApp(app, hub, options) {
   // The states `--only` left out, as the journal holds them: those this capture did not take again.
   const onBoard = new Set(manifest.stories.filter((story) => story.platform === platform).map((story) => story.id))
   const carried = only === null ? null : carriedThrough(app, hub.design, only)
-  const also = carried === null || carried.platform !== platform ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
+  // The canvas drawn from one platform, this capture from another: its states cannot be carried, never dropped unsaid.
+  const stranded = carried === null || carried.platform === null || carried.platform === platform ? [] : carried.carried.map((result) => result.id)
+  if (stranded.length > 0) {
+    return {
+      name: app.name,
+      failed: `${app.name}: the canvas was drawn from ${carried?.platform}, and this capture took ${platform}: --only cannot carry ${initListed(stranded)} through. Capture on ${carried?.platform}, or run sigma init whole: nothing written`,
+    }
+  }
+  const also = carried === null ? [] : carried.carried.filter((result) => !onBoard.has(result.id)).map(({ versionKey: _version, ...story }) => story)
   const input = await canvasInputOf(app, { platform, commit: manifest.commit, at, fetch: options.fetch ?? ((url, init) => fetch(url, init)), limits: options.limits ?? CANVAS_LIMITS, also })
   // What a model already drew from these same trees stays drawn, or comes back from the hub's history.
   const previous = previousCanvasOf(hub.design, app.name, platform)
@@ -15831,11 +15901,13 @@ function formatInitCleanup(apps) {
 //    4. every text of the captured tree is looked for as live, visible text in the drawing, in the
 //       tree's order, and roughly where the capture measured it (`ARTBOARD_TEXT_SLACK`);
 //    5. each element that paints (a fill, an image, an asset, a gradient) is looked at in its own
-//       box: past `ARTBOARD_ELEMENT_LIMIT` of it differing, it is missing or wrong. The glyphs of a
+//       box: past `ARTBOARD_ELEMENT_LIMIT` of it differing, a pixel counting only when the drawing
+//       holds its colour nowhere within `ARTBOARD_ELEMENT_SLACK`, it is missing or wrong. The glyphs of a
 //       text in place, and a picture slot the system holds no file for, count in neither this nor
 //       the regions: they are what a drawing cannot match pixel for pixel;
 //    6. it prints the share of differing pixels against `ARTBOARD_TARGET`, each text missing or out
-//       of place by its reference, each element past its limit, each region past
+//       of place by its reference, each element past its limit, a line when the share alone fails
+//       (`shareOnly`), each region past
 //       `ARTBOARD_REGION_LIMIT`, the differing regions in points, and writes an overlay for the model
 //       to look at: the screenshot faded, the differing pixels in magenta, the rows left out tinted.
 //       The overlay is in the brief's folder, replaced on the next run, and deleted by `sigma init
@@ -15889,19 +15961,32 @@ const ARTBOARD_REGION_LIMIT = 2000
 /**
  * The share of an element's own box that may differ, for an element that paints (a fill, an image,
  * an asset, a gradient): an icon left out is a small block, under the region limit and lost in the
- * share, but most of its own box differs. Measured on the fixtures (model-canvas.test.mjs), the
+ * share, but most of its own box differs. A pixel counts only when the drawing holds its colour
+ * nowhere within `ARTBOARD_ELEMENT_SLACK`. Measured on the fixtures (model-canvas.test.mjs), the
  * largest share of an element's box that differs, by CoreText then by Chromium:
- * - the sign-in screen drawn as captured: 0.45%, then 0;
- * - a line moved, a word changed, every element nudged: 0.34% to 0.45%, then at most 0.41%;
+ * - the sign-in screen drawn as captured: 0.06%, then 0;
+ * - a line moved, a word changed, every element nudged: at most 0.36%, then at most 0.33%;
+ * - a 1 pt hairline and a 2 pt divider drawn 0.5 or 1 pt off: under the limit (their own boxes
+ *   counted pixel for pixel would differ by a third to all of it);
  * - the button left out: 98.12% of its box, both;
  * - five 24 × 24 icons left out: over 90% of each box, where each is 576 pt² and the five together
- *   about 0.88% of the frame, under the region limit and the share target.
+ *   about 0.88% of the frame, under the region limit and the share target;
+ * - the hairline and the divider left out: over 90% of each box, both under every other check.
  * So 25%: far over what a faithful drawing leaves, far under an element left out.
  */
 const ARTBOARD_ELEMENT_LIMIT = 0.25
 
 /** The smallest box, in square points, the element check looks at: under it, a pixel or two is all its box holds. */
 const ARTBOARD_ELEMENT_MIN = 16
+
+/**
+ * How far, in points, the element check looks for a differing pixel's colour in the drawing. A pixel
+ * of the screenshot whose colour the drawing holds this near is drawn, a little off; one it does not
+ * is missing or wrong. So a hairline or a divider drawn half a point or a point off passes, where
+ * its own box would differ by half or all of it, and one left out still fails: its colour is
+ * nowhere near.
+ */
+const ARTBOARD_ELEMENT_SLACK = 1
 
 /**
  * Connected cells of 4 points that hold a differing pixel, as regions in points, the most differing
@@ -16023,7 +16108,40 @@ function diffArtboard(input) {
       }
     }
   }
-  return { compared, differing, regions: acRegions(marks, width, height, scale), overlay: { width, height, rgba: overlay }, elements: acElementShares(input.elements ?? [], marks, counted, width, height, scale) }
+  const elements = input.elements ?? []
+  const unexplained = elements.length === 0 ? marks : acUnexplained(marks, drawn, shot, Math.max(1, Math.round(ARTBOARD_ELEMENT_SLACK * scale)), tolerance)
+  return { compared, differing, regions: acRegions(marks, width, height, scale), overlay: { width, height, rgba: overlay }, elements: acElementShares(elements, unexplained, counted, width, height, scale) }
+}
+
+/** The marked pixels whose screenshot colour the drawing holds nowhere within `reach` pixels: what is missing or wrong, not merely off. */
+function acUnexplained(marks, drawn, shot, reach, tolerance) {
+  const { width, height } = shot
+  const out = new Uint8Array(width * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (marks[y * width + x] !== 1) continue
+      const at = (y * width + x) * 4
+      const r = shot.rgba[at] ?? 0
+      const g = shot.rgba[at + 1] ?? 0
+      const b = shot.rgba[at + 2] ?? 0
+      let found = false
+      for (let dy = -reach; dy <= reach && !found; dy++) {
+        const yy = y + dy
+        if (yy < 0 || yy >= drawn.height) continue
+        for (let dx = -reach; dx <= reach; dx++) {
+          const xx = x + dx
+          if (xx < 0 || xx >= drawn.width) continue
+          const d = (yy * drawn.width + xx) * 4
+          if (Math.abs((drawn.rgba[d] ?? 0) - r) <= tolerance && Math.abs((drawn.rgba[d + 1] ?? 0) - g) <= tolerance && Math.abs((drawn.rgba[d + 2] ?? 0) - b) <= tolerance) {
+            found = true
+            break
+          }
+        }
+      }
+      if (!found) out[y * width + x] = 1
+    }
+  }
+  return out
 }
 
 /** Sums over a mask, so the sum over any box is four reads. */
@@ -16217,8 +16335,11 @@ const ARTBOARD_SCRIPT = (state) => `(async () => {
     const parts = (/\(([^)]*)\)/.exec(color) || [])[1]
     if (color === 'transparent') return 0
     if (!parts) return 1
-    const values = parts.split(/[\s,/]+/).filter(Boolean)
-    return values.length === 4 || values.length === 5 ? Number.parseFloat(values[values.length - 1]) / (values[values.length - 1].endsWith('%') ? 100 : 1) : 1
+    // The alpha is after a slash (\`color(srgb 0 0 0 / 0.5)\`, \`rgb(0 0 0 / 50%)\`), or the fourth of four comma-separated values (\`rgba(0, 0, 0, 0.5)\`).
+    const slash = parts.split('/')
+    const commas = parts.split(',')
+    const alpha = slash.length === 2 ? slash[1].trim() : commas.length === 4 ? commas[3].trim() : null
+    return alpha === null ? 1 : Number.parseFloat(alpha) / (alpha.endsWith('%') ? 100 : 1)
   }
   const visible = (element) => {
     const style = getComputedStyle(element)
@@ -16438,6 +16559,7 @@ async function compareArtboard(options) {
     regionsOver,
     regionLimit: ARTBOARD_REGION_LIMIT,
     passes: under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
+    shareOnly: !toDraw && !under && texts.missing.length === 0 && texts.misplaced.length === 0 && elementsOver.length === 0 && regionsOver.length === 0,
   }
 }
 
@@ -16475,6 +16597,7 @@ function formatArtboardCompare(result) {
   if (drawn.width !== shot.width || drawn.height !== shot.height) lines.push(`  size: drawn ${drawn.width} × ${drawn.height} px, screenshot ${shot.width} × ${shot.height} px: what the drawing does not cover differs`)
   lines.push(result.regions.length === 0 ? '  regions: none' : `  regions, in points, the most differing first: ${result.regions.map(acBox).join('; ')}`)
   lines.push(`  overlay: ${result.overlay}`)
+  if (result.shareOnly) lines.push('  only the share is over: every text, region and element passes. It is likely glyph drift: the browser and the device space the same type apart along a line. Stop redrawing, and report the share')
   lines.push(`  ${result.passes ? 'passes' : 'fails'}`)
   return `${lines.join('\n')}\n`
 }
@@ -17789,6 +17912,7 @@ export {
   tailwindColorsOf,
   textStylesOf,
   bundledImagesIn,
+  resetCodeLoadedImages,
   texturePathIn,
   textureSizeIn,
   tokensOf,
@@ -18654,4 +18778,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   quietOnClosedPipe(process.stdout)
   process.exitCode = await main(process.argv.slice(2))
 }
-// grimoire build · sha256 ca5653a3db43465debf0960dde171e6a589fc141f5017644cfecdf912b2316ce · body 0146057c952eb826d85f9ff32fa27f0ed62e8c2eb0a1f06864efcf0a3ab3c16d · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build
+// grimoire build · sha256 cd2d431102e5d3335cb65a3ec49a5f6a7f925bd02a75b21d8b3ea59fd157cfea · body 237709d3209beefcc67730997b0806d07badc43bc34594f92e17c64820f38093 · from src/sigma/asset-cdn.ts src/sigma/ts-api.ts src/sigma/catalog/project.ts src/sigma/catalog/asset-builders.ts src/sigma/compare.ts src/sigma/setup/discover.ts src/sigma/data/keys.ts src/sigma/data/answers.ts src/sigma/data/pii.ts src/sigma/data/data-config.ts src/sigma/drivers/web/states.ts src/sigma/drivers/rn/route-states.ts src/sigma/types.ts src/sigma/catalog/assets.ts src/sigma/catalog/clip.ts src/sigma/catalog/components.ts src/sigma/catalog/declared-tokens.ts src/sigma/catalog/routes.ts src/sigma/catalog/usage.ts src/sigma/catalog/screens.ts src/sigma/catalog/story-id.ts src/sigma/catalog/stories.ts src/sigma/catalog/texture-size.ts src/sigma/catalog/token-inventory.ts src/sigma/catalog/tokens.ts src/sigma/catalog/build-catalog.ts src/sigma/png.ts src/sigma/visible-content.ts src/sigma/css-color.ts src/sigma/toolchain.ts src/sigma/catalog/web-theme.ts src/sigma/catalog/web-catalog.ts src/sigma/config.ts src/sigma/deps.ts src/sigma/generator/board.ts src/sigma/refs.ts src/sigma/inspect.ts src/sigma/sources.ts src/sigma/generator/story-index.ts src/sigma/generator/site.ts src/sigma/reach.ts src/sigma/gate/others.ts src/sigma/gate/repo.ts src/sigma/hub.ts src/sigma/build.ts src/sigma/capture/align.ts src/sigma/capture/asset-snapshot.ts src/sigma/capture/settle.ts src/sigma/capture/clip.ts src/sigma/capture/git.ts src/sigma/capture/motion.ts src/sigma/capture/loop.ts src/sigma/capture/manifest.ts src/sigma/capture/quarantine.ts src/sigma/capture/store.ts src/sigma/capture/transcode.ts src/sigma/drivers/rn/control.ts src/sigma/drivers/rn/devices.ts src/sigma/drivers/rn/discover.ts src/sigma/drivers/rn/launch.ts src/sigma/drivers/rn/metro.ts src/sigma/drivers/rn/prepare-device.ts src/sigma/drivers/rn/record.ts src/sigma/drivers/rn/interrupt.ts src/sigma/drivers/rn/spawn.ts src/sigma/drivers/rn/protocol.ts src/sigma/drivers/rn/tree-source.ts src/sigma/drivers/rn/run.ts src/sigma/drivers/rn/route-channel.ts src/sigma/data/fixture-server.ts src/sigma/drivers/rn/route-session.ts src/sigma/drivers/rn/route-run.ts src/sigma/drivers/web/collector.ts src/sigma/drivers/web/tree.ts src/sigma/drivers/web/server.ts src/sigma/drivers/web/run.ts src/sigma/data/record.ts src/sigma/setup/setup.ts src/sigma/gate/lock.ts src/sigma/capture/pictures.ts src/sigma/canvas/types.ts src/sigma/canvas/cdn.ts src/sigma/canvas/brief.ts src/sigma/canvas/style.ts src/sigma/canvas/frames.ts src/sigma/canvas/improve.ts src/sigma/canvas/screens.ts src/sigma/canvas/system.ts src/sigma/canvas/writer.ts src/sigma/canvas/hash.ts src/sigma/gate/baseline.ts src/sigma/gate/resume.ts src/sigma/canvas/input.ts src/sigma/canvas/rewrite.ts src/sigma/recapture.ts src/sigma/canvas/init.ts src/sigma/canvas/artboard-compare.ts src/sigma/data/record-command.ts src/sigma/declared.ts src/sigma/gate/against.ts src/sigma/gate/publish.ts src/sigma/gate/stamp.ts src/sigma/gate/gate.ts src/sigma/canvas/commit.ts src/sigma/gate/refresh.ts src/sigma/canvas/pr.ts src/sigma/cli.ts · do not edit: npm run build

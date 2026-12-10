@@ -115,6 +115,16 @@ test('an image is the app’s by where the disk puts it: a link out of the app i
   assert.deepEqual([sigma.texturePathIn(link, 'assets', 'far.png'), sigma.texturePathIn(link, 'assets', 'near.png')], [null, path.join(link, 'components/near.png')])
 })
 
+test('the code is scanned once a run, and again when a source file changes: a long-lived host never reads a stale scan', () => {
+  const root = appOf({ 'components/a/star.png': testPng(20, 10, black), 'components/a/a.tsx': 'const STAR = require("./star.png");\n', 'components/b/moon.png': testPng(8, 8, black) })
+  assert.deepEqual([sigma.texturePathIn(root, 'assets', 'star.png'), sigma.texturePathIn(root, 'assets', 'moon.png')], [path.join(root, 'components/a/star.png'), null])
+  writeFileSync(path.join(root, 'components/b/b.tsx'), 'const MOON = require("./moon.png");\n')
+  assert.equal(sigma.texturePathIn(root, 'assets', 'moon.png'), path.join(root, 'components/b/moon.png'))
+  // A test, or a host, can also drop every scan.
+  sigma.resetCodeLoadedImages()
+  assert.equal(sigma.texturePathIn(root, 'assets', 'moon.png'), path.join(root, 'components/b/moon.png'))
+})
+
 test('two images of one name: the one the code loads by its exact path; when the code loads both, the first by path, and the lookup says which others it could be', () => {
   const root = appOf({
     'components/a/star.png': testPng(20, 10, black),
