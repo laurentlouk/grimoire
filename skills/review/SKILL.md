@@ -42,13 +42,15 @@ One reviewer, the spec hawk. It asks: does the diff do exactly what the issue sa
 
 The repository's own rules are part of the issue. The spec hawk reads its `AGENTS.md` and `CLAUDE.md` invariants and golden rules. A change that breaks one is a major.
 
+The spec hawk lists each rule of the nearest `AGENTS.md` whose scope the diff touches (a new or changed UI component, an error path, a store), with a verdict and the `path:line` it checked. A rule it did not list is a rule it did not review.
+
 ### Quality gate
 
 A panel of lenses, run in parallel. Each lens is applied only to the repositories it fits, and each fails only on blocker or major findings.
 
 - **Reliability and release readiness**: hot paths, query patterns, backpressure, backwards compatibility, deploy ordering.
 - **Eventing and data integrity**: idempotency, ordering and replay, migration drift. Also every other writer of a record whose invariant the change tightens, and a retry or re-decide that does not recognise its own landed write. A path that can debit twice is at least a major, however narrow.
-- **Adversarial QA**: races, offline, forged input, abuse vectors. Also a new limit or check that a retry, resend or second path skips, or that runs after what it guards, or on a different reading of the input than the use it guards (a text filter in front of an engine that splits statements differently). Also a new fail-closed check that a legitimate input fails (empty, deleted-only, binary-only, first run). Plus dead code the change left behind.
+- **Adversarial QA**: races, offline, forged input, abuse vectors. Also a new limit or check that a retry, resend or second path skips, or that runs after what it guards, or on a different reading of the input than the use it guards (a text filter in front of an engine that splits statements differently). Also a new fail-closed check that a legitimate input fails (empty, deleted-only, binary-only, first run). Also state held across an async teardown or a multi-step flow: each request the flow sends, traced through the global response handlers, none of which may reset that state mid-flow (a major). Plus dead code the change left behind.
 - **Cross-repo contracts**: both sides agree, release ordering stated.
 - **Human interface craft.**
 - **Accessibility.**
