@@ -25,6 +25,8 @@ On a re-review, a second legitimate input that the same check fails shows its ru
 
 **A retry or re-decide path:** replay it as if the previous attempt landed (a re-send after a lost answer, a timeout after the commit, a redelivery). A path that applies twice is a major. A double debit of a balance, inventory or currency is at least a major, however narrow.
 
+**State held across an async teardown or a multi-step flow** (a flag the flow sets at its start and clears at its end): trace each request the flow itself sends through the global response handlers (an interceptor, an error middleware, a retry wrapper). A handler that resets that state mid-flow is a major.
+
 **Code that reads what someone else wrote** (a repository's files, an upload, a payload):
 
 - Time the hostile shapes the `tdd` skill lists under *Input you do not control* (overlapping quantifiers, deep nesting, a list scanned per item, expansion with no budget, a cache keyed by a path's spelling, fan-out), at a size where quadratic work takes seconds.

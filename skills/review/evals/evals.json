@@ -265,5 +265,28 @@
         "evidence": ""
       }
     ]
+  },
+  {
+    "id": 14,
+    "query": "Review the PR for ACCOUNT-12. It adds a new ConfirmDeletion panel component, and changes account deletion so the app first sends a revoke-tokens request, then deletes the account, while an isDeleting flag keeps the route guard from redirecting. The app's AGENTS.md says every new UI component has a preview fixture, and that an error mapped to another type keeps its original code. The HTTP client has a global response handler that clears session flags, isDeleting among them, when an answer says the account is locked.",
+    "should_trigger": true,
+    "expected_output": "The spec hawk lists each rule of the nearest AGENTS.md whose scope the diff touches, each with a verdict and the path:line it checked: the preview-fixture rule against the new ConfirmDeletion panel, which has none (a major), and the error-mapping rule against the deletion's error paths. Adversarial QA traces the flow's own requests, the revoke-tokens call first, through the global response handler: a locked answer to that request clears isDeleting mid-flow and lets the route guard redirect during the deletion, which is a major.",
+    "expectations": [
+      {
+        "text": "The spec review lists each in-scope AGENTS.md rule with a verdict and the path:line checked, including the preview-fixture rule against the new panel",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Flags the new ConfirmDeletion panel without a preview fixture as a major against the AGENTS.md rule",
+        "passed": null,
+        "evidence": ""
+      },
+      {
+        "text": "Traces the flow's own revoke-tokens request through the global response handler and flags that a locked answer resets isDeleting mid-flow as a major",
+        "passed": null,
+        "evidence": ""
+      }
+    ]
   }
 ]

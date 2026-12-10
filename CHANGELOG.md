@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.104.0 — review: spec-hawk lists the in-scope AGENTS.md rules; break-it traces a flow's own requests through the global handlers
+
+An outside reviewer caught what the panel had passed, twice by an `AGENTS.md` line the diff broke and once by a global response handler that reset a flow's state mid-flow (issue #224).
+
+- **`workflows/personas/spec-hawk.md`:** list each rule of the nearest `AGENTS.md` whose scope the diff touches (a new or changed UI component, an error path, a store), in the summary, each with a verdict and the `path:line` checked. A rule not listed is a rule not reviewed.
+- **`workflows/personas/break-it.md`:** state held across an async teardown or a multi-step flow. Trace each request the flow itself sends through the global response handlers (an interceptor, an error middleware, a retry wrapper); one that resets that state mid-flow is a major.
+- **`skills/review/SKILL.md`** says both, in its spec gate and its adversarial QA lens.
+
+**Evals:** `review` 14 (a new panel without the fixture `AGENTS.md` requires is listed and flagged; the flow's first request is traced through the global handler that clears its flag).
+
 ## 0.100.0 — review: a second counterexample to one check buys an invariant, not another patch
 
 A fail-closed check that mirrors another system's rule can be wrong on one legitimate input after another. Each fix patched the newest counterexample, and each re-review found the next, past the three-round cap. What ended it was the invariant the check must keep, tested over the whole input domain (issue #220).
